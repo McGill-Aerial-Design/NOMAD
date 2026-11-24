@@ -18,8 +18,16 @@ namespace NOMAD.MissionPlanner
         internal double NearestMeters { get; }
         internal double NearestBodyBearingDegrees { get; }
         internal int GroundCells { get; }
-        internal DepthObstacleScan(ushort[] distances, double nearest, double bearing, int ground)
-        { DistancesCm = distances; NearestMeters = nearest; NearestBodyBearingDegrees = bearing; GroundCells = ground; }
+        // Metric point per grid cell from the camera, north/east/down metres; NaN where depth is invalid.
+        internal double[] North { get; }
+        internal double[] East { get; }
+        internal double[] Down { get; }
+        internal DepthObstacleScan(ushort[] distances, double nearest, double bearing, int ground, double[] north,
+            double[] east, double[] down)
+        {
+            DistancesCm = distances; NearestMeters = nearest; NearestBodyBearingDegrees = bearing; GroundCells = ground;
+            North = north; East = east; Down = down;
+        }
     }
 
     internal static class DepthObstacles
@@ -72,12 +80,16 @@ namespace NOMAD.MissionPlanner
             if (!TryFit(grid, groundDepth, samples, out double scale, out double shift, out int used))
             { return "too little level ground in view to scale depth (" + samples.Count + " cells); tilt the camera down"; }
             var distances = Enumerable.Repeat(DepthObstacleScan.NoObstacle, DepthObstacleScan.Sectors).ToArray();
+            var pointNorth = Enumerable.Repeat(double.NaN, count).ToArray();
+            var pointEast = (double[])pointNorth.Clone(); var pointDown = (double[])pointNorth.Clone();
             double nearest = double.PositiveInfinity, nearestBearing = 0;
             for (int index = 0; index < count; index++)
             {
                 double disparity = grid[index] - shift;
                 if (!GroundProjection.Finite(grid[index]) || disparity <= 0) { continue; }
                 double depth = scale / disparity;
+                pointNorth[index] = north[index] * depth; pointEast[index] = east[index] * depth;
+                pointDown[index] = down[index] * depth;
                 // Ground (or a ray whose ground lies nearer than its depth) is not an obstacle.
                 if (!(depth < ObstacleFraction * groundDepth[index])) { continue; }
                 double n = north[index] * depth, e = east[index] * depth, vertical = down[index] * depth;
@@ -91,7 +103,7 @@ namespace NOMAD.MissionPlanner
                 if (centimeters < distances[sector]) { distances[sector] = centimeters; }
                 if (horizontal < nearest) { nearest = horizontal; nearestBearing = bearing; }
             }
-            scan = new DepthObstacleScan(distances, nearest, nearestBearing, used);
+            scan = new DepthObstacleScan(distances, nearest, nearestBearing, used, pointNorth, pointEast, pointDown);
             return null;
         }
 

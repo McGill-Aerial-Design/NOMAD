@@ -18,11 +18,16 @@ namespace NOMAD.MissionPlanner
         private VideoDepthSample _lastDepth;
         private string _depthRefusal;
         private bool _showDepthMap;
-        private long _lastFollowSampleTicks, _flyFollowRevision;
+        private long _lastFollowSampleTicks, _flyFollowRevision, _lastScanTicks;
+        private System.Drawing.Size _lastScanSize;
+        private GroundCameraEstimate _lastScanCamera;
+        private readonly DepthMap _map = new DepthMap();
+        private MapViewer _mapViewer;
 
         private void InitializeDepth()
         {
-            _flightFollow = new TargetFollowController(_aircraft);
+            _flightFollow = new TargetFollowController(_aircraft) { Map = _map };
+            VideoControls.MapButton.Click += (sender, args) => ShowMap();
             VideoControls.StandoffSelector.SelectedIndex = 1;
             VideoControls.StandoffSelector.SelectionChanged += (sender, args) =>
                 _flightFollow.StandoffMeters = Standoffs[Math.Max(0, VideoControls.StandoffSelector.SelectedIndex)];
@@ -60,7 +65,9 @@ namespace NOMAD.MissionPlanner
         private void StartFlyFollow()
         {
             string refusal = !IsTracking ? "Fly follow needs active gimbal tracking of a verified target." :
-                !_input.TrackingCalibrated ? "Fly follow needs a calibrated camera." : _flightFollow.Start();
+                !_input.TrackingCalibrated ? "Fly follow needs a calibrated camera." :
+                !_session.DepthEnabled ? "Fly follow needs Depth on, so ArduPilot can avoid obstacles." :
+                _flightFollow.Start();
             if (refusal != null) { SetTrackingStatus(refusal); return; }
             _lastFollowSampleTicks = Stopwatch.GetTimestamp();
             lock (_visionGate) { _flyFollowRevision = _regionRevision; RecordTrackingEvent("fly-follow-started"); }
@@ -83,7 +90,11 @@ namespace NOMAD.MissionPlanner
                 _lastFollowSampleTicks = now;
                 var camera = sample.Motion?.IsCurrent == true ? sample.Motion.Camera : null;
                 bool verified = IsTracking && sample.Region?.State == VisualTrackingState.Verified && sample.Region.Found;
-                _flightFollow.Update(verified, sample.AgeSeconds, _input, sample.ImageSize, sample.Region?.AimPoint, camera);
+                var box = sample.Region?.Bounds;
+                var contact = box.HasValue ? new System.Drawing.PointF(box.Value.X + box.Value.Width / 2,
+                    Math.Min(box.Value.Bottom, sample.ImageSize.Height)) : sample.Region?.AimPoint;
+                _flightFollow.Update(verified, sample.AgeSeconds, _input, sample.ImageSize, contact, camera,
+                    DepthRangeAt(box, sample.ImageSize));
             }
             // No sample at all: let the controller hold and time out rather than keep the last setpoint alive.
             else if ((now - _lastFollowSampleTicks) / (double)Stopwatch.Frequency > .3)
@@ -105,7 +116,55 @@ namespace NOMAD.MissionPlanner
                     _input, camera, camera.HeadingDegrees + motion.Heading.RelativeDegrees, out scan);
             _lastScan = scan;
             if (scan == null) { return; }
-            TargetFollowController.SendObstacles(OutputController.CaptureTarget(_aircraft), scan.DistancesCm);
+            long now = Stopwatch.GetTimestamp();
+            _lastScanTicks = now; _lastScanSize = depth.ImageSize; _lastScanCamera = camera;
+            if (_flightFollow != null) { _flightFollow.ObstacleTicks = now; }
+            double seconds = now / (double)Stopwatch.Frequency;
+            _map.Integrate(camera, scan, seconds);
+            // Remembered obstacles join the live scan, so ArduPilot still brakes for what left the camera view.
+            var distances = scan.DistancesCm;
+            if (_map.TryLocal(camera.Latitude, camera.Longitude, camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters,
+                out double east, out double north, out double up))
+            {
+                var near = _map.Near(east, north, up, DepthObstacles.MaximumRangeMeters,
+                    DepthObstacles.BelowClearanceMeters, DepthObstacles.AboveBandMeters, seconds);
+                var remembered = DepthMap.Sectors(near, camera.HeadingDegrees + motion.Heading.RelativeDegrees,
+                    DepthObstacles.MinimumRangeMeters, DepthObstacles.MaximumRangeMeters);
+                distances = distances.Zip(remembered, (live, kept) => Math.Min(live, kept)).ToArray();
+            }
+            TargetFollowController.SendObstacles(OutputController.CaptureTarget(_aircraft), distances);
+        }
+
+        // Horizontal depth range at the centre of the tracked box, from the latest fresh scan of the same frame size.
+        private double? DepthRangeAt(RectangleF? box, System.Drawing.Size image)
+        {
+            var scan = _lastScan;
+            if (scan == null || !box.HasValue || image != _lastScanSize || image.Width < 1 || image.Height < 1 ||
+                (Stopwatch.GetTimestamp() - _lastScanTicks) / (double)Stopwatch.Frequency > .5) { return null; }
+            int column = Math.Max(0, Math.Min(MediaWorkerDepth.Columns - 1,
+                (int)((box.Value.X + box.Value.Width / 2) / image.Width * MediaWorkerDepth.Columns)));
+            int row = Math.Max(0, Math.Min(MediaWorkerDepth.Rows - 1,
+                (int)((box.Value.Y + box.Value.Height / 2) / image.Height * MediaWorkerDepth.Rows)));
+            int index = row * MediaWorkerDepth.Columns + column;
+            double range = Math.Sqrt(scan.North[index] * scan.North[index] + scan.East[index] * scan.East[index]);
+            return GroundProjection.Finite(range) ? range : (double?)null;
+        }
+
+        private void ShowMap()
+        {
+            if (_mapViewer == null || _mapViewer.IsDisposed)
+            {
+                _mapViewer = new MapViewer(_map, () =>
+                {
+                    var camera = _lastScanCamera;
+                    if (camera == null || !_map.TryLocal(camera.Latitude, camera.Longitude,
+                        camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters, out double east, out double north,
+                        out double up)) { return null; }
+                    return new System.Windows.Media.Media3D.Point3D(east, up, -north);
+                });
+                _mapViewer.Show(FindForm());
+            }
+            else { _mapViewer.Activate(); }
         }
 
         private string DepthFollowStatus()

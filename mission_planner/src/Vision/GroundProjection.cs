@@ -19,11 +19,15 @@ namespace NOMAD.MissionPlanner
         internal string Source { get; }
         // Ground below the aircraft relative to HOME, from rangefinder or terrain telemetry; 0 means HOME level.
         internal double GroundHeightAboveHomeMeters { get; }
+        // HOME position; NaN when unknown. The 3D map uses HOME as its origin.
+        internal double HomeLatitude { get; }
+        internal double HomeLongitude { get; }
 
         internal GroundCameraEstimate(object epoch, double latitude, double longitude, double altitudeMsl,
             double homeAltitudeMsl, double pitch, double roll, double heading, long captureTicks, string source,
-            double groundHeightAboveHome = 0)
+            double groundHeightAboveHome = 0, double homeLatitude = double.NaN, double homeLongitude = double.NaN)
         {
+            HomeLatitude = homeLatitude; HomeLongitude = homeLongitude;
             Epoch = epoch; Latitude = latitude; Longitude = longitude; AltitudeMslMeters = altitudeMsl;
             HomeAltitudeMslMeters = homeAltitudeMsl; PitchDegrees = pitch; RollDegrees = roll;
             HeadingDegrees = heading; CaptureTicks = captureTicks; Source = source;

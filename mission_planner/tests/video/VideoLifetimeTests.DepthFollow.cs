@@ -127,6 +127,19 @@ internal static partial class VideoLifetimeTests
         Check(same(TargetFollowLaw.NextYaw(350, 10, .1), 353), "Yaw must turn the short way across north");
         Check(same(TargetFollowLaw.NextYaw(10, 90, 5), 25), "A long gap must not jump more than 0.5 s of turn");
 
+        // Camera looking north with a 40 degree half view: forward passes, backward holds, sideways is cut to the cone.
+        TargetFollowLaw.LimitToView(3, 0, 0, 40, out vn, out ve);
+        Check(Math.Abs(vn - 3) < 1e-9 && Math.Abs(ve) < 1e-9, "Forward velocity inside the view must pass unchanged");
+        TargetFollowLaw.LimitToView(-5, 0, 0, 40, out vn, out ve);
+        Check(vn == 0 && ve == 0, "Backward velocity must become a hold");
+        TargetFollowLaw.LimitToView(0, 4, 0, 40, out vn, out ve);
+        Check(vn == 0 && ve == 0, "Pure sideways velocity has no forward part and must become a hold");
+        TargetFollowLaw.LimitToView(1, 5, 0, 40, out vn, out ve);
+        Check(Math.Abs(vn - 1) < 1e-9 && Math.Abs(ve - Math.Tan(40 * Math.PI / 180)) < 1e-9,
+            "Sideways part must be cut to the edge of the view");
+        TargetFollowLaw.LimitToView(0, -3, 270, 40, out vn, out ve);
+        Check(Math.Abs(vn) < 1e-9 && Math.Abs(ve + 3) < 1e-9, "The cone must follow the camera heading");
+
         var estimate = new TargetVelocityEstimate();
         long second = Stopwatch.Frequency, start = 1000 * second;
         estimate.Update(45, 0, start);

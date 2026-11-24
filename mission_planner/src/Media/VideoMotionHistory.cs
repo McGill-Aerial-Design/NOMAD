@@ -114,7 +114,7 @@ namespace NOMAD.MissionPlanner
             if (_gap != null) { return false; }
             estimate = new GroundCameraEstimate(_epoch, latitude, longitude, altitude, _home.Value.altitude / 1000.0,
                 pose.Pitch, pose.Roll, GroundProjection.Wrap(pose.Yaw + (pose.EarthYaw ? 0 : aircraftHeading)),
-                ticks, pose.Source, _groundHeight);
+                ticks, pose.Source, _groundHeight, _home.Value.latitude / 1e7, _home.Value.longitude / 1e7);
             return true;
         }
 

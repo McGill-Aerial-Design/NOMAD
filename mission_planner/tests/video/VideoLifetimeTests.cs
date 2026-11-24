@@ -70,6 +70,8 @@ internal static partial class VideoLifetimeTests
             Run("ground anchor geometry, dateline, mirrored rays and invalidation", GroundProjectionGeometry);
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);
+            Run("depth map memory, expiry, sectors, PLY and integration time", DepthMapMemory);
+            Run("steering around mapped obstacles and depth range", MapSteering);
             Run("heading ring cardinal directions and native yaw frames", HeadingReportedFrames);
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);

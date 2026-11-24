@@ -67,6 +67,8 @@
                     <TextBlock x:Name="DepthMapCaption" Text="Depth map" HorizontalAlignment="Center" />
                 </Grid>
             </Button>
+            <Button x:Name="MapButton" Content="3D map" AutomationProperties.Name="3D map"
+                    ToolTip="Open the 3D map of obstacles seen by Depth. It is kept for this aircraft and HOME until cleared." />
             <ComboBox x:Name="StandoffSelector" Width="80" AutomationProperties.Name="Follow standoff"
                       ToolTip="Horizontal distance the aircraft keeps from the tracked ground target.">
                 <ComboBoxItem Content="15 m" /><ComboBoxItem Content="30 m" /><ComboBoxItem Content="60 m" /><ComboBoxItem Content="100 m" />

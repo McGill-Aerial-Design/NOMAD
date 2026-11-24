@@ -339,19 +339,50 @@ The same SITL compared other ArduPilot-owned ways to follow a target moving at 5
 | GUIDED position targets | Smooth, 5 m/s | Flies through it |
 | GUIDED position targets with `GUID_OPTIONS` 64 and `OA_TYPE` 1 (BendyRuler) | 0.06 m/s; each new target restarts the path | Goes around it |
 
+### 3D map
+
+While **Depth** is on, NOMAD adds each obstacle scan to a 3D map of 1 m cells.
+The map uses east, north and up metres from HOME. Poses come from the autopilot and the gimbal; there is no visual SLAM.
+
+- A depth point within 30 m marks its cell as an obstacle. One hit is sufficient.
+- The ray to each point marks cells as free for 70% of its length. A depth that reads too long cannot erase an obstacle.
+- Obstacles that are not seen again for 2 minutes expire. This removes false hits and animals that moved away.
+- Scans taken while the view turns faster than 30°/s are not used. A pose error moves far points.
+- A new HOME, autopilot reboot or connection starts a new map. The map holds 400,000 cells at most.
+
+NOMAD sends remembered obstacles to ArduPilot with the live scan, in all 72 sectors.
+ArduPilot then brakes for an obstacle that the camera saw before, also when it is out of view.
+
+Click **More → 3D map** to see the map. Drag to orbit and use the wheel to zoom. Colours show height above HOME.
+**Save PLY** writes the obstacle cells as a point cloud. **Clear map** forgets every cell.
+In the wildlife scenario, `python scripts/simulation/score_map.py <map.ply> <run>/session.json` compares
+the map with the true tree and boulder positions.
+
+The map does not unlock backward or sideways flight. Its accuracy on real camera frames is not measured.
+
 ### Fly follow
 
 1. Select and verify a ground target. Click **Start tracking** so that the gimbal follows it.
 2. In Mission Planner, arm the aircraft and select GUIDED at a safe altitude.
 3. Choose a standoff (15, 30, 60 or 100 m) and click **Fly follow**.
 
-NOMAD projects the tracked aim point onto the ground with the camera pose and altitude.
+NOMAD projects the bottom centre of the tracked box onto the ground with the camera pose and altitude.
+This point is where the target touches the ground. The box centre is higher, so its ray lands behind the target.
 It sends GUIDED velocity setpoints at up to 10 Hz, at 5 m/s at most.
 The status line shows the target range, the standoff and the commanded speed.
+NOMAD moves the aircraft only forward, inside the camera view less 5° on each side.
+The camera has not seen the space behind or beside the aircraft. A backward command becomes a hold.
+When the target is closer than the standoff, the aircraft holds and keeps facing it.
+If a mapped obstacle is in the next 15 m of the path, NOMAD turns the command 10° to 60° to pass it with 3.5 m clearance.
+It uses only directions inside the camera view. If no direction is clear, the aircraft holds.
+The range is the nearer of the ground-ray range and the depth range at the centre of the tracked box.
+The status line shows both.
 The aircraft holds its altitude and turns to face the target at up to 30°/s. Bearing changes under 5° are ignored.
 The velocity closes the standoff error at 0.5 m/s per metre and adds the measured target speed.
 
 Fly follow supports ArduCopter only. It needs active gimbal tracking, a calibrated camera and fresh telemetry.
+It also needs **Depth** on, `PRX1_TYPE` = 2 and `AVOID_ENABLE` with bit 1 (proximity) set.
+NOMAD sends motion only while the last obstacle scan is less than 1 s old.
 The gimbal pose is the reported attitude (`GIMBAL_DEVICE_ATTITUDE_STATUS`) if the gimbal sends one.
 If not, NOMAD uses the requested angles, which lag a servo gimbal.
 
@@ -359,6 +390,7 @@ If not, NOMAD uses the requested angles, which lag a servo gimbal.
 |---|---|
 | Target unverified, sample older than 0.5 s or projection invalid, for up to 1 s | No new setpoint; ArduPilot keeps the last velocity |
 | Same, for more than 1 s | One zero-velocity hold, then no setpoints |
+| No obstacle scan for 1 s (Depth off, no level ground or no pose) | Zero-velocity hold; stops after 3 s without a target measurement |
 | No measured target for 3 s | Fly follow stops after one zero-velocity hold |
 | **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED |
 | Gimbal tracking paused (target searching) | Zero-velocity hold; following resumes on the same verified target |
