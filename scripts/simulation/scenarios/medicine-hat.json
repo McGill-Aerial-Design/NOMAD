@@ -2,6 +2,7 @@
   "schema": 1,
   "name": "Medicine Hat Task 1 / Iris",
   "backend": "gazebo",
+  "wsl_graphics_adapter": "NVIDIA",
   "frame": "JSON:127.0.0.1",
   "system_id": 201,
   "seed": 173,

@@ -22,6 +22,8 @@ from interactive_world import SITL_EXECUTABLES, asset_path, component
 from interactive_world import create as create_world
 from owned_processes import stop as stop_owned
 from rtp_relay import RtpRelay
+from wildlife import Herd
+from wildlife import publish as publish_herd
 
 
 def recipe(path):
@@ -403,7 +405,15 @@ def main():
         print(json.dumps(ready), flush=True)
         deadline = time.monotonic() + args.duration_seconds
         next_size_check = 0
+        herd = Herd(world["wildlife"]) if world and world.get("wildlife") else None
+        last_step, result["wildlife_rejected"] = time.monotonic(), 0
         while time.monotonic() < deadline and parent_alive():
+            if herd:
+                now = time.monotonic()
+                # A rejected update only pauses the deer for one step; it never stops the session.
+                if not publish_herd(node, "nomad_sim", herd.step(now - last_step)):
+                    result["wildlife_rejected"] += 1
+                last_step = now
             for name, child in processes:
                 if child.poll() is not None:
                     if name == "gui" and child.returncode == 0:
@@ -416,7 +426,7 @@ def main():
                 if sum(p.stat().st_size for p in run.rglob("*") if p.is_file()) > 1024**3:
                     raise RuntimeError("Session artifacts exceeded 1 GiB")
                 next_size_check = time.monotonic() + 5
-            time.sleep(0.1)
+            time.sleep(1 / 30 if herd else 0.1)
     finally:
         for name, child in reversed(processes):
             try:

@@ -92,6 +92,15 @@ NVENC needs an existing `nvh264enc` plugin/driver. Keep machine-specific adapter
 asset paths in local scenario copies. Changing physics, scenery or encoding changes
 evidence conditions; speed alone does not establish healthy autopilot timing.
 
+### Wildlife field
+
+`scenarios/wildlife.json` sets `scene` to `wildlife`. It uses the grass field, 12 trees, 10 boulders and 6 deer.
+The trees and boulders are static obstacles with collision. The deer walk at 1.1–1.6 m/s, pause and turn.
+They stay within 60 m of the spawn point and keep clear of the obstacles. The `seed` sets the layout and the walks.
+Gazebo animates only skinned actors, so the launcher moves the deer at 30 Hz with `set_pose_vector`.
+The deer have no collision. `session.json` records rejected pose updates as `wildlife_rejected`.
+The scene needs the pinned deer asset: `python3 scripts/simulation/prepare_assets.py deer`.
+
 ### Tiltrotor tricopter fixture
 
 `scenarios/tiltrotor.json` (calm) and `tiltrotor-wind.json` (steady 4 m/s from the

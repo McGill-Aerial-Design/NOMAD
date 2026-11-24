@@ -2,6 +2,7 @@
   "schema": 1,
   "name": "Gazebo grass field / Iris",
   "backend": "gazebo",
+  "wsl_graphics_adapter": "NVIDIA",
   "frame": "JSON:127.0.0.1",
   "home": [-35.362938, 149.165085, 584, 0],
   "system_id": 201,
