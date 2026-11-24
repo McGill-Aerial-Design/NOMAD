@@ -27,13 +27,29 @@ a restart. This receipt check cannot detect a camera that keeps sending frozen p
 
 ![Video controls and active input selector](images/video-page.png)
 
-The preview fills the page; payload controls are a resizable right sidebar that **Hide** collapses.
-Choose an input, press **Play** (the same button then reads **Stop**), and click or drag on the
-video to select a target. **Start tracking**
+The preview fills the page. Payload controls are a resizable right sidebar that **Hide** collapses.
+Without payloads, the sidebar starts collapsed; the **Payloads** tab opens it.
+
+The toolbar is one row of in-flight actions. It wraps only in a narrow window:
+
+| Control | Action |
+|---|---|
+| Play / Stop icon, input list | Start or stop the selected video input |
+| **Detect**, **Auto follow**, **Start tracking**, ✕ | Find, follow, track or clear a target |
+| **Depth**, **Fly follow** | Obstacle depth and aircraft follow (see below) |
+| Globe icon | Open the 3D map |
+| Full screen icon | Full screen; Escape returns |
+| **⋯** (More) | Tracking mode, detection model, **Models & classes**, depth overlay, standoff, **Measure delay**, **Snapshot**, **Save observation**, **History** |
+
+**More** opens a sheet over the video. The video does not move. Click outside the sheet to close it.
+Choose an input, press Play, and click or drag on the video to select a target. **Start tracking**
 moves the gimbal after calibration and fresh aircraft telemetry are available.
-Failed prerequisites appear below the video and remain visible as frames arrive.
-**More** reveals detection model selection, **Models & classes**, **Save observation**
-and **History**. The playback, tracking and status controls remain available in full screen.
+
+The status bar has one line for playback and one line for tracking. It shows short states, errors and
+follow warnings only. Hover over a line to see the full text and the estimate details.
+Live depth and follow values are on the buttons: hover over **Depth** or **Fly follow** to read them.
+**Depth** shows in the warning colour while it has no obstacle scan.
+The playback, tracking and status controls remain available in full screen.
 
 Network inputs accept RTSP codecs supported by the installed GStreamer decoder,
 or RTP/H.264 UDP such as `udp://@:5600`. RTSP offers TCP/UDP and a 0-5000 ms
@@ -221,7 +237,7 @@ point into a coarse search region. The amber diamond is a hint and never authori
 unseen-target steering. A contradictory unique visual match disables the prior.
 
 **Camera delay** is measured, not typed. Point the camera at a still scene, play live
-video and choose **More → Measure delay**. NOMAD tilts the gimbal 10° four times, times
+video and choose **⋯ → Measure delay**. NOMAD tilts the gimbal 10° four times, times
 the first changed frame after each command, saves the median less receiver buffering
 (0-2000 ms) to this camera and restores the gimbal angle. Settings shows the saved
 value. The hint requires bracketing telemetry history. Stale/missing data, changed
@@ -239,7 +255,7 @@ aircraft or camera data removes it.
 
 ### Save observations
 
-**More → Save observation** writes PNG + JSON to `NOMAD/observations` under the host plugin
+**⋯ → Save observation** writes PNG + JSON to `NOMAD/observations` under the host plugin
 data directory. It pairs pixels with detections, input/model/frame provenance,
 tracking state/aim and separately labeled aircraft GPS and submitted mount requests.
 Detector-assisted selection retains the original model label through model changes.
@@ -249,7 +265,7 @@ measured object position or physical mount feedback.
 ### Replace the detection model
 
 The bundled YOLOX Nano detector uses CPU inference and its 80 COCO classes, with
-vehicles selected by default. Open **More → Models & classes** on Video or **Manage**
+vehicles selected by default. Open **⋯ → Models & classes** on Video or **Manage**
 beside Detection model in Settings. Select the built-in model and **Choose classes**
 to search and tick the classes and minimum confidence it reports; **Defaults** restores
 vehicles. Its weights, labels and input size stay fixed, and the choice is shared by every
@@ -282,7 +298,7 @@ required. Other architectures need an `IVideoDetector` adapter.
 
 Fly follow moves the aircraft. It keeps a horizontal standoff from the gimbal-tracked ground target.
 Obstacle depth estimates obstacle distances from the same camera. It uses a built-in model.
-Both are on **More** on the Video page. Neither starts automatically.
+**Depth** and **Fly follow** are on the Video toolbar. Neither starts automatically.
 
 ### Depth model
 
@@ -301,9 +317,9 @@ Only points from 3 m below to 10 m above the aircraft, and 1 m to 40 m away hori
 Ground-level objects, such as the tracked target, are below the aircraft and do not count.
 
 NOMAD sends the result as `OBSTACLE_DISTANCE` in 5° body-frame sectors through the selected MP connection.
-The status line shows the nearest obstacle and its bearing from the nose.
+The **Depth** tooltip shows the nearest obstacle and its bearing from the nose.
 The scale fit needs fresh aircraft position, HOME, attitude, a gimbal pose and visible level ground.
-Without these, NOMAD sends no obstacle data.
+Without these, NOMAD sends only remembered obstacles and marks the other sectors unknown.
 
 Limits:
 
@@ -325,6 +341,10 @@ Set these parameters in Mission Planner. Reboot after `PRX1_TYPE`.
 | `AVOID_BEHAVE` | 1 | Stop, not slide |
 | `AVOID_MARGIN` | 5 m or more | Room for video delay |
 | `AVOID_ACCEL_MAX` | 1.5 m/s² | Earlier, gentler braking |
+
+With `PRX1_TYPE` = 2, ArduCopter does not arm until it gets proximity data (`PreArm: PRX1: No Data`).
+Turn on **Depth** before you arm. On the ground, depth cannot scale, so NOMAD sends remembered obstacles
+and marks the other sectors unknown. Unknown is not clear: ArduPilot does not use those sectors.
 
 ArduCopter applies this simple avoidance to GUIDED velocity setpoints. It does not apply it in FOLLOW mode.
 In Mission Planner's bundled ArduCopter 4.8.0 SITL with these values, a 3 m/s setpoint stopped 2.8 m short
@@ -353,10 +373,24 @@ The map uses east, north and up metres from HOME. Poses come from the autopilot 
 NOMAD sends remembered obstacles to ArduPilot with the live scan, in all 72 sectors.
 ArduPilot then brakes for an obstacle that the camera saw before, also when it is out of view.
 
-Click **More → 3D map** to see the map. Drag to orbit and use the wheel to zoom. Colours show height above HOME.
-**Save PLY** writes the obstacle cells as a point cloud. **Clear map** forgets every cell.
+Click the globe icon to open the 3D map. The aircraft, its trail and its camera view move live.
+
+| View | Shows |
+|---|---|
+| **Orbit** | The scene around the aircraft. Drag to turn and use the wheel to zoom. |
+| **Camera view** | The map from the gimbal camera pose, with the camera field of view |
+
+- **Obstacles**: the cells that ArduPilot gets. Colours show height above HOME.
+- **Splats**: coloured surface points. Each depth cell gives one soft disc with the mean video colour of that cell.
+  The discs merge in 0.5 m cells. They use the same pose and turn filter as the map.
+  With splats on, obstacle cells below 1.5 m are hidden and the rest are drawn small.
+- **Save obstacles** and **Save splats** write PLY point clouds. **Clear** forgets the map, splats and trail.
+
+The splats are projected depth points, not trained 3D Gaussian splatting. Trained splatting needs minutes of
+offline fitting for each minute of video. The splats are for viewing only. Fly follow and ArduPilot do not use them.
+
 In the wildlife scenario, `python scripts/simulation/score_map.py <map.ply> <run>/session.json` compares
-the map with the true tree and boulder positions.
+the saved obstacle map with the true tree and boulder positions.
 
 The map does not unlock backward or sideways flight. Its accuracy on real camera frames is not measured.
 
@@ -369,14 +403,14 @@ The map does not unlock backward or sideways flight. Its accuracy on real camera
 NOMAD projects the bottom centre of the tracked box onto the ground with the camera pose and altitude.
 This point is where the target touches the ground. The box centre is higher, so its ray lands behind the target.
 It sends GUIDED velocity setpoints at up to 10 Hz, at 5 m/s at most.
-The status line shows the target range, the standoff and the commanded speed.
+The **Fly follow** tooltip shows the target range, the standoff and the commanded speed.
 NOMAD moves the aircraft only forward, inside the camera view less 5° on each side.
 The camera has not seen the space behind or beside the aircraft. A backward command becomes a hold.
 When the target is closer than the standoff, the aircraft holds and keeps facing it.
 If a mapped obstacle is in the next 15 m of the path, NOMAD turns the command 10° to 60° to pass it with 3.5 m clearance.
 It uses only directions inside the camera view. If no direction is clear, the aircraft holds.
 The range is the nearer of the ground-ray range and the depth range at the centre of the tracked box.
-The status line shows both.
+The **Fly follow** tooltip shows both. A hold or a stop also shows its reason in the status bar.
 The aircraft holds its altitude and turns to face the target at up to 30°/s. Bearing changes under 5° are ignored.
 The velocity closes the standoff error at 0.5 m/s per metre and adds the measured target speed.
 

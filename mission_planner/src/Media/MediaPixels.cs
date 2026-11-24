@@ -84,6 +84,42 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        // Mean ARGB colour of each cell of a columns x rows grid over the image, from 4 x 4 samples per cell.
+        // Reads owned pixels directly, so it never takes the GDI+ lock that the display holds.
+        internal static int[] CellColours(Bitmap image, int columns, int rows)
+        {
+            if (image.Tag is Pixels pixels)
+            { return SampleCells(pixels.Pointer, pixels.Width * 4, pixels.Width, pixels.Height, columns, rows); }
+            var bits = image.LockBits(new Rectangle(0, 0, image.Width, image.Height), ImageLockMode.ReadOnly,
+                PixelFormat.Format32bppArgb);
+            try { return SampleCells(bits.Scan0, bits.Stride, image.Width, image.Height, columns, rows); }
+            finally { image.UnlockBits(bits); }
+        }
+
+        private static unsafe int[] SampleCells(IntPtr scan0, int stride, int width, int height, int columns, int rows)
+        {
+            const int Samples = 4;
+            var colours = new int[columns * rows];
+            byte* origin = (byte*)scan0;
+            for (int cell = 0; cell < colours.Length; cell++)
+            {
+                int red = 0, green = 0, blue = 0;
+                for (int sy = 0; sy < Samples; sy++)
+                {
+                    int y = Math.Min(height - 1, (int)((cell / columns + (sy + .5) / Samples) * height / rows));
+                    for (int sx = 0; sx < Samples; sx++)
+                    {
+                        int x = Math.Min(width - 1, (int)((cell % columns + (sx + .5) / Samples) * width / columns));
+                        byte* pixel = origin + (long)y * stride + x * 4;
+                        blue += pixel[0]; green += pixel[1]; red += pixel[2];
+                    }
+                }
+                const int Count = Samples * Samples;
+                colours[cell] = unchecked((int)0xFF000000) | (red / Count << 16) | (green / Count << 8) | blue / Count;
+            }
+            return colours;
+        }
+
         internal static long ReceivedTicks(Bitmap image) => (image.Tag as Pixels)?.Ticks ?? 0;
         internal static Bitmap Clone(Bitmap image)
         {

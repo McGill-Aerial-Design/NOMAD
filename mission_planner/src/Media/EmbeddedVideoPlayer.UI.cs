@@ -19,7 +19,7 @@ namespace NOMAD.MissionPlanner
     {
         internal ElementHost Toolbar { get; private set; }
         internal VideoToolbarView VideoControls { get; private set; }
-        internal System.Windows.Controls.WrapPanel VisionOptions => VideoControls.OptionsRow;
+        internal System.Windows.Controls.Primitives.Popup VisionOptions => VideoControls.OptionsRow;
         private ElementHost _statusPanel;
 
         private void InitializeUI()

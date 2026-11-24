@@ -190,6 +190,8 @@ namespace NOMAD.MissionPlanner
         internal string Status { get; private set; } = "Follow off";
         // Stopwatch time of the last obstacle scan sent to ArduPilot; without a fresh one NOMAD only holds.
         internal long ObstacleTicks { get; set; }
+        // Why the latest depth frame gave no obstacle scan; null after a good scan.
+        internal string ObstacleGap { get; set; }
         // Remembered obstacles; null when no map is kept.
         internal DepthMap Map { get; set; }
 
@@ -232,10 +234,11 @@ namespace NOMAD.MissionPlanner
             long now = Stopwatch.GetTimestamp();
             if (Seconds(now - ObstacleTicks) > MaximumObstacleAge)
             {
+                string why = ObstacleGap ?? "no depth frame";
                 if (Seconds(now - _lastSeen) > LostSeconds)
-                { Stop("Follow stopped: no obstacle data for 3 s; holding."); return; }
+                { Stop("Follow stopped: no obstacle scan for 3 s (" + why + "); holding."); return; }
                 if (!_holding) { Send(target, 0, 0, null); _holding = true; }
-                Status = "Follow holding: no fresh obstacle scan. Keep Depth on with level ground in view.";
+                Status = "Follow holding: no fresh obstacle scan (" + why + ").";
                 return;
             }
             bool fresh = verified && contact.HasValue && camera != null && sampleAgeSeconds >= 0 &&

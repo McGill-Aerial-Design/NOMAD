@@ -104,4 +104,39 @@ internal static partial class VideoLifetimeTests
         Check(Math.Abs(TargetFollowLaw.Range(45, 0, latitude, longitude) - 25) < 1e-6 && longitude == 0,
             "The depth range must move the target along the line of sight");
     }
+    // Splat view: colours follow their voxels, a new epoch starts over, and billboards are drawn far to near.
+    private static void SplatViewGeometry()
+    {
+        var cloud = new SplatCloud();
+        var epoch = new object();
+        var scene = PoleScene();
+        var colours = scene.Select(p => p[2] < 5 ? unchecked((int)0xFFFF0000) : unchecked((int)0xFF00FF00)).ToArray();
+        cloud.Add(MapCamera(epoch, 0), PointScan(scene), colours, .04);
+        Check(cloud.Count > 0 && cloud.Count <= scene.Count, "Splats were not added");
+        var pole = cloud.Snapshot().Where(p => Math.Abs(p.North - 20.2) < 1 && p.Up > 8).ToList();
+        Check(pole.Count > 0 && pole.All(p => p.Red > 250 && p.Green < 5), "Pole splats lost their colour");
+        int version = cloud.Version, count = cloud.Count;
+        cloud.Add(MapCamera(epoch, 0), PointScan(scene), colours, .04);
+        Check(cloud.Count == count && cloud.Version != version, "The same view must merge into the same voxels");
+        cloud.Add(MapCamera(new object(), 0), PointScan(scene.Take(2).ToList()), colours.Take(2).ToArray(), .04);
+        Check(cloud.Count <= 2, "A new HOME or link epoch must clear the splats");
+        int before = cloud.Count;
+        cloud.Add(MapCamera(epoch, 0), PointScan(scene), colours.Take(3).ToArray(), .04);
+        Check(cloud.Count == before, "Colours that do not match the scan must be refused");
+
+        Check((MapViewer.Direction(90, 0) - new System.Windows.Media.Media3D.Vector3D(1, 0, 0)).Length < 1e-9 &&
+            (MapViewer.Direction(0, 0) - new System.Windows.Media.Media3D.Vector3D(0, 0, -1)).Length < 1e-9 &&
+            Math.Abs(MapViewer.Direction(0, 90).Y - 1) < 1e-9, "Map directions must be east, north and up");
+        var splats = new[] { 10.0, 40.0, 25.0 }.Select(north => new SplatCloud.Splat
+            { North = (float)north, Up = 0, Size = 1, Red = 200, Weight = 1 }).ToArray();
+        var model = MapViewer.Splats(splats, new System.Windows.Media.Media3D.Point3D(0, 0, 0),
+            MapViewer.Direction(0, 0));
+        var mesh = (System.Windows.Media.Media3D.MeshGeometry3D)model.Geometry;
+        Check(mesh.Positions.Count == 12 && mesh.TriangleIndices.Count == 18, "Each splat must be one quad");
+        Check(-mesh.Positions[0].Z > 39 && -mesh.Positions[4].Z > 24 && -mesh.Positions[8].Z < 11,
+            "Splats must be drawn far to near so soft edges blend");
+        var behind = MapViewer.Splats(splats, new System.Windows.Media.Media3D.Point3D(0, 0, 0), MapViewer.Direction(180, 0));
+        Check(((System.Windows.Media.Media3D.MeshGeometry3D)behind.Geometry).Positions.Count == 0,
+            "Splats behind the view must not be drawn");
+    }
 }

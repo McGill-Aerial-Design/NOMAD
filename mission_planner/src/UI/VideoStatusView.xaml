@@ -7,10 +7,10 @@
              UseLayoutRounding="True" VerticalAlignment="Top">
     <Grid Margin="10,7">
         <Grid.ColumnDefinitions><ColumnDefinition Width="2*" /><ColumnDefinition Width="3*" /></Grid.ColumnDefinitions>
-        <TextBlock x:Name="PlaybackStatus" Text="Ready - Click Play" TextWrapping="Wrap" Margin="0,0,12,0"
+        <TextBlock x:Name="PlaybackStatus" Text="Ready - Click Play" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"
                    Foreground="{x:Static local:WpfTheme.SecondaryText}" VerticalAlignment="Center"
                    AutomationProperties.Name="Playback status" />
-        <TextBlock x:Name="TrackingStatus" Grid.Column="1" TextWrapping="Wrap" TextAlignment="Right"
+        <TextBlock x:Name="TrackingStatus" Grid.Column="1" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" TextAlignment="Right"
                    Foreground="{x:Static local:WpfTheme.Text}" VerticalAlignment="Center"
                    AutomationProperties.Name="Tracking status" />
     </Grid>

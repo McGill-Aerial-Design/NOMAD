@@ -83,7 +83,7 @@ namespace NOMAD.MissionPlanner
         {
             if (VideoControls == null) { return; }
             bool playing = _playbackRequested;
-            VideoControls.PlayCaption.Text = playing ? "■ Stop" : "▶ Play";
+            VideoControls.PlayCaption.Text = playing ? "\uE71A" : "\uE768"; // Segoe MDL2 Stop / Play
             System.Windows.Automation.AutomationProperties.SetName(VideoControls.PlayButton, playing ? "Stop" : "Play");
             VideoControls.PlayButton.ToolTip = playing ? "Stop video and automatic tracking." : "Play the selected video input.";
         }

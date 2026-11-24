@@ -92,13 +92,14 @@ namespace NOMAD.MissionPlanner
             };
             VideoControls.SaveButton.Click += async (sender, args) => await SaveObservationAsync();
             VideoControls.HistoryButton.Click += ShowTrackingHistory;
-            VideoControls.MoreButton.Click += (sender, args) =>
-            {
-                bool expand = VisionOptions.Visibility != System.Windows.Visibility.Visible;
-                VisionOptions.Visibility = expand ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
-                VideoControls.MoreButton.Content = expand ? "Less ▴" : "More ▾";
-                PerformLayout();
-            };
+            // The sheet closes itself on an outside click; that click must not reopen it at once.
+            long closedTicks = 0;
+            VisionOptions.Closed += (sender, args) => closedTicks = Stopwatch.GetTimestamp();
+            VideoControls.MoreButton.Click += (sender, args) => VisionOptions.IsOpen = !VisionOptions.IsOpen &&
+                (Stopwatch.GetTimestamp() - closedTicks) / (double)Stopwatch.Frequency > .3;
+            foreach (var action in new[] { VideoControls.MeasureDelayButton, VideoControls.SaveButton, VideoControls.SnapshotButton,
+                VideoControls.HistoryButton, VideoControls.ManageModelsButton })
+            { action.Click += (sender, args) => VisionOptions.IsOpen = false; }
             InitializeDepth();
             UpdateVisionStatus();
         }
@@ -280,7 +281,8 @@ namespace NOMAD.MissionPlanner
             { menu.Items.Add(new System.Windows.Controls.MenuItem
                 { Header = item.Utc.ToString("HH:mm:ss") + " UTC  " + item.Reason }); }
             if (events.Length == 0) { menu.Items.Add(new System.Windows.Controls.MenuItem { Header = "No tracking events" }); }
-            menu.PlacementTarget = (System.Windows.UIElement)sender;
+            // The History button sits in the More sheet, which closes on the click: anchor to More instead.
+            menu.PlacementTarget = VideoControls.MoreButton;
             menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
             menu.IsOpen = true;
         }
@@ -499,8 +501,11 @@ namespace NOMAD.MissionPlanner
             string detail = TrackingStatus + (error == null ? "" : " | " + error) +
                 MotionEstimateDetail() +
                 (!_input.TrackingCalibrated ? " | Calibration: Settings → Video" : "");
-            _lblStatus.ToolTip = detail;
-            _lblVisionStatus.ToolTip = detail;
+            // A flight warning outranks tracking guidance; the bar shows one short line and the tooltip has it all.
+            string flight = DepthFollowStatus();
+            if (flight != null && _trackingFeedback == null) { _lblVisionStatus.Text = flight; }
+            _lblStatus.ToolTip = _lblStatus.Text + "\n" + detail;
+            _lblVisionStatus.ToolTip = _lblVisionStatus.Text + "\n" + detail.Replace(" | ", "\n");
             _detectButton.Content = _session.DetectionLoading ? "Loading…" : _session.DetectionEnabled ? "Detect on" : "Detect";
             VideoControls.AutoFollowCaption.Text = _autoFollow ? "Auto follow on" : "Auto follow";
             AutomationProperties.SetName(VideoControls.AutoFollowButton, VideoControls.AutoFollowCaption.Text);
@@ -512,8 +517,6 @@ namespace NOMAD.MissionPlanner
             _trackButton.ToolTip = IsTracking ? "Stop automatic gimbal tracking." :
                 "Follow the verified selection with the gimbal.";
             _clearAreaButton.IsEnabled = SelectedRegion.HasValue;
-            string flight = DepthFollowStatus();
-            if (flight.Length > 0) { _lblVisionStatus.Text += " · " + flight; }
         }
 
         private void PaintDetections(PictureBox box, Graphics graphics)

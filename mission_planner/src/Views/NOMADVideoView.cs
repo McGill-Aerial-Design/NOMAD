@@ -31,7 +31,7 @@ namespace NOMAD.MissionPlanner
             InitializeUI();
         }
 
-        private const int SidebarWidth = 340;
+        private const int SidebarWidth = 300;
         private SplitContainer _split;
         private Control _sidebarTab;
 
@@ -80,6 +80,8 @@ namespace NOMAD.MissionPlanner
             Controls.Add(tabHost);
             _split.HandleCreated += (sender, args) => _split.SplitterDistance =
                 Math.Max(_split.Panel1MinSize, _split.Width - SidebarWidth - _split.SplitterWidth);
+            // No payloads: the video gets the width; the side tab still opens the hint.
+            if (_config.ActuatorDefinitions == null || _config.ActuatorDefinitions.Count == 0) { ShowSidebar(false); }
         }
 
         private Control SidebarHeader()

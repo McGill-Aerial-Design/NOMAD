@@ -20,8 +20,8 @@ namespace NOMAD.MissionPlanner
         private bool _showDepthMap;
         private long _lastFollowSampleTicks, _flyFollowRevision, _lastScanTicks;
         private System.Drawing.Size _lastScanSize;
-        private GroundCameraEstimate _lastScanCamera;
         private readonly DepthMap _map = new DepthMap();
+        private readonly SplatCloud _splats = new SplatCloud();
         private MapViewer _mapViewer;
 
         private void InitializeDepth()
@@ -115,16 +115,27 @@ namespace NOMAD.MissionPlanner
                 DepthObstacles.Scan(depth.Grid, MediaWorkerDepth.Columns, MediaWorkerDepth.Rows, depth.ImageSize,
                     _input, camera, camera.HeadingDegrees + motion.Heading.RelativeDegrees, out scan);
             _lastScan = scan;
-            if (scan == null) { return; }
             long now = Stopwatch.GetTimestamp();
-            _lastScanTicks = now; _lastScanSize = depth.ImageSize; _lastScanCamera = camera;
-            if (_flightFollow != null) { _flightFollow.ObstacleTicks = now; }
             double seconds = now / (double)Stopwatch.Frequency;
-            _map.Integrate(camera, scan, seconds);
+            if (_flightFollow != null) { _flightFollow.ObstacleGap = _depthRefusal; }
+            // Without a live scan, NOMAD still sends remembered obstacles and marks the other sectors unknown (not
+            // clear). ArduPilot's proximity then stays healthy, so it can arm on the ground, where depth cannot scale.
+            var distances = Enumerable.Repeat(DepthObstacleScan.NoObstacle, DepthObstacleScan.Sectors).ToArray();
+            if (scan != null)
+            {
+                _lastScanTicks = now; _lastScanSize = depth.ImageSize;
+                if (_flightFollow != null) { _flightFollow.ObstacleTicks = now; }
+                // Splats use the map's turn filter: a fast turn smears colour as much as it moves obstacles.
+                if (_map.Integrate(camera, scan, seconds) && depth.Colours != null)
+                {
+                    _splats.Add(camera, scan, depth.Colours,
+                        _input.HorizontalFovDeg * Math.PI / 180 / MediaWorkerDepth.Columns);
+                }
+                distances = scan.DistancesCm;
+            }
             // Remembered obstacles join the live scan, so ArduPilot still brakes for what left the camera view.
-            var distances = scan.DistancesCm;
-            if (_map.TryLocal(camera.Latitude, camera.Longitude, camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters,
-                out double east, out double north, out double up))
+            if (camera != null && motion?.Heading != null && _map.TryLocal(camera.Latitude, camera.Longitude,
+                camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters, out double east, out double north, out double up))
             {
                 var near = _map.Near(east, north, up, DepthObstacles.MaximumRangeMeters,
                     DepthObstacles.BelowClearanceMeters, DepthObstacles.AboveBandMeters, seconds);
@@ -154,36 +165,63 @@ namespace NOMAD.MissionPlanner
         {
             if (_mapViewer == null || _mapViewer.IsDisposed)
             {
-                _mapViewer = new MapViewer(_map, () =>
-                {
-                    var camera = _lastScanCamera;
-                    if (camera == null || !_map.TryLocal(camera.Latitude, camera.Longitude,
-                        camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters, out double east, out double north,
-                        out double up)) { return null; }
-                    return new System.Windows.Media.Media3D.Point3D(east, up, -north);
-                });
+                _mapViewer = new MapViewer(_map, _splats, LivePose);
                 _mapViewer.Show(FindForm());
             }
             else { _mapViewer.Activate(); }
         }
 
+        // Aircraft and camera pose of the frame on screen, in the map frame; null when that frame has none.
+        private MapPose LivePose()
+        {
+            var frame = _displayedVideoFrame;
+            var motion = frame?.Fresh == true && frame.Motion?.IsCurrent == true ? frame.Motion : null;
+            var camera = motion?.Camera ?? motion?.Ground;
+            if (camera == null || !DepthMap.TryLocal(camera, out double east, out double north, out double up))
+            { return null; }
+            double heading = camera.HeadingDegrees + (motion.Heading?.RelativeDegrees ?? 0);
+            return new MapPose(east, north, up, heading, camera.HeadingDegrees, camera.PitchDegrees,
+                _input.HorizontalFovDeg);
+        }
+
+        private const string DepthHelp = "Estimate obstacle distances from this camera with the built-in depth model " +
+            "and send them to ArduPilot proximity.";
+        private const string FlyFollowHelp = "Fly the aircraft to keep the standoff from the gimbal-tracked ground " +
+            "target. Arm and select GUIDED in Mission Planner first; any mode change or loss stops it.";
+
+        // Live depth and follow detail goes to the button captions, colours and tooltips. Only a warning or a
+        // stop reason returns here, for the one-line status bar; null when there is nothing to warn about.
         private string DepthFollowStatus()
         {
-            string depth = !_session.DepthEnabled ? _session.DepthStatus :
-                _lastScan == null ? (_session.DepthStatus ?? "Depth") + " · no obstacle scan: " +
-                    (_depthRefusal ?? "waiting for the first depth frame") :
-                double.IsInfinity(_lastScan.NearestMeters) ? "Depth: clear within " + DepthObstacles.MaximumRangeMeters + " m" :
-                "Depth: obstacle " + _lastScan.NearestMeters.ToString("0") + " m at " +
-                    _lastScan.NearestBodyBearingDegrees.ToString("0") + "°";
-            string follow = _flightFollow?.Active == true || _flightFollow?.Status != "Follow off" ? _flightFollow?.Status : null;
-            VideoControls.DepthCaption.Text = _session.DepthEnabled ? "Depth on" : "Depth";
+            bool depthOn = _session.DepthEnabled, scanning = depthOn && _lastScan != null;
+            string depth = !depthOn ? _session.DepthStatus :
+                _lastScan == null ? "No obstacle scan: " + (_depthRefusal ?? "waiting for the first depth frame") :
+                double.IsInfinity(_lastScan.NearestMeters) ? "Clear within " + DepthObstacles.MaximumRangeMeters + " m" :
+                "Obstacle " + _lastScan.NearestMeters.ToString("0") + " m at " +
+                    _lastScan.NearestBodyBearingDegrees.ToString("0") + "° from the nose";
+            VideoControls.DepthCaption.Text = depthOn ? "Depth on" : "Depth";
+            VideoControls.DepthButton.Foreground = depthOn && !scanning ? WpfTheme.Warning : WpfTheme.Text;
+            VideoControls.DepthButton.ToolTip = depth == null ? DepthHelp : depth + "\n\n" + DepthHelp;
             AutomationProperties.SetName(VideoControls.DepthButton, VideoControls.DepthCaption.Text);
-            VideoControls.DepthMapCaption.Text = _showDepthMap ? "Hide depth map" : "Depth map";
+            VideoControls.DepthMapCaption.Text = _showDepthMap ? "Hide depth overlay" : "Depth overlay";
             AutomationProperties.SetName(VideoControls.DepthMapButton, VideoControls.DepthMapCaption.Text);
-            VideoControls.FlyFollowCaption.Text = _flightFollow?.Active == true ? "Stop fly follow" : "Fly follow";
+            bool following = _flightFollow?.Active == true;
+            string follow = _flightFollow?.Status;
+            VideoControls.FlyFollowCaption.Text = following ? "Stop fly follow" : "Fly follow";
+            VideoControls.FlyFollowButton.Foreground = following ? WpfTheme.Accent : WpfTheme.Text;
+            VideoControls.FlyFollowButton.ToolTip = following ? follow + "\n\n" + FlyFollowHelp : FlyFollowHelp;
             AutomationProperties.SetName(VideoControls.FlyFollowButton, VideoControls.FlyFollowCaption.Text);
-            return string.Join(" · ", new[] { follow, depth }.Where(text => !string.IsNullOrEmpty(text)));
+            // A failed depth model and every follow hold or stop are warnings; normal following is not.
+            if (!depthOn && depth != null && depth.StartsWith("Depth off", StringComparison.Ordinal)) { return depth; }
+            if (follow != _shownFollowStatus) { _shownFollowStatus = follow; _followStatusTicks = Stopwatch.GetTimestamp(); }
+            bool recent = (Stopwatch.GetTimestamp() - _followStatusTicks) / (double)Stopwatch.Frequency < 10;
+            if (follow == null || follow == "Follow off" || (following && follow.StartsWith("Following", StringComparison.Ordinal)) ||
+                (!following && !recent)) { return null; }
+            return follow;
         }
+
+        private string _shownFollowStatus;
+        private long _followStatusTicks;
 
         // Relative depth as a heatmap over the image: red is near, blue is far. Each frame is normalized on its own.
         private void PaintDepthMap(PictureBox box, Graphics graphics)

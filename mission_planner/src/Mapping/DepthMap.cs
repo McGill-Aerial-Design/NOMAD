@@ -44,11 +44,28 @@ namespace NOMAD.MissionPlanner
         {
             east = north = up = 0;
             if (_epoch == null) { return false; }
-            north = (latitude - _homeLatitude) * Radians * EarthRadiusMeters;
-            east = GroundProjection.Wrap(longitude - _homeLongitude) * Radians * EarthRadiusMeters *
-                Math.Cos(_homeLatitude * Radians);
+            Local(latitude, longitude, _homeLatitude, _homeLongitude, out east, out north);
             up = altitudeAboveHome;
             return true;
+        }
+
+        // The camera's ENU position from its own HOME; the same frame as the map for the same epoch.
+        internal static bool TryLocal(GroundCameraEstimate camera, out double east, out double north, out double up)
+        {
+            east = north = up = 0;
+            if (camera == null || !GroundProjection.Finite(camera.HomeLatitude) ||
+                !GroundProjection.Finite(camera.HomeLongitude)) { return false; }
+            Local(camera.Latitude, camera.Longitude, camera.HomeLatitude, camera.HomeLongitude, out east, out north);
+            up = camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters;
+            return GroundProjection.Finite(east) && GroundProjection.Finite(north) && GroundProjection.Finite(up);
+        }
+
+        private static void Local(double latitude, double longitude, double homeLatitude, double homeLongitude,
+            out double east, out double north)
+        {
+            north = (latitude - homeLatitude) * Radians * EarthRadiusMeters;
+            east = GroundProjection.Wrap(longitude - homeLongitude) * Radians * EarthRadiusMeters *
+                Math.Cos(homeLatitude * Radians);
         }
 
         // Adds one metric depth scan taken from camera. Returns false when it was skipped.
@@ -167,10 +184,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // 21 bits per axis: +/-1 km horizontally and vertically at 1 m.
-        private static long Key(double east, double north, double up)
+        internal static long Key(double east, double north, double up, double cell = CellMeters)
         {
-            long x = (long)Math.Floor(east / CellMeters) + (1 << 20), y = (long)Math.Floor(north / CellMeters) + (1 << 20);
-            long z = (long)Math.Floor(up / CellMeters) + (1 << 20);
+            long x = (long)Math.Floor(east / cell) + (1 << 20), y = (long)Math.Floor(north / cell) + (1 << 20);
+            long z = (long)Math.Floor(up / cell) + (1 << 20);
             const long Mask = (1 << 21) - 1;
             return ((x & Mask) << 42) | ((y & Mask) << 21) | (z & Mask);
         }

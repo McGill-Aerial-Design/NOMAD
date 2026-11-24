@@ -56,6 +56,7 @@ internal static partial class VideoLifetimeTests
             Run("camera close joins before reopen, source generations fence late pixels and networks stay separate",
                 SharedCameraClosingAndSourceChange);
             Run("playback controls attached", PlaybackControlsAttached);
+            Run("video options open in an overlay sheet", VideoOptionsSheet);
             Run("WPF video actions preserve native playback, host DPI and fullscreen keyboard input", WpfVideoActions);
             Run("video status footer keeps playback and tracking readable at every size", VideoStatusFooterLayout);
             Run("tracking refusal stays visible after fresh video", TrackingFailureFeedback);
@@ -72,6 +73,7 @@ internal static partial class VideoLifetimeTests
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);
             Run("depth map memory, expiry, sectors, PLY and integration time", DepthMapMemory);
             Run("steering around mapped obstacles and depth range", MapSteering);
+            Run("splat view colours, epochs and draw order", SplatViewGeometry);
             Run("heading ring cardinal directions and native yaw frames", HeadingReportedFrames);
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);

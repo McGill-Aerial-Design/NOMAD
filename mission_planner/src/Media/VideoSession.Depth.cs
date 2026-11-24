@@ -13,10 +13,16 @@ namespace NOMAD.MissionPlanner
         internal long Generation { get; }
         internal long ReceivedTicks { get; }
         internal VideoMotionSnapshot Motion { get; }
+        // Mean frame colour per depth cell, for the 3D map's splat view.
+        internal int[] Colours { get; }
         internal double AgeSeconds =>
             (System.Diagnostics.Stopwatch.GetTimestamp() - ReceivedTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
-        internal VideoDepthSample(float[] grid, Size image, long generation, long received, VideoMotionSnapshot motion)
-        { Grid = grid; ImageSize = image; Generation = generation; ReceivedTicks = received; Motion = motion; }
+        internal VideoDepthSample(float[] grid, Size image, long generation, long received, VideoMotionSnapshot motion,
+            int[] colours = null)
+        {
+            Grid = grid; ImageSize = image; Generation = generation; ReceivedTicks = received; Motion = motion;
+            Colours = colours;
+        }
     }
 
     internal sealed partial class VideoSession
@@ -67,11 +73,12 @@ namespace NOMAD.MissionPlanner
                         Status(revision, "Depth: " + _depth.Identity);
                     }
                     var grid = _depth.Estimate(frame.Image, _token);
+                    var colours = MediaPixels.CellColours(frame.Image, MediaWorkerDepth.Columns, MediaWorkerDepth.Rows);
                     lock (_owner._gate)
                     {
                         if (revision != _owner._depthRevision || generation != _owner._generation) { return; }
                         _owner._pendingDepth = new VideoDepthSample(grid, frame.Image.Size, generation,
-                            frame.ReceivedTicks, frame.Motion);
+                            frame.ReceivedTicks, frame.Motion, colours);
                     }
                 }
                 catch (OperationCanceledException) { throw; }

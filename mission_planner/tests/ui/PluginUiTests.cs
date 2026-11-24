@@ -57,6 +57,7 @@ internal static class PluginUiTests
         SameViewNavigation(directory);
         VideoSourceCalibration(directory);
         ModelCatalogNavigation(directory);
+        MapViewerRender(directory);
         var padded = new System.Windows.Controls.Grid { Margin = new System.Windows.Thickness(12) };
         using (var bridge = WpfUi.Host(padded))
         { Check(padded.Margin == new System.Windows.Thickness(12), "The native bridge removed the WPF page padding."); }
@@ -564,6 +565,65 @@ internal static class PluginUiTests
         Capture(settings, directory, "camera-calibration-review-150.png", settings.Size);
     }
 
+    // A synthetic field seen from 15 m: grass with a dirt track, five trees and two boulders.
+    private static void MapViewerRender(string directory)
+    {
+        var epoch = new object();
+        var camera = new GroundCameraEstimate(epoch, 45, 0, 115, 100, -25, 0, 0, 1, "synthetic", 0, 45, 0);
+        var points = new List<double[]>(); var colours = new List<int>();
+        var random = new Random(7);
+        void Add(double north, double east, double up, int red, int green, int blue)
+        {
+            int noise = random.Next(-18, 18);
+            points.Add(new[] { north, east, 15 - up });
+            colours.Add(unchecked((int)0xFF000000) | Math.Max(0, Math.Min(255, red + noise)) << 16 |
+                Math.Max(0, Math.Min(255, green + noise)) << 8 | Math.Max(0, Math.Min(255, blue + noise)));
+        }
+        for (double north = 4; north <= 60; north += .7)
+        {
+            for (double east = -25; east <= 25; east += .7)
+            {
+                bool track = Math.Abs(east - (.3 * north - 5)) < 1.6;
+                if (track) { Add(north, east, 0, 150, 120, 80); } else { Add(north, east, 0, 70, 130, 55); }
+            }
+        }
+        foreach (var tree in new[] { (20.0, -8.0), (32.0, 6.0), (45.0, -3.0), (28.0, 15.0), (52.0, 12.0) })
+        {
+            for (double up = 0; up < 4; up += .4)
+            { for (double a = 0; a < 6.3; a += .8) { Add(tree.Item1 + .4 * Math.Cos(a), tree.Item2 + .4 * Math.Sin(a), up, 95, 70, 45); } }
+            for (double a = 0; a < 6.3; a += .35)
+            {
+                for (double b = -1.4; b <= 1.4; b += .35)
+                { Add(tree.Item1 + 3 * Math.Cos(b) * Math.Cos(a), tree.Item2 + 3 * Math.Cos(b) * Math.Sin(a), 6.5 + 3 * Math.Sin(b), 35, 95, 40); }
+            }
+        }
+        foreach (var rock in new[] { (15.0, 5.0), (38.0, -14.0) })
+        {
+            for (double a = 0; a < 6.3; a += .4)
+            {
+                for (double b = 0; b <= 1.5; b += .3)
+                { Add(rock.Item1 + 1.5 * Math.Cos(b) * Math.Cos(a), rock.Item2 + 1.5 * Math.Cos(b) * Math.Sin(a), 1.5 * Math.Sin(b), 128, 126, 120); }
+            }
+        }
+        double[] norths = new double[points.Count], easts = new double[points.Count], downs = new double[points.Count];
+        for (int index = 0; index < points.Count; index++)
+        { norths[index] = points[index][0]; easts[index] = points[index][1]; downs[index] = points[index][2]; }
+        var scan = new DepthObstacleScan(new ushort[DepthObstacleScan.Sectors], double.PositiveInfinity, 0, 0,
+            norths, easts, downs);
+        var map = new DepthMap(); var splats = new SplatCloud();
+        double now = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+        Check(map.Integrate(camera, scan, now), "Synthetic map scan was refused.");
+        splats.Add(camera, scan, colours.ToArray(), .035);
+        var pose = new MapPose(0, 0, 15, 10, 0, -25, 80);
+        var viewer = new MapViewer(map, splats, () => pose);
+        viewer.RefreshView();
+        Capture(viewer, directory, "map-orbit.png", new Size(1000, 700));
+        viewer = new MapViewer(map, splats, () => pose);
+        ((System.Windows.Controls.ComboBox)typeof(MapViewer).GetField("_mode", Hidden).GetValue(viewer)).SelectedIndex = 1;
+        viewer.RefreshView();
+        Capture(viewer, directory, "map-camera-view.png", new Size(1000, 700));
+    }
+
     private static void ModelCatalogNavigation(string directory)
     {
         var config = new NOMADConfig();
@@ -582,6 +642,17 @@ internal static class PluginUiTests
         { Application.DoEvents(); Thread.Sleep(1); }
         Check(models.IsEnabled && models.SelectedItem != null, "Camera switch left model selection unavailable.");
         host.Player.VideoControls.MoreButton.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        // The sheet is a popup window that Capture cannot see: render it on its own.
+        var sheet = (System.Windows.FrameworkElement)host.Player.VisionOptions.Child;
+        sheet.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        sheet.Arrange(new System.Windows.Rect(sheet.DesiredSize));
+        var image = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(sheet.DesiredSize.Width),
+            (int)Math.Ceiling(sheet.DesiredSize.Height), 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        image.Render(sheet);
+        var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+        using (var file = File.Create(Path.Combine(directory, "video-options-sheet.png"))) { png.Save(file); }
+        host.Player.VisionOptions.IsOpen = false;
         Capture(host, directory, "model-catalog-camera-switch.png", new Size(900, 600));
         Capture(host, directory, "model-catalog-camera-switch-narrow.png", new Size(380, 600));
     }

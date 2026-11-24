@@ -106,10 +106,10 @@ namespace NOMAD.MissionPlanner
             _gap = !_freshGround || !_home.HasValue ? "no 3D GPS fix, position or HOME" :
                 !Current() ? "aircraft link changed" :
                 !QueryTicks(frameReceivedTicks, delayMilliseconds, out ticks) ? "frame is outside the motion history" :
-                !TryHeading(ticks, delayMilliseconds == 0, out aircraftHeading) ? "no aircraft attitude" :
+                !TryHeading(ticks, out aircraftHeading) ? "no aircraft attitude" :
                 !(settled ? TrySubmittedPose(ticks, out pose) && Seconds(ticks - pose.ChangedTicks) >= .5
                     : TryPose(ticks, out pose)) ? "no gimbal attitude report or NOMAD gimbal command" :
-                !TryPosition(ticks, delayMilliseconds == 0, out latitude, out longitude, out altitude)
+                !TryPosition(ticks, out latitude, out longitude, out altitude)
                     ? "no recent aircraft position" : null;
             if (_gap != null) { return false; }
             estimate = new GroundCameraEstimate(_epoch, latitude, longitude, altitude, _home.Value.altitude / 1000.0,
@@ -121,8 +121,8 @@ namespace NOMAD.MissionPlanner
         internal VideoHeadingEstimate GetHeading(long frameReceivedTicks, int delayMilliseconds)
         {
             if (!_freshAircraft || !Current() || !QueryTicks(frameReceivedTicks, delayMilliseconds, out long ticks) ||
-                !TryHeading(_now, true, out double currentHeading) ||
-                !TryHeading(ticks, delayMilliseconds == 0, out double frameHeading) || !TryPose(ticks, out var pose))
+                !TryHeading(_now, out double currentHeading) ||
+                !TryHeading(ticks, out double frameHeading) || !TryPose(ticks, out var pose))
             { return null; }
             double cameraHeading = pose.Yaw + (pose.EarthYaw ? 0 : frameHeading);
             return new VideoHeadingEstimate((float)GroundProjection.Wrap(currentHeading - cameraHeading),
@@ -234,10 +234,10 @@ namespace NOMAD.MissionPlanner
             return true;
         }
 
-        private bool TryHeading(long ticks, bool latest, out double heading)
+        private bool TryHeading(long ticks, out double heading)
         {
             heading = 0;
-            if (!Bracket(_attitudes, ticks, latest, out int before, out int after, out double fraction)) { return false; }
+            if (!Bracket(_attitudes, ticks, out int before, out int after, out double fraction)) { return false; }
             var first = _attitudes[before]; var second = _attitudes[after];
             if (before != after)
             {
@@ -251,10 +251,10 @@ namespace NOMAD.MissionPlanner
             heading = radians * 180 / Math.PI; return true;
         }
 
-        private bool TryPosition(long ticks, bool latest, out double latitude, out double longitude, out double altitude)
+        private bool TryPosition(long ticks, out double latitude, out double longitude, out double altitude)
         {
             latitude = longitude = altitude = 0;
-            if (!Bracket(_positions, ticks, latest, out int before, out int after, out double fraction)) { return false; }
+            if (!Bracket(_positions, ticks, out int before, out int after, out double fraction)) { return false; }
             var first = _positions[before].Value; var second = _positions[after].Value;
             if (before == after)
             { return TryPredictPosition(first, Seconds(ticks - _positions[before].Ticks), out latitude, out longitude,
@@ -348,7 +348,8 @@ namespace NOMAD.MissionPlanner
             return false;
         }
 
-        private static bool Bracket<T>(List<T> samples, long ticks, bool latest, out int before, out int after,
+        // A frame newer than the newest sample is predicted from it for up to 0.5 s: telemetry often lags the frame.
+        private static bool Bracket<T>(List<T> samples, long ticks, out int before, out int after,
             out double fraction) where T : TimedSample
         {
             before = after = 0; fraction = 0;
@@ -357,7 +358,7 @@ namespace NOMAD.MissionPlanner
                 if (samples[index].Ticks > ticks) { continue; }
                 before = index; after = index;
                 if (samples[index].Ticks == ticks) { return true; }
-                if (index == samples.Count - 1) { return latest && Seconds(ticks - samples[index].Ticks) < .5; }
+                if (index == samples.Count - 1) { return Seconds(ticks - samples[index].Ticks) < .5; }
                 after = index + 1;
                 long interval = samples[after].Ticks - samples[before].Ticks;
                 if (interval <= 0 || Seconds(interval) > .5) { return false; }
