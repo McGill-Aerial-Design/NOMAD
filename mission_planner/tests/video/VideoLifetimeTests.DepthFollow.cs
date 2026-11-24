@@ -71,12 +71,29 @@ internal static partial class VideoLifetimeTests
             lowScan.DistancesCm.All(value => value == DepthObstacleScan.NoObstacle),
             "An object far below the aircraft was reported as a collision obstacle");
 
+        // Flying low (10 m), ground that the model reads 40% nearer than the plane is still well below the aircraft.
+        var low10 = new GroundCameraEstimate(new object(), 45, 0, 110, 100, -30, 0, 90, 1, "test");
+        var misfit = GroundDisparity(calibration, image, low10);
+        foreach (int row in new[] { 20, 21, 22 })
+        { int cell = row * DepthColumns + 16; misfit[cell] = (misfit[cell] - .1f) / .6f + .1f; }
+        Check(DepthObstacles.TryScan(misfit, DepthColumns, DepthRows, image, calibration, low10, 90, out var misfitScan)
+            &&
+            misfitScan.DistancesCm.All(value => value == DepthObstacleScan.NoObstacle),
+            "Mis-scaled ground near the aircraft was reported as an obstacle: " + misfitScan?.NearestMeters);
+
         var upward = new GroundCameraEstimate(new object(), 45, 0, 150, 100, 30, 0, 90, 1, "test");
         Check(!DepthObstacles.TryScan(GroundDisparity(calibration, image, upward), DepthColumns, DepthRows, image,
             calibration, upward, 90, out _), "No visible ground must refuse the metric scale");
         var landed = new GroundCameraEstimate(new object(), 45, 0, 101, 100, -30, 0, 90, 1, "test");
         Check(!DepthObstacles.TryScan(ground, DepthColumns, DepthRows, image, calibration, landed, 90, out _),
             "Height below 2 m must refuse the scan");
+        string reason = DepthObstacles.Scan(ground, DepthColumns, DepthRows, image, calibration, landed, 90, out _);
+        Check(reason != null && reason.Contains("height above ground is 1.0 m"), "Landed refusal named: " + reason);
+        reason = DepthObstacles.Scan(GroundDisparity(calibration, image, upward), DepthColumns, DepthRows, image,
+            calibration, upward, 90, out _);
+        Check(reason != null && reason.Contains("level ground"), "No-ground refusal named: " + reason);
+        Check(DepthObstacles.Scan(ground, DepthColumns, DepthRows, image, calibration, camera, 90, out _) == null,
+            "A valid scan must report no refusal");
         Check(!DepthObstacles.TryScan(ground.Take(10).ToArray(), DepthColumns, DepthRows, image, calibration, camera, 90,
             out _), "Wrong grid size must be refused");
         Check(!DepthObstacles.TryScan(ground, DepthColumns, DepthRows, image, calibration, camera, double.NaN, out _),
@@ -102,6 +119,13 @@ internal static partial class VideoLifetimeTests
             !TargetFollowLaw.TryVelocity(45, 0, north100, 0, 0, 0, 30, 50, .5, out _, out _, out _) &&
             !TargetFollowLaw.TryVelocity(45, 0, 45 + 2000 / 6378137.0 * 180 / Math.PI, 0, 0, 0, 30, 5, .5,
                 out _, out _, out _), "Invalid standoff, non-finite input, excessive speed or far target accepted");
+
+        Func<double, double, bool> same = (a, b) => Math.Abs(GroundProjection.Wrap(a - b)) < 1e-6;
+        Check(same(TargetFollowLaw.NextYaw(null, 370, .1), 10), "First yaw must face the target");
+        Check(TargetFollowLaw.NextYaw(10, 14, .1) == 10, "A change inside the 5 degree deadband must hold the yaw");
+        Check(same(TargetFollowLaw.NextYaw(10, 90, .1), 13), "Yaw must turn at 30 degrees per second");
+        Check(same(TargetFollowLaw.NextYaw(350, 10, .1), 353), "Yaw must turn the short way across north");
+        Check(same(TargetFollowLaw.NextYaw(10, 90, 5), 25), "A long gap must not jump more than 0.5 s of turn");
 
         var estimate = new TargetVelocityEstimate();
         long second = Stopwatch.Frequency, start = 1000 * second;

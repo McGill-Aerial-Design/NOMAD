@@ -13,11 +13,16 @@ namespace NOMAD.MissionPlanner
         // Unsettled pose for follow: reported gimbal attitude when available, else the latest submitted request.
         internal GroundCameraEstimate Camera { get; }
         internal VideoHeadingEstimate Heading { get; }
+        // Why Camera is null, for the operator; null when Camera is present.
+        internal string CameraGap { get; }
         internal object Epoch { get; }
         internal bool IsCurrent => _isCurrent?.Invoke() == true;
         internal VideoMotionSnapshot(object epoch, GroundCameraEstimate ground, VideoHeadingEstimate heading,
-            Func<bool> isCurrent, GroundCameraEstimate camera = null)
-        { Epoch = epoch; Ground = ground; Heading = heading; _isCurrent = isCurrent; Camera = camera; }
+            Func<bool> isCurrent, GroundCameraEstimate camera = null, string cameraGap = null)
+        {
+            Epoch = epoch; Ground = ground; Heading = heading; _isCurrent = isCurrent; Camera = camera;
+            CameraGap = cameraGap;
+        }
     }
 
     // Only the video worker owns this bounded history; it reads the selected MP connection without requesting data.
@@ -34,6 +39,7 @@ namespace NOMAD.MissionPlanner
         private MAVLink.MAVLinkMessage _lastAttitude, _lastPosition, _lastPose;
         private MAVLink.mavlink_home_position_t? _home;
         private GimbalController.SubmittedPose _lastSubmission;
+        private string _gap;
         private bool _freshGround, _freshAircraft;
         private double _groundHeight;
         private long _now;
@@ -80,12 +86,13 @@ namespace NOMAD.MissionPlanner
         {
             TryEstimate(frameReceivedTicks, delayMilliseconds, out var ground);
             TryEstimate(frameReceivedTicks, delayMilliseconds, out var camera, false);
+            string gap = camera == null ? _gap : null;
             var epoch = _epoch; var target = _target; var mav = _mav;
             return new VideoMotionSnapshot(epoch, ground, GetHeading(frameReceivedTicks, delayMilliseconds),
                 () => ReferenceEquals(epoch, _epoch) && target?.IsCurrent == true &&
                     ReferenceEquals(target.Connection.MAV, mav) &&
                     Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) >= 0 &&
-                    Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) < .5, camera);
+                    Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) < .5, camera, gap);
         }
 
         // settled: the search hint uses only a submitted pose held for 0.5 s; follow accepts the current pose.
@@ -94,13 +101,17 @@ namespace NOMAD.MissionPlanner
         {
             estimate = null;
             PoseSample pose = null;
-            if (!_freshGround || !_home.HasValue || !Current() ||
-                !QueryTicks(frameReceivedTicks, delayMilliseconds, out long ticks) ||
-                !TryHeading(ticks, delayMilliseconds == 0, out double aircraftHeading) ||
+            long ticks = 0;
+            double aircraftHeading = 0, latitude = 0, longitude = 0, altitude = 0;
+            _gap = !_freshGround || !_home.HasValue ? "no 3D GPS fix, position or HOME" :
+                !Current() ? "aircraft link changed" :
+                !QueryTicks(frameReceivedTicks, delayMilliseconds, out ticks) ? "frame is outside the motion history" :
+                !TryHeading(ticks, delayMilliseconds == 0, out aircraftHeading) ? "no aircraft attitude" :
                 !(settled ? TrySubmittedPose(ticks, out pose) && Seconds(ticks - pose.ChangedTicks) >= .5
-                    : TryPose(ticks, out pose)) ||
-                !TryPosition(ticks, delayMilliseconds == 0, out double latitude, out double longitude,
-                    out double altitude)) { return false; }
+                    : TryPose(ticks, out pose)) ? "no gimbal attitude report or NOMAD gimbal command" :
+                !TryPosition(ticks, delayMilliseconds == 0, out latitude, out longitude, out altitude)
+                    ? "no recent aircraft position" : null;
+            if (_gap != null) { return false; }
             estimate = new GroundCameraEstimate(_epoch, latitude, longitude, altitude, _home.Value.altitude / 1000.0,
                 pose.Pitch, pose.Roll, GroundProjection.Wrap(pose.Yaw + (pose.EarthYaw ? 0 : aircraftHeading)),
                 ticks, pose.Source, _groundHeight);

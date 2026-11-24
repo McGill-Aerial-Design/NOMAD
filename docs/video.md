@@ -297,7 +297,8 @@ The same laptop's CPU takes about 0.4 s per frame. NOMAD estimates depth at most
 Depth Anything V2 gives relative depth only, with no unit. NOMAD converts it to metres with the ground plane.
 It uses the camera pose, the aircraft altitude and the flat-ground height from ground prediction.
 It fits the relative depth to that plane, then reports cells that are clearly nearer than the ground.
-Only points within 10 m of the aircraft altitude and between 1 m and 40 m horizontally count.
+Only points from 3 m below to 10 m above the aircraft, and 1 m to 40 m away horizontally, count.
+Ground-level objects, such as the tracked target, are below the aircraft and do not count.
 
 NOMAD sends the result as `OBSTACLE_DISTANCE` in 5° body-frame sectors through the selected MP connection.
 The status line shows the nearest obstacle and its bearing from the nose.
@@ -329,6 +330,15 @@ ArduCopter applies this simple avoidance to GUIDED velocity setpoints. It does n
 In Mission Planner's bundled ArduCopter 4.8.0 SITL with these values, a 3 m/s setpoint stopped 2.8 m short
 of a 25 m obstacle. The same flight with clear sectors went past it. Other firmware versions are not checked.
 
+The same SITL compared other ArduPilot-owned ways to follow a target moving at 5 m/s with a pole in the path:
+
+| ArduPilot path | Motion | Pole |
+|---|---|---|
+| GUIDED velocity setpoints (NOMAD fly follow) | Smooth | Stops before it |
+| FOLLOW mode (`FOLL_*`), target sent as `GLOBAL_POSITION_INT` | Smooth, 5 m/s | Flies through it |
+| GUIDED position targets | Smooth, 5 m/s | Flies through it |
+| GUIDED position targets with `GUID_OPTIONS` 64 and `OA_TYPE` 1 (BendyRuler) | 0.06 m/s; each new target restarts the path | Goes around it |
+
 ### Fly follow
 
 1. Select and verify a ground target. Click **Start tracking** so that the gimbal follows it.
@@ -337,7 +347,8 @@ of a 25 m obstacle. The same flight with clear sectors went past it. Other firmw
 
 NOMAD projects the tracked aim point onto the ground with the camera pose and altitude.
 It sends GUIDED velocity setpoints at up to 10 Hz, at 5 m/s at most.
-The aircraft holds its altitude and turns to face the target.
+The status line shows the target range, the standoff and the commanded speed.
+The aircraft holds its altitude and turns to face the target at up to 30°/s. Bearing changes under 5° are ignored.
 The velocity closes the standoff error at 0.5 m/s per metre and adds the measured target speed.
 
 Fly follow supports ArduCopter only. It needs active gimbal tracking, a calibrated camera and fresh telemetry.
@@ -346,7 +357,8 @@ If not, NOMAD uses the requested angles, which lag a servo gimbal.
 
 | Event | Response |
 |---|---|
-| Target unverified, sample older than 0.5 s or projection invalid | One zero-velocity hold, then no setpoints |
+| Target unverified, sample older than 0.5 s or projection invalid, for up to 1 s | No new setpoint; ArduPilot keeps the last velocity |
+| Same, for more than 1 s | One zero-velocity hold, then no setpoints |
 | No measured target for 3 s | Fly follow stops after one zero-velocity hold |
 | **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED |
 | Gimbal tracking paused (target searching) | Zero-velocity hold; following resumes on the same verified target |

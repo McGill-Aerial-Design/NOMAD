@@ -68,6 +68,7 @@ namespace NOMAD.MissionPlanner
                 return;
             }
 
+            PaintDepthMap(box, e.Graphics);
             PaintDetections(box, e.Graphics);
             PaintMotionEstimates(box, e.Graphics);
             int centerX = box.Width / 2;

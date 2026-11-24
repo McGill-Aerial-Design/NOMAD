@@ -26,21 +26,31 @@ namespace NOMAD.MissionPlanner
     {
         private const double Radians = Math.PI / 180;
         // ponytail: fixed policy constants; expose them in the profile once flight tests show they need tuning.
-        internal const double MaximumRangeMeters = 40, MinimumRangeMeters = 1, VerticalBandMeters = 10;
+        // Points more than 3 m below the aircraft cannot hit it in level flight. This also keeps ground-level
+        // objects (the tracked target) and mis-scaled ground cells out of avoidance when flying low.
+        internal const double MaximumRangeMeters = 40, MinimumRangeMeters = 1;
+        internal const double BelowClearanceMeters = 3, AboveBandMeters = 10;
         private const double ObstacleFraction = .7, GroundRangeMeters = 300;
         private const int MinimumGroundCells = 24;
 
-        // columns x rows disparity grid; cameraToBodyDegrees is the camera yaw relative to the aircraft nose.
         internal static bool TryScan(float[] grid, int columns, int rows, Size image, VideoInputProfile calibration,
+            GroundCameraEstimate camera, double aircraftHeadingDegrees, out DepthObstacleScan scan) =>
+            Scan(grid, columns, rows, image, calibration, camera, aircraftHeadingDegrees, out scan) == null;
+
+        // columns x rows disparity grid. Returns null on success, else the operator-facing refusal.
+        internal static string Scan(float[] grid, int columns, int rows, Size image, VideoInputProfile calibration,
             GroundCameraEstimate camera, double aircraftHeadingDegrees, out DepthObstacleScan scan)
         {
             scan = null;
             if (grid == null || columns < 4 || rows < 4 || grid.Length != columns * rows || image.Width < 1 ||
-                image.Height < 1 || calibration == null || camera == null || !GroundProjection.Finite(aircraftHeadingDegrees) ||
-                calibration.HorizontalFovDeg < 5 || calibration.HorizontalFovDeg > 170 ||
-                Math.Abs(calibration.PitchSign) != 1 || Math.Abs(calibration.YawSign) != 1) { return false; }
+                image.Height < 1 || camera == null || !GroundProjection.Finite(aircraftHeadingDegrees))
+            { return "invalid depth input"; }
+            if (calibration == null || calibration.HorizontalFovDeg < 5 || calibration.HorizontalFovDeg > 170 ||
+                Math.Abs(calibration.PitchSign) != 1 || Math.Abs(calibration.YawSign) != 1)
+            { return "camera field of view or signs are invalid (Settings → Video)"; }
             double height = camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters - camera.GroundHeightAboveHomeMeters;
-            if (!GroundProjection.Finite(height) || height < 2 || height > 1000) { return false; }
+            if (!GroundProjection.Finite(height) || height < 2 || height > 1000)
+            { return "height above ground is " + height.ToString("0.0") + " m; needs 2 to 1000 m"; }
             double focal = image.Width / (2 * Math.Tan(calibration.HorizontalFovDeg * Radians / 2));
             int count = columns * rows;
             var north = new double[count]; var east = new double[count]; var down = new double[count];
@@ -59,7 +69,8 @@ namespace NOMAD.MissionPlanner
                 if (groundDepth[index] <= GroundRangeMeters && GroundProjection.Finite(value) && value > 0)
                 { samples.Add(index); }
             }
-            if (!TryFit(grid, groundDepth, samples, out double scale, out double shift, out int used)) { return false; }
+            if (!TryFit(grid, groundDepth, samples, out double scale, out double shift, out int used))
+            { return "too little level ground in view to scale depth (" + samples.Count + " cells); tilt the camera down"; }
             var distances = Enumerable.Repeat(DepthObstacleScan.NoObstacle, DepthObstacleScan.Sectors).ToArray();
             double nearest = double.PositiveInfinity, nearestBearing = 0;
             for (int index = 0; index < count; index++)
@@ -72,7 +83,8 @@ namespace NOMAD.MissionPlanner
                 double n = north[index] * depth, e = east[index] * depth, vertical = down[index] * depth;
                 // Nearer than the reporting minimum is the most urgent case: report it at the minimum, never as clear.
                 double horizontal = Math.Max(MinimumRangeMeters, Math.Sqrt(n * n + e * e));
-                if (Math.Abs(vertical) > VerticalBandMeters || horizontal > MaximumRangeMeters) { continue; }
+                if (vertical > BelowClearanceMeters || vertical < -AboveBandMeters || horizontal > MaximumRangeMeters)
+                { continue; }
                 double bearing = Wrap360(Math.Atan2(e, n) / Radians - aircraftHeadingDegrees);
                 int sector = (int)Math.Round(bearing / DepthObstacleScan.SectorDegrees) % DepthObstacleScan.Sectors;
                 ushort centimeters = (ushort)Math.Round(horizontal * 100);
@@ -80,7 +92,7 @@ namespace NOMAD.MissionPlanner
                 if (horizontal < nearest) { nearest = horizontal; nearestBearing = bearing; }
             }
             scan = new DepthObstacleScan(distances, nearest, nearestBearing, used);
-            return true;
+            return null;
         }
 
         // Least squares disparity = scale * (1/depth) + shift on ground cells, refitted twice without outliers.

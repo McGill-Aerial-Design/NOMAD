@@ -20,9 +20,7 @@ namespace NOMAD.MissionPlanner
                 standoffMeters, maximumSpeed, gain) || Math.Abs(aircraftLatitude) > 85 || Math.Abs(targetLatitude) > 85 ||
                 standoffMeters < 5 || standoffMeters > 300 || maximumSpeed <= 0 || maximumSpeed > 15 ||
                 gain <= 0 || gain > 2) { return false; }
-            double dn = (targetLatitude - aircraftLatitude) * Radians * EarthRadiusMeters;
-            double de = GroundProjection.Wrap(targetLongitude - aircraftLongitude) * Radians * EarthRadiusMeters *
-                Math.Cos(aircraftLatitude * Radians);
+            Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude, out double dn, out double de);
             double range = Math.Sqrt(dn * dn + de * de);
             if (range < .5 || range > 1000) { return false; }
             double closing = gain * (range - standoffMeters);
@@ -32,6 +30,34 @@ namespace NOMAD.MissionPlanner
             if (speed > maximumSpeed) { north *= maximumSpeed / speed; east *= maximumSpeed / speed; }
             yawDegrees = Math.Atan2(de, dn) / Radians;
             return true;
+        }
+
+        // Projection noise swings the bearing, most at close range. Ignore small changes and turn at a bounded
+        // rate, so the aircraft yaw does not chase noise or outrun the gimbal tracking loop.
+        internal const double YawDeadbandDegrees = 5, YawRateDegrees = 30;
+
+        internal static double NextYaw(double? previousDegrees, double bearingDegrees, double seconds)
+        {
+            if (!previousDegrees.HasValue || !GroundProjection.Finite(previousDegrees.Value))
+            { return GroundProjection.Wrap(bearingDegrees); }
+            double error = GroundProjection.Wrap(bearingDegrees - previousDegrees.Value);
+            if (Math.Abs(error) <= YawDeadbandDegrees) { return previousDegrees.Value; }
+            double step = YawRateDegrees * Math.Max(0, Math.Min(.5, seconds));
+            return GroundProjection.Wrap(previousDegrees.Value + Math.Max(-step, Math.Min(step, error)));
+        }
+
+        internal static double Range(double fromLatitude, double fromLongitude, double toLatitude, double toLongitude)
+        {
+            Offset(fromLatitude, fromLongitude, toLatitude, toLongitude, out double north, out double east);
+            return Math.Sqrt(north * north + east * east);
+        }
+
+        private static void Offset(double fromLatitude, double fromLongitude, double toLatitude, double toLongitude,
+            out double north, out double east)
+        {
+            north = (toLatitude - fromLatitude) * Radians * EarthRadiusMeters;
+            east = GroundProjection.Wrap(toLongitude - fromLongitude) * Radians * EarthRadiusMeters *
+                Math.Cos(fromLatitude * Radians);
         }
 
         private static bool Finite(params double[] values)
@@ -80,13 +106,16 @@ namespace NOMAD.MissionPlanner
     internal sealed class TargetFollowController
     {
         private const uint CopterGuided = 4;
-        private const double SendPeriod = .1, LostSeconds = 3, MaximumSampleAge = .5;
+        // A short miss coasts: ArduPilot keeps the last velocity, so one late frame does not brake the aircraft.
+        private const double SendPeriod = .1, CoastSeconds = 1, LostSeconds = 3, MaximumSampleAge = .5;
+        private const double MaximumPositionAge = 1;
         private const ushort SetpointMask = 1 | 2 | 4 | 64 | 128 | 256 | 2048; // velocity + yaw only
         private readonly NOMADConfig _config;
         private readonly TargetVelocityEstimate _velocity = new TargetVelocityEstimate();
         private OutputController.NativeTarget _target;
         private long _lastSend, _lastSeen;
         private bool _holding;
+        private double? _yaw;
         internal bool Active => _target != null;
         internal double StandoffMeters { get; set; } = 30;
         internal double MaximumSpeed { get; set; } = 5;
@@ -102,7 +131,7 @@ namespace NOMAD.MissionPlanner
             if (target == null || !target.IsCurrent) { return "Follow needs a writable aircraft connection."; }
             string refusal = Refusal(target);
             if (refusal != null) { return refusal; }
-            _target = target; _velocity.Reset(); _holding = false;
+            _target = target; _velocity.Reset(); _holding = false; _yaw = null;
             _lastSeen = Stopwatch.GetTimestamp(); _lastSend = 0;
             Status = "Following";
             return null;
@@ -137,20 +166,26 @@ namespace NOMAD.MissionPlanner
             }
             if (!fresh || anchor == null)
             {
-                if (Seconds(now - _lastSeen) > LostSeconds) { Stop("Follow stopped: target lost for 3 s; holding."); return; }
-                if (!_holding) { Send(target, 0, 0, null); _holding = true; Status = "Follow holding: target not measured."; }
+                double missing = Seconds(now - _lastSeen);
+                if (missing > LostSeconds) { Stop("Follow stopped: target lost for 3 s; holding."); return; }
+                if (missing > CoastSeconds && !_holding)
+                { Send(target, 0, 0, null); _holding = true; Status = "Follow holding: target not measured."; }
                 return;
             }
             _lastSeen = now; _holding = false;
             _velocity.Update(anchor.Latitude, anchor.Longitude, camera.CaptureTicks);
-            if (Seconds(now - _lastSend) < SendPeriod) { return; }
+            double sinceSend = Seconds(now - _lastSend);
+            if (sinceSend < SendPeriod) { return; }
             TryAircraft(target, out double aircraftLatitude, out double aircraftLongitude);
             if (!TargetFollowLaw.TryVelocity(aircraftLatitude, aircraftLongitude, anchor.Latitude, anchor.Longitude,
                 _velocity.North, _velocity.East, StandoffMeters, MaximumSpeed, Gain,
                 out double north, out double east, out double yaw))
             { Send(target, 0, 0, null); _holding = true; Status = "Follow holding: target geometry out of range."; return; }
-            Send(target, north, east, yaw);
-            Status = "Following at " + StandoffMeters.ToString("0") + " m";
+            _yaw = TargetFollowLaw.NextYaw(_yaw, yaw, sinceSend);
+            Send(target, north, east, _yaw);
+            Status = "Following: target " + TargetFollowLaw.Range(aircraftLatitude, aircraftLongitude, anchor.Latitude,
+                anchor.Longitude).ToString("0") + " m, standoff " + StandoffMeters.ToString("0") + " m, command " +
+                Math.Sqrt(north * north + east * east).ToString("0.0") + " m/s";
         }
 
         // Body-frame 5-degree sectors (cm) for ArduPilot proximity (PRX1_TYPE = 2); it expires them after 0.5 s.
@@ -221,7 +256,7 @@ namespace NOMAD.MissionPlanner
         private static bool TryAircraft(OutputController.NativeTarget target, out double latitude, out double longitude)
         {
             latitude = longitude = 0;
-            var packet = Fresh(target, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, MaximumSampleAge);
+            var packet = Fresh(target, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, MaximumPositionAge);
             if (packet == null) { return false; }
             var position = packet.ToStructure<MAVLink.mavlink_global_position_int_t>();
             if ((position.lat == 0 && position.lon == 0) || Math.Abs((double)position.lat) > 850000000 ||
