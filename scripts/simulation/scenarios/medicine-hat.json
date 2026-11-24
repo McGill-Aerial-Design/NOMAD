@@ -7,7 +7,7 @@
   "system_id": 201,
   "seed": 173,
   "defaults": ["sources/ardupilot_gazebo/config/gazebo-iris-gimbal.parm"],
-  "defaults_local": ["servo-gimbal.parm"],
+  "defaults_local": ["servo-gimbal.parm", "follow-avoidance.parm"],
   "scene": "task1",
   "aircraft_model": "sources/ardupilot_gazebo/models/iris_with_gimbal",
   "camera_model": "sources/ardupilot_gazebo/models/gimbal_small_3d",

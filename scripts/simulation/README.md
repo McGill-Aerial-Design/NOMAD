@@ -101,6 +101,8 @@ Gazebo animates only skinned actors, so the launcher moves the deer at 30 Hz wit
 The deer have no collision. `session.json` records rejected pose updates as `wildlife_rejected`.
 The scene needs the pinned deer asset: `python3 scripts/simulation/prepare_assets.py deer`.
 
+The Gazebo copter scenarios load `follow-avoidance.parm`. It sets the proximity and avoidance values that fly follow needs.
+
 ### Tiltrotor tricopter fixture
 
 `scenarios/tiltrotor.json` (calm) and `tiltrotor-wind.json` (steady 4 m/s from the

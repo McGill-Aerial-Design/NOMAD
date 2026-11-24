@@ -1,0 +1,6 @@
+# Fly follow obstacle data from NOMAD Depth. Scenario data, not an operator aircraft profile.
+PRX1_TYPE 2
+AVOID_ENABLE 7
+AVOID_BEHAVE 1
+AVOID_MARGIN 5
+AVOID_ACCEL_MAX 1.5

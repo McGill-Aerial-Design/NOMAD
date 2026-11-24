@@ -68,3 +68,17 @@ def test_wildlife_scenario_uses_the_scene_and_nvidia(monkeypatch):
     loaded = interactive.recipe(SCENARIOS / "wildlife.json")
     assert loaded["scene"] == "wildlife" and loaded["backend"] == "gazebo"
     assert loaded["wsl_graphics_adapter"] == "NVIDIA"
+
+
+def test_map_score_matches_cells_to_obstacles(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts/simulation"))
+    import score_map
+
+    ply = tmp_path / "map.ply"
+    ply.write_text(
+        "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\n"
+        "end_header\n10.5 0.5 3.5\n10.5 0.5 0.5\n-30.5 40.5 2.5\n0.5 0.5 0.2\n"
+    )
+    rows, unmatched, above = score_map.score(score_map.read_ply(ply), [[10, 0, 0.5], [50, 50, 1]])
+    assert rows[0]["nearest_cell_m"] < 1 and rows[1]["nearest_cell_m"] > 30
+    assert (unmatched, above) == (1, 2), "the ground cell is ignored; the stray cell matches nothing"
