@@ -53,6 +53,24 @@
                     ToolTip="Choose which classes each model detects, or add your own YOLOX model." />
             <Button x:Name="MeasureDelayButton" Content="Measure delay" AutomationProperties.Name="Measure camera delay"
                     ToolTip="Point the camera at a still scene. NOMAD tilts the gimbal 10° four times and times the picture change." />
+            <Button x:Name="DepthButton" AutomationProperties.Name="Obstacle depth"
+                    ToolTip="Estimate obstacle distances from this camera with the built-in depth model and send them to ArduPilot proximity.">
+                <Grid MinWidth="72">
+                    <TextBlock Text="Depth on" Visibility="Hidden" />
+                    <TextBlock x:Name="DepthCaption" Text="Depth" HorizontalAlignment="Center" />
+                </Grid>
+            </Button>
+            <ComboBox x:Name="StandoffSelector" Width="80" AutomationProperties.Name="Follow standoff"
+                      ToolTip="Horizontal distance the aircraft keeps from the tracked ground target.">
+                <ComboBoxItem Content="15 m" /><ComboBoxItem Content="30 m" /><ComboBoxItem Content="60 m" /><ComboBoxItem Content="100 m" />
+            </ComboBox>
+            <Button x:Name="FlyFollowButton" AutomationProperties.Name="Fly follow"
+                    ToolTip="Fly the aircraft to keep the standoff from the gimbal-tracked ground target. Arm and select GUIDED in Mission Planner first; any mode change or loss stops it.">
+                <Grid MinWidth="96">
+                    <TextBlock Text="Stop fly follow" Visibility="Hidden" />
+                    <TextBlock x:Name="FlyFollowCaption" Text="Fly follow" HorizontalAlignment="Center" />
+                </Grid>
+            </Button>
             <Button x:Name="SaveButton" Content="Save observation" AutomationProperties.Name="Save observation"
                     ToolTip="Save the current image and observation details." />
             <Button x:Name="HistoryButton" Content="History" AutomationProperties.Name="Tracking history"

@@ -110,7 +110,7 @@ namespace NOMAD.MissionPlanner
             Finite(camera.PitchDegrees) && Math.Abs(camera.PitchDegrees) <= 90 &&
             Finite(camera.RollDegrees) && Math.Abs(camera.RollDegrees) <= 180 && Finite(camera.HeadingDegrees);
 
-        private static void Rotate(GroundCameraEstimate camera, double forward, double right, double down,
+        internal static void Rotate(GroundCameraEstimate camera, double forward, double right, double down,
             out double north, out double east, out double vertical)
         {
             double roll = camera.RollDegrees * Radians, pitch = camera.PitchDegrees * Radians;

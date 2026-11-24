@@ -1,7 +1,7 @@
 # Video and tracking
 
 Video, detection and tracking run locally in a private child owned by the Mission Planner plugin. Tracking moves
-the gimbal; aircraft flight and payload operation remain separate operator actions.
+the gimbal. Only explicit [fly follow](#fly-follow) moves the aircraft; payload operation stays a separate action.
 
 ## Video inputs
 
@@ -277,6 +277,85 @@ After failure, select a valid model and press Detect to retry.
 Supported exports are raw YOLOX grid ONNX, static float NCHW BGR 0-255,
 top-left letterboxing/padding 114 and strides 8/16/32. Hash/tensor checks remain
 required. Other architectures need an `IVideoDetector` adapter.
+
+## Obstacle depth and fly follow
+
+Fly follow moves the aircraft. It keeps a horizontal standoff from the gimbal-tracked ground target.
+Obstacle depth estimates obstacle distances from the same camera. It uses a built-in model.
+Both are on **More** on the Video page. Neither starts automatically.
+
+### Depth model
+
+The plugin includes Depth Anything V2 Small (fp16 ONNX, Apache-2.0, 50 MB). No download is necessary.
+The media child extracts the model to the plugin data folder and loads it only if its SHA-256 matches.
+With an NVIDIA GPU, the model runs through DirectML. Other computers use the CPU.
+On an RTX 3060 Laptop GPU, fp16 takes 13 ms per frame (24 ms with preprocessing) at 1280x720.
+The same laptop's CPU takes about 0.4 s per frame. NOMAD estimates depth at most 5 times per second.
+
+### How depth becomes obstacle distance
+
+Depth Anything V2 gives relative depth only, with no unit. NOMAD converts it to metres with the ground plane.
+It uses the camera pose, the aircraft altitude and the flat-ground height from ground prediction.
+It fits the relative depth to that plane, then reports cells that are clearly nearer than the ground.
+Only points within 10 m of the aircraft altitude and between 1 m and 40 m horizontally count.
+
+NOMAD sends the result as `OBSTACLE_DISTANCE` in 5° body-frame sectors through the selected MP connection.
+The status line shows the nearest obstacle and its bearing from the nose.
+The scale fit needs fresh aircraft position, HOME, attitude, a gimbal pose and visible level ground.
+Without these, NOMAD sends no obstacle data.
+
+Limits:
+
+- The camera sees only its field of view. Sectors it does not see report no obstacle.
+- When the gimbal points down at a target, few obstacles at flight altitude are visible.
+- Video delay makes every distance late. ArduPilot discards proximity data after 0.5 s.
+- Sloped ground, water, glass, thin wires and sky reflections give wrong distances.
+- Tests check the scale fit on synthetic depth only. The distance error on real camera frames is not measured.
+- This is advisory sensing. It does not make obstacle avoidance safe.
+
+### ArduPilot setup for obstacle data
+
+Set these parameters in Mission Planner. Reboot after `PRX1_TYPE`.
+
+| Parameter | Value | Purpose |
+|---|---|---|
+| `PRX1_TYPE` | 2 | Proximity from MAVLink |
+| `AVOID_ENABLE` | 7 | Includes bit 1, proximity |
+| `AVOID_BEHAVE` | 1 | Stop, not slide |
+| `AVOID_MARGIN` | 5 m or more | Room for video delay |
+| `AVOID_ACCEL_MAX` | 1.5 m/s² | Earlier, gentler braking |
+
+ArduCopter applies this simple avoidance to GUIDED velocity setpoints. It does not apply it in FOLLOW mode.
+In Mission Planner's bundled ArduCopter 4.8.0 SITL with these values, a 3 m/s setpoint stopped 2.8 m short
+of a 25 m obstacle. The same flight with clear sectors went past it. Other firmware versions are not checked.
+
+### Fly follow
+
+1. Select and verify a ground target. Click **Start tracking** so that the gimbal follows it.
+2. In Mission Planner, arm the aircraft and select GUIDED at a safe altitude.
+3. Choose a standoff (15, 30, 60 or 100 m) and click **Fly follow**.
+
+NOMAD projects the tracked aim point onto the ground with the camera pose and altitude.
+It sends GUIDED velocity setpoints at up to 10 Hz, at 5 m/s at most.
+The aircraft holds its altitude and turns to face the target.
+The velocity closes the standoff error at 0.5 m/s per metre and adds the measured target speed.
+
+Fly follow supports ArduCopter only. It needs active gimbal tracking, a calibrated camera and fresh telemetry.
+The gimbal pose is the reported attitude (`GIMBAL_DEVICE_ATTITUDE_STATUS`) if the gimbal sends one.
+If not, NOMAD uses the requested angles, which lag a servo gimbal.
+
+| Event | Response |
+|---|---|
+| Target unverified, sample older than 0.5 s or projection invalid | One zero-velocity hold, then no setpoints |
+| No measured target for 3 s | Fly follow stops after one zero-velocity hold |
+| **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED |
+| Gimbal tracking paused (target searching) | Zero-velocity hold; following resumes on the same verified target |
+| Pilot changes mode or disarms (seen at the next heartbeat), or the connection or aircraft changes | Fly follow stops and sends nothing |
+| No setpoint for 3 s (link loss) | ArduPilot's guided timeout stops the aircraft (SITL: under 0.3 m/s when checked 5 s after the last setpoint) |
+
+The pilot can take control at any time with an RC mode change. The ground position is an estimate.
+It assumes flat ground at the ground-prediction height and the camera delay in the profile.
+The physical standoff, avoidance and timeout response need flight tests on the actual aircraft.
 
 ## Media failure and recovery
 

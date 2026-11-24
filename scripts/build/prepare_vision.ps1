@@ -158,6 +158,15 @@ if ((Get-FileHash -LiteralPath $cpuNotice).Hash -ne 'cfc7749b96f63bd31c3c42b5c47
     throw 'CPU tracker redistribution notice checksum mismatch.'
 }
 Copy-Item -LiteralPath $cpuNotice -Destination $runtime -Force
+$depth = Get-PinnedFile 'depth_anything_v2_small_fp16.onnx' `
+    'https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model_fp16.onnx' `
+    '2df6223f206b5164e21f664ace61dabeb9bb6a49b8b5a3e00510b4807d0f5b04'
+Copy-Item -LiteralPath $depth -Destination $runtime -Force
+$depthNotice = Join-Path $noticesDirectory 'DepthAnythingV2-LICENSE.txt'
+if ((Get-FileHash -LiteralPath $depthNotice).Hash -ne 'c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4') {
+    throw 'Depth model redistribution notice checksum mismatch.'
+}
+Copy-Item -LiteralPath $depthNotice -Destination $runtime -Force
 # Re-exporting EfficientTAM does not reproduce the tested graph bytes, so the tested export is a pinned asset.
 $tracker = Get-PinnedFile 'nomad-efficienttam-ti512-1.zip' `
     'https://github.com/McGill-Aerial-Design/NOMAD/releases/download/tracker-model-efficienttam-ti512-1/nomad-efficienttam-ti512-1.zip' `
@@ -173,4 +182,5 @@ foreach ($entry in @(
 Write-Host 'Pinned ONNX Runtime 1.24.4 DirectML build, DirectML 1.15.4 and YOLOX Nano build inputs verified.'
 Write-Host 'Pinned OpenCvSharp 4.10.0.20241108 tracker inputs and notices verified.'
 Write-Host 'Pinned ViTTrack CPU template model and license verified.'
+Write-Host 'Pinned Depth Anything V2 Small fp16 depth model and license verified.'
 Write-Host 'Pinned EfficientTAM Ti512 tracker model asset 1 verified.'

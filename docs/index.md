@@ -26,8 +26,8 @@ the live aircraft before using custom controls.
 | [Brainstorming](brainstorming.md) | Proposed approaches to AEAC tasks and research leads |
 
 Source builds start with [development](development.md#build-without-installation).
-Build/test never installs the plugin. Tracking moves the gimbal; it does not
-navigate the aircraft or operate payloads.
+Build/test never installs the plugin. Tracking moves the gimbal. Only the explicit
+[fly follow](video.md#fly-follow) command moves the aircraft, in GUIDED. Tracking does not operate payloads.
 
 For a reproducible issue, include NOMAD source/version, Mission Planner version,
 vehicle/firmware, expected behavior and a small reproduction. Remove private URLs,

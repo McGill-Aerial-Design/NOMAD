@@ -99,6 +99,7 @@ namespace NOMAD.MissionPlanner
                 VideoControls.MoreButton.Content = expand ? "Less ▴" : "More ▾";
                 PerformLayout();
             };
+            InitializeDepth();
             UpdateVisionStatus();
         }
 
@@ -222,10 +223,15 @@ namespace NOMAD.MissionPlanner
 
         internal void StopTracking() { CancelFollow(); DisarmTracking("Tracking stopped"); }
         private void OnManualGimbalInput() { CancelFollow(); DisarmTracking("Manual gimbal input"); }
-        private void OnAircraftChanged() { CancelFollow(); RetireTracking("Aircraft or connection changed; select again"); }
+        private void OnAircraftChanged()
+        {
+            CancelFollow();
+            RetireTracking("Aircraft or connection changed; select again");
+        }
 
         private void RetireTracking(string reason)
         {
+            StopFlyFollow(reason);
             lock (_visionGate)
             {
                 bool changed = _tracking || _selectedRegion.HasValue;
@@ -506,6 +512,8 @@ namespace NOMAD.MissionPlanner
             _trackButton.ToolTip = IsTracking ? "Stop automatic gimbal tracking." :
                 "Follow the verified selection with the gimbal.";
             _clearAreaButton.IsEnabled = SelectedRegion.HasValue;
+            string flight = DepthFollowStatus();
+            if (flight.Length > 0) { _lblVisionStatus.Text += " · " + flight; }
         }
 
         private void PaintDetections(PictureBox box, Graphics graphics)

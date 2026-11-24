@@ -170,6 +170,7 @@ namespace NOMAD.MissionPlanner
             private IVideoPipeline _pipeline;
             private IVideoDetector _detector;
             private IVisualTracker _tracker;
+            private MonocularDepth _depth;
             private bool _gpu, _fixtureDetector, _fixtureTracker;
             private string _fixtureModel, _kind;
             private int _fixturePeriod = 33;
@@ -200,7 +201,8 @@ namespace NOMAD.MissionPlanner
                 LastOperation = request.Operation;
                 Begin(2000);
                 NativeProgress.Current = () => Interlocked.Exchange(ref Active, Stopwatch.GetTimestamp());
-                if (request.Operation == "pipeline" || request.Operation == "detector" || request.Operation == "tracker")
+                if (request.Operation == "pipeline" || request.Operation == "detector" || request.Operation == "tracker" ||
+                    request.Operation == "depth")
                 { if (_kind != null) { throw new InvalidDataException(); } _kind = request.Operation; }
                 switch (request.Operation)
                 {
@@ -298,6 +300,19 @@ namespace NOMAD.MissionPlanner
                         }
                         finally { MediaPixels.Dispose(trackingFrame); }
                         break;
+                    case "depth":
+                        Begin(120000);
+                        _depth = MonocularDepth.Create(new Size(request.Width, request.Height), token);
+                        reply.Text = _depth.Identity;
+                        break;
+                    case "estimate":
+                        if (_depth == null) { throw new InvalidDataException(); }
+                        var depthFrame = MediaPixels.Read(request, _prefix);
+                        // DirectML sessions share the GPU with EfficientTAM; serialize them like the tracker.
+                        try { Begin(120000); lock (GpuGate) { Begin(2000); reply.Depth = _depth.Estimate(depthFrame, token); } }
+                        finally { MediaPixels.Dispose(depthFrame); }
+                        reply.Width = MonocularDepth.GridColumns; reply.Height = MonocularDepth.GridRows;
+                        break;
                     case "builtin":
                         Begin(120000); VisionRuntime.EnsureLoaded(token); reply.Text = VisionRuntime.BuiltinModelPath;
                         break;
@@ -326,7 +341,7 @@ namespace NOMAD.MissionPlanner
                 LastOperation = "dispose";
                 Cancel();
                 if (_fixture && _fixtureModel == "fixture:hang-dispose") { HoldFixture(); }
-                try { _tracker?.Dispose(); _detector?.Dispose(); _pipeline?.Dispose(); }
+                try { _tracker?.Dispose(); _detector?.Dispose(); _depth?.Dispose(); _pipeline?.Dispose(); }
                 finally { MediaPixels.Dispose(_pending); _pending = null; Cancellation.Dispose(); }
             }
         }

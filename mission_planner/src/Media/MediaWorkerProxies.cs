@@ -67,4 +67,33 @@ namespace NOMAD.MissionPlanner
         }
         public void Dispose() { _channel.StopAndWait(); }
     }
+
+    // Embedded depth model in the media child. Returns the pooled relative-disparity grid, never pixels.
+    internal sealed class MediaWorkerDepth : IDisposable
+    {
+        internal const int Columns = 32, Rows = 24;
+        private readonly MediaChannel _channel;
+        internal string Identity { get; }
+        internal Size FrameSize { get; }
+        internal MediaWorkerDepth(Size frame, CancellationToken token)
+        {
+            FrameSize = frame;
+            _channel = MediaWorkerHost.Open(token);
+            try
+            {
+                Identity = _channel.Call(new MediaMessage { Operation = "depth",
+                    Width = frame.Width, Height = frame.Height }, token).Text;
+            }
+            catch { _channel.StopAndWait(); throw; }
+        }
+        internal float[] Estimate(Bitmap image, CancellationToken token)
+        {
+            var reply = _channel.ImageCall("estimate", image, token);
+            if (reply.Depth == null || reply.Width != Columns || reply.Height != Rows ||
+                reply.Depth.Length != Columns * Rows)
+            { throw new System.IO.InvalidDataException("Media depth grid has an unexpected shape."); }
+            return reply.Depth;
+        }
+        public void Dispose() { _channel.StopAndWait(); }
+    }
 }

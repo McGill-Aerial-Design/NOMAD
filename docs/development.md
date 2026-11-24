@@ -76,6 +76,13 @@ CPU inference. `-Filter <case substring>` runs a focused video case. Fixtures ne
 open a camera or real aircraft. The parent pixel pool is bounded to 512 MiB allocated
 and 128 MiB idle; frame dimensions retain the existing 16,384/64M-pixel ceilings.
 
+The vision gate runs the embedded depth model on a fixture frame. It checks pooling, a finite grid and the CPU time.
+`-DepthOnly` runs only the depth cases.
+
+`python scripts/simulation/follow_avoidance_sitl.py --sitl "<Mission Planner>/sitl"` runs Mission Planner's
+ArduCopter SITL with the fly-follow message shapes. It checks avoidance, a clear-sector control and the guided timeout.
+It needs `pymavlink` and never opens a real aircraft.
+
 The private worker checks heartbeat/frame progress at 2 s, selection initialization
 at 5 s, cold media runtime/model preparation at 120 s and cleanup at 2 s. Parent Stop never waits
 on these deadlines; background completion confirms resource retirement or owned

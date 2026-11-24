@@ -23,7 +23,7 @@
     <Reference Include="Microsoft.ML.OnnxRuntime"><HintPath>..\..\build\vision\runtime\Microsoft.ML.OnnxRuntime.dll</HintPath><Private>False</Private></Reference>
     <Reference Include="OpenCvSharp"><HintPath>..\..\build\vision\runtime\OpenCvSharp.dll</HintPath><Private>False</Private></Reference>
     <Compile Include="*.cs" />
-    <Compile Include="..\src\Vision\*.cs" Exclude="..\src\Vision\VisionModelCatalog.cs;..\src\Vision\GroundProjection.cs" />
+    <Compile Include="..\src\Vision\*.cs" Exclude="..\src\Vision\VisionModelCatalog.cs;..\src\Vision\GroundProjection.cs;..\src\Vision\DepthObstacles.cs" />
     <Compile Include="..\src\Media\MediaWorkerProtocol.cs;..\src\Media\MediaPixels.cs;..\src\Media\VideoBufferMap.cs;..\src\Media\GStreamerVideoPipeline.cs" />
     <Compile Include="..\..\build\release\ReleaseIdentity.cs" />
   </ItemGroup>
@@ -37,6 +37,8 @@
       ..\..\build\vision\runtime\yolox_nano.onnx;
       ..\..\build\vision\runtime\vittrack.onnx;
       ..\..\build\vision\runtime\ViTTrack-LICENSE.txt;
+      ..\..\build\vision\runtime\depth_anything_v2_small_fp16.onnx;
+      ..\..\build\vision\runtime\DepthAnythingV2-LICENSE.txt;
       ..\..\build\vision\runtime\ONNX-RUNTIME-LICENSE.txt;
       ..\..\build\vision\runtime\ONNX-RUNTIME-NOTICES.txt;
       ..\..\build\vision\runtime\YOLOX-LICENSE.txt;

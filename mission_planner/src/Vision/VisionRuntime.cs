@@ -37,6 +37,20 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        internal static string EnsureDepthModel(CancellationToken token)
+        {
+            EnsureLoaded(token);
+            lock (Gate)
+            {
+                string cache = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory),
+                    "vision", "depth-anything-v2-small-2df6223f206b");
+                EnsureDirectory(cache);
+                Extract(cache, "DepthAnythingV2-LICENSE.txt",
+                    "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4", token);
+                return Extract(cache, "depth_anything_v2_small_fp16.onnx", MonocularDepth.ModelHash, token);
+            }
+        }
+
         static VisionRuntime() { AppDomain.CurrentDomain.AssemblyResolve += ResolveManaged; }
 
         internal static void EnsureLoaded(CancellationToken token)

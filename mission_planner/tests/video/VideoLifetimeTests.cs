@@ -68,6 +68,8 @@ internal static partial class VideoLifetimeTests
             Run("servo position feedback settles faster than the previous angular-rate integrator", ServoTrackingStepResponse);
             Run("servo feedback bounds acceleration, travel, windup and reset", ServoTrackingLimitsAndReset);
             Run("ground anchor geometry, dateline, mirrored rays and invalidation", GroundProjectionGeometry);
+            Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
+            Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);
             Run("heading ring cardinal directions and native yaw frames", HeadingReportedFrames);
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);

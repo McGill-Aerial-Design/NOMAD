@@ -67,6 +67,7 @@ namespace NOMAD.MissionPlanner
             }
             var sample = _session.TakeTrackingSample();
             if (sample != null) { UpdateVisionSample(sample); }
+            UpdateDepthAndFollow(sample);
             UpdateVisionStatus();
             UpdateDetectionFollow();
             _videoBox.Invalidate();

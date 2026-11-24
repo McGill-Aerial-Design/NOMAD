@@ -10,12 +10,14 @@ namespace NOMAD.MissionPlanner
     {
         private readonly Func<bool> _isCurrent;
         internal GroundCameraEstimate Ground { get; }
+        // Unsettled pose for follow: reported gimbal attitude when available, else the latest submitted request.
+        internal GroundCameraEstimate Camera { get; }
         internal VideoHeadingEstimate Heading { get; }
         internal object Epoch { get; }
         internal bool IsCurrent => _isCurrent?.Invoke() == true;
         internal VideoMotionSnapshot(object epoch, GroundCameraEstimate ground, VideoHeadingEstimate heading,
-            Func<bool> isCurrent)
-        { Epoch = epoch; Ground = ground; Heading = heading; _isCurrent = isCurrent; }
+            Func<bool> isCurrent, GroundCameraEstimate camera = null)
+        { Epoch = epoch; Ground = ground; Heading = heading; _isCurrent = isCurrent; Camera = camera; }
     }
 
     // Only the video worker owns this bounded history; it reads the selected MP connection without requesting data.
@@ -77,25 +79,30 @@ namespace NOMAD.MissionPlanner
         internal VideoMotionSnapshot Snapshot(long frameReceivedTicks, int delayMilliseconds)
         {
             TryEstimate(frameReceivedTicks, delayMilliseconds, out var ground);
+            TryEstimate(frameReceivedTicks, delayMilliseconds, out var camera, false);
             var epoch = _epoch; var target = _target; var mav = _mav;
             return new VideoMotionSnapshot(epoch, ground, GetHeading(frameReceivedTicks, delayMilliseconds),
                 () => ReferenceEquals(epoch, _epoch) && target?.IsCurrent == true &&
                     ReferenceEquals(target.Connection.MAV, mav) &&
                     Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) >= 0 &&
-                    Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) < .5);
+                    Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) < .5, camera);
         }
 
-        internal bool TryEstimate(long frameReceivedTicks, int delayMilliseconds, out GroundCameraEstimate estimate)
+        // settled: the search hint uses only a submitted pose held for 0.5 s; follow accepts the current pose.
+        internal bool TryEstimate(long frameReceivedTicks, int delayMilliseconds, out GroundCameraEstimate estimate,
+            bool settled = true)
         {
             estimate = null;
+            PoseSample pose = null;
             if (!_freshGround || !_home.HasValue || !Current() ||
                 !QueryTicks(frameReceivedTicks, delayMilliseconds, out long ticks) ||
                 !TryHeading(ticks, delayMilliseconds == 0, out double aircraftHeading) ||
-                !TrySubmittedPose(ticks, out var pose) || Seconds(ticks - pose.ChangedTicks) < .5 ||
+                !(settled ? TrySubmittedPose(ticks, out pose) && Seconds(ticks - pose.ChangedTicks) >= .5
+                    : TryPose(ticks, out pose)) ||
                 !TryPosition(ticks, delayMilliseconds == 0, out double latitude, out double longitude,
                     out double altitude)) { return false; }
             estimate = new GroundCameraEstimate(_epoch, latitude, longitude, altitude, _home.Value.altitude / 1000.0,
-                pose.Pitch, pose.Roll, GroundProjection.Wrap(pose.Yaw + aircraftHeading),
+                pose.Pitch, pose.Roll, GroundProjection.Wrap(pose.Yaw + (pose.EarthYaw ? 0 : aircraftHeading)),
                 ticks, pose.Source, _groundHeight);
             return true;
         }

@@ -18,6 +18,7 @@ namespace NOMAD.MissionPlanner
 
         private void DisarmTracking(string reason)
         {
+            StopFlyFollow(reason);
             if (!SelectedRegion.HasValue)
             { RetireTracking(reason + "; select again"); return; }
             lock (_visionGate)
