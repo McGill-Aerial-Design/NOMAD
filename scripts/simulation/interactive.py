@@ -230,6 +230,13 @@ def main():
         world = None
         if dynamics == "gazebo":
             relay = RtpRelay(udp_port=0, tcp_port=0, tcp_host="0.0.0.0")
+            # Above ~2 Mbit/s, keyframe bursts overflow the default-capped socket and the decoder stays grey.
+            kbps = scenario.get("camera", {}).get("bitrate_kbps", 800)
+            if kbps > 2000 and relay.stats["udp_receive_buffer"] < 4 << 20:
+                raise RuntimeError(
+                    "Relay UDP buffer is capped by net.core.rmem_max; raise it first: "
+                    "wsl -d Ubuntu-24.04 -u root sysctl -w net.core.rmem_max=8388608"
+                )
             world = create_world(
                 workspace, run, scenario, scenario_path, fdm_port, relay.udp.getsockname()[1], args.world
             )

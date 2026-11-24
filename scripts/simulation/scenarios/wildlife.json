@@ -12,6 +12,7 @@
   "scene": "wildlife",
   "aircraft_model": "sources/ardupilot_gazebo/models/iris_with_gimbal",
   "camera_model": "sources/ardupilot_gazebo/models/gimbal_small_3d",
+  "camera": {"width": 1920, "height": 1080, "fps": 30, "use_cuda": true, "bitrate_kbps": 2000},
   "texture": "../../../local/simulation/assets/aerial_grass_rock_diff_1k.jpg",
   "texture_sha256": "57b8041bfe0d0f01430e4dbaad45e7ddddf0a9fc97317f90dbc51f7b0d9e1b5d",
   "spawn": [0, 0, 0.3, 0, 0, 0],

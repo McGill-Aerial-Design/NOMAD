@@ -88,7 +88,10 @@ Generated worlds cap `SceneBroadcaster` at 30 Hz so the GUI does not receive eve
 
 Camera rate is per simulation second; a slow simulation delivers fewer wall-clock
 frames. Resolution/aspect changes affect geometry and require matching calibration.
-NVENC needs an existing `nvh264enc` plugin/driver. Keep machine-specific adapter and
+NVENC needs an existing `nvh264enc` plugin/driver. The Gazebo, Medicine Hat and wildlife
+scenarios set the gimbal camera to 1920x1080 at 30 FPS, encoded with NVENC at 2000 kbit/s.
+Above 2000 kbit/s, the interactive run also needs the larger UDP buffer below.
+Set `use_cuda` to `false` on a computer without NVENC; x264 then uses about two CPU cores. Keep machine-specific adapter and
 asset paths in local scenario copies. Changing physics, scenery or encoding changes
 evidence conditions; speed alone does not establish healthy autopilot timing.
 

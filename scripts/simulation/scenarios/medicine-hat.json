@@ -11,5 +11,6 @@
   "scene": "task1",
   "aircraft_model": "sources/ardupilot_gazebo/models/iris_with_gimbal",
   "camera_model": "sources/ardupilot_gazebo/models/gimbal_small_3d",
+  "camera": {"width": 1920, "height": 1080, "fps": 30, "use_cuda": true, "bitrate_kbps": 2000},
   "notes": "Published C1 site approximation; uses its georeference/terrain spawn. Deer weights and real-site imagery remain separate."
 }
