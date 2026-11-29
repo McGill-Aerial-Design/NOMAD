@@ -4,3 +4,7 @@ AVOID_ENABLE 7
 AVOID_BEHAVE 1
 AVOID_MARGIN 5
 AVOID_ACCEL_MAX 1.5
+# Guided position targets (Mission Planner "Fly to here") path-plan around proximity obstacles with BendyRuler.
+# OA_TYPE needs a reboot; the Gazebo launcher wipes parameters on every start, so set them here.
+OA_TYPE 1
+GUID_OPTIONS 64

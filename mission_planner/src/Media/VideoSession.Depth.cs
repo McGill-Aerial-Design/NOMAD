@@ -13,15 +13,18 @@ namespace NOMAD.MissionPlanner
         internal long Generation { get; }
         internal long ReceivedTicks { get; }
         internal VideoMotionSnapshot Motion { get; }
-        // Mean frame colour per depth cell, for the 3D map's splat view.
+        // Finer median disparity grid and the mean frame colour of each of its cells, for the 3D map's splats.
+        internal float[] ViewGrid { get; }
         internal int[] Colours { get; }
+        // The 3D map's capture of this frame's pixels (TerrainMapper.Capture), or 0.
+        internal long MapCapture { get; }
         internal double AgeSeconds =>
             (System.Diagnostics.Stopwatch.GetTimestamp() - ReceivedTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
         internal VideoDepthSample(float[] grid, Size image, long generation, long received, VideoMotionSnapshot motion,
-            int[] colours = null)
+            float[] view = null, int[] colours = null, long mapCapture = 0)
         {
             Grid = grid; ImageSize = image; Generation = generation; ReceivedTicks = received; Motion = motion;
-            Colours = colours;
+            ViewGrid = view; Colours = colours; MapCapture = mapCapture;
         }
     }
 
@@ -31,6 +34,9 @@ namespace NOMAD.MissionPlanner
         private string _depthStatus;
         private long _depthRevision;
         private VideoDepthSample _pendingDepth;
+
+        // Set once by the player before streaming: copies a depth frame's pixels for the 3D map (depth lane).
+        internal Func<System.Drawing.Bitmap, long> MapCapture { get; set; }
 
         internal bool DepthEnabled { get { lock (_gate) { return _depthEnabled; } } }
         internal string DepthStatus { get { lock (_gate) { return _depthStatus; } } }
@@ -72,13 +78,14 @@ namespace NOMAD.MissionPlanner
                         _depth = new MediaWorkerDepth(frame.Image.Size, _token);
                         Status(revision, "Depth: " + _depth.Identity);
                     }
-                    var grid = _depth.Estimate(frame.Image, _token);
-                    var colours = MediaPixels.CellColours(frame.Image, MediaWorkerDepth.Columns, MediaWorkerDepth.Rows);
+                    var grid = _depth.Estimate(frame.Image, _token, out var view);
+                    var colours = MediaPixels.CellColours(frame.Image, DepthGrid.ViewColumns, DepthGrid.ViewRows);
+                    long capture = CaptureForMap(frame.Image);
                     lock (_owner._gate)
                     {
                         if (revision != _owner._depthRevision || generation != _owner._generation) { return; }
                         _owner._pendingDepth = new VideoDepthSample(grid, frame.Image.Size, generation,
-                            frame.ReceivedTicks, frame.Motion, colours);
+                            frame.ReceivedTicks, frame.Motion, view, colours, capture);
                     }
                 }
                 catch (OperationCanceledException) { throw; }
@@ -93,6 +100,13 @@ namespace NOMAD.MissionPlanner
                     }
                     Log.Error("Depth failed: " + error.GetType().Name);
                 }
+            }
+
+            // The 3D map is for viewing only: its failure must never stop obstacle depth.
+            private long CaptureForMap(Bitmap image)
+            {
+                try { return _owner.MapCapture?.Invoke(image) ?? 0; }
+                catch (Exception error) { Log.Error("3D map capture failed: " + error.GetType().Name); return 0; }
             }
 
             private void Status(long revision, string status)

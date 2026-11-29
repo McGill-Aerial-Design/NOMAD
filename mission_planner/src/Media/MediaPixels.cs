@@ -96,6 +96,23 @@ namespace NOMAD.MissionPlanner
             finally { image.UnlockBits(bits); }
         }
 
+        // Copies the image's ARGB pixels into target, which holds Width x Height values. Reads owned pixels
+        // directly, so it never takes the GDI+ lock that the display holds.
+        internal static void CopyPixels(Bitmap image, int[] target)
+        {
+            int width = image.Width, height = image.Height;
+            if (target.Length != width * height) { throw new ArgumentException("Pixel buffer size does not match."); }
+            if (image.Tag is Pixels pixels) { Marshal.Copy(pixels.Pointer, target, 0, target.Length); return; }
+            var bits = image.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly,
+                PixelFormat.Format32bppArgb);
+            try
+            {
+                for (int row = 0; row < height; row++)
+                { Marshal.Copy(bits.Scan0 + row * bits.Stride, target, row * width, width); }
+            }
+            finally { image.UnlockBits(bits); }
+        }
+
         private static unsafe int[] SampleCells(IntPtr scan0, int stride, int width, int height, int columns, int rows)
         {
             const int Samples = 4;

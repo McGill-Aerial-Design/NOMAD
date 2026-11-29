@@ -34,7 +34,7 @@ namespace NOMAD.MissionPlanner
         public RectangleF? Bounds;
         public PointF? Aim, Hint;
         public MediaDetection[] Detections;
-        public float[] Depth;
+        public float[] Depth, ViewDepth;
     }
 
     internal sealed class MediaDetection
@@ -91,7 +91,8 @@ namespace NOMAD.MissionPlanner
             { throw new InvalidDataException("Invalid media message."); }
             if (result == null || result.Version != Version || result.Request < 0 ||
                 (result.Detections != null && result.Detections.Length > 4096) ||
-                (result.Depth != null && result.Depth.Length > 4096))
+                (result.Depth != null && result.Depth.Length > 4096) ||
+                (result.ViewDepth != null && result.ViewDepth.Length > DepthGrid.ViewColumns * DepthGrid.ViewRows))
             { throw new InvalidDataException("Invalid media message."); }
             return result;
         }

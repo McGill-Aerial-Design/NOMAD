@@ -309,7 +309,7 @@ namespace NOMAD.MissionPlanner
                         if (_depth == null) { throw new InvalidDataException(); }
                         var depthFrame = MediaPixels.Read(request, _prefix);
                         // DirectML sessions share the GPU with EfficientTAM; serialize them like the tracker.
-                        try { Begin(120000); lock (GpuGate) { Begin(2000); reply.Depth = _depth.Estimate(depthFrame, token); } }
+                        try { Begin(120000); lock (GpuGate) { Begin(2000); reply.Depth = _depth.Estimate(depthFrame, token, out reply.ViewDepth); } }
                         finally { MediaPixels.Dispose(depthFrame); }
                         reply.Width = MonocularDepth.GridColumns; reply.Height = MonocularDepth.GridRows;
                         break;

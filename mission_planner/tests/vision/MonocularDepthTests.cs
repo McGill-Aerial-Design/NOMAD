@@ -20,6 +20,9 @@ internal static class MonocularDepthTests
         Check(grid.Length == MonocularDepth.GridColumns * MonocularDepth.GridRows, "Depth grid has fixed size.");
         Check(grid[0] == 50f && grid[1] == 1f, "Thin near column survives pooling; neighbours stay far.");
         Check(!float.IsNaN(grid[grid.Length - 1]), "One invalid pixel does not void its cell.");
+        // The splat view grid keeps the median, so the same thin column does not pull its cell nearer.
+        var view = DepthGrid.Pool(disparity, width, height, MonocularDepth.GridColumns, MonocularDepth.GridRows, .5);
+        Check(view[0] == 1f, "The median view grid keeps the surface where most of the cell is.");
         Check(MonocularDepth.InputHeight(new Size(1920, 1080)) == 294 &&
             MonocularDepth.InputHeight(new Size(640, 480)) % 14 == 0, "Input keeps aspect on the 14-pixel patch.");
 
@@ -29,8 +32,10 @@ internal static class MonocularDepthTests
         {
             Throws<InvalidDataException>(() => { using (var other = new Bitmap(640, 640)) { depth.Estimate(other,
                 CancellationToken.None); } }, "A frame with another aspect is refused by a fixed-shape session.");
-            var values = depth.Estimate(frame, CancellationToken.None);
+            var values = depth.Estimate(frame, CancellationToken.None, out var viewGrid);
             Check(values.All(v => !float.IsNaN(v) && !float.IsInfinity(v)), "Embedded depth model returns a finite grid.");
+            Check(viewGrid.Length == DepthGrid.ViewColumns * DepthGrid.ViewRows &&
+                viewGrid.All(v => !float.IsNaN(v) && !float.IsInfinity(v)), "Embedded depth model returns a finite view grid.");
             Check(values.Max() > values.Min(), "Embedded depth output varies across the scene.");
             var timings = new double[20];
             var watch = new Stopwatch();

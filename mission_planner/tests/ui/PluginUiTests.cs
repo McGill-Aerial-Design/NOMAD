@@ -565,63 +565,99 @@ internal static class PluginUiTests
         Capture(settings, directory, "camera-calibration-review-150.png", settings.Size);
     }
 
-    // A synthetic field seen from 15 m: grass with a dirt track, five trees and two boulders.
+    // A ray-cast field flown through the real path: obstacle scan and map on level ground, then the 3D map worker
+    // on the view grid and the video pixels, on level ground and on a slope. On the slope the terrain heights must
+    // come back from parallax alone.
     private static void MapViewerRender(string directory)
     {
-        var epoch = new object();
-        var camera = new GroundCameraEstimate(epoch, 45, 0, 115, 100, -25, 0, 0, 1, "synthetic", 0, 45, 0);
-        var points = new List<double[]>(); var colours = new List<int>();
-        var random = new Random(7);
-        void Add(double north, double east, double up, int red, int green, int blue)
+        const double Slope = .12;
+        var map = new DepthMap();
+        var level = FlyMap(0, map, out var frame);
+        var sloped = FlyMap(Slope, null, out var slopeFrame);
+        slopeFrame.Image.Dispose();
+        Check(map.Obstacles(16 * .25).Count > 0, "The level field must give obstacle cells.");
+        // Within 50 m north the flight sees the ground from two keyframes; level ground would be 3 m off there.
+        var errors = sloped.Ground.SeenHeights().FindAll(p => p[1] >= 0 && p[1] < 50)
+            .ConvertAll(p => Math.Abs(p[2] - Slope * p[1]));
+        errors.Sort();
+        Check(sloped.Terrain.Matched > 100 && errors.Count > 150 && errors[errors.Count / 2] < 1,
+            "Parallax heights must follow the slope: " + sloped.Terrain.Matched + " matched patches, median error " +
+            (errors.Count == 0 ? "none" : errors[errors.Count / 2].ToString("0.00")) + " m over " + errors.Count + " blocks.");
+        var objects = sloped.Splats.Snapshot();
+        Check(objects.Count(p => p.Up - Slope * p.North > 3) > 500, "Tree crowns must stand as objects.");
+        Check(objects.Count(p => p.Up - Slope * p.North < .3) < objects.Length / 20,
+            "Open ground must not become objects: " + objects.Count(p => p.Up - Slope * p.North < .3) + " of " +
+            objects.Length + ".");
+        int trail = objects.Count(p => Math.Abs(p.North - 24) < .6 && p.Up - Slope * 24 > .7 &&
+            p.Up - Slope * 24 < 1.4 && Math.Abs(p.East) < 11);
+        Check(trail < 25, "The walking deer left a trail of " + trail + " object points.");
+        var pose = Pose(frame);
+        frame.Image.Save(Path.Combine(directory, "map-truth.png"));
+        frame.Image.Dispose();
+        // Fly the marker 30 m north to the last pose, so the orbit view shows the trail line.
+        var shown = pose;
+        var viewer = new MapViewer(map, level, () => shown);
+        for (int step = 30; step >= 0; step -= 3)
         {
-            int noise = random.Next(-18, 18);
-            points.Add(new[] { north, east, 15 - up });
-            colours.Add(unchecked((int)0xFF000000) | Math.Max(0, Math.Min(255, red + noise)) << 16 |
-                Math.Max(0, Math.Min(255, green + noise)) << 8 | Math.Max(0, Math.Min(255, blue + noise)));
+            shown = new MapPose(pose.East, pose.North - step, pose.Up, pose.AircraftHeading, pose.CameraHeading,
+                pose.CameraPitch, NOMAD.Testing.SplatScene.Fov);
+            viewer.RefreshView();
         }
-        for (double north = 4; north <= 60; north += .7)
-        {
-            for (double east = -25; east <= 25; east += .7)
-            {
-                bool track = Math.Abs(east - (.3 * north - 5)) < 1.6;
-                if (track) { Add(north, east, 0, 150, 120, 80); } else { Add(north, east, 0, 70, 130, 55); }
-            }
-        }
-        foreach (var tree in new[] { (20.0, -8.0), (32.0, 6.0), (45.0, -3.0), (28.0, 15.0), (52.0, 12.0) })
-        {
-            for (double up = 0; up < 4; up += .4)
-            { for (double a = 0; a < 6.3; a += .8) { Add(tree.Item1 + .4 * Math.Cos(a), tree.Item2 + .4 * Math.Sin(a), up, 95, 70, 45); } }
-            for (double a = 0; a < 6.3; a += .35)
-            {
-                for (double b = -1.4; b <= 1.4; b += .35)
-                { Add(tree.Item1 + 3 * Math.Cos(b) * Math.Cos(a), tree.Item2 + 3 * Math.Cos(b) * Math.Sin(a), 6.5 + 3 * Math.Sin(b), 35, 95, 40); }
-            }
-        }
-        foreach (var rock in new[] { (15.0, 5.0), (38.0, -14.0) })
-        {
-            for (double a = 0; a < 6.3; a += .4)
-            {
-                for (double b = 0; b <= 1.5; b += .3)
-                { Add(rock.Item1 + 1.5 * Math.Cos(b) * Math.Cos(a), rock.Item2 + 1.5 * Math.Cos(b) * Math.Sin(a), 1.5 * Math.Sin(b), 128, 126, 120); }
-            }
-        }
-        double[] norths = new double[points.Count], easts = new double[points.Count], downs = new double[points.Count];
-        for (int index = 0; index < points.Count; index++)
-        { norths[index] = points[index][0]; easts[index] = points[index][1]; downs[index] = points[index][2]; }
-        var scan = new DepthObstacleScan(new ushort[DepthObstacleScan.Sectors], double.PositiveInfinity, 0, 0,
-            norths, easts, downs);
-        var map = new DepthMap(); var splats = new SplatCloud();
-        double now = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
-        Check(map.Integrate(camera, scan, now), "Synthetic map scan was refused.");
-        splats.Add(camera, scan, colours.ToArray(), .035);
-        var pose = new MapPose(0, 0, 15, 10, 0, -25, 80);
-        var viewer = new MapViewer(map, splats, () => pose);
-        viewer.RefreshView();
+        var trailLayer = (System.Windows.Media.Media3D.ModelVisual3D)typeof(MapViewer).GetField("_trailLayer", Hidden)
+            .GetValue(viewer);
+        Check(trailLayer.Content is System.Windows.Media.Media3D.GeometryModel3D,
+            "The flight path must draw a trail line.");
         Capture(viewer, directory, "map-orbit.png", new Size(1000, 700));
-        viewer = new MapViewer(map, splats, () => pose);
+        viewer = new MapViewer(map, level, () => pose);
         ((System.Windows.Controls.ComboBox)typeof(MapViewer).GetField("_mode", Hidden).GetValue(viewer)).SelectedIndex = 1;
         viewer.RefreshView();
         Capture(viewer, directory, "map-camera-view.png", new Size(1000, 700));
+        var slopePose = Pose(slopeFrame);
+        viewer = new MapViewer(new DepthMap(), sloped, () => slopePose);
+        viewer.RefreshView();
+        Capture(viewer, directory, "map-slope-orbit.png", new Size(1000, 700));
+    }
+
+    // Flies the synthetic field and returns the 3D map worker; with map, also scans for obstacles (level only).
+    private static TerrainMapper FlyMap(double slope, DepthMap map, out NOMAD.Testing.SplatScene.Frame frame)
+    {
+        var epoch = new object();
+        var mapper = new TerrainMapper();
+        var calibration = NOMAD.Testing.SplatScene.Calibration();
+        const int count = 16;
+        frame = null;
+        int[] pixels = null;
+        for (int index = 0; index < count; index++)
+        {
+            frame?.Image.Dispose();
+            frame = NOMAD.Testing.SplatScene.Render(epoch, index, count, slope);
+            if (map != null)
+            {
+                var grid = DepthGrid.Pool(frame.Disparity, NOMAD.Testing.SplatScene.ModelWidth,
+                    NOMAD.Testing.SplatScene.ModelHeight, MediaWorkerDepth.Columns, MediaWorkerDepth.Rows, .9);
+                Check(DepthObstacles.Scan(grid, MediaWorkerDepth.Columns, MediaWorkerDepth.Rows, frame.Image.Size,
+                    calibration, frame.Camera, frame.Camera.HeadingDegrees, out var scan) == null,
+                    "Synthetic depth frame was refused.");
+                map.Integrate(frame.Camera, scan, index * .25);
+            }
+            var view = DepthGrid.Pool(frame.Disparity, NOMAD.Testing.SplatScene.ModelWidth,
+                NOMAD.Testing.SplatScene.ModelHeight, DepthGrid.ViewColumns, DepthGrid.ViewRows, .5);
+            var mover = frame.Deer.HasValue ? RectangleF.Inflate(frame.Deer.Value, frame.Deer.Value.Width / 4,
+                frame.Deer.Value.Height / 4) : (RectangleF?)null;
+            pixels = pixels ?? new int[frame.Image.Width * frame.Image.Height];
+            MediaPixels.CopyPixels(frame.Image, pixels);
+            Check(mapper.Process(new MapFrame(frame.Camera, view, MediaPixels.CellColours(frame.Image,
+                DepthGrid.ViewColumns, DepthGrid.ViewRows), frame.Image.Size, calibration, mover, pixels)),
+                "Synthetic map frame " + index + " was refused.");
+        }
+        return mapper;
+    }
+
+    private static MapPose Pose(NOMAD.Testing.SplatScene.Frame frame)
+    {
+        DepthMap.TryLocal(frame.Camera, out double east, out double north, out double up);
+        return new MapPose(east, north, up, frame.Camera.HeadingDegrees, frame.Camera.HeadingDegrees,
+            frame.Camera.PitchDegrees, NOMAD.Testing.SplatScene.Fov);
     }
 
     private static void ModelCatalogNavigation(string directory)

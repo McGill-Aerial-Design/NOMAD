@@ -21,7 +21,7 @@ from resources import append as record_resources
 from rtp_relay import RtpRelay
 from world import create as create_world
 
-AP_REVISION = "fb773567896014da007bca58358704d4a0d8516f"
+AP_REVISION = "d9c5097c3d8333435712ffed86bca8ce00c4bb46"  # Copter-4.7.3
 
 
 def owned_run(path):

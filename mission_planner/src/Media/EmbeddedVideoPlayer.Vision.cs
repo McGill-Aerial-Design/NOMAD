@@ -97,8 +97,9 @@ namespace NOMAD.MissionPlanner
             VisionOptions.Closed += (sender, args) => closedTicks = Stopwatch.GetTimestamp();
             VideoControls.MoreButton.Click += (sender, args) => VisionOptions.IsOpen = !VisionOptions.IsOpen &&
                 (Stopwatch.GetTimestamp() - closedTicks) / (double)Stopwatch.Frequency > .3;
-            foreach (var action in new[] { VideoControls.MeasureDelayButton, VideoControls.SaveButton, VideoControls.SnapshotButton,
-                VideoControls.HistoryButton, VideoControls.ManageModelsButton })
+            foreach (var action in new[] { VideoControls.MeasureDelayButton, VideoControls.MarkAirframeButton,
+                VideoControls.SaveButton, VideoControls.SnapshotButton, VideoControls.HistoryButton,
+                VideoControls.ManageModelsButton })
             { action.Click += (sender, args) => VisionOptions.IsOpen = false; }
             InitializeDepth();
             UpdateVisionStatus();

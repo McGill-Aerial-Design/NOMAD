@@ -41,6 +41,9 @@ python3 "$NOMAD_REPO/scripts/simulation/test_last_letter.py" "$SIM_ROOT"
 
 Source/dependency pins and build manifests bind binaries and shared libraries to
 source. Rebuild after changing inputs; do not bypass mismatches or run `cmake --install`.
+SITL uses ArduPilot Copter-4.7.3 with `patches/ardupilot-*.patch`. The build applies the patches,
+then restores the clean checkout. The manifest records the patch hashes. Remove a patch when
+the pinned release contains its fix.
 Builds remain in the owned workspace with a 10 GiB initial source/build ceiling.
 Harmonic 8.14+ supports the generated world's serial PostUpdate policy; a major
 Gazebo migration requires reviewing bindings/plugins rather than changing a version label.
@@ -105,6 +108,8 @@ The deer have no collision. `session.json` records rejected pose updates as `wil
 The scene needs the pinned deer asset: `python3 scripts/simulation/prepare_assets.py deer`.
 
 The Gazebo copter scenarios load `follow-avoidance.parm`. It sets the proximity and avoidance values that fly follow needs.
+It also sets `OA_TYPE` = 1 (BendyRuler) and `GUID_OPTIONS` = 64, so "Fly to here" goes around obstacles.
+The launcher wipes parameters on each start. Set parameters in this file, not in Mission Planner.
 
 ### Tiltrotor tricopter fixture
 

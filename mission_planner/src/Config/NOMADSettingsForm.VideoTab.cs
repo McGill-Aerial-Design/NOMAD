@@ -38,6 +38,8 @@ namespace NOMAD.MissionPlanner
         private CheckBox _chkGroundPrediction;
         private Label _lblCameraDelay;
         private int _cameraDelayMs;
+        private Label _lblAirframe;
+        private string _airframeMask = "";
 
         private TabPage CreateVideoTab()
         {
@@ -195,6 +197,10 @@ namespace NOMAD.MissionPlanner
             _lblCameraDelay = AddLabel(tab, "", 180, y); y += 32;
             _lblCameraDelay.ToolTip = "Measured on the Video page: More → Measure delay. Servo tracking and the " +
                 "ground hint use it to match frames with aircraft motion.";
+            AddLabel(tab, "Airframe mask:", 20, y);
+            _lblAirframe = AddLabel(tab, "", 180, y); y += 32;
+            _lblAirframe.ToolTip = "Painted on the Video page: More → Mark airframe. Depth ignores the directions " +
+                "where this camera sees its own propellers and legs. Each camera profile keeps its own mask.";
         }
 
         private void LoadVideoSettings(VideoInputProfile editing = null)
@@ -231,6 +237,9 @@ namespace NOMAD.MissionPlanner
             _cmbObjectTracker.SelectedIndex = input?.ObjectTracker == "GPU" ? 1 : 0;
             _chkGroundPrediction.IsChecked = input?.GroundPredictionEnabled ?? false;
             _cameraDelayMs = input?.CameraDelayEstimateMs ?? 0;
+            _airframeMask = input?.AirframeMask ?? "";
+            _lblAirframe.Text = _airframeMask == "" ? "None · Video page → More → Mark airframe"
+                : "Marked (Video page → More → Mark airframe to change)";
             _lblCameraDelay.Text = _cameraDelayMs == 0 ? "Not measured · Video page → More → Measure delay"
                 : _cameraDelayMs + " ms (measured on the Video page)";
             _numVisionFov.Value = input?.HorizontalFovDeg ?? 90;
@@ -344,6 +353,7 @@ namespace NOMAD.MissionPlanner
                 ObjectTracker = _cmbObjectTracker.SelectedIndex == 1 ? "GPU" : "CPU",
                 GroundPredictionEnabled = _chkGroundPrediction.IsChecked == true,
                 CameraDelayEstimateMs = _cameraDelayMs,
+                AirframeMask = _airframeMask,
                 HorizontalFovDeg = (int)_numVisionFov.Value,
                 PitchMinDeg = (int)_numVisionPitchMin.Value, PitchMaxDeg = (int)_numVisionPitchMax.Value,
                 YawMinDeg = (int)_numVisionYawMin.Value, YawMaxDeg = (int)_numVisionYawMax.Value,

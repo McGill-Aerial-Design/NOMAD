@@ -56,7 +56,20 @@ internal static partial class VideoLifetimeTests
                 { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
             Check(GetField<Form>(player, "_fullscreenForm") == null && player.Toolbar.Parent == player,
                 "Escape from a WPF control did not restore the embedded video page");
+            // The WinForms host must grow with the WPF airframe bar, or its wrapped hint pushes the buttons off.
+            form.ClientSize = new Size(480, 600); Application.DoEvents();
+            var controls = player.VideoControls;
+            controls.AirframeHint.Text = string.Join(" ", Enumerable.Repeat("Learning the airframe mask.", 12));
+            controls.AirframeBar.Visibility = System.Windows.Visibility.Visible;
+            WaitUi(() =>
+            {
+                controls.UpdateLayout();
+                var button = controls.AirframeCancelButton;
+                double bottom = button.TranslatePoint(new System.Windows.Point(0, button.ActualHeight), controls).Y;
+                return button.ActualHeight > 0 && bottom <= controls.ActualHeight + .5;
+            }, "toolbar host grows to show the wrapped airframe bar");
         }
+
     }
 
     private static void PlaybackControlsAttached()

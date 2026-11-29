@@ -18,6 +18,10 @@ namespace NOMAD.MissionPlanner
         internal double NearestMeters { get; }
         internal double NearestBodyBearingDegrees { get; }
         internal int GroundCells { get; }
+        // Cells left out because the camera sees its own airframe there.
+        internal int AirframeCells { get; set; }
+        // True per grid cell that this scan reported as an obstacle.
+        internal bool[] Hits { get; set; }
         // Metric point per grid cell from the camera, north/east/down metres; NaN where depth is invalid.
         internal double[] North { get; }
         internal double[] East { get; }
@@ -45,14 +49,16 @@ namespace NOMAD.MissionPlanner
             GroundCameraEstimate camera, double aircraftHeadingDegrees, out DepthObstacleScan scan) =>
             Scan(grid, columns, rows, image, calibration, camera, aircraftHeadingDegrees, out scan) == null;
 
-        // columns x rows disparity grid. Returns null on success, else the operator-facing refusal.
+        // columns x rows disparity grid. Returns null on success, else the operator-facing refusal. airframe marks
+        // cells that see the aircraft itself (AirframeMask.Cells): unknown, never ground, obstacle or 3D point.
         internal static string Scan(float[] grid, int columns, int rows, Size image, VideoInputProfile calibration,
-            GroundCameraEstimate camera, double aircraftHeadingDegrees, out DepthObstacleScan scan)
+            GroundCameraEstimate camera, double aircraftHeadingDegrees, out DepthObstacleScan scan, bool[] airframe = null)
         {
             scan = null;
             if (grid == null || columns < 4 || rows < 4 || grid.Length != columns * rows || image.Width < 1 ||
                 image.Height < 1 || camera == null || !GroundProjection.Finite(aircraftHeadingDegrees))
             { return "invalid depth input"; }
+            if (airframe != null && airframe.Length != grid.Length) { return "invalid airframe mask grid"; }
             if (calibration == null || calibration.HorizontalFovDeg < 5 || calibration.HorizontalFovDeg > 170 ||
                 Math.Abs(calibration.PitchSign) != 1 || Math.Abs(calibration.YawSign) != 1)
             { return "camera field of view or signs are invalid (Settings → Video)"; }
@@ -74,8 +80,8 @@ namespace NOMAD.MissionPlanner
                 // Forward depth of the flat ground along this ray (the ray has unit optical-axis component).
                 groundDepth[index] = down[index] / length > Math.Sin(5 * Radians) ? height / down[index] : double.PositiveInfinity;
                 float value = grid[index];
-                if (groundDepth[index] <= GroundRangeMeters && GroundProjection.Finite(value) && value > 0)
-                { samples.Add(index); }
+                if (groundDepth[index] <= GroundRangeMeters && GroundProjection.Finite(value) && value > 0 &&
+                    airframe?[index] != true) { samples.Add(index); }
             }
             if (!TryFit(grid, groundDepth, samples, out double scale, out double shift, out int used))
             { return "too little level ground in view to scale depth (" + samples.Count + " cells); tilt the camera down"; }
@@ -83,10 +89,11 @@ namespace NOMAD.MissionPlanner
             var pointNorth = Enumerable.Repeat(double.NaN, count).ToArray();
             var pointEast = (double[])pointNorth.Clone(); var pointDown = (double[])pointNorth.Clone();
             double nearest = double.PositiveInfinity, nearestBearing = 0;
+            var hits = new bool[count];
             for (int index = 0; index < count; index++)
             {
                 double disparity = grid[index] - shift;
-                if (!GroundProjection.Finite(grid[index]) || disparity <= 0) { continue; }
+                if (!GroundProjection.Finite(grid[index]) || disparity <= 0 || airframe?[index] == true) { continue; }
                 double depth = scale / disparity;
                 pointNorth[index] = north[index] * depth; pointEast[index] = east[index] * depth;
                 pointDown[index] = down[index] * depth;
@@ -99,11 +106,13 @@ namespace NOMAD.MissionPlanner
                 { continue; }
                 double bearing = Wrap360(Math.Atan2(e, n) / Radians - aircraftHeadingDegrees);
                 int sector = (int)Math.Round(bearing / DepthObstacleScan.SectorDegrees) % DepthObstacleScan.Sectors;
+                hits[index] = true;
                 ushort centimeters = (ushort)Math.Round(horizontal * 100);
                 if (centimeters < distances[sector]) { distances[sector] = centimeters; }
                 if (horizontal < nearest) { nearest = horizontal; nearestBearing = bearing; }
             }
-            scan = new DepthObstacleScan(distances, nearest, nearestBearing, used, pointNorth, pointEast, pointDown);
+            scan = new DepthObstacleScan(distances, nearest, nearestBearing, used, pointNorth, pointEast, pointDown)
+            { AirframeCells = airframe == null ? 0 : Array.FindAll(airframe, cell => cell).Length, Hits = hits };
             return null;
         }
 

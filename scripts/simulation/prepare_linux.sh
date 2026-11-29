@@ -52,7 +52,9 @@ checkout() {
     printf '%s %s\n' "$name" "$revision"
 }
 
-checkout ardupilot https://github.com/ArduPilot/ardupilot.git fb773567896014da007bca58358704d4a0d8516f
+# Copter-4.7.3; build_linux.sh applies the recorded patches/ardupilot-*.patch for the build only.
+checkout ardupilot https://github.com/ArduPilot/ardupilot.git d9c5097c3d8333435712ffed86bca8ce00c4bb46
+
 checkout ardupilot_gazebo https://github.com/ArduPilot/ardupilot_gazebo.git 80dc9664dda7efd6c5d1a71a79198d1d6b708c0e
 checkout last_letter https://github.com/Georacer/last_letter.git 13baa815e971abbcc568bea1e265026b44686273
 checkout yaml_cpp https://github.com/jbeder/yaml-cpp.git 56e3bb550c91fd7005566f19c079cb7a503223cf

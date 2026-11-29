@@ -88,6 +88,26 @@
         <TextBlock x:Name="SelectionError" Visibility="Collapsed" TextWrapping="Wrap"
                    Foreground="{x:Static local:WpfTheme.Warning}" Margin="0,0,6,6"
                    AutomationProperties.Name="Video input selection error" />
+        <!-- Shown only while the operator paints the airframe mask on the video. -->
+        <StackPanel x:Name="AirframeBar" Visibility="Collapsed">
+            <!-- The hint has its own full-width line; the buttons sit under it. -->
+            <TextBlock x:Name="AirframeHint" TextWrapping="Wrap" Foreground="{x:Static local:WpfTheme.Warning}"
+                       Margin="0,0,0,6" />
+            <WrapPanel>
+            <Button x:Name="AirframeLearnButton" Content="Learn in flight" AutomationProperties.Name="Learn airframe in flight"
+                    ToolTip="NOMAD levels the gimbal and sweeps its yaw while you fly forward legs in several headings. Depth finds what stays near and fixed to the aircraft. Depth avoidance pauses until you stop. Review the result, then save." />
+            <Button x:Name="AirframeSquareButton" Content="Fly 5 m square" AutomationProperties.Name="Fly airframe learning square"
+                    ToolTip="While learning, fly a 5 m square in GUIDED at 1 m/s, nose along each leg, until you stop it. Arm, climb to 5 m or more over open ground and select GUIDED in Mission Planner first. Depth avoidance is off: the area must be clear. Any mode change stops it." />
+            <Button x:Name="AirframeSaveButton" Content="Save mask"
+ AutomationProperties.Name="Save airframe mask"
+                    ToolTip="Save the painted airframe to this camera profile. Depth ignores those directions." />
+            <Button x:Name="AirframeClearButton" Content="Clear all" AutomationProperties.Name="Clear airframe mask"
+                    ToolTip="Erase the whole mask. Save to keep the change." />
+            <Button x:Name="AirframeCancelButton" Content="Cancel" AutomationProperties.Name="Cancel airframe marking"
+                    ToolTip="Stop marking and keep the saved mask." />
+            </WrapPanel>
+        </StackPanel>
+
         <Popup x:Name="OptionsRow" PlacementTarget="{Binding ElementName=MoreButton}" Placement="Bottom"
                StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
             <Border Background="{x:Static local:WpfTheme.Card}" BorderBrush="{x:Static local:WpfTheme.Outline}"
@@ -124,6 +144,8 @@
                     <WrapPanel>
                         <Button x:Name="MeasureDelayButton" Content="Measure delay" AutomationProperties.Name="Measure camera delay"
                                 ToolTip="Point the camera at a still scene. NOMAD tilts the gimbal 10° four times and times the picture change." />
+                        <Button x:Name="MarkAirframeButton" Content="Mark airframe" AutomationProperties.Name="Mark airframe"
+                                ToolTip="Paint the propellers and legs that this camera sees. Depth then ignores them at every gimbal angle." />
                         <Button x:Name="SnapshotButton" Content="Snapshot" AutomationProperties.Name="Take snapshot"
                                 ToolTip="Save the displayed frame to the Desktop." />
                         <Button x:Name="SaveButton" Content="Save observation" AutomationProperties.Name="Save observation"

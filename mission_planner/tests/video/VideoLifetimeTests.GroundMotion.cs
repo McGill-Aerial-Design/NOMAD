@@ -72,8 +72,12 @@ internal static partial class VideoLifetimeTests
             out double altitude) && Math.Abs((latitude - 45) * Math.PI / 180 * 6378137 - 5) < 1e-6 &&
             Math.Abs((longitude - 10) * Math.PI / 180 * 6378137 * Math.Cos(Math.PI / 4) - 2.5) < 1e-6 &&
             Math.Abs(altitude - 101.25) < 1e-9, "Zero-delay constant velocity prediction has incorrect units or signs");
-        Check(!VideoMotionHistory.TryPredictPosition(position, .5, out _, out _, out _),
-            "Position prediction extrapolated stale velocity");
+        // MP's default 2 Hz position stream leaves samples 0.5-1 s apart; older ones are stale.
+        Check(VideoMotionHistory.TryPredictPosition(position, .6, out _, out _, out _),
+            "Position prediction refused a sample from MP's default 2 Hz stream");
+        Check(!VideoMotionHistory.TryPredictPosition(position, VideoMotionHistory.PositionGapSeconds, out _, out _,
+            out _), "Position prediction extrapolated stale velocity");
+
         var expected = new[] { new PointF(0, -1), new PointF(1, 0), new PointF(0, 1), new PointF(-1, 0) };
         for (int index = 0; index < expected.Length; ++index)
         { Check(Distance(VideoHeadingEstimate.RingPoint(index * 90), expected[index]) < .001, "Heading ring sign error"); }

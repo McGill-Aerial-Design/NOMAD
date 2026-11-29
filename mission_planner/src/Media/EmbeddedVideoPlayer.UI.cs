@@ -53,9 +53,13 @@ namespace NOMAD.MissionPlanner
                 Name = "VideoToolbar", Dock = DockStyle.Top, AutoSize = true, Child = VideoControls,
                 BackColor = NOMADTheme.CARD_BG, Font = NOMADTheme.Font(),
             };
+            // WinForms does not see the WPF toolbar grow: re-measure when the airframe bar shows or its hint wraps.
+            VideoControls.AirframeBar.SizeChanged += (sender, args) => Toolbar.Parent?.PerformLayout();
+            VideoControls.AirframeBar.IsVisibleChanged += (sender, args) => Toolbar.Parent?.PerformLayout();
             Controls.Add(_videoBox);
             Controls.Add(_statusPanel);
             Controls.Add(Toolbar);
+
             _statusPanel.Visible = _showControls;
             Toolbar.Visible = _showControls;
         }
@@ -69,6 +73,7 @@ namespace NOMAD.MissionPlanner
             }
 
             PaintDepthMap(box, e.Graphics);
+            PaintAirframe(box, e.Graphics);
             PaintDetections(box, e.Graphics);
             PaintMotionEstimates(box, e.Graphics);
             int centerX = box.Width / 2;
@@ -219,6 +224,8 @@ namespace NOMAD.MissionPlanner
             input.Validate();
             var wasPlaying = _isPlaying || _playbackRequested;
             StopStream();
+            // A draft belongs to the camera profile it started on.
+            if (MarkingAirframe) { CancelAirframeMarking(); }
             _input = input.Copy();
             _session.ConfigureTracking(_input);
             SetTrackingMode(_input.TrackingMode == "Area" ? VisualTrackingMode.Area : VisualTrackingMode.Object);

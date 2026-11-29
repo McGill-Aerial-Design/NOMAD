@@ -86,12 +86,15 @@ namespace NOMAD.MissionPlanner
             }
             catch { _channel.StopAndWait(); throw; }
         }
-        internal float[] Estimate(Bitmap image, CancellationToken token)
+        // view is the finer DepthGrid.ViewColumns x ViewRows grid for the 3D map's splats.
+        internal float[] Estimate(Bitmap image, CancellationToken token, out float[] view)
         {
             var reply = _channel.ImageCall("estimate", image, token);
             if (reply.Depth == null || reply.Width != Columns || reply.Height != Rows ||
-                reply.Depth.Length != Columns * Rows)
+                reply.Depth.Length != Columns * Rows || reply.ViewDepth == null ||
+                reply.ViewDepth.Length != DepthGrid.ViewColumns * DepthGrid.ViewRows)
             { throw new System.IO.InvalidDataException("Media depth grid has an unexpected shape."); }
+            view = reply.ViewDepth;
             return reply.Depth;
         }
         public void Dispose() { _channel.StopAndWait(); }

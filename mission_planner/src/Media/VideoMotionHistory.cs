@@ -13,15 +13,17 @@ namespace NOMAD.MissionPlanner
         // Unsettled pose for follow: reported gimbal attitude when available, else the latest submitted request.
         internal GroundCameraEstimate Camera { get; }
         internal VideoHeadingEstimate Heading { get; }
+        // Aircraft attitude at the frame time, for the airframe mask; null without ATTITUDE.
+        internal BodyAttitude Body { get; }
         // Why Camera is null, for the operator; null when Camera is present.
         internal string CameraGap { get; }
         internal object Epoch { get; }
         internal bool IsCurrent => _isCurrent?.Invoke() == true;
         internal VideoMotionSnapshot(object epoch, GroundCameraEstimate ground, VideoHeadingEstimate heading,
-            Func<bool> isCurrent, GroundCameraEstimate camera = null, string cameraGap = null)
+            Func<bool> isCurrent, GroundCameraEstimate camera = null, string cameraGap = null, BodyAttitude body = null)
         {
             Epoch = epoch; Ground = ground; Heading = heading; _isCurrent = isCurrent; Camera = camera;
-            CameraGap = cameraGap;
+            CameraGap = cameraGap; Body = body;
         }
     }
 
@@ -39,7 +41,12 @@ namespace NOMAD.MissionPlanner
         private MAVLink.MAVLinkMessage _lastAttitude, _lastPosition, _lastPose;
         private MAVLink.mavlink_home_position_t? _home;
         private GimbalController.SubmittedPose _lastSubmission;
-        private string _gap;
+        private string _gap, _groundGap = "no aircraft position yet";
+        // Mission Planner streams GLOBAL_POSITION_INT at about 2 Hz by default (1.9 Hz measured in SITL, gaps up to
+        // 1.5 s), so position samples may be 1 s apart. Attitude and gimbal samples keep the 0.5 s limit.
+        // debt: 1 s position gap; revisit when follow needs <1 m projection error at speed; then request a faster
+        // GLOBAL_POSITION_INT interval through MP.
+        internal const double PositionGapSeconds = 1;
         private bool _freshGround, _freshAircraft;
         private double _groundHeight;
         private long _now;
@@ -53,6 +60,7 @@ namespace NOMAD.MissionPlanner
         {
             _now = Stopwatch.GetTimestamp();
             _freshAircraft = false; _freshGround = false; Heading = null;
+            _groundGap = "no recent ArduPilot heartbeat or attitude";
             if (frameReceivedTicks > _now || Seconds(_now - frameReceivedTicks) >= .5) { return; }
             var target = OutputController.CaptureTarget(_config);
             if (target == null) { Reset(); return; }
@@ -92,7 +100,19 @@ namespace NOMAD.MissionPlanner
                 () => ReferenceEquals(epoch, _epoch) && target?.IsCurrent == true &&
                     ReferenceEquals(target.Connection.MAV, mav) &&
                     Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) >= 0 &&
-                    Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) < .5, camera, gap);
+                    Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) < .5, camera, gap,
+                Body(frameReceivedTicks, delayMilliseconds));
+        }
+
+        // Roll and pitch between the two ATTITUDE samples around the frame time (or the nearest), heading as above.
+        private BodyAttitude Body(long frameReceivedTicks, int delayMilliseconds)
+        {
+            if (!QueryTicks(frameReceivedTicks, delayMilliseconds, out long ticks) || !TryHeading(ticks, out double yaw) ||
+                !Bracket(_attitudes, ticks, out int before, out int after, out double fraction)) { return null; }
+            var first = _attitudes[before].Value; var second = _attitudes[after].Value;
+            double roll = first.roll + fraction * (second.roll - first.roll);
+            double pitch = first.pitch + fraction * (second.pitch - first.pitch);
+            return new BodyAttitude(roll * 180 / Math.PI, pitch * 180 / Math.PI, yaw);
         }
 
         // settled: the search hint uses only a submitted pose held for 0.5 s; follow accepts the current pose.
@@ -103,7 +123,7 @@ namespace NOMAD.MissionPlanner
             PoseSample pose = null;
             long ticks = 0;
             double aircraftHeading = 0, latitude = 0, longitude = 0, altitude = 0;
-            _gap = !_freshGround || !_home.HasValue ? "no 3D GPS fix, position or HOME" :
+            _gap = !_freshGround || !_home.HasValue ? _groundGap :
                 !Current() ? "aircraft link changed" :
                 !QueryTicks(frameReceivedTicks, delayMilliseconds, out ticks) ? "frame is outside the motion history" :
                 !TryHeading(ticks, out aircraftHeading) ? "no aircraft attitude" :
@@ -132,26 +152,33 @@ namespace NOMAD.MissionPlanner
         private void CapturePosition(DateTime utc)
         {
             var homePacket = Packet(_mav, MAVLink.MAVLINK_MSG_ID.HOME_POSITION, _target.Component, utc, double.MaxValue);
-            var positionPacket = Packet(_mav, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, _target.Component, utc, .5);
+            var positionPacket = Packet(_mav, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, _target.Component, utc,
+                PositionGapSeconds);
             var gpsPacket = Packet(_mav, MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT, _target.Component, utc, 1.5);
-            if (homePacket == null || positionPacket == null || gpsPacket == null ||
-                (_minimumTicks > 0 && Ticks(homePacket, utc) < _minimumTicks) ||
-                Ticks(positionPacket, utc) < _minimumTicks ||
-                Ticks(gpsPacket, utc) < _minimumTicks) { return; }
+            if (homePacket == null || (_minimumTicks > 0 && Ticks(homePacket, utc) < _minimumTicks))
+            { _groundGap = "no HOME position since the aircraft started"; return; }
+            if (positionPacket == null || Ticks(positionPacket, utc) < _minimumTicks)
+            { _groundGap = "no aircraft position in the last " + PositionGapSeconds + " s"; return; }
+            if (gpsPacket == null || Ticks(gpsPacket, utc) < _minimumTicks)
+            { _groundGap = "no GPS report in the last 1.5 s"; return; }
             var home = homePacket.ToStructure<MAVLink.mavlink_home_position_t>();
             var position = positionPacket.ToStructure<MAVLink.mavlink_global_position_int_t>();
             var gps = gpsPacket.ToStructure<MAVLink.mavlink_gps_raw_int_t>();
-            if (gps.fix_type < 3 || gps.fix_type > 8 || Math.Abs((double)home.latitude) > 850000000 ||
-                Math.Abs((double)home.longitude) > 1800000000 || Math.Abs((double)position.lat) > 850000000 ||
-                Math.Abs((double)position.lon) > 1800000000 ||
-                Math.Abs((double)position.alt - position.relative_alt - home.altitude) > 3000) { return; }
+            if (gps.fix_type < 3 || gps.fix_type > 8)
+            { _groundGap = "no 3D GPS fix (GPS 1 fix type " + gps.fix_type + ")"; return; }
+            if (Math.Abs((double)home.latitude) > 850000000 || Math.Abs((double)home.longitude) > 1800000000 ||
+                Math.Abs((double)position.lat) > 850000000 || Math.Abs((double)position.lon) > 1800000000)
+            { _groundGap = "aircraft or HOME position is out of range"; return; }
+            if (Math.Abs((double)position.alt - position.relative_alt - home.altitude) > 3000)
+            { _groundGap = "HOME altitude does not match the aircraft position"; return; }
             if (_home.HasValue && (_home.Value.latitude != home.latitude || _home.Value.longitude != home.longitude ||
                 _home.Value.altitude != home.altitude))
             { _epoch = new object(); _positions.Clear(); _lastPosition = null; }
             _home = home;
             if (_lastPosition != null && Rebooted(_lastPosition.ToStructure<MAVLink.mavlink_global_position_int_t>()
                 .time_boot_ms, position.time_boot_ms))
-            { ResetSamples(); _minimumTicks = Ticks(positionPacket, utc); return; }
+            { ResetSamples(); _minimumTicks = Ticks(positionPacket, utc); _groundGap = "aircraft restarted"; return; }
+
             if (!ReferenceEquals(_lastPosition, positionPacket))
             {
                 Add(_positions, new PositionSample(Ticks(positionPacket, utc), position));
@@ -254,7 +281,8 @@ namespace NOMAD.MissionPlanner
         private bool TryPosition(long ticks, out double latitude, out double longitude, out double altitude)
         {
             latitude = longitude = altitude = 0;
-            if (!Bracket(_positions, ticks, out int before, out int after, out double fraction)) { return false; }
+            if (!Bracket(_positions, ticks, out int before, out int after, out double fraction, PositionGapSeconds))
+            { return false; }
             var first = _positions[before].Value; var second = _positions[after].Value;
             if (before == after)
             { return TryPredictPosition(first, Seconds(ticks - _positions[before].Ticks), out latitude, out longitude,
@@ -271,7 +299,7 @@ namespace NOMAD.MissionPlanner
         {
             latitude = longitude = altitude = 0;
             double northSpeed = position.vx / 100.0, eastSpeed = position.vy / 100.0, downSpeed = position.vz / 100.0;
-            if (!GroundProjection.Finite(age) || age < 0 || age >= .5 ||
+            if (!GroundProjection.Finite(age) || age < 0 || age >= PositionGapSeconds ||
                 Math.Abs((double)position.lat) > 850000000 || Math.Abs((double)position.lon) > 1800000000 ||
                 Math.Sqrt(northSpeed * northSpeed + eastSpeed * eastSpeed) > 100 || Math.Abs(downSpeed) > 50)
             { return false; }
@@ -350,7 +378,7 @@ namespace NOMAD.MissionPlanner
 
         // A frame newer than the newest sample is predicted from it for up to 0.5 s: telemetry often lags the frame.
         private static bool Bracket<T>(List<T> samples, long ticks, out int before, out int after,
-            out double fraction) where T : TimedSample
+            out double fraction, double maximumGap = .5) where T : TimedSample
         {
             before = after = 0; fraction = 0;
             for (int index = samples.Count - 1; index >= 0; --index)
@@ -358,10 +386,11 @@ namespace NOMAD.MissionPlanner
                 if (samples[index].Ticks > ticks) { continue; }
                 before = index; after = index;
                 if (samples[index].Ticks == ticks) { return true; }
-                if (index == samples.Count - 1) { return Seconds(ticks - samples[index].Ticks) < .5; }
+                if (index == samples.Count - 1) { return Seconds(ticks - samples[index].Ticks) < maximumGap; }
                 after = index + 1;
                 long interval = samples[after].Ticks - samples[before].Ticks;
-                if (interval <= 0 || Seconds(interval) > .5) { return false; }
+                if (interval <= 0 || Seconds(interval) > maximumGap) { return false; }
+
                 fraction = (ticks - samples[before].Ticks) / (double)interval; return true;
             }
             return false;

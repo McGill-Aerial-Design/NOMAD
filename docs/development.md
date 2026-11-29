@@ -81,6 +81,8 @@ The vision gate runs the embedded depth model on a fixture frame. It checks pool
 
 `python scripts/simulation/follow_avoidance_sitl.py --sitl "<Mission Planner>/sitl"` runs Mission Planner's
 ArduCopter SITL with the fly-follow message shapes. It checks avoidance, a clear-sector control and the guided timeout.
+It also checks LOITER avoidance with the pitch stick held forward (RC override), and its clear-sector control.
+The `goto` cases send a GUIDED position target past a pole, with and without BendyRuler (`OA_TYPE` = 1).
 It needs `pymavlink` and never opens a real aircraft.
 
 The private worker checks heartbeat/frame progress at 2 s, selection initialization
