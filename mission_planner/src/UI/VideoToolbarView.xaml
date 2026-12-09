@@ -1,32 +1,51 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- One primary row for in-flight actions. Occasional tools open in an overlay sheet (More), so the video never moves. -->
 <UserControl x:Class="NOMAD.MissionPlanner.VideoToolbarView" x:ClassModifier="internal"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:NOMAD.MissionPlanner"
              Background="{x:Static local:WpfTheme.Card}" Foreground="{x:Static local:WpfTheme.Text}"
              FontFamily="Segoe UI" FontSize="12" UseLayoutRounding="True" VerticalAlignment="Top">
-    <UserControl.Resources><ResourceDictionary Source="WpfTheme.xaml" /></UserControl.Resources>
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="WpfTheme.xaml" /></ResourceDictionary.MergedDictionaries>
+            <!-- Toolbar buttons are tighter than dialog buttons so the primary row fits one line. -->
+            <Style x:Key="ToolbarButton" TargetType="Button" BasedOn="{StaticResource NomadButton}">
+                <Setter Property="Padding" Value="9,5" />
+                <Setter Property="Margin" Value="0,0,4,6" />
+            </Style>
+            <Style TargetType="ComboBox" BasedOn="{StaticResource NomadComboBox}">
+                <Setter Property="Margin" Value="0,0,4,6" />
+            </Style>
+            <Style TargetType="Button" BasedOn="{StaticResource ToolbarButton}" />
+            <Style x:Key="Icon" TargetType="Button" BasedOn="{StaticResource ToolbarButton}">
+                <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Width" Value="34" />
+            </Style>
+            <Style x:Key="Divider" TargetType="Border">
+                <Setter Property="Width" Value="1" />
+                <Setter Property="Height" Value="22" />
+                <Setter Property="Margin" Value="1,0,5,6" />
+                <Setter Property="Background" Value="{x:Static local:WpfTheme.Outline}" />
+            </Style>
+            <Style x:Key="SheetHeading" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{x:Static local:WpfTheme.SecondaryText}" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Margin" Value="0,4,0,6" />
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
     <StackPanel Margin="8,8,2,2">
         <WrapPanel>
-            <Button x:Name="PlayButton" AutomationProperties.Name="Play" ToolTip="Play the selected video input.">
-                <Grid MinWidth="56">
-                    <TextBlock Text="■ Stop" Visibility="Hidden" />
-                    <TextBlock x:Name="PlayCaption" Text="▶ Play" HorizontalAlignment="Center" />
-                </Grid>
+            <Button x:Name="PlayButton" Style="{StaticResource Icon}" AutomationProperties.Name="Play"
+                    ToolTip="Play the selected video input.">
+                <TextBlock x:Name="PlayCaption" Text="&#xE768;" />
             </Button>
-            <Button x:Name="FullscreenButton" Content="Full screen" AutomationProperties.Name="Full screen" ToolTip="Full screen; Escape returns to the video page." />
-            <Button x:Name="SnapshotButton" Content="Snapshot" AutomationProperties.Name="Take snapshot" ToolTip="Save the displayed frame to the Desktop." />
-            <ComboBox x:Name="InputSelector" MinWidth="180" MaxWidth="320" AutomationProperties.Name="Active video input"
+            <ComboBox x:Name="InputSelector" MinWidth="120" MaxWidth="240" AutomationProperties.Name="Active video input"
                       ToolTip="Active input for HUD, Dashboard and Video. Configure inputs in Settings → Video." />
-        </WrapPanel>
-        <TextBlock x:Name="SelectionError" Visibility="Collapsed" TextWrapping="Wrap"
-                   Foreground="{x:Static local:WpfTheme.Warning}" Margin="0,0,6,6"
-                   AutomationProperties.Name="Video input selection error" />
-        <WrapPanel>
-            <ComboBox x:Name="TrackingModeSelector" Width="100" AutomationProperties.Name="Tracking mode"
-                      ToolTip="Object follows moving appearance. Area remembers a distinctive fixed planar surface, including walls.">
-                <ComboBoxItem Content="Object" /><ComboBoxItem Content="Area" />
-            </ComboBox>
+            <Border Style="{StaticResource Divider}" />
             <Button x:Name="DetectButton" Content="Detect" AutomationProperties.Name="Detect"
                     ToolTip="Detect objects in video. Click a box to follow it with the gimbal; detection alone never moves it." />
             <Button x:Name="AutoFollowButton" AutomationProperties.Name="Auto follow"
@@ -42,21 +61,98 @@
                     <TextBlock x:Name="TrackCaption" Text="Start tracking" HorizontalAlignment="Center" />
                 </Grid>
             </Button>
-            <Button x:Name="ClearButton" Content="Clear target" AutomationProperties.Name="Clear remembered target" ToolTip="Clear the remembered target." />
-            <Button x:Name="MoreButton" Content="More ▾" AutomationProperties.Name="Video options"
-                    ToolTip="Detection model, saved observations and tracking history." />
+            <Button x:Name="ClearButton" Style="{StaticResource Icon}" Content="&#xE711;" AutomationProperties.Name="Clear remembered target"
+                    ToolTip="Clear the selected target." />
+            <Border Style="{StaticResource Divider}" />
+            <Button x:Name="DepthButton" AutomationProperties.Name="Obstacle depth"
+                    ToolTip="Estimate obstacle distances from this camera with the built-in depth model and send them to ArduPilot proximity.">
+                <Grid MinWidth="64">
+                    <TextBlock Text="Depth on" Visibility="Hidden" />
+                    <TextBlock x:Name="DepthCaption" Text="Depth" HorizontalAlignment="Center" />
+                </Grid>
+            </Button>
+            <Button x:Name="FlyFollowButton" AutomationProperties.Name="Fly follow"
+                    ToolTip="Fly the aircraft to keep the standoff from the gimbal-tracked ground target. Arm and select GUIDED in Mission Planner first; any mode change or loss stops it.">
+                <Grid MinWidth="96">
+                    <TextBlock Text="Stop fly follow" Visibility="Hidden" />
+                    <TextBlock x:Name="FlyFollowCaption" Text="Fly follow" HorizontalAlignment="Center" />
+                </Grid>
+            </Button>
+            <Button x:Name="MapButton" Style="{StaticResource Icon}" Content="&#xE909;" AutomationProperties.Name="3D map"
+                    ToolTip="3D map: obstacles seen by Depth, the live aircraft and its camera view." />
+            <Button x:Name="FullscreenButton" Style="{StaticResource Icon}" Content="&#xE740;" AutomationProperties.Name="Full screen"
+                    ToolTip="Full screen; Escape returns to the video page." />
+            <Button x:Name="MoreButton" Style="{StaticResource Icon}" Content="&#xE712;" AutomationProperties.Name="Video options"
+                    ToolTip="More: tracking mode, detection model, depth overlay, follow standoff, camera delay and records." />
         </WrapPanel>
-        <WrapPanel x:Name="OptionsRow" Visibility="Collapsed">
-            <ComboBox x:Name="ModelSelector" Width="220" AutomationProperties.Name="Detection model"
-                      ToolTip="Select the detection model for this camera. Video and generic region tracking continue." />
-            <Button x:Name="ManageModelsButton" Content="Models &amp; classes" AutomationProperties.Name="Manage detection models"
-                    ToolTip="Choose which classes each model detects, or add your own YOLOX model." />
-            <Button x:Name="MeasureDelayButton" Content="Measure delay" AutomationProperties.Name="Measure camera delay"
-                    ToolTip="Point the camera at a still scene. NOMAD tilts the gimbal 10° four times and times the picture change." />
-            <Button x:Name="SaveButton" Content="Save observation" AutomationProperties.Name="Save observation"
-                    ToolTip="Save the current image and observation details." />
-            <Button x:Name="HistoryButton" Content="History" AutomationProperties.Name="Tracking history"
-                    ToolTip="Review the last 32 selection and tracking transitions." />
-        </WrapPanel>
+        <TextBlock x:Name="SelectionError" Visibility="Collapsed" TextWrapping="Wrap"
+                   Foreground="{x:Static local:WpfTheme.Warning}" Margin="0,0,6,6"
+                   AutomationProperties.Name="Video input selection error" />
+        <!-- Shown only while the operator paints the airframe mask on the video. -->
+        <StackPanel x:Name="AirframeBar" Visibility="Collapsed">
+            <!-- The hint has its own full-width line; the buttons sit under it. -->
+            <TextBlock x:Name="AirframeHint" TextWrapping="Wrap" Foreground="{x:Static local:WpfTheme.Warning}"
+                       Margin="0,0,0,6" />
+            <WrapPanel>
+            <Button x:Name="AirframeLearnButton" Content="Learn automatically" AutomationProperties.Name="Learn airframe automatically"
+                    ToolTip="Hover 5 m or more above open ground, 10 m or more from obstacles. NOMAD sweeps the gimbal slowly and finds the directions that read nearer than 3 m. Review the result, then Save mask." />
+            <Button x:Name="AirframeSaveButton" Content="Save mask"
+ AutomationProperties.Name="Save airframe mask"
+                    ToolTip="Save the painted airframe to this camera profile. Depth ignores those directions." />
+            <Button x:Name="AirframeClearButton" Content="Clear all" AutomationProperties.Name="Clear airframe mask"
+                    ToolTip="Erase the whole mask. Save to keep the change." />
+            <Button x:Name="AirframeCancelButton" Content="Cancel" AutomationProperties.Name="Cancel airframe marking"
+                    ToolTip="Stop marking and keep the saved mask." />
+            </WrapPanel>
+        </StackPanel>
+
+        <Popup x:Name="OptionsRow" PlacementTarget="{Binding ElementName=MoreButton}" Placement="Bottom"
+               StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+            <Border Background="{x:Static local:WpfTheme.Card}" BorderBrush="{x:Static local:WpfTheme.Outline}"
+                    BorderThickness="1" CornerRadius="4" Padding="12,8,6,6" MaxWidth="480">
+                <StackPanel>
+                    <TextBlock Text="Tracking and detection" Style="{StaticResource SheetHeading}" />
+                    <WrapPanel>
+                        <ComboBox x:Name="TrackingModeSelector" Width="100" AutomationProperties.Name="Tracking mode"
+                                  ToolTip="Object follows moving appearance. Area remembers a distinctive fixed planar surface, including walls.">
+                            <ComboBoxItem Content="Object" /><ComboBoxItem Content="Area" />
+                        </ComboBox>
+                        <ComboBox x:Name="ModelSelector" Width="220" AutomationProperties.Name="Detection model"
+                                  ToolTip="Select the detection model for this camera. Video and generic region tracking continue." />
+                        <Button x:Name="ManageModelsButton" Content="Models &amp; classes" AutomationProperties.Name="Manage detection models"
+                                ToolTip="Choose which classes each model detects, or add your own YOLOX model." />
+                    </WrapPanel>
+                    <TextBlock Text="Depth and fly follow" Style="{StaticResource SheetHeading}" />
+                    <WrapPanel>
+                        <Button x:Name="DepthMapButton" AutomationProperties.Name="Depth overlay"
+                                ToolTip="Show the estimated depth over the video: red is near, blue is far. Turn on Depth first.">
+                            <Grid MinWidth="100">
+                                <TextBlock Text="Hide depth overlay" Visibility="Hidden" />
+                                <TextBlock x:Name="DepthMapCaption" Text="Depth overlay" HorizontalAlignment="Center" />
+                            </Grid>
+                        </Button>
+                        <TextBlock Text="Standoff" VerticalAlignment="Center" Margin="4,0,6,6"
+                                   Foreground="{x:Static local:WpfTheme.SecondaryText}" />
+                        <ComboBox x:Name="StandoffSelector" Width="80" AutomationProperties.Name="Follow standoff"
+                                  ToolTip="Horizontal distance the aircraft keeps from the tracked ground target.">
+                            <ComboBoxItem Content="15 m" /><ComboBoxItem Content="30 m" /><ComboBoxItem Content="60 m" /><ComboBoxItem Content="100 m" />
+                        </ComboBox>
+                    </WrapPanel>
+                    <TextBlock Text="Camera and records" Style="{StaticResource SheetHeading}" />
+                    <WrapPanel>
+                        <Button x:Name="MeasureDelayButton" Content="Measure delay" AutomationProperties.Name="Measure camera delay"
+                                ToolTip="Point the camera at a still scene. NOMAD tilts the gimbal 10° four times and times the picture change." />
+                        <Button x:Name="MarkAirframeButton" Content="Mark airframe" AutomationProperties.Name="Mark airframe"
+                                ToolTip="Paint the propellers and legs that this camera sees. Depth then ignores them at every gimbal angle." />
+                        <Button x:Name="SnapshotButton" Content="Snapshot" AutomationProperties.Name="Take snapshot"
+                                ToolTip="Save the displayed frame to the Desktop." />
+                        <Button x:Name="SaveButton" Content="Save observation" AutomationProperties.Name="Save observation"
+                                ToolTip="Save the current image and observation details." />
+                        <Button x:Name="HistoryButton" Content="History" AutomationProperties.Name="Tracking history"
+                                ToolTip="Review the last 32 selection and tracking transitions." />
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+        </Popup>
     </StackPanel>
 </UserControl>

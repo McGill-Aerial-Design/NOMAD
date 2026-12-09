@@ -223,6 +223,8 @@ def test_antlerless_preserves_binary_and_rejects_changed_hierarchy(task1):
 
 def test_cache_rejects_changed_definition_and_pixels(task1, tmp_path):
     _, assets, site = task1
+    with pytest.raises(ValueError, match="task1_world.py --prepare"):
+        assets.verify(tmp_path / "unprepared")
     (tmp_path / "image").write_bytes(b"old pixels")
     manifest = {"site": site, "files": {"image": assets.digest(tmp_path / "image")}}
     (tmp_path / "inputs.json").write_text(json.dumps(manifest))

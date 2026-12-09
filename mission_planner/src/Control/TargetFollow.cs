@@ -1,0 +1,467 @@
+// SPDX-License-Identifier: Apache-2.0
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using MissionPlanner;
+
+namespace NOMAD.MissionPlanner
+{
+    // Pure follow law: hold a horizontal standoff from a ground target along the line of sight, add the
+    // target's own velocity, clamp speed. Altitude is held (vz = 0); yaw faces the target.
+    internal static class TargetFollowLaw
+    {
+        private const double EarthRadiusMeters = 6378137, Radians = Math.PI / 180;
+
+        internal static bool TryVelocity(double aircraftLatitude, double aircraftLongitude, double targetLatitude,
+            double targetLongitude, double targetNorth, double targetEast, double standoffMeters, double maximumSpeed,
+            double gain, out double north, out double east, out double yawDegrees)
+        {
+            north = east = yawDegrees = 0;
+            if (!Finite(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude, targetNorth, targetEast,
+                standoffMeters, maximumSpeed, gain) || Math.Abs(aircraftLatitude) > 85 || Math.Abs(targetLatitude) > 85 ||
+                standoffMeters < 5 || standoffMeters > 300 || maximumSpeed <= 0 || maximumSpeed > 15 ||
+                gain <= 0 || gain > 2) { return false; }
+            GroundProjection.Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
+                out double dn, out double de);
+            double range = Math.Sqrt(dn * dn + de * de);
+            if (range < .5 || range > 1000) { return false; }
+            double closing = gain * (range - standoffMeters);
+            north = closing * dn / range + targetNorth;
+            east = closing * de / range + targetEast;
+            double speed = Math.Sqrt(north * north + east * east);
+            if (speed > maximumSpeed) { north *= maximumSpeed / speed; east *= maximumSpeed / speed; }
+            yawDegrees = Math.Atan2(de, dn) / Radians;
+            return true;
+        }
+
+        // Projection noise swings the bearing, most at close range. Ignore small changes and turn at a bounded
+        // rate, so the aircraft yaw does not chase noise or outrun the gimbal tracking loop.
+        internal const double YawDeadbandDegrees = 5, YawRateDegrees = 30;
+        // The gimbal counters aircraft yaw from the same rate budget it uses to follow the target in the image
+        // (Settings → Video tracking rate). The aircraft turns at 70% of that rate at most, so the gimbal keeps up
+        // and keeps 30% to centre the target.
+        internal const double GimbalYawShare = .7;
+
+        internal static double YawRate(VideoInputProfile calibration) =>
+            Math.Min(YawRateDegrees, GimbalYawShare * calibration.TrackingMaxRateDegSec);
+
+        internal static double NextYaw(double? previousDegrees, double bearingDegrees, double seconds,
+            double rateDegrees = YawRateDegrees)
+        {
+            if (!previousDegrees.HasValue || !GroundProjection.Finite(previousDegrees.Value))
+            { return GroundProjection.Wrap(bearingDegrees); }
+            double error = GroundProjection.Wrap(bearingDegrees - previousDegrees.Value);
+            if (Math.Abs(error) <= YawDeadbandDegrees) { return previousDegrees.Value; }
+            double step = rateDegrees * Math.Max(0, Math.Min(.5, seconds));
+            return GroundProjection.Wrap(previousDegrees.Value + Math.Max(-step, Math.Min(step, error)));
+        }
+
+        // The camera has seen only what is in front of it: never move backwards or outside its view.
+        // Velocity outside a cone of halfAngle around the camera heading is cut; a backward command becomes a hold.
+        internal static void LimitToView(double north, double east, double cameraHeadingDegrees, double halfAngleDegrees,
+            out double limitedNorth, out double limitedEast)
+        {
+            limitedNorth = limitedEast = 0;
+            if (!Finite(north, east, cameraHeadingDegrees, halfAngleDegrees) || halfAngleDegrees <= 0) { return; }
+            double heading = cameraHeadingDegrees * Radians;
+            double along = north * Math.Cos(heading) + east * Math.Sin(heading);
+            if (along <= 0) { return; }
+            double cross = -north * Math.Sin(heading) + east * Math.Cos(heading);
+            double limit = along * Math.Tan(Math.Min(80, halfAngleDegrees) * Radians);
+            cross = Math.Max(-limit, Math.Min(limit, cross));
+            limitedNorth = along * Math.Cos(heading) - cross * Math.Sin(heading);
+            limitedEast = along * Math.Sin(heading) + cross * Math.Cos(heading);
+        }
+
+        // BendyRuler-style steering around remembered obstacles: try the desired direction, then turns of 10, 20 ...
+        // 60 degrees either side, keeping only directions inside the camera view. near holds obstacle cells as
+        // (north, east) metres from the aircraft. Returns false (and a hold) when every direction is blocked.
+        internal const double SteerLookaheadMeters = 15, SteerClearanceMeters = 3.5, SteerStepDegrees = 10;
+
+        internal static bool Steer(double north, double east, System.Collections.Generic.IList<double[]> near,
+            double cameraHeadingDegrees, double halfViewDegrees, out double steeredNorth, out double steeredEast,
+            out double turnDegrees)
+        {
+            steeredNorth = north; steeredEast = east; turnDegrees = 0;
+            double speed = Math.Sqrt(north * north + east * east);
+            if (speed < .05 || near == null || near.Count == 0) { return true; }
+            double desired = Math.Atan2(east, north) / Radians;
+            for (int step = 0; step <= 12; step++)
+            {
+                double offset = (step + 1) / 2 * SteerStepDegrees * (step % 2 == 0 ? 1 : -1);
+                double candidate = desired + offset;
+                if (Math.Abs(GroundProjection.Wrap(candidate - cameraHeadingDegrees)) > halfViewDegrees) { continue; }
+                if (!Clear(near, candidate * Radians)) { continue; }
+                steeredNorth = speed * Math.Cos(candidate * Radians);
+                steeredEast = speed * Math.Sin(candidate * Radians);
+                turnDegrees = offset;
+                return true;
+            }
+            steeredNorth = steeredEast = 0;
+            return false;
+        }
+
+        private static bool Clear(System.Collections.Generic.IList<double[]> near, double heading)
+        {
+            foreach (var cell in near)
+            {
+                double along = cell[0] * Math.Cos(heading) + cell[1] * Math.Sin(heading);
+                double lateral = -cell[0] * Math.Sin(heading) + cell[1] * Math.Cos(heading);
+                if (along > -1 && along < SteerLookaheadMeters && Math.Abs(lateral) < SteerClearanceMeters)
+                { return false; }
+            }
+            return true;
+        }
+
+        // Moves a target point along the line of sight to a nearer range (for the depth range cross-check).
+        internal static void AtRange(double fromLatitude, double fromLongitude, double toLatitude, double toLongitude,
+            double rangeMeters, out double latitude, out double longitude)
+        {
+            GroundProjection.Offset(fromLatitude, fromLongitude, toLatitude, toLongitude, out double north,
+                out double east);
+            double scale = rangeMeters / Math.Max(1e-6, Math.Sqrt(north * north + east * east));
+            latitude = fromLatitude + north * scale / (Radians * EarthRadiusMeters);
+            longitude = fromLongitude + east * scale / (Radians * EarthRadiusMeters * Math.Cos(fromLatitude * Radians));
+        }
+
+        // A hidden target keeps its last measured velocity for a bounded time and distance. False when it was
+        // standing still (projection jitter alone reads up to 0.6 m/s), the time or distance limit is spent, or the inputs are not finite.
+        internal const double PredictSeconds = 4, PredictMeters = 25, PredictMinimumSpeed = 1;
+
+        internal static bool Predict(double latitude, double longitude, double north, double east, double seconds,
+            out double predictedLatitude, out double predictedLongitude)
+        {
+            predictedLatitude = latitude; predictedLongitude = longitude;
+            double speed = Math.Sqrt(north * north + east * east);
+            if (!Finite(latitude, longitude, north, east, seconds) || Math.Abs(latitude) > 85 || seconds < 0 ||
+                seconds > PredictSeconds || speed < PredictMinimumSpeed || speed * seconds > PredictMeters)
+            { return false; }
+            predictedLatitude = latitude + north * seconds / (Radians * EarthRadiusMeters);
+            predictedLongitude = longitude +
+                east * seconds / (Radians * EarthRadiusMeters * Math.Cos(latitude * Radians));
+            return true;
+        }
+
+        internal static double Range(double fromLatitude, double fromLongitude, double toLatitude, double toLongitude)
+        {
+            GroundProjection.Offset(fromLatitude, fromLongitude, toLatitude, toLongitude, out double north,
+                out double east);
+            return Math.Sqrt(north * north + east * east);
+        }
+
+        private static bool Finite(params double[] values)
+        {
+            foreach (double value in values) { if (!GroundProjection.Finite(value)) { return false; } }
+            return true;
+        }
+    }
+
+    // Smoothed target ground velocity. Positions are differenced over at least 0.5 s, because per-frame
+    // projection jitter (about 0.5 m) at 30 Hz would read as 15 m/s. A gap or impossible jump restarts it.
+    internal sealed class TargetVelocityEstimate
+    {
+        private const double MaximumSpeed = 25, Smoothing = .3;
+        private const double Baseline = .5, Gap = 1.5;
+        private double _latitude, _longitude;
+        private long _ticks;
+        internal double North { get; private set; }
+        internal double East { get; private set; }
+
+        internal void Update(double latitude, double longitude, long ticks)
+        {
+            double seconds = _ticks == 0 ? -1 : (ticks - _ticks) / (double)Stopwatch.Frequency;
+            if (seconds >= 0 && seconds < Baseline) { return; }
+            if (seconds >= Baseline && seconds <= Gap)
+            {
+                GroundProjection.Offset(_latitude, _longitude, latitude, longitude, out double north, out double east);
+                north /= seconds; east /= seconds;
+                if (Math.Sqrt(north * north + east * east) <= MaximumSpeed)
+                {
+                    North += Smoothing * (north - North); East += Smoothing * (east - East);
+                    _latitude = latitude; _longitude = longitude; _ticks = ticks;
+                    return;
+                }
+            }
+            North = East = 0; _latitude = latitude; _longitude = longitude; _ticks = ticks;
+        }
+
+        internal void Reset() { North = East = 0; _ticks = 0; }
+    }
+
+    // NOMAD-owned target follow for ArduCopter. The operator arms and selects GUIDED in Mission Planner;
+    // NOMAD only streams velocity setpoints while every interlock holds. ArduPilot's simple avoidance acts on
+    // those setpoints with the proximity data sent below, and its guided timeout stops the aircraft if they cease.
+    internal sealed class TargetFollowController
+    {
+        private const uint CopterGuided = 4;
+        // A short miss coasts: ArduPilot keeps the last velocity, so one late frame does not brake the aircraft.
+        // A hidden moving target is followed at its predicted position (TargetFollowLaw.Predict), then held.
+        private const double SendPeriod = .1, CoastSeconds = 1, LostSeconds = 3, MaximumSampleAge = .5;
+        private const double MaximumPositionAge = 1, MaximumObstacleAge = 1, ViewMarginDegrees = 5;
+        private const ushort SetpointMask = 1 | 2 | 4 | 64 | 128 | 256 | 2048; // velocity + yaw only
+        private readonly NOMADConfig _config;
+        private readonly TargetVelocityEstimate _velocity = new TargetVelocityEstimate();
+        private OutputController.NativeTarget _target;
+        private long _lastSend, _lastSeen;
+        // Last measured target position, the start point of a prediction.
+        private double _seenLatitude, _seenLongitude;
+        private bool _holding;
+        private double? _yaw;
+        internal bool Active => _target != null;
+        internal double StandoffMeters { get; set; } = 30;
+        internal double MaximumSpeed { get; set; } = 5;
+        internal double Gain { get; set; } = .5;
+        internal string Status { get; private set; } = "Follow off";
+        // Stopwatch time of the last obstacle scan sent to ArduPilot; without a fresh one NOMAD only holds.
+        internal long ObstacleTicks { get; set; }
+        // Why the latest depth frame gave no obstacle scan; null after a good scan.
+        internal string ObstacleGap { get; set; }
+        // Remembered obstacles; null when no map is kept.
+        internal ObstacleMemory Map { get; set; }
+
+        internal TargetFollowController(NOMADConfig config) { _config = config; }
+
+        // Returns a refusal reason, or null when following started.
+        internal string Start()
+        {
+            var target = OutputController.CaptureTarget(_config);
+            if (target == null || !target.IsCurrent) { return "Follow needs a writable aircraft connection."; }
+            string refusal = Refusal(target) ?? AvoidanceRefusal(target);
+            if (refusal != null) { return refusal; }
+            _target = target; _velocity.Reset(); _holding = false; _yaw = null;
+            _lastSeen = Stopwatch.GetTimestamp(); _lastSend = 0;
+            Status = "Following";
+            return null;
+        }
+
+        // Stop always sends one zero-velocity hold while the aircraft is still ours to command.
+        internal void Stop(string reason)
+        {
+            var target = _target; _target = null; _velocity.Reset();
+            if (target != null && target.IsCurrent && Refusal(target) == null) { Send(target, 0, 0, null); }
+            Status = reason;
+        }
+
+        // Called with each fresh tracking result. contact is the target's ground contact pixel (bottom centre of
+        // its box): the box centre sits above the ground, so its ray lands behind the target and reads too far.
+        // depthRange is the horizontal depth-map range at the box, when known; the nearer of the two is used.
+        internal void Update(bool verified, double sampleAgeSeconds, VideoInputProfile calibration,
+            System.Drawing.Size image, System.Drawing.PointF? contact, GroundCameraEstimate camera,
+            double? depthRange = null)
+        {
+            var target = _target;
+            if (target == null) { return; }
+            if (!target.IsCurrent) { _target = null; Status = "Follow stopped: aircraft connection changed."; return; }
+            string refusal = Refusal(target);
+            // The pilot changed mode or disarmed: the aircraft is no longer ours; send nothing.
+            if (refusal != null) { _target = null; _velocity.Reset(); Status = "Follow stopped: " + refusal; return; }
+            long now = Stopwatch.GetTimestamp();
+            if (Seconds(now - ObstacleTicks) > MaximumObstacleAge)
+            {
+                string why = ObstacleGap ?? "no depth frame";
+                if (Seconds(now - _lastSeen) > LostSeconds)
+                { Stop("Follow stopped: no obstacle scan for 3 s (" + why + "); holding."); return; }
+                if (!_holding) { Send(target, 0, 0, null); _holding = true; }
+                Status = "Follow holding: no fresh obstacle scan (" + why + ").";
+                return;
+            }
+            bool fresh = verified && contact.HasValue && camera != null && sampleAgeSeconds >= 0 &&
+                sampleAgeSeconds <= MaximumSampleAge && TryAircraft(target, out double latitude, out double longitude);
+            GroundAreaAnchor anchor = null;
+            if (fresh)
+            {
+                fresh = GroundProjection.TryCreateAnchor(calibration, image, contact.Value, camera,
+                    camera.GroundHeightAboveHomeMeters, out anchor);
+            }
+            if (!fresh || anchor == null)
+            {
+                double missing = Seconds(now - _lastSeen);
+                // The tracker still searches for the same selection: follow where the target should be now.
+                bool current = camera != null && sampleAgeSeconds >= 0 && sampleAgeSeconds <= MaximumSampleAge;
+                if (current && TargetFollowLaw.Predict(_seenLatitude, _seenLongitude, _velocity.North,
+                    _velocity.East, missing, out double predictedLatitude, out double predictedLongitude))
+                {
+                    if (Seconds(now - _lastSend) >= SendPeriod)
+                    {
+                        Command(target, now, calibration, camera, predictedLatitude, predictedLongitude, null,
+                            "Following prediction: target hidden " + missing.ToString("0.0") + " of " +
+                            TargetFollowLaw.PredictSeconds.ToString("0") + " s, predicted target ");
+                    }
+                    return;
+                }
+                if (missing > LostSeconds)
+                { Stop("Follow stopped: target lost for " + missing.ToString("0") + " s; holding."); return; }
+                if (missing > CoastSeconds && !_holding)
+                { Send(target, 0, 0, null); _holding = true; Status = "Follow holding: target not measured."; }
+                return;
+            }
+            _lastSeen = now; _holding = false;
+            _seenLatitude = anchor.Latitude; _seenLongitude = anchor.Longitude;
+            _velocity.Update(anchor.Latitude, anchor.Longitude, camera.CaptureTicks);
+            if (Seconds(now - _lastSend) < SendPeriod) { return; }
+            Command(target, now, calibration, camera, anchor.Latitude, anchor.Longitude, depthRange, "Following: target ");
+        }
+
+        // One velocity setpoint toward a measured or predicted target, inside the camera view and around mapped
+        // obstacles.
+        private void Command(OutputController.NativeTarget target, long now, VideoInputProfile calibration,
+            GroundCameraEstimate camera, double latitude, double longitude, double? depthRange, string label)
+        {
+            double sinceSend = Seconds(now - _lastSend);
+            if (!TryAircraft(target, out double aircraftLatitude, out double aircraftLongitude))
+            { Send(target, 0, 0, null); _holding = true; Status = "Follow holding: no fresh aircraft position."; return; }
+            double groundRange = TargetFollowLaw.Range(aircraftLatitude, aircraftLongitude, latitude, longitude);
+            double targetLatitude = latitude, targetLongitude = longitude, range = groundRange;
+            if (depthRange.HasValue && GroundProjection.Finite(depthRange.Value) && depthRange.Value >= 1 &&
+                depthRange.Value < groundRange)
+            {
+                range = depthRange.Value;
+                TargetFollowLaw.AtRange(aircraftLatitude, aircraftLongitude, latitude, longitude, range,
+                    out targetLatitude, out targetLongitude);
+            }
+            if (!TargetFollowLaw.TryVelocity(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
+                _velocity.North, _velocity.East, StandoffMeters, MaximumSpeed, Gain,
+                out double north, out double east, out double yaw))
+            { Send(target, 0, 0, null); _holding = true; Status = "Follow holding: target geometry out of range."; return; }
+            _yaw = TargetFollowLaw.NextYaw(_yaw, yaw, sinceSend, TargetFollowLaw.YawRate(calibration));
+
+            double halfView = calibration.HorizontalFovDeg / 2 - ViewMarginDegrees;
+            TargetFollowLaw.LimitToView(north, east, camera.HeadingDegrees, halfView, out north, out east);
+            string steering = "";
+            if (Map != null && Map.TryLocal(camera.Epoch, camera.Latitude, camera.Longitude,
+                camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters, out double mapEast, out double mapNorth,
+                out double mapUp))
+            {
+                var near = Map.Near(mapEast, mapNorth, mapUp, TargetFollowLaw.SteerLookaheadMeters + 5,
+                    DepthObstacles.BelowClearanceMeters, Seconds(now));
+                if (!TargetFollowLaw.Steer(north, east, near, camera.HeadingDegrees, halfView, out north, out east,
+                    out double turn)) { steering = " (path blocked by a confirmed obstacle; holding)"; }
+                else if (turn != 0) { steering = " (steering " + turn.ToString("+0;-0") + " deg around a confirmed obstacle)"; }
+            }
+            Send(target, north, east, _yaw);
+            _holding = false;
+            Status = label + range.ToString("0") + " m (ground ray " + groundRange.ToString("0") +
+                (depthRange.HasValue ? " m, depth " + depthRange.Value.ToString("0") : "") + " m), standoff " +
+                StandoffMeters.ToString("0") + " m, command " + Math.Sqrt(north * north + east * east).ToString("0.0") +
+                " m/s" + (range < StandoffMeters ? " (closer than standoff; no backward flight)" : "") + steering;
+        }
+
+        // Obstacle points and setpoints go to ArduPilot (proximity expires after 0.5 s). MP writes can block on the link; one ordered chain keeps them off the UI thread and never reorders
+        // a hold behind an older velocity. A failed write is logged; the guided timeout covers lost setpoints.
+        private static readonly object SendGate = new object();
+        private static System.Threading.Tasks.Task _sends = System.Threading.Tasks.Task.CompletedTask;
+
+        private static void Post(OutputController.NativeTarget target, params object[] messages)
+        {
+            lock (SendGate)
+            {
+                _sends = _sends.ContinueWith(_ =>
+                {
+                    try
+                    {
+                        foreach (var message in messages)
+                        {
+                            if (!target.IsCurrent) { return; }
+                            target.Connection.sendPacket(message, target.System, target.Component);
+                        }
+                    }
+                    catch (Exception error) { Log.Error("Fly follow send failed: " + error.GetType().Name); }
+                }, System.Threading.Tasks.TaskScheduler.Default);
+            }
+        }
+
+        // Level (forward, right) obstacle points as one OBSTACLE_DISTANCE_3D batch in body FRD at the aircraft's
+        // height. The batch shares time_boot_ms: ArduPilot rebuilds its proximity boundary when the next batch
+        // arrives. No points is one zero point, which ArduPilot discards but still counts as data, so proximity stays
+        // healthy and the aircraft can arm.
+        internal static void SendObstacles(OutputController.NativeTarget target, List<float[]> points,
+            BodyAttitude attitude)
+        {
+            if (target == null || !target.IsCurrent || points == null || (points.Count > 0 && attitude == null))
+            { return; }
+            uint batch = (uint)(Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency);
+            var body = points.Count == 0 ? new List<float[]> { new float[3] } :
+                points.Select(point => ObstacleMemory.Body(point, attitude)).ToList();
+            Post(target, body.Select(point => (object)new MAVLink.mavlink_obstacle_distance_3d_t
+            {
+                time_boot_ms = batch, x = point[0], y = point[1], z = point[2],
+                min_distance = (float)DepthObstacles.MinimumRangeMeters,
+                max_distance = (float)DepthObstacles.MaximumRangeMeters, obstacle_id = ushort.MaxValue,
+                sensor_type = (byte)MAVLink.MAV_DISTANCE_SENSOR.UNKNOWN, frame = (byte)MAVLink.MAV_FRAME.BODY_FRD,
+            }).ToArray());
+        }
+
+        // One GUIDED velocity setpoint (m/s, north and east; vertical held), with a yaw target or keeping the heading.
+        private void Send(OutputController.NativeTarget target, double north, double east, double? yawDegrees)
+        {
+            _lastSend = Stopwatch.GetTimestamp();
+            var message = new MAVLink.mavlink_set_position_target_local_ned_t
+            {
+                target_system = target.System, target_component = target.Component,
+                coordinate_frame = (byte)MAVLink.MAV_FRAME.LOCAL_NED, vx = (float)north, vy = (float)east, vz = 0,
+                yaw = (float)((yawDegrees ?? 0) * Math.PI / 180),
+                // A hold without a yaw ignores yaw too, so the aircraft keeps its heading.
+                type_mask = (ushort)(SetpointMask | (yawDegrees.HasValue ? 0 : 1024)),
+            };
+            Post(target, message);
+        }
+
+        // Null when the aircraft is an armed ArduCopter in GUIDED with a fresh heartbeat.
+        internal static string Refusal(OutputController.NativeTarget target)
+        {
+            var heartbeat = Fresh(target, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, 3.5);
+            if (heartbeat == null) { return "no fresh heartbeat."; }
+            var value = heartbeat.ToStructure<MAVLink.mavlink_heartbeat_t>();
+            if (value.autopilot != (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA || !IsCopter(value.type))
+            { return "follow supports ArduCopter only."; }
+            if ((value.base_mode & (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) == 0) { return "aircraft is disarmed."; }
+            if (value.custom_mode != CopterGuided) { return "select GUIDED in Mission Planner first."; }
+            return null;
+        }
+
+        // ArduPilot must use NOMAD's obstacle data: proximity from MAVLink, and avoidance that includes proximity.
+        // Then its simple avoidance also acts in Loiter and on GUIDED velocity, without NOMAD commands.
+        internal static string AvoidanceRefusal(OutputController.NativeTarget target)
+        {
+            if (target == null || !target.IsCurrent) { return "Avoidance needs a current aircraft connection."; }
+            var parameters = target.Connection.MAV?.param;
+            if (parameters == null || !parameters.ContainsKey("PRX1_TYPE") || !parameters.ContainsKey("AVOID_ENABLE"))
+            { return "Avoidance needs the aircraft parameters; refresh them in Mission Planner."; }
+            if (parameters["PRX1_TYPE"].Value != 2) { return "Avoidance needs PRX1_TYPE = 2 (proximity from MAVLink)."; }
+            if (((int)parameters["AVOID_ENABLE"].Value & 2) == 0)
+            { return "Avoidance needs AVOID_ENABLE to include proximity (bit 1, value 2)."; }
+            return null;
+        }
+
+        private static bool IsCopter(byte type) =>
+            type == (byte)MAVLink.MAV_TYPE.QUADROTOR || type == (byte)MAVLink.MAV_TYPE.HEXAROTOR ||
+            type == (byte)MAVLink.MAV_TYPE.OCTOROTOR || type == (byte)MAVLink.MAV_TYPE.TRICOPTER ||
+            type == (byte)MAVLink.MAV_TYPE.COAXIAL || type == (byte)MAVLink.MAV_TYPE.HELICOPTER ||
+            type == (byte)MAVLink.MAV_TYPE.DODECAROTOR;
+
+        private static bool TryAircraft(OutputController.NativeTarget target, out double latitude, out double longitude)
+        {
+            latitude = longitude = 0;
+            var packet = Fresh(target, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, MaximumPositionAge);
+            if (packet == null) { return false; }
+            var position = packet.ToStructure<MAVLink.mavlink_global_position_int_t>();
+            if ((position.lat == 0 && position.lon == 0) || Math.Abs((double)position.lat) > 850000000 ||
+                Math.Abs((double)position.lon) > 1800000000) { return false; }
+            latitude = position.lat / 1e7; longitude = position.lon / 1e7;
+            return true;
+        }
+
+        private static MAVLink.MAVLinkMessage Fresh(OutputController.NativeTarget target, MAVLink.MAVLINK_MSG_ID id,
+            double maximumAge)
+        {
+            var packet = target.Connection.MAV?.getPacketLast((uint)id);
+            if (packet == null || packet.sysid != target.System || packet.compid != target.Component ||
+                packet.rxtime.Kind != DateTimeKind.Utc) { return null; }
+            double age = (DateTime.UtcNow - packet.rxtime).TotalSeconds;
+            return age >= 0 && age <= maximumAge ? packet : null;
+        }
+
+        private static double Seconds(long ticks) => ticks / (double)Stopwatch.Frequency;
+    }
+}

@@ -17,13 +17,20 @@ namespace NOMAD.MissionPlanner
         internal double HeadingDegrees { get; }
         internal long CaptureTicks { get; }
         internal string Source { get; }
-        // Ground below the aircraft relative to HOME, from rangefinder or terrain telemetry; 0 means HOME level.
+        // Ground below the aircraft relative to HOME, and where it came from (GroundSource).
         internal double GroundHeightAboveHomeMeters { get; }
+        internal string GroundSource { get; }
+        // HOME position; NaN when unknown. The 3D map uses HOME as its origin.
+        internal double HomeLatitude { get; }
+        internal double HomeLongitude { get; }
 
         internal GroundCameraEstimate(object epoch, double latitude, double longitude, double altitudeMsl,
             double homeAltitudeMsl, double pitch, double roll, double heading, long captureTicks, string source,
-            double groundHeightAboveHome = 0)
+            double groundHeightAboveHome = 0, double homeLatitude = double.NaN, double homeLongitude = double.NaN,
+            string groundSource = null)
         {
+            GroundSource = groundSource;
+            HomeLatitude = homeLatitude; HomeLongitude = homeLongitude;
             Epoch = epoch; Latitude = latitude; Longitude = longitude; AltitudeMslMeters = altitudeMsl;
             HomeAltitudeMslMeters = homeAltitudeMsl; PitchDegrees = pitch; RollDegrees = roll;
             HeadingDegrees = heading; CaptureTicks = captureTicks; Source = source;
@@ -79,9 +86,8 @@ namespace NOMAD.MissionPlanner
             if (!Valid(calibration, image, camera) || anchor == null || !ReferenceEquals(anchor.Epoch, camera.Epoch) ||
                 !Finite(anchor.Latitude) || Math.Abs(anchor.Latitude) > 85 || !Finite(anchor.Longitude) ||
                 Math.Abs(anchor.Longitude) > 180 || !Finite(anchor.AltitudeMslMeters)) { return false; }
-            double north = (anchor.Latitude - camera.Latitude) * Radians * EarthRadiusMeters;
-            double east = Wrap(anchor.Longitude - camera.Longitude) * Radians * EarthRadiusMeters *
-                Math.Cos(camera.Latitude * Radians);
+            Offset(camera.Latitude, camera.Longitude, anchor.Latitude, anchor.Longitude, out double north,
+                out double east);
             double down = camera.AltitudeMslMeters - anchor.AltitudeMslMeters;
             if (Math.Sqrt(north * north + east * east) > MaximumRangeMeters || Math.Abs(down) > MaximumRangeMeters)
             { return false; }
@@ -110,7 +116,7 @@ namespace NOMAD.MissionPlanner
             Finite(camera.PitchDegrees) && Math.Abs(camera.PitchDegrees) <= 90 &&
             Finite(camera.RollDegrees) && Math.Abs(camera.RollDegrees) <= 180 && Finite(camera.HeadingDegrees);
 
-        private static void Rotate(GroundCameraEstimate camera, double forward, double right, double down,
+        internal static void Rotate(GroundCameraEstimate camera, double forward, double right, double down,
             out double north, out double east, out double vertical)
         {
             double roll = camera.RollDegrees * Radians, pitch = camera.PitchDegrees * Radians;
@@ -125,6 +131,14 @@ namespace NOMAD.MissionPlanner
 
         internal static double Wrap(double degrees) => Math.Atan2(Math.Sin(degrees * Radians),
             Math.Cos(degrees * Radians)) / Radians;
+        // Flat-earth north and east metres from one point to another, scaled at the first latitude.
+        internal static void Offset(double fromLatitude, double fromLongitude, double toLatitude, double toLongitude,
+            out double north, out double east)
+        {
+            north = (toLatitude - fromLatitude) * Radians * EarthRadiusMeters;
+            east = Wrap(toLongitude - fromLongitude) * Radians * EarthRadiusMeters * Math.Cos(fromLatitude * Radians);
+        }
+
         internal static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
     }
 

@@ -32,6 +32,15 @@ fresh selected-aircraft telemetry and one active gimbal owner. Searching/Outside
 never authorize steering. Stop, manual input and stale imagery require explicit
 rearming. Receipt time is not exposure time; upstream frozen pixels can look fresh.
 
+Fly follow sends GUIDED velocity setpoints only to an armed ArduCopter that the operator put in GUIDED.
+It also needs active verified gimbal tracking and a fresh, projected target.
+Mode change and disarm (at the next heartbeat) and connection change end it with no further message.
+Any retire or disarm of gimbal tracking, or a new selection, ends it with one zero-velocity hold.
+Loss of the target sends one zero-velocity hold; 3 s without a target ends it.
+ArduPilot's guided timeout stops the aircraft if setpoints stop. Speed is limited to 5 m/s.
+Depth obstacle data is late, partial and relative-scale: it is not an avoidance guarantee.
+Standoff accuracy, avoidance and timeout behaviour need aircraft flight tests.
+
 ## Native fence setup and termination
 
 Fence staging validates one inclusion polygon and selects the native Fence editor.

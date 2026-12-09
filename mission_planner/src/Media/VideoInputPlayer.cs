@@ -73,6 +73,13 @@ namespace NOMAD.MissionPlanner
                 AddModelSelection(shutdown);
                 Player.VideoControls.MeasureDelayButton.Click += (sender, args) =>
                     UiAsync.Run(this, MeasureCameraDelayAsync, "Camera delay check");
+                var controls = Player.VideoControls;
+                controls.MarkAirframeButton.Click += (sender, args) => Player.BeginAirframeMarking();
+                controls.AirframeClearButton.Click += (sender, args) => Player.ClearAirframeDraft();
+                controls.AirframeLearnButton.Click += (sender, args) => Player.ToggleAirframeLearning();
+                controls.AirframeCancelButton.Click += (sender, args) => Player.CancelAirframeMarking();
+                controls.AirframeSaveButton.Click += (sender, args) =>
+                    UiAsync.Run(this, SaveAirframeAsync, "Airframe mask save");
             }
             else
             {
@@ -200,6 +207,17 @@ namespace NOMAD.MissionPlanner
                 else { Player.SetTrackingStatus("Camera delay measured but not saved; try again"); }
             }
             finally { if (!IsDisposed) { button.IsEnabled = true; } }
+        }
+
+        // The painted airframe is saved to this camera profile, then applied to depth.
+        private async Task SaveAirframeAsync()
+        {
+            var input = _config.SelectedVideoInput;
+            string text = Player.FinishAirframeMarking();
+            if (input == null || text == null || IsDisposed) { return; }
+            if (_updateInput != null && await _updateInput(_config, input.Name, value => value.AirframeMask = text))
+            { Player.ApplyAirframe(text); }
+            else { Player.SetTrackingStatus("Airframe mask not saved; mark it again"); }
         }
 
         private void RefreshModel(VideoInputProfile input)

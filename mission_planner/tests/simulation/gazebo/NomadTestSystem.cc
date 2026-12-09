@@ -63,6 +63,7 @@ class NomadTestSystem final : public gz::sim::System, public gz::sim::ISystemCon
     std::thread writer;
     std::filesystem::path output;
     std::ofstream truth;
+    std::ofstream targets;
     // Transport is destroyed before the state captured by its callbacks.
     gz::transport::Node node;
     gz::transport::Node::Publisher streaming;
@@ -71,6 +72,7 @@ class NomadTestSystem final : public gz::sim::System, public gz::sim::ISystemCon
     bool boundedPngs{false};
     unsigned int savedPngs{0};
     bool occlusion{false};
+    bool semantic{false};
     gz::sim::Entity world{gz::sim::kNullEntity};
     gz::sim::Model occluder;
     gz::sim::Link occluderBody;
@@ -86,6 +88,12 @@ class NomadTestSystem final : public gz::sim::System, public gz::sim::ISystemCon
     gz::sim::Model selectedDeer, otherDeer, objectOccluder;
     int64_t nextTargetUpdate{0};
     bool targetCovered{false};
+    // Airframe evaluation: the body's yaw joint to the world. It holds still, or turns to the requested yaw.
+    gz::sim::Joint bodyYaw;
+    double bodyYawTarget{0};
+    int bodyYawSequence{0};
+    bool bodyYawPending{false};
+    int64_t bodyYawNextPoll{0};
 
     void MoveTargets(double elapsed, gz::sim::EntityComponentManager &ecm)
     {
@@ -162,6 +170,36 @@ class NomadTestSystem final : public gz::sim::System, public gz::sim::ISystemCon
         aircraftBody.SetLinearVelocity(ecm, velocity);
         aircraftBody.SetAngularVelocity(ecm, angular);
         MoveTargets(t, ecm);
+    }
+
+    // A request "<run> <sequence> <degrees>" (yaw from the start pose, ENU) turns the body at 20 deg/s. Once it holds
+    // the new yaw, airframe-turn-ack.json gives the sequence and the true joint yaw. With no request it holds still.
+    void TurnAircraft(gz::sim::EntityComponentManager &ecm)
+    {
+        if (bodyYaw.Entity() == gz::sim::kNullEntity) { return; }
+        const auto position = bodyYaw.Position(ecm);
+        const auto speed = bodyYaw.Velocity(ecm);
+        if (!position || position->empty() || !speed || speed->empty()) { bodyYaw.SetVelocity(ecm, {0}); return; }
+        const double actual = (*position)[0];
+        if (now >= bodyYawNextPoll)
+        {
+            bodyYawNextPoll = now + 100000000;
+            std::ifstream request(output / "airframe-turn.request");
+            std::string owner; int sequence{0}; double degrees{NAN};
+            if (request >> owner >> sequence >> degrees && owner == output.filename().string() &&
+                sequence > bodyYawSequence && std::isfinite(degrees) && std::abs(degrees) <= 180)
+            { bodyYawSequence = sequence; bodyYawTarget = degrees * M_PI / 180; bodyYawPending = true; }
+        }
+        const double rate = 20 * M_PI / 180;
+        bodyYaw.SetVelocity(ecm, {std::clamp((bodyYawTarget - actual) / .25, -rate, rate)});
+        if (bodyYawPending && std::abs(bodyYawTarget - actual) < .2 * M_PI / 180 && std::abs((*speed)[0]) < .01)
+        {
+            const auto path = output / "airframe-turn-ack.json";
+            std::ofstream(path.string() + ".tmp") << "{\"sequence\":" << bodyYawSequence << ",\"yaw_degrees\":"
+                << actual * 180 / M_PI << ",\"sim_ns\":" << now << "}\n";
+            std::filesystem::rename(path.string() + ".tmp", path);
+            bodyYawPending = false;
+        }
     }
 
     void MoveOccluder(gz::sim::EntityComponentManager &ecm)
@@ -282,7 +320,7 @@ class NomadTestSystem final : public gz::sim::System, public gz::sim::ISystemCon
                         throw std::runtime_error("Capture pose alignment exceeds 2 ms");
                     }
                     pose = *nearest; image = std::move(images.front()); images.pop_front();
-                    if (!objectMotion.empty())
+                    if (!objectMotion.empty() || semantic)
                     {
                         auto maskStamp = [](const Image &item) {
                             return item.value.header().stamp().sec() * 1000000000LL + item.value.header().stamp().nsec();
@@ -413,6 +451,15 @@ public:
         output = sdf->Get<std::string>("output");
         boundedPngs = sdf->HasElement("bounded_pngs") && sdf->Get<bool>("bounded_pngs");
         occlusion = sdf->HasElement("occlusion") && sdf->Get<bool>("occlusion");
+        semantic = sdf->HasElement("semantic") && sdf->Get<bool>("semantic");
+        if (sdf->HasElement("airframe_turn") && sdf->Get<bool>("airframe_turn"))
+        {
+            bodyYaw = gz::sim::Joint(Find("body_fixed_to_world", ecm, entity));
+            bodyYaw.EnablePositionCheck(ecm);
+            bodyYaw.EnableVelocityCheck(ecm);
+            bodyYaw.SetEffortLimits(ecm, {{-1000000, 1000000}});
+        }
+        if (semantic) { node.Subscribe("/nomad/oracle/semantic/labels_map", &NomadTestSystem::OnMask, this); }
         if (sdf->HasElement("object_motion"))
         {
             objectMotion = sdf->Get<std::string>("object_motion");
@@ -427,13 +474,19 @@ public:
         std::filesystem::create_directory(output / "frames");
         truth.open(output / "joints.csv");
         truth << "simulation_ns,roll,pitch,yaw,roll_velocity,pitch_velocity,yaw_velocity\n";
+        // Each applied joint target (axis 0 roll, 1 pitch, 2 yaw): separates autopilot demand from plant motion.
+        targets.open(output / "joint-targets.csv");
+        targets << "simulation_ns,axis,target\n";
         const std::array<std::string, 3> axes{"roll", "pitch", "yaw"};
         for (size_t axis = 0; axis < 3; ++axis)
         {
             joints[axis] = gz::sim::Joint(Find("gimbal::" + axes[axis] + "_joint", ecm, entity));
             joints[axis].EnablePositionCheck(ecm);
             joints[axis].EnableVelocityCheck(ecm);
-            joints[axis].SetPositionLimits(ecm, {{lower[axis], upper[axis]}});
+            // Targets are clamped to [lower, upper] and the velocity loop stops at them; the physics stop sits 5 degrees
+            // outside, because a joint that touches its hard limit stays there under velocity commands (seen at -45 pitch).
+            const double margin = 5 * M_PI / 180;
+            joints[axis].SetPositionLimits(ecm, {{lower[axis] - margin, upper[axis] + margin}});
             joints[axis].SetVelocityLimits(ecm, {{-rates[axis], rates[axis]}});
             joints[axis].SetEffortLimits(ecm, {{-1000000, 1000000}});
             node.Subscribe<gz::msgs::Double>("/gimbal/cmd_" + axes[axis],
@@ -465,12 +518,17 @@ public:
         now = std::chrono::duration_cast<std::chrono::nanoseconds>(info.simTime).count();
         MoveOccluder(ecm);
         MoveAircraft(ecm);
+        TurnAircraft(ecm);
         std::lock_guard<std::mutex> lock(gate);
         for (size_t axis = 0; axis < 3; ++axis)
         {
             auto &queue = commands[axis];
             while (!queue.empty() && queue.front().first <= now - 100000000)
-            { target[axis] = queue.front().second; queue.pop_front(); }
+            {
+                if (queue.front().second != target[axis])
+                { targets << now << ',' << axis << ',' << queue.front().second << '\n'; }
+                target[axis] = queue.front().second; queue.pop_front();
+            }
             const auto position = joints[axis].Position(ecm);
             if (!position || position->empty()) { continue; }
             const double actual = (*position)[0];

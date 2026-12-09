@@ -29,10 +29,13 @@ internal static partial class VideoLifetimeTests
         private int _mountTargets;
         private readonly List<(int Channel, int Pwm)> _servoTargets = new List<(int Channel, int Pwm)>();
         internal (int Channel, int Pwm)[] ServoTargets { get { lock (_gate) { return _servoTargets.ToArray(); } } }
+        private readonly List<(int Message, int Microseconds)> _intervals = new List<(int, int)>();
+        internal (int Message, int Microseconds)[] IntervalRequests { get { lock (_gate) { return _intervals.ToArray(); } } }
         internal bool StreamAttitude = true;
         internal int ServoAckLimit = int.MaxValue, ServoAckDelayMs;
         private float _heading;
-        private long _attitudeTicks;
+        private long _attitudeTicks, _heartbeatTicks;
+        private (uint Mode, bool Armed)? _heartbeat;
         internal int MountTargets => Volatile.Read(ref _mountTargets);
 
         internal TrackingPeer()
@@ -66,13 +69,16 @@ internal static partial class VideoLifetimeTests
                 "initial selected attitude");
         }
 
-        internal void Heartbeat(uint mode, bool armed = true) => Send(MAVLink.MAVLINK_MSG_ID.HEARTBEAT,
-            new MAVLink.mavlink_heartbeat_t
+        internal void Heartbeat(uint mode, bool armed = true)
+        {
+            _heartbeat = (mode, armed); _heartbeatTicks = Stopwatch.GetTimestamp();
+            Send(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
             {
                 autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA, type = (byte)MAVLink.MAV_TYPE.QUADROTOR,
                 base_mode = (byte)(armed ? 129 : 1), custom_mode = mode, mavlink_version = 3,
                 system_status = (byte)MAVLink.MAV_STATE.ACTIVE,
             });
+        }
 
         internal void Pump(int milliseconds, bool dispatchUi = true, bool precise = false)
         {
@@ -81,6 +87,10 @@ internal static partial class VideoLifetimeTests
             {
                 if (StreamAttitude && (Stopwatch.GetTimestamp() - _attitudeTicks) / (double)Stopwatch.Frequency > .1)
                 { Attitude(_heading); }
+                // A streaming autopilot also repeats its last heartbeat at 1 Hz.
+                if (StreamAttitude && _heartbeat.HasValue &&
+                    (Stopwatch.GetTimestamp() - _heartbeatTicks) / (double)Stopwatch.Frequency > 1)
+                { Heartbeat(_heartbeat.Value.Mode, _heartbeat.Value.Armed); }
                 if (!Connection.giveComport && _serial.BytesToRead > 0) { Connection.readPacket(); }
                 else if (precise) { Thread.Yield(); }
                 else { Thread.Sleep(1); }
@@ -139,6 +149,12 @@ internal static partial class VideoLifetimeTests
                         var command = packet.ToStructure<MAVLink.mavlink_command_long_t>();
                         if (command.command == (ushort)MAVLink.MAV_CMD.DO_MOUNT_CONTROL)
                         { Interlocked.Increment(ref _mountTargets); }
+                        else if (command.command == (ushort)MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL)
+                        {
+                            lock (_gate) { _intervals.Add(((int)command.param1, (int)command.param2)); }
+                            Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t
+                            { command = command.command, result = (byte)MAVLink.MAV_RESULT.ACCEPTED });
+                        }
                         else if (command.command == (ushort)MAVLink.MAV_CMD.DO_SET_SERVO)
                         {
                             bool acknowledge;

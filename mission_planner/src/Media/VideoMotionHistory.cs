@@ -2,20 +2,56 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading.Tasks;
 using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
 {
+    // Aircraft position and heading at a frame time, without any gimbal: what world-fixed data (the obstacle
+    // memory) needs to be expressed around the aircraft.
+    internal sealed class AircraftFix
+    {
+        internal object Epoch { get; }
+        internal double Latitude { get; }
+        internal double Longitude { get; }
+        internal double AltitudeAboveHomeMeters { get; }
+        internal double HeadingDegrees { get; }
+        internal AircraftFix(object epoch, double latitude, double longitude, double altitudeAboveHome, double heading)
+        {
+            Epoch = epoch; Latitude = latitude; Longitude = longitude; AltitudeAboveHomeMeters = altitudeAboveHome;
+            HeadingDegrees = heading;
+        }
+    }
+
     internal sealed class VideoMotionSnapshot
     {
         private readonly Func<bool> _isCurrent;
-        internal GroundCameraEstimate Ground { get; }
+        // Camera pose at the frame time, for placing anything in the world: the reported gimbal attitude when
+        // available, else the latest submitted request. A demand (servo report or request) counts only once the
+        // gimbal has had time to reach it; null while it may still be moving.
+        internal GroundCameraEstimate Camera { get; }
         internal VideoHeadingEstimate Heading { get; }
+        // Aircraft attitude at the frame time, for the airframe mask; null without ATTITUDE.
+        internal BodyAttitude Body { get; }
+        // The last heartbeat said armed. NOMAD learns the airframe mask only on the ground, disarmed.
+        internal bool Armed { get; }
+        // Why Camera is null, for the operator; null when Camera is present.
+        internal string CameraGap { get; }
+        // Camera orientation only (attitude and gimbal pose; position NaN), for the airframe mask: it needs no GPS
+        // or HOME. Null without ATTITUDE or a gimbal pose, or while the gimbal may still be moving.
+        internal GroundCameraEstimate Orientation { get; }
+        // Aircraft position and heading at the frame time; null without HOME, position or ATTITUDE.
+        internal AircraftFix Aircraft { get; }
         internal object Epoch { get; }
         internal bool IsCurrent => _isCurrent?.Invoke() == true;
-        internal VideoMotionSnapshot(object epoch, GroundCameraEstimate ground, VideoHeadingEstimate heading,
-            Func<bool> isCurrent)
-        { Epoch = epoch; Ground = ground; Heading = heading; _isCurrent = isCurrent; }
+        internal VideoMotionSnapshot(object epoch, VideoHeadingEstimate heading, Func<bool> isCurrent,
+            GroundCameraEstimate camera = null, string cameraGap = null, BodyAttitude body = null,
+            GroundCameraEstimate orientation = null, AircraftFix aircraft = null, bool armed = false)
+        {
+            Armed = armed;
+            Epoch = epoch; Heading = heading; _isCurrent = isCurrent; Camera = camera; Aircraft = aircraft;
+            CameraGap = cameraGap; Body = body; Orientation = orientation;
+        }
     }
 
     // Only the video worker owns this bounded history; it reads the selected MP connection without requesting data.
@@ -26,14 +62,34 @@ namespace NOMAD.MissionPlanner
         private readonly List<PositionSample> _positions = new List<PositionSample>();
         private readonly List<PoseSample> _poses = new List<PoseSample>();
         private readonly List<PoseSample> _submittedPoses = new List<PoseSample>();
+        private readonly DemandFollower _reportedDemand = new DemandFollower(DemandFollower.ReportGapSeconds);
+        private readonly DemandFollower _submittedDemand = new DemandFollower(double.PositiveInfinity);
+        private VideoInputProfile _profile;
         private OutputController.NativeTarget _target;
         private MAVState _mav;
         private volatile object _epoch = new object();
         private MAVLink.MAVLinkMessage _lastAttitude, _lastPosition, _lastPose;
         private MAVLink.mavlink_home_position_t? _home;
         private GimbalController.SubmittedPose _lastSubmission;
-        private bool _freshGround, _freshAircraft;
+        // The autopilot sends gimbal attitude at about 2 Hz by default; NOMAD asks for 20 Hz once per link.
+        internal const int GimbalReportMicroseconds = 50000;
+        // One request per autopilot boot on each link, shared by every video session: two sessions asking at once
+        // contend for MP's command port. An uptime below the last one seen means the autopilot restarted.
+        private static readonly object ReportsGate = new object();
+        private static MAVState _reportsLink;
+        private static uint _reportsUptimeMs;
+        private static volatile string _reportsRequest;
+        private string _gap, _groundGap = "no aircraft position yet";
+        // Mission Planner streams GLOBAL_POSITION_INT at about 2 Hz by default (1.9 Hz measured in SITL, gaps up to
+        // 1.5 s), so position samples may be 1 s apart. Attitude and gimbal samples keep the 0.5 s limit.
+        // debt: 1 s position gap; revisit when follow needs <1 m projection error at speed; then request a faster
+        // GLOBAL_POSITION_INT interval through MP.
+        internal const double PositionGapSeconds = 1;
+        private bool _freshGround, _freshAircraft, _armed;
         private double _groundHeight;
+        private string _groundSource;
+        // The latest downward rangefinder and terrain reports on this link; once seen, each is required.
+        private MAVLink.MAVLinkMessage _downward, _terrain;
         private long _now;
         private long _minimumTicks;
         internal object Epoch => _epoch;
@@ -41,10 +97,13 @@ namespace NOMAD.MissionPlanner
 
         internal VideoMotionHistory(NOMADConfig config) { _config = config; }
 
-        internal void Capture(long frameReceivedTicks)
+        // profile: the camera's calibration; its gimbal limits and tracking rate time a demand's travel.
+        internal void Capture(long frameReceivedTicks, VideoInputProfile profile)
         {
+            _profile = profile ?? throw new ArgumentNullException(nameof(profile));
             _now = Stopwatch.GetTimestamp();
             _freshAircraft = false; _freshGround = false; Heading = null;
+            _groundGap = "no recent ArduPilot heartbeat or attitude";
             if (frameReceivedTicks > _now || Seconds(_now - frameReceivedTicks) >= .5) { return; }
             var target = OutputController.CaptureTarget(_config);
             if (target == null) { Reset(); return; }
@@ -57,6 +116,8 @@ namespace NOMAD.MissionPlanner
             if (heartbeat == null || attitudePacket == null || heartbeat.ToStructure<MAVLink.mavlink_heartbeat_t>()
                 .autopilot != (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA) { return; }
             var attitude = attitudePacket.ToStructure<MAVLink.mavlink_attitude_t>();
+            _armed = (heartbeat.ToStructure<MAVLink.mavlink_heartbeat_t>().base_mode &
+                (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0;
             if (!VideoTrackingAngles.TryPredictHeading(attitude.yaw, attitude.roll, attitude.pitch,
                 attitude.pitchspeed, attitude.yawspeed, 0, out _)) { return; }
             if (_lastAttitude != null && Rebooted(_lastAttitude.ToStructure<MAVLink.mavlink_attitude_t>()
@@ -76,35 +137,139 @@ namespace NOMAD.MissionPlanner
 
         internal VideoMotionSnapshot Snapshot(long frameReceivedTicks, int delayMilliseconds)
         {
-            TryEstimate(frameReceivedTicks, delayMilliseconds, out var ground);
+            TryEstimate(frameReceivedTicks, delayMilliseconds, out var camera);
+            string gap = camera == null ? _gap : null;
             var epoch = _epoch; var target = _target; var mav = _mav;
-            return new VideoMotionSnapshot(epoch, ground, GetHeading(frameReceivedTicks, delayMilliseconds),
+            return new VideoMotionSnapshot(epoch, GetHeading(frameReceivedTicks, delayMilliseconds),
                 () => ReferenceEquals(epoch, _epoch) && target?.IsCurrent == true &&
                     ReferenceEquals(target.Connection.MAV, mav) &&
                     Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) >= 0 &&
-                    Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) < .5);
+                    Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) < .5, camera, gap,
+                Body(frameReceivedTicks, delayMilliseconds), Orientation(frameReceivedTicks, delayMilliseconds),
+                Aircraft(frameReceivedTicks, delayMilliseconds), _armed);
         }
 
+        private AircraftFix Aircraft(long frameReceivedTicks, int delayMilliseconds)
+        {
+            if (!_freshGround || !_home.HasValue || !Current() ||
+                !QueryTicks(frameReceivedTicks, delayMilliseconds, out long ticks) ||
+                !TryHeading(ticks, out double heading) ||
+                !TryPosition(ticks, out double latitude, out double longitude, out double altitude)) { return null; }
+            return new AircraftFix(_epoch, latitude, longitude, altitude - _home.Value.altitude / 1000.0, heading);
+        }
+
+        // Camera orientation at the frame time, without position (see VideoMotionSnapshot.Orientation).
+        private GroundCameraEstimate Orientation(long frameReceivedTicks, int delayMilliseconds)
+        {
+            if (!Current() || !QueryTicks(frameReceivedTicks, delayMilliseconds, out long ticks) ||
+                !TryHeading(ticks, out double heading) || !TryPose(ticks, out var pose) || ticks < pose.ReachedTicks ||
+                !TryCameraAngles(ticks, pose, heading, out double pitch, out double roll, out double cameraHeading))
+            { return null; }
+            return new GroundCameraEstimate(_epoch, double.NaN, double.NaN, double.NaN, double.NaN, pitch, roll,
+                cameraHeading, ticks, pose.Source);
+        }
+
+        // Earth-frame camera angles of a pose at the frame time. A body-relative (servo) pose turns with the aircraft:
+        // its angles are applied after the aircraft attitude.
+        private bool TryCameraAngles(long ticks, PoseSample pose, double aircraftHeading, out double pitch,
+            out double roll, out double heading)
+        {
+            pitch = pose.Pitch; roll = pose.Roll;
+            heading = GroundProjection.Wrap(pose.Yaw + (pose.EarthYaw ? 0 : aircraftHeading));
+            if (!pose.BodyTilt) { return true; }
+            var body = BodyAt(ticks, aircraftHeading);
+            if (body == null) { return false; }
+            Compose(body, pose.Roll, pose.Pitch, pose.Yaw, out roll, out pitch, out heading);
+            return true;
+        }
+
+        // Earth roll, pitch and heading of a camera at servo joint angles on this body. The joints nest yaw (on the
+        // body), then roll, then pitch (camera), as on a 3-axis servo gimbal; the servo demand is joint angles, so
+        // they compose in that mechanical order. debt: the order is that of the sim gimbal; revisit when a gimbal
+        // with another nesting is used; then add the nesting to the profile.
+        internal static void Compose(BodyAttitude body, double roll, double pitch, double yaw,
+            out double earthRoll, out double earthPitch, out double earthHeading)
+        {
+            var joints = Multiply(Multiply(Matrix(0, 0, yaw), Matrix(roll, 0, 0)), Matrix(0, pitch, 0));
+            var m = Multiply(Matrix(body.RollDegrees, body.PitchDegrees, body.YawDegrees), joints);
+            earthPitch = -Math.Asin(Math.Max(-1, Math.Min(1, m[2, 0]))) * 180 / Math.PI;
+            earthRoll = Math.Atan2(m[2, 1], m[2, 2]) * 180 / Math.PI;
+            earthHeading = Math.Atan2(m[1, 0], m[0, 0]) * 180 / Math.PI;
+        }
+
+        // Body-to-earth (north, east, down) rotation of Z-Y-X angles in degrees.
+        private static double[,] Matrix(double roll, double pitch, double yaw)
+        {
+            double r = roll * Math.PI / 180, p = pitch * Math.PI / 180, y = yaw * Math.PI / 180;
+            double cr = Math.Cos(r), sr = Math.Sin(r), cp = Math.Cos(p), sp = Math.Sin(p);
+            double cy = Math.Cos(y), sy = Math.Sin(y);
+            return new[,]
+            {
+                { cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr },
+                { sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr },
+                { -sp, cp * sr, cp * cr },
+            };
+        }
+
+        private static double[,] Multiply(double[,] a, double[,] b)
+        {
+            var m = new double[3, 3];
+            for (int row = 0; row < 3; row++)
+            {
+                for (int column = 0; column < 3; column++)
+                {
+                    for (int k = 0; k < 3; k++) { m[row, column] += a[row, k] * b[k, column]; }
+                }
+            }
+            return m;
+        }
+
+        // Roll and pitch between the two ATTITUDE samples around the frame time (or the nearest), heading as above.
+        private BodyAttitude Body(long frameReceivedTicks, int delayMilliseconds)
+        {
+            if (!QueryTicks(frameReceivedTicks, delayMilliseconds, out long ticks) || !TryHeading(ticks, out double yaw))
+            { return null; }
+            return BodyAt(ticks, yaw);
+        }
+
+        private BodyAttitude BodyAt(long ticks, double yaw)
+        {
+            if (!Bracket(_attitudes, ticks, out int before, out int after, out double fraction)) { return null; }
+            var first = _attitudes[before].Value; var second = _attitudes[after].Value;
+            double roll = first.roll + fraction * (second.roll - first.roll);
+            double pitch = first.pitch + fraction * (second.pitch - first.pitch);
+            return new BodyAttitude(roll * 180 / Math.PI, pitch * 180 / Math.PI, yaw);
+        }
+
+        // Camera pose at the frame time (see VideoMotionSnapshot.Camera); false with the reason in the gap.
         internal bool TryEstimate(long frameReceivedTicks, int delayMilliseconds, out GroundCameraEstimate estimate)
         {
             estimate = null;
-            if (!_freshGround || !_home.HasValue || !Current() ||
-                !QueryTicks(frameReceivedTicks, delayMilliseconds, out long ticks) ||
-                !TryHeading(ticks, delayMilliseconds == 0, out double aircraftHeading) ||
-                !TrySubmittedPose(ticks, out var pose) || Seconds(ticks - pose.ChangedTicks) < .5 ||
-                !TryPosition(ticks, delayMilliseconds == 0, out double latitude, out double longitude,
-                    out double altitude)) { return false; }
+            PoseSample pose = null;
+            long ticks = 0;
+            double aircraftHeading = 0, latitude = 0, longitude = 0, altitude = 0;
+            _gap = !_freshGround || !_home.HasValue ? _groundGap :
+                !Current() ? "aircraft link changed" :
+                !QueryTicks(frameReceivedTicks, delayMilliseconds, out ticks) ? "frame is outside the motion history" :
+                !TryHeading(ticks, out aircraftHeading) ? "no aircraft attitude" :
+                !TryPose(ticks, out pose) ? PoseGap() :
+                ticks < pose.ReachedTicks ? "the gimbal is still moving to its target" :
+                !TryPosition(ticks, out latitude, out longitude, out altitude)
+                    ? "no recent aircraft position" : null;
+            if (_gap != null) { return false; }
+            if (!TryCameraAngles(ticks, pose, aircraftHeading, out double pitch, out double roll, out double heading))
+            { _gap = "no aircraft attitude for the servo gimbal angles"; return false; }
             estimate = new GroundCameraEstimate(_epoch, latitude, longitude, altitude, _home.Value.altitude / 1000.0,
-                pose.Pitch, pose.Roll, GroundProjection.Wrap(pose.Yaw + aircraftHeading),
-                ticks, pose.Source, _groundHeight);
+                pitch, roll, heading, ticks, pose.Source, _groundHeight, _home.Value.latitude / 1e7,
+                _home.Value.longitude / 1e7, _groundSource);
             return true;
         }
 
         internal VideoHeadingEstimate GetHeading(long frameReceivedTicks, int delayMilliseconds)
         {
             if (!_freshAircraft || !Current() || !QueryTicks(frameReceivedTicks, delayMilliseconds, out long ticks) ||
-                !TryHeading(_now, true, out double currentHeading) ||
-                !TryHeading(ticks, delayMilliseconds == 0, out double frameHeading) || !TryPose(ticks, out var pose))
+                !TryHeading(_now, out double currentHeading) ||
+                !TryHeading(ticks, out double frameHeading) || !TryPose(ticks, out var pose))
             { return null; }
             double cameraHeading = pose.Yaw + (pose.EarthYaw ? 0 : frameHeading);
             return new VideoHeadingEstimate((float)GroundProjection.Wrap(currentHeading - cameraHeading),
@@ -114,38 +279,48 @@ namespace NOMAD.MissionPlanner
         private void CapturePosition(DateTime utc)
         {
             var homePacket = Packet(_mav, MAVLink.MAVLINK_MSG_ID.HOME_POSITION, _target.Component, utc, double.MaxValue);
-            var positionPacket = Packet(_mav, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, _target.Component, utc, .5);
+            var positionPacket = Packet(_mav, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, _target.Component, utc,
+                PositionGapSeconds);
             var gpsPacket = Packet(_mav, MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT, _target.Component, utc, 1.5);
-            if (homePacket == null || positionPacket == null || gpsPacket == null ||
-                (_minimumTicks > 0 && Ticks(homePacket, utc) < _minimumTicks) ||
-                Ticks(positionPacket, utc) < _minimumTicks ||
-                Ticks(gpsPacket, utc) < _minimumTicks) { return; }
+            if (homePacket == null || (_minimumTicks > 0 && Ticks(homePacket, utc) < _minimumTicks))
+            { _groundGap = "no HOME position since the aircraft started"; return; }
+            if (positionPacket == null || Ticks(positionPacket, utc) < _minimumTicks)
+            { _groundGap = "no aircraft position in the last " + PositionGapSeconds + " s"; return; }
+            if (gpsPacket == null || Ticks(gpsPacket, utc) < _minimumTicks)
+            { _groundGap = "no GPS report in the last 1.5 s"; return; }
             var home = homePacket.ToStructure<MAVLink.mavlink_home_position_t>();
             var position = positionPacket.ToStructure<MAVLink.mavlink_global_position_int_t>();
             var gps = gpsPacket.ToStructure<MAVLink.mavlink_gps_raw_int_t>();
-            if (gps.fix_type < 3 || gps.fix_type > 8 || Math.Abs((double)home.latitude) > 850000000 ||
-                Math.Abs((double)home.longitude) > 1800000000 || Math.Abs((double)position.lat) > 850000000 ||
-                Math.Abs((double)position.lon) > 1800000000 ||
-                Math.Abs((double)position.alt - position.relative_alt - home.altitude) > 3000) { return; }
+            if (gps.fix_type < 3 || gps.fix_type > 8)
+            { _groundGap = "no 3D GPS fix (GPS 1 fix type " + gps.fix_type + ")"; return; }
+            if (Math.Abs((double)home.latitude) > 850000000 || Math.Abs((double)home.longitude) > 1800000000 ||
+                Math.Abs((double)position.lat) > 850000000 || Math.Abs((double)position.lon) > 1800000000)
+            { _groundGap = "aircraft or HOME position is out of range"; return; }
+            if (Math.Abs((double)position.alt - position.relative_alt - home.altitude) > 3000)
+            { _groundGap = "HOME altitude does not match the aircraft position"; return; }
             if (_home.HasValue && (_home.Value.latitude != home.latitude || _home.Value.longitude != home.longitude ||
                 _home.Value.altitude != home.altitude))
             { _epoch = new object(); _positions.Clear(); _lastPosition = null; }
             _home = home;
             if (_lastPosition != null && Rebooted(_lastPosition.ToStructure<MAVLink.mavlink_global_position_int_t>()
                 .time_boot_ms, position.time_boot_ms))
-            { ResetSamples(); _minimumTicks = Ticks(positionPacket, utc); return; }
+            { ResetSamples(); _minimumTicks = Ticks(positionPacket, utc); _groundGap = "aircraft restarted"; return; }
+
             if (!ReferenceEquals(_lastPosition, positionPacket))
             {
                 Add(_positions, new PositionSample(Ticks(positionPacket, utc), position));
                 _lastPosition = positionPacket;
             }
-            _groundHeight = MeasureGroundHeight(position, home.altitude / 1000.0, utc);
-            _freshGround = true;
+            _freshGround = MeasureGroundHeight(position, home.altitude / 1000.0, utc);
         }
 
+        // A gimbal on NOMAD servo outputs has no feedback: NOMAD's own command is its pose. An autopilot mount has only
+        // its own attitude reports; NOMAD never uses its command for that, so a missing report refuses the pose.
         private void CapturePose(DateTime utc)
         {
-            CaptureSubmittedPose();
+            if (CustomServo()) { CaptureSubmittedPose(); _poses.Clear(); _lastPose = null; return; }
+            _submittedPoses.Clear(); _lastSubmission = null; _submittedDemand.Reset();
+            if (PrimaryMount() != 0) { RequestGimbalReports(); }
             var packet = Packet(_mav, MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS, _target.Component, utc, .5);
             byte primary = PrimaryMount();
             if (packet != null && packet.ToStructure<MAVLink.mavlink_gimbal_device_attitude_status_t>()
@@ -154,16 +329,22 @@ namespace NOMAD.MissionPlanner
             {
                 var reported = packet.ToStructure<MAVLink.mavlink_gimbal_device_attitude_status_t>();
                 if (!TryReportedPose(reported, out double pitch, out double roll, out double yaw, out bool earth))
-                { _poses.Clear(); _lastPose = null; return; }
+                { _poses.Clear(); _lastPose = null; _reportedDemand.Reset(); return; }
                 if (_lastPose != null && Rebooted(_lastPose
                     .ToStructure<MAVLink.mavlink_gimbal_device_attitude_status_t>().time_boot_ms, reported.time_boot_ms))
                 { ResetSamples(); _minimumTicks = Ticks(packet, utc); return; }
+                // ArduPilot servo mounts (MNT_TYPE 1) have no attitude feedback: they report the servo demand,
+                // which is relative to the body (AP_Mount_Servo::get_attitude_quaternion), in every mode.
+                bool servo = _mav.param.ContainsKey("MNT" + primary + "_TYPE") &&
+                    _mav.param["MNT" + primary + "_TYPE"].Value == 1;
                 string source = "Estimated autopilot primary mount " + primary + " report";
-                source += earth ? " / earth yaw" : " / vehicle yaw";
+                source += servo ? " / servo body angles" : earth ? " / earth yaw" : " / vehicle yaw";
                 if (!ReferenceEquals(_lastPose, packet))
                 {
                     long ticks = Ticks(packet, utc);
-                    Add(_poses, new PoseSample(ticks, ticks, pitch, roll, yaw, earth, source));
+                    // A servo report is the demand, not a measurement: it holds only once the gimbal can be there.
+                    long reached = servo ? _reportedDemand.Step(ticks, pitch, roll, yaw, _profile) : ticks;
+                    Add(_poses, new PoseSample(ticks, reached, pitch, roll, yaw, earth && !servo, source, servo));
                     _lastPose = packet;
                 }
                 return;
@@ -187,11 +368,13 @@ namespace NOMAD.MissionPlanner
             var submitted = GimbalController.LastSubmittedPose;
             if (submitted == null || submitted.Generation != _target.Generation ||
                 submitted.SubmittedTicks < _minimumTicks || submitted.SubmittedTicks > _now)
-            { _submittedPoses.Clear(); _lastSubmission = null; return; }
+            { _submittedPoses.Clear(); _lastSubmission = null; _submittedDemand.Reset(); return; }
             if (!ReferenceEquals(submitted, _lastSubmission))
             {
-                Add(_submittedPoses, new PoseSample(submitted.SubmittedTicks, submitted.ChangedTicks, submitted.Pitch,
-                    submitted.Roll, submitted.Yaw, false, "Estimated NOMAD held mount target"));
+                long reached = _submittedDemand.Step(submitted.SubmittedTicks, submitted.Pitch, submitted.Roll,
+                    submitted.Yaw, _profile);
+                Add(_submittedPoses, new PoseSample(submitted.SubmittedTicks, reached, submitted.Pitch,
+                    submitted.Roll, submitted.Yaw, false, "Estimated NOMAD servo gimbal command / body angles", true));
                 _lastSubmission = submitted;
             }
         }
@@ -201,7 +384,8 @@ namespace NOMAD.MissionPlanner
         {
             pitch = roll = yaw = 0; earth = false;
             int frameFlags = reported.flags & 96;
-            if (reported.failure_flags != 0 || (reported.flags & 3) != 0 || frameFlags == 96 ||
+            // Retracted (flag 1) stows the camera. Neutral (flag 2) is a real, fixed pointing: its attitude is valid.
+            if (reported.failure_flags != 0 || (reported.flags & 1) != 0 || frameFlags == 96 ||
                 reported.q == null || reported.q.Length != 4) { return false; }
             double norm = 0;
             foreach (float value in reported.q)
@@ -216,10 +400,10 @@ namespace NOMAD.MissionPlanner
             return true;
         }
 
-        private bool TryHeading(long ticks, bool latest, out double heading)
+        private bool TryHeading(long ticks, out double heading)
         {
             heading = 0;
-            if (!Bracket(_attitudes, ticks, latest, out int before, out int after, out double fraction)) { return false; }
+            if (!Bracket(_attitudes, ticks, out int before, out int after, out double fraction)) { return false; }
             var first = _attitudes[before]; var second = _attitudes[after];
             if (before != after)
             {
@@ -233,10 +417,11 @@ namespace NOMAD.MissionPlanner
             heading = radians * 180 / Math.PI; return true;
         }
 
-        private bool TryPosition(long ticks, bool latest, out double latitude, out double longitude, out double altitude)
+        private bool TryPosition(long ticks, out double latitude, out double longitude, out double altitude)
         {
             latitude = longitude = altitude = 0;
-            if (!Bracket(_positions, ticks, latest, out int before, out int after, out double fraction)) { return false; }
+            if (!Bracket(_positions, ticks, out int before, out int after, out double fraction, PositionGapSeconds))
+            { return false; }
             var first = _positions[before].Value; var second = _positions[after].Value;
             if (before == after)
             { return TryPredictPosition(first, Seconds(ticks - _positions[before].Ticks), out latitude, out longitude,
@@ -253,7 +438,7 @@ namespace NOMAD.MissionPlanner
         {
             latitude = longitude = altitude = 0;
             double northSpeed = position.vx / 100.0, eastSpeed = position.vy / 100.0, downSpeed = position.vz / 100.0;
-            if (!GroundProjection.Finite(age) || age < 0 || age >= .5 ||
+            if (!GroundProjection.Finite(age) || age < 0 || age >= PositionGapSeconds ||
                 Math.Abs((double)position.lat) > 850000000 || Math.Abs((double)position.lon) > 1800000000 ||
                 Math.Sqrt(northSpeed * northSpeed + eastSpeed * eastSpeed) > 100 || Math.Abs(downSpeed) > 50)
             { return false; }
@@ -264,48 +449,81 @@ namespace NOMAD.MissionPlanner
             return Math.Abs(latitude) <= 85;
         }
 
-        // Ground below the aircraft relative to HOME, read from the flight controller each position update.
-        private double MeasureGroundHeight(MAVLink.mavlink_global_position_int_t position, double homeMslMeters,
+        // Ground below the aircraft relative to HOME, read from the flight controller each position update. Once a
+        // downward rangefinder or terrain report has been seen on this link, it is required: a stale or invalid
+        // reading refuses the ground. Only above the rangefinder range does the next source take over, named so.
+        private bool MeasureGroundHeight(MAVLink.mavlink_global_position_int_t position, double homeMslMeters,
             DateTime utc)
         {
-            double? rangefinder = null, terrain = null;
-            var distance = Packet(_mav, MAVLink.MAVLINK_MSG_ID.DISTANCE_SENSOR, _target.Component, utc, .5);
-            if (distance != null)
-            {
-                var sensor = distance.ToStructure<MAVLink.mavlink_distance_sensor_t>();
-                if (sensor.orientation == (byte)MAVLink.MAV_SENSOR_ORIENTATION.MAV_SENSOR_ROTATION_PITCH_270 &&
-                    sensor.current_distance > sensor.min_distance && sensor.current_distance < sensor.max_distance)
-                { rangefinder = sensor.current_distance / 100.0; }
-            }
-            var report = Packet(_mav, MAVLink.MAVLINK_MSG_ID.TERRAIN_REPORT, _target.Component, utc, 3);
-            if (report != null)
-            {
-                var ground = report.ToStructure<MAVLink.mavlink_terrain_report_t>();
-                // The report describes terrain under the aircraft; ignore one from a position ~50 m away or more.
-                double lonScale = Math.Max(.1, Math.Cos(position.lat / 1e7 * Math.PI / 180));
-                if (ground.spacing > 0 && Math.Abs((double)ground.lat - position.lat) < 5000 &&
-                    Math.Abs((double)ground.lon - position.lon) * lonScale < 5000)
-                { terrain = ground.terrain_height; }
-            }
-            var attitude = _lastAttitude?.ToStructure<MAVLink.mavlink_attitude_t>();
-            return GroundHeightAboveHome(position.relative_alt / 1000.0, rangefinder, attitude?.roll ?? 0,
-                attitude?.pitch ?? 0, terrain, homeMslMeters);
+            var distance = Packet(_mav, MAVLink.MAVLINK_MSG_ID.DISTANCE_SENSOR, _target.Component, utc, double.MaxValue);
+            if (distance != null && Ticks(distance, utc) >= _minimumTicks && distance.ToStructure<
+                MAVLink.mavlink_distance_sensor_t>().orientation ==
+                (byte)MAVLink.MAV_SENSOR_ORIENTATION.MAV_SENSOR_ROTATION_PITCH_270) { _downward = distance; }
+            var report = Packet(_mav, MAVLink.MAVLINK_MSG_ID.TERRAIN_REPORT, _target.Component, utc, double.MaxValue);
+            if (report != null && Ticks(report, utc) >= _minimumTicks) { _terrain = report; }
+            var attitude = _lastAttitude.ToStructure<MAVLink.mavlink_attitude_t>();
+            _groundGap = GroundHeight(position, homeMslMeters, attitude.roll, attitude.pitch,
+                _downward == null ? (double?)null : (utc - _downward.rxtime).TotalSeconds,
+                _downward?.ToStructure<MAVLink.mavlink_distance_sensor_t>(),
+                _terrain == null ? (double?)null : (utc - _terrain.rxtime).TotalSeconds,
+                _terrain?.ToStructure<MAVLink.mavlink_terrain_report_t>(), out _groundHeight, out _groundSource);
+            return _groundGap == null;
         }
 
-        // A downward rangefinder measures the ground directly; terrain data is next; otherwise HOME is ground level.
-        internal static double GroundHeightAboveHome(double relativeAltitudeMeters, double? rangefinderMeters,
-            double rollRadians, double pitchRadians, double? terrainMslMeters, double homeMslMeters)
+        // Ground height above HOME from the downward rangefinder; above its range, or without it, from terrain data,
+        // else HOME level (the autopilot's altitude above HOME). Returns null, or why the ground is unknown. Ages are
+        // seconds since the last reading; null when that sensor was never seen.
+        internal static string GroundHeight(MAVLink.mavlink_global_position_int_t position, double homeMslMeters,
+            double rollRadians, double pitchRadians, double? rangefinderAge, MAVLink.mavlink_distance_sensor_t? downward,
+            double? terrainAge, MAVLink.mavlink_terrain_report_t? terrain, out double height, out string source)
         {
-            double tilt = Math.Cos(rollRadians) * Math.Cos(pitchRadians);
-            double height = rangefinderMeters.HasValue && tilt > Math.Cos(30 * Math.PI / 180)
-                ? relativeAltitudeMeters - rangefinderMeters.Value * tilt
-                : terrainMslMeters.HasValue ? terrainMslMeters.Value - homeMslMeters : 0;
-            return GroundProjection.Finite(height) && Math.Abs(height) <= 10000 ? height : 0;
+            height = 0; source = null;
+            string reason = " (no downward rangefinder or terrain data)";
+            if (downward.HasValue)
+            {
+                var sensor = downward.Value;
+                if (rangefinderAge > .5) { return "no downward rangefinder reading in the last 0.5 s"; }
+                if (sensor.current_distance <= sensor.min_distance)
+                {
+                    return "downward rangefinder reads at its minimum (" + sensor.min_distance / 100.0 +
+                        " m); the aircraft is too low";
+                }
+                if (sensor.current_distance < sensor.max_distance)
+                {
+                    double tilt = Math.Cos(rollRadians) * Math.Cos(pitchRadians);
+                    if (tilt < Math.Cos(30 * Math.PI / 180))
+                    { return "the aircraft tilts more than 30°, so the downward rangefinder does not give height"; }
+                    height = position.relative_alt / 1000.0 - sensor.current_distance / 100.0 * tilt;
+                    source = "downward rangefinder";
+                    return Checked(height, source);
+                }
+                reason = " (above the " + sensor.max_distance / 100.0 + " m downward rangefinder range)";
+            }
+            if (terrain.HasValue)
+            {
+                var ground = terrain.Value;
+                // The report describes terrain under the aircraft; one from a position ~50 m away or more is old.
+                double lonScale = Math.Max(.1, Math.Cos(position.lat / 1e7 * Math.PI / 180));
+                if (terrainAge > 3) { return "no terrain report in the last 3 s"; }
+                if (ground.spacing == 0 || Math.Abs((double)ground.lat - position.lat) >= 5000 ||
+                    Math.Abs((double)ground.lon - position.lon) * lonScale >= 5000)
+                { return "the terrain report is not for the aircraft position"; }
+                height = ground.terrain_height - homeMslMeters;
+                source = "terrain data" + (downward.HasValue ? reason : "");
+                return Checked(height, source);
+            }
+            source = "HOME level" + reason;
+            return null;
         }
+
+        private static string Checked(double height, string source) =>
+            GroundProjection.Finite(height) && Math.Abs(height) <= 10000 ? null
+                : "ground height from " + source + " is invalid";
 
         private bool TryPose(long ticks, out PoseSample pose)
         {
             pose = null;
+            if (CustomServo()) { return TrySubmittedPose(ticks, out pose); }
             for (int index = _poses.Count - 1; index >= 0; --index)
             {
                 if (_poses[index].Ticks > ticks) { continue; }
@@ -313,7 +531,42 @@ namespace NOMAD.MissionPlanner
                 if (age <= .5) { pose = _poses[index]; return true; }
                 break;
             }
-            return TrySubmittedPose(ticks, out pose);
+            return false;
+        }
+
+        private bool CustomServo() => _target?.Profile?.SelectedGimbalAxes?.Count > 0;
+
+        private string PoseGap() =>
+            CustomServo() ? "no NOMAD servo gimbal command yet" :
+            PrimaryMount() == 0 ? "no autopilot mount (MNT1_TYPE) and no NOMAD servo gimbal" :
+            "no gimbal attitude report from the autopilot in the last 0.5 s (" + _reportsRequest + ")";
+
+        // Asks the autopilot for GIMBAL_DEVICE_ATTITUDE_STATUS at 20 Hz, once per link, through MP's command helper.
+        private void RequestGimbalReports()
+        {
+            var attitude = _mav.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE);
+            uint uptime = attitude == null ? 0 : attitude.ToStructure<MAVLink.mavlink_attitude_t>().time_boot_ms;
+            lock (ReportsGate)
+            {
+                bool asked = ReferenceEquals(_reportsLink, _mav) && uptime >= _reportsUptimeMs;
+                _reportsLink = _mav; _reportsUptimeMs = uptime;
+                if (asked) { return; }
+            }
+            _reportsRequest = "NOMAD asked for 20 Hz";
+            var target = _target;
+            Task.Run(async () =>
+            {
+                bool accepted = false;
+                try
+                {
+                    accepted = target.IsCurrent && await target.Connection.doCommandAsync(target.System,
+                        target.Component, MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL,
+                        (float)MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS, GimbalReportMicroseconds,
+                        0, 0, 0, 0, 0, true).ConfigureAwait(false);
+                }
+                catch (Exception error) { Log.Warn("Gimbal report rate request failed: " + error.GetType().Name); }
+                if (!accepted) { _reportsRequest = "the autopilot did not accept the 20 Hz request"; }
+            });
         }
 
         private bool TrySubmittedPose(long ticks, out PoseSample pose)
@@ -330,8 +583,9 @@ namespace NOMAD.MissionPlanner
             return false;
         }
 
-        private static bool Bracket<T>(List<T> samples, long ticks, bool latest, out int before, out int after,
-            out double fraction) where T : TimedSample
+        // A frame newer than the newest sample is predicted from it for up to 0.5 s: telemetry often lags the frame.
+        private static bool Bracket<T>(List<T> samples, long ticks, out int before, out int after,
+            out double fraction, double maximumGap = .5) where T : TimedSample
         {
             before = after = 0; fraction = 0;
             for (int index = samples.Count - 1; index >= 0; --index)
@@ -339,10 +593,11 @@ namespace NOMAD.MissionPlanner
                 if (samples[index].Ticks > ticks) { continue; }
                 before = index; after = index;
                 if (samples[index].Ticks == ticks) { return true; }
-                if (index == samples.Count - 1) { return latest && Seconds(ticks - samples[index].Ticks) < .5; }
+                if (index == samples.Count - 1) { return Seconds(ticks - samples[index].Ticks) < maximumGap; }
                 after = index + 1;
                 long interval = samples[after].Ticks - samples[before].Ticks;
-                if (interval <= 0 || Seconds(interval) > .5) { return false; }
+                if (interval <= 0 || Seconds(interval) > maximumGap) { return false; }
+
                 fraction = (ticks - samples[before].Ticks) / (double)interval; return true;
             }
             return false;
@@ -382,11 +637,65 @@ namespace NOMAD.MissionPlanner
         {
             _epoch = new object(); _attitudes.Clear(); _positions.Clear(); _poses.Clear(); _submittedPoses.Clear();
             _lastAttitude = _lastPosition = _lastPose = null; _lastSubmission = null;
+            _reportedDemand.Reset(); _submittedDemand.Reset();
+            _downward = _terrain = null;
             _home = null; _freshGround = false; Heading = null;
         }
         internal void Reset()
         { ResetSamples(); _target = null; _mav = null; _freshAircraft = false; _minimumTicks = 0; }
         public void Dispose() => Reset();
+
+        // The physical gimbal behind a stream of demand angles (servo reports or NOMAD requests). It is modelled to
+        // move at the profile's tracking rate: the slowest the gimbal may be, since the tracker already commands that
+        // rate. Step returns when the gimbal can have reached the new demand (within ReachedDegrees). The model only
+        // delays trust in a demand; its intermediate angles are never used as a pose. After a reset or a gap in the
+        // demands the gimbal position is unknown: a demand holds once it has been steady for a full limit-to-limit
+        // travel.
+        internal sealed class DemandFollower
+        {
+            internal const double ReachedDegrees = 1, ReportGapSeconds = 1;
+            private readonly double _gapSeconds;
+            private readonly double[] _position = new double[3], _demand = new double[3];
+            private long _ticks, _steadySince;
+            private bool _started, _known;
+
+            internal DemandFollower(double gapSeconds) { _gapSeconds = gapSeconds; }
+
+            internal void Reset() { _started = _known = false; }
+
+            // After a report gap the gimbal can be anywhere: it is known again after a steady demand of this long.
+            internal static double FullTravelSeconds(VideoInputProfile profile) => Math.Max(
+                profile.PitchMaxDeg - profile.PitchMinDeg, profile.YawMaxDeg - profile.YawMinDeg) /
+                (double)profile.TrackingMaxRateDegSec;
+
+            internal long Step(long ticks, double pitch, double roll, double yaw, VideoInputProfile profile)
+            {
+                double rate = profile.TrackingMaxRateDegSec;
+                double travelSeconds = FullTravelSeconds(profile);
+                var demand = new[] { pitch, roll, yaw };
+                double elapsed = Seconds(ticks - _ticks);
+                // Unseen time proves nothing: after a gap the gimbal is unknown and steadiness counts from now.
+                if (_started && elapsed > _gapSeconds) { _known = false; _steadySince = ticks; }
+                if (_started && !_known && elapsed >= 0 && Seconds(ticks - _steadySince) >= travelSeconds)
+                { _known = true; Array.Copy(_demand, _position, 3); }
+                if (_known)
+                {
+                    double step = rate * Math.Max(0, elapsed), remaining = 0;
+                    for (int axis = 0; axis < 3; axis++)
+                    {
+                        _position[axis] += Math.Max(-step, Math.Min(step, _demand[axis] - _position[axis]));
+                        remaining = Math.Max(remaining, Math.Abs(demand[axis] - _position[axis]) - ReachedDegrees);
+                    }
+                    Array.Copy(demand, _demand, 3); _ticks = ticks;
+                    return ticks + (long)(Math.Max(0, remaining) / rate * Stopwatch.Frequency);
+                }
+                bool moved = !_started;
+                for (int axis = 0; axis < 3; axis++) { moved |= Math.Abs(demand[axis] - _demand[axis]) > ReachedDegrees; }
+                if (moved) { _steadySince = ticks; }
+                _started = true; Array.Copy(demand, _demand, 3); _ticks = ticks;
+                return _steadySince + (long)(travelSeconds * Stopwatch.Frequency);
+            }
+        }
 
         private abstract class TimedSample
         {
@@ -405,15 +714,21 @@ namespace NOMAD.MissionPlanner
         }
         private sealed class PoseSample : TimedSample
         {
-            internal long ChangedTicks { get; }
+            // When the gimbal can be at this pose; a frame before it must not use the pose to place anything.
+            internal long ReachedTicks { get; }
             internal double Pitch { get; }
             internal double Roll { get; }
             internal double Yaw { get; }
             internal bool EarthYaw { get; }
+            // Roll and pitch relative to the aircraft body (servo demand), not to the horizon.
+            internal bool BodyTilt { get; }
             internal string Source { get; }
-            internal PoseSample(long ticks, long changed, double pitch, double roll, double yaw, bool earth,
-                string source) : base(ticks)
-            { ChangedTicks = changed; Pitch = pitch; Roll = roll; Yaw = yaw; EarthYaw = earth; Source = source; }
+            internal PoseSample(long ticks, long reached, double pitch, double roll, double yaw, bool earth,
+                string source, bool bodyTilt = false) : base(ticks)
+            {
+                ReachedTicks = reached; Pitch = pitch; Roll = roll; Yaw = yaw; EarthYaw = earth; Source = source;
+                BodyTilt = bodyTilt;
+            }
         }
     }
 }

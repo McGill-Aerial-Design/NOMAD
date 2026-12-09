@@ -37,6 +37,29 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        internal static string EnsureDepthModel(CancellationToken token) => EnsureModel("depth-anything-v2-small-",
+            "DepthAnythingV2-LICENSE.txt", "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+            "depth_anything_v2_small_fp16.onnx", MonocularDepth.ModelHash, token);
+
+        internal static string EnsureAirframeModel(CancellationToken token) => EnsureModel("airframe-segmenter-",
+            "AirframeSegmenter-NOTICES.txt", "38cb2b411047155cf745fb81ee5c6a77e3d2b854cc04c2395a02302af6ab1e73",
+            "airframe_segmenter.onnx", AirframeSegmenter.ModelHash, token);
+
+        // A pinned model and its notice in their own cache folder, named after the model hash.
+        private static string EnsureModel(string folder, string notice, string noticeHash, string model,
+            string modelHash, CancellationToken token)
+        {
+            EnsureLoaded(token);
+            lock (Gate)
+            {
+                string cache = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory),
+                    "vision", folder + modelHash.Substring(0, 12));
+                EnsureDirectory(cache);
+                Extract(cache, notice, noticeHash, token);
+                return Extract(cache, model, modelHash, token);
+            }
+        }
+
         static VisionRuntime() { AppDomain.CurrentDomain.AssemblyResolve += ResolveManaged; }
 
         internal static void EnsureLoaded(CancellationToken token)

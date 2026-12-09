@@ -63,3 +63,8 @@ TMT video remains ignored because no redistribution grant was located.
 `vehicle.png`. Detector-route calibration renders that image on an emissive display
 without a floor intersecting it. This is a transport/inference check, with other cars
 unscored; it establishes neither outdoor semantic accuracy nor a real-camera result.
+
+`airframe-iris-side.jpg` and `airframe-iris-down.jpg` are captures 1086 and 2205 of one rendered ArduPilot Iris run
+in the natural scene. Each `-mask.png` is the semantic camera's airframe label for the same capture (0 or 255).
+The side view shows the legs and propellers; the down view shows only two bare legs. The airframe model never
+trains on the Iris, so these frames are a held-out check of its cells.

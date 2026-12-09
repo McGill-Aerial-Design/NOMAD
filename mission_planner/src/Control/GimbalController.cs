@@ -100,13 +100,11 @@ namespace NOMAD.MissionPlanner
             internal float Roll { get; }
             internal float Yaw { get; }
             internal long SubmittedTicks { get; }
-            internal long ChangedTicks { get; }
             internal long Revision { get; }
-            internal SubmittedPose(long generation, float pitch, float roll, float yaw, long ticks, long changed,
-                long revision)
+            internal SubmittedPose(long generation, float pitch, float roll, float yaw, long ticks, long revision)
             {
                 Generation = generation; Pitch = pitch; Roll = roll; Yaw = yaw;
-                SubmittedTicks = ticks; ChangedTicks = changed; Revision = revision;
+                SubmittedTicks = ticks; Revision = revision;
             }
         }
         private static SubmittedPose _lastSubmittedPose;
@@ -301,7 +299,6 @@ namespace NOMAD.MissionPlanner
                 {
                     return new GimbalRequestResult(GimbalRequestOutcome.NotSent, "Angle targets require MAVLink targeting.");
                 }
-                var previousPose = LastSubmittedPose;
                 long manualRevision = ManualRevision;
                 var result = await OutputController.SendGimbalTargetAsync((int)mode, pitch, roll, yaw, generation,
                     Current, videoInputName, trackingClaim).ConfigureAwait(false);
@@ -311,11 +308,8 @@ namespace NOMAD.MissionPlanner
                     if (result.Submitted && pitch.HasValue && mode == MountMode.MavlinkTargeting &&
                         generation == OutputController.Generation && Current())
                     {
-                        long ticks = Stopwatch.GetTimestamp();
-                        long changed = previousPose != null && previousPose.Generation == generation &&
-                            previousPose.Pitch == pitch.Value && previousPose.Roll == roll.Value && previousPose.Yaw == yaw
-                            ? previousPose.ChangedTicks : ticks;
-                        submitted = new SubmittedPose(generation, pitch.Value, roll.Value, yaw, ticks, changed, revision);
+                        submitted = new SubmittedPose(generation, pitch.Value, roll.Value, yaw, Stopwatch.GetTimestamp(),
+                            revision);
                     }
                     Interlocked.Exchange(ref _lastSubmittedPose, submitted);
                 }

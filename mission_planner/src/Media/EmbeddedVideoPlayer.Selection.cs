@@ -22,6 +22,7 @@ namespace NOMAD.MissionPlanner
 
         private void OnSelectionDown(object sender, MouseEventArgs args)
         {
+            if (AirframeMouse(sender, args, true, false)) { return; }
             var frame = _displayedVideoFrame;
             var box = (PictureBox)sender;
             if (!_showControls || args.Button != MouseButtons.Left || frame?.Fresh != true ||
@@ -35,6 +36,7 @@ namespace NOMAD.MissionPlanner
 
         private void OnSelectionMove(object sender, MouseEventArgs args)
         {
+            if (AirframeMouse(sender, args, false, false)) { return; }
             if (!ReferenceEquals(sender, _dragBox)) { return; }
             _dragEnd = args.Location;
             _dragBox.Invalidate();
@@ -42,6 +44,7 @@ namespace NOMAD.MissionPlanner
 
         private void OnSelectionUp(object sender, MouseEventArgs args)
         {
+            if (AirframeMouse(sender, args, false, true)) { return; }
             if (args.Button != MouseButtons.Left || !ReferenceEquals(sender, _dragBox)) { return; }
             var box = _dragBox; _dragBox = null;
             box.Capture = false;

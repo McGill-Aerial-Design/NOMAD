@@ -156,7 +156,9 @@ namespace NOMAD.MissionPlanner
                 if (_state == VideoState.Stopped || _state == VideoState.Stopping || _state == VideoState.Disposed) { return; }
                 ++_generation; ++_detectionRevision; _plainRecovery = true; CancelLater(_visionCancellation); _detectionEnabled = false; _detectionLoading = false;
                 RetireRegion(); ClearPendingFrame(); _pendingTracking = null;
-                _visionError = "Media worker stopped; detection and tracking are off. Select again after video recovers.";
+                ++_depthRevision; _depthEnabled = false; _pendingDepth = null; _depthStatus = null;
+                _visionError = "Media worker stopped (" + MediaWorkerHost.LastFailure + "); detection, tracking and " +
+                    "depth are off. Select again after video recovers.";
                 _state = VideoState.Starting;
             }
         }
@@ -169,6 +171,13 @@ namespace NOMAD.MissionPlanner
                 var detection = new DetectionWorker(this, source.Token);
                 var tracking = new RegionWorker(this, source.Token);
                 var display = new DisplayWindow(this, generation, source.Token);
+                var depthWorker = new DepthWorker(this, source.Token);
+                long depthOffered = 0;
+                var depth = new AnalysisLane((candidate, frame) =>
+                {
+                    try { depthWorker.Process(frame, generation); }
+                    catch (OperationCanceledException) { }
+                }, source.Token, cleanup: depthWorker.Dispose);
                 var detector = new AnalysisLane((candidate, frame) =>
                 {
                     try
@@ -208,7 +217,7 @@ namespace NOMAD.MissionPlanner
                         try
                         {
                             image = MediaPixels.Own(image, received);
-                            if (_trackingAircraft != null) { motionHistory.Capture(received); }
+                            if (_trackingAircraft != null) { motionHistory.Capture(received, _trackingProfile); }
                             var motion = motionHistory.Snapshot(received, _trackingProfile.CameraDelayEstimateMs);
                             bool enabled; string path; long revision;
                             lock (_gate) { enabled = _detectionEnabled; path = _modelProfilePath; revision = _detectionRevision; }
@@ -216,7 +225,11 @@ namespace NOMAD.MissionPlanner
                                 generation, received, utc, "", detectionRevision: revision, motion: motion);
                             image = null;
                             var candidate = new DisplayCandidate(frame, enabled, path);
-                            detector.Offer(candidate); tracker.Offer(candidate); display.Offer(candidate);
+                            detector.Offer(candidate); tracker.Offer(candidate);
+                            // ponytail: depth at 5 Hz is enough for ArduPilot's 0.5 s proximity expiry and spares the GPU.
+                            if (DepthEnabled && Stopwatch.GetTimestamp() - depthOffered >= Stopwatch.Frequency / 5)
+                            { depthOffered = Stopwatch.GetTimestamp(); depth.Offer(candidate); }
+                            display.Offer(candidate);
                             frame = null;
                         }
                         finally { frame?.Dispose(); MediaPixels.Dispose(image); }
@@ -224,8 +237,9 @@ namespace NOMAD.MissionPlanner
                 }
                 finally
                 {
-                    source.Cancel(); detector.Stop(); tracker.Stop(); display.Stop();
-                    Task.WhenAll(detector.Completion, tracker.Completion, display.Completion).GetAwaiter().GetResult();
+                    source.Cancel(); detector.Stop(); tracker.Stop(); depth.Stop(); display.Stop();
+                    Task.WhenAll(detector.Completion, tracker.Completion, depth.Completion, display.Completion)
+                        .GetAwaiter().GetResult();
                 }
             }
         }
@@ -287,7 +301,7 @@ namespace NOMAD.MissionPlanner
             lock (_gate)
             {
                 long generation = ++_generation;
-                RetireRegion(); ClearPendingFrame(); _pendingTracking = null;
+                RetireRegion(); ClearPendingFrame(); _pendingTracking = null; _pendingDepth = null;
                 _state = disposing || _state == VideoState.Disposed ? VideoState.Disposed : VideoState.Stopping;
                 if (disposing && _isolated) { MediaWorkerHost.Failed -= OnMediaWorkerFailed; }
                 var source = _cancellation;

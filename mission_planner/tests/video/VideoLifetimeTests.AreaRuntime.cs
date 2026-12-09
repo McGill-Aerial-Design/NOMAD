@@ -254,14 +254,16 @@ internal static partial class VideoLifetimeTests
         using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
+            var profile = new VideoInputProfile { Name = "Ground estimate", Url = "udp://@:5600", TrackingMode = "Area",
+                TrackingCalibrated = true, GroundPredictionEnabled = true, TrackingMaxRateDegSec = 60 };
+            UseServoGimbal(peer, profile);
             GimbalController.SetTargetAngles(-45, 0);
             var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
                 GimbalController.ManualRevision, () => true);
             peer.Until(() => command.IsCompleted, "ground frame pose"); Check(command.Result.Submitted, "No ground pose");
-            peer.Pump(600); peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
+            // From an unknown start the pose holds after a full 180-degree travel at 60 deg/s.
+            peer.Pump(3100); peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
             var pipeline = new FakeVideoPipeline(); FakeVisualTracker visual = null;
-            var profile = new VideoInputProfile { Name = "Ground estimate", Url = "udp://@:5600", TrackingMode = "Area",
-                TrackingCalibrated = true, GroundPredictionEnabled = true };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => visual = new FakeVisualTracker { AimPoint = new PointF(50, 40) }))
             {
@@ -271,20 +273,20 @@ internal static partial class VideoLifetimeTests
                 Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Ground-frame selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Black);
                 var verified = player.DisplayedVideoFrame;
-                Check(verified.Motion?.IsCurrent == true && verified.Motion.Ground != null &&
+                Check(verified.Motion?.IsCurrent == true && verified.Motion.Camera != null &&
                     GroundProjection.TryCreateAnchor(profile, verified.Image.Size, verified.Region.AimPoint.Value,
-                        verified.Motion.Ground, 0, out var expectedAnchor), "Verified frame lacked its native ground snapshot");
+                        verified.Motion.Camera, 0, out var expectedAnchor), "Verified frame lacked its native ground snapshot");
                 // Build the expectation from the same captured sample before advancing native position.
                 GroundProjection.TryCreateAnchor(profile, verified.Image.Size, verified.Region.AimPoint.Value,
-                    verified.Motion.Ground, 0, out expectedAnchor);
+                    verified.Motion.Camera, 0, out expectedAnchor);
                 peer.MotionPosition(45.00001, 0, 200, 100); peer.Pump(20);
                 visual.State = VisualTrackingState.Searching;
                 PlayerVisionFrame(player, pipeline, Color.Black);
                 var searching = player.DisplayedVideoFrame;
                 Check(searching.Region.GroundSearchHint.HasValue && searching.Motion.IsCurrent &&
                     GroundProjection.TryProjectAnchor(profile, searching.Image.Size, expectedAnchor,
-                        searching.Motion.Ground, out var expected), "A retained area lacked its optional current search hint");
-                GroundProjection.TryProjectAnchor(profile, searching.Image.Size, expectedAnchor, searching.Motion.Ground, out expected);
+                        searching.Motion.Camera, out var expected), "A retained area lacked its optional current search hint");
+                GroundProjection.TryProjectAnchor(profile, searching.Image.Size, expectedAnchor, searching.Motion.Camera, out expected);
                 Check(Distance(searching.Region.GroundSearchHint.Value, expected) < .01 &&
                     visual.LastContext.SearchHint == searching.Region.GroundSearchHint &&
                     !player.RegionReady && player.SubmittedTrackingCommands == 0,

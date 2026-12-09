@@ -1,0 +1,20 @@
+# Fly follow obstacle data from NOMAD Depth. Scenario data, not an operator aircraft profile.
+PRX1_TYPE 2
+AVOID_ENABLE 7
+AVOID_BEHAVE 1
+AVOID_MARGIN 5
+AVOID_ACCEL_MAX 1.5
+# Guided position targets (Mission Planner "Fly to here") path-plan around proximity obstacles with BendyRuler.
+# OA_TYPE needs a reboot; the Gazebo launcher wipes parameters on every start, so set them here.
+OA_TYPE 1
+GUID_OPTIONS 64
+# GUIDED position targets ("Fly to here") get BendyRuler steering but no braking. At 10 m/s it reached a seeded
+# forest before it could turn: 4 of 10 runs passed. patches/ardupilot-oa-speed-limit.patch adds OA_SPD_NEAR: the copter
+# slows to 3 m/s before BendyRuler's planning distance (OA_BR_LOOKAHEAD + OA_MARGIN_MAX) from a return ahead. It also
+# flies 3 m/s when depth stops or the course is more than OA_SPD_VIEW from the 90-degree camera axis. With the 40 m
+# depth range the open-ground speed reaches about 7 m/s.
+# follow_avoidance_sitl.py forest-open, ArduCopter 4.7.3: 25 of 25, with 300/500 ms delay and 2 Hz scans.
+# WP_SPD is the ArduCopter 4.7 name; it also caps AUTO and RTL speed.
+WP_SPD 10
+OA_SPD_NEAR 3
+OA_SPD_VIEW 35

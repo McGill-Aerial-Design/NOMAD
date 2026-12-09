@@ -57,6 +57,7 @@ internal static class PluginUiTests
         SameViewNavigation(directory);
         VideoSourceCalibration(directory);
         ModelCatalogNavigation(directory);
+        MapViewerRender(directory);
         var padded = new System.Windows.Controls.Grid { Margin = new System.Windows.Thickness(12) };
         using (var bridge = WpfUi.Host(padded))
         { Check(padded.Margin == new System.Windows.Thickness(12), "The native bridge removed the WPF page padding."); }
@@ -564,6 +565,77 @@ internal static class PluginUiTests
         Capture(settings, directory, "camera-calibration-review-150.png", settings.Size);
     }
 
+    // The 3D map with the real scan path: a field of flat ground and two poles, flown north past them. Each frame
+    // is the ground disparity the pose predicts, with the poles drawn in and the sky at a small, noisy disparity.
+    // The map must hold the poles as confirmed columns, the ground flat, and no sky.
+    private static void MapViewerRender(string directory)
+    {
+        var calibration = new VideoInputProfile { Name = "Map test", TrackingCalibrated = true, HorizontalFovDeg = 80 };
+        var image = new Size(640, 360);
+        const int Columns = MediaWorkerDepth.Columns, Rows = MediaWorkerDepth.Rows;
+        var map = new ObstacleMemory();
+        var ground = new GroundGrid();
+        var epoch = new object();
+        var random = new Random(5);
+        var poles = new[] { new[] { -6.0, 40.0 }, new[] { 8.0, 55.0 } };
+        GroundCameraEstimate camera = null;
+        // The viewer reads the Stopwatch clock: the last scan is now.
+        double start = System.Diagnostics.Stopwatch.GetTimestamp() /
+            (double)System.Diagnostics.Stopwatch.Frequency - 29 * .2;
+        for (int frame = 0; frame < 30; frame++)
+        {
+            double north = frame * .5;
+            camera = new GroundCameraEstimate(epoch, 45 + north / 6378137.0 * 180 / Math.PI, 0, 115, 100, -15, 0, 0, 1,
+                "test", 0, 45, 0);
+            double focal = image.Width / (2 * Math.Tan(calibration.HorizontalFovDeg * Math.PI / 360));
+            var grid = new float[Columns * Rows];
+            for (int index = 0; index < grid.Length; index++)
+            {
+                double x = (index % Columns + .5) * image.Width / Columns, y = (index / Columns + .5) * image.Height / Rows;
+                GroundProjection.Rotate(camera, 1, (x - image.Width / 2.0) / focal, (y - image.Height / 2.0) / focal,
+                    out double n, out double e, out double d);
+                double depth = d / Math.Sqrt(n * n + e * e + d * d) > Math.Sin(5 * Math.PI / 180) ? 15 / d : 1e9;
+                foreach (var pole in poles)
+                {
+                    // A 3 m-wide pole from the ground to 20 m up.
+                    double along = (pole[1] - north) / n, side = e * along - pole[0];
+                    if (n > 0 && along < depth && Math.Abs(side) < 1.5 && d * along > -5 && d * along < 15)
+                    { depth = along; }
+                }
+                grid[index] = depth > 1e8 ? (float)(.1 + random.NextDouble() * .004) : (float)(2 / depth + .1);
+            }
+            Check(DepthObstacles.Scan(grid, Columns, Rows, image, calibration, camera, 0, out var scan) == null,
+                "Synthetic depth frame " + frame + " was refused.");
+            Check(map.Integrate(camera, scan, start + frame * .2), "Synthetic depth frame " + frame + " was not integrated.");
+            ground.Integrate(camera, scan);
+        }
+        var cells = map.Obstacles(start + 29 * .2);
+        Check(cells.Count > 0 && cells.All(cell => poles.Any(pole =>
+            Math.Abs(cell[0] - pole[0]) < 2 && Math.Abs(cell[1] - pole[1]) < 2)),
+            "Confirmed cells must sit at the poles only; " + cells.Count + " cells, first at " +
+            (cells.Count == 0 ? "none" : cells[0][0].ToString("0") + " m east, " + cells[0][1].ToString("0") + " m north"));
+        Check(ground.Count > 100 && ground.Tiles().All(tile => tile[2] == 0), "Ground tiles must lie flat at HOME level.");
+
+        ObstacleMemory.TryLocal(camera, out double east0, out double north0, out double up0);
+        var pose = new MapPose(east0, north0, up0, 0, 0, camera.PitchDegrees, calibration.HorizontalFovDeg);
+        var shown = pose;
+        var viewer = new MapViewer(map, ground, () => shown);
+        for (int step = 15; step >= 0; step -= 3)
+        {
+            shown = new MapPose(pose.East, pose.North - step, pose.Up, 0, 0, pose.CameraPitch, pose.HorizontalFov);
+            viewer.RefreshView();
+        }
+        var trailLayer = (System.Windows.Media.Media3D.ModelVisual3D)typeof(MapViewer).GetField("_trailLayer", Hidden)
+            .GetValue(viewer);
+        Check(trailLayer.Content is System.Windows.Media.Media3D.GeometryModel3D,
+            "The flight path must draw a trail line.");
+        Capture(viewer, directory, "map-orbit.png", new Size(1000, 700));
+        viewer = new MapViewer(map, ground, () => pose);
+        ((System.Windows.Controls.ComboBox)typeof(MapViewer).GetField("_mode", Hidden).GetValue(viewer)).SelectedIndex = 1;
+        viewer.RefreshView();
+        Capture(viewer, directory, "map-camera-view.png", new Size(1000, 700));
+    }
+
     private static void ModelCatalogNavigation(string directory)
     {
         var config = new NOMADConfig();
@@ -582,6 +654,17 @@ internal static class PluginUiTests
         { Application.DoEvents(); Thread.Sleep(1); }
         Check(models.IsEnabled && models.SelectedItem != null, "Camera switch left model selection unavailable.");
         host.Player.VideoControls.MoreButton.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        // The sheet is a popup window that Capture cannot see: render it on its own.
+        var sheet = (System.Windows.FrameworkElement)host.Player.VisionOptions.Child;
+        sheet.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        sheet.Arrange(new System.Windows.Rect(sheet.DesiredSize));
+        var image = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(sheet.DesiredSize.Width),
+            (int)Math.Ceiling(sheet.DesiredSize.Height), 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        image.Render(sheet);
+        var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+        using (var file = File.Create(Path.Combine(directory, "video-options-sheet.png"))) { png.Save(file); }
+        host.Player.VisionOptions.IsOpen = false;
         Capture(host, directory, "model-catalog-camera-switch.png", new Size(900, 600));
         Capture(host, directory, "model-catalog-camera-switch-narrow.png", new Size(380, 600));
     }

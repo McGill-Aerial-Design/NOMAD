@@ -28,7 +28,7 @@ namespace NOMAD.MissionPlanner
         internal static string CacheRoot;
         private static string _pipe, _secret, _prefix, _gst;
         private static int _parent;
-        private static long _epoch, _next, _heartbeat;
+        private static long _epoch, _next;
         private static bool _fixture;
         private static readonly ConcurrentDictionary<long, Resource> Resources = new ConcurrentDictionary<long, Resource>();
         private static readonly object GpuGate = new object();
@@ -41,7 +41,13 @@ namespace NOMAD.MissionPlanner
             if (args.Length != 7 || !int.TryParse(args[2], out _parent) || !long.TryParse(args[3], out _epoch)) { return 64; }
             _pipe = args[0]; _secret = args[1]; CacheRoot = Path.GetFullPath(args[4]); _gst = args[5];
             _fixture = args[6] == "fixture"; _prefix = "Local\\NOMAD.Media." + _secret + ".";
-            _heartbeat = Stopwatch.GetTimestamp();
+            // Exit with Mission Planner, not with its heartbeat: Windows can suspend a live Mission Planner for
+            // seconds (a crash report dump took 3 s), and the job object already kills this worker on a host crash.
+            Process parent;
+            try { parent = Process.GetProcessById(_parent); }
+            catch (ArgumentException) { return 71; }
+            Task.Factory.StartNew(() => { parent.WaitForExit(); Environment.Exit(71); },
+                TaskCreationOptions.LongRunning);
             Task.Factory.StartNew(Watch, TaskCreationOptions.LongRunning);
             try
             {
@@ -68,7 +74,6 @@ namespace NOMAD.MissionPlanner
             while (true)
             {
                 long now = Stopwatch.GetTimestamp();
-                if (Seconds(now - Interlocked.Read(ref _heartbeat)) > 2) { Environment.Exit(71); }
                 foreach (var resource in Resources.Values)
                 {
                     long closing = Interlocked.Read(ref resource.Closing);
@@ -91,7 +96,6 @@ namespace NOMAD.MissionPlanner
                 var hello = MediaWire.Read(stream);
                 if (hello.Operation != "hello" || hello.Secret != _secret || hello.Epoch != _epoch) { return; }
                 bool control = hello.Text == "control";
-                if (control) { Interlocked.Exchange(ref _heartbeat, Stopwatch.GetTimestamp()); }
                 if (!control)
                 {
                     resource = new Resource(Interlocked.Increment(ref _next));
@@ -110,7 +114,6 @@ namespace NOMAD.MissionPlanner
                     {
                         if (request.Operation == "ping")
                         {
-                            Interlocked.Exchange(ref _heartbeat, Stopwatch.GetTimestamp());
                             reply.Text = string.Join(",", Resources.Values.Select(value => value.LastOperation + ":" +
                                 (value.Active == 0 ? "idle" : Seconds(Stopwatch.GetTimestamp() - value.Active).ToString("F1"))));
                         }
@@ -170,6 +173,8 @@ namespace NOMAD.MissionPlanner
             private IVideoPipeline _pipeline;
             private IVideoDetector _detector;
             private IVisualTracker _tracker;
+            private MonocularDepth _depth;
+            private AirframeSegmenter _airframe;
             private bool _gpu, _fixtureDetector, _fixtureTracker;
             private string _fixtureModel, _kind;
             private int _fixturePeriod = 33;
@@ -200,7 +205,8 @@ namespace NOMAD.MissionPlanner
                 LastOperation = request.Operation;
                 Begin(2000);
                 NativeProgress.Current = () => Interlocked.Exchange(ref Active, Stopwatch.GetTimestamp());
-                if (request.Operation == "pipeline" || request.Operation == "detector" || request.Operation == "tracker")
+                if (request.Operation == "pipeline" || request.Operation == "detector" || request.Operation == "tracker" ||
+                    request.Operation == "depth")
                 { if (_kind != null) { throw new InvalidDataException(); } _kind = request.Operation; }
                 switch (request.Operation)
                 {
@@ -298,6 +304,35 @@ namespace NOMAD.MissionPlanner
                         }
                         finally { MediaPixels.Dispose(trackingFrame); }
                         break;
+                    case "depth":
+                        Begin(120000);
+                        _depth = MonocularDepth.Create(new Size(request.Width, request.Height), token);
+                        reply.Text = _depth.Identity;
+                        break;
+                    case "estimate":
+                    case "estimate-airframe":
+                        if (_depth == null) { throw new InvalidDataException(); }
+                        var depthFrame = MediaPixels.Read(request, _prefix);
+                        // DirectML sessions share the GPU with EfficientTAM; serialize them like the tracker.
+                        try
+                        {
+                            Begin(120000);
+                            lock (GpuGate)
+                            {
+                                bool airframe = request.Operation == "estimate-airframe";
+                                if (airframe && _airframe == null) { _airframe = AirframeSegmenter.Create(token); }
+                                Begin(2000);
+                                reply.Depth = _depth.Estimate(depthFrame, token);
+                                if (airframe)
+                                {
+                                    reply.Airframe = _airframe.Estimate(depthFrame, 2 * MonocularDepth.GridColumns,
+                                        2 * MonocularDepth.GridRows, token);
+                                }
+                            }
+                        }
+                        finally { MediaPixels.Dispose(depthFrame); }
+                        reply.Width = MonocularDepth.GridColumns; reply.Height = MonocularDepth.GridRows;
+                        break;
                     case "builtin":
                         Begin(120000); VisionRuntime.EnsureLoaded(token); reply.Text = VisionRuntime.BuiltinModelPath;
                         break;
@@ -326,7 +361,7 @@ namespace NOMAD.MissionPlanner
                 LastOperation = "dispose";
                 Cancel();
                 if (_fixture && _fixtureModel == "fixture:hang-dispose") { HoldFixture(); }
-                try { _tracker?.Dispose(); _detector?.Dispose(); _pipeline?.Dispose(); }
+                try { _tracker?.Dispose(); _detector?.Dispose(); _depth?.Dispose(); _airframe?.Dispose(); _pipeline?.Dispose(); }
                 finally { MediaPixels.Dispose(_pending); _pending = null; Cancellation.Dispose(); }
             }
         }

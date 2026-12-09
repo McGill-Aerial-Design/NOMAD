@@ -67,4 +67,36 @@ namespace NOMAD.MissionPlanner
         }
         public void Dispose() { _channel.StopAndWait(); }
     }
+
+    // Embedded depth and airframe models in the media child. Returns pooled grids, never pixels.
+    internal sealed class MediaWorkerDepth : IDisposable
+    {
+        internal const int Columns = 32, Rows = 24, AirframeColumns = 64, AirframeRows = 48;
+        private readonly MediaChannel _channel;
+        internal string Identity { get; }
+        internal Size FrameSize { get; }
+        internal MediaWorkerDepth(Size frame, CancellationToken token)
+        {
+            FrameSize = frame;
+            _channel = MediaWorkerHost.Open(token);
+            try
+            {
+                Identity = _channel.Call(new MediaMessage { Operation = "depth",
+                    Width = frame.Width, Height = frame.Height }, token).Text;
+            }
+            catch { _channel.StopAndWait(); throw; }
+        }
+        // Relative disparity per cell. With markAirframe, also the share of airframe pixels per airframe cell; else null.
+        internal float[] Estimate(Bitmap image, bool markAirframe, CancellationToken token, out float[] airframe)
+        {
+            var reply = _channel.ImageCall(markAirframe ? "estimate-airframe" : "estimate", image, token);
+            if (reply.Depth == null || reply.Width != Columns || reply.Height != Rows ||
+                reply.Depth.Length != Columns * Rows ||
+                (markAirframe && reply.Airframe?.Length != AirframeColumns * AirframeRows))
+            { throw new System.IO.InvalidDataException("Media depth grid has an unexpected shape."); }
+            airframe = reply.Airframe;
+            return reply.Depth;
+        }
+        public void Dispose() { _channel.StopAndWait(); }
+    }
 }

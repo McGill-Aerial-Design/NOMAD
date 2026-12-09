@@ -1,0 +1,60 @@
+NOMAD simulation patch: DO_CHANGE_SPEED in GUIDED reaches WPNav position targets (Fly to here with GUID_OPTIONS 64).
+Copter-4.7.3 GUIDED sets only the position controller limits; WPNav keeps its leg-start speed, so the change is lost.
+The speed lasts until guided mode is left, as in AUTO, and a change before the first target applies to it.
+Remove this patch when the pinned ArduPilot release applies a GUIDED speed change to WPNav.
+
+diff --git a/ArduCopter/mode.h b/ArduCopter/mode.h
+index e2dca5d4..15b02fef 100644
+--- a/ArduCopter/mode.h
++++ b/ArduCopter/mode.h
+@@ -1236,6 +1236,9 @@ private:
+ 
+     // guided mode is paused or not
+     bool _paused;
++
++    // horizontal speed from DO_CHANGE_SPEED for WPNav position targets until guided mode is left, zero for WP_SPD
++    float wp_speed_override_ne_ms;
+ };
+ 
+ #if AP_SCRIPTING_ENABLED
+diff --git a/ArduCopter/mode_guided.cpp b/ArduCopter/mode_guided.cpp
+index 39ad36aa..dd23622c 100644
+--- a/ArduCopter/mode_guided.cpp
++++ b/ArduCopter/mode_guided.cpp
+@@ -44,6 +44,9 @@ bool ModeGuided::init(bool ignore_checks)
+     // clear pause state when entering guided mode
+     _paused = false;
+ 
++    // a speed change lasts for one guided session, as in auto
++    wp_speed_override_ne_ms = 0;
++
+     return true;
+ }
+ 
+@@ -210,8 +213,8 @@ void ModeGuided::wp_control_start()
+     // set to position control mode
+     guided_mode = SubMode::WP;
+ 
+-    // initialise waypoint and spline controller
+-    wp_nav->wp_and_spline_init_m();
++    // initialise waypoint and spline controller, keeping a speed change made before the first position target
++    wp_nav->wp_and_spline_init_m(wp_speed_override_ne_ms);
+ 
+     // initialise wpnav to stopping point
+     Vector3p stopping_point_ned_m;
+@@ -317,6 +320,15 @@ bool ModeGuided::is_taking_off() const
+ 
+ bool ModeGuided::set_speed_NE_ms(float speed_ne_ms)
+ {
++    // WPNav position targets keep their leg-start speed unless WPNav itself takes the change
++    if (use_wpnav_for_position_control()) {
++        wp_speed_override_ne_ms = speed_ne_ms;
++        if (guided_mode == SubMode::WP) {
++            wp_nav->set_speed_NE_ms(speed_ne_ms);
++            return true;
++        }
++    }
++
+     // initialise horizontal speed, acceleration
+     pos_control->NE_set_max_speed_accel_m(speed_ne_ms, wp_nav->get_wp_acceleration_mss());
+     pos_control->NE_set_correction_speed_accel_m(speed_ne_ms, wp_nav->get_wp_acceleration_mss());

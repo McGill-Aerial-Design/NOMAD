@@ -180,6 +180,11 @@ def prepare(site, root):
 
 
 def verify(root):
+    if not (root / "inputs.json").is_file():
+        raise ValueError(
+            "Task 1 site inputs missing; run python3 scripts/simulation/task1_world.py --prepare "
+            "(move aside any INCOMPLETE input folder first)"
+        )
     manifest = json.loads((root / "inputs.json").read_text())
     for relative, expected in manifest["files"].items():
         path = (root / relative).resolve(strict=True)

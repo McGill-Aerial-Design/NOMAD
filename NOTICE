@@ -36,6 +36,12 @@ by OpenCV Zoo under Apache-2.0. Its unmodified SHA256 is
 The worker retains the complete license as NOMAD.Vision.ViTTrack-LICENSE.txt and
 extracts it beside the model. Source: https://github.com/opencv/opencv_zoo/tree/main/models/object_tracking_vittrack.
 
+Obstacle depth embeds the Depth Anything V2 Small fp16 ONNX export distributed by
+onnx-community under Apache-2.0. Its unmodified SHA256 is
+2df6223f206b5164e21f664ace61dabeb9bb6a49b8b5a3e00510b4807d0f5b04.
+The worker retains the complete license as NOMAD.Vision.DepthAnythingV2-LICENSE.txt
+and extracts it beside the model. Source: https://huggingface.co/onnx-community/depth-anything-v2-small.
+
 Region tracking additionally embeds OpenCvSharp4 4.10.0.20241108 and its Windows
 x64 OpenCvSharpExtern library (OpenCV 4.10.0). OpenCvSharp/OpenCV use Apache-2.0;
 the native library includes separately licensed third-party components and Intel

@@ -3,6 +3,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -55,7 +56,20 @@ internal static partial class VideoLifetimeTests
                 { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
             Check(GetField<Form>(player, "_fullscreenForm") == null && player.Toolbar.Parent == player,
                 "Escape from a WPF control did not restore the embedded video page");
+            // The WinForms host must grow with the WPF airframe bar, or its wrapped hint pushes the buttons off.
+            form.ClientSize = new Size(480, 600); Application.DoEvents();
+            var controls = player.VideoControls;
+            controls.AirframeHint.Text = string.Join(" ", Enumerable.Repeat("Learning the airframe mask.", 12));
+            controls.AirframeBar.Visibility = System.Windows.Visibility.Visible;
+            WaitUi(() =>
+            {
+                controls.UpdateLayout();
+                var button = controls.AirframeCancelButton;
+                double bottom = button.TranslatePoint(new System.Windows.Point(0, button.ActualHeight), controls).Y;
+                return button.ActualHeight > 0 && bottom <= controls.ActualHeight + .5;
+            }, "toolbar host grows to show the wrapped airframe bar");
         }
+
     }
 
     private static void PlaybackControlsAttached()
@@ -76,12 +90,7 @@ internal static partial class VideoLifetimeTests
                 Check(!string.IsNullOrWhiteSpace(button.ToolTip as string),
                     $"Playback control {label} has no explanatory tooltip");
             }
-            Check(player.VisionOptions.Visibility == System.Windows.Visibility.Collapsed, "Occasional video tools clutter the default toolbar");
-            var more = FindVideoButton(player, "Video options");
-            ClickVideoButton(more);
-            Check(player.VisionOptions.Visibility == System.Windows.Visibility.Visible, "More did not reveal the video options");
-            ClickVideoButton(more);
-            Check(player.VisionOptions.Visibility == System.Windows.Visibility.Collapsed, "More did not collapse the video options");
+            Check(!player.VisionOptions.IsOpen, "Occasional video tools clutter the default toolbar");
             var footer = GetField<ElementHost>(player, "_statusPanel");
             for (int index = 0; index < 2; index++)
             {
@@ -160,6 +169,29 @@ internal static partial class VideoLifetimeTests
                     }
                 }
             }
+        }
+    }
+
+    // Occasional tools open in an overlay sheet, so the video never moves when they open.
+    private static void VideoOptionsSheet()
+    {
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), ClientSize = new Size(900, 600) })
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Sheet", Url = "udp://@:5600" },
+            true, CancellationToken.None, () => new FakeVideoPipeline()))
+        {
+            form.Controls.Add(player); form.Show(); form.Activate(); Application.DoEvents();
+            var video = GetField<PictureBox>(player, "_videoBox");
+            var before = video.Bounds;
+            var more = FindVideoButton(player, "Video options");
+            ClickVideoButton(more); Application.DoEvents();
+            Check(player.VisionOptions.IsOpen, "More did not open the video options sheet");
+            player.PerformLayout();
+            Check(video.Bounds == before, "Opening the video options moved or resized the video");
+            ClickVideoButton(more); Application.DoEvents();
+            Check(!player.VisionOptions.IsOpen, "More did not close the video options sheet");
+            foreach (var label in new[] { "Take snapshot", "Measure camera delay", "Tracking history", "Depth overlay" })
+            { Check(FindVideoButton(player, label) != null, label + " is missing from the sheet"); }
         }
     }
 
@@ -377,7 +409,8 @@ internal static partial class VideoLifetimeTests
     {
         if (parent is EmbeddedVideoPlayer player)
         {
-            foreach (var item in WpfTree(player.VideoControls))
+            // The More sheet is a popup: search its logical tree, which exists while it is closed.
+            foreach (var item in WpfTree(player.VideoControls).Concat(LogicalTree(player.VisionOptions.Child)))
             {
                 if (item is Button button && System.Windows.Automation.AutomationProperties.GetName(button) == label)
                 { return button; }
@@ -392,6 +425,14 @@ internal static partial class VideoLifetimeTests
             }
         }
         return null;
+    }
+
+    private static System.Collections.Generic.IEnumerable<System.Windows.DependencyObject> LogicalTree(
+        System.Windows.DependencyObject root)
+    {
+        yield return root;
+        foreach (var child in System.Windows.LogicalTreeHelper.GetChildren(root).OfType<System.Windows.DependencyObject>())
+        { foreach (var item in LogicalTree(child)) { yield return item; } }
     }
 
     private static System.Collections.Generic.IEnumerable<System.Windows.DependencyObject> WpfTree(System.Windows.DependencyObject root)

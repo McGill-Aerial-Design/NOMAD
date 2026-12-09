@@ -2,13 +2,15 @@
   "schema": 1,
   "name": "Medicine Hat Task 1 / Iris",
   "backend": "gazebo",
+  "wsl_graphics_adapter": "NVIDIA",
   "frame": "JSON:127.0.0.1",
   "system_id": 201,
   "seed": 173,
   "defaults": ["sources/ardupilot_gazebo/config/gazebo-iris-gimbal.parm"],
-  "defaults_local": ["servo-gimbal.parm"],
+  "defaults_local": ["servo-gimbal.parm", "follow-avoidance.parm"],
   "scene": "task1",
   "aircraft_model": "sources/ardupilot_gazebo/models/iris_with_gimbal",
   "camera_model": "sources/ardupilot_gazebo/models/gimbal_small_3d",
+  "camera": {"width": 1920, "height": 1080, "fps": 30, "use_cuda": true, "bitrate_kbps": 2000},
   "notes": "Published C1 site approximation; uses its georeference/terrain spawn. Deer weights and real-site imagery remain separate."
 }

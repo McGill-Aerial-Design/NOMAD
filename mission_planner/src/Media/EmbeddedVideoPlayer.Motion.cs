@@ -17,9 +17,10 @@ namespace NOMAD.MissionPlanner
                 " | Aircraft heading relative to camera: " + heading.RelativeDegrees.ToString("0") +
                 "° (estimated); " + heading.Source;
             if (current && _trackingMode == VisualTrackingMode.Area && frame.Region?.Revision == _regionRevision &&
-                SelectedRegion.HasValue && frame.Region.GroundSearchHint.HasValue)
+                SelectedRegion.HasValue && frame.Region.GroundSearchHint.HasValue && frame.Motion.Camera != null)
             { detail += " | Estimated area search hint; ground " +
-                (frame.Motion.Ground?.GroundHeightAboveHomeMeters ?? 0).ToString("0.0") + " m above HOME, camera delay " +
+                frame.Motion.Camera.GroundHeightAboveHomeMeters.ToString("0.0") + " m above HOME (" +
+                frame.Motion.Camera.GroundSource + "), camera delay " +
                 _input.CameraDelayEstimateMs + " ms; no steering authority"; }
             _videoBox.AccessibleDescription = detail;
             if (_fullscreenBox != null) { _fullscreenBox.AccessibleDescription = detail; }

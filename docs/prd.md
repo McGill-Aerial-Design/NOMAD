@@ -17,12 +17,14 @@ must demonstrate; they do not claim that an implemented competition system exist
   Keep ordinary flight UI, navigation and failsafes in MP/ArduPilot.
 - Keep per-aircraft calibration, payloads, inputs, video and links in profiles.
   A profile label does not identify the connected physical aircraft.
-- Detection/tracking steers only the calibrated gimbal. Generic servo/relay outputs
-  do not establish tracker placement, sampling or physical payload feedback.
+- Detection/tracking steers the calibrated gimbal. Only explicit fly follow moves the aircraft:
+  GUIDED velocity setpoints for ArduCopter, with the operator's arm and mode choice in MP.
+  Generic servo/relay outputs do not establish tracker placement, sampling or physical payload feedback.
 - Competition-server telemetry, traffic-feed ingestion/separation, task scoring
   and official submission exports are not implemented competition workflows.
   Define their official contracts before adding adapters.
-- Python is development/simulation tooling. No independent flight owner ships.
+- Python is development/simulation tooling. Fly follow is the only NOMAD flight owner;
+  ArduPilot keeps its failsafes, guided timeout and simple avoidance.
 
 ## Mission workflows to support
 

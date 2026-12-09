@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 param([string]$FixtureImage = (Join-Path $PSScriptRoot '../../mission_planner/tests/vision/vehicle.png'),
-    [string]$TrackingFrames = '', [string]$TrackingGroundTruth = '', [switch]$BenchmarkTracking)
+    [string]$TrackingFrames = '', [string]$TrackingGroundTruth = '', [switch]$BenchmarkTracking, [switch]$DepthOnly)
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 & (Join-Path $PSScriptRoot 'prepare_vision.ps1')
@@ -35,10 +35,13 @@ $sources = @('VideoDetection', 'VisionDetectorFactory', 'VisionModelProfile', 'V
     'IVisualTracker', 'VisualTrackerFactory', 'ObjectVisualTracker', 'FrozenAppearance', 'VisualTrackingImage',
     'AreaVisualTracker', 'AreaVisualTracker.Matching', 'ObjectRecoveryReference', 'ObjectForeground',
     'ObjectVisualTracker.Appearance', 'ObjectVisualTracker.Motion', 'CpuTemplateTracker', 'VisualFeatureMatching',
-    'EfficientTamVisualTracker', 'EfficientTamCore',
+    'EfficientTamVisualTracker', 'EfficientTamCore', 'MonocularDepth', 'AirframeSegmenter',
     'GpuAdapter') |
     ForEach-Object { Join-Path $repoRoot "mission_planner\src\Vision\$_.cs" }
+$sources += Join-Path $repoRoot 'mission_planner\src\Media\MediaWorkerProtocol.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisionDetectorTests.cs'
+$sources += Join-Path $repoRoot 'mission_planner\tests\vision\MonocularDepthTests.cs'
+$sources += Join-Path $repoRoot 'mission_planner\tests\vision\AirframeSegmenterTests.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisualTrackerTests.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisualTrackerTests.Area.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisualTrackerTests.Panorama.cs'
@@ -79,7 +82,10 @@ try {
     $env:NOMAD_VISION_TEST_DATA = $testData
     $env:NOMAD_VISION_TRACKING_FRAMES = $TrackingFrames
     $env:NOMAD_VISION_TRACKING_GT = $TrackingGroundTruth
-    if ($BenchmarkTracking) { & $exe '--tracking-benchmark' }
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'mission_planner/tests/vision/vehicle.png') `
+        -Destination (Join-Path $outDir 'depth-fixture.png') -Force
+    if ($DepthOnly) { & $exe '--depth' }
+    elseif ($BenchmarkTracking) { & $exe '--tracking-benchmark' }
     elseif ($FixtureImage) { & $exe ([IO.Path]::GetFullPath($FixtureImage)) } else { & $exe }
     $result = $LASTEXITCODE
     # Native modules are process-wide, so Mission Planner's GDAL C runtime case runs in its own process.

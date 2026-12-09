@@ -22,6 +22,8 @@ from interactive_world import SITL_EXECUTABLES, asset_path, component
 from interactive_world import create as create_world
 from owned_processes import stop as stop_owned
 from rtp_relay import RtpRelay
+from wildlife import Herd
+from wildlife import publish as publish_herd
 
 
 def recipe(path):
@@ -228,6 +230,13 @@ def main():
         world = None
         if dynamics == "gazebo":
             relay = RtpRelay(udp_port=0, tcp_port=0, tcp_host="0.0.0.0")
+            # Above ~2 Mbit/s, keyframe bursts overflow the default-capped socket and the decoder stays grey.
+            kbps = scenario.get("camera", {}).get("bitrate_kbps", 800)
+            if kbps > 2000 and relay.stats["udp_receive_buffer"] < 4 << 20:
+                raise RuntimeError(
+                    "Relay UDP buffer is capped by net.core.rmem_max; raise it first: "
+                    "wsl -d Ubuntu-24.04 -u root sysctl -w net.core.rmem_max=8388608"
+                )
             world = create_world(
                 workspace, run, scenario, scenario_path, fdm_port, relay.udp.getsockname()[1], args.world
             )
@@ -403,7 +412,16 @@ def main():
         print(json.dumps(ready), flush=True)
         deadline = time.monotonic() + args.duration_seconds
         next_size_check = 0
+        plan = (world or {}).get("wildlife")
+        herd = Herd(plan) if plan and plan["deer"] else None
+        last_step, result["wildlife_rejected"] = time.monotonic(), 0
         while time.monotonic() < deadline and parent_alive():
+            if herd:
+                now = time.monotonic()
+                # A rejected update only pauses the deer for one step; it never stops the session.
+                if not publish_herd(node, "nomad_sim", herd.step(now - last_step)):
+                    result["wildlife_rejected"] += 1
+                last_step = now
             for name, child in processes:
                 if child.poll() is not None:
                     if name == "gui" and child.returncode == 0:
@@ -416,7 +434,7 @@ def main():
                 if sum(p.stat().st_size for p in run.rglob("*") if p.is_file()) > 1024**3:
                     raise RuntimeError("Session artifacts exceeded 1 GiB")
                 next_size_check = time.monotonic() + 5
-            time.sleep(0.1)
+            time.sleep(1 / 30 if herd else 0.1)
     finally:
         for name, child in reversed(processes):
             try:

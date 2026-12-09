@@ -31,11 +31,38 @@ internal static partial class VideoLifetimeTests
     private static void GroundHeightFromTelemetry()
     {
         const double tilted = 40 * Math.PI / 180;
-        Check(VideoMotionHistory.GroundHeightAboveHome(50, 45, 0, 0, 130, 100) == 5, "Rangefinder not preferred");
-        Check(VideoMotionHistory.GroundHeightAboveHome(50, 45, tilted, 0, 130, 100) == 30,
-            "Tilted rangefinder not replaced by terrain");
-        Check(VideoMotionHistory.GroundHeightAboveHome(50, null, 0, 0, null, 100) == 0, "Missing data not HOME level");
-        Check(VideoMotionHistory.GroundHeightAboveHome(50, null, 0, 0, double.NaN, 100) == 0, "NaN terrain used");
-        Check(VideoMotionHistory.GroundHeightAboveHome(50, null, 0, 0, 20000, 100) == 0, "Absurd terrain used");
+        var position = new MAVLink.mavlink_global_position_int_t { lat = 450000000, lon = 0, relative_alt = 50000 };
+        var down = new MAVLink.mavlink_distance_sensor_t { current_distance = 4500, min_distance = 20, max_distance = 5000 };
+        var terrain = new MAVLink.mavlink_terrain_report_t { lat = 450000000, lon = 0, spacing = 100, terrain_height = 130 };
+        string Ground(double roll, double? rangeAge, MAVLink.mavlink_distance_sensor_t? sensor, double? terrainAge,
+            MAVLink.mavlink_terrain_report_t? report, out double height, out string source) =>
+            VideoMotionHistory.GroundHeight(position, 100, roll, 0, rangeAge, sensor, terrainAge, report,
+                out height, out source);
+        Check(Ground(0, .1, down, .1, terrain, out double height, out string source) == null && height == 5 &&
+            source == "downward rangefinder", "A downward rangefinder must give the ground: " + height + " " + source);
+        Check(Ground(tilted, .1, down, .1, terrain, out _, out _)?.Contains("tilts") == true,
+            "A tilted rangefinder must refuse, not fall back to terrain");
+        Check(Ground(0, .6, down, .1, terrain, out _, out _)?.StartsWith("no downward rangefinder") == true,
+            "A stale rangefinder must refuse");
+        // Above the rangefinder range, terrain data or else the autopilot's altitude above HOME takes over, named so.
+        var far = down; far.current_distance = 5000;
+        Check(Ground(0, .1, far, .1, terrain, out height, out source) == null && height == 30 &&
+            source.StartsWith("terrain data (above the 50 m"), "Above its range, terrain must replace the rangefinder: " +
+            source);
+        Check(Ground(0, .1, far, null, null, out height, out source) == null && height == 0 &&
+            source.StartsWith("HOME level (above the 50 m"), "Above its range without terrain, HOME level must be used: " +
+            source);
+        var low = down; low.current_distance = 20;
+        Check(Ground(0, .1, low, .1, terrain, out _, out _)?.Contains("minimum") == true,
+            "A rangefinder at its minimum must refuse");
+        Check(Ground(0, null, null, .1, terrain, out height, out source) == null && height == 30 &&
+            source == "terrain data", "Terrain must give the ground without a rangefinder");
+        var elsewhere = terrain; elsewhere.lat += 10000;
+        Check(Ground(0, null, null, .1, elsewhere, out _, out _) != null, "Terrain for another position was used");
+        Check(Ground(0, null, null, 4, terrain, out _, out _) != null, "A stale terrain report was used");
+        var absurd = terrain; absurd.terrain_height = 20000;
+        Check(Ground(0, null, null, .1, absurd, out _, out _)?.Contains("invalid") == true, "Absurd terrain used");
+        Check(Ground(0, null, null, null, null, out height, out source) == null && height == 0 &&
+            source.StartsWith("HOME level"), "Without rangefinder or terrain the ground must be HOME level, so named");
     }
 }

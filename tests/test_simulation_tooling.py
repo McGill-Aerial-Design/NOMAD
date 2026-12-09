@@ -656,6 +656,30 @@ def test_slow_rtp_viewer_does_not_block_source_or_corrupt_tcp_framing(tooling):
         relay.close()
 
 
+def test_rtp_keyframe_burst_reaches_viewer_without_loss(tooling):
+    # A 1080p keyframe is hundreds of datagrams at once; one lost packet greys the decoded picture.
+    relay = tooling("rtp_relay").RtpRelay(udp_port=0, tcp_port=0)
+    packets = [bytes([0x80, 96]) + index.to_bytes(4, "big") + bytes(1394) for index in range(400)]
+    try:
+        with (
+            socket.create_connection(relay.server.getsockname(), timeout=2) as client,
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender,
+        ):
+            deadline = time.monotonic() + 1
+            while relay.client is None and time.monotonic() < deadline:
+                time.sleep(0.005)
+            for packet in packets:
+                sender.sendto(packet, relay.udp.getsockname())
+            stream = client.makefile("rb")
+            for expected in packets:
+                length = struct.unpack("!H", stream.read(2))[0]
+                assert stream.read(length) == expected, relay.stats
+    finally:
+        relay.close()
+    assert relay.stats["dropped_backpressure"] == 0, relay.stats
+    assert relay.stats["forwarded"] == len(packets), relay.stats
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux process-group ownership")
 def test_owned_session_includes_child_process_groups(tooling):
     owned = tooling("owned_processes")

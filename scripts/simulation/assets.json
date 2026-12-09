@@ -76,6 +76,118 @@
       "sha256": "8b69ad45d563022d5a416a9806aed207b90831b2010556656c6c43136adca8a6",
       "license": "Public research benchmark; redistribution grant not located; keep local",
       "source": "https://sites.ualberta.ca/~vis/trackDB/codetest.html"
+    },
+    {
+      "name": "autumn_forest_01.jpg", "group": "backgrounds", "bytes": 12226358,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/autumn_forest_01.jpg",
+      "sha256": "0dbc6a2d54c30705cd31ff067ad170e471777f8fec128fba2cffec7eed312fe3",
+      "license": "CC0", "source": "https://polyhaven.com/a/autumn_forest_01", "inspected": "2026-12-03",
+      "use": "airframe model training backgrounds"
+    },
+    {
+      "name": "autumn_park.jpg", "group": "backgrounds", "bytes": 8285763,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/autumn_park.jpg",
+      "sha256": "57fab029aa63df91853cac91381fbf300f26c1ceddebf82f194a9af1340b4de3",
+      "license": "CC0", "source": "https://polyhaven.com/a/autumn_park", "inspected": "2026-12-03",
+      "use": "airframe model training backgrounds"
+    },
+    {
+      "name": "birchwood.jpg", "group": "backgrounds", "bytes": 3678368,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/birchwood.jpg",
+      "sha256": "41ddf5f8392f3ec914897466a3e0eae00b350fd16c2acc4fc5d4bc9acaa9fee2",
+      "license": "CC0", "source": "https://polyhaven.com/a/birchwood", "inspected": "2026-12-03",
+      "use": "airframe model training backgrounds"
+    },
+    {
+      "name": "canary_wharf.jpg", "group": "backgrounds", "bytes": 6175039,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/canary_wharf.jpg",
+      "sha256": "62169f131300e52610930edb0d304e3e38a22f3a6b2762c0849ea8824610cf6a",
+      "license": "CC0", "source": "https://polyhaven.com/a/canary_wharf", "inspected": "2026-12-03",
+      "use": "airframe model training backgrounds"
+    },
+    {
+      "name": "cannon.jpg", "group": "backgrounds", "bytes": 5104291,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/cannon.jpg",
+      "sha256": "4e960796faa85fc88d8e8647a713c695bcba92f8b6b27832a28f436428425d30",
+      "license": "CC0", "source": "https://polyhaven.com/a/cannon", "inspected": "2026-12-03",
+      "use": "airframe model test only (held out)"
+    },
+    {
+      "name": "epping_forest_01.jpg", "group": "backgrounds", "bytes": 12335521,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/epping_forest_01.jpg",
+      "sha256": "96c641a18238c06c5e2fce19f8ec976c65304cd13368015b6c0b8ebab78c703a",
+      "license": "CC0", "source": "https://polyhaven.com/a/epping_forest_01", "inspected": "2026-12-03",
+      "use": "airframe model training backgrounds"
+    },
+    {
+      "name": "forest_slope.jpg", "group": "backgrounds", "bytes": 15259265,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/forest_slope.jpg",
+      "sha256": "d6ed6cbd2458979198403cd63f6774308eb49571b8f637da47339cad7339589a",
+      "license": "CC0", "source": "https://polyhaven.com/a/forest_slope", "inspected": "2026-12-03",
+      "use": "airframe model training backgrounds"
+    },
+    {
+      "name": "goegap.jpg", "group": "backgrounds", "bytes": 6050862,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/goegap.jpg",
+      "sha256": "62919c5b11e78a52e0ce320b0d425bc44f9beb153bc6b0e561cc4115df60ddd1",
+      "license": "CC0", "source": "https://polyhaven.com/a/goegap", "inspected": "2026-12-03",
+      "use": "airframe model validation only (epoch choice)"
+    },
+    {
+      "name": "greenwich_park.jpg", "group": "backgrounds", "bytes": 8023799,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/greenwich_park.jpg",
+      "sha256": "8be91f6a82567e232cb8bdb8f70ef219d6f88a9cdb559d913eae0c336b7cfc72",
+      "license": "CC0", "source": "https://polyhaven.com/a/greenwich_park", "inspected": "2026-12-03",
+      "use": "airframe model validation only (epoch choice)"
+    },
+    {
+      "name": "immenstadter_horn.jpg", "group": "backgrounds", "bytes": 9632498,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/immenstadter_horn.jpg",
+      "sha256": "161540f8bb386423296c063c51731106c20a39359b37ed658b0aa404edb65dc0",
+      "license": "CC0", "source": "https://polyhaven.com/a/immenstadter_horn", "inspected": "2026-12-03",
+      "use": "airframe model training backgrounds"
+    },
+    {
+      "name": "lythwood_field.jpg", "group": "backgrounds", "bytes": 6396271,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/lythwood_field.jpg",
+      "sha256": "67c560e4aaf3b1a100db221b4781600a02727e0c066285502d80ced0c1af87ad",
+      "license": "CC0", "source": "https://polyhaven.com/a/lythwood_field", "inspected": "2026-12-03",
+      "use": "airframe model training backgrounds"
+    },
+    {
+      "name": "mall_parking_lot.jpg", "group": "backgrounds", "bytes": 4677140,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/mall_parking_lot.jpg",
+      "sha256": "ac5fd49a5479eafa7a33cc6e50bb4e8ead8ac23c56d9983455d9f50ee7c53a57",
+      "license": "CC0", "source": "https://polyhaven.com/a/mall_parking_lot", "inspected": "2026-12-03",
+      "use": "airframe model test only (held out)"
+    },
+    {
+      "name": "misty_pines.jpg", "group": "backgrounds", "bytes": 8695696,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/misty_pines.jpg",
+      "sha256": "be0d43081f077326779ff9de4921acf04b4373c7c12f4b0d8e3fa0163496a111",
+      "license": "CC0", "source": "https://polyhaven.com/a/misty_pines", "inspected": "2026-12-03",
+      "use": "airframe model test only (held out)"
+    },
+    {
+      "name": "mossy_forest.jpg", "group": "backgrounds", "bytes": 11070548,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/mossy_forest.jpg",
+      "sha256": "6c932e0ac44aba2e5374afbc00ee8a1aa780d32ac1e0bfefd710edb1f7258445",
+      "license": "CC0", "source": "https://polyhaven.com/a/mossy_forest", "inspected": "2026-12-03",
+      "use": "airframe model training backgrounds"
+    },
+    {
+      "name": "sunflowers.jpg", "group": "backgrounds", "bytes": 7095284,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/sunflowers.jpg",
+      "sha256": "f7a177cb7edf6c6b116586a677f82b03eb6324ebc8bc00f74e8139f86686d6a0",
+      "license": "CC0", "source": "https://polyhaven.com/a/sunflowers", "inspected": "2026-12-03",
+      "use": "airframe model training backgrounds"
+    },
+    {
+      "name": "wide_street_01.jpg", "group": "backgrounds", "bytes": 4827893,
+      "url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/wide_street_01.jpg",
+      "sha256": "6fc798b65a6ba62d45da328e58dd914adafd160084824a031d3af95785c33e7d",
+      "license": "CC0", "source": "https://polyhaven.com/a/wide_street_01", "inspected": "2026-12-03",
+      "use": "airframe model training backgrounds"
     }
   ]
 }

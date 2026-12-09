@@ -1,0 +1,190 @@
+NOMAD simulation patch: OA_SPD_NEAR limits BendyRuler waypoint speed so the vehicle can still detour.
+BendyRuler only checks about OA_BR_LOOKAHEAD + OA_MARGIN_MAX ahead and does not slow down. At 10 m/s it reached a
+seeded SITL forest before it could turn and hit trunks in 6 of 10 runs. OA_SPD_NEAR = 0 (default) keeps stock behaviour.
+Remove this patch when the pinned ArduPilot release limits BendyRuler speed from proximity data.
+
+--- a/libraries/AC_Avoidance/AP_OABendyRuler.h
++++ b/libraries/AC_Avoidance/AP_OABendyRuler.h
+@@ -34,6 +34,9 @@
+ 
+     static const struct AP_Param::GroupInfo var_info[];
+ 
++    // distance in meters ahead of the vehicle that BendyRuler checks for obstacles (OA_BR_LOOKAHEAD)
++    float get_lookahead() const { return _lookahead; }
++
+ private:
+ 
+     // return type of BendyRuler in use
+--- a/libraries/AC_Avoidance/AP_OAPathPlanner.h
++++ b/libraries/AC_Avoidance/AP_OAPathPlanner.h
+@@ -83,6 +83,10 @@
+ 
+     uint16_t get_options() const { return _options;}
+ 
++    // Horizontal speed limit in m/s along course_rad (earth frame) from the nearest proximity return ahead
++    // (OA_SPD_NEAR), or a negative value when there is no limit. decel_mss is the deceleration the vehicle reaches.
++    float get_speed_limit_ms(float course_rad, float groundspeed_ms, float decel_mss) const;
++
+     static const struct AP_Param::GroupInfo var_info[];
+ 
+ private:
+@@ -121,6 +125,8 @@
+     AP_Int8 _type;                  // avoidance algorithm to be used
+     AP_Float _margin_max;           // object avoidance will ignore objects more than this many meters from vehicle
+     AP_Int16 _options;              // Bitmask for options while recovering from Object Avoidance
++    AP_Float _speed_near_ms;        // horizontal speed limit near proximity returns, 0 for no limit
++    AP_Float _speed_view_deg;       // half of the proximity sensor horizontal view, 180 for all around
+     
+     // internal variables used by front end
+     HAL_Semaphore _rsem;            // semaphore for multi-thread use of avoidance_request and avoidance_result
+--- a/libraries/AC_Avoidance/AP_OAPathPlanner.cpp
++++ b/libraries/AC_Avoidance/AP_OAPathPlanner.cpp
+@@ -22,6 +22,7 @@
+ #include <AP_AHRS/AP_AHRS.h>
+ #include <AC_Fence/AC_Fence.h>
+ #include <AP_Logger/AP_Logger.h>
++#include <AP_Proximity/AP_Proximity.h>
+ #include "AP_OABendyRuler.h"
+ #include "AP_OADijkstra.h"
+ 
+@@ -71,6 +72,24 @@
+     // @Path: AP_OABendyRuler.cpp
+     AP_SUBGROUPPTR(_oabendyruler, "BR_", 6, AP_OAPathPlanner, AP_OABendyRuler),
+ 
++    // @Param: SPD_NEAR
++    // @DisplayName: Object Avoidance speed near obstacles
++    // @Description: Horizontal speed limit for BendyRuler waypoint flight when a proximity return ahead is within the planning distance (OA_BR_LOOKAHEAD plus OA_MARGIN_MAX). Farther away, the limit lets the vehicle slow to this speed before it reaches that distance. No return ahead counts as a return at the sensor range. The limit also applies when proximity data stops or the course is outside OA_SPD_VIEW. 0 disables the limit.
++    // @Units: m/s
++    // @Range: 0 20
++    // @Increment: 0.5
++    // @User: Advanced
++    AP_GROUPINFO("SPD_NEAR", 7, AP_OAPathPlanner, _speed_near_ms, 0.0f),
++
++    // @Param: SPD_VIEW
++    // @DisplayName: Object Avoidance sensor half view
++    // @Description: Half of the horizontal field of view of the proximity sensor, centred on the nose. A course farther from the nose than this angle uses OA_SPD_NEAR, because the sensor has not seen that way. 180 is a sensor that sees all around.
++    // @Units: deg
++    // @Range: 10 180
++    // @Increment: 1
++    // @User: Advanced
++    AP_GROUPINFO("SPD_VIEW", 8, AP_OAPathPlanner, _speed_view_deg, 180.0f),
++
+     AP_GROUPEND
+ };
+ 
+@@ -120,6 +139,39 @@
+     start_thread();
+ }
+ 
++float AP_OAPathPlanner::get_speed_limit_ms(float course_rad, float groundspeed_ms, float decel_mss) const
++{
++    const bool bendy_ruler = (_type == OA_PATHPLAN_BENDYRULER) || (_type == OA_PATHPLAN_DJIKSTRA_BENDYRULER);
++    if (!is_positive(_speed_near_ms) || !bendy_ruler || (_oabendyruler == nullptr)) {
++        return -1.0f;
++    }
++#if HAL_PROXIMITY_ENABLED
++    const AP_Proximity *proximity = AP::proximity();
++    if ((proximity == nullptr) || (proximity->get_status() != AP_Proximity::Status::Good)) {
++        return _speed_near_ms;
++    }
++    // the sensor has not seen a course outside its view
++    const float course_deg = wrap_180(degrees(course_rad - AP::ahrs().get_yaw_rad()));
++    if (fabsf(course_deg) > _speed_view_deg) {
++        return _speed_near_ms;
++    }
++    // no return ahead is a return at the sensor range; returns arrive about 0.6 s after the scan
++    float distance_m = proximity->distance_max_m() - groundspeed_ms * 0.6f;
++    for (uint8_t i = 0; i < proximity->get_object_count(); i++) {
++        float angle_deg, object_m;
++        if (proximity->get_object_angle_and_distance(i, angle_deg, object_m) &&
++            (fabsf(wrap_180(angle_deg - course_deg)) <= 90.0f)) {
++            distance_m = MIN(distance_m, object_m);
++        }
++    }
++    // slow to OA_SPD_NEAR before the distance that BendyRuler plans over
++    const float planning_m = _oabendyruler->get_lookahead() + _margin_max;
++    return safe_sqrt(sq(_speed_near_ms) + 2.0f * decel_mss * MAX(distance_m - planning_m, 0.0f));
++#else
++    return _speed_near_ms;
++#endif
++}
++
+ // pre-arm checks that algorithms have been initialised successfully
+ bool AP_OAPathPlanner::pre_arm_check(char *failure_msg, uint8_t failure_msg_len) const
+ {
+--- a/libraries/AC_WPNav/AC_WPNav.h
++++ b/libraries/AC_WPNav/AC_WPNav.h
+@@ -393,6 +393,7 @@
+     float _track_dt_scalar;              // scalar to reduce or increase the advancement along the track (0.0–1.0)
+     float _offset_vel_ms;                // filtered horizontal speed target (used for terrain following or pause handling)
+     float _offset_accel_mss;             // filtered horizontal acceleration target (used for terrain following or pause handling)
++    float _speed_limit_ne_ms = FLT_MAX;  // horizontal speed limit from object avoidance (OA_SPD_NEAR) in m/s
+     bool _paused;                        // true if waypoint controller is paused
+ 
+     // terrain following state
+--- a/libraries/AC_WPNav/AC_WPNav.cpp
++++ b/libraries/AC_WPNav/AC_WPNav.cpp
+@@ -563,7 +563,7 @@
+     float vel_dt_scalar = 1.0;
+     if (is_positive(_wp_desired_speed_ne_ms)) {
+         update_vel_accel(_offset_vel_ms, _offset_accel_mss, dt, 0.0, 0.0);
+-        const float vel_input_ms = !_paused ? _wp_desired_speed_ne_ms * offset_d_scalar : 0.0;
++        const float vel_input_ms = !_paused ? MIN(_wp_desired_speed_ne_ms * offset_d_scalar, _speed_limit_ne_ms) : 0.0;
+         shape_vel_accel(vel_input_ms, 0.0, _offset_vel_ms, _offset_accel_mss, -get_wp_acceleration_mss(), get_wp_acceleration_mss(),
+                         _pos_control.get_shaping_jerk_NE_msss(), dt, true);
+         vel_dt_scalar = _offset_vel_ms / _wp_desired_speed_ne_ms;
+--- a/libraries/AC_WPNav/AC_WPNav_OA.h
++++ b/libraries/AC_WPNav/AC_WPNav_OA.h
+@@ -56,6 +56,9 @@
+ 
+ protected:
+ 
++    // Applies the object avoidance speed limit (OA_SPD_NEAR) to the S-curve and the position controller.
++    void update_speed_limit(const AP_OAPathPlanner &oa);
++
+     // oa path planning variables
+     AP_OAPathPlanner::OA_RetState _oa_state;    // state of object avoidance, if OA_SUCCESS we use _oa_destination to avoid obstacles
+     Vector3p    _origin_oabak_ned_m;            // backup of _origin_ned_m so it can be restored when oa completes
+--- a/libraries/AC_WPNav/AC_WPNav_OA.cpp
++++ b/libraries/AC_WPNav/AC_WPNav_OA.cpp
+@@ -104,6 +104,30 @@
+ 
+ // Runs the waypoint navigation update loop, including OA path planning logic.
+ // Delegates to parent class if OA is not active or not required.
++void AC_WPNav_OA::update_speed_limit(const AP_OAPathPlanner &oa)
++{
++    // course: the desired velocity, or the final destination when nearly stopped
++    const Vector2f vel_desired_ne_ms = _pos_control.get_vel_desired_NED_ms().xy();
++    Vector2f course_ne = vel_desired_ne_ms;
++    if (vel_desired_ne_ms.length() < 0.5f) {
++        course_ne = (_destination_oabak_ned_m - _pos_control.get_pos_estimate_NED_m()).xy().tofloat();
++    }
++    // the S-curve's jerk-limited deceleration reaches about 0.6 of WP_ACC (SITL: 10 to 3 m/s in about 25 m)
++    const float limit_ms = oa.get_speed_limit_ms(atan2f(course_ne.y, course_ne.x),
++                                                 _pos_control.get_vel_estimate_NED_ms().xy().length(),
++                                                 0.6f * get_wp_acceleration_mss());
++    const bool was_limited = _speed_limit_ne_ms < FLT_MAX;
++    _speed_limit_ne_ms = is_negative(limit_ms) ? FLT_MAX : limit_ms;
++    if (is_negative(limit_ms) && !was_limited) {
++        // OA_SPD_NEAR is 0: leave the position controller as waypoint navigation set it
++        return;
++    }
++    // BendyRuler drives the position controller directly, so it takes the same limit
++    const float speed_ms = MIN(_wp_desired_speed_ne_ms, _speed_limit_ne_ms);
++    _pos_control.NE_set_max_speed_accel_m(speed_ms, get_wp_acceleration_mss());
++    _pos_control.NE_set_correction_speed_accel_m(speed_ms, get_wp_acceleration_mss());
++}
++
+ bool AC_WPNav_OA::update_wpnav()
+ {
+     // Run path planning logic using the active OA planner
+@@ -119,6 +143,9 @@
+             _next_destination_oabak_ned_m = _next_destination_ned_m;
+         }
+ 
++        // every cycle, so the limit follows the latest proximity data and never goes stale
++        update_speed_limit(*oa_ptr);
++
+         // Convert backup path state to global Location objects for planner input
+         const Location origin_loc = Location::from_ekf_offset_NED_m(_origin_oabak_ned_m, _is_terrain_alt_oabak ? Location::AltFrame::ABOVE_TERRAIN : Location::AltFrame::ABOVE_ORIGIN);
+         const Location destination_loc = Location::from_ekf_offset_NED_m(_destination_oabak_ned_m, _is_terrain_alt_oabak ? Location::AltFrame::ABOVE_TERRAIN : Location::AltFrame::ABOVE_ORIGIN);

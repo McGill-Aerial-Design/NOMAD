@@ -37,7 +37,7 @@ namespace NOMAD.Simulation
             internal ushort Roll, Pitch, Yaw;
         }
 
-        internal static void Run(string run, bool rendered, bool detect, bool occlusion)
+        internal static void Run(string run, bool rendered, bool detect, bool occlusion, bool airframe = false)
         {
             var result = new Dictionary<string, object> { { "schema", 1 },
                 { "cohort", "controlled-native-api" }, { "full_mp_lifecycle", "not_run" },
@@ -48,14 +48,16 @@ namespace NOMAD.Simulation
                 fixture = new NativeFixture();
                 fixture.Connect();
                 result["stage"] = "mount_output";
-                fixture.CheckMount();
+                // Its PWM expectations assume a level aircraft; airframe runs fix the body at any attitude.
+                if (!airframe) { fixture.CheckMount(); }
                 result["stage"] = "admission";
                 fixture.CheckAdmission();
                 if (rendered)
                 {
                     result["stage"] = "video";
                     result["capture_latency"] = "unavailable: no capture clock is carried by the product pipeline";
-                    fixture.CheckVideo(run, detect, occlusion);
+                    if (airframe) { fixture.CheckAirframe(run); }
+                    else { fixture.CheckVideo(run, detect, occlusion); }
                 }
                 result["passed"] = true;
             }

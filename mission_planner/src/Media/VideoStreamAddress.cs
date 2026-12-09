@@ -27,6 +27,15 @@ namespace NOMAD.MissionPlanner
             return port;
         }
 
+        // A loopback host (udp://127.0.0.1:port, udp://localhost:port, udp://[::1]:port) receives on loopback only, so
+        // a local sender needs no firewall exception. Any other host keeps the all-interfaces receiver, as before.
+        internal static string UdpLoopbackBind(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host) || !uri.IsLoopback)
+            { return ""; }
+            return uri.HostNameType == UriHostNameType.IPv6 ? " address=::1" : " address=127.0.0.1";
+        }
+
         internal static string QuotedRtspUrl(string url)
         {
             if (string.IsNullOrWhiteSpace(url) || url.Any(char.IsControl) ||

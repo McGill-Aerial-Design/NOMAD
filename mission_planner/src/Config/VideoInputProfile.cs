@@ -34,6 +34,8 @@ namespace NOMAD.MissionPlanner
         public int PitchSign { get; set; } = 1;
         public int YawSign { get; set; } = 1;
         public int TrackingMaxRateDegSec { get; set; } = 10;
+        // Directions where this camera sees its own aircraft (AirframeMask text); painted on the Video page.
+        public string AirframeMask { get; set; } = "";
         public List<ServoGimbalAxis> ServoGimbalAxes { get; set; } = new List<ServoGimbalAxis>();
 
         internal VideoInputProfile Copy()

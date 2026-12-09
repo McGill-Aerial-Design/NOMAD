@@ -1,7 +1,7 @@
 # Video and tracking
 
 Video, detection and tracking run locally in a private child owned by the Mission Planner plugin. Tracking moves
-the gimbal; aircraft flight and payload operation remain separate operator actions.
+the gimbal. Only explicit [fly follow](#fly-follow) moves the aircraft; payload operation stays a separate action.
 
 ## Video inputs
 
@@ -27,13 +27,29 @@ a restart. This receipt check cannot detect a camera that keeps sending frozen p
 
 ![Video controls and active input selector](images/video-page.png)
 
-The preview fills the page; payload controls are a resizable right sidebar that **Hide** collapses.
-Choose an input, press **Play** (the same button then reads **Stop**), and click or drag on the
-video to select a target. **Start tracking**
+The preview fills the page. Payload controls are a resizable right sidebar that **Hide** collapses.
+Without payloads, the sidebar starts collapsed; the **Payloads** tab opens it.
+
+The toolbar is one row of in-flight actions. It wraps only in a narrow window:
+
+| Control | Action |
+|---|---|
+| Play / Stop icon, input list | Start or stop the selected video input |
+| **Detect**, **Auto follow**, **Start tracking**, ✕ | Find, follow, track or clear a target |
+| **Depth**, **Fly follow** | Obstacle depth and aircraft follow (see below) |
+| Globe icon | Open the 3D map |
+| Full screen icon | Full screen; Escape returns |
+| **⋯** (More) | Tracking mode, detection model, **Models & classes**, depth overlay, standoff, **Measure delay**, **Snapshot**, **Save observation**, **History** |
+
+**More** opens a sheet over the video. The video does not move. Click outside the sheet to close it.
+Choose an input, press Play, and click or drag on the video to select a target. **Start tracking**
 moves the gimbal after calibration and fresh aircraft telemetry are available.
-Failed prerequisites appear below the video and remain visible as frames arrive.
-**More** reveals detection model selection, **Models & classes**, **Save observation**
-and **History**. The playback, tracking and status controls remain available in full screen.
+
+The status bar has one line for playback and one line for tracking. It shows short states, errors and
+follow warnings only. Hover over a line to see the full text and the estimate details.
+Live depth and follow values are on the buttons: hover over **Depth** or **Fly follow** to read them.
+**Depth** shows in the warning colour while it has no obstacle scan.
+The playback, tracking and status controls remain available in full screen.
 
 Network inputs accept RTSP codecs supported by the installed GStreamer decoder,
 or RTP/H.264 UDP such as `udp://@:5600`. RTSP offers TCP/UDP and a 0-5000 ms
@@ -76,6 +92,7 @@ The servo's own controller still drives its motor. The camera delay estimate and
 receiver buffering reduce feedback gain for delayed imagery. Measure the camera delay
 on the Video page; wrong delay or angle calibration can still cause poor tracking.
 The tracking rate setting limits requested angle change, not measured shaft speed.
+NOMAD also uses the tracking rate as the slowest speed of the gimbal. Set it at or below the real gimbal speed.
 Stop, loss of verified imagery and manual input clear the controller state;
 busy requests do not advance it. No old position sequence is queued for later replay.
 
@@ -212,16 +229,26 @@ Video/UI input gaps and telemetry or ownership loss still require an explicit re
 
 ### GPS and altitude search prediction
 
-**Ground prediction** is optional and off by default. The ground height below the
-aircraft comes from flight controller telemetry: a downward rangefinder when the
-aircraft is within 30° of level, otherwise terrain data, otherwise HOME elevation.
-Leave it off for walls or steep terrain.
+**Ground prediction** is optional and off by default. Leave it off for walls or steep terrain.
+The ground height below the aircraft comes from flight controller telemetry (Depth uses the same value):
+
+1. A downward rangefinder (`DISTANCE_SENSOR`, orientation down), when the link has sent one.
+2. Else terrain data (`TERRAIN_REPORT`), when the link has sent it.
+3. Else HOME elevation: the aircraft altitude above HOME that ArduPilot reports.
+
+Above the rangefinder range, NOMAD uses terrain data, else HOME elevation.
+The status names the source, for example "HOME level (above the 40 m downward rangefinder range)".
+These give no ground height, and NOMAD refuses the estimate and shows the reason:
+
+- A rangefinder reading older than 0.5 s, or a terrain report older than 3 s, after the link sent one.
+- A rangefinder at its minimum distance, or an aircraft tilt of more than 30°.
+- A terrain report for another position.
 Fresh GPS/altitude, consistent HOME and a mount-target estimate reproject a verified
 point into a coarse search region. The amber diamond is a hint and never authorizes
 unseen-target steering. A contradictory unique visual match disables the prior.
 
 **Camera delay** is measured, not typed. Point the camera at a still scene, play live
-video and choose **More → Measure delay**. NOMAD tilts the gimbal 10° four times, times
+video and choose **⋯ → Measure delay**. NOMAD tilts the gimbal 10° four times, times
 the first changed frame after each command, saves the median less receiver buffering
 (0-2000 ms) to this camera and restores the gimbal angle. Settings shows the saved
 value. The hint requires bracketing telemetry history. Stale/missing data, changed
@@ -239,7 +266,7 @@ aircraft or camera data removes it.
 
 ### Save observations
 
-**More → Save observation** writes PNG + JSON to `NOMAD/observations` under the host plugin
+**⋯ → Save observation** writes PNG + JSON to `NOMAD/observations` under the host plugin
 data directory. It pairs pixels with detections, input/model/frame provenance,
 tracking state/aim and separately labeled aircraft GPS and submitted mount requests.
 Detector-assisted selection retains the original model label through model changes.
@@ -249,7 +276,7 @@ measured object position or physical mount feedback.
 ### Replace the detection model
 
 The bundled YOLOX Nano detector uses CPU inference and its 80 COCO classes, with
-vehicles selected by default. Open **More → Models & classes** on Video or **Manage**
+vehicles selected by default. Open **⋯ → Models & classes** on Video or **Manage**
 beside Detection model in Settings. Select the built-in model and **Choose classes**
 to search and tick the classes and minimum confidence it reports; **Defaults** restores
 vehicles. Its weights, labels and input size stay fixed, and the choice is shared by every
@@ -277,6 +304,347 @@ After failure, select a valid model and press Detect to retry.
 Supported exports are raw YOLOX grid ONNX, static float NCHW BGR 0-255,
 top-left letterboxing/padding 114 and strides 8/16/32. Hash/tensor checks remain
 required. Other architectures need an `IVideoDetector` adapter.
+
+## Obstacle depth and fly follow
+
+Fly follow moves the aircraft. It keeps a horizontal standoff from the gimbal-tracked ground target.
+Obstacle depth estimates obstacle distances from the same camera. It uses a built-in model.
+**Depth** and **Fly follow** are on the Video toolbar. Neither starts automatically.
+
+### Depth model
+
+The plugin includes Depth Anything V2 Small (fp16 ONNX, Apache-2.0, 50 MB). No download is necessary.
+The media child extracts the model to the plugin data folder and loads it only if its SHA-256 matches.
+With an NVIDIA GPU, the model runs through DirectML. Other computers use the CPU.
+On an RTX 3060 Laptop GPU, fp16 takes 13 ms per frame (24 ms with preprocessing) at 1280x720.
+The same laptop's CPU takes about 0.4 s per frame. NOMAD estimates depth at most 5 times per second.
+
+### How depth becomes obstacle distance
+
+Depth Anything V2 gives relative depth only, with no unit. NOMAD converts it to metres with the ground plane.
+It uses the camera pose, the aircraft altitude and the flat-ground height from ground prediction.
+It fits the relative depth to that plane on a 32 x 24 grid, then examines each cell:
+
+- A cell that reads within 25% of the ground depth is ground.
+- A cell that reads at 60% of the ground depth or nearer is an obstacle candidate.
+- Near or above the horizon there is no ground to compare with. There, a cell must read nearer than the far
+  ground of the same frame. Sky is unknown: it is not an obstacle and not a map point.
+- A candidate is an obstacle only when a neighbour cell is a candidate too. One cell alone is depth noise.
+- Only points from 3 m below to 10 m above the aircraft, and 1 m to 40 m away horizontally, count.
+  Ground-level objects, such as the tracked target, are below the aircraft and do not count.
+
+One scan does not go to ArduPilot. NOMAD keeps the obstacles in an obstacle memory (see [3D map](#3d-map)).
+An obstacle is confirmed when 3 scans within 2 s see it in the same 1 m cell or the cell next to it.
+NOMAD sends only confirmed obstacles through the selected MP connection, as one batch of `OBSTACLE_DISTANCE_3D`
+points in the body frame. A batch holds the nearest obstacle cell in each 5° bearing, at its own bearing.
+ArduPilot turns each point with the full aircraft attitude, and BendyRuler measures its margin in 3D.
+NOMAD therefore gives each point the height that puts it level with the aircraft at the frame time.
+In Gazebo with SITL ArduPilot and the aircraft held 15° nose down, every object that ArduPilot stored was within
+0.01 m of the aircraft height. Points without this height would be 1.5–5 m low at the 6–20 m trunk ranges.
+A batch can be 72 messages of 40 bytes, 5 or more times each second (up to 15 kB/s).
+Use a network link to the aircraft, not a 57600 baud telemetry radio.
+The **Depth** tooltip shows the nearest confirmed obstacle and its bearing from the nose.
+The scale fit needs fresh aircraft position, HOME, attitude, a gimbal pose and visible level ground.
+The gimbal pose of an autopilot mount (`MNT1_TYPE` or `MNT2_TYPE` set) is its reported attitude
+(`GIMBAL_DEVICE_ATTITUDE_STATUS`), also in NEUTRAL mode. NOMAD asks the autopilot for this report at 20 Hz.
+Without a report in the last 0.5 s, NOMAD makes no scan. It never uses its own command as the pose of a mount.
+The gimbal pose of a NOMAD servo gimbal (servo outputs in the video profile) is the last NOMAD command.
+Depth does not need tracking. A retracted gimbal gives no pose.
+A servo gimbal (`MNT1_TYPE` 1) has no angle sensor. ArduPilot reports its servo angles, which are relative to the
+aircraft. NOMAD adds the aircraft attitude to them, so a neutral servo camera tilts with the aircraft.
+The servo joints turn in this order: yaw on the aircraft, then roll, then pitch.
+A servo angle or a NOMAD gimbal command is a demand, not a measured angle.
+NOMAD uses a demand only when a gimbal that moves at the tracking rate can be at that angle.
+Until then, NOMAD makes no scan and the status shows "the gimbal is still moving to its target".
+After video starts, or after a gap of more than 1 s in the gimbal reports, the gimbal angle is unknown.
+NOMAD then waits until the demand stays the same for one full travel between the gimbal limits.
+Without these, NOMAD sends only the confirmed obstacles that it keeps.
+
+The pose of each scan comes from Mission Planner telemetry. At low stream rates (the SITL logs showed
+attitude at 4 Hz and position at 2 Hz), a fast turn moves far points by metres.
+Set **Config → Planner → Telemetry Rates** to 10 Hz or more for attitude and position.
+
+Limits:
+
+- The camera sees only its field of view. Sectors it does not see report no obstacle.
+- When the gimbal points down at a target, few obstacles at flight altitude are visible.
+- Video delay makes every distance late. ArduPilot discards proximity data after 0.5 s.
+- Sloped ground, water, glass, thin wires and sky reflections give wrong distances.
+- Confirmation delays a new obstacle by 3 depth frames, about 0.6 s at 5 frames per second.
+- In the rendered simulation, the scale fit puts level ground within -3% to +8% of its true distance.
+  Upright objects read from 20% too near (a trunk at 6 m) to 15% too far (trunks at 18 m to 28 m).
+  The depth model causes this error, so a better fit cannot remove it. Real camera frames are not measured.
+- This is advisory sensing. It does not make obstacle avoidance safe.
+
+### Airframe mask
+
+The camera can see the propellers and legs of its own aircraft. Depth then reports them as near obstacles.
+This occurs most in forward flight, because the nose goes down and the horizon-locked gimbal stays level.
+Mark the airframe once for each camera profile:
+
+1. Connect the aircraft and play live video. The gimbal pose must be known (see [How depth becomes obstacle distance](#how-depth-becomes-obstacle-distance)).
+2. Click **More** → **Mark airframe**.
+3. Left-drag over the propellers and legs to add them. Right-drag to erase.
+4. Tilt the gimbal up until the propellers show, then paint again. A level camera can show none of the airframe.
+   Repeat at each angle that shows the airframe.
+5. Click **Save mask**. Click **Clear all** to remove the mask, or **Cancel** to keep the old mask.
+
+NOMAD keeps the mask as directions fixed to the aircraft body, so it holds at every aircraft attitude.
+The lens is not on the gimbal's yaw axis, so the same propeller is in a different direction at each gimbal yaw.
+NOMAD therefore keeps one mask for each 22.5° sector of gimbal yaw, from the front to the back.
+A stroke goes into all sectors within 27.5° of the current gimbal yaw. A sector that you did not paint has no mask.
+Each stroke covers 5° around the pointer, which also covers pose delays.
+A mask from an earlier version with 45° sectors is not valid. Mark the airframe again.
+
+#### Learn the airframe automatically
+
+NOMAD has an embedded airframe model. It marks the aircraft's own pixels in each depth frame, below and above the
+horizon. A thin pole or trunk near the aircraft can look like a landing leg in one frame. Thus NOMAD learns at two
+aircraft headings. A pole is fixed in the world: after the turn, it shows at another body direction. The airframe
+stays at the same body direction. Learning needs the aircraft attitude and the gimbal angle. It does not need GPS,
+HOME or metric depth.
+
+1. Set **Horizontal FOV** in the video settings to the real camera value. Turn on **Depth**.
+   Put the aircraft on open ground: indoors, in a parking lot or on grass. Disarm it.
+   Keep 2 m or more from walls, poles and other objects. NOMAD refuses to learn while the aircraft is armed.
+2. Click **More** → **Mark airframe** → **Learn automatically**.
+   NOMAD stops tracking and sweeps the gimbal across its **Pitch limits** and yaw limits.
+   It calculates the sweep steps from the camera field of view. A narrow lens needs more steps.
+   It holds at each step until 6 depth frames vote.
+   The gimbal moves at **Tracking rate** in the video settings. Set that rate at or below the real gimbal speed:
+   a higher rate gives a faster sweep.
+3. After the first sweep, the gimbal goes back to its start angle. Turn the aircraft about 90° by hand.
+   The turn must be 60° or more. Keep the aircraft still again.
+4. Click **Continue**. NOMAD does the second sweep.
+5. A body direction is airframe when the model marks it in 70% or more of the frames of a hold, at each heading.
+   The marking bar shows the progress and the airframe directions found at this heading.
+6. At the end of the second sweep, the result shows in magenta. Click **Stop learning** to stop early.
+7. Look at the result at several gimbal angles. Right-drag to erase wrong cells, or paint missing cells.
+8. Click **Save mask**. NOMAD never saves a learned mask without this step.
+
+While NOMAD learns, the scans are not masked, so the obstacle memory takes no new scans.
+ArduPilot gets only the obstacles that were confirmed before. During a sweep, keep the heading within 20°.
+Manual gimbal input, a refused gimbal command, arming, or **Depth** or the video off stops learning.
+
+The model was trained on procedural multirotors in Gazebo and on real photos with no aircraft. On 57 unseen random
+multirotors that stand indoors, in a parking lot or on grass, the learned mask gets 97% of the depth cells correct
+(91% of the airframe cells hidden). Look for wrong cells before you save: a cell marked in error hides a real
+obstacle. The model has no real camera test yet.
+
+Depth ignores masked cells: they are not ground, not obstacles and not 3D map points. NOMAD is blind there.
+The **Depth** overlay shows masked cells in magenta, and the **Depth** tooltip shows how many cells it ignores.
+Each real airframe and camera mount needs its own mask. A mask from the simulator does not apply.
+
+### ArduPilot setup for obstacle data
+
+Set these parameters in Mission Planner. Reboot after `PRX1_TYPE`.
+
+| Parameter | Value | Purpose |
+|---|---|---|
+| `PRX1_TYPE` | 2 | Proximity from MAVLink |
+| `AVOID_ENABLE` | 7 | Includes bit 1, proximity |
+| `AVOID_BEHAVE` | 1 | Stop, not slide |
+| `AVOID_MARGIN` | 5 m or more | Room for video delay |
+| `AVOID_ACCEL_MAX` | 1.5 m/s² | Earlier, gentler braking |
+
+With `PRX1_TYPE` = 2, ArduCopter does not arm until it gets proximity data (`PreArm: PRX1: No Data`).
+Turn on **Depth** before you arm. On the ground, depth cannot scale, so NOMAD sends only the confirmed obstacles
+that it keeps. Without a confirmed obstacle, or without the aircraft position, heading or attitude, the batch is one
+zero point. ArduPilot discards the point but counts it as data, so proximity stays healthy.
+
+NOMAD sends the obstacle data in every flight mode while **Depth** is on. NOMAD does not write the parameters.
+While NOMAD scans, the **Depth** tooltip shows a missing parameter, or that ArduPilot avoidance uses the data.
+NOMAD sends the data only while the video runs with **Depth** on.
+
+ArduCopter applies this simple avoidance in LOITER (pilot sticks) and to GUIDED velocity setpoints.
+It does not apply it in FOLLOW mode. GUIDED position targets ("Fly to here") need `OA_TYPE` = 1 and
+`GUID_OPTIONS` bit 6 (64) to go around obstacles (see the table below).
+In Mission Planner's bundled ArduCopter 4.8.0 SITL with these values:
+
+- GUIDED: a 3 m/s setpoint stopped 2.8 m short of a 25 m obstacle.
+- LOITER: with the pitch stick held forward, the copter stopped 3.7 m short of the same obstacle.
+- With clear sectors, both flights went past it.
+- GUIDED position target 50 m north ("Fly to here"), with a pole at 25 m: with `OA_TYPE` = 1 and
+  `GUID_OPTIONS` = 64, the copter passed the pole and reached the target. With `OA_TYPE` = 0, it flew 0.2 m
+  from the pole. On ArduCopter 4.7.3 at `WP_SPD` = 3 m/s, it passed the pole 6.6 m away.
+- Other firmware versions are not checked.
+
+Avoidance acts only on confirmed obstacles that the camera saw in the last 10 s. The space behind and beside the
+aircraft is unknown, so a sideways or backward stick has no protection. A camera that points down sees few
+obstacles ahead.
+
+"Fly to here" near trees needs a speed limit. GUIDED position targets get BendyRuler steering, but no braking.
+BendyRuler checks only about 20 m ahead (`OA_BR_LOOKAHEAD` + `OA_MARGIN_MAX`). When it finds no bearing with
+`OA_MARGIN_MAX` clear, it takes its best bearing anyway. The aircraft then flies away from the target and turns
+back, or passes too near a trunk.
+
+The SITL `forest` case (ArduCopter 4.7.3) sends a target 80 m north past a 30 m wide band of about 90 trunks.
+A run fails when the aircraft passes nearer than 0.35 m to a trunk. In the passed runs, the aircraft flew around
+the band, 21–34 m from the straight line. It did not fly between the trunks. Each setting flew 5 corridors 3 times:
+
+| Setting | Passed | Path length / straight line |
+|---|---|---|
+| `WP_SPD` 5 m/s | 5 of 15 | Up to 3.6 |
+| `WP_SPD` 5 m/s, `OA_DB_BEAM_WIDTH` 2.5 | 9 of 15 | Up to 2.1 |
+| `WP_SPD` 5 m/s, `OA_MARGIN_MAX` 2, 3 or 4 | 3–6 of 15 | Up to 2.5 |
+| `WP_SPD` 5 m/s, `OA_BR_LOOKAHEAD` 8 | 10 of 15 | Up to 3.1 |
+| `WP_SPD` 3 m/s, true sectors | 29 of 30, with 5 new corridors | Up to 1.8 |
+| `WP_SPD` 3 m/s, camera model | 75 of 75, also with 300–500 ms delay, 2 Hz scans and 5 new corridors | Up to 1.6 |
+
+At 3 m/s, `OA_DB_BEAM_WIDTH` 2.5 gave the same result as the default. With the camera model, the nearest trunk
+was 3.9 m or more.
+
+`forest-open` puts 60 m of open ground before the band and the target 200 m north. `forest-walled` puts walls
+beside the band and behind the start, so the aircraft must fly between the trunks.
+
+| Case and setting | Passed | Time |
+|---|---|---|
+| `forest`, `WP_SPD` 10 m/s | 4 of 10 (true sectors and camera model) | — |
+| `forest-open`, `WP_SPD` 3 m/s | 5 of 5 | 73–75 s |
+| `forest-open`, `WP_SPD` 10 m/s, `OA_SPD_NEAR` 3 m/s | 25 of 25: true sectors, camera model with 300 ms and 500 ms delay, 2 Hz scans | 55–65 s |
+| `forest-open`, same, default `OA_*` values, levelled 3D points (`--points`) | 10 of 10 (true positions) | 55–58 s |
+| `forest-walled`, every setting tried | 0 of 72 | — |
+
+The SITL build applies `ardupilot-oa-speed-limit.patch`. It adds `OA_SPD_NEAR` and `OA_SPD_VIEW`. The aircraft
+slows to `OA_SPD_NEAR` before it is closer than the BendyRuler planning distance to a proximity return ahead.
+With no return ahead, the limit uses a return at the sensor range (40 m for NOMAD Depth). The limit is
+`OA_SPD_NEAR` when proximity data stops, or when the course is more than `OA_SPD_VIEW` from the nose.
+With `OA_SPD_NEAR` 3 m/s and the 40 m range, the aircraft flew about 7 m/s in the open. When `OBSTACLE_DISTANCE`
+stopped, it slowed from 6.3 to 2.5 m/s, and it flew 6.3 m/s again when the data came back.
+With `OA_SPD_NEAR` 0 (the default), the default cases and the `forest` case gave the same results as before.
+The simulation scenarios set `WP_SPD` 10, `OA_SPD_NEAR` 3 and `OA_SPD_VIEW` 35 for the 90-degree camera.
+
+In `forest-walled`, BendyRuler did not fly between the trunks. ArduPilot stores each depth sector as a circle with
+a radius of distance × tan(`OA_DB_BEAM_WIDTH`): 1.7 m at 20 m with the default 5 degrees. The trunks then look
+like one wall, and the aircraft stays in the open. With `OA_DB_BEAM_WIDTH` 1 and `OA_MARGIN_MAX` 1, it flew
+between the trunks but hit 1–11 trunks in each run. With larger margins or 2 m/s, it did not enter.
+ArduPilot also stops adding obstacles when its database holds `OA_DB_SIZE` items (default 100).
+Points without height (body down 0) also hit trunks: ArduPilot put them below the path when the copter pitched.
+Levelled 3D points with `OA_DB_BEAM_WIDTH` 1, `OA_DB_RADIUS_MIN` 0.5 and `OA_DB_SIZE` 1000 stopped most hits.
+The copter then stayed at the edge of the trunks for 150 s with each `OA_BR_LOOKAHEAD` (5, 8, 15 m) and
+`OA_MARGIN_MAX` (1–2 m): 0 of 16. BendyRuler tests only straight segments and plans once each second.
+
+Without these patches, set `WP_SPD` to 3 m/s near trees (`WPNAV_SPEED` 300 cm/s before ArduCopter 4.7). It also
+limits AUTO and RTL speed. Keep the other `OA_*` values at their defaults.
+In the patched SITL, `MAV_CMD_DO_CHANGE_SPEED` in GUIDED replaces `WP_SPD` until the aircraft leaves GUIDED.
+These results use a model of the camera, not the rendered depth pipeline, and the SITL quadcopter.
+Check a larger or heavier aircraft in SITL with its own parameters first.
+
+Unpatched ArduCopter 4.7.3 keeps the speed that a GUIDED position target had when the leg started.
+A `WP_SPD` change or `MAV_CMD_DO_CHANGE_SPEED` during "Fly to here" does not change the speed.
+The SITL build applies `ardupilot-guided-wpnav-speed.patch`. With this patch, `MAV_CMD_DO_CHANGE_SPEED` changes
+the GUIDED speed when `GUID_OPTIONS` includes 64. The speed stays until the aircraft leaves GUIDED, as in AUTO.
+In SITL, the copter slowed from 6 to 3 m/s in about 4 s (18 m) and kept 3 m/s for a new target.
+At 3 m/s, a new GUIDED target slowed the copter for about 2 s without a speed change.
+Flight controllers with stock firmware do not have these patches. In AUTO, `MAV_CMD_DO_CHANGE_SPEED` slowed
+the copter from 10 to 3 m/s in about 5 s (35 m) without a patch. ArduPilot stores a sector that the camera saw
+clear and a sector that it did not see in the same way, so an onboard script cannot know that the path ahead is
+clear.
+
+The `blind-turn` case puts a trunk 28 m along a direction that the camera has not seen. Depth scans continue
+while the aircraft turns, so the aircraft passed the trunk 6.8–7.7 m away at 3, 5, 7 and 10 m/s.
+
+The same SITL compared other ArduPilot-owned ways to follow a target moving at 5 m/s with a pole in the path:
+
+| ArduPilot path | Motion | Pole |
+|---|---|---|
+| GUIDED velocity setpoints (NOMAD fly follow) | Smooth | Stops before it |
+| FOLLOW mode (`FOLL_*`), target sent as `GLOBAL_POSITION_INT` | Smooth, 5 m/s | Flies through it |
+| GUIDED position targets | Smooth, 5 m/s | Flies through it |
+| GUIDED position targets with `GUID_OPTIONS` 64 and `OA_TYPE` 1 (BendyRuler) | 0.06 m/s; each new target restarts the path | Goes around it |
+
+### 3D map
+
+While **Depth** is on, NOMAD keeps two maps in east, north and up metres from HOME.
+Poses come from the autopilot and the gimbal; there is no visual SLAM. With RTK, the pose error is centimetres.
+
+The obstacle memory holds what ArduPilot gets:
+
+- Cells are 1 m wide. A cell holds the mean position of its hits and the highest obstacle point.
+- A cell is confirmed when 3 scans within 2 s hit it or a cell next to it.
+- The map follows what the camera sees now. When 3 scans in a row see through a cell to something farther,
+  and do not hit it, NOMAD removes the cell. A person or deer that moves away leaves no old obstacle.
+- ArduPilot gets a confirmed cell for 10 s after its last confirmation.
+  ArduPilot then still brakes for an obstacle just after it leaves the camera view, and a false one goes soon.
+- The map keeps every other confirmed cell until **Clear**. Cells older than 10 s show in grey.
+- Scans taken while the view turns faster than 15°/s add hits, so the camera is not blind in a turn.
+  They do not remove cells: a small pose error moves far points, and a misplaced ray must not erase an obstacle.
+- A new HOME, autopilot reboot or connection starts a new memory.
+
+ArduPilot marks proximity unhealthy when no data comes for 0.5 s, and one depth frame can take longer.
+Between depth frames, NOMAD sends the confirmed obstacles again every 0.2 s at the current pose.
+It stops when the depth model gives no frame for 2 s, so ArduPilot then sees the data stop.
+
+The ground grid is for viewing only:
+
+- Ground cells within 60 m mark 2 m tiles as open ground.
+- Each tile is drawn at the ground height that the autopilot reports. Depth from one camera cannot measure
+  hills, so the map shows where the camera saw open ground, not the shape of the ground.
+
+Click the globe icon to open the 3D map. The aircraft, its trail (a faint line) and its camera view move live.
+
+| View | Shows |
+|---|---|
+| **Orbit** | The scene around the aircraft. Drag to turn and use the wheel to zoom. |
+| **Camera view** | The map from the gimbal camera pose, with the camera field of view |
+
+- **Obstacles**: the confirmed cells, as columns from the ground. Colours show height above HOME for the
+  cells that ArduPilot gets now. Grey cells are older; ArduPilot no longer gets them.
+- **Ground**: the open-ground tiles.
+- **Save obstacles** writes every confirmed cell as a PLY point cloud. **Clear** forgets the obstacles, the ground and the trail.
+
+In the wildlife and forest scenarios, `python scripts/simulation/score_map.py <map.ply> <run>/session.json` compares
+the saved obstacle map with the true tree and boulder positions.
+
+The map does not unlock backward or sideways flight. Its accuracy on real camera frames is not measured.
+
+### Fly follow
+
+1. Select and verify a ground target. Click **Start tracking** so that the gimbal follows it.
+2. In Mission Planner, arm the aircraft and select GUIDED at a safe altitude.
+3. Choose a standoff (15, 30, 60 or 100 m) and click **Fly follow**.
+
+NOMAD projects the bottom centre of the tracked box onto the ground with the camera pose and altitude.
+This point is where the target touches the ground. The box centre is higher, so its ray lands behind the target.
+It sends GUIDED velocity setpoints at up to 10 Hz, at 5 m/s at most.
+The **Fly follow** tooltip shows the target range, the standoff and the commanded speed.
+NOMAD moves the aircraft only forward, inside the camera view less 5° on each side.
+The camera has not seen the space behind or beside the aircraft. A backward command becomes a hold.
+When the target is closer than the standoff, the aircraft holds and keeps facing it.
+If a confirmed obstacle is in the next 15 m of the path, NOMAD turns the command 10° to 60° to pass it with 3.5 m clearance.
+It uses only directions inside the camera view. If no direction is clear, the aircraft holds.
+The range is the nearer of the ground-ray range and the depth range at the centre of the tracked box.
+The **Fly follow** tooltip shows both. A hold or a stop also shows its reason in the status bar.
+The aircraft holds its altitude and turns to face the target. Bearing changes under 5° are ignored.
+The turn rate is 70% of **Settings → Video → Tracking rate**, and 30°/s at most.
+The gimbal counters the aircraft turn from the same rate, so it keeps up and keeps the rest to center the target.
+At the default tracking rate of 10°/s, the aircraft turns at 7°/s.
+
+The velocity closes the standoff error at 0.5 m/s per metre and adds the measured target speed.
+
+Fly follow supports ArduCopter only. It needs active gimbal tracking, a calibrated camera and fresh telemetry.
+It also needs **Depth** on, `PRX1_TYPE` = 2 and `AVOID_ENABLE` with bit 1 (proximity) set.
+NOMAD sends motion only while the last obstacle scan is less than 1 s old.
+The gimbal pose is the reported attitude (`GIMBAL_DEVICE_ATTITUDE_STATUS`) if the gimbal sends one.
+If not, NOMAD uses the requested angles.
+It uses a demand only after the gimbal can be there.
+See [How depth becomes obstacle distance](#how-depth-becomes-obstacle-distance).
+
+| Event | Response |
+|---|---|
+| Moving target (1 m/s or more) unverified or hidden, for up to 4 s and 25 m, with a current sample | Follows the predicted position: last position plus last velocity. All other checks stay. The status bar shows "Following prediction" |
+| Slow target unverified, sample older than 0.5 s or projection invalid, for up to 1 s | No new setpoint; ArduPilot keeps the last velocity |
+| Same, for more than 1 s, or a prediction stopped by its 25 m limit | One zero-velocity hold, then no setpoints |
+| No obstacle scan for 1 s (Depth off, no level ground or no pose) | Zero-velocity hold; stops after 3 s without a target measurement |
+| No measured target for 3 s (4 s when following a prediction) | Fly follow stops after one zero-velocity hold |
+| **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED |
+| Gimbal tracking paused (target searching) | The gimbal holds. Fly follow predicts or holds as above, and resumes on the same verified target |
+| Pilot changes mode or disarms (seen at the next heartbeat), or the connection or aircraft changes | Fly follow stops and sends nothing |
+| No setpoint for 3 s (link loss) | ArduPilot's guided timeout stops the aircraft (SITL: under 0.3 m/s when checked 5 s after the last setpoint) |
+
+The pilot can take control at any time with an RC mode change. The ground position is an estimate.
+It assumes flat ground at the ground-prediction height and the camera delay in the profile.
+The physical standoff, avoidance and timeout response need flight tests on the actual aircraft.
 
 ## Media failure and recovery
 

@@ -41,6 +41,9 @@ python3 "$NOMAD_REPO/scripts/simulation/test_last_letter.py" "$SIM_ROOT"
 
 Source/dependency pins and build manifests bind binaries and shared libraries to
 source. Rebuild after changing inputs; do not bypass mismatches or run `cmake --install`.
+SITL uses ArduPilot Copter-4.7.3 with `patches/ardupilot-*.patch`. The build applies the patches,
+then restores the clean checkout. The manifest records the patch hashes. Each patch header
+says when to remove the patch.
 Builds remain in the owned workspace with a 10 GiB initial source/build ceiling.
 Harmonic 8.14+ supports the generated world's serial PostUpdate policy; a major
 Gazebo migration requires reviewing bindings/plugins rather than changing a version label.
@@ -88,9 +91,35 @@ Generated worlds cap `SceneBroadcaster` at 30 Hz so the GUI does not receive eve
 
 Camera rate is per simulation second; a slow simulation delivers fewer wall-clock
 frames. Resolution/aspect changes affect geometry and require matching calibration.
-NVENC needs an existing `nvh264enc` plugin/driver. Keep machine-specific adapter and
+NVENC needs an existing `nvh264enc` plugin/driver. The Gazebo, Medicine Hat and wildlife
+scenarios set the gimbal camera to 1920x1080 at 30 FPS, encoded with NVENC at 2000 kbit/s.
+Above 2000 kbit/s, the interactive run also needs the larger UDP buffer below.
+Set `use_cuda` to `false` on a computer without NVENC; x264 then uses about two CPU cores. Keep machine-specific adapter and
 asset paths in local scenario copies. Changing physics, scenery or encoding changes
 evidence conditions; speed alone does not establish healthy autopilot timing.
+
+### Wildlife field
+
+`scenarios/wildlife.json` sets `scene` to `wildlife`. It uses the grass field, 12 trees, 10 boulders and 6 deer.
+The trees and boulders are static obstacles with collision. The deer walk at 1.1–1.6 m/s, pause and turn.
+They stay within 60 m of the spawn point and keep clear of the obstacles. The `seed` sets the layout and the walks.
+Gazebo animates only skinned actors, so the launcher moves the deer at 30 Hz with `set_pose_vector`.
+The deer have no collision. `session.json` records rejected pose updates as `wildlife_rejected`.
+The scene needs the pinned deer asset: `python3 scripts/simulation/prepare_assets.py deer`.
+
+### Dense forest
+
+`scenarios/forest.json` sets `scene` to `forest`. It uses the grass field and about 90 trunks in a 30 m wide corridor.
+The corridor is 12–68 m north of the spawn point, with trunks at least 3 m apart. One trunk is always at 40 m north.
+The `seed` sets the layout. It is the same corridor as `follow_avoidance_sitl.py forest --seeds <seed>`.
+Trunks are 14–18 m tall. The canopies start above 11.5 m, so fly the corridor at 10 m or lower.
+Fly to 80 m north to cross the corridor. `score_map.py` scores the 3D map against the trunks.
+
+The Gazebo copter scenarios load `follow-avoidance.parm`. It sets the proximity and avoidance values that fly follow needs.
+It also sets `OA_TYPE` = 1 (BendyRuler) and `GUID_OPTIONS` = 64, so "Fly to here" goes around obstacles.
+It sets `WP_SPD` = 10 m/s with `OA_SPD_NEAR` = 3 m/s (`patches/ardupilot-oa-speed-limit.patch`).
+The copter slows to 3 m/s before BendyRuler's planning distance from an obstacle ahead.
+The launcher wipes parameters on each start. Set parameters in this file, not in Mission Planner.
 
 ### Tiltrotor tricopter fixture
 

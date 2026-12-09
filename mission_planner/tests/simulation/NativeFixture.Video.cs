@@ -63,7 +63,9 @@ namespace NOMAD.Simulation
                     var colour = image.GetPixel(bit % 8 * 8 + 4, bit / 8 * 8 + 4);
                     if (colour.R + colour.G + colour.B >= 384) { value |= 1UL << bit; }
                 }
-                using (var graphics = Graphics.FromImage(image)) { graphics.FillRectangle(Brushes.Black, 0, 0, 64, 64); }
+                // Cover the stamp with the scene just below it: a black square reads as a near object to Depth.
+                using (var below = image.Clone(new Rectangle(0, 64, 64, 64), image.PixelFormat))
+                using (var graphics = Graphics.FromImage(image)) { graphics.DrawImageUnscaled(below, 0, 0); }
                 long sequence = (long)((value >> 16) & 0xffffff);
                 return (value & 0xffff) == 0xa65c && ((value >> 40) & 0xffffff) == ((~(ulong)sequence) & 0xffffff)
                     ? sequence : (long?)null;
@@ -103,6 +105,22 @@ namespace NOMAD.Simulation
             }
         }
 
+        // The owned GStreamer runtime, the media worker and a 20 Hz ATTITUDE stream for the rendered cases.
+        private void StartRenderedMedia(string run)
+        {
+            string prefix = Path.Combine(run, "host/media/gstreamer/1.0/x86_64");
+            Settings.Instance["gstlaunchexe"] = Path.Combine(prefix, "bin/gst-launch-1.0.exe");
+            MediaWorkerHost.RequestStart();
+            GStreamer.BundledPath = prefix;
+            string library = GStreamer.LookForGstreamer();
+            Require(string.Equals(Path.GetFullPath(library), Path.GetFullPath(Path.Combine(prefix,
+                "bin/libgstreamer-1.0-0.dll")), StringComparison.OrdinalIgnoreCase),
+                "media_runtime_provenance_mismatch");
+            var stream = _connection.doCommandAsync(201, 1, MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL,
+                30, 50000, 0, 0, 0, 0, 0, true);
+            Require(stream.Wait(5000) && stream.GetAwaiter().GetResult(), "attitude_stream_request_rejected");
+        }
+
         private void CheckVideo(string run, bool detect, bool occlusion)
         {
             var scene = new JavaScriptSerializer().Deserialize<System.Collections.Generic.Dictionary<string, object>>(
@@ -118,17 +136,7 @@ namespace NOMAD.Simulation
             int duration = int.Parse(Environment.GetEnvironmentVariable("NOMAD_SIMULATION_DURATION") ?? "0");
             Require(duration == 0 || (!detect && !occlusion && duration >= 600 && duration <= 1800),
                 "invalid_endurance_duration");
-            string prefix = Path.Combine(run, "host/media/gstreamer/1.0/x86_64");
-            Settings.Instance["gstlaunchexe"] = Path.Combine(prefix, "bin/gst-launch-1.0.exe");
-            MediaWorkerHost.RequestStart();
-            GStreamer.BundledPath = prefix;
-            string library = GStreamer.LookForGstreamer();
-            Require(string.Equals(Path.GetFullPath(library), Path.GetFullPath(Path.Combine(prefix,
-                "bin/libgstreamer-1.0-0.dll")), StringComparison.OrdinalIgnoreCase),
-                "media_runtime_provenance_mismatch");
-            var stream = _connection.doCommandAsync(201, 1, MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL,
-                30, 50000, 0, 0, 0, 0, 0, true);
-            Require(stream.Wait(5000) && stream.GetAwaiter().GetResult(), "attitude_stream_request_rejected");
+            StartRenderedMedia(run);
             double initialPitch = motion == null ? -45 : Convert.ToDouble(motion["initial_pitch_deg"]);
             double initialYaw = motion == null ? 0 : Convert.ToDouble(motion["initial_yaw_deg"]);
             Require(Complete(motion == null ? GimbalController.RequestPitchRollTargetAsync(-45, 0) :
@@ -137,7 +145,7 @@ namespace NOMAD.Simulation
                 "video_initial_pose_not_submitted");
             WaitActualVideoPose(run, -initialPitch * Math.PI / 180, -initialYaw * Math.PI / 180,
                 motion == null ? .0035 : .008, cpuOnly ? 60 : motion == null ? 5 : 15);
-            var profile = new VideoInputProfile { Name = "Owned rendered camera", Url = "udp://@:15600",
+            var profile = new VideoInputProfile { Name = "Owned rendered camera", Url = "udp://127.0.0.1:15600",
                 TrackingMode = "Area", TrackingCalibrated = true, HorizontalFovDeg = hfov,
                 PitchMinDeg = -85, PitchMaxDeg = 30, YawMinDeg = -120, YawMaxDeg = 150,
                 TrackingMaxRateDegSec = 20, DropOldFrames = true, QueueMaxBuffers = 1 };

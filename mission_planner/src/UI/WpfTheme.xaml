@@ -75,7 +75,7 @@
             </Setter.Value>
         </Setter>
     </Style>
-    <Style TargetType="Button">
+    <Style x:Key="NomadButton" TargetType="Button">
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Foreground" Value="{x:Static local:WpfTheme.Text}" />
@@ -134,7 +134,7 @@
             </Setter.Value>
         </Setter>
     </Style>
-    <Style TargetType="ComboBox">
+    <Style x:Key="NomadComboBox" TargetType="ComboBox">
         <Setter Property="Foreground" Value="{x:Static local:WpfTheme.Text}" />
         <Setter Property="Background" Value="{x:Static local:WpfTheme.Input}" />
         <Setter Property="BorderBrush" Value="{x:Static local:WpfTheme.Outline}" />
@@ -192,4 +192,7 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <!-- Named so a view can extend the theme style; the implicit styles apply it everywhere else. -->
+    <Style TargetType="Button" BasedOn="{StaticResource NomadButton}" />
+    <Style TargetType="ComboBox" BasedOn="{StaticResource NomadComboBox}" />
 </ResourceDictionary>

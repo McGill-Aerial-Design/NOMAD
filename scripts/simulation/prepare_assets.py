@@ -132,12 +132,19 @@ def prepare_video(root, assets, output):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("group", choices=("scene", "video", "panorama", "ground", "deer"))
+    parser.add_argument("group", choices=("scene", "video", "panorama", "ground", "deer", "backgrounds"))
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[2]
     root = repo / "local/simulation/assets"
+    if args.group in ("ground", "backgrounds"):
+        root /= args.group
+    if args.group == "backgrounds":  # airframe model training and test panoramas
+        root.mkdir(parents=True, exist_ok=True)
+        for asset in assets_for(args.group):
+            acquire(root, asset)
+        print(root)
+        return
     if args.group == "ground":
-        root /= "ground"
         prepare_ground(root)
         print(root)
         return
