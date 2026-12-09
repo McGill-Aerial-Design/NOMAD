@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: Apache-2.0
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+
+namespace NOMAD.MissionPlanner
+{
+    // Confirmed obstacles from the depth scans, in ENU metres from HOME (up = height above HOME), on a 1 m
+    // horizontal grid. This is what ArduPilot proximity and fly-follow steering use, so it is conservative:
+    // a cell is an obstacle only when 3 different scans within 2 s hit it or a cell next to it. Monocular depth
+    // noise rarely repeats in one place; a real obstacle does. A confirmed obstacle is kept for 10 s after it was
+    // last confirmed, so ArduPilot still brakes for it just after it leaves the camera view, and a false one goes
+    // soon. The map view and PLY keep every confirmed cell until 3 scans in a row see through it, Clear or a new
+    // epoch. Poses come from the autopilot and gimbal (with RTK, to centimetres); there is no visual SLAM.
+    internal sealed class ObstacleMemory
+    {
+        internal const double CellMeters = 1, ConfirmSeconds = 2, MemorySeconds = 10;
+        internal const int ConfirmScans = 3, ClearScans = 3;
+        private const double RayStepMeters = .5;
+        // While the view turns fast, a small timing error moves a 30 m point a metre or more. Such a scan still adds
+        // hits (3 scans must agree to confirm, so the camera is never blind in a turn), but it never clears a cell:
+        // a misplaced ray must not erase a real obstacle.
+        internal const double ClearTurnDegreesPerSecond = 15;
+        private const double Radians = Math.PI / 180;
+        private const int MaximumCells = 100000;
+
+        private sealed class Cell
+        {
+            // Scan numbers and times of the latest hits (newest last), the highest hit and the ground under it.
+            internal readonly List<(int Scan, double Seconds)> Hits = new List<(int, double)>();
+            internal double Up = double.NegativeInfinity, Ground;
+            // Sum of every hit point, so the cell reports where its hits are, not its centre.
+            internal double SumEast, SumNorth;
+            internal int Points;
+            // Scans since the last hit whose rays passed through this cell to something farther.
+            internal int Misses;
+            internal double Confirmed = double.NegativeInfinity;
+        }
+
+        private readonly Dictionary<long, Cell> _cells = new Dictionary<long, Cell>();
+        private object _epoch;
+        private double _homeLatitude, _homeLongitude, _lastHeading = double.NaN, _lastSeconds;
+        internal int Scans { get; private set; }
+        // Scans taken while the view turned faster than ClearTurnDegreesPerSecond: hits only, no clearing.
+        internal int TurningScans { get; private set; }
+        internal void Clear()
+        {
+            _cells.Clear(); _epoch = null; _lastHeading = double.NaN;
+            Scans = TurningScans = 0;
+        }
+
+        // ENU position of a geographic point relative to this memory's HOME; false before the first scan or when the
+        // point belongs to another epoch (HOME, reboot or link).
+        internal bool TryLocal(object epoch, double latitude, double longitude, double altitudeAboveHome,
+            out double east, out double north, out double up)
+        {
+            east = north = up = 0;
+            if (_epoch == null || !ReferenceEquals(epoch, _epoch)) { return false; }
+            GroundProjection.Offset(_homeLatitude, _homeLongitude, latitude, longitude, out north, out east);
+            up = altitudeAboveHome;
+            return true;
+        }
+
+        // The camera's ENU position from its own HOME; the same frame as the memory for the same epoch.
+        internal static bool TryLocal(GroundCameraEstimate camera, out double east, out double north, out double up)
+        {
+            east = north = up = 0;
+            if (camera == null || !GroundProjection.Finite(camera.HomeLatitude) ||
+                !GroundProjection.Finite(camera.HomeLongitude)) { return false; }
+            GroundProjection.Offset(camera.HomeLatitude, camera.HomeLongitude, camera.Latitude, camera.Longitude,
+                out north, out east);
+            up = camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters;
+            return GroundProjection.Finite(east) && GroundProjection.Finite(north) && GroundProjection.Finite(up);
+        }
+
+        // Adds the obstacle hits of one scan taken from camera. Returns false when it was skipped.
+        internal bool Integrate(GroundCameraEstimate camera, DepthObstacleScan scan, double nowSeconds)
+        {
+            if (camera == null || scan?.Hits == null || !TryLocal(camera, out double east, out double north,
+                out double up)) { return false; }
+            // A new HOME, reboot or link gives a new epoch: the old cells are in another frame.
+            if (!ReferenceEquals(_epoch, camera.Epoch))
+            {
+                Clear();
+                _epoch = camera.Epoch; _homeLatitude = camera.HomeLatitude; _homeLongitude = camera.HomeLongitude;
+            }
+            double elapsed = nowSeconds - _lastSeconds, heading = camera.HeadingDegrees;
+            bool turning = GroundProjection.Finite(_lastHeading) && elapsed > 0 && elapsed < 1 &&
+                Math.Abs(GroundProjection.Wrap(heading - _lastHeading)) / elapsed > ClearTurnDegreesPerSecond;
+            _lastHeading = heading; _lastSeconds = nowSeconds;
+            if (Math.Abs(east) > 900 || Math.Abs(north) > 900) { return false; }
+            if (turning) { TurningScans++; }
+            int number = ++Scans;
+            var touched = new HashSet<long>();
+            for (int index = 0; index < scan.Hits.Length; index++)
+            {
+                if (!scan.Hits[index]) { continue; }
+                double cellEast = east + scan.East[index], cellNorth = north + scan.North[index];
+                double cellUp = up - scan.Down[index];
+                long key = Key(cellEast, cellNorth);
+                if (!_cells.TryGetValue(key, out var cell))
+                {
+                    if (_cells.Count >= MaximumCells) { continue; }
+                    cell = new Cell(); _cells.Add(key, cell);
+                }
+                cell.Up = Math.Max(cell.Up, cellUp);
+                cell.SumEast += cellEast; cell.SumNorth += cellNorth; cell.Points++; cell.Misses = 0;
+                cell.Ground = camera.GroundHeightAboveHomeMeters;
+                if (touched.Add(key)) { cell.Hits.Add((number, nowSeconds)); }
+                if (cell.Hits.Count > ConfirmScans * 2) { cell.Hits.RemoveAt(0); }
+            }
+            foreach (long key in touched) { Confirm(key, nowSeconds); }
+            if (!turning) { ClearSeenThrough(scan, east, north, up, touched); }
+            if (number % 50 == 0) { Forget(nowSeconds); }
+            return true;
+        }
+
+        // Distinct recent scans that hit this cell or its 8 neighbours.
+        private void Confirm(long key, double now)
+        {
+            var scans = new HashSet<int>();
+            Unpack(key, out long x, out long y);
+            for (long dx = -1; dx <= 1; dx++)
+            {
+                for (long dy = -1; dy <= 1; dy++)
+                {
+                    if (!_cells.TryGetValue(Pack(x + dx, y + dy), out var near)) { continue; }
+                    foreach (var hit in near.Hits) { if (now - hit.Seconds <= ConfirmSeconds) { scans.Add(hit.Scan); } }
+                }
+            }
+            if (scans.Count >= ConfirmScans) { _cells[key].Confirmed = now; }
+        }
+
+        // The map follows what the camera sees now: a cell that ClearScans scans in a row see through (a ray passes
+        // it, between its ground and top, to a point farther away) and do not hit is gone, like a deer that walked
+        // off. Rays stop 1 m before their point, so the surface they end on is never cleared by its own ray.
+        private void ClearSeenThrough(DepthObstacleScan scan, double east, double north, double up, HashSet<long> hit)
+        {
+            if (_cells.Count == 0) { return; }
+            var passed = new HashSet<long>();
+            for (int index = 0; index < scan.Hits.Length; index++)
+            {
+                double pointNorth = scan.North[index], pointEast = scan.East[index], pointDown = scan.Down[index];
+                if (!GroundProjection.Finite(pointNorth) || !GroundProjection.Finite(pointEast) ||
+                    !GroundProjection.Finite(pointDown)) { continue; }
+                double horizontal = Math.Sqrt(pointNorth * pointNorth + pointEast * pointEast);
+                for (double step = RayStepMeters; step < horizontal - CellMeters; step += RayStepMeters)
+                {
+                    double fraction = step / horizontal;
+                    long key = Key(east + pointEast * fraction, north + pointNorth * fraction);
+                    if (!_cells.TryGetValue(key, out var cell) || hit.Contains(key)) { continue; }
+                    double rayUp = up - pointDown * fraction;
+                    if (rayUp <= cell.Up && rayUp >= cell.Ground) { passed.Add(key); }
+                }
+            }
+            foreach (long key in passed)
+            {
+                if (++_cells[key].Misses >= ClearScans) { _cells.Remove(key); }
+            }
+        }
+
+        // Unconfirmed hits that did not confirm in time; confirmed cells stay for the map.
+        private void Forget(double now)
+        {
+            var old = _cells.Where(pair => double.IsNegativeInfinity(pair.Value.Confirmed) &&
+                (pair.Value.Hits.Count == 0 || now - pair.Value.Hits[pair.Value.Hits.Count - 1].Seconds > ConfirmSeconds))
+                .Select(pair => pair.Key).ToList();
+            foreach (long key in old) { _cells.Remove(key); }
+        }
+
+        // Confirmed obstacle cells (mean hit east, north, up of the highest hit, ground), within the memory time.
+        internal List<double[]> Obstacles(double nowSeconds) => Mapped(nowSeconds).Where(cell => cell[4] == 1).ToList();
+
+        // Every cell ever confirmed, for the map: (mean hit east, north, top, ground, 1 when within the memory time
+        // else 0).
+        internal List<double[]> Mapped(double nowSeconds)
+        {
+            var result = new List<double[]>();
+            foreach (var pair in _cells)
+            {
+                if (double.IsNegativeInfinity(pair.Value.Confirmed)) { continue; }
+                var cell = pair.Value;
+                result.Add(new[] { cell.SumEast / cell.Points, cell.SumNorth / cell.Points, cell.Up, cell.Ground,
+                    nowSeconds - cell.Confirmed <= MemorySeconds ? 1 : 0 });
+            }
+            return result;
+        }
+
+        // Confirmed obstacles near the aircraft as relative (north, east) metres. A cell counts when its top is no
+        // more than below metres under the aircraft: a column taller than the aircraft still blocks it.
+        internal List<double[]> Near(double east, double north, double up, double radius, double below,
+            double nowSeconds)
+        {
+            var near = new List<double[]>();
+            foreach (var cell in _cells.Values)
+            {
+                if (nowSeconds - cell.Confirmed > MemorySeconds || cell.Up < up - below) { continue; }
+                double cellEast = cell.SumEast / cell.Points, cellNorth = cell.SumNorth / cell.Points;
+                if (Math.Abs(cellEast - east) <= radius && Math.Abs(cellNorth - north) <= radius)
+                { near.Add(new[] { cellNorth - north, cellEast - east }); }
+            }
+            return near;
+        }
+
+        // Level (forward, right) metres from the aircraft to the nearest obstacle in each 5-degree bearing bin, nearest
+        // first, for OBSTACLE_DISTANCE_3D. Each point keeps its own bearing. One point per bin covers every direction
+        // and stays under ArduPilot's default OA_DB_QUEUE_SIZE (80): 72 points at most.
+        // debt: up to 72 points per batch, about 15 kB/s at 5 Hz; revisit when depth must run over a telemetry radio;
+        // then send only cells that changed, or fewer batches.
+        internal static List<float[]> Points(List<double[]> near, double aircraftHeadingDegrees, double minimum,
+            double maximum)
+        {
+            var nearest = new Dictionary<int, float[]>();
+            foreach (var cell in near)
+            {
+                double horizontal = Math.Sqrt(cell[0] * cell[0] + cell[1] * cell[1]);
+                if (horizontal > maximum) { continue; }
+                double bearing = Math.Atan2(cell[1], cell[0]) - aircraftHeadingDegrees * Radians;
+                double range = Math.Max(minimum, horizontal);
+                int bin = (int)Math.Round(((bearing / Radians % 360) + 360) % 360 / DepthObstacleScan.SectorDegrees) %
+                    DepthObstacleScan.Sectors;
+                if (nearest.TryGetValue(bin, out var kept) && Range(kept) <= range) { continue; }
+                nearest[bin] = new[] { (float)(range * Math.Cos(bearing)), (float)(range * Math.Sin(bearing)) };
+            }
+            return nearest.Values.OrderBy(Range).ToList();
+        }
+
+        private static double Range(float[] point) => Math.Sqrt(point[0] * point[0] + point[1] * point[1]);
+
+        // A level (forward, right) point as body FRD (forward, right, down) metres at the aircraft's height.
+        // ArduPilot rotates each point by the full attitude and BendyRuler measures margins in 3D, so a point sent
+        // with down = 0 would sit below the path while the aircraft pitches forward.
+        internal static float[] Body(float[] level, BodyAttitude attitude)
+        {
+            double roll = attitude.RollDegrees * Radians, pitch = attitude.PitchDegrees * Radians;
+            double cr = Math.Cos(roll), sr = Math.Sin(roll), cp = Math.Cos(pitch), sp = Math.Sin(pitch);
+            return new[] { (float)(cp * level[0]), (float)(cr * level[1] + sr * sp * level[0]),
+                (float)(-sr * level[1] + cr * sp * level[0]) };
+        }
+
+        // ASCII PLY of every confirmed obstacle cell's mean hit: x east, y north, z up (top), metres from HOME.
+        internal void WritePly(string path, double nowSeconds)
+        {
+            var cells = Mapped(nowSeconds);
+            var text = new StringBuilder();
+            text.Append("ply\nformat ascii 1.0\ncomment NOMAD obstacles, ENU metres from HOME, 1 m cells\n");
+            text.Append("element vertex ").Append(cells.Count).Append('\n');
+            text.Append("property float x\nproperty float y\nproperty float z\nend_header\n");
+            foreach (var cell in cells)
+            {
+                text.Append(cell[0].ToString("0.###", CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(cell[1].ToString("0.###", CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(cell[2].ToString("0.###", CultureInfo.InvariantCulture)).Append('\n');
+            }
+            File.WriteAllText(path, text.ToString());
+        }
+
+        // 1 m cells, +/-1 km: 32 bits per axis.
+        private static long Key(double east, double north) =>
+            Pack((long)Math.Floor(east / CellMeters), (long)Math.Floor(north / CellMeters));
+
+        internal static long Pack(long x, long y) => ((x + (1L << 31)) << 32) | ((y + (1L << 31)) & 0xFFFFFFFFL);
+
+        internal static void Unpack(long key, out long x, out long y)
+        {
+            x = (long)((ulong)key >> 32) - (1L << 31);
+            y = (key & 0xFFFFFFFFL) - (1L << 31);
+        }
+    }
+}

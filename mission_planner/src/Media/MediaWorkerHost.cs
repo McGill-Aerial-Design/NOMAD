@@ -49,6 +49,8 @@ namespace NOMAD.MissionPlanner
             return _current.Control.Call(new MediaMessage { Operation = "stats" }, CancellationToken.None);
         }
         internal static event Action Failed;
+        // Why the last worker stopped, for the operator status and the log.
+        internal static volatile string LastFailure;
         internal static bool CanRecover => Volatile.Read(ref _failures) == 1 && Volatile.Read(ref _shutdown) == 0;
         internal static void RequestStart()
         {
@@ -198,6 +200,8 @@ namespace NOMAD.MissionPlanner
             internal readonly ConcurrentQueue<long> Cancellations = new ConcurrentQueue<long>();
             internal MediaChannel Control;
             internal long ControlStarted;
+            // Each resource's last operation and how long it has run, from the last ping (250 ms).
+            private volatile string _lastPing = "no ping yet";
             private readonly NOMAD.Simulation.OwnedProcessJob _job;
             private int _failed, _disposed, _jobClosed;
             internal bool IsFailed => Volatile.Read(ref _failed) == 2;
@@ -209,6 +213,24 @@ namespace NOMAD.MissionPlanner
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
             }
             internal bool WaitForExit(int milliseconds) => _exited.Wait(milliseconds);
+
+            // The worker's own watchdog exit codes (media_worker Program.Watch), or NOMAD's 2 s call deadline.
+            private string StopReason()
+            {
+                try
+                {
+                    // A broken pipe can arrive just before the exit: give the process a moment to report its code.
+                    if (!Process.WaitForExit(200)) { return "it did not answer within 2 s, so NOMAD stopped it"; }
+                    switch (Process.ExitCode)
+                    {
+                        case 71: return "it lost its Mission Planner process";
+                        case 72: return "a cancel took longer than 2 s";
+                        case 73: return "a depth, detection or tracking call took longer than its time budget";
+                        default: return "it exited with code " + Process.ExitCode;
+                    }
+                }
+                catch (InvalidOperationException) { return "its process is gone"; }
+            }
             private void CloseJob() { if (Interlocked.Exchange(ref _jobClosed, 1) == 0) { _job.Dispose(); } }
 
             private void MonitorExit()
@@ -236,7 +258,7 @@ namespace NOMAD.MissionPlanner
                     {
                         while (Cancellations.TryDequeue(out long resource))
                         { Control.Call(new MediaMessage { Operation = "cancel", Ticks = resource }, CancellationToken.None); }
-                        Control.Call(new MediaMessage { Operation = "ping" }, CancellationToken.None);
+                        _lastPing = Control.Call(new MediaMessage { Operation = "ping" }, CancellationToken.None).Text;
                         Thread.Sleep(250);
                     }
                 }
@@ -255,6 +277,10 @@ namespace NOMAD.MissionPlanner
                 {
                     if (Volatile.Read(ref _shutdown) == 0 && Volatile.Read(ref _failed) == 1)
                     { Interlocked.Increment(ref _failures); handlers = Failed; }
+                }
+                if (handlers != null) {
+                    LastFailure = StopReason();
+                    Log.Error("Media worker stopped: " + LastFailure + ". Last state: " + _lastPing);
                 }
                 if (handlers != null)
                 { foreach (Action handler in handlers.GetInvocationList()) { try { handler(); } catch { } } }

@@ -167,6 +167,16 @@ if ((Get-FileHash -LiteralPath $depthNotice).Hash -ne 'c71d239df91726fc519c6eb72
     throw 'Depth model redistribution notice checksum mismatch.'
 }
 Copy-Item -LiteralPath $depthNotice -Destination $runtime -Force
+# NOMAD's own airframe model (scripts/simulation/train_airframe.py): training does not reproduce its bytes either.
+$airframe = Get-PinnedFile 'airframe_segmenter.onnx' `
+    'https://github.com/McGill-Aerial-Design/NOMAD/releases/download/airframe-model-1/airframe_segmenter.onnx' `
+    'c78587b4ccb096e21e0618c860f60b76c4c1b1659c11878615bd980a4e544b03'
+Copy-Item -LiteralPath $airframe -Destination $runtime -Force
+$airframeNotice = Join-Path $noticesDirectory 'AirframeSegmenter-NOTICES.txt'
+if ((Get-FileHash -LiteralPath $airframeNotice).Hash -ne '38cb2b411047155cf745fb81ee5c6a77e3d2b854cc04c2395a02302af6ab1e73') {
+    throw 'Airframe model notice checksum mismatch.'
+}
+Copy-Item -LiteralPath $airframeNotice -Destination $runtime -Force
 # Re-exporting EfficientTAM does not reproduce the tested graph bytes, so the tested export is a pinned asset.
 $tracker = Get-PinnedFile 'nomad-efficienttam-ti512-1.zip' `
     'https://github.com/McGill-Aerial-Design/NOMAD/releases/download/tracker-model-efficienttam-ti512-1/nomad-efficienttam-ti512-1.zip' `
@@ -184,3 +194,4 @@ Write-Host 'Pinned OpenCvSharp 4.10.0.20241108 tracker inputs and notices verifi
 Write-Host 'Pinned ViTTrack CPU template model and license verified.'
 Write-Host 'Pinned Depth Anything V2 Small fp16 depth model and license verified.'
 Write-Host 'Pinned EfficientTAM Ti512 tracker model asset 1 verified.'
+Write-Host 'Pinned NOMAD airframe model asset 1 verified.'

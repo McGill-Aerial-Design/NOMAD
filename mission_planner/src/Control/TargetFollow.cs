@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
@@ -20,7 +22,8 @@ namespace NOMAD.MissionPlanner
                 standoffMeters, maximumSpeed, gain) || Math.Abs(aircraftLatitude) > 85 || Math.Abs(targetLatitude) > 85 ||
                 standoffMeters < 5 || standoffMeters > 300 || maximumSpeed <= 0 || maximumSpeed > 15 ||
                 gain <= 0 || gain > 2) { return false; }
-            Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude, out double dn, out double de);
+            GroundProjection.Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
+                out double dn, out double de);
             double range = Math.Sqrt(dn * dn + de * de);
             if (range < .5 || range > 1000) { return false; }
             double closing = gain * (range - standoffMeters);
@@ -115,7 +118,8 @@ namespace NOMAD.MissionPlanner
         internal static void AtRange(double fromLatitude, double fromLongitude, double toLatitude, double toLongitude,
             double rangeMeters, out double latitude, out double longitude)
         {
-            Offset(fromLatitude, fromLongitude, toLatitude, toLongitude, out double north, out double east);
+            GroundProjection.Offset(fromLatitude, fromLongitude, toLatitude, toLongitude, out double north,
+                out double east);
             double scale = rangeMeters / Math.Max(1e-6, Math.Sqrt(north * north + east * east));
             latitude = fromLatitude + north * scale / (Radians * EarthRadiusMeters);
             longitude = fromLongitude + east * scale / (Radians * EarthRadiusMeters * Math.Cos(fromLatitude * Radians));
@@ -141,16 +145,9 @@ namespace NOMAD.MissionPlanner
 
         internal static double Range(double fromLatitude, double fromLongitude, double toLatitude, double toLongitude)
         {
-            Offset(fromLatitude, fromLongitude, toLatitude, toLongitude, out double north, out double east);
+            GroundProjection.Offset(fromLatitude, fromLongitude, toLatitude, toLongitude, out double north,
+                out double east);
             return Math.Sqrt(north * north + east * east);
-        }
-
-        internal static void Offset(double fromLatitude, double fromLongitude, double toLatitude, double toLongitude,
-            out double north, out double east)
-        {
-            north = (toLatitude - fromLatitude) * Radians * EarthRadiusMeters;
-            east = GroundProjection.Wrap(toLongitude - fromLongitude) * Radians * EarthRadiusMeters *
-                Math.Cos(fromLatitude * Radians);
         }
 
         private static bool Finite(params double[] values)
@@ -164,7 +161,7 @@ namespace NOMAD.MissionPlanner
     // projection jitter (about 0.5 m) at 30 Hz would read as 15 m/s. A gap or impossible jump restarts it.
     internal sealed class TargetVelocityEstimate
     {
-        private const double EarthRadiusMeters = 6378137, Radians = Math.PI / 180, MaximumSpeed = 25, Smoothing = .3;
+        private const double MaximumSpeed = 25, Smoothing = .3;
         private const double Baseline = .5, Gap = 1.5;
         private double _latitude, _longitude;
         private long _ticks;
@@ -177,9 +174,8 @@ namespace NOMAD.MissionPlanner
             if (seconds >= 0 && seconds < Baseline) { return; }
             if (seconds >= Baseline && seconds <= Gap)
             {
-                double north = (latitude - _latitude) * Radians * EarthRadiusMeters / seconds;
-                double east = GroundProjection.Wrap(longitude - _longitude) * Radians * EarthRadiusMeters *
-                    Math.Cos(latitude * Radians) / seconds;
+                GroundProjection.Offset(_latitude, _longitude, latitude, longitude, out double north, out double east);
+                north /= seconds; east /= seconds;
                 if (Math.Sqrt(north * north + east * east) <= MaximumSpeed)
                 {
                     North += Smoothing * (north - North); East += Smoothing * (east - East);
@@ -222,7 +218,7 @@ namespace NOMAD.MissionPlanner
         // Why the latest depth frame gave no obstacle scan; null after a good scan.
         internal string ObstacleGap { get; set; }
         // Remembered obstacles; null when no map is kept.
-        internal DepthMap Map { get; set; }
+        internal ObstacleMemory Map { get; set; }
 
         internal TargetFollowController(NOMADConfig config) { _config = config; }
 
@@ -333,15 +329,15 @@ namespace NOMAD.MissionPlanner
             double halfView = calibration.HorizontalFovDeg / 2 - ViewMarginDegrees;
             TargetFollowLaw.LimitToView(north, east, camera.HeadingDegrees, halfView, out north, out east);
             string steering = "";
-            if (Map != null && Map.TryLocal(camera.Latitude, camera.Longitude,
+            if (Map != null && Map.TryLocal(camera.Epoch, camera.Latitude, camera.Longitude,
                 camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters, out double mapEast, out double mapNorth,
                 out double mapUp))
             {
                 var near = Map.Near(mapEast, mapNorth, mapUp, TargetFollowLaw.SteerLookaheadMeters + 5,
-                    DepthObstacles.BelowClearanceMeters, DepthObstacles.AboveBandMeters, Seconds(now));
+                    DepthObstacles.BelowClearanceMeters, Seconds(now));
                 if (!TargetFollowLaw.Steer(north, east, near, camera.HeadingDegrees, halfView, out north, out east,
-                    out double turn)) { steering = " (path blocked by a mapped obstacle; holding)"; }
-                else if (turn != 0) { steering = " (steering " + turn.ToString("+0;-0") + " deg around a mapped obstacle)"; }
+                    out double turn)) { steering = " (path blocked by a confirmed obstacle; holding)"; }
+                else if (turn != 0) { steering = " (steering " + turn.ToString("+0;-0") + " deg around a confirmed obstacle)"; }
             }
             Send(target, north, east, _yaw);
             _holding = false;
@@ -351,48 +347,55 @@ namespace NOMAD.MissionPlanner
                 " m/s" + (range < StandoffMeters ? " (closer than standoff; no backward flight)" : "") + steering;
         }
 
-        // Body-frame 5-degree sectors (cm) for ArduPilot proximity (PRX1_TYPE = 2); it expires them after 0.5 s.
-        // MP writes can block on the link; one ordered chain keeps them off the UI thread and never reorders
+        // Obstacle points and setpoints go to ArduPilot (proximity expires after 0.5 s). MP writes can block on the link; one ordered chain keeps them off the UI thread and never reorders
         // a hold behind an older velocity. A failed write is logged; the guided timeout covers lost setpoints.
         private static readonly object SendGate = new object();
         private static System.Threading.Tasks.Task _sends = System.Threading.Tasks.Task.CompletedTask;
 
-        private static void Post(OutputController.NativeTarget target, object message)
+        private static void Post(OutputController.NativeTarget target, params object[] messages)
         {
             lock (SendGate)
             {
                 _sends = _sends.ContinueWith(_ =>
                 {
-                    try { if (target.IsCurrent) { target.Connection.sendPacket(message, target.System, target.Component); } }
+                    try
+                    {
+                        foreach (var message in messages)
+                        {
+                            if (!target.IsCurrent) { return; }
+                            target.Connection.sendPacket(message, target.System, target.Component);
+                        }
+                    }
                     catch (Exception error) { Log.Error("Fly follow send failed: " + error.GetType().Name); }
                 }, System.Threading.Tasks.TaskScheduler.Default);
             }
         }
 
-        internal static void SendObstacles(OutputController.NativeTarget target, ushort[] distances)
+        // Level (forward, right) obstacle points as one OBSTACLE_DISTANCE_3D batch in body FRD at the aircraft's
+        // height. The batch shares time_boot_ms: ArduPilot rebuilds its proximity boundary when the next batch
+        // arrives. No points is one zero point, which ArduPilot discards but still counts as data, so proximity stays
+        // healthy and the aircraft can arm.
+        internal static void SendObstacles(OutputController.NativeTarget target, List<float[]> points,
+            BodyAttitude attitude)
         {
-            if (target == null || !target.IsCurrent || distances == null || distances.Length != 72) { return; }
-            var message = new MAVLink.mavlink_obstacle_distance_t
+            if (target == null || !target.IsCurrent || points == null || (points.Count > 0 && attitude == null))
+            { return; }
+            uint batch = (uint)(Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency);
+            var body = points.Count == 0 ? new List<float[]> { new float[3] } :
+                points.Select(point => ObstacleMemory.Body(point, attitude)).ToList();
+            Post(target, body.Select(point => (object)new MAVLink.mavlink_obstacle_distance_3d_t
             {
-                time_usec = (ulong)(DateTime.UtcNow.Ticks / 10), distances = distances,
-                min_distance = (ushort)(DepthObstacles.MinimumRangeMeters * 100),
-                max_distance = (ushort)(DepthObstacles.MaximumRangeMeters * 100),
-                sensor_type = (byte)MAVLink.MAV_DISTANCE_SENSOR.UNKNOWN, increment = 5,
-                frame = (byte)MAVLink.MAV_FRAME.BODY_FRD,
-            };
-            Post(target, message);
-        }
-
-        private void Send(OutputController.NativeTarget target, double north, double east, double? yawDegrees)
-        {
-            _lastSend = Stopwatch.GetTimestamp();
-            SendVelocity(target, north, east, yawDegrees);
+                time_boot_ms = batch, x = point[0], y = point[1], z = point[2],
+                min_distance = (float)DepthObstacles.MinimumRangeMeters,
+                max_distance = (float)DepthObstacles.MaximumRangeMeters, obstacle_id = ushort.MaxValue,
+                sensor_type = (byte)MAVLink.MAV_DISTANCE_SENSOR.UNKNOWN, frame = (byte)MAVLink.MAV_FRAME.BODY_FRD,
+            }).ToArray());
         }
 
         // One GUIDED velocity setpoint (m/s, north and east; vertical held), with a yaw target or keeping the heading.
-        internal static void SendVelocity(OutputController.NativeTarget target, double north, double east,
-            double? yawDegrees)
+        private void Send(OutputController.NativeTarget target, double north, double east, double? yawDegrees)
         {
+            _lastSend = Stopwatch.GetTimestamp();
             var message = new MAVLink.mavlink_set_position_target_local_ned_t
             {
                 target_system = target.System, target_component = target.Component,
@@ -437,7 +440,7 @@ namespace NOMAD.MissionPlanner
             type == (byte)MAVLink.MAV_TYPE.COAXIAL || type == (byte)MAVLink.MAV_TYPE.HELICOPTER ||
             type == (byte)MAVLink.MAV_TYPE.DODECAROTOR;
 
-        internal static bool TryAircraft(OutputController.NativeTarget target, out double latitude, out double longitude)
+        private static bool TryAircraft(OutputController.NativeTarget target, out double latitude, out double longitude)
         {
             latitude = longitude = 0;
             var packet = Fresh(target, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, MaximumPositionAge);
@@ -449,8 +452,7 @@ namespace NOMAD.MissionPlanner
             return true;
         }
 
-        internal static MAVLink.MAVLinkMessage Fresh(OutputController.NativeTarget target, MAVLink.MAVLINK_MSG_ID id,
-
+        private static MAVLink.MAVLinkMessage Fresh(OutputController.NativeTarget target, MAVLink.MAVLINK_MSG_ID id,
             double maximumAge)
         {
             var packet = target.Connection.MAV?.getPacketLast((uint)id);

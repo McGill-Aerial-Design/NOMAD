@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Threading;
 using NOMAD.MissionPlanner;
 
@@ -81,7 +83,7 @@ internal static partial class VideoLifetimeTests
         var expected = new[] { new PointF(0, -1), new PointF(1, 0), new PointF(0, 1), new PointF(-1, 0) };
         for (int index = 0; index < expected.Length; ++index)
         { Check(Distance(VideoHeadingEstimate.RingPoint(index * 90), expected[index]) < .001, "Heading ring sign error"); }
-        foreach (ushort flags in new ushort[] { 0, 16, 32, 48, 64, 80 })
+        foreach (ushort flags in new ushort[] { 0, 2, 16, 32, 48, 64, 80 })
         {
             var report = new MAVLink.mavlink_gimbal_device_attitude_status_t
             { flags = flags, q = new[] { (float)Math.Sqrt(.5), 0, 0, (float)Math.Sqrt(.5) } };
@@ -98,6 +100,53 @@ internal static partial class VideoLifetimeTests
             new MAVLink.mavlink_gimbal_device_attitude_status_t { q = new float[] { float.NaN, 0, 0, 0 } },
         })
         { Check(!VideoMotionHistory.TryReportedPose(invalid, out _, out _, out _, out _), "Invalid mount report accepted"); }
+
+        // Servo mount angles are relative to the body: a neutral (0, 0, 0) camera tilts and turns with the aircraft.
+        VideoMotionHistory.Compose(new BodyAttitude(15, 10, 30), 0, 0, 0, out double r, out double p, out double h);
+        Check(Math.Abs(r - 15) < .01 && Math.Abs(p - 10) < .01 && Math.Abs(h - 30) < .01,
+            "A neutral servo camera must take the aircraft attitude: " + r + ", " + p + ", " + h);
+        VideoMotionHistory.Compose(new BodyAttitude(0, 10, 0), 0, -30, 0, out r, out p, out h);
+        Check(Math.Abs(p + 20) < .01 && Math.Abs(r) < .01 && Math.Abs(h) < .01,
+            "Servo pitch must add to the aircraft pitch: " + p);
+        // Camera yawed 90° right on an aircraft rolled 20° right: the camera now looks 20° down.
+        VideoMotionHistory.Compose(new BodyAttitude(20, 0, 0), 0, 0, 90, out r, out p, out h);
+        Check(Math.Abs(p + 20) < .01 && Math.Abs(h - 90) < .01, "Body roll must tilt a side-looking camera: " + p);
+        // Joints nest yaw, roll, pitch: a rolled joint swings the pitched-down camera sideways (Z-Y-X would not).
+        VideoMotionHistory.Compose(new BodyAttitude(0, 0, 0), 20, -30, 0, out r, out p, out h);
+        Check(Math.Abs(p + 28.025) < .01 && Math.Abs(h + 11.17) < .01,
+            "Servo joints must compose yaw, then roll, then pitch: " + p + ", " + h);
+    }
+
+    // Gimbal limits and rate for motion history tests: a full travel takes 180 / 60 = 3 s.
+    private static readonly VideoInputProfile MotionProfile = new VideoInputProfile { TrackingMaxRateDegSec = 60 };
+
+    private static void DemandFollowerTiming()
+    {
+        var profile = new VideoInputProfile { PitchMinDeg = -90, PitchMaxDeg = 30, YawMinDeg = -160, YawMaxDeg = 160,
+            TrackingMaxRateDegSec = 20 };
+        long second = Stopwatch.Frequency, t = second;
+        var follower = new VideoMotionHistory.DemandFollower(VideoMotionHistory.DemandFollower.ReportGapSeconds);
+        Check(follower.Step(t, 0, 0, 0, profile) == t + 16 * second,
+            "An unknown gimbal must hold a steady demand only after a full 320-degree travel at 20 deg/s");
+        for (int report = 1; report <= 32; report++) { follower.Step(t + report * second / 2, 0, 0, 0, profile); }
+        t += 16 * second + second / 2;
+        long reached = follower.Step(t, 0, 0, 90, profile);
+        Check(Math.Abs(reached - (t + (long)(89.0 / 20 * second))) <= 1,
+            "A 90-degree yaw jump must hold only after (90 - 1) / 20 s: " + (reached - t) / (double)second);
+        for (int report = 0; report < 10; report++) { t += second / 2; follower.Step(t, 0, 0, 90, profile); }
+        t += second / 2;
+        Check(follower.Step(t, 0, 0, 91, profile) == t, "A demand step within the tracking rate must hold at once");
+        for (int step = 1; step <= 20; step++)
+        {
+            t += second / 20;
+            Check(follower.Step(t, 0, 0, 91 + step, profile) == t, "A ramp at the tracking rate must keep holding");
+        }
+        t += 2 * second;
+        Check(follower.Step(t, 0, 0, 111, profile) == t + 16 * second,
+            "After a gap in the demand reports the gimbal position must be unknown again");
+        t += 16 * second;
+        Check(follower.Step(t, 0, 0, 111, profile) == t + 16 * second,
+            "An unknown gimbal must not count unreported time as a steady demand");
     }
 
     private static void NativeMotionHistory()
@@ -105,45 +154,48 @@ internal static partial class VideoLifetimeTests
         using (var peer = new TrackingPeer())
         using (var history = new VideoMotionHistory(peer.Config))
         {
+            UseServoGimbal(peer, new VideoInputProfile { Name = "Servo camera", Url = "udp://@:5600",
+                TrackingCalibrated = true });
             GimbalController.SetTargetAngles(-45, 0);
             peer.MotionPosition(45, 0, 200, 100); peer.Pump(30);
-            history.Capture(Stopwatch.GetTimestamp());
+            history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
             Check(history.Heading == null, "An unsent UI target became a camera pose");
             var command = GimbalController.RequestTrackingTargetAsync(-45, 90, OutputController.Generation,
                 GimbalController.ManualRevision, () => true);
             peer.Until(() => command.IsCompleted, "submitted motion estimate");
             Check(command.Result.Submitted && GimbalController.LastSubmittedPose != null,
                 "Successful target did not publish submission metadata");
-            long firstTicks = Stopwatch.GetTimestamp(); history.Capture(firstTicks);
+            long firstTicks = Stopwatch.GetTimestamp(); history.Capture(firstTicks, MotionProfile);
             Check(history.Heading != null && Math.Abs(history.Heading.RelativeDegrees + 90) < .01,
                 "Camera-right target did not place aircraft marker left");
             Check(!history.TryEstimate(firstTicks, 0, out _), "A newly submitted target was called settled");
-            peer.Pump(600); peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
-            long before = Stopwatch.GetTimestamp(); history.Capture(before);
+            peer.Pump(3100); peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
+            long before = Stopwatch.GetTimestamp(); history.Capture(before, MotionProfile);
             Check(history.TryEstimate(before, 0, out var estimate), "Fresh settled native estimate was unavailable");
             var previousSnapshot = history.Snapshot(before, 0);
-            Check(previousSnapshot.IsCurrent && previousSnapshot.Ground != null, "A current native snapshot was invalid");
+            Check(previousSnapshot.IsCurrent && previousSnapshot.Camera != null, "A current native snapshot was invalid");
             Check(!history.TryEstimate(before, 100, out _), "A large telemetry gap manufactured bracketing history");
             var epoch = estimate.Epoch;
             DelayedNativePosition(peer, history);
             peer.StreamAttitude = true;
             peer.MotionPosition(45.0001, 0, 200, 101); peer.Pump(20);
-            history.Capture(Stopwatch.GetTimestamp());
+            history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
             Check(!ReferenceEquals(epoch, history.Epoch) && !previousSnapshot.IsCurrent,
                 "HOME height change did not invalidate anchors and published snapshots");
             command = GimbalController.RequestTrackingTargetAsync(-30, -90, OutputController.Generation,
                 GimbalController.ManualRevision, () => true);
             peer.Until(() => command.IsCompleted, "changed pose step");
-            long after = Stopwatch.GetTimestamp(); history.Capture(after);
+            long after = Stopwatch.GetTimestamp(); history.Capture(after, MotionProfile);
             Check(history.Heading != null && Math.Abs(history.Heading.RelativeDegrees - 90) < .01 &&
                 !history.TryEstimate(after, 0, out _), "A submitted pose step was blended or called settled");
             peer.MotionPosition(45, 0, 200, 101, fix: 2); peer.Pump(20);
-            after = Stopwatch.GetTimestamp(); history.Capture(after);
-            Check(history.Heading != null && !history.TryEstimate(after, 0, out _),
-                "GPS loss removed the independent heading or retained a ground estimate");
+            after = Stopwatch.GetTimestamp(); history.Capture(after, MotionProfile);
+            bool placed = history.TryEstimate(after, 0, out _);
+            Check(history.Heading != null && !placed, "GPS loss removed the independent heading or retained a " +
+                "ground estimate: heading=" + history.Heading?.RelativeDegrees + " placed=" + placed);
             previousSnapshot = history.Snapshot(after, 0);
             peer.StreamAttitude = false; Thread.Sleep(550);
-            history.Capture(Stopwatch.GetTimestamp());
+            history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
             Check(history.Heading == null && !history.TryEstimate(Stopwatch.GetTimestamp(), 0, out _),
                 "Stale attitude retained heading or a ground hint");
             GimbalController.InvalidateInput();
@@ -151,6 +203,14 @@ internal static partial class VideoLifetimeTests
             OutputController.Initialize(new NOMADConfig { AircraftName = "Changed motion binding" });
             Check(!previousSnapshot.IsCurrent, "A different output profile retained an old heading snapshot");
         }
+    }
+
+    // A gimbal on NOMAD servo outputs has no feedback: NOMAD's own command is its pose.
+    private static void UseServoGimbal(TrackingPeer peer, VideoInputProfile input)
+    {
+        input.ServoGimbalAxes = new List<ServoGimbalAxis> { PitchServo(), new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } };
+        peer.Config.VideoInputs.Add(input); peer.Config.SelectedVideoInputName = input.Name;
+        GimbalController.ApplyProfile(peer.Config);
     }
 
     private static void DelayedNativePosition(TrackingPeer peer, VideoMotionHistory history)
@@ -202,7 +262,7 @@ internal static partial class VideoLifetimeTests
             AttitudeUtc = peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE).rxtime,
             CaptureTicks = Stopwatch.GetTimestamp(), CaptureUtc = DateTime.UtcNow,
         };
-        history.Capture(result.CaptureTicks);
+        history.Capture(result.CaptureTicks, MotionProfile);
         result.CaptureMilliseconds = (Stopwatch.GetTimestamp() - result.CaptureTicks) * 1000.0 / Stopwatch.Frequency;
         return result;
     }
@@ -224,50 +284,83 @@ internal static partial class VideoLifetimeTests
             peer.Connection.MAV.param["MNT2_TYPE"] = new MAVLink.MAVLinkParam("MNT2_TYPE", 1,
                 MAVLink.MAV_PARAM_TYPE.INT8, null);
             peer.MotionPosition(45, 0, 200, 100); peer.MotionMount(1); peer.Pump(20);
-            history.Capture(Stopwatch.GetTimestamp());
+            history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
             Check(history.Heading == null, "MNT2-only aircraft accepted a secondary device1 report");
             peer.MotionMount(2); peer.Pump(20);
-            long ticks = Stopwatch.GetTimestamp(); history.Capture(ticks);
+            long ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
             Check(history.Heading != null && Math.Abs(history.Heading.RelativeDegrees + 30) < .01 &&
                 !history.TryEstimate(ticks, 0, out _), "Primary2 report did not supply heading alone");
             object epoch = history.Epoch;
-            peer.MotionMount(1); peer.Pump(20); history.Capture(Stopwatch.GetTimestamp());
+            peer.MotionMount(1); peer.Pump(20); history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
             Check(history.Heading == null && ReferenceEquals(epoch, history.Epoch),
                 "Secondary report retained heading or changed ground reference");
-            peer.MotionMount(2, 202); peer.Pump(20); history.Capture(Stopwatch.GetTimestamp());
+            peer.MotionMount(2, 202); peer.Pump(20); history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
             Check(history.Heading == null, "Wrong aircraft supplied a primary mount heading");
-            var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
-                GimbalController.ManualRevision, () => true);
-            peer.Until(() => command.IsCompleted, "held ground target");
-            Check(command.Result.Submitted, "Held ground target was not submitted");
+            Check(peer.IntervalRequests.Contains(((int)MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS,
+                VideoMotionHistory.GimbalReportMicroseconds)), "NOMAD did not ask for 20 Hz gimbal attitude reports");
+            Func<int> reportRequests = () => peer.IntervalRequests.Count(request => request.Message ==
+                (int)MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS);
+            peer.Attitude(0, boot: 5000); peer.MotionMount(2); peer.Pump(20);
+            using (var other = new VideoMotionHistory(peer.Config))
+            {
+                // A second video session on the same link must not send its own request through MP's command port.
+                other.Capture(Stopwatch.GetTimestamp(), MotionProfile); peer.Pump(200);
+                Check(reportRequests() == 1, "Two video sessions each asked for gimbal attitude reports on one link");
+            }
+            // The autopilot restarts while no session captures: the next session must ask again.
+            peer.Attitude(0, boot: 1); peer.MotionMount(2); peer.Pump(20);
+            using (var later = new VideoMotionHistory(peer.Config))
+            {
+                later.Capture(Stopwatch.GetTimestamp(), MotionProfile); peer.Pump(200);
+                Check(reportRequests() == 2, "A session after an autopilot restart did not ask for gimbal reports");
+            }
             peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HOME_POSITION).rxtime =
                 DateTime.UtcNow.AddMinutes(-10);
-            peer.Pump(2100); peer.Heartbeat(4);
+            peer.Pump(3100); peer.Heartbeat(4);
             peer.MotionPosition(45, 0, 200, 100, sendHome: false); peer.MotionMount(2); peer.Pump(20);
-            ticks = Stopwatch.GetTimestamp(); history.Capture(ticks);
-            Check(history.TryEstimate(ticks, 0, out var estimate) && Math.Abs(estimate.HeadingDegrees) < .01 &&
-                estimate.Source.Contains("held") && history.Heading != null &&
-                Math.Abs(history.Heading.RelativeDegrees + 30) < .01 && ReferenceEquals(epoch, history.Epoch),
-                "Cached HOME/held target expired, or reported pitch/yaw contaminated ground pose");
+            ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
+            // The servo report is a demand seen again after a gap: the gimbal may still be moving to it.
+            string gap = history.Snapshot(ticks, 0).CameraGap;
+            Check(!history.TryEstimate(ticks, 0, out _) && gap == "the gimbal is still moving to its target" &&
+                history.Heading != null && Math.Abs(history.Heading.RelativeDegrees + 30) < .01 &&
+                ReferenceEquals(epoch, history.Epoch),
+                "A servo demand after a report gap placed the camera, or cached HOME expired: gap=" + gap +
+                " heading=" + history.Heading?.RelativeDegrees + " epoch=" + ReferenceEquals(epoch, history.Epoch));
+            // A mount without a fresh report has no pose: NOMAD never uses its own command for it.
+            var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
+                GimbalController.ManualRevision, () => true);
+            peer.Until(() => command.IsCompleted, "mount target");
             peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS).rxtime =
                 DateTime.UtcNow.AddSeconds(-1);
-            history.Capture(Stopwatch.GetTimestamp());
-            Check(history.Heading != null && Math.Abs(history.Heading.RelativeDegrees) < .01 &&
-                ReferenceEquals(epoch, history.Epoch), "Heading report fallback changed the ground reference");
-            peer.MotionPosition(45, 0, 200, 150, sendHome: false); peer.Pump(20);
-            ticks = Stopwatch.GetTimestamp(); history.Capture(ticks);
+            ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
+            gap = history.Snapshot(ticks, 0).CameraGap;
+            Check(command.Result.Submitted && !history.TryEstimate(ticks, 0, out _) && history.Heading == null &&
+                gap.StartsWith("no gimbal attitude report from the autopilot"),
+                "A mount with a stale report used another pose: gap=" + gap);
+            // Steady reports for one full travel make the demand a known pose again.
+            for (int report = 0; report < 33; report++)
+            {
+                peer.MotionPosition(45, 0, 200, 100, sendHome: false); peer.MotionMount(2); peer.Pump(100);
+                history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
+            }
+            ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
+            Check(history.TryEstimate(ticks, 0, out var estimate) && estimate.Source.Contains("report") &&
+                ReferenceEquals(epoch, history.Epoch),
+                "A steady mount report did not give a pose: " + history.Snapshot(ticks, 0).CameraGap);
+            peer.MotionPosition(45, 0, 200, 150, sendHome: false); peer.MotionMount(2); peer.Pump(20);
+            ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
             Check(!history.TryEstimate(ticks, 0, out _), "Inconsistent HOME/MSL/relative altitude was accepted");
-            peer.MotionPosition(45, 0, 200, 101); peer.Pump(20);
-            ticks = Stopwatch.GetTimestamp(); history.Capture(ticks);
+            peer.MotionPosition(45, 0, 200, 101); peer.MotionMount(2); peer.Pump(20);
+            ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
             Check(history.TryEstimate(ticks, 0, out _) && !ReferenceEquals(epoch, history.Epoch),
                 "Changed valid HOME did not replace the ground reference");
             peer.StreamAttitude = false;
             peer.Attitude(0, boot: 100); peer.MotionPosition(45, 0, 200, 101, boot: 100); peer.Pump(20);
-            history.Capture(Stopwatch.GetTimestamp()); epoch = history.Epoch;
+            history.Capture(Stopwatch.GetTimestamp(), MotionProfile); epoch = history.Epoch;
             peer.Attitude(0, boot: 1); peer.MotionPosition(45, 0, 200, 101, sendHome: false); peer.Pump(20);
-            ticks = Stopwatch.GetTimestamp(); history.Capture(ticks);
+            ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
             Check(!history.TryEstimate(ticks, 0, out _) && !ReferenceEquals(epoch, history.Epoch),
-                "Reboot reused old HOME and pre-reboot submitted pose");
+                "Reboot reused old HOME and pre-reboot pose");
         }
     }
 }

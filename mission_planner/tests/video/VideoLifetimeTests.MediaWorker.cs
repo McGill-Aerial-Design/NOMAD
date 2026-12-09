@@ -119,6 +119,65 @@ internal static partial class VideoLifetimeTests
         typeof(MediaWorkerHost).GetField("_current", System.Reflection.BindingFlags.Static |
             System.Reflection.BindingFlags.NonPublic).GetValue(null);
 
+    // Windows suspends Mission Planner while it writes a crash report dump (3 s seen live). The worker must outlive
+    // a suspended parent: it exits only when the parent process ends.
+    private static void MediaWorkerSuspendedParent()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-suspend-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+        try
+        {
+            MediaWorkerHost.RequestStart();
+            using (var detector = new MediaWorkerDetector("fixture:ok", CancellationToken.None))
+            {
+                var worker = CurrentMediaWorker();
+                long epoch = MediaWorkerHost.WorkerEpoch;
+                string suspend = "$n = Add-Type -Name N -Namespace S -PassThru -MemberDefinition '" +
+                    "[DllImport(\"ntdll.dll\")] public static extern int NtSuspendProcess(IntPtr h); " +
+                    "[DllImport(\"ntdll.dll\")] public static extern int NtResumeProcess(IntPtr h);'; " +
+                    "$p = Get-Process -Id " + Process.GetCurrentProcess().Id + "; " +
+                    "$s = $n::NtSuspendProcess($p.Handle); Start-Sleep -Milliseconds 3000; " +
+                    "$r = $n::NtResumeProcess($p.Handle); exit $(if ($s -eq 0 -and $r -eq 0) { 0 } else { 1 })";
+                long gap = 0, last = Stopwatch.GetTimestamp();
+                using (var stop = new ManualResetEventSlim())
+                {
+                    var ticker = Task.Factory.StartNew(() =>
+                    {
+                        while (!stop.Wait(20))
+                        {
+                            long now = Stopwatch.GetTimestamp();
+                            gap = Math.Max(gap, now - last); last = now;
+                        }
+                    }, TaskCreationOptions.LongRunning);
+                    var start = new ProcessStartInfo("powershell.exe",
+                        "-NoProfile -NonInteractive -Command \"" + suspend.Replace("\"", "\\\"") + "\"")
+                    { UseShellExecute = false, CreateNoWindow = true };
+                    using (var helper = Process.Start(start))
+                    {
+                        Check(helper.WaitForExit(60000) && helper.ExitCode == 0, "The parent suspension helper failed");
+                    }
+                    stop.Set(); Wait(ticker, "suspension gap ticker");
+                }
+                Check(gap / (double)Stopwatch.Frequency > 2.5,
+                    "The parent was not suspended for 2.5 s: longest gap " + gap / (double)Stopwatch.Frequency + " s");
+                Thread.Sleep(500);
+                Check(!worker.Process.HasExited && !worker.IsFailed && MediaWorkerHost.WorkerEpoch == epoch,
+                    "A 3 s parent suspension stopped the media worker: " + MediaWorkerHost.LastFailure);
+                using (var image = new Bitmap(64, 48))
+                { Check(detector.Detect(image, CancellationToken.None).Count == 0,
+                    "The media worker did not answer after the parent resumed"); }
+            }
+        }
+        finally
+        {
+            try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "suspension fixture worker exit"); }
+            finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+            MediaWorkerHost.RequestStart();
+            Directory.Delete(directory, true);
+        }
+    }
+
     private static void MediaWorkerShutdownHandles()
     {
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-handles-" + Guid.NewGuid().ToString("N"));
@@ -243,6 +302,8 @@ internal static partial class VideoLifetimeTests
                 MediaWorkerHost.CrashFixture();
                 WaitMedia(() => session.State == VideoState.Stopped && second.State == VideoState.Stopped,
                     "second fault reaches stopped state");
+                Check(MediaWorkerHost.LastFailure == "it exited with code 74",
+                    "A worker exit did not record its exit code: " + MediaWorkerHost.LastFailure);
                 Thread.Sleep(400);
                 Check(MediaWorkerHost.WorkerEpoch == replacement && !MediaWorkerHost.CanRecover,
                     "Second fault restarted the worker without operator retry");

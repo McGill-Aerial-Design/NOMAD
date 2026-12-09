@@ -13,6 +13,20 @@ from pathlib import Path
 
 from build_manifest import verify
 
+AIRFRAME_LABEL = 50
+# Obstacle evaluation (tier 2): plain trunks at known range and bearing, one semantic label each. The natural scene's
+# car and barrels get IGNORE_LABEL: partly below NOMAD's height band, so neither a hit nor a miss is wrong there.
+OBSTACLE_HEIGHT_M, IGNORE_LABEL = 8, 40
+OBSTACLES = (
+    (51, 6, -3, 0.3),
+    (52, 18, -6, 0.4),
+    (53, 28, 2, 0.5),
+    (54, -2, 10, 0.4),
+    (55, 4, 22, 0.3),
+    (56, -8, 16, 0.5),
+)
+IGNORED = (("car", 14, 3, 2.2), ("barrel_a", 9, 1, 0.3), ("barrel_b", 10, 1.5, 0.3))
+
 
 def texture(path, seed=173):
     size = 1024
@@ -50,6 +64,9 @@ def create(
     object_motion=None,
     encoder_kbps=800,
     cpu_only=False,
+    airframe_pose=None,
+    obstacles=False,
+    horizontal_fov=90,
 ):
     if type(physics_hz) is not int or physics_hz not in (400, 1000):
         raise ValueError("physics_hz must be 400 or 1000")
@@ -98,7 +115,7 @@ def create(
     camera = ET.parse(camera_path)
     sensor = camera.getroot().find(".//sensor[@name='camera']")
     ET.SubElement(sensor, "topic").text = "/nomad/rgb"
-    sensor.find("camera/horizontal_fov").text = str(math.pi / 2)
+    sensor.find("camera/horizontal_fov").text = str(math.radians(horizontal_fov))
     ET.SubElement(sensor.find("camera/image"), "format").text = "R8G8B8"
     for plugin in list(sensor.findall("plugin")):
         if plugin.get("name") == "CameraZoomPlugin":
@@ -190,8 +207,10 @@ def create(
         ground = world.find(".//model[@name='ground']/link")
         template = ground.find("visual")
         ground.remove(template)
-        for x in range(-2, 3):
-            for y in range(-2, 3):
+        # Obstacle runs fly low: extend the ground so rays down to about 2 degrees below the horizon still hit it.
+        span = 6 if obstacles else 2
+        for x in range(-span, span + 1):
+            for y in range(-span, span + 1):
                 tile = ET.fromstring(ET.tostring(template))
                 tile.set("name", f"natural_{x}_{y}")
                 ET.SubElement(tile, "pose").text = f"{x * 15} {y * 15} 0 0 0 0"
@@ -227,6 +246,46 @@ def create(
         board.find(".//emissive_map").text = (run / "board.png").resolve().as_posix()
         world.find("world").append(board)
         plane_normal, plane_point = (-math.sqrt(0.5), 0, math.sqrt(0.5)), (8.485281, 0, 3.514719)
+    if airframe_pose:
+        # Airframe evaluation: the fixed aircraft at a chosen pose, its own pixels labelled AIRFRAME_LABEL.
+        from object_motion import add_semantic_camera, label
+
+        if len(airframe_pose) != 6:
+            raise ValueError("airframe_pose needs x y z roll pitch yaw")
+        world.find("world/include[name='iris']/pose").text = " ".join(map(str, airframe_pose))
+        # The Label system labels only a model's own links, so each included part (body, gimbal) gets its own.
+        for part in iris.getroot().find("model").findall("include"):
+            label(part, AIRFRAME_LABEL)
+        test_system = iris.getroot().find(".//plugin[@name='NomadTestSystem']")
+        ET.SubElement(test_system, "semantic").text = "true"
+        # The two-heading airframe learning turns the aircraft between its sweeps: the body may only yaw, and the
+        # test system holds or turns it on request (airframe-turn.request).
+        hold = iris.getroot().find("model/joint[@name='body_fixed_to_world']")
+        hold.set("type", "revolute")
+        ET.SubElement(ET.SubElement(hold, "axis"), "xyz").text = "0 0 1"
+        ET.SubElement(test_system, "airframe_turn").text = "true"
+        add_semantic_camera(camera.getroot())
+        # The fixed aircraft needs no gimbal contacts; with them the camera pitched 45 degrees up jams against the
+        # airframe and stops following the servo (seen at the full sweep), which is not a NOMAD error.
+        for link in camera.getroot().iter("link"):
+            for collision in link.findall("collision"):
+                link.remove(collision)
+        iris.write(iris_path, encoding="utf-8", xml_declaration=True)
+        camera.write(camera_path, encoding="utf-8", xml_declaration=True)
+    if obstacles:
+        from wildlife import _shape, _static
+
+        if not airframe_pose or scene != "natural":
+            raise ValueError("Obstacle evaluation needs the natural scene and an airframe pose")
+        for value, x, y, radius in OBSTACLES:
+            name = f"obstacle_{value}"
+            link = _static(world.find("world"), name, f"{x} {y} 0 0 0 0")
+            trunk = {"radius": str(radius), "length": str(OBSTACLE_HEIGHT_M)}
+            _shape(link, "trunk", f"0 0 {OBSTACLE_HEIGHT_M / 2} 0 0 0", ("cylinder", trunk), "0.35 0.24 0.14")
+            label(world.find(f"world/model[@name='{name}']"), value)
+        for include in world.find("world").findall("include"):
+            if include.findtext("name") in [name for name, *_ in IGNORED]:
+                label(include, IGNORE_LABEL)
     motion_info = None
     if object_motion:
         from object_motion import configure, disable_gravity
@@ -281,6 +340,15 @@ def create(
                     "use_cuda": bool(object_motion) and not cpu_only,
                 },
                 "body_fixed": not bool(object_motion),
+                "airframe": {"pose": list(airframe_pose), "label": AIRFRAME_LABEL} if airframe_pose else None,
+                "obstacles": {
+                    "height_m": OBSTACLE_HEIGHT_M,
+                    "ignore_label": IGNORE_LABEL,
+                    "items": [dict(label=v, x=x, y=y, radius=r) for v, x, y, r in OBSTACLES],
+                    "ignored": [dict(name=n, x=x, y=y, radius=r) for n, x, y, r in IGNORED],
+                }
+                if obstacles
+                else None,
                 "plant_delay_ms": 100,
                 "plant_lag_ms": 80,
                 "files": {str(file.relative_to(run)): hashlib.sha256(file.read_bytes()).hexdigest() for file in files},

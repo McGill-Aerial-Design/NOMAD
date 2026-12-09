@@ -16,6 +16,25 @@ def disable_gravity(model):
         gravity.text = "false"
 
 
+def label(element, value):
+    """Semantic label for every visual under element (Gazebo Label system)."""
+    plugin = ET.SubElement(element, "plugin", filename="gz-sim-label-system", name="gz::sim::systems::Label")
+    ET.SubElement(plugin, "label").text = str(value)
+
+
+def add_semantic_camera(camera):
+    """A semantic segmentation twin of the gimbal camera, same pose and intrinsics: the per-frame pixel oracle."""
+    sensor = camera.find(".//sensor[@name='camera']")
+    semantic = ET.fromstring(ET.tostring(sensor))
+    semantic.set("name", "oracle_semantic")
+    semantic.set("type", "segmentation")
+    semantic.find("topic").text = "/nomad/oracle/semantic"
+    ET.SubElement(semantic.find("camera"), "segmentation_type").text = "semantic"
+    for plugin in list(semantic.findall("plugin")):
+        semantic.remove(plugin)
+    camera.find(".//link[@name='pitch_link']").append(semantic)
+
+
 def configure(world, aircraft, camera, run, motion):
     from prepare_assets import assets_for, digest
     from task1_world import mesh_visual, tag
@@ -32,10 +51,6 @@ def configure(world, aircraft, camera, run, motion):
     if not asset.is_file() or asset.stat().st_size != site["deer"]["bytes"] or digest(asset) != site["deer"]["sha256"]:
         raise ValueError("Pinned deer fixture missing/changed; run python3 scripts/simulation/prepare_assets.py deer")
     scale = site["deer"]["proxy_length_m"] / site["deer"]["source_length_m"]
-
-    def label(element, value):
-        plugin = ET.SubElement(element, "plugin", filename="gz-sim-label-system", name="gz::sim::systems::Label")
-        ET.SubElement(plugin, "label").text = str(value)
 
     for name, position, identity in (("selected_deer", "0 0 .015 0 0 0", 10), ("other_deer", "6 8 .015 0 0 1", 20)):
         model = ET.SubElement(world, "model", name=name)
@@ -87,14 +102,7 @@ def configure(world, aircraft, camera, run, motion):
     if cuda is None:
         cuda = ET.SubElement(encoder, "use_cuda")
     cuda.text = "false" if motion.get("cpu_only") else "true"
-    semantic = ET.fromstring(ET.tostring(sensor))
-    semantic.set("name", "oracle_semantic")
-    semantic.set("type", "segmentation")
-    semantic.find("topic").text = "/nomad/oracle/semantic"
-    ET.SubElement(semantic.find("camera"), "segmentation_type").text = "semantic"
-    for plugin in list(semantic.findall("plugin")):
-        semantic.remove(plugin)
-    camera.find(".//link[@name='pitch_link']").append(semantic)
+    add_semantic_camera(camera)
     radius = math.hypot(*start[:2])
     pitch = -math.atan2(altitude - 0.65, radius)
     focal = width / (2 * math.tan(1))

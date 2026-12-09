@@ -60,7 +60,7 @@ internal static partial class VideoLifetimeTests
 
         // Nearer than the 1 m reporting minimum is reported at the minimum, never as clear.
         var touching = (float[])ground.Clone();
-        touching[2 * DepthColumns + 16] = (float)(2.0 / .5 + .1);
+        foreach (int row in new[] { 2, 3 }) { touching[row * DepthColumns + 16] = (float)(2.0 / .5 + .1); }
         Check(DepthObstacles.TryScan(touching, DepthColumns, DepthRows, image, calibration, camera, 90, out var near) &&
             near.DistancesCm[0] == 100, "A 0.5 m obstacle must read 1 m, was " + near?.DistancesCm[0]);
 
@@ -98,6 +98,36 @@ internal static partial class VideoLifetimeTests
             out _), "Wrong grid size must be refused");
         Check(!DepthObstacles.TryScan(ground, DepthColumns, DepthRows, image, calibration, camera, double.NaN, out _),
             "Non-finite aircraft heading must be refused");
+        Check(clear.Ground.Count(cell => cell) >= clear.GroundCells && !clear.Hits.Any(cell => cell),
+            "Flat ground must read as ground cells and give no hit");
+
+        // Sky: the model puts the sky farther than any ground, but its depth is not linear in the true disparity.
+        // Here it reads disparity as (1 / depth)^1.5: the linear ground fit then has a low shift, and the sky's small
+        // disparity becomes a depth within 40 m. Without the far-ground gate the horizon band is an obstacle.
+        var sky = GroundDisparity(calibration, image, low10);
+        var random = new Random(7);
+        int open = 0;
+        for (int index = 0; index < sky.Length; index++)
+        {
+            if (sky[index] == .1f) { sky[index] = (float)(.1 + random.NextDouble() * .002); open++; }
+            else { sky[index] = (float)(.1 + 2 * Math.Pow((sky[index] - .1) / 2, 1.5)); }
+        }
+        Check(open >= 8, "The sky test needs cells above the horizon");
+        Check(DepthObstacles.TryScan(sky, DepthColumns, DepthRows, image, calibration, low10, 90,
+            out var skyScan) && !skyScan.Hits.Any(cell => cell) && double.IsNaN(skyScan.North[0]) &&
+            skyScan.DistancesCm.All(value => value == DepthObstacleScan.NoObstacle),
+            "Sky above the horizon was reported as an obstacle: " + skyScan?.NearestMeters);
+        // A wall 25 m ahead fills the whole sky band, so no sky shows: it is still an obstacle.
+        var wall = GroundDisparity(calibration, image, low10);
+        for (int index = 0; index < wall.Length; index++) { if (wall[index] == .1f) { wall[index] = (float)(2.0 / 25 + .1); } }
+        Check(DepthObstacles.TryScan(wall, DepthColumns, DepthRows, image, calibration, low10, 90, out var wallScan) &&
+            wallScan.Hits.Count(cell => cell) >= 8 && wallScan.DistancesCm[0] < 3000,
+            "A wall that fills the sky band must be an obstacle, nearest " + wallScan?.NearestMeters);
+        // One near cell alone is depth noise; the two-cell pole above is still found.
+        var speck = (float[])ground.Clone();
+        speck[3 * DepthColumns + 16] = (float)(2.0 / 20 + .1);
+        Check(DepthObstacles.TryScan(speck, DepthColumns, DepthRows, image, calibration, camera, 90, out var speckScan) &&
+            !speckScan.Hits.Any(cell => cell), "A single near depth cell must not be a hit");
     }
 
     // Gazebo iris: the gimbal camera hangs 0.17 m below and 0.03 m ahead of the body centre; the front propellers
@@ -105,15 +135,20 @@ internal static partial class VideoLifetimeTests
     // looks ahead; nose-down forward flight tilts the propellers into the top corners of the image.
     private static void AirframeMaskGeometry()
     {
-        var body = new BodyAttitude(0, 0, 0);
-        AirframeMask.ToBody(1, 0, 0, body, out double azimuth, out double elevation);
-        Check(Math.Abs(azimuth) < 1e-9 && Math.Abs(elevation) < 1e-9, "A level ray along the nose must be (0, 0)");
-        AirframeMask.ToBody(0, 1, 0, new BodyAttitude(0, 0, 90), out azimuth, out _);
-        Check(Math.Abs(azimuth) < 1e-9, "East with the nose east must be straight ahead");
-        AirframeMask.ToBody(1, 0, 0, new BodyAttitude(0, -20, 0), out _, out elevation);
-        Check(Math.Abs(elevation - 20) < 1e-9, "Nose 20 degrees down must lift the level ray to +20 in the body");
-        AirframeMask.ToBody(0, 1, 0, new BodyAttitude(30, 0, 0), out _, out elevation);
-        Check(Math.Abs(elevation - 30) < 1e-9, "Right wing down 30 degrees must put the level right ray 30 above");
+        var image = new Size(640, 360);
+        var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
+        // Body direction of the image centre, for a level camera at this heading.
+        Action<double, BodyAttitude, double, double, string> centreAt = (heading, body, azimuth, elevation, message) =>
+        {
+            var camera = new GroundCameraEstimate(new object(), 45, 0, 112, 100, 0, 0, heading, 1, "test");
+            new AirframeView(image, calibration, camera, body).Direction(.5, .5, out double seenAzimuth, out double seenElevation);
+            Check(Math.Abs(seenElevation - elevation) < 1e-9 &&
+                (double.IsNaN(azimuth) || Math.Abs(seenAzimuth - azimuth) < 1e-9), message);
+        };
+        centreAt(0, new BodyAttitude(0, 0, 0), 0, 0, "A level ray along the nose must be (0, 0)");
+        centreAt(90, new BodyAttitude(0, 0, 90), 0, 0, "East with the nose east must be straight ahead");
+        centreAt(0, new BodyAttitude(0, -20, 0), 0, 20, "Nose 20 degrees down must lift the level ray to +20 in the body");
+        centreAt(90, new BodyAttitude(30, 0, 0), double.NaN, 30, "Right wing down 30 degrees must put the level right ray 30 above");
 
         // Painted as the operator would: strokes across each front propeller disk, in body directions.
         var mask = new AirframeMask();
@@ -132,15 +167,13 @@ internal static partial class VideoLifetimeTests
         Check(AirframeMask.Decode(mask.Encode()).Encode() == mask.Encode() && new AirframeMask().Encode() == "" &&
             AirframeMask.Decode("").IsEmpty, "The mask must survive the profile text round trip");
         bool damaged = false;
-        try { AirframeMask.Decode("v2:AAAA"); } catch (FormatException) { damaged = true; }
+        try { AirframeMask.Decode("v3:AAAA"); } catch (FormatException) { damaged = true; }
         Check(damaged, "A damaged mask text must be refused");
 
-        var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
-        var image = new Size(640, 360);
         // Camera 12 m above flat HOME-level ground, held 10° down (horizon lock), looking north.
         var camera = new GroundCameraEstimate(new object(), 45, 0, 112, 100, -10, 0, 0, 1, "test");
-        var level = mask.Cells(DepthColumns, DepthRows, image, calibration, camera, new BodyAttitude(0, 0, 0));
-        var diving = mask.Cells(DepthColumns, DepthRows, image, calibration, camera, new BodyAttitude(0, -25, 0));
+        var level = mask.Cells(DepthColumns, DepthRows, new AirframeView(image, calibration, camera, new BodyAttitude(0, 0, 0)));
+        var diving = mask.Cells(DepthColumns, DepthRows, new AirframeView(image, calibration, camera, new BodyAttitude(0, -25, 0)));
         int centre = DepthRows / 2 * DepthColumns + DepthColumns / 2;
         Check(!level[centre] && !diving[centre], "The gap between the propellers (image centre) must stay visible");
         Check(diving.Count(cell => cell) > level.Count(cell => cell),
@@ -165,7 +198,8 @@ internal static partial class VideoLifetimeTests
             "With the mask the propeller cells must be unknown: no sector, no 3D point");
         // A real obstacle in the gap between the propellers is still reported.
         var pole = (float[])props.Clone();
-        pole[(DepthRows / 2 - 1) * DepthColumns + DepthColumns / 2] = 2f / 15 + .1f;
+        foreach (int row in new[] { DepthRows / 2 - 2, DepthRows / 2 - 1 })
+        { pole[row * DepthColumns + DepthColumns / 2] = 2f / 15 + .1f; }
         Check(DepthObstacles.Scan(pole, DepthColumns, DepthRows, image, calibration, camera, 0, out var gap,
             diving) == null && gap.DistancesCm[0] < 2000, "An obstacle between the propellers must still be reported");
         Check(DepthObstacles.Scan(ground, DepthColumns, DepthRows, image, calibration, camera, 0, out _,
@@ -180,14 +214,14 @@ internal static partial class VideoLifetimeTests
         {
             for (int y = 20; y < 120; y += 8)
             {
-                AirframeMask.Ray(new PointF(x, y), image, flipped, tiltedUp, out double north, out double east, out double down);
-                AirframeMask.ToBody(north, east, down, new BodyAttitude(0, 0, 0), out double az, out double el);
-                painted.Paint(az, el, true, AirframeMask.Pointing(image, flipped, tiltedUp, new BodyAttitude(0, 0, 0)));
+                var view = new AirframeView(image, flipped, tiltedUp, new BodyAttitude(0, 0, 0));
+                view.Direction((double)x / image.Width, (double)y / image.Height, out double az, out double el);
+                painted.Paint(az, el, true, view.Pointing);
             }
         }
-        var atPaint = painted.Cells(DepthColumns, DepthRows, image, flipped, tiltedUp, new BodyAttitude(0, 0, 0));
+        var atPaint = painted.Cells(DepthColumns, DepthRows, new AirframeView(image, flipped, tiltedUp, new BodyAttitude(0, 0, 0)));
         var levelCamera = new GroundCameraEstimate(new object(), 45, 0, 112, 100, 0, 0, 0, 1, "test");
-        var nosedown = painted.Cells(DepthColumns, DepthRows, image, flipped, levelCamera, new BodyAttitude(0, -25, 0));
+        var nosedown = painted.Cells(DepthColumns, DepthRows, new AirframeView(image, flipped, levelCamera, new BodyAttitude(0, -25, 0)));
         Check(atPaint[2 * DepthColumns + 3] && !atPaint[DepthRows / 2 * DepthColumns + DepthColumns / 2] &&
             atPaint.SequenceEqual(nosedown), "A mask painted at one gimbal angle must hold at the same body angle");
 
@@ -197,21 +231,20 @@ internal static partial class VideoLifetimeTests
         var backAt30 = new GroundCameraEstimate(new object(), 45, 0, 112, 100, -10, 0, 210, 1, "test");
         for (int x = 0; x < image.Width; x += 8)
         {
-            AirframeMask.Ray(new PointF(x, 40), image, calibration, backAt30, out double north, out double east, out double down);
-            AirframeMask.ToBody(north, east, down, new BodyAttitude(0, 0, 30), out double az, out double el);
+            new AirframeView(image, calibration, backAt30, new BodyAttitude(0, 0, 30))
+                .Direction((double)x / image.Width, 40.0 / image.Height, out double az, out double el);
             tail.Paint(az, el, true, 180);
         }
         var backAtMinus100 = new GroundCameraEstimate(new object(), 45, 0, 112, 100, -10, 0, 80, 1, "test");
-        var seen30 = tail.Cells(DepthColumns, DepthRows, image, calibration, backAt30, new BodyAttitude(0, 0, 30));
-        var seenMinus100 = tail.Cells(DepthColumns, DepthRows, image, calibration, backAtMinus100,
-            new BodyAttitude(0, 0, -100));
+        var seen30 = tail.Cells(DepthColumns, DepthRows, new AirframeView(image, calibration, backAt30, new BodyAttitude(0, 0, 30)));
+        var seenMinus100 = tail.Cells(DepthColumns, DepthRows, new AirframeView(image, calibration, backAtMinus100, new BodyAttitude(0, 0, -100)));
         Check(Enumerable.Range(0, DepthColumns).All(column => seen30[2 * DepthColumns + column]) &&
             seen30.SequenceEqual(seenMinus100), "A mask behind the aircraft must hold across the ±180° seam");
     }
 
     // Each gimbal pointing sector keeps its own mask (the lens is off the yaw axis); the in-flight learner finds the
     // airframe and refuses real obstacles.
-    private static void AirframeSectorsAndLearning()
+    private static void AirframeSectors()
     {
         var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
         var image = new Size(640, 360);
@@ -220,114 +253,154 @@ internal static partial class VideoLifetimeTests
         var level = new BodyAttitude(0, 0, 0);
         var mask = new AirframeMask();
         mask.Paint(30, 35, true, 0);
-        Check(mask.SectorCount(0) > 0 && mask.SectorCount(1) == 0 && mask.SectorCount(7) == 0,
-            "Paint at the sector centre must stay in that sector");
-        Check(mask.Cells(DepthColumns, DepthRows, image, calibration, forward, level).Any(cell => cell) &&
-            !mask.Cells(DepthColumns, DepthRows, image, calibration, right, level).Any(cell => cell),
+        Check(new[] { 15, 0, 1 }.All(sector => mask.SectorCount(sector) > 0) && mask.SectorCount(2) == 0 &&
+            mask.SectorCount(14) == 0, "A stroke must go into its sector and the neighbours, across the nose");
+        Check(mask.Cells(DepthColumns, DepthRows, new AirframeView(image, calibration, forward, level)).Any(cell => cell) &&
+            !mask.Cells(DepthColumns, DepthRows, new AirframeView(image, calibration, right, level)).Any(cell => cell),
             "A mask painted looking forward must not apply when the gimbal looks right");
         var edge = new AirframeMask();
-        edge.Paint(30, 35, true, 20);
-        Check(edge.SectorCount(0) > 0 && edge.SectorCount(1) > 0 && edge.SectorCount(2) == 0,
-            "Paint near a sector edge must reach the neighbour sector too");
+        int bin = AirframeMask.Index(30, 35);
+        edge.Mark(bin, 10);
+        Check(edge.SectorCount(0) == 1 && edge.SectorCount(1) == 1 && edge.SectorCount(2) == 0 && edge.Hides(30, 35, 0),
+            "A learned direction near a sector edge must reach the neighbour sector too");
         var inside = new AirframeMask();
-        inside.Paint(30, 35, true, 5);
-        Check(inside.SectorCount(0) > 0 && inside.SectorCount(1) == 0 && inside.SectorCount(7) == 0,
-            "Paint well inside a sector must stay out of its neighbours");
+        inside.Mark(bin, 3);
+        Check(inside.SectorCount(0) == 1 && inside.Count == 1, "Well inside a sector it must stay out of its neighbours");
+        var seen = new AirframeMask();
+        seen.Mark(bin, 3); seen.Mark(bin, 45);
+        inside.FillUnseen(seen);
+        Check(inside.SectorCount(1) == 1 && inside.SectorCount(15) == 1 && inside.SectorCount(2) == 0 && inside.Count == 3,
+            "Only a sector that did not see the direction must take it from its neighbour");
 
-        Check(AirframeMask.Sector(-170) == 4 && AirframeMask.Sector(-30) == 7 && AirframeMask.Sector(112) == 2,
+        Check(AirframeMask.Sector(-170) == 8 && AirframeMask.Sector(-30) == 15 && AirframeMask.Sector(112) == 5,
             "Pointing sectors must wrap");
+        // Straight up, with hover wobble: the sector must still follow the gimbal yaw (here the nose).
+        foreach (double cameraPitch in new[] { 88.0, 90 })
+        {
+            foreach (double wobble in new[] { -2.0, 2 })
+            {
+                var zenith = new GroundCameraEstimate(new object(), 45, 0, 112, 100, cameraPitch, 0, 30, 1, "test");
+                double pointing = new AirframeView(image, calibration, zenith, new BodyAttitude(wobble, wobble, 30)).Pointing;
+                Check(Math.Abs(pointing) < 5, "Straight up, the pointing must stay at the gimbal yaw: " + pointing +
+                    " at pitch " + cameraPitch + ", wobble " + wobble);
+            }
+        }
         Check(AirframeMask.Decode(edge.Encode()).Encode() == edge.Encode() && edge.Encode().Length < 2000,
             "The sector mask text must round-trip and stay small");
-        var sweep = EmbeddedVideoPlayer.SweepYaws(-90, 90);
-        Check(sweep.SequenceEqual(new float[] { -90, -45, 0, 45, 90, 45, 0, -45 }) &&
-            EmbeddedVideoPlayer.SweepYaws(-30, 30).SequenceEqual(new float[] { -30, 0, 30, 0 }),
-            "The sweep must visit the travel ends and sector centres only, and come back");
 
-        // Airframe: near, fixed to the body, same range while the aircraft flies legs in four headings.
-        var random = new Random(4);
-        var airframe = new AirframeLearner();
-        for (int view = 0; view < 40; view++)
-        {
-            double heading = view / 10 * 90, along = view % 10 * 2;
-            airframe.Vote(0, 30, 35, random.NextDouble() < .9, 1.5 + random.NextDouble() * .3, heading,
-                along * Math.Sin(heading * Math.PI / 180), along * Math.Cos(heading * Math.PI / 180));
-        }
-        Check(airframe.Found()[0] == 1 && airframe.Proposal().SectorCount(0) > 1 && airframe.Proposal().SectorCount(1) == 0,
-            "A near direction fixed to the body in four headings must be learned, grown by the brush");
-        // A tree seen while hovering and sweeping the gimbal: one heading, no travel.
-        var tree = new AirframeLearner();
-        for (int view = 0; view < 40; view++) { tree.Vote(0, 30, 35, true, 6, 10, 0, 0); }
-        // A tree line all around, 30 m away: hit at every heading while flying.
-        var ring = new AirframeLearner();
-        for (int view = 0; view < 40; view++) { ring.Vote(0, 30, 35, true, 25 + view % 10, view * 9, view, 0); }
-        // A near tree line: the range changes as the aircraft flies.
-        var near = new AirframeLearner();
-        for (int view = 0; view < 40; view++)
-        { near.Vote(0, 30, 35, true, 6 + 5 * Math.Sin(view), view * 9, view, 0); }
-        // Too few views to decide.
-        var few = new AirframeLearner();
-        for (int view = 0; view < 10; view++) { few.Vote(0, 30, 35, true, 1.5, view * 36, view * 2, 0); }
-        Check(tree.Proposal().IsEmpty && ring.Proposal().IsEmpty && near.Proposal().IsEmpty && few.Proposal().IsEmpty,
-            "A tree, a tree line far or near, and too few views must not be learned as airframe");
-        Check(few.Seen()[0] == 0 && ring.Seen()[0] == 1, "Coverage must count only directions with enough views");
-        // The 5 m learning square: four headings, views along all four sides. Yawing in place gives no travel.
-        var square = new AirframeLearner();
-        var spin = new AirframeLearner();
-        for (int view = 0; view < 40; view++)
-        {
-            AirframeSquareLaw.Corner(view / 10, out double north, out double east);
-            square.Vote(0, 30, 35, true, 1.5, view / 10 * 90 + 180, east, north);
-            spin.Vote(0, 30, 35, true, 1.5, view * 9, 0, 0);
-        }
-        Check(square.Found()[0] == 1 && spin.Proposal().IsEmpty,
-            "The 5 m square must learn the airframe; yawing in place must not");
-        // A flight that learns nothing says which rule the best direction fails.
-        foreach (var (learner, rule) in new[] { (square, "learned"), (tree, "fewer than 3 headings"),
-            (spin, "less than 4 m of travel"), (near, "range varies"), (ring, "farther than 8 m") })
-        {
-            string best = learner.Best();
-            Check(best != null && best.EndsWith(rule) || best != null && best.Contains("→ " + rule),
-                "Learner diagnosis must name the failing rule '" + rule + "'; got: " + best);
-        }
-        Check(few.Best() == null, "A learner with no decided direction must not diagnose one");
-        AirframeSquareFlightLaw();
+        // Heading passes: the first heading starts pass 0; 60° or more away is pass 1; between does not vote.
+        var passes = new AirframeLearner();
+        Check(passes.Pass(10) == 0 && passes.Pass(350) == 0 && passes.Pass(25) == 0 && passes.Pass(50) == -1 &&
+            passes.Pass(100) == 1 && passes.Pass(190) == 1 && passes.Pass(-60) == 1 && passes.Pass(-40) == -1,
+            "Heading passes must follow the turn from the first heading, across north");
+
+        // Round trip with a tilted aircraft and reversed image axes: image point, body direction, same image point.
+        var reversed = new VideoInputProfile { HorizontalFovDeg = 60, YawSign = -1, PitchSign = -1 };
+        var tilted = new AirframeView(image, reversed,
+            new GroundCameraEstimate(new object(), 45, 0, 112, 100, -35, 5, 70, 1, "test"), new BodyAttitude(8, -12, 20));
+        tilted.Direction(.2, .7, out double azimuth, out double elevation);
+        Check(tilted.TryPoint(Vector(azimuth, elevation), out double x, out double y) && Math.Abs(x - .2) < 1e-9 &&
+            Math.Abs(y - .7) < 1e-9 && !tilted.TryPoint(Vector(azimuth + 180, -elevation), out _, out _),
+            "A body direction must find its image point, and nothing behind the camera");
+
+        AirframeVotes();
+        AirframeSweepCoverage();
     }
 
-    // A kinematic aircraft that holds each yaw target and velocity for 0.1 s flies the square: corners in order,
-    // inside the area, legs in four headings, turns at 20°/s at most, and no motion while the nose is off the leg.
-    private static void AirframeSquareFlightLaw()
+    private static double[] Vector(double azimuth, double elevation)
     {
-        double north = 0, east = 0, heading = 0;
-        double? yaw = null;
-        int corner = 0, legs = 0;
-        var octants = new System.Collections.Generic.HashSet<int>();
-        for (int step = 0; step < 1200; step++)
-        {
-            int next = AirframeSquareLaw.Step(corner, north, east, heading, yaw, .1, out double vn, out double ve,
-                out double target);
-            Check(next == corner || next == corner + 1, "The square must take corners in order");
-            if (next != corner) { legs++; }
-            corner = next;
-            Check(Math.Abs(GroundProjection.Wrap(target - heading)) <= AirframeSquareLaw.TurnDegreesPerSecond * .1 + 1e-9,
-                "The square must turn at 20°/s at most");
-            bool moving = vn != 0 || ve != 0;
-            if (moving)
-            {
-                double bearing = Math.Atan2(ve, vn) * 180 / Math.PI;
-                Check(Math.Abs(GroundProjection.Wrap(bearing - heading)) <= AirframeSquareLaw.AlignedDegrees,
-                    "The square must not move while the nose is off the leg");
-                Check(Math.Sqrt(vn * vn + ve * ve) <= AirframeSquareLaw.SpeedMetersPerSecond + 1e-9,
-                    "The square must fly at 1 m/s at most");
-                octants.Add((int)(((heading % 360) + 360) % 360 / 45));
-            }
-            yaw = target; heading = target; north += vn * .1; east += ve * .1;
-            Check(Math.Sqrt(north * north + east * east) < AirframeSquareFlight.LeaveMeters,
-                "The square must stay inside the 5 m area");
-        }
-        Check(legs >= 6 && octants.Count >= 4,
-            "Two minutes must fly more than a lap in four headings; legs=" + legs + " headings=" + octants.Count);
+        double a = azimuth * Math.PI / 180, e = elevation * Math.PI / 180;
+        return new[] { Math.Cos(e) * Math.Cos(a), Math.Cos(e) * Math.Sin(a), -Math.Sin(e) };
     }
 
+    private static AirframeView ViewAt(Size image, VideoInputProfile lens, double pitch, double yaw) => new AirframeView(
+        image, lens, new GroundCameraEstimate(new object(), 45, 0, 112, 100, pitch, 0, yaw, 1, "test"),
+        new BodyAttitude(0, 0, 0));
+
+    // One column of the model grid is a leg at both headings; another is a near trunk, at the first heading only.
+    private static void AirframeVotes()
+    {
+        const int Columns = 64, Rows = 48;
+        var image = new Size(640, 480);
+        foreach (int fov in new[] { 40, 90, 120 })
+        {
+            var view = ViewAt(image, new VideoInputProfile { HorizontalFovDeg = fov }, 0, 0);
+            Func<bool, bool, float[]> shares = (leg, trunk) => Enumerable.Range(0, Columns * Rows).Select(index =>
+                (leg && index % Columns / 4 == 4) || (trunk && index % Columns / 4 == 12) ? 1f : 0f).ToArray();
+            var learner = new AirframeLearner();
+            // The model misses the leg in one frame of six, which must not lose it.
+            for (int frame = 0; frame < AirframeLearner.HoldFrames; frame++)
+            {
+                learner.Vote(view, shares(frame != 2, true), Columns, Rows, 0);
+            }
+            Check(learner.Holds == 1 && learner.Proposal().IsEmpty && learner.Found(0) > 0,
+                "One heading alone must not decide a direction");
+            for (int frame = 0; frame < AirframeLearner.HoldFrames; frame++)
+            { learner.Vote(view, shares(frame != 2, false), Columns, Rows, 1); }
+            var cells = learner.Proposal().DepthCells(DepthColumns, DepthRows, view);
+            Check(Enumerable.Range(0, DepthRows).All(row => cells[row * DepthColumns + 8] &&
+                !cells[row * DepthColumns + 24] && !cells[row * DepthColumns]),
+                "Only the leg must be learned, with no gap, for a lens of " + fov + " degrees");
+
+            var flicker = new AirframeLearner();
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int frame = 0; frame < AirframeLearner.HoldFrames; frame++)
+                { flicker.Vote(view, shares(frame % 2 == 0, false), Columns, Rows, pass); }
+            }
+            Check(flicker.Holds == 2 && flicker.Proposal().IsEmpty, "Half of the frames must not decide a direction");
+        }
+        var partial = new AirframeLearner();
+        var wide = ViewAt(image, new VideoInputProfile { HorizontalFovDeg = 90 }, 0, 0);
+        var all = Enumerable.Repeat(1f, Columns * Rows).ToArray();
+        for (int frame = 0; frame < AirframeLearner.HoldFrames - 1; frame++) { partial.Vote(wide, all, Columns, Rows, 0); }
+        partial.BeginHold();
+        partial.Vote(wide, all, Columns, Rows, 0);
+        Check(partial.Holds == 0 && partial.Found(0) == 0, "A hold with too few frames must decide nothing");
+        bool refused = false;
+        try { partial.Vote(wide, all, Columns, Rows, -1); }
+        catch (ArgumentOutOfRangeException) { refused = true; }
+        Check(refused, "A view between the headings must not vote");
+    }
+
+    // The sweep must fit the lens: when the model marks everything, each reachable view must be hidden.
+    private static void AirframeSweepCoverage()
+    {
+        var all = Enumerable.Repeat(1f, 64 * 48).ToArray();
+        foreach (var (fov, image) in new[] { (40, new Size(640, 360)), (60, new Size(640, 480)), (90, new Size(640, 480)),
+            (90, new Size(640, 360)), (120, new Size(640, 360)) })
+        {
+            var lens = new VideoInputProfile { HorizontalFovDeg = fov, PitchMinDeg = -85, PitchMaxDeg = 45,
+                YawMinDeg = -160, YawMaxDeg = 160 };
+            var targets = AirframeLearner.SweepTargets(lens, image);
+            var learner = new AirframeLearner();
+            foreach (int pass in new[] { 0, 1 })
+            {
+                foreach (var target in targets)
+                {
+                    var view = ViewAt(image, lens, target.Pitch, target.Yaw);
+                    for (int frame = 0; frame < AirframeLearner.HoldFrames; frame++) { learner.Vote(view, all, 64, 48, pass); }
+                }
+            }
+            var mask = learner.Proposal();
+            int worst = 0;
+            for (int pitch = -85; pitch <= 45; pitch += 13)
+            {
+                for (int yaw = -160; yaw <= 160; yaw += 11)
+                {
+                    var cells = mask.Cells(DepthColumns, DepthRows, ViewAt(image, lens, pitch, yaw));
+                    worst = Math.Max(worst, cells.Count(cell => !cell));
+                }
+            }
+            // Only image edges and corners between two holds may be missed: 2% of the cells of a view.
+            Check(worst * 50 <= DepthColumns * DepthRows, "The sweep must cover each view of a " + fov +
+                " degree lens; the worst view misses " + worst + " cells");
+        }
+        var still = new VideoInputProfile { HorizontalFovDeg = 90, PitchMinDeg = -20, PitchMaxDeg = 10 };
+        still.YawMinDeg = 0; still.YawMaxDeg = 0;
+        Check(AirframeLearner.SweepTargets(still, new Size(640, 480)).All(target => target.Yaw == 0),
+            "A fixed-yaw gimbal must only tilt");
+    }
 
     private static void TargetFollowGeometry()
     {

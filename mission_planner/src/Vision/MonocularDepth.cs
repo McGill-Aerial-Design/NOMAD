@@ -74,14 +74,30 @@ namespace NOMAD.MissionPlanner
         internal static int InputHeight(Size image) =>
             Math.Max(140, Math.Min(518, (int)Math.Round(InputWidth * (double)image.Height / image.Width / 14) * 14));
 
-        internal float[] Estimate(Bitmap frame, CancellationToken token) => Estimate(frame, token, out _);
-
-        // Returns the obstacle grid; view is the finer median grid for the 3D map's splats.
-        internal float[] Estimate(Bitmap frame, CancellationToken token, out float[] view)
+        // Returns the obstacle grid.
+        internal float[] Estimate(Bitmap frame, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             int width = InputWidth, height = _height;
             if (InputHeight(frame.Size) != height) { throw new InvalidDataException("Depth frame size changed; reload."); }
+            var data = Normalized(frame, width, height);
+            var tensor = new DenseTensor<float>(data, new[] { 1, 3, height, width });
+            var watch = Stopwatch.StartNew();
+            using (var results = _session.Run(new[] { NamedOnnxValue.CreateFromTensor(_input, tensor) }))
+            {
+                LastMilliseconds = watch.Elapsed.TotalMilliseconds;
+                var output = results.Single().AsTensor<float>();
+                var shape = output.Dimensions.ToArray();
+                int outHeight = shape[shape.Length - 2], outWidth = shape[shape.Length - 1];
+                if (outHeight < GridRows || outWidth < GridColumns)
+                { throw new InvalidDataException("Depth output is smaller than its grid."); }
+                return Pool(output.ToArray(), outWidth, outHeight);
+            }
+        }
+
+        // The frame scaled to width x height as ImageNet-normalised RGB planes (the layout both embedded models take).
+        internal static float[] Normalized(Bitmap frame, int width, int height)
+        {
             var data = new float[3 * width * height];
             using (var scaled = new Bitmap(width, height, PixelFormat.Format24bppRgb))
             {
@@ -102,7 +118,7 @@ namespace NOMAD.MissionPlanner
                         for (int x = 0; x < width; x++)
                         {
                             int index = y * width + x;
-                            // GDI stores BGR; the model expects normalized RGB planes.
+                            // GDI stores BGR; the models expect normalized RGB planes.
                             data[index] = (row[x * 3 + 2] / 255f - Mean[0]) / Deviation[0];
                             data[plane + index] = (row[x * 3 + 1] / 255f - Mean[1]) / Deviation[1];
                             data[2 * plane + index] = (row[x * 3] / 255f - Mean[2]) / Deviation[2];
@@ -111,26 +127,34 @@ namespace NOMAD.MissionPlanner
                 }
                 finally { scaled.UnlockBits(bits); }
             }
-            var tensor = new DenseTensor<float>(data, new[] { 1, 3, height, width });
-            var watch = Stopwatch.StartNew();
-            using (var results = _session.Run(new[] { NamedOnnxValue.CreateFromTensor(_input, tensor) }))
-            {
-                LastMilliseconds = watch.Elapsed.TotalMilliseconds;
-                var output = results.Single().AsTensor<float>();
-                var shape = output.Dimensions.ToArray();
-                int outHeight = shape[shape.Length - 2], outWidth = shape[shape.Length - 1];
-                if (outHeight < DepthGrid.ViewRows || outWidth < DepthGrid.ViewColumns)
-                { throw new InvalidDataException("Depth output is smaller than its grid."); }
-                var disparity = output.ToArray();
-                // The median keeps surfaces where they are; the obstacle grid's 90th percentile pulls edges nearer.
-                view = DepthGrid.Pool(disparity, outWidth, outHeight, DepthGrid.ViewColumns, DepthGrid.ViewRows, .5);
-                return Pool(disparity, outWidth, outHeight);
-            }
+            return data;
         }
 
         // Each cell keeps its nearest (largest) 90th-percentile disparity so thin obstacles are not averaged away.
-        internal static float[] Pool(float[] disparity, int width, int height) =>
-            DepthGrid.Pool(disparity, width, height, GridColumns, GridRows, .9);
+        internal static float[] Pool(float[] disparity, int width, int height)
+        {
+            var grid = new float[GridColumns * GridRows];
+            var cell = new List<float>();
+            for (int row = 0; row < GridRows; row++)
+            {
+                for (int column = 0; column < GridColumns; column++)
+                {
+                    cell.Clear();
+                    for (int y = row * height / GridRows; y < (row + 1) * height / GridRows; y++)
+                    {
+                        for (int x = column * width / GridColumns; x < (column + 1) * width / GridColumns; x++)
+                        {
+                            float value = disparity[y * width + x];
+                            if (!float.IsNaN(value) && !float.IsInfinity(value)) { cell.Add(value); }
+                        }
+                    }
+                    if (cell.Count == 0) { grid[row * GridColumns + column] = float.NaN; continue; }
+                    cell.Sort();
+                    grid[row * GridColumns + column] = cell[Math.Min(cell.Count - 1, (int)(cell.Count * .9))];
+                }
+            }
+            return grid;
+        }
 
         public void Dispose() { _session.Dispose(); }
     }

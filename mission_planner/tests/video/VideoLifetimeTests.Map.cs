@@ -15,14 +15,15 @@ internal static partial class VideoLifetimeTests
         new GroundCameraEstimate(epoch, MapHomeLatitude, MapHomeLongitude, 110, 100, -10, 0, heading, 1, "test", 0,
             MapHomeLatitude, MapHomeLongitude);
 
-    // A scan whose points are given as camera-relative (north, east, down) metres.
+    // A scan whose points are given as camera-relative (north, east, down) metres. Points 5 m or more below
+    // the camera are ground; the others are obstacle hits.
     private static DepthObstacleScan PointScan(IList<double[]> points)
     {
         var north = points.Select(p => p[0]).ToArray();
         var east = points.Select(p => p[1]).ToArray();
         var down = points.Select(p => p[2]).ToArray();
         return new DepthObstacleScan(new ushort[DepthObstacleScan.Sectors], double.PositiveInfinity, 0, 0, north, east,
-            down);
+            down) { Hits = down.Select(d => d < 5).ToArray(), Ground = down.Select(d => d >= 5).ToArray() };
     }
 
     // A 20 m-north pole from 2 m below to 3 m above the aircraft, plus level ground 10 m below.
@@ -34,60 +35,199 @@ internal static partial class VideoLifetimeTests
         return points;
     }
 
-    private static void DepthMapMemory()
+    private static void ObstacleMemoryConfirmation()
     {
-        var map = new DepthMap();
+        var map = new ObstacleMemory();
         var epoch = new object();
+        // One scan, and a second, are not enough: monocular depth noise must not reach ArduPilot.
         Check(map.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 100), "First map scan was refused");
-        var obstacles = map.Obstacles(100);
-        Check(obstacles.Any(c => Math.Abs(c[1] - 20.5) < 1 && Math.Abs(c[0]) < 1 && Math.Abs(c[2] - 10.5) < 1),
-            "The pole was not mapped at 20 m north, 10 m up");
-        Check(!obstacles.Any(c => c[1] > 2 && c[1] < 13 && Math.Abs(c[2] - 10) < 2),
-            "Free space in front of the pole was marked as an obstacle");
-        var near = map.Near(0, 0, 10, 40, 3, 10, 100);
-        Check(near.Count > 0 && near.All(c => c[0] > 19 && c[0] < 22), "Collision band must hold only the pole");
-        var ahead = DepthMap.Sectors(near, 0, 1, 40);
-        Check(ahead[0] < 2100 && ahead[0] > 1800, "Pole must read about 20 m in the nose sector, was " + ahead[0]);
-        // Facing south, the camera no longer sees the pole, but the map still reports it behind the aircraft.
-        var behind = DepthMap.Sectors(near, 180, 1, 40);
-        Check(behind[36] < 2100 && behind.Where((value, index) => index != 36).All(v => v == DepthObstacleScan.NoObstacle),
-            "Remembered pole must be reported behind the aircraft");
+        map.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 100.3);
+        Check(map.Obstacles(100.3).Count == 0, "An obstacle seen in fewer than 3 scans was confirmed");
+        map.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 100.6);
+        var obstacles = map.Obstacles(100.6);
+        Check(obstacles.Count == 1 && Math.Abs(obstacles[0][1] - 20.2) < 1e-9 && Math.Abs(obstacles[0][0] - .2) < 1e-9 &&
+            Math.Abs(obstacles[0][2] - 13) < 1e-9 && obstacles[0][3] == 0,
+            "The pole must be one confirmed cell at its hits, 20.2 m north, top 13 m up, ground at HOME level: " +
+            string.Join("; ", obstacles.Select(c => string.Join(",", c.Select(v => v.ToString("0.###"))))));
+        var near = map.Near(0, 0, 10, 40, 3, 100.6);
+        Check(near.Count == 1 && near[0][0] > 19 && near[0][0] < 22, "Collision band must hold only the pole");
+        var ahead = ObstacleMemory.Points(near, 0, 1, 40);
+        Check(ahead.Count == 1 && ahead[0][0] > 18 && ahead[0][0] < 21 && Math.Abs(ahead[0][1] - .2) < 1e-4,
+            "Pole must be one point about 20 m ahead at its own bearing, was " + Describe(ahead));
+        // Facing south, the camera no longer sees the pole, but it is still reported behind the aircraft.
+        var behind = ObstacleMemory.Points(near, 180, 1, 40);
+        Check(behind.Count == 1 && behind[0][0] < -18 && Math.Abs(behind[0][1] + .2) < 1e-4,
+            "Remembered pole must be reported behind the aircraft, was " + Describe(behind));
+        Check(map.Obstacles(100.6 + ObstacleMemory.MemorySeconds - .1).Count == 1 &&
+            map.Obstacles(100.6 + ObstacleMemory.MemorySeconds + .1).Count == 0,
+            "A confirmed obstacle must stay for the memory time and then expire");
+        var kept = map.Mapped(100.6 + ObstacleMemory.MemorySeconds + .1);
+        Check(kept.Count == 1 && kept[0][4] == 0 && map.Mapped(100.6)[0][4] == 1,
+            "The map must keep an expired obstacle, marked as no longer sent");
+        Check(map.Near(0, 0, 1, 40, 3, 100.6).Count == 1 && map.Near(0, 0, 17, 40, 3, 100.6).Count == 0,
+            "A column taller than the aircraft must still block; one 3 m or more below it must not");
 
-        // Turning 90 degrees in 0.2 s smears points: that scan is skipped.
-        Check(!map.Integrate(MapCamera(epoch, 90), PointScan(PoleScene()), 100.2) && map.SkippedTurning == 1,
-            "A scan taken during a fast turn was integrated");
-        Check(map.Obstacles(100 + DepthMap.MemorySeconds + 1).Count == 0, "Obstacles not seen again must expire");
+        // Three hits spread over more than 2 s are noise that happens to repeat, not an obstacle.
+        var slow = new ObstacleMemory();
+        for (int scan = 0; scan < 3; scan++) { slow.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), scan * 1.5); }
+        Check(slow.Obstacles(3).Count == 0, "Hits more than 2 s apart were confirmed");
+        // A depth blunder that moves between scans (sky, glare) never confirms; a pole 1 m off still does.
+        var noise = new ObstacleMemory();
+        for (int scan = 0; scan < 6; scan++)
+        { noise.Integrate(MapCamera(epoch, 0), PointScan(new[] { new[] { 15.0, -20 + scan * 8.0, 0 } }), scan * .2); }
+        Check(noise.Obstacles(1).Count == 0, "Hits that jump between scans were confirmed");
+        var jitter = new ObstacleMemory();
+        var offsets = new[] { 0, .9, -.4 };
+        for (int scan = 0; scan < offsets.Length; scan++)
+        { jitter.Integrate(MapCamera(epoch, 0), PointScan(new[] { new[] { 20.2, offsets[scan], 0 } }), 1 + scan * .3); }
+        Check(jitter.Obstacles(2).Count >= 1, "A pole whose hits move less than a cell must be confirmed");
+        // The pole walks away: ground seen through its cell in 3 scans in a row removes it, also from the map.
+        var moved = new ObstacleMemory();
+        for (int scan = 0; scan < 3; scan++) { moved.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 10 + scan * .2); }
+        var ground = PoleScene().Where(point => point[2] > 5).ToList();
+        for (int scan = 0; scan < 2; scan++) { moved.Integrate(MapCamera(epoch, 0), PointScan(ground), 10.6 + scan * .2); }
+        Check(moved.Mapped(11).Count == 1, "Two scans that saw through an obstacle removed it");
+        moved.Integrate(MapCamera(epoch, 0), PointScan(ground), 11);
+        Check(moved.Mapped(11).Count == 0, "An obstacle seen through in 3 scans in a row stayed in the map");
+        // The camera is never blind in a turn: scans taken while turning confirm a pole. A ray placed a little wrong
+        // in a turn must not erase a real obstacle: ground seen through it while turning never removes it.
+        var turning = new ObstacleMemory();
+        for (int scan = 0; scan < 3; scan++)
+        { turning.Integrate(MapCamera(epoch, scan * 90), PointScan(PoleScene()), 20 + scan * .2); }
+        Check(turning.Obstacles(20.4).Count == 1 && turning.TurningScans == 2,
+            "Scans taken while turning did not confirm a pole");
+        for (int scan = 0; scan < 3; scan++)
+        { turning.Integrate(MapCamera(epoch, 270 + scan * 90), PointScan(ground), 20.6 + scan * .2); }
+        Check(turning.Mapped(21).Count == 1 && turning.TurningScans == 5, "Scans taken while turning removed an obstacle");
+
+        // Turning 90 degrees in 0.2 s: the scan still counts.
+        Check(map.Integrate(MapCamera(epoch, 90), PointScan(PoleScene()), 100.8) && map.TurningScans == 1,
+            "A scan taken during a fast turn was not integrated");
         Check(map.Integrate(MapCamera(new object(), 90), PointScan(PoleScene()), 200) && map.Scans == 1,
-            "A new HOME or link epoch must clear the map");
+            "A new HOME or link epoch must clear the memory");
         map.Clear();
-        Check(map.Cells == 0 && map.Obstacles(200).Count == 0, "Clear must forget every cell");
+        Check(map.Obstacles(200).Count == 0 && map.Scans == 0, "Clear must forget every cell");
         Check(!map.Integrate(new GroundCameraEstimate(epoch, 45, 0, 110, 100, -10, 0, 0, 1, "test"),
-            PointScan(PoleScene()), 300), "A camera without HOME position must not start a map");
+            PointScan(PoleScene()), 300), "A camera without HOME position must not start a memory");
 
         string path = Path.Combine(Path.GetTempPath(), "nomad-map-" + Guid.NewGuid().ToString("N") + ".ply");
         try
         {
-            map.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 400);
-            map.WritePly(path, 400);
+            for (int scan = 0; scan < 3; scan++)
+            { map.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 400 + scan * .2); }
+            map.WritePly(path, 400.4);
             var lines = File.ReadAllLines(path);
             int count = int.Parse(lines.First(l => l.StartsWith("element vertex")).Split(' ')[2]);
-            Check(count == map.Obstacles(400).Count && lines.Length == Array.IndexOf(lines, "end_header") + 1 + count,
-                "PLY vertex count must match the obstacle cells");
+            Check(count == 1 && lines.Length == Array.IndexOf(lines, "end_header") + 1 + count,
+                "PLY vertex count must match the confirmed obstacle cells");
         }
         finally { File.Delete(path); }
 
-        // One full 32 x 24 scan of points 25 m away must integrate well inside a 30 FPS UI frame.
+        // One full 32 x 24 scan of hits 25 m away must integrate well inside a 30 FPS UI frame.
         var wide = new List<double[]>();
         for (int index = 0; index < 32 * 24; index++)
-        { double angle = (index % 32 - 16) * 2 * Math.PI / 180; wide.Add(new[] { 25 * Math.Cos(angle), 25 * Math.Sin(angle), index / 32 - 12.0 }); }
-        var timed = new DepthMap();
-        timed.Integrate(MapCamera(epoch, 0), PointScan(wide), 0);
+        {
+            double angle = (index % 32 - 16) * 2 * Math.PI / 180;
+            wide.Add(new[] { 25 * Math.Cos(angle), 25 * Math.Sin(angle), index / 32 - 12.0 });
+        }
+        var timed = new ObstacleMemory();
         var watch = Stopwatch.StartNew();
-        for (int scan = 1; scan <= 10; scan++) { timed.Integrate(MapCamera(epoch, 0), PointScan(wide), scan); }
+        for (int scan = 0; scan < 10; scan++) { timed.Integrate(MapCamera(epoch, 0), PointScan(wide), scan * .1); }
         double milliseconds = watch.Elapsed.TotalMilliseconds / 10;
-        Console.WriteLine("  Depth map: " + milliseconds.ToString("F1") + " ms per 768-ray scan, " + timed.Cells + " cells");
-        Check(milliseconds < 15, "Map integration took " + milliseconds.ToString("F1") + " ms per scan");
+        Console.WriteLine("  Obstacle memory: " + milliseconds.ToString("F1") + " ms per 768-cell scan");
+        Check(milliseconds < 15, "Obstacle integration took " + milliseconds.ToString("F1") + " ms per scan");
     }
+
+    // Flat ground stays flat: every tile is drawn at the autopilot's ground height, whatever the depth noise.
+    private static void GroundGridAndView()
+    {
+        var grid = new GroundGrid();
+        var epoch = new object();
+        var random = new Random(3);
+        var ground = new List<double[]>();
+        for (int index = 0; index < 400; index++)
+        {
+            ground.Add(new[] { 5 + random.NextDouble() * 40, random.NextDouble() * 40 - 20,
+                10 + random.NextDouble() * 6 - 3 });
+        }
+        grid.Integrate(MapCamera(epoch, 0), PointScan(ground));
+        var tiles = grid.Tiles();
+        Check(tiles.Count > 50 && tiles.All(tile => tile[2] == 0), "Ground tiles must lie flat at HOME level");
+        Check(!tiles.Any(tile => tile[1] < 4), "Ground tiles must lie where the camera saw ground");
+        int version = grid.Version;
+        grid.Integrate(MapCamera(epoch, 0), PointScan(ground));
+        Check(grid.Version == version && grid.Count == tiles.Count, "The same view must not change the ground");
+        var raised = new GroundCameraEstimate(epoch, MapHomeLatitude, MapHomeLongitude, 110, 100, -10, 0, 0, 1, "test",
+            3, MapHomeLatitude, MapHomeLongitude);
+        grid.Integrate(raised, PointScan(ground));
+        Check(grid.Tiles().All(tile => tile[2] == 3) && grid.Version != version,
+            "Tiles seen again must take the latest ground height");
+        grid.Integrate(MapCamera(new object(), 0), PointScan(new[] { new[] { 10.0, 0, 10 } }));
+        Check(grid.Count == 1, "A new HOME or link epoch must clear the ground");
+        var far = new List<double[]>();
+        for (int index = 0; index < 100; index++) { far.Add(new[] { 61.0 + index, 0, 10 }); }
+        var farGrid = new GroundGrid();
+        farGrid.Integrate(MapCamera(epoch, 0), PointScan(far));
+        Check(farGrid.Count == 0, "Ground beyond 60 m must not be drawn");
+
+        Check((MapViewer.Direction(90, 0) - new System.Windows.Media.Media3D.Vector3D(1, 0, 0)).Length < 1e-9 &&
+            (MapViewer.Direction(0, 0) - new System.Windows.Media.Media3D.Vector3D(0, 0, -1)).Length < 1e-9 &&
+            Math.Abs(MapViewer.Direction(0, 90).Y - 1) < 1e-9, "Map directions must be east, north and up");
+        var column = MapViewer.Columns(new[] { new[] { 1.0, 2.0, 8.0, 0.0 } }, 1, new[] { 0, 1, 2 });
+        Check(column.Positions.Count == 8 && column.Positions.Min(point => point.Y) == 0 &&
+            column.Positions.Max(point => point.Y) == 8 && column.Positions.All(point => point.Z < -1.4),
+            "An obstacle must stand as a column from the ground to its top, north as -Z");
+        var east = ObstacleMemory.Points(new List<double[]> { new[] { 0.0, 12.0 } }, 0, 1, 40);
+        Check(EmbeddedVideoPlayer.ConfirmedStatus(null).StartsWith("No confirmed obstacle") &&
+            EmbeddedVideoPlayer.ConfirmedStatus(east) == "Confirmed obstacle 12 m at 90° from the nose",
+            "Depth status must name the confirmed obstacle: " + EmbeddedVideoPlayer.ConfirmedStatus(east));
+    }
+
+    // Points: the nearest per 5-degree bearing, nearest first, out-of-range cells dropped, a close cell lifted to the
+    // minimum range; each point rotated into the body frame lands level with the aircraft again.
+    private static void MapPoints()
+    {
+        double Range(float[] p) => Math.Sqrt(p[0] * p[0] + p[1] * p[1]);
+        // A wall of 200 cells on the right must not hide the one cell ahead (the 60 nearest overall would).
+        var wall = Enumerable.Range(0, 200).Select(i => new[] { -20 + i * .2, 3.0 }).ToList();
+        var points = ObstacleMemory.Points(wall.Concat(new[] { new[] { 30.0, 0.0 }, new[] { .2, .1 },
+            new[] { 39.0, 30.0 } }).ToList(), 0, 1, 40);
+        Check(points.Count <= 72 && Math.Abs(Range(points[0]) - 1) < 1e-4 &&
+            points.Any(p => Math.Abs(p[0] - 30) < 1e-4 && Math.Abs(p[1]) < 1e-4) &&
+            points.Zip(points.Skip(1), (a, b) => Range(a) <= Range(b)).All(ordered => ordered) &&
+            points.All(p => Range(p) <= 40),
+            "Points must be the nearest per bearing within range, nearest first, and keep the cell ahead: " +
+            Describe(points.Take(4).ToList()));
+        var bin = ObstacleMemory.Points(new List<double[]> { new[] { 10.0, .5 }, new[] { 8.0, .4 } }, 0, 1, 40);
+        Check(bin.Count == 1 && Math.Abs(bin[0][0] - 8) < 1e-4, "One bearing bin must keep its nearest cell only");
+        // Heading east: a cell east of the aircraft is ahead, one north of it is on the left.
+        var turned = ObstacleMemory.Points(new List<double[]> { new[] { 0.0, 10.0 }, new[] { 12.0, 0.0 } }, 90, 1, 40);
+        Check(Math.Abs(turned[0][0] - 10) < 1e-4 && Math.Abs(turned[0][1]) < 1e-4 &&
+            Math.Abs(turned[1][0]) < 1e-4 && Math.Abs(turned[1][1] + 12) < 1e-4,
+            "Points must be relative to the aircraft heading: " + Describe(turned));
+        foreach (var attitude in new[] { new BodyAttitude(0, -15, 0), new BodyAttitude(20, 0, 0),
+            new BodyAttitude(-12, 8, 0), new BodyAttitude(25, -20, 0) })
+        {
+            foreach (var level in new[] { new[] { 20f, 0f }, new[] { 0f, 20f }, new[] { 14f, -9f } })
+            {
+                var body = ObstacleMemory.Body(level, attitude);
+                // Body to the heading-level frame: pitch rotation of the roll rotation.
+                double roll = attitude.RollDegrees * Math.PI / 180, pitch = attitude.PitchDegrees * Math.PI / 180;
+                double right = Math.Cos(roll) * body[1] - Math.Sin(roll) * body[2];
+                double down = Math.Sin(roll) * body[1] + Math.Cos(roll) * body[2];
+                double forward = Math.Cos(pitch) * body[0] + Math.Sin(pitch) * down;
+                down = -Math.Sin(pitch) * body[0] + Math.Cos(pitch) * down;
+                Check(Math.Abs(forward - level[0]) < 1e-3 && Math.Abs(right - level[1]) < 1e-3 && Math.Abs(down) < 1e-3,
+                    "A body point must be level with the aircraft at roll " + attitude.RollDegrees + ", pitch " +
+                    attitude.PitchDegrees + ": " + forward + ", " + right + ", " + down);
+            }
+        }
+        var nose = ObstacleMemory.Body(new[] { 20f, 0f }, new BodyAttitude(0, -15, 0));
+        Check(nose[2] < -5, "Pitched nose down, an obstacle level ahead must sit above the body axis, was " + nose[2]);
+    }
+
+    private static string Describe(List<float[]> points) =>
+        string.Join("; ", points.Select(p => string.Join(",", p.Select(v => v.ToString("0.###")))));
 
     private static void MapSteering()
     {
@@ -103,162 +243,5 @@ internal static partial class VideoLifetimeTests
         TargetFollowLaw.AtRange(45, 0, 45 + 100 / 6378137.0 * 180 / Math.PI, 0, 25, out double latitude, out double longitude);
         Check(Math.Abs(TargetFollowLaw.Range(45, 0, latitude, longitude) - 25) < 1e-6 && longitude == 0,
             "The depth range must move the target along the line of sight");
-    }
-    // 3D map: depth scaled on the terrain, objects stand, the ground is a texture, and stale input is dropped.
-    // View grid as the depth model would see it from camera: level ground below metres down and, if wall, a 6 m-wide
-    // wall 20 m north from the ground to 5 m above the aircraft. Wall cells are red, ground cells green, sky grey.
-    private static float[] SplatGrid(GroundCameraEstimate camera, bool wall, out int[] colours, double below = 10)
-    {
-        int columns = DepthGrid.ViewColumns, rows = DepthGrid.ViewRows;
-        double focal = SplatImage.Width / (2 * Math.Tan(SplatCalibration.HorizontalFovDeg * Math.PI / 360));
-        var grid = new float[columns * rows]; colours = new int[grid.Length];
-        for (int index = 0; index < grid.Length; index++)
-        {
-            double x = (index % columns + .5) * SplatImage.Width / columns;
-            double y = (index / columns + .5) * SplatImage.Height / rows;
-            GroundProjection.Rotate(camera, 1, (x - SplatImage.Width / 2.0) / focal, (y - SplatImage.Height / 2.0) / focal,
-                out double n, out double e, out double d);
-            double depth = d > 1e-6 ? below / d : double.PositiveInfinity;
-            colours[index] = depth < 1000 ? Green : unchecked((int)0xFF808080);
-            double atWall = n > 1e-6 ? 20 / n : double.PositiveInfinity;
-            if (wall && atWall < depth && Math.Abs(e * atWall) < 3 && d * atWall > -5 && d * atWall < below)
-            { depth = atWall; colours[index] = unchecked((int)0xFFFF0000); }
-            grid[index] = (float)(double.IsInfinity(depth) ? .2 : 10 / depth + .2);
-        }
-        return grid;
-    }
-
-    private static readonly int Green = unchecked((int)0xFF00C000);
-    private static readonly System.Drawing.Size SplatImage = new System.Drawing.Size(640, 360);
-    private static readonly VideoInputProfile SplatCalibration =
-        new VideoInputProfile { Name = "Splat test", HorizontalFovDeg = 80, PitchSign = 1, YawSign = 1 };
-
-    // Aircraft 10 m above HOME at (east, north), camera 10 degrees down facing north.
-    private static GroundCameraEstimate MapCameraAt(object epoch, double east, double north) =>
-        new GroundCameraEstimate(epoch, MapHomeLatitude + north / 6378137.0 * 180 / Math.PI,
-            MapHomeLongitude + east / (6378137.0 * Math.Cos(MapHomeLatitude * Math.PI / 180)) * 180 / Math.PI,
-            110, 100, -10, 0, 0, 1, "test", 0, MapHomeLatitude, MapHomeLongitude);
-
-    private static void SplatViewGeometry()
-    {
-        var terrain = new TerrainHeights(new System.Threading.Tasks.ParallelOptions());
-        var cloud = new SplatCloud();
-        var epoch = new object();
-        var camera = MapCamera(epoch, 0);
-        var walled = SplatGrid(camera, true, out var wallColours);
-        var open = SplatGrid(camera, false, out var openColours);
-        ScaledDepth Scale(float[] grid) => ScaledDepth.Create(camera, grid, SplatImage, SplatCalibration, terrain);
-        Check(cloud.Add(Scale(walled), wallColours, terrain) && cloud.Count > 50,
-            "Wall object points were not added: " + cloud.Count);
-        List<SplatCloud.Splat> Wall() =>
-            cloud.Snapshot().Where(p => Math.Abs(p.North - 20) < 1 && p.Up > 3 && Math.Abs(p.East) < 3.5).ToList();
-        var wall = Wall();
-        Check(wall.Count > 20 && wall.All(p => p.Red > 250 && p.Green < 5), "The wall must stand at 20 m north in red");
-        Check(!cloud.Snapshot().Any(p => p.Up < .5), "Level ground must not become object points");
-        Check(!cloud.Snapshot().Any(p => p.North > 20.6 && p.North < 60 && p.Up > 1),
-            "Edge cells must not float between the wall and the ground behind it");
-        int version = cloud.Version, count = cloud.Count;
-        cloud.Add(Scale(walled), wallColours, terrain);
-        Check(cloud.Count == count && cloud.Version != version, "The same view must merge into the same voxels");
-        for (int frame = 0; frame < 3; frame++) { cloud.Add(Scale(open), openColours, terrain); }
-        Check(Wall().Count == 0, "A wall seen through three times must go: " + Wall().Count + " left");
-        Check(!cloud.Add(Scale(open), openColours.Take(3).ToArray(), terrain),
-            "Colours that do not match the grid must be refused");
-        var moving = new SplatCloud();
-        Check(moving.Add(Scale(walled), wallColours, terrain,
-            new System.Drawing.RectangleF(0, 0, SplatImage.Width, SplatImage.Height)) && moving.Count == 0,
-            "Cells inside the moving target's box must not become object points");
-
-        // Ground 3 m above HOME (7 m below the aircraft): scaled on the terrain, it stays ground. Scaled on HOME
-        // level instead, the same depth reads 30% too far and the ground would sink 3 m below HOME.
-        var raised = SplatGrid(camera, false, out var raisedColours, 7);
-        terrain.Fallback = 3;
-        var hill = new SplatCloud();
-        var onHill = Scale(raised);
-        Check(onHill != null && hill.Add(onHill, raisedColours, terrain) && hill.Count == 0,
-            "Ground above HOME must scale on the terrain and stay ground: " + hill.Count + " object points");
-        int centre = DepthGrid.ViewRows * 3 / 4 * DepthGrid.ViewColumns + DepthGrid.ViewColumns / 2;
-        Check(Math.Abs(onHill.Up - onHill.RayDown[centre] * onHill.Depth[centre] - 3) < .2,
-            "Ground cells must land on the terrain height");
-        terrain.Fallback = 0;
-
-        MapperFrames(walled, wallColours, open, openColours);
-        MapperLivePath(open, openColours);
-
-        Check((MapViewer.Direction(90, 0) - new System.Windows.Media.Media3D.Vector3D(1, 0, 0)).Length < 1e-9 &&
-            (MapViewer.Direction(0, 0) - new System.Windows.Media.Media3D.Vector3D(0, 0, -1)).Length < 1e-9 &&
-            Math.Abs(MapViewer.Direction(0, 90).Y - 1) < 1e-9, "Map directions must be east, north and up");
-        var splats = new[] { 10.0, 40.0, 25.0 }.Select(north => new SplatCloud.Splat
-            { North = (float)north, Up = 0, Size = 1, Red = 200, Weight = 1 }).ToArray();
-        var model = MapViewer.Splats(splats, new System.Windows.Media.Media3D.Point3D(0, 0, 0),
-            MapViewer.Direction(0, 0));
-        var mesh = (System.Windows.Media.Media3D.MeshGeometry3D)model.Geometry;
-        Check(mesh.Positions.Count == 12 && mesh.TriangleIndices.Count == 18, "Each splat must be one quad");
-        Check(-mesh.Positions[0].Z > 39 && -mesh.Positions[4].Z > 24 && -mesh.Positions[8].Z < 11,
-            "Splats must be drawn far to near so soft edges blend");
-        var behind = MapViewer.Splats(splats, new System.Windows.Media.Media3D.Point3D(0, 0, 0), MapViewer.Direction(180, 0));
-        Check(((System.Windows.Media.Media3D.MeshGeometry3D)behind.Geometry).Positions.Count == 0,
-            "Splats behind the view must not be drawn");
-    }
-
-    // The map worker: texture on the ground, a new epoch starts over, a frame from before Clear is dropped, the
-    // moving target stays off the texture, and the tile count stays bounded.
-    private static void MapperFrames(float[] walled, int[] wallColours, float[] open, int[] openColours)
-    {
-        var pixels = Enumerable.Repeat(Green, SplatImage.Width * SplatImage.Height).ToArray();
-        var mapper = new TerrainMapper();
-        var epoch = new object();
-        MapFrame Frame(GroundCameraEstimate camera, float[] grid, int[] colours, System.Drawing.RectangleF? mover = null) =>
-            new MapFrame(camera, grid, colours, SplatImage, SplatCalibration, mover, pixels);
-        Check(mapper.Process(Frame(MapCamera(epoch, 0), walled, wallColours)) && mapper.Splats.Count > 50 &&
-            mapper.Ground.Count > 0, "The map worker must add objects and ground tiles");
-        var ground = mapper.Ground.SeenHeights();
-        Check(ground.Count > 50 && ground.All(p => Math.Abs(p[2]) < .01 && p[1] > 0),
-            "Ground in view must be textured at HOME level ahead of the camera: " + ground.Count + " blocks");
-        Check(mapper.Process(Frame(MapCamera(new object(), 0), open, openColours)) && mapper.Splats.Count == 0 &&
-            mapper.Frames == 1, "A new HOME or link epoch must start the map over");
-        var stale = Frame(MapCamera(epoch, 0), walled, wallColours);
-        mapper.Clear();
-        Check(!mapper.Process(stale) && mapper.Splats.Count == 0 && mapper.Ground.Count == 0,
-            "A frame taken before Clear must be dropped");
-        var hidden = Frame(MapCamera(epoch, 0), open, openColours,
-            new System.Drawing.RectangleF(0, 0, SplatImage.Width, SplatImage.Height));
-        hidden.Generation = stale.Generation + 1;
-        Check(mapper.Process(hidden) && mapper.Ground.SeenHeights().Count == 0,
-            "The moving target's box must stay off the ground texture");
-        for (int step = 0; step < 12; step++)
-        {
-            var frame = Frame(MapCameraAt(epoch, -800 + 140 * step, 0), open, openColours);
-            frame.Generation = hidden.Generation;
-            mapper.Process(frame);
-        }
-        Check(mapper.Frames > 10 && mapper.Ground.Count <= GroundTexture.MaximumTiles,
-            "Ground tiles must stay within the cap: " + mapper.Ground.Count + " after " + mapper.Frames + " frames");
-    }
-
-    // The live path: the depth lane captures pixels, the UI thread offers the matching sample and the worker runs it.
-    private static void MapperLivePath(float[] open, int[] openColours)
-    {
-        var mapper = new TerrainMapper();
-        var epoch = new object();
-        MapFrame Frame(double heading) =>
-            new MapFrame(MapCamera(epoch, heading), open, openColours, SplatImage, SplatCalibration, null);
-        var image = MediaPixels.Own(new System.Drawing.Bitmap(SplatImage.Width, SplatImage.Height), 1);
-        try
-        {
-            long capture = mapper.Capture(image);
-            Check(capture > 0 && mapper.Capture(image) == 0, "A second capture within the interval must be refused");
-            Check(!mapper.Offer(Frame(0), capture + 1), "An offer with another capture number must be refused");
-            Check(mapper.Offer(Frame(0), capture), "The matching offer must start the map worker");
-            var clock = Stopwatch.StartNew();
-            while (mapper.Frames == 0 && clock.Elapsed.TotalSeconds < 10) { System.Threading.Thread.Sleep(10); }
-            Check(mapper.Frames == 1, "The map worker must add the offered frame within 10 s");
-            Check(!mapper.Offer(Frame(0), capture), "A capture must be offered only once");
-            long next = 0;
-            while ((next = mapper.Capture(image)) == 0 && clock.Elapsed.TotalSeconds < 10)
-            { System.Threading.Thread.Sleep(10); }
-            Check(next > 0 && !mapper.Offer(Frame(90), next), "A frame taken while the view turns fast must be refused");
-        }
-        finally { MediaPixels.Dispose(image); }
     }
 }

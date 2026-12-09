@@ -7,7 +7,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
 using WinForms = System.Windows.Forms;
 
@@ -31,32 +30,30 @@ namespace NOMAD.MissionPlanner
         }
     }
 
-    // 3D view of the depth map. The aircraft, its camera view and the camera ray move live (15 Hz); obstacle cells
-    // and the flight trail rebuild once per second. Orbit: drag to turn, wheel to zoom, centred on the aircraft.
-    // Camera view: the scene from the gimbal camera pose and field of view. Ground: the video laid on the terrain
-    // heights. Objects: coloured points of what stands above the ground.
+    // 3D view of what depth found: confirmed obstacles (what ArduPilot gets) as columns coloured by height above
+    // HOME, and open ground as flat tiles. The aircraft, its camera view and the camera ray move live (15 Hz); the
+    // obstacles, ground and flight trail rebuild once per second. Orbit: drag to turn, wheel to zoom, centred on
+    // the aircraft. Camera view: the scene from the gimbal camera pose and field of view.
     // WPF draws in (east, up, -north): Y is up and the frame is right-handed.
     internal sealed class MapViewer : WinForms.Form
     {
-        internal const int MaximumShownCells = 40000, MaximumShownSplats = 60000, MaximumTrail = 2000;
-        private const double SplatViewMeters = 250;
+        internal const int MaximumShownCells = 20000, MaximumShownTiles = 40000, MaximumTrail = 2000;
         private static readonly (double Top, Color Colour)[] Bands =
         {
             (1.5, Color.FromRgb(120, 100, 70)), (5, Color.FromRgb(60, 150, 60)), (10, Color.FromRgb(220, 190, 40)),
             (double.MaxValue, Color.FromRgb(220, 70, 50)),
         };
-        private readonly DepthMap _map;
-        private readonly TerrainMapper _mapper;
+        private readonly ObstacleMemory _map;
+        private readonly GroundGrid _ground;
         private readonly Func<MapPose> _pose;
         private readonly Viewport3D _view = new Viewport3D();
-        private readonly ModelVisual3D _cells = new ModelVisual3D(), _splatLayer = new ModelVisual3D(),
-            _groundLayer = new ModelVisual3D(), _trailLayer = new ModelVisual3D(), _aircraft = new ModelVisual3D();
+        private readonly ModelVisual3D _cells = new ModelVisual3D(), _groundLayer = new ModelVisual3D(),
+            _trailLayer = new ModelVisual3D(), _aircraft = new ModelVisual3D();
         private readonly PerspectiveCamera _camera = new PerspectiveCamera
         { FieldOfView = 60, NearPlaneDistance = .3, FarPlaneDistance = 3000 };
         private readonly TextBlock _status = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
         private readonly ComboBox _mode = new ComboBox { Width = 130, Items = { "Orbit", "Camera view" } };
         private readonly CheckBox _showCells = new CheckBox { Content = "Obstacles", IsChecked = true };
-        private readonly CheckBox _showSplats = new CheckBox { Content = "Objects", IsChecked = true };
         private readonly CheckBox _showGround = new CheckBox { Content = "Ground", IsChecked = true };
         private readonly WinForms.Timer _refresh = new WinForms.Timer { Interval = 1000 };
         private readonly WinForms.Timer _live = new WinForms.Timer { Interval = 66 };
@@ -64,52 +61,43 @@ namespace NOMAD.MissionPlanner
         private double _azimuth = 45, _elevation = 35, _distance = 70;
         private Point _drag;
         private MapPose _lastPose;
-        private int _splatVersion = -1;
-        private Point3D _splatEye;
-        private Vector3D _splatLook;
-        private long _splatTicks, _groundTicks;
         private int _groundVersion = -1;
-        private int _obstacleCount;
+        private int _obstacleCount, _pastCount;
 
-        internal MapViewer(DepthMap map, TerrainMapper mapper, Func<MapPose> pose)
+        internal MapViewer(ObstacleMemory map, GroundGrid ground, Func<MapPose> pose)
         {
-            _map = map; _mapper = mapper; _pose = pose;
+            _map = map; _ground = ground; _pose = pose;
             Text = "NOMAD 3D map"; Width = 1000; Height = 700;
             _mode.SelectedIndex = 0;
             _mode.ToolTip = "Orbit: drag to turn and wheel to zoom around the aircraft. " +
                 "Camera view: the map seen from the gimbal camera, as the aircraft sees it.";
-            _mode.SelectionChanged += (sender, args) => { _splatVersion = -1; Live(); };
-            _showCells.ToolTip = "Obstacle cells that ArduPilot gets as proximity. Colours show height above HOME. " +
-                "With objects on, cells below 1.5 m are hidden and the rest are drawn small.";
-            _showSplats.ToolTip = "Coloured points of what stands above the ground. For viewing only; it is not used to fly.";
-            _showGround.ToolTip = "Video laid on ground heights measured from parallax in flight. " +
-                "For viewing only; it is not used to fly.";
+            _mode.SelectionChanged += (sender, args) => Live();
+            _showCells.ToolTip = "Confirmed obstacles. Coloured by height above HOME: confirmed in the last " +
+                ObstacleMemory.MemorySeconds + " s, so ArduPilot gets them. Grey: confirmed before; ArduPilot no " +
+                "longer gets them.";
+            _showGround.ToolTip = "Ground the camera saw as open and level, drawn at the autopilot's ground height. " +
+                "Depth from one camera cannot measure hills. For viewing only; it is not used to fly.";
             _showCells.Click += (sender, args) => Rebuild();
-            _showSplats.Click += (sender, args) => { _splatVersion = -1; UpdateSplats(); Rebuild(); };
-            _showGround.Click += (sender, args) => { _groundVersion = -1; _groundTicks = 0; UpdateGround(); };
-            var saveCells = WpfUi.Action("Save obstacles", () => Save("nomad-map", path => _map.WritePly(path, Now())));
-            saveCells.ToolTip = "Save the remembered obstacle cells as a PLY point cloud.";
-            var saveSplats = WpfUi.Action("Save objects", () => Save("nomad-objects", path =>
-            { lock (_mapper.Gate) { _mapper.Splats.WritePly(path); } }));
-            saveSplats.ToolTip = "Save the coloured object points as a PLY point cloud.";
+            _showGround.Click += (sender, args) => { _groundVersion = -1; Rebuild(); };
+            var saveCells = WpfUi.Action("Save obstacles",
+                () => Save("nomad-obstacles", path => _map.WritePly(path, Now())));
+            saveCells.ToolTip = "Save every confirmed obstacle cell as a PLY point cloud.";
             var clear = WpfUi.Action("Clear", () =>
-            { _map.Clear(); _mapper.Clear(); _trail.Clear(); _groundVersion = _splatVersion = -1; Rebuild(); });
-            clear.ToolTip = "Forget every mapped cell, the ground, the objects and the trail.";
+            { _map.Clear(); _ground.Clear(); _trail.Clear(); _groundVersion = -1; Rebuild(); });
+            clear.ToolTip = "Forget every obstacle, the ground and the trail.";
             var bar = new WrapPanel { Margin = new Thickness(6, 6, 6, 0) };
-            foreach (UIElement item in new UIElement[]
-                { _mode, _showCells, _showGround, _showSplats, saveCells, saveSplats, clear })
+            foreach (UIElement item in new UIElement[] { _mode, _showCells, _showGround, saveCells, clear })
             { bar.Children.Add(item); }
-            _showCells.Margin = _showSplats.Margin = _showGround.Margin = new Thickness(6, 6, 12, 8);
+            _showCells.Margin = _showGround.Margin = new Thickness(6, 6, 12, 8);
             _status.Margin = new Thickness(8, 0, 8, 6);
             _status.TextWrapping = TextWrapping.Wrap;
             _view.Camera = _camera;
-            // Only white ambient light: splats keep their true colour, and cubes carry baked face shading.
+            // Only white ambient light: faces carry baked shading.
             _view.Children.Add(new ModelVisual3D { Content = new AmbientLight(Colors.White) });
-            _view.Children.Add(new ModelVisual3D { Content = Ground() });
+            _view.Children.Add(new ModelVisual3D { Content = Floor() });
             _view.Children.Add(_groundLayer);
             _view.Children.Add(_cells);
-            _view.Children.Add(_splatLayer);
-            // Last, so the translucent trail and camera view blend over the splats instead of hiding them.
+            // Last, so the translucent trail and camera view blend over the rest.
             _view.Children.Add(_trailLayer);
             _view.Children.Add(_aircraft);
             // Dim sky over dim ground: unmapped space reads as unknown, not as a hole.
@@ -193,114 +181,57 @@ namespace NOMAD.MissionPlanner
                 _camera.UpDirection = new Vector3D(0, 1, 0);
                 _camera.FieldOfView = 60;
             }
-            UpdateSplats();
-            UpdateGround();
             if (pose == null && shown != null) { ShowStatus("No live pose: showing the last known aircraft position."); }
         }
 
         private void Rebuild()
         {
             double now = Now();
-            var cells = _showCells.IsChecked == true ? _map.Obstacles(now) : new List<double[]>();
-            var centre = _lastPose == null ? new Point3D(0, 0, 0) : At(_lastPose.East, _lastPose.North, _lastPose.Up);
-            var shown = cells.Count <= MaximumShownCells ? cells : cells
-                .OrderBy(c => Math.Pow(c[0] - centre.X, 2) + Math.Pow(c[1] + centre.Z, 2)).Take(MaximumShownCells).ToList();
+            var cells = _showCells.IsChecked == true ? _map.Mapped(now) : new List<double[]>();
             var group = new Model3DGroup();
-            // With splats on, the splats show the ground and the obstacle cells shrink to markers inside them.
-            bool splats = _showSplats.IsChecked == true;
-            for (int band = splats ? 1 : 0; band < Bands.Length; band++)
+            double bottom = double.MinValue;
+            foreach (var band in Bands)
             {
-                double bottom = band == 0 ? double.MinValue : Bands[band - 1].Top;
-                var inBand = shown.Where(c => c[2] >= bottom && c[2] < Bands[band].Top).ToList();
-                if (inBand.Count > 0)
-                { AddShadedCubes(group, inBand, DepthMap.CellMeters * (splats ? .5 : .9), Bands[band].Colour); }
+                double low = bottom;
+                var inBand = Nearest(cells.Where(c => c[4] == 1 && c[2] >= low && c[2] < band.Top), MaximumShownCells);
+                if (inBand.Count > 0) { AddShadedColumns(group, inBand, ObstacleMemory.CellMeters * .9, band.Colour); }
+                bottom = band.Top;
             }
+            var past = Nearest(cells.Where(c => c[4] == 0), MaximumShownCells);
+            if (past.Count > 0) { AddShadedColumns(group, past, ObstacleMemory.CellMeters * .9, Color.FromRgb(120, 124, 132)); }
             group.Freeze();
             _cells.Content = group;
+            UpdateGround();
             _trailLayer.Content = Trail(_trail);
-            _obstacleCount = cells.Count;
+            _obstacleCount = cells.Count(c => c[4] == 1); _pastCount = cells.Count - _obstacleCount;
             ShowStatus(null);
+        }
+
+        // The cells nearest the aircraft, so a large map stays fast to draw.
+        private List<double[]> Nearest(IEnumerable<double[]> cells, int count)
+        {
+            var list = cells.ToList();
+            if (list.Count <= count || _lastPose == null) { return list.Take(count).ToList(); }
+            double east = _lastPose.East, north = _lastPose.North;
+            return list.OrderBy(c => Math.Pow(c[0] - east, 2) + Math.Pow(c[1] - north, 2)).Take(count).ToList();
+        }
+
+        private void UpdateGround()
+        {
+            if (_showGround.IsChecked != true) { _groundLayer.Content = null; _groundVersion = -1; return; }
+            if (_ground.Version == _groundVersion) { return; }
+            _groundVersion = _ground.Version;
+            _groundLayer.Content = Tiles(Nearest(_ground.Tiles(), MaximumShownTiles), GroundGrid.TileMeters);
         }
 
         private void ShowStatus(string warning)
         {
-            _status.Text = (warning == null ? "" : warning + " ") + _obstacleCount + " obstacle cells, " +
-                _mapper.Splats.Count + " object points, " + _mapper.Ground.Count + " ground tiles, " + _map.Scans +
-                " scans" + (_map.Full ? ", map full" : "") + ". " +
+            _status.Text = (warning == null ? "" : warning + " ") + _obstacleCount + " obstacle cells sent to ArduPilot, " + _pastCount + " older (grey), " +
+                _ground.Count + " ground tiles, " + _map.Scans + " scans" +
+                (_map.TurningScans > 0 ? " (" + _map.TurningScans + " while turning: they add, never clear)" : "") +
+                ". " +
                 (CameraView ? "Camera view follows the gimbal camera." :
                     "Blue: aircraft, its trail and camera view. Drag to orbit, wheel to zoom.");
-        }
-
-        // Splats face the viewer and are drawn far to near, so their soft edges blend. They are rebuilt only when
-        // the cloud or the view changes, at most about 7 times per second, and never wait for the map worker.
-        private void UpdateSplats()
-        {
-            if (_showSplats.IsChecked != true) { _splatLayer.Content = null; _splatVersion = -1; return; }
-            var eye = _camera.Position;
-            var look = _camera.LookDirection; look.Normalize();
-            bool moved = (eye - _splatEye).Length > .5 || Vector3D.AngleBetween(look, _splatLook) > 2;
-            if (_mapper.Splats.Version == _splatVersion && !moved) { return; }
-            if ((Stopwatch.GetTimestamp() - _splatTicks) / (double)Stopwatch.Frequency < .15) { return; }
-            if (!System.Threading.Monitor.TryEnter(_mapper.Gate)) { return; }
-            SplatCloud.Splat[] splats;
-            try { _splatVersion = _mapper.Splats.Version; splats = _mapper.Splats.Snapshot(); }
-            finally { System.Threading.Monitor.Exit(_mapper.Gate); }
-            _splatTicks = Stopwatch.GetTimestamp();
-            _splatEye = eye; _splatLook = look;
-            _splatLayer.Content = Splats(splats, eye, look);
-        }
-
-        // The ground texture changes with every map frame; it is copied to WPF at most twice per second.
-        private void UpdateGround()
-        {
-            if (_showGround.IsChecked != true) { _groundLayer.Content = null; _groundVersion = -1; return; }
-            if (_mapper.Ground.Version == _groundVersion ||
-                (Stopwatch.GetTimestamp() - _groundTicks) / (double)Stopwatch.Frequency < .5) { return; }
-            if (!System.Threading.Monitor.TryEnter(_mapper.Gate)) { return; }
-            try { _groundVersion = _mapper.Ground.Version; _groundLayer.Content = _mapper.Ground.Model(); }
-            finally { System.Threading.Monitor.Exit(_mapper.Gate); }
-            _groundTicks = Stopwatch.GetTimestamp();
-        }
-
-        internal static GeometryModel3D Splats(SplatCloud.Splat[] splats, Point3D eye, Vector3D look)
-        {
-            var right = Vector3D.CrossProduct(look, new Vector3D(0, 1, 0));
-            if (right.Length < 1e-3) { right = new Vector3D(1, 0, 0); }
-            right.Normalize();
-            var up = Vector3D.CrossProduct(right, look); up.Normalize();
-            var keys = new List<double>(); var chosen = new List<int>();
-            for (int index = 0; index < splats.Length; index++)
-            {
-                var offset = At(splats[index].East, splats[index].North, splats[index].Up) - eye;
-                double distance = offset.Length;
-                if (distance > SplatViewMeters || Vector3D.DotProduct(offset, look) < -2) { continue; }
-                keys.Add(distance); chosen.Add(index);
-            }
-            var order = chosen.ToArray(); var distances = keys.ToArray();
-            Array.Sort(distances, order);
-            int count = Math.Min(order.Length, MaximumShownSplats);
-            var positions = new Point3DCollection(count * 4);
-            var uv = new PointCollection(count * 4);
-            var triangles = new Int32Collection(count * 6);
-            for (int rank = count - 1; rank >= 0; rank--)
-            {
-                var splat = splats[order[rank]];
-                var centre = At(splat.East, splat.North, splat.Up);
-                Vector3D across = right * splat.Size * .95, along = up * splat.Size * .95;
-                int start = positions.Count;
-                positions.Add(centre - across - along); positions.Add(centre + across - along);
-                positions.Add(centre + across + along); positions.Add(centre - across + along);
-                Palette.Tile((int)splat.Red, (int)splat.Green, (int)splat.Blue, out double u0, out double v0, out double u1,
-                    out double v1);
-                uv.Add(new Point(u0, v1)); uv.Add(new Point(u1, v1)); uv.Add(new Point(u1, v0)); uv.Add(new Point(u0, v0));
-                triangles.Add(start); triangles.Add(start + 1); triangles.Add(start + 2);
-                triangles.Add(start); triangles.Add(start + 2); triangles.Add(start + 3);
-            }
-            var mesh = new MeshGeometry3D { Positions = positions, TextureCoordinates = uv, TriangleIndices = triangles };
-            mesh.Freeze();
-            var model = new GeometryModel3D(mesh, Palette.Material) { BackMaterial = Palette.Material };
-            model.Freeze();
-            return model;
         }
 
         // Aircraft arrow along its heading, and the camera view as an outlined, faintly filled pyramid.
@@ -351,17 +282,17 @@ namespace NOMAD.MissionPlanner
             return model;
         }
 
-        // Flat 10 m grid just below HOME level (so the ground texture covers it), 400 m across, for scale and orientation.
-        private const double Floor = -.1;
-        private static GeometryModel3D Ground()
+        // Flat 10 m grid just below HOME level (so ground tiles cover it), 400 m across, for scale and orientation.
+        private const double FloorUp = -.1;
+        private static GeometryModel3D Floor()
         {
             var mesh = new MeshGeometry3D();
             for (int step = -200; step <= 200; step += 10)
             {
-                Quad(mesh, At(step - .08, -200, Floor), At(step + .08, -200, Floor), At(step + .08, 200, Floor),
-                    At(step - .08, 200, Floor));
-                Quad(mesh, At(-200, step - .08, Floor), At(200, step - .08, Floor), At(200, step + .08, Floor),
-                    At(-200, step + .08, Floor));
+                Quad(mesh, At(step - .08, -200, FloorUp), At(step + .08, -200, FloorUp),
+                    At(step + .08, 200, FloorUp), At(step - .08, 200, FloorUp));
+                Quad(mesh, At(-200, step - .08, FloorUp), At(200, step - .08, FloorUp),
+                    At(200, step + .08, FloorUp), At(-200, step + .08, FloorUp));
             }
             var model = Solid(mesh, Color.FromRgb(48, 54, 66));
             model.Freeze();
@@ -395,32 +326,53 @@ namespace NOMAD.MissionPlanner
             return new GeometryModel3D(mesh, material) { BackMaterial = material };
         }
 
-        // Cube faces as corner indices; the top is lit, sides are mid and the bottom is dark (baked shading).
-        private static readonly int[] TopFace = { 2, 3, 7, 2, 7, 6 }, BottomFace = { 0, 1, 5, 0, 5, 4 };
-        private static readonly int[] SideFaces = { 0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 1, 2, 6, 1, 6, 5, 0, 4, 7, 0, 7, 3 };
+        // Ground tiles (east, north, up) as one flat mesh, slightly smaller than a tile so the grid shows.
+        internal static GeometryModel3D Tiles(IList<double[]> tiles, double size)
+        {
+            if (tiles.Count == 0) { return null; }
+            var mesh = new MeshGeometry3D();
+            double half = size * .46;
+            foreach (var tile in tiles)
+            {
+                Quad(mesh, At(tile[0] - half, tile[1] - half, tile[2]), At(tile[0] + half, tile[1] - half, tile[2]),
+                    At(tile[0] + half, tile[1] + half, tile[2]), At(tile[0] - half, tile[1] + half, tile[2]));
+            }
+            var model = Solid(mesh, Color.FromRgb(58, 84, 62));
+            model.Freeze();
+            return model;
+        }
 
-        private static void AddShadedCubes(Model3DGroup group, IList<double[]> cells, double size, Color colour)
+        // Box faces as corner indices; the top is lit, sides are mid and the bottom is dark (baked shading).
+        private static readonly int[] TopFace = { 2, 3, 7, 2, 7, 6 }, BottomFace = { 0, 1, 5, 0, 5, 4 };
+        private static readonly int[] SideFaces =
+            { 0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 1, 2, 6, 1, 6, 5, 0, 4, 7, 0, 7, 3 };
+
+        private static void AddShadedColumns(Model3DGroup group, IList<double[]> cells, double size, Color colour)
         {
             foreach (var face in new[] { (TopFace, 1.0), (SideFaces, .72), (BottomFace, .45) })
             {
                 var shade = Color.FromRgb((byte)(colour.R * face.Item2), (byte)(colour.G * face.Item2),
                     (byte)(colour.B * face.Item2));
-                group.Children.Add(Solid(Cubes(cells, size, face.Item1), shade));
+                group.Children.Add(Solid(Columns(cells, size, face.Item1), shade));
             }
         }
 
-        // Cells are (east, north, up); a cell is drawn at (east, up, -north).
-        internal static MeshGeometry3D Cubes(IEnumerable<double[]> cells, double size, int[] faces)
+        // Cells are (east, north, top, ground): a column from the ground (or 1 m below the top) to the top.
+        internal static MeshGeometry3D Columns(IEnumerable<double[]> cells, double size, int[] faces)
         {
             var mesh = new MeshGeometry3D();
             double half = size / 2;
             foreach (var cell in cells)
             {
                 int start = mesh.Positions.Count;
-                double x = cell[0], y = cell[2], z = -cell[1];
-                foreach (var corner in new[] { (-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1),
-                    (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1) })
-                { mesh.Positions.Add(new Point3D(x + corner.Item1 * half, y + corner.Item2 * half, z + corner.Item3 * half)); }
+                double top = cell[2], bottom = Math.Min(top - 1, cell[3]);
+                double x = cell[0], z = -cell[1];
+                foreach (var corner in new[] { (-1, 0, -1), (1, 0, -1), (1, 1, -1), (-1, 1, -1),
+                    (-1, 0, 1), (1, 0, 1), (1, 1, 1), (-1, 1, 1) })
+                {
+                    mesh.Positions.Add(new Point3D(x + corner.Item1 * half, corner.Item2 == 1 ? top : bottom,
+                        z + corner.Item3 * half));
+                }
                 foreach (int index in faces) { mesh.TriangleIndices.Add(start + index); }
             }
             return mesh;
@@ -436,57 +388,6 @@ namespace NOMAD.MissionPlanner
             {
                 if (dialog.ShowDialog(this) != WinForms.DialogResult.OK) { return; }
                 write(dialog.FileName);
-            }
-        }
-
-        // One texture holds every splat colour (5 bits per channel) as a soft round tile, so all splats share
-        // one mesh and one material.
-        internal static class Palette
-        {
-            private const int TilePixels = 8, PerRow = 256, Width = TilePixels * PerRow, Height = TilePixels * 128;
-            internal static readonly DiffuseMaterial Material = Create();
-
-            internal static void Tile(int red, int green, int blue, out double u0, out double v0, out double u1,
-                out double v1)
-            {
-                int index = (Clamp(red) >> 3 << 10) | (Clamp(green) >> 3 << 5) | Clamp(blue) >> 3;
-                double x = index % PerRow * TilePixels, y = index / PerRow * TilePixels;
-                u0 = (x + .5) / Width; u1 = (x + TilePixels - .5) / Width;
-                v0 = (y + .5) / Height; v1 = (y + TilePixels - .5) / Height;
-            }
-
-            private static int Clamp(int value) => Math.Max(0, Math.Min(255, value));
-
-            private static DiffuseMaterial Create()
-            {
-                var pixels = new byte[Width * Height * 4];
-                for (int index = 0; index < 32768; index++)
-                {
-                    // Each 5-bit level stands for the middle of its range, so colours do not darken.
-                    byte red = (byte)((index >> 10) * 8 + 4), green = (byte)((index >> 5 & 31) * 8 + 4),
-                        blue = (byte)((index & 31) * 8 + 4);
-                    int left = index % PerRow * TilePixels, top = index / PerRow * TilePixels;
-                    const double Half = TilePixels / 2.0;
-                    for (int y = 0; y < TilePixels; y++)
-                    {
-                        for (int x = 0; x < TilePixels; x++)
-                        {
-                            double dx = (x + .5 - Half) / Half, dy = (y + .5 - Half) / Half;
-                            double alpha = Math.Exp(-(dx * dx + dy * dy) / (2 * .42 * .42));
-                            int at = ((top + y) * Width + left + x) * 4;
-                            pixels[at] = (byte)(blue * alpha); pixels[at + 1] = (byte)(green * alpha);
-                            pixels[at + 2] = (byte)(red * alpha); pixels[at + 3] = (byte)(255 * alpha);
-                        }
-                    }
-                }
-                var image = BitmapSource.Create(Width, Height, 96, 96, PixelFormats.Pbgra32, null, pixels, Width * 4);
-                image.Freeze();
-                var brush = new ImageBrush(image)
-                { ViewportUnits = BrushMappingMode.Absolute, Viewport = new Rect(0, 0, 1, 1) };
-                brush.Freeze();
-                var material = new DiffuseMaterial(brush);
-                material.Freeze();
-                return material;
             }
         }
     }

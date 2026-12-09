@@ -1,112 +1,123 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 
 namespace NOMAD.MissionPlanner
 {
-    // Learns the airframe mask in flight from the unmasked depth scan. A body direction (per pointing sector) is
-    // airframe when the scan reads an obstacle there in most views, from several aircraft headings, at a short range
-    // that stays the same while the aircraft flies. A real obstacle changes body bearing when the aircraft turns and
-    // changes range when it flies; the airframe does neither. The result is a proposal: the operator reviews it.
+    // Learns the airframe mask from two gimbal sweeps at two aircraft headings. The embedded airframe model marks the
+    // aircraft's own pixels in each frame. Each hold of a sweep is decided alone, from its own frames: the lens moves
+    // between holds, so a leg shifts a little and their votes do not mix. A direction is airframe when a hold marks it
+    // at both headings. A tree or pole near the aircraft can look like a leg, but it is fixed in the world: after the
+    // aircraft turns, it shows at another body direction. The result is a proposal: the operator reviews it first.
     internal sealed class AirframeLearner
     {
-        // debt: thresholds come from synthetic cases only; revisit when a recorded flight gives real propeller hit
-        // rates and ranges; then set them from that recording.
-        internal const int MinimumViews = 20, MinimumHeadings = 3;
-        internal const double HitFraction = .7, MaximumRangeMeters = 8, MaximumRangeSpread = .35;
-        internal const double MinimumTravelMeters = 4;
+        // A hold ends after this many frames. A direction needs HitFraction of them.
+        internal const int HoldFrames = 6;
+        internal const double HitFraction = .7;
+        // A view votes in the first pass within SameHeading of the first heading, and in the second pass at Turn or
+        // more from it. Views between the two do not vote.
+        internal const double SameHeadingDegrees = 20, TurnDegrees = 60;
+        // A grid cell is airframe when at least this share of its pixels is.
+        internal const float AirframeShare = .1f;
 
-        private sealed class Bin
+        private readonly AirframeMask[] _headings = { new AirframeMask(), new AirframeMask() };
+        private readonly AirframeMask _seen = new AirframeMask();
+        private readonly int[] _hits = new int[AirframeMask.Bins], _views = new int[AirframeMask.Bins];
+        private int _frames;
+        private double? _firstHeading;
+
+        // Holds decided, in both passes.
+        internal int Holds { get; private set; }
+
+        // The pass that a view at this aircraft heading votes in: 0 near the first heading, 1 after the turn, -1
+        // between. The first heading asked for sets the first pass.
+        internal int Pass(double heading)
         {
-            internal int Views, Hits;
-            internal byte Headings;
-            internal double Sum, SumSquares;
-            internal double MinEast = double.MaxValue, MaxEast = double.MinValue;
-            internal double MinNorth = double.MaxValue, MaxNorth = double.MinValue;
+            if (_firstHeading == null) { _firstHeading = heading; }
+            double turn = Math.Abs(GroundProjection.Wrap(heading - _firstHeading.Value));
+            return turn <= SameHeadingDegrees ? 0 : turn >= TurnDegrees ? 1 : -1;
         }
 
-        private readonly Dictionary<int, Bin> _bins = new Dictionary<int, Bin>();
-
-        // One depth cell: its body direction, whether the scan read an obstacle there, its range from the camera and
-        // where the aircraft was (heading degrees; east and north metres from HOME).
-        internal void Vote(int sector, double azimuth, double elevation, bool hit, double rangeMeters,
-            double headingDegrees, double east, double north)
+        internal void BeginHold()
         {
-            int key = sector * AirframeMask.Bins + AirframeMask.Index(azimuth, elevation);
-            if (!_bins.TryGetValue(key, out var bin)) { bin = new Bin(); _bins.Add(key, bin); }
-            bin.Views++;
-            if (!hit) { return; }
-            bin.Hits++;
-            bin.Headings |= (byte)(1 << (int)((((headingDegrees % 360) + 360) % 360) / 45) % 8);
-            bin.Sum += rangeMeters; bin.SumSquares += rangeMeters * rangeMeters;
-            bin.MinEast = Math.Min(bin.MinEast, east); bin.MaxEast = Math.Max(bin.MaxEast, east);
-            bin.MinNorth = Math.Min(bin.MinNorth, north); bin.MaxNorth = Math.Max(bin.MaxNorth, north);
+            _frames = 0;
+            Array.Clear(_hits, 0, _hits.Length);
+            Array.Clear(_views, 0, _views.Length);
         }
 
-        // Learned airframe, grown by the paint brush so the depth cells between learned bins are covered too.
+        // One frame of a hold: the model's airframe share per grid cell. Each direction in view votes, so the lens can
+        // be wide or narrow. The last frame decides the hold.
+        internal void Vote(AirframeView view, float[] shares, int columns, int rows, int pass)
+        {
+            if (pass != 0 && pass != 1) { throw new ArgumentOutOfRangeException(nameof(pass)); }
+            _frames++;
+            for (int bin = 0; bin < _hits.Length; bin++)
+            {
+                if (!view.TryPoint(AirframeMask.Direction(bin), out double x, out double y)) { continue; }
+                _views[bin]++;
+                if (shares[(int)(y * rows) * columns + (int)(x * columns)] >= AirframeShare) { _hits[bin]++; }
+            }
+            if (_frames < HoldFrames) { return; }
+            for (int bin = 0; bin < _hits.Length; bin++)
+            {
+                if (_views[bin] < HitFraction * _frames) { continue; }
+                _seen.Mark(bin, view.Pointing);
+                if (_hits[bin] >= HitFraction * _frames) { _headings[pass].Mark(bin, view.Pointing); }
+            }
+            Holds++;
+            BeginHold();
+        }
+
+        // Directions marked at one heading.
+        internal int Found(int pass) => _headings[pass].Count;
+
+        // The directions marked at both headings. At the image edges, a sector also takes the directions that only the
+        // neighbour sectors saw.
         internal AirframeMask Proposal()
         {
-            var mask = new AirframeMask();
-            foreach (var pair in _bins) { if (Airframe(pair.Value)) { mask.Grow(pair.Key); } }
+            var mask = AirframeMask.Both(_headings[0], _headings[1]);
+            mask.FillUnseen(_seen);
             return mask;
         }
 
-        // Per pointing sector: bins with enough views to decide, and bins learned as airframe.
-        internal int[] Touched() => Count(bin => bin.Views > 0);
-        internal int[] Seen() => Count(bin => bin.Views >= MinimumViews);
-
-        internal int[] Found() => Count(Airframe);
-
-        private int[] Count(Func<Bin, bool> include)
+        // Sweep targets (pitch up positive, yaw from the nose) for this lens. Steps are at most two thirds of the
+        // field of view, so each direction is in view of a hold. The yaws include the centre of each mask sector. One
+        // tilt at a time, back and forth.
+        internal static List<(float Pitch, float Yaw)> SweepTargets(VideoInputProfile camera, Size image)
         {
-            var counts = new int[AirframeMask.Sectors];
-            foreach (var pair in _bins) { if (include(pair.Value)) { counts[pair.Key / AirframeMask.Bins]++; } }
-            return counts;
-        }
-
-        private static bool Airframe(Bin bin) => Rejection(bin) == null;
-
-        // The decided direction with the highest hit rate, its measures and the first rule it fails, so a flight
-        // that learns nothing says why; null before any direction is decided.
-        internal string Best()
-        {
-            Bin best = null;
-            foreach (var bin in _bins.Values)
+            var tilts = Stops(Math.Min(0, camera.PitchMinDeg), Math.Max(0, camera.PitchMaxDeg),
+                AirframeView.VerticalFovDegrees(image, camera) * 2 / 3);
+            var yaws = YawStops(camera.YawMinDeg, camera.YawMaxDeg, camera.HorizontalFovDeg * 2 / 3.0);
+            var targets = new List<(float, float)>();
+            foreach (float tilt in tilts)
             {
-                if (bin.Views >= MinimumViews && (best == null || bin.Hits * best.Views > best.Hits * bin.Views))
-                { best = bin; }
+                foreach (float yaw in yaws) { targets.Add((tilt, yaw)); }
+                yaws.Reverse();
             }
-            if (best == null) { return null; }
-            string text = "best direction: hits " + (100 * best.Hits / best.Views) + "%";
-            if (best.Hits > 0)
-            {
-                Measure(best, out int headings, out double mean, out double spread, out double travel);
-                text += ", " + headings + " headings, range " + mean.ToString("0.0") + " m ±" +
-                    spread.ToString("0.00") + ", travel " + travel.ToString("0.0") + " m";
-            }
-            return text + " → " + (Rejection(best) ?? "learned");
+            return targets;
         }
 
-        private static string Rejection(Bin bin)
+        // Even steps from minimum to maximum, none larger than step.
+        private static List<float> Stops(double minimum, double maximum, double step)
         {
-            if (bin.Views < MinimumViews) { return "fewer than " + MinimumViews + " views"; }
-            if (bin.Hits < HitFraction * bin.Views) { return "hits under " + (int)(HitFraction * 100) + "%"; }
-            Measure(bin, out int headings, out double mean, out double spread, out double travel);
-            if (headings < MinimumHeadings) { return "fewer than " + MinimumHeadings + " headings"; }
-            if (mean > MaximumRangeMeters) { return "farther than " + MaximumRangeMeters + " m"; }
-            if (spread > MaximumRangeSpread) { return "range varies more than " + MaximumRangeSpread; }
-            if (travel < MinimumTravelMeters) { return "less than " + MinimumTravelMeters + " m of travel"; }
-            return null;
+            var stops = new List<float> { (float)minimum };
+            int count = (int)Math.Ceiling((maximum - minimum) / step);
+            for (int index = 1; index <= count; index++)
+            { stops.Add((float)(minimum + (maximum - minimum) * index / count)); }
+            return stops;
         }
 
-        // Over the hits: heading octants, mean range, range spread (relative, at 1 m or more) and travel.
-        private static void Measure(Bin bin, out int headings, out double mean, out double spread, out double travel)
+        // Both travel ends, and between them each sector centre (and more for a narrow lens). A stop within EdgeDegrees
+        // of an end is left out: the end serves it.
+        private static List<float> YawStops(double minimum, double maximum, double step)
         {
-            headings = 0;
-            for (int octant = 0; octant < 8; octant++) { if ((bin.Headings & (1 << octant)) != 0) { headings++; } }
-            mean = bin.Sum / bin.Hits;
-            spread = Math.Sqrt(Math.Max(0, bin.SumSquares / bin.Hits - mean * mean)) / Math.Max(mean, 1);
-            travel = Math.Sqrt(Math.Pow(bin.MaxEast - bin.MinEast, 2) + Math.Pow(bin.MaxNorth - bin.MinNorth, 2));
+            double even = AirframeMask.SectorDegrees / Math.Ceiling(AirframeMask.SectorDegrees / step);
+            var stops = new List<float> { (float)minimum };
+            for (double index = Math.Ceiling((minimum + AirframeMask.EdgeDegrees) / even);
+                index * even <= maximum - AirframeMask.EdgeDegrees; index++) { stops.Add((float)(index * even)); }
+            if (maximum > minimum) { stops.Add((float)maximum); }
+            return stops;
         }
     }
 }

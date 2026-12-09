@@ -77,8 +77,6 @@ namespace NOMAD.MissionPlanner
                 controls.MarkAirframeButton.Click += (sender, args) => Player.BeginAirframeMarking();
                 controls.AirframeClearButton.Click += (sender, args) => Player.ClearAirframeDraft();
                 controls.AirframeLearnButton.Click += (sender, args) => Player.ToggleAirframeLearning();
-                controls.AirframeSquareButton.Click += (sender, args) => FlyAirframeSquare();
-
                 controls.AirframeCancelButton.Click += (sender, args) => Player.CancelAirframeMarking();
                 controls.AirframeSaveButton.Click += (sender, args) =>
                     UiAsync.Run(this, SaveAirframeAsync, "Airframe mask save");
@@ -187,18 +185,6 @@ namespace NOMAD.MissionPlanner
                     }
                 }
             };
-        }
-
-        // Aircraft motion without depth avoidance: the operator confirms the area is clear. Stopping needs no confirm.
-        private void FlyAirframeSquare()
-        {
-            if (!Player.FlyingAirframeSquare && MessageBox.Show(FindForm(),
-                "NOMAD will fly a 5 m square around the aircraft's position at 1 m/s, nose along each leg, until you " +
-                "stop learning.\n\nDepth avoidance is off while learning. Make sure the area is clear. Any mode " +
-                "change in Mission Planner stops the square.", "Fly airframe learning square",
-                MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) { return; }
-            string refusal = Player.ToggleAirframeSquare();
-            if (refusal != null) { Player.VideoControls.AirframeHint.Text = refusal; }
         }
 
         // Physical gimbal motion: the operator confirms, then the measured delay is saved to this camera.

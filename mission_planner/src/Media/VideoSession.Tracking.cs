@@ -197,9 +197,10 @@ namespace NOMAD.MissionPlanner
                         { _groundPriorDisabled = true; _groundAnchor = null; hint = null; }
                     }
                     if (found && _mode == VisualTrackingMode.Area && _owner._trackingProfile.GroundPredictionEnabled &&
-                        !_groundPriorDisabled && _groundAnchor == null && motion?.IsCurrent == true)
+                        !_groundPriorDisabled && _groundAnchor == null && motion?.IsCurrent == true &&
+                        motion.Camera != null)
                     { GroundProjection.TryCreateAnchor(_owner._trackingProfile, image.Size, result.AimPoint.Value,
-                        motion.Ground, motion.Ground.GroundHeightAboveHomeMeters, out _groundAnchor); }
+                        motion.Camera, motion.Camera.GroundHeightAboveHomeMeters, out _groundAnchor); }
                     return _lastResult = new VideoRegionResult(_revision, _mode, result, hint);
                 }
                 catch (OperationCanceledException) { Clear(); _token.ThrowIfCancellationRequested(); return null; }
@@ -226,7 +227,7 @@ namespace NOMAD.MissionPlanner
                     _groundPriorDisabled || motion?.IsCurrent != true) { return null; }
                 if (_groundAnchor != null && !ReferenceEquals(_groundAnchor.Epoch, motion.Epoch)) { _groundAnchor = null; }
                 return GroundProjection.TryProjectAnchor(_owner._trackingProfile, image, _groundAnchor,
-                    motion.Ground, out var point) ? point : (PointF?)null;
+                    motion.Camera, out var point) ? point : (PointF?)null;
             }
 
             private void Clear(bool keepWarm = false)

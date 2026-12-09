@@ -82,3 +82,31 @@ def test_map_score_matches_cells_to_obstacles(monkeypatch, tmp_path):
     rows, unmatched, above = score_map.score(score_map.read_ply(ply), [[10, 0, 0.5], [50, 50, 1]])
     assert rows[0]["nearest_cell_m"] < 1 and rows[1]["nearest_cell_m"] > 30
     assert (unmatched, above) == (1, 2), "the ground cell is ignored; the stray cell matches nothing"
+
+
+def test_forest_scene_renders_the_sitl_corridor(wildlife, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts/simulation"))
+    import interactive
+
+    loaded = interactive.recipe(SCENARIOS / "forest.json")
+    assert loaded["scene"] == "forest" and loaded["backend"] == "gazebo"
+    world = ET.fromstring('<world name="nomad_sim"/>')
+    plan = wildlife.add_forest(world, loaded["seed"])
+    trees = wildlife.forest(loaded["seed"])
+    models = world.findall("model")
+    assert len(models) == len(trees) > 50 and plan["deer"] == []
+    assert plan["obstacles"] == [[east, north, radius] for north, east, radius in trees]
+    assert [0.0, 40.0, 0.5] in plan["obstacles"], "a trunk must block the straight line to 80 m north"
+    for model, (north, east, radius) in zip(models, trees):
+        x, y = map(float, model.findtext("pose").split()[:2])
+        assert (round(x, 3), round(y, 3)) == (round(east, 3), round(north, 3)), "ENU east, north"
+        assert model.find(".//collision") is not None
+        height = float(model.findtext(".//collision/geometry/cylinder/length"))
+        canopy = float(model.findtext(".//visual[@name='canopy_visual']/geometry/sphere/radius"))
+        assert height - canopy >= 11.5, "the canopy must stay above a 10 m flight"
+    for index, (n1, e1, r1) in enumerate(trees):
+        for n2, e2, r2 in trees[index + 1 :]:
+            assert math.hypot(n1 - n2, e1 - e2) > r1 + r2 + 3
+    again = ET.fromstring('<world name="nomad_sim"/>')
+    wildlife.add_forest(again, loaded["seed"])
+    assert ET.tostring(again) == ET.tostring(world), "the same seed must give the same scene"

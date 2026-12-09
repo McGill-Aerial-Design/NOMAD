@@ -53,3 +53,14 @@ test-plugin-native-preflight = "powershell -NoProfile -ExecutionPolicy Bypass -F
 
 test-simulation-host = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_simulation_host.ps1"
 test-plugin-simulation = "powershell -STA -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_plugin_simulation.ps1"
+
+# Training only (airframe segmentation model): `pixi run -e train ...`. Nothing here ships with the plugin.
+[feature.train.pypi-dependencies]
+torch = { version = "==2.9.1", index = "https://download.pytorch.org/whl/cu128" }
+torchvision = { version = "==0.24.1", index = "https://download.pytorch.org/whl/cu128" }
+onnx = ">=1.19"
+onnxruntime = ">=1.23"
+opencv-python-headless = ">=4.11"
+
+[environments]
+train = { features = ["train"], solve-group = "train" }

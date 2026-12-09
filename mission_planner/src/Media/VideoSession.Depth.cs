@@ -6,25 +6,21 @@ using System.Threading;
 namespace NOMAD.MissionPlanner
 {
     // One pooled depth grid for one source frame, with the aircraft/camera estimate captured for that frame.
+    // Airframe: share of the aircraft's own pixels per cell of its finer grid; null unless MarkAirframe is on.
     internal sealed class VideoDepthSample
     {
         internal float[] Grid { get; }
+        internal float[] Airframe { get; }
         internal Size ImageSize { get; }
         internal long Generation { get; }
         internal long ReceivedTicks { get; }
         internal VideoMotionSnapshot Motion { get; }
-        // Finer median disparity grid and the mean frame colour of each of its cells, for the 3D map's splats.
-        internal float[] ViewGrid { get; }
-        internal int[] Colours { get; }
-        // The 3D map's capture of this frame's pixels (TerrainMapper.Capture), or 0.
-        internal long MapCapture { get; }
         internal double AgeSeconds =>
             (System.Diagnostics.Stopwatch.GetTimestamp() - ReceivedTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
-        internal VideoDepthSample(float[] grid, Size image, long generation, long received, VideoMotionSnapshot motion,
-            float[] view = null, int[] colours = null, long mapCapture = 0)
+        internal VideoDepthSample(float[] grid, float[] airframe, Size image, long generation, long received,
+            VideoMotionSnapshot motion)
         {
-            Grid = grid; ImageSize = image; Generation = generation; ReceivedTicks = received; Motion = motion;
-            ViewGrid = view; Colours = colours; MapCapture = mapCapture;
+            Grid = grid; Airframe = airframe; ImageSize = image; Generation = generation; ReceivedTicks = received; Motion = motion;
         }
     }
 
@@ -35,9 +31,9 @@ namespace NOMAD.MissionPlanner
         private long _depthRevision;
         private VideoDepthSample _pendingDepth;
 
-        // Set once by the player before streaming: copies a depth frame's pixels for the 3D map (depth lane).
-        internal Func<System.Drawing.Bitmap, long> MapCapture { get; set; }
-
+        // Run the airframe model on each depth frame. Only learning the airframe mask needs it.
+        internal bool MarkAirframe { get => _markAirframe; set => _markAirframe = value; }
+        private volatile bool _markAirframe;
         internal bool DepthEnabled { get { lock (_gate) { return _depthEnabled; } } }
         internal string DepthStatus { get { lock (_gate) { return _depthStatus; } } }
 
@@ -78,14 +74,12 @@ namespace NOMAD.MissionPlanner
                         _depth = new MediaWorkerDepth(frame.Image.Size, _token);
                         Status(revision, "Depth: " + _depth.Identity);
                     }
-                    var grid = _depth.Estimate(frame.Image, _token, out var view);
-                    var colours = MediaPixels.CellColours(frame.Image, DepthGrid.ViewColumns, DepthGrid.ViewRows);
-                    long capture = CaptureForMap(frame.Image);
+                    var grid = _depth.Estimate(frame.Image, _owner._markAirframe, _token, out var airframe);
                     lock (_owner._gate)
                     {
                         if (revision != _owner._depthRevision || generation != _owner._generation) { return; }
-                        _owner._pendingDepth = new VideoDepthSample(grid, frame.Image.Size, generation,
-                            frame.ReceivedTicks, frame.Motion, view, colours, capture);
+                        _owner._pendingDepth = new VideoDepthSample(grid, airframe, frame.Image.Size, generation,
+                            frame.ReceivedTicks, frame.Motion);
                     }
                 }
                 catch (OperationCanceledException) { throw; }
@@ -100,13 +94,6 @@ namespace NOMAD.MissionPlanner
                     }
                     Log.Error("Depth failed: " + error.GetType().Name);
                 }
-            }
-
-            // The 3D map is for viewing only: its failure must never stop obstacle depth.
-            private long CaptureForMap(Bitmap image)
-            {
-                try { return _owner.MapCapture?.Invoke(image) ?? 0; }
-                catch (Exception error) { Log.Error("3D map capture failed: " + error.GetType().Name); return 0; }
             }
 
             private void Status(long revision, string status)

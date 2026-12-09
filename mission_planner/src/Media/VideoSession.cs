@@ -157,7 +157,8 @@ namespace NOMAD.MissionPlanner
                 ++_generation; ++_detectionRevision; _plainRecovery = true; CancelLater(_visionCancellation); _detectionEnabled = false; _detectionLoading = false;
                 RetireRegion(); ClearPendingFrame(); _pendingTracking = null;
                 ++_depthRevision; _depthEnabled = false; _pendingDepth = null; _depthStatus = null;
-                _visionError = "Media worker stopped; detection and tracking are off. Select again after video recovers.";
+                _visionError = "Media worker stopped (" + MediaWorkerHost.LastFailure + "); detection, tracking and " +
+                    "depth are off. Select again after video recovers.";
                 _state = VideoState.Starting;
             }
         }
@@ -216,7 +217,7 @@ namespace NOMAD.MissionPlanner
                         try
                         {
                             image = MediaPixels.Own(image, received);
-                            if (_trackingAircraft != null) { motionHistory.Capture(received); }
+                            if (_trackingAircraft != null) { motionHistory.Capture(received, _trackingProfile); }
                             var motion = motionHistory.Snapshot(received, _trackingProfile.CameraDelayEstimateMs);
                             bool enabled; string path; long revision;
                             lock (_gate) { enabled = _detectionEnabled; path = _modelProfilePath; revision = _detectionRevision; }

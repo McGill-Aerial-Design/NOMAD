@@ -69,6 +69,17 @@ internal static partial class VideoLifetimeTests
                 EmbeddedPipeline(item.Key).StartsWith(prefix, StringComparison.Ordinal),
                 "UDP port was not honored consistently by both video paths.");
         }
+        foreach (var bind in new Dictionary<string, string>
+        {
+            { "udp://127.0.0.1:6001", " address=127.0.0.1" }, { "udp://localhost:6001", " address=127.0.0.1" },
+            { "udp://[::1]:6003", " address=::1" }, { "udp://@:6500", "" }, { "udp://video.invalid:6002", "" },
+            { "udp://192.168.1.5:5600", "" }, { "udp://1", "" }
+        })
+        {
+            Check(VideoStreamAddress.UdpLoopbackBind(bind.Key) == bind.Value &&
+                EmbeddedPipeline(bind.Key).Contains(bind.Value + " buffer-size="),
+                "UDP receiver bind address was wrong for " + bind.Key);
+        }
         foreach (string invalid in new[] { "udp://", "udp://0", "udp://65536", "udp://-1", "udp://@:bad",
             "udp://video.invalid", "udp://video.invalid:0", "udp://video.invalid:6000/path",
             "udp://video.invalid:6000?option=ignored", "udp://video.invalid:6000#ignored", "udp://6000\n" })

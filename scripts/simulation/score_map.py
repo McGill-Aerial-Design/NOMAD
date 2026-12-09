@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Score a NOMAD 3D map (PLY from the map viewer) against the wildlife scene plan in a session.json.
+"""Score a NOMAD 3D map (PLY from the map viewer) against the wildlife or forest scene plan in a session.json.
 
 The map and the plan share a frame: ENU metres from HOME, and the Gazebo spawn is HOME. Reports, per tree and
 boulder, the distance from its centre line to the nearest mapped cell above the ground, and the share of mapped

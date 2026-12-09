@@ -99,6 +99,10 @@ def create(workspace, run, recipe, scenario_path, fdm_port, video_port, world_ov
             raise ValueError(message)
         scale = deer["proxy_length_m"] / deer["source_length_m"]
         wildlife = add_wildlife(world, recipe.get("seed", 0), asset.resolve().as_posix(), scale)
+    elif recipe.get("scene") == "forest":
+        from wildlife import add_forest
+
+        wildlife = add_forest(world, recipe.get("seed", 0))
     if any((uri.text or "").strip().startswith(("http:", "https:")) for uri in world.iter("uri")):
         raise ValueError("Prepare remote world assets locally before launching")
     world.set("name", "nomad_sim")

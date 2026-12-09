@@ -412,7 +412,8 @@ def main():
         print(json.dumps(ready), flush=True)
         deadline = time.monotonic() + args.duration_seconds
         next_size_check = 0
-        herd = Herd(world["wildlife"]) if world and world.get("wildlife") else None
+        plan = (world or {}).get("wildlife")
+        herd = Herd(plan) if plan and plan["deer"] else None
         last_step, result["wildlife_rejected"] = time.monotonic(), 0
         while time.monotonic() < deadline and parent_alive():
             if herd:

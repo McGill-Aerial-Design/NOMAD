@@ -83,15 +83,29 @@ The vision gate runs the embedded depth model on a fixture frame. It checks pool
 ArduCopter SITL with the fly-follow message shapes. It checks avoidance, a clear-sector control and the guided timeout.
 It also checks LOITER avoidance with the pitch stick held forward (RC override), and its clear-sector control.
 The `goto` cases send a GUIDED position target past a pole, with and without BendyRuler (`OA_TYPE` = 1).
+The `blind-turn` case hovers facing east with a trunk 28 m north, then sends a target 80 m north.
+It sends only the trunks that the forward camera confirmed, with the obstacle memory rules.
+`blind-turn-control` sends true sectors in all directions. Set the camera with `--hfov` and `--scan-hz`.
+Set the trunk distance with `--trunk-m`.
+The `forest` case flies a GUIDED target through a seeded trunk corridor (`--seeds`). It sends true sectors,
+or the camera view with `--camera`. `--latency-ms` delays the sectors.
+`--points` sends levelled `OBSTACLE_DISTANCE_3D` points, as the plugin does, in place of sectors.
+`forest-open` adds 60 m of open ground and flies at `WP_SPD` 10 with the `OA_SPD_NEAR` limit. It needs the
+NOMAD-built SITL, because Mission Planner's SITL does not have that parameter.
+`forest-walled` puts walls beside the corridor and behind the start. BendyRuler does not pass it yet.
+`--param NAME=VALUE` adds an ArduPilot parameter and checks its value.
 It needs `pymavlink` and never opens a real aircraft.
 
-The private worker checks heartbeat/frame progress at 2 s, selection initialization
+The private worker checks frame progress at 2 s, selection initialization
 at 5 s, cold media runtime/model preparation at 120 s and cleanup at 2 s. Parent Stop never waits
 on these deadlines; background completion confirms resource retirement or owned
-process exit and closes its process handle. Startup, heartbeat and control/handshake
+process exit and closes its process handle. Startup and control/handshake
 deadlines do not require an available parent thread-pool worker. The video gate
-exhausts a two-thread pool during startup, heartbeat and a stalled resource handshake,
+exhausts a two-thread pool during startup and a stalled resource handshake,
 then checks the existing one-recovery path and final handle retirement.
+The worker exits when the Mission Planner process ends, not when Mission Planner stops answering.
+Windows can suspend Mission Planner for seconds while it writes a crash report. The video gate suspends
+the test host for 3 s and checks that the worker still answers.
 Missing upstream samples keep the capture polling and do not trigger
 a restart loop. Cleanup and extraction preserve operator files.
 
@@ -104,6 +118,39 @@ NVIDIA/GPU cohort; otherwise that cohort explicitly skips. Optional
 `-TrackingFrames` / `-TrackingGroundTruth` arguments accept an external 120-frame
 replay with aligned truth. Keep private media/provenance in ignored storage.
 Synthetic controller checks and positive replay coverage do not establish real-scene accuracy.
+The vision gate also runs the embedded airframe model on two Iris frames from Gazebo. The cells it marks must match
+the semantic labels (cell IoU 0.6 or more), DirectML must agree with the CPU, and a photo with no aircraft must stay
+nearly unmarked.
+
+#### Train the airframe model
+
+The airframe model is NOMAD's own export. `prepare_vision.ps1` pins it as release asset `airframe-model-1`.
+To train a new model:
+
+1. Run `python3 scripts/simulation/airframe_dataset.py --out local/airframe-data/train --worlds 120 --images 250`
+   in WSL. Run it again with `--out local/airframe-data/val --worlds 12 --images 150 --seed 2`.
+   Each world is a new procedural multirotor in a new scene. Run one generator at a time.
+   Run it again with `--out local/airframe-data/near --near --worlds 24 --seed 3`: the aircraft hovers among dense
+   trunks and poles. These worlds are a test only. A near trunk can look like a leg in one frame, and training on
+   them teaches the model to miss legs. The two-heading learning removes near trunks instead (see [Video](video.md)).
+2. Run the generator with `--ground` for aircraft that stand in a room, a parking lot or on grass:
+   `--ground --out local/airframe-data/ground-train --worlds 300 --images 120 --seed 2001`, and
+   `--ground --out local/airframe-data/ground-val --worlds 12 --images 100 --seed 3001`.
+   For the benchmark, add `--sweep`: `--ground --sweep --out local/airframe-data/ground-test --worlds 60 --images 60 --seed 777`.
+   Do not train on the benchmark worlds.
+3. Run `python scripts/simulation/prepare_assets.py backgrounds` to get the pinned CC0 panoramas.
+4. Run `pixi run -e train python scripts/simulation/train_airframe.py`. The model goes to `local/airframe-model`.
+   The ArduPilot Iris frames of earlier rendered runs are the test set. Training never uses the Iris.
+   The script skips a run with no airframe label.
+   Each epoch gets the threshold with the best cell IoU on `ground-val`, from those that keep 1 false cell or fewer per
+   view of the two validation panoramas.
+   From the epochs that have a threshold, the script keeps the one with the best of these IoU values.
+   The export moves that threshold to 0.5. If no epoch has a threshold, the script stops and writes no model.
+5. Run `pixi run -e train python scripts/simulation/airframe_benchmark.py local/airframe-model/airframe.pt`.
+   For each benchmark aircraft, it learns the mask as NOMAD does and scores it on random gimbal views.
+   Use `truth` as the model name to score the mask geometry with perfect labels.
+6. Publish `airframe_segmenter.onnx` as a new release asset. Update its URL and hash in `prepare_vision.ps1` and
+   `AirframeSegmenter.ModelHash`.
 
 For an explicit CPU performance check on the target computer:
 

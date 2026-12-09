@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Small wildlife scene: seeded trees and boulders as obstacles, and deer that wander at walking pace.
+The forest scene is the dense trunk corridor that follow_avoidance_sitl.py flies with true sectors.
 
 Gazebo Harmonic animates only skinned actors, so the session moves the deer models itself through the
 world's set_pose_vector service. The herd is plain seeded Python, so tests check it without Gazebo.
@@ -16,6 +17,7 @@ WALK_SPEED_M_S = (1.1, 1.6)
 TURN_RATE_RAD_S = math.radians(45)
 OBSTACLE_CLEARANCE_M = 3
 DEER_Z_M = 0.015
+FOREST_TRUNK_HEIGHT_M = (14, 18)  # canopies start above 11.5 m: fly the corridor at 10 m or lower
 
 
 def _place(rng, count, radius_range, placed):
@@ -85,6 +87,29 @@ def add(world, seed, deer_uri, deer_scale):
         ET.SubElement(mesh, "scale").text = f"{deer_scale} {deer_scale} {deer_scale}"
         deer.append({"name": name, "x": x, "y": y, "heading": heading})
     return {"seed": seed, "area_radius_m": AREA_RADIUS_M, "obstacles": obstacles, "deer": deer}
+
+
+def forest(seed):
+    """Seeded trunks (north, east, radius) at least 3 m apart in a 30 m wide corridor from 12 to 68 m north."""
+    rng, trees = random.Random(seed), [(40.0, 0.0, 0.5)]  # one trunk always blocks the straight line
+    for _ in range(4000):  # bounded: a full corridor stops placing, it never hangs
+        north, east, radius = rng.uniform(12, 68), rng.uniform(-15, 15), rng.uniform(0.2, 0.5)
+        if all(math.hypot(north - n, east - e) > radius + r + 3 for n, e, r in trees):
+            trees.append((north, east, radius))
+    return trees
+
+
+def add_forest(world, seed):
+    """Add the forest corridor as trunks with canopies; return a plan without deer (score_map reads its obstacles)."""
+    rng = random.Random(seed + 1)  # heights and canopies only: the layout stays the SITL corridor for this seed
+    trees = forest(seed)
+    for index, (north, east, radius) in enumerate(trees):
+        height, canopy = rng.uniform(*FOREST_TRUNK_HEIGHT_M), rng.uniform(1.5, 2.5)
+        link = _static(world, f"tree_{index:03d}", f"{east:.3f} {north:.3f} 0 0 0 0")
+        trunk = {"radius": f"{radius:.3f}", "length": f"{height:.3f}"}
+        _shape(link, "trunk", f"0 0 {height / 2:.3f} 0 0 0", ("cylinder", trunk), "0.35 0.24 0.14")
+        _shape(link, "canopy", f"0 0 {height:.3f} 0 0 0", ("sphere", {"radius": f"{canopy:.3f}"}), "0.16 0.38 0.14")
+    return {"seed": seed, "obstacles": [[east, north, radius] for north, east, radius in trees], "deer": []}
 
 
 class Herd:

@@ -94,10 +94,8 @@
             <TextBlock x:Name="AirframeHint" TextWrapping="Wrap" Foreground="{x:Static local:WpfTheme.Warning}"
                        Margin="0,0,0,6" />
             <WrapPanel>
-            <Button x:Name="AirframeLearnButton" Content="Learn in flight" AutomationProperties.Name="Learn airframe in flight"
-                    ToolTip="NOMAD levels the gimbal and sweeps its yaw while you fly forward legs in several headings. Depth finds what stays near and fixed to the aircraft. Depth avoidance pauses until you stop. Review the result, then save." />
-            <Button x:Name="AirframeSquareButton" Content="Fly 5 m square" AutomationProperties.Name="Fly airframe learning square"
-                    ToolTip="While learning, fly a 5 m square in GUIDED at 1 m/s, nose along each leg, until you stop it. Arm, climb to 5 m or more over open ground and select GUIDED in Mission Planner first. Depth avoidance is off: the area must be clear. Any mode change stops it." />
+            <Button x:Name="AirframeLearnButton" Content="Learn automatically" AutomationProperties.Name="Learn airframe automatically"
+                    ToolTip="Hover 5 m or more above open ground, 10 m or more from obstacles. NOMAD sweeps the gimbal slowly and finds the directions that read nearer than 3 m. Review the result, then Save mask." />
             <Button x:Name="AirframeSaveButton" Content="Save mask"
  AutomationProperties.Name="Save airframe mask"
                     ToolTip="Save the painted airframe to this camera profile. Depth ignores those directions." />

@@ -31,9 +31,13 @@ internal static class VisionDetectorTests
             if (args.Length == 1 && args[0] == "--tracking-benchmark")
             { VisualTrackerTests.BenchmarkCpu(); return 0; }
             if (args.Length == 1 && args[0] == "--depth")
-            { MonocularDepthTests.Run(DepthFixture()); Console.WriteLine("PASS: depth checks."); return 0; }
+            {
+                MonocularDepthTests.Run(DepthFixture()); AirframeSegmenterTests.Run(DepthFixture());
+                Console.WriteLine("PASS: depth checks."); return 0;
+            }
             VisualTrackerTests.Run();
             MonocularDepthTests.Run(DepthFixture());
+            AirframeSegmenterTests.Run(DepthFixture());
             // The first factory call must work with only embedded ORT resources beside this executable.
             using (var detector = VisionDetectorFactory.Create("", CancellationToken.None))
             { Run(detector, args); }

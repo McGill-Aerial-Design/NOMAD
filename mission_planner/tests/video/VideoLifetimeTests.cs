@@ -38,6 +38,7 @@ internal static partial class VideoLifetimeTests
             }
             Run("shared video leaves a bounded thread pool available", VideoThreadPoolAvailability);
             Run("native worker startup and heartbeat survive an exhausted parent pool", MediaWorkerPoolStarvation);
+            Run("native worker outlives a 3 s parent suspension", MediaWorkerSuspendedParent);
             Run("native worker shutdown retires process handles without a subsequent open", MediaWorkerShutdownHandles);
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
@@ -72,12 +73,13 @@ internal static partial class VideoLifetimeTests
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);
             Run("airframe mask body frame, propellers in nose-down flight and scan", AirframeMaskGeometry);
-            Run("airframe mask pointing sectors and in-flight learning", AirframeSectorsAndLearning);
-
-            Run("depth map memory, expiry, sectors, PLY and integration time", DepthMapMemory);
+            Run("airframe mask pointing sectors", AirframeSectors);
+            Run("obstacle memory confirmation, expiry, points, PLY and integration time", ObstacleMemoryConfirmation);
+            Run("obstacle points: nearest first, heading, range and level in the body frame", MapPoints);
+            Run("ground grid stays flat and bounded; map directions and columns", GroundGridAndView);
             Run("steering around mapped obstacles and depth range", MapSteering);
-            Run("3D map terrain scale, objects, ground texture, stale frames and draw order", SplatViewGeometry);
             Run("heading ring cardinal directions and native yaw frames", HeadingReportedFrames);
+            Run("gimbal demand holds only after the gimbal can reach it", DemandFollowerTiming);
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);
             Run("delayed tracking stays centered through aircraft yaw and reversal", DelayedTrackingResponse);

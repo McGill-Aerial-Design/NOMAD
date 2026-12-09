@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
-using System.Drawing;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 
 namespace NOMAD.MissionPlanner
 {
@@ -20,19 +21,21 @@ namespace NOMAD.MissionPlanner
     // Depth there measures the airframe, not the world: those cells are unknown, never an obstacle and never clear.
     // The operator paints it on the video, or NOMAD learns it in flight, once per camera profile.
     // 2° bins of body azimuth (clockwise from the nose) and body elevation (up positive), kept separately for each
-    // 45° sector of camera pointing (the optical axis azimuth in the body frame). The lens is not on the gimbal's
+    // 22.5° sector of camera pointing (the optical axis azimuth in the body frame). The lens is not on the gimbal's
     // yaw axis, so the same propeller lies in other directions when the gimbal looks elsewhere.
     internal sealed class AirframeMask
     {
         internal const double BinDegrees = 2;
         // Paint radius. It also covers attitude timing and gimbal lag between the frame and its pose.
         internal const double BrushDegrees = 5;
-        internal const int Sectors = 8;
+        internal const int Sectors = 16;
         internal const double SectorDegrees = 360.0 / Sectors, EdgeDegrees = 5;
+        // A hand stroke also goes into the neighbour sectors: the operator paints at about every 45° of gimbal yaw.
+        private const double StrokeDegrees = 27.5;
 
         private const int Columns = 180, Rows = 90;
         internal const int Bins = Columns * Rows;
-        private const string Version = "v2:";
+        private const string Version = "v3:";
         private const double Radians = Math.PI / 180;
         private readonly bool[] _bins;
 
@@ -40,7 +43,7 @@ namespace NOMAD.MissionPlanner
         private AirframeMask(bool[] bins) { _bins = bins; }
 
         internal int Count => Array.FindAll(_bins, bin => bin).Length;
-        internal bool IsEmpty => Count == 0;
+        internal bool IsEmpty => Array.IndexOf(_bins, true) < 0;
         internal int SectorCount(int sector)
         {
             int count = 0;
@@ -49,21 +52,34 @@ namespace NOMAD.MissionPlanner
         }
         internal AirframeMask Copy() => new AirframeMask((bool[])_bins.Clone());
         internal void Clear() => Array.Clear(_bins, 0, _bins.Length);
-        // Paints the brush around one bin (key: sector * Bins + Index(azimuth, elevation)) in its own sector.
-        internal void Grow(int key)
-        {
-            int bin = key % Bins;
-            PaintSector((bin % Columns + .5) * BinDegrees - 180, (bin / Columns + .5) * BinDegrees - 90, true,
-                key / Bins);
-        }
         internal void Add(AirframeMask other)
         { for (int key = 0; key < _bins.Length; key++) { _bins[key] |= other._bins[key]; } }
 
-        // Sector of a camera pointing azimuth (body degrees): 0 = forward, 2 = right, 4 = tail, 6 = left.
+        // The directions that are in both masks.
+        internal static AirframeMask Both(AirframeMask a, AirframeMask b)
+        {
+            var both = a.Copy();
+            for (int key = 0; key < both._bins.Length; key++) { both._bins[key] &= b._bins[key]; }
+            return both;
+        }
+
+        // For each sector, the directions that it did not see come from its neighbours that did.
+        internal void FillUnseen(AirframeMask seen)
+        {
+            var marked = (bool[])_bins.Clone();
+            for (int key = 0; key < _bins.Length; key++)
+            {
+                if (seen._bins[key]) { continue; }
+                int next = (key + Bins) % _bins.Length, last = (key + _bins.Length - Bins) % _bins.Length;
+                _bins[key] = marked[next] || marked[last];
+            }
+        }
+
+        // Sector of a camera pointing azimuth (body degrees): 0 = forward, 4 = right, 8 = tail, 12 = left.
         internal static int Sector(double pointing) =>
             (int)Math.Round(((pointing % 360) + 360) % 360 / SectorDegrees) % Sectors;
 
-        // Profile text: "" for no mask, else "v2:" and the deflated bins as base64 bits. Throws FormatException.
+        // Profile text: "" for no mask, else "v3:" and the deflated bins as base64 bits. Throws FormatException.
         internal static AirframeMask Decode(string text)
         {
             if (string.IsNullOrEmpty(text)) { return new AirframeMask(); }
@@ -103,36 +119,21 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // An earth-frame ray (north, east, down) as body azimuth and elevation in degrees.
-        internal static void ToBody(double north, double east, double down, BodyAttitude body,
-            out double azimuth, out double elevation)
-        {
-            double yaw = body.YawDegrees * Radians, pitch = body.PitchDegrees * Radians;
-            double roll = body.RollDegrees * Radians;
-            // Undo yaw, then pitch, then roll (ArduPilot's Z-Y-X order).
-            double x = Math.Cos(yaw) * north + Math.Sin(yaw) * east, y = -Math.Sin(yaw) * north + Math.Cos(yaw) * east;
-            double forward = Math.Cos(pitch) * x - Math.Sin(pitch) * down;
-            double below = Math.Sin(pitch) * x + Math.Cos(pitch) * down;
-            double right = Math.Cos(roll) * y + Math.Sin(roll) * below;
-            below = -Math.Sin(roll) * y + Math.Cos(roll) * below;
-            azimuth = Math.Atan2(right, forward) / Radians;
-            elevation = Math.Atan2(-below, Math.Sqrt(forward * forward + right * right)) / Radians;
-        }
-
         internal bool Hides(double azimuth, double elevation, int sector) =>
             _bins[sector * Bins + Index(azimuth, elevation)];
 
-        // Adds (or erases) every bin within the brush radius of one direction, in the sector of this camera pointing
-        // and in the neighbour sector when the pointing is within 5° of its edge, so pose jitter there finds it in both.
+        // Adds (or erases) every bin within the brush radius of one direction, at this camera pointing.
         internal void Paint(double azimuth, double elevation, bool add, double pointing)
-        {
-            for (int sector = 0; sector < Sectors; sector++)
-            {
-                double away = Math.Abs(GroundProjection.Wrap(pointing - sector * SectorDegrees));
-                if (sector == Sector(pointing) || away < SectorDegrees / 2 + EdgeDegrees)
-                { PaintSector(azimuth, elevation, add, sector); }
-            }
-        }
+        { foreach (int sector in SectorsWithin(StrokeDegrees, pointing)) { PaintSector(azimuth, elevation, add, sector); } }
+
+        // Adds one direction bin at this camera pointing.
+        internal void Mark(int bin, double pointing)
+        { foreach (int sector in SectorsWithin(SectorDegrees / 2 + EdgeDegrees, pointing)) { _bins[sector * Bins + bin] = true; } }
+
+        // The sectors whose centre is within degrees of this camera pointing.
+        private static IEnumerable<int> SectorsWithin(double degrees, double pointing) =>
+            Enumerable.Range(0, Sectors).Where(sector =>
+                Math.Abs(GroundProjection.Wrap(pointing - sector * SectorDegrees)) < degrees);
 
         private void PaintSector(double azimuth, double elevation, bool add, int sector)
         {
@@ -152,51 +153,32 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // Earth-frame ray of an image pixel: the same camera model as the obstacle scan.
-        internal static void Ray(PointF pixel, Size image, VideoInputProfile calibration, GroundCameraEstimate camera,
-            out double north, out double east, out double down)
+        // True per cell (row-major) of a columns x rows grid over the image where the cell centre shows the airframe.
+        internal bool[] Cells(int columns, int rows, AirframeView view)
         {
-            double focal = image.Width / (2 * Math.Tan(calibration.HorizontalFovDeg * Radians / 2));
-            double right = (pixel.X - image.Width / 2.0) / focal * calibration.YawSign;
-            double below = (pixel.Y - image.Height / 2.0) / focal * calibration.PitchSign;
-            GroundProjection.Rotate(camera, 1, right, below, out north, out east, out down);
-        }
-
-        // Body azimuth of the optical axis: where the gimbal points relative to the nose.
-        internal static double Pointing(Size image, VideoInputProfile calibration, GroundCameraEstimate camera,
-            BodyAttitude body)
-        {
-            Ray(new PointF(image.Width / 2f, image.Height / 2f), image, calibration, camera, out double north,
-                out double east, out double down);
-            ToBody(north, east, down, body, out double azimuth, out _);
-            return azimuth;
-        }
-
-        // Body direction of each cell centre (row-major) of a columns x rows grid over the image.
-        internal static void CellDirections(int columns, int rows, Size image, VideoInputProfile calibration,
-            GroundCameraEstimate camera, BodyAttitude body, out double[] azimuths, out double[] elevations)
-        {
-            azimuths = new double[columns * rows]; elevations = new double[columns * rows];
-            for (int index = 0; index < azimuths.Length; index++)
-            {
-                var pixel = new PointF((index % columns + .5f) * image.Width / columns,
-                    (index / columns + .5f) * image.Height / rows);
-                Ray(pixel, image, calibration, camera, out double north, out double east, out double down);
-                ToBody(north, east, down, body, out azimuths[index], out elevations[index]);
-            }
-        }
-
-        // True per cell (row-major, cell centres) of a columns x rows grid over the image where the camera sees
-        // the airframe. Null when the mask is empty.
-        internal bool[] Cells(int columns, int rows, Size image, VideoInputProfile calibration,
-            GroundCameraEstimate camera, BodyAttitude body)
-        {
-            if (IsEmpty) { return null; }
-            int sector = Sector(Pointing(image, calibration, camera, body));
-            CellDirections(columns, rows, image, calibration, camera, body, out var azimuths, out var elevations);
             var hidden = new bool[columns * rows];
+            int sector = Sector(view.Pointing);
             for (int index = 0; index < hidden.Length; index++)
-            { hidden[index] = Hides(azimuths[index], elevations[index], sector); }
+            {
+                view.Direction((index % columns + .5) / columns, (index / columns + .5) / rows,
+                    out double azimuth, out double elevation);
+                hidden[index] = Hides(azimuth, elevation, sector);
+            }
+            return hidden;
+        }
+
+        // The same for a depth grid. Depth keeps a cell's nearest tenth (MonocularDepth.Pool), so a leg over one ninth
+        // of a cell already reads as an obstacle: one masked ninth hides the cell.
+        internal bool[] DepthCells(int columns, int rows, AirframeView view)
+        {
+            const int Split = 3;
+            var ninths = Cells(columns * Split, rows * Split, view);
+            var hidden = new bool[columns * rows];
+            for (int index = 0; index < ninths.Length; index++)
+            {
+                int column = index % (columns * Split) / Split, row = index / (columns * Split) / Split;
+                hidden[row * columns + column] |= ninths[index];
+            }
             return hidden;
         }
 
@@ -206,6 +188,15 @@ namespace NOMAD.MissionPlanner
             int row = Math.Max(0, Math.Min(Rows - 1, (int)Math.Floor((elevation + 90) / BinDegrees)));
             return row * Columns + column;
         }
+
+        // The centre of a bin as a body vector (forward, right, down).
+        internal static double[] Direction(int bin) => BinDirections[bin];
+        private static readonly double[][] BinDirections = Enumerable.Range(0, Bins).Select(bin =>
+        {
+            double azimuth = ((bin % Columns + .5) * BinDegrees - 180) * Radians;
+            double elevation = ((bin / Columns + .5) * BinDegrees - 90) * Radians, level = Math.Cos(elevation);
+            return new[] { level * Math.Cos(azimuth), level * Math.Sin(azimuth), -Math.Sin(elevation) };
+        }).ToArray();
 
         private static double Angle(double azimuthA, double elevationA, double azimuthB, double elevationB)
         {

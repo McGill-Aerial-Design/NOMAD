@@ -22,7 +22,9 @@ namespace NOMAD.MissionPlanner
         internal int AirframeCells { get; set; }
         // True per grid cell that this scan reported as an obstacle.
         internal bool[] Hits { get; set; }
-        // Metric point per grid cell from the camera, north/east/down metres; NaN where depth is invalid.
+        // True per grid cell that reads as level ground (within 25% of the ground depth).
+        internal bool[] Ground { get; set; }
+        // Metric point per grid cell from the camera, north/east/down metres; NaN where depth is invalid or sky.
         internal double[] North { get; }
         internal double[] East { get; }
         internal double[] Down { get; }
@@ -42,7 +44,8 @@ namespace NOMAD.MissionPlanner
         // objects (the tracked target) and mis-scaled ground cells out of avoidance when flying low.
         internal const double MaximumRangeMeters = 40, MinimumRangeMeters = 1;
         internal const double BelowClearanceMeters = 3, AboveBandMeters = 10;
-        private const double ObstacleFraction = .7, GroundRangeMeters = 300;
+        // An obstacle reads at most 60% of the ground depth behind it; ground reads within 25% of it.
+        private const double ObstacleFraction = .6, GroundTolerance = .25, GroundRangeMeters = 300;
         private const int MinimumGroundCells = 24;
 
         internal static bool TryScan(float[] grid, int columns, int rows, Size image, VideoInputProfile calibration,
@@ -85,35 +88,67 @@ namespace NOMAD.MissionPlanner
             }
             if (!TryFit(grid, groundDepth, samples, out double scale, out double shift, out int used))
             { return "too little level ground in view to scale depth (" + samples.Count + " cells); tilt the camera down"; }
+            double skyGate = FarGround(grid, samples);
             var distances = Enumerable.Repeat(DepthObstacleScan.NoObstacle, DepthObstacleScan.Sectors).ToArray();
             var pointNorth = Enumerable.Repeat(double.NaN, count).ToArray();
             var pointEast = (double[])pointNorth.Clone(); var pointDown = (double[])pointNorth.Clone();
-            double nearest = double.PositiveInfinity, nearestBearing = 0;
-            var hits = new bool[count];
+            var candidates = new bool[count];
+            var ground = new bool[count];
             for (int index = 0; index < count; index++)
             {
                 double disparity = grid[index] - shift;
                 if (!GroundProjection.Finite(grid[index]) || disparity <= 0 || airframe?[index] == true) { continue; }
+                // Near or above the horizon there is no ground to compare with: a cell there must read nearer than
+                // the far ground of this frame, or it is sky (unknown, no point).
+                bool open = double.IsPositiveInfinity(groundDepth[index]);
+                if (open && grid[index] < skyGate) { continue; }
                 double depth = scale / disparity;
                 pointNorth[index] = north[index] * depth; pointEast[index] = east[index] * depth;
                 pointDown[index] = down[index] * depth;
+                ground[index] = !open && Math.Abs(depth / groundDepth[index] - 1) <= GroundTolerance;
                 // Ground (or a ray whose ground lies nearer than its depth) is not an obstacle.
                 if (!(depth < ObstacleFraction * groundDepth[index])) { continue; }
-                double n = north[index] * depth, e = east[index] * depth, vertical = down[index] * depth;
+                double vertical = down[index] * depth;
+                double horizontal = Math.Sqrt(Math.Pow(north[index] * depth, 2) + Math.Pow(east[index] * depth, 2));
+                candidates[index] = vertical <= BelowClearanceMeters && vertical >= -AboveBandMeters &&
+                    horizontal <= MaximumRangeMeters;
+            }
+            // One depth cell alone is noise: an obstacle covers at least two neighbouring cells.
+            var hits = new bool[count];
+            double nearest = double.PositiveInfinity, nearestBearing = 0;
+            for (int index = 0; index < count; index++)
+            {
+                int column = index % columns, row = index / columns;
+                if (!candidates[index] ||
+                    !((column > 0 && candidates[index - 1]) || (column < columns - 1 && candidates[index + 1]) ||
+                      (row > 0 && candidates[index - columns]) || (row < rows - 1 && candidates[index + columns])))
+                { continue; }
+                hits[index] = true;
+                double n = pointNorth[index], e = pointEast[index];
                 // Nearer than the reporting minimum is the most urgent case: report it at the minimum, never as clear.
                 double horizontal = Math.Max(MinimumRangeMeters, Math.Sqrt(n * n + e * e));
-                if (vertical > BelowClearanceMeters || vertical < -AboveBandMeters || horizontal > MaximumRangeMeters)
-                { continue; }
                 double bearing = Wrap360(Math.Atan2(e, n) / Radians - aircraftHeadingDegrees);
                 int sector = (int)Math.Round(bearing / DepthObstacleScan.SectorDegrees) % DepthObstacleScan.Sectors;
-                hits[index] = true;
                 ushort centimeters = (ushort)Math.Round(horizontal * 100);
                 if (centimeters < distances[sector]) { distances[sector] = centimeters; }
                 if (horizontal < nearest) { nearest = horizontal; nearestBearing = bearing; }
             }
             scan = new DepthObstacleScan(distances, nearest, nearestBearing, used, pointNorth, pointEast, pointDown)
-            { AirframeCells = airframe == null ? 0 : Array.FindAll(airframe, cell => cell).Length, Hits = hits };
+            {
+                AirframeCells = airframe == null ? 0 : Array.FindAll(airframe, cell => cell).Length,
+                Hits = hits, Ground = ground,
+            };
             return null;
+        }
+
+        // Disparity a cell near or above the horizon must reach to count: the far ground of this frame (the 10th
+        // percentile of the ground cells, up to 300 m away). The model puts the sky farther than any ground, but the
+        // ground fit's shift can turn the sky's small disparity into tens of metres. An obstacle within 40 m reads
+        // nearer than the far ground, also when it fills the whole sky band and no sky shows.
+        private static double FarGround(float[] grid, List<int> samples)
+        {
+            var values = samples.Select(index => grid[index]).OrderBy(value => value).ToList();
+            return values[values.Count / 10];
         }
 
         // Least squares disparity = scale * (1/depth) + shift on ground cells, refitted twice without outliers.

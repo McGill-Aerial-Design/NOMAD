@@ -35,12 +35,13 @@ $sources = @('VideoDetection', 'VisionDetectorFactory', 'VisionModelProfile', 'V
     'IVisualTracker', 'VisualTrackerFactory', 'ObjectVisualTracker', 'FrozenAppearance', 'VisualTrackingImage',
     'AreaVisualTracker', 'AreaVisualTracker.Matching', 'ObjectRecoveryReference', 'ObjectForeground',
     'ObjectVisualTracker.Appearance', 'ObjectVisualTracker.Motion', 'CpuTemplateTracker', 'VisualFeatureMatching',
-    'EfficientTamVisualTracker', 'EfficientTamCore', 'MonocularDepth', 'DepthGrid',
+    'EfficientTamVisualTracker', 'EfficientTamCore', 'MonocularDepth', 'AirframeSegmenter',
     'GpuAdapter') |
     ForEach-Object { Join-Path $repoRoot "mission_planner\src\Vision\$_.cs" }
 $sources += Join-Path $repoRoot 'mission_planner\src\Media\MediaWorkerProtocol.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisionDetectorTests.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\MonocularDepthTests.cs'
+$sources += Join-Path $repoRoot 'mission_planner\tests\vision\AirframeSegmenterTests.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisualTrackerTests.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisualTrackerTests.Area.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisualTrackerTests.Panorama.cs'

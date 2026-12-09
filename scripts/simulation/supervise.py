@@ -63,6 +63,11 @@ def main():
     parser.add_argument("--encoder-kbps", type=int, default=800)
     parser.add_argument("--cpu-only", action="store_true")
     parser.add_argument("--target-case", choices=("static", "moving", "occlusion", "lookalike"), default="static")
+    # Airframe evaluation: fixed aircraft pose "x y z roll pitch yaw" (metres, radians) with a semantic oracle.
+    parser.add_argument("--airframe-pose", type=float, nargs=6)
+    parser.add_argument("--horizontal-fov", type=int, default=90)
+    # Obstacle evaluation: labelled trunks around the fixed aircraft (needs --airframe-pose and the natural scene).
+    parser.add_argument("--obstacles", action="store_true")
     args = parser.parse_args()
     if args.object_motion and (
         not args.rendered or args.occlusion or args.endurance_seconds or args.scene == "photo-board"
@@ -72,6 +77,10 @@ def main():
         raise ValueError("Object motion requires the 1000 Hz physics baseline")
     if not args.rendered and args.physics_hz != 1000:
         raise ValueError("A nondefault physics rate requires rendered Gazebo")
+    if args.airframe_pose and (not args.rendered or args.object_motion or args.occlusion or args.endurance_seconds):
+        raise SystemExit("Airframe evaluation needs rendered video and no other case")
+    if args.obstacles and (not args.airframe_pose or args.scene != "natural"):
+        raise SystemExit("Obstacle evaluation needs --airframe-pose and the natural scene")
     if args.occlusion and not args.rendered:
         raise ValueError("Occlusion needs the rendered case")
     if args.endurance_seconds and (not args.rendered or args.occlusion or not 600 <= args.endurance_seconds <= 1800):
@@ -98,6 +107,9 @@ def main():
         + "".join(
             f"SERVO{channel}_MIN 1100\nSERVO{channel}_MAX 1900\nSERVO{channel}_TRIM 1500\n" for channel in (9, 10, 11)
         )
+        # Obstacle runs: ArduPilot takes NOMAD's points into proximity and its object database, and reports every
+        # database item (ADSB_VEHICLE, callsign OA_DB), so the scorer sees where ArduPilot placed each obstacle.
+        + ("PRX1_TYPE 2\nOA_TYPE 1\nOA_DB_OUTPUT 3\n" if args.obstacles else "")
     )
     command = [
         str(binary),
@@ -198,6 +210,9 @@ def main():
                     else None,
                     args.encoder_kbps,
                     args.cpu_only,
+                    args.airframe_pose,
+                    args.obstacles,
+                    args.horizontal_fov,
                 )
                 result["physics_hz"] = args.physics_hz
                 environment.update(
@@ -308,6 +323,8 @@ def main():
                 if args.endurance_seconds
                 else 660
                 if args.cpu_only
+                else 1260
+                if args.airframe_pose
                 else 300
                 if args.visible
                 else 120

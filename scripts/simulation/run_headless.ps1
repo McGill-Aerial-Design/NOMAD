@@ -4,13 +4,27 @@ param([string]$LinuxWorkspace = '~/nomad-simulation', [switch]$Rendered, [switch
     [switch]$Visible, [switch]$Preview,
     [ValidateRange(0,1800)][int]$DurationSeconds=0,
     [ValidateSet('ground','photo-board','natural')][string]$Scene='ground',
-    [ValidateSet('Area','Detect','Occlusion','Object')][string]$VideoCase='Area',
+    [ValidateSet('Area','Detect','Occlusion','Object','Airframe')][string]$VideoCase='Area',
+    # Airframe evaluation: fixed aircraft pose "x y z roll pitch yaw" (metres, degrees).
+    [string]$AirframePose='0 0 12 0 0 0',
+    # Airframe evaluation: horizontal field of view of the camera (degrees).
+    [ValidateRange(20,120)][int]$HorizontalFov=90,
+    # Obstacle evaluation (with Airframe and the natural scene): labelled trunks, scored by score_obstacles.py.
+    [switch]$Obstacles,
+    # With Obstacles: apply the mask from this airframe-learned.json (an open-air run) instead of learning among trunks.
+    [string]$AirframeMaskFrom='',
     [ValidateSet(400,1000)][int]$PhysicsHz=1000,
     [ValidateSet('orbit','flyby','direct','approach')][string]$ObjectMotion='orbit',
     [ValidateSet(5,15)][int]$ObjectAltitude=5, [ValidateSet(5,10)][int]$ObjectSpeed=5,
     [ValidateSet('Static','Moving','Occlusion','Lookalike')][string]$TargetCase='Static',
     [ValidateRange(100,50000)][int]$EncoderKbps=800, [switch]$CpuOnly)
 $ErrorActionPreference = 'Stop'
+if ($Obstacles -and ($VideoCase -ne 'Airframe' -or $Scene -ne 'natural')) {
+    throw 'Obstacles needs -VideoCase Airframe and -Scene natural.'
+}
+if ($AirframeMaskFrom -and (!$Obstacles -or !(Test-Path -LiteralPath $AirframeMaskFrom -PathType Leaf))) {
+    throw 'AirframeMaskFrom needs -Obstacles and an existing airframe-learned.json.'
+}
 if ($Rendered -and $LastLetter) { throw 'Only one flight dynamics backend may own a run.' }
 if (!$Rendered -and $PhysicsHz -ne 1000) { throw 'A nondefault physics rate requires rendered Gazebo.' }
 if (!$Rendered -and $VideoCase -ne 'Area') { throw 'Video cases need rendered video.' }
@@ -46,6 +60,7 @@ foreach ($name in $preserved.Keys) {
     } else { 'missing' }
 }
 $run = & (Join-Path $PSScriptRoot 'prepare_host.ps1') -Media:$Rendered
+if ($AirframeMaskFrom) { Copy-Item -LiteralPath $AirframeMaskFrom -Destination (Join-Path $run 'airframe-given.json') }
 $job = [NOMAD.Simulation.OwnedProcessJob]::new()
 $supervisor = $null
 $fixture = $null
@@ -66,6 +81,17 @@ try {
     if ($Visible) { $start.Arguments += ' --visible' }
     if ($CpuOnly) { $start.Arguments += ' --cpu-only' }
     if ($VideoCase -eq 'Occlusion') { $start.Arguments += ' --occlusion' }
+    if ($VideoCase -eq 'Airframe') {
+        $pose = @($AirframePose -split '[ ,]+' | Where-Object { $_ } |
+            ForEach-Object { [double]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) })
+        if ($pose.Count -ne 6) { throw 'AirframePose needs x y z roll pitch yaw.' }
+        $radians = for ($index = 0; $index -lt 6; $index++) {
+            if ($index -lt 3) { $pose[$index] } else { $pose[$index] * [Math]::PI / 180 }
+        }
+        $start.Arguments += ' --airframe-pose ' + (($radians | ForEach-Object {
+            $_.ToString([Globalization.CultureInfo]::InvariantCulture) }) -join ' ') + ' --horizontal-fov ' + $HorizontalFov
+        if ($Obstacles) { $start.Arguments += ' --obstacles' }
+    }
     if ($VideoCase -eq 'Object') {
         $start.Arguments += ' --object-motion ' + $ObjectMotion + ' --object-altitude ' + $ObjectAltitude +
             ' --object-speed ' + $ObjectSpeed + ' --target-case ' + $TargetCase.ToLowerInvariant()
@@ -88,6 +114,7 @@ try {
     $native = New-Object Diagnostics.ProcessStartInfo
     $native.FileName = Join-Path $run 'host/VideoLifetimeTests.exe'
     $mode = if ($VideoCase -eq 'Occlusion') { '--occlusion' } elseif ($VideoCase -eq 'Detect') { '--detect' } `
+        elseif ($VideoCase -eq 'Airframe') { '--airframe' } `
         elseif ($Rendered) { '--rendered' } else { '--native' }
     $native.Arguments = $mode + ' "' + $run + '"'
     $native.WorkingDirectory = Join-Path $run 'host'
@@ -116,7 +143,8 @@ try {
     $nativeOutput = $fixture.StandardOutput.ReadToEndAsync()
     $nativeErrors = $fixture.StandardError.ReadToEndAsync()
     $nativeDeadline = if ($DurationSeconds) { ($DurationSeconds + 120) * 1000 } elseif ($Preview) {270000} `
-        elseif ($VideoCase -eq 'Object') {150000} elseif ($Rendered) {90000} else {60000}
+        elseif ($VideoCase -eq 'Object') {150000} elseif ($VideoCase -eq 'Airframe') {1200000} `
+        elseif ($Rendered) {90000} else {60000}
     $nativeDeadline = [Math]::Min($nativeDeadline, [Math]::Max(1, 2400000 - $wholeClock.ElapsedMilliseconds))
     if ($CpuOnly -and $Rendered) { $nativeDeadline = 600000 }
     if (!$fixture.WaitForExit([int]$nativeDeadline)) {
@@ -170,11 +198,15 @@ try {
     if ($result.cleanup_seconds -gt 10) { $result.passed = $false }
     if ($Rendered) {
         $result.oracle_passed = $false
-        if (Test-Path -LiteralPath (Join-Path $run 'video-frames.jsonl')) {
-            $oracleScript = & wsl -d Ubuntu-24.04 --exec wslpath -a (Join-Path $PSScriptRoot 'analyze_rendered.py')
+        $oracleName = if ($Obstacles) { 'score_obstacles.py' } elseif ($VideoCase -eq 'Airframe') {
+            'score_airframe.py' } else { 'analyze_rendered.py' }
+        $oracleInput = if ($Obstacles) { 'obstacle-frames.jsonl' } elseif ($VideoCase -eq 'Airframe') {
+            'airframe-frames.jsonl' } else { 'video-frames.jsonl' }
+        if (Test-Path -LiteralPath (Join-Path $run $oracleInput)) {
+            $oracleScript = & wsl -d Ubuntu-24.04 --exec wslpath -a (Join-Path $PSScriptRoot $oracleName)
             $oracleStart = New-Object Diagnostics.ProcessStartInfo
             $oracleStart.FileName = 'wsl.exe'
-            $oracleStart.Arguments = '-d Ubuntu-24.04 --exec timeout --signal=TERM --kill-after=2 55 python3 "' +
+            $oracleStart.Arguments = '-d Ubuntu-24.04 --exec timeout --signal=TERM --kill-after=2 300 python3 "' +
                 $oracleScript + '" "' + $linuxRun + '"'
             $oracleStart.UseShellExecute = $false; $oracleStart.CreateNoWindow = $true
             $oracleStart.RedirectStandardOutput = $true; $oracleStart.RedirectStandardError = $true
@@ -182,7 +214,7 @@ try {
             $job.Attach($oracle)
             $oracleOutput = $oracle.StandardOutput.ReadToEndAsync()
             $oracleErrors = $oracle.StandardError.ReadToEndAsync()
-            if ($oracle.WaitForExit(70000)) { $result.oracle_passed = $oracle.ExitCode -eq 0 }
+            if ($oracle.WaitForExit(320000)) { $result.oracle_passed = $oracle.ExitCode -eq 0 }
             else { $oracle.Kill(); $oracle.WaitForExit(); $result.oracle_error = 'Independent oracle deadline exceeded.' }
             if ($oracleOutput.Wait(3000)) {
                 $oracleOutput.Result | Set-Content -LiteralPath (Join-Path $run 'oracle-console.log')

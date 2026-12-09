@@ -17,7 +17,7 @@ namespace NOMAD.Simulation
             try
             {
                 if (args.Length != 2 || Array.IndexOf(new[] { "--probe", "--native", "--rendered", "--replay",
-                    "--job-child", "--detect", "--occlusion" }, args[0]) < 0)
+                    "--job-child", "--detect", "--occlusion", "--airframe" }, args[0]) < 0)
                 { throw new ArgumentException("Expected a supported test mode and an owned run directory."); }
                 string run = RequireRun(args[1]);
                 string host = Path.Combine(run, "host");
@@ -107,7 +107,11 @@ namespace NOMAD.Simulation
             try
             {
                 if (mode == "--replay") { ReplayFixture.Run(run); }
-                else { NativeFixture.Run(run, mode != "--native", mode == "--detect", mode == "--occlusion"); }
+                else
+                {
+                    NativeFixture.Run(run, mode != "--native", mode == "--detect", mode == "--occlusion",
+                        mode == "--airframe");
+                }
             }
             finally
             {

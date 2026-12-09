@@ -28,7 +28,8 @@ namespace NOMAD.MissionPlanner
             }
             else if (input.Url.StartsWith("udp://", StringComparison.OrdinalIgnoreCase))
             {
-                source = $"udpsrc port={VideoStreamAddress.UdpPort(input.Url)} buffer-size=90000 ! " +
+                source = $"udpsrc port={VideoStreamAddress.UdpPort(input.Url)}" +
+                    VideoStreamAddress.UdpLoopbackBind(input.Url) + " buffer-size=90000 ! " +
                     "application/x-rtp,media=(string)video,clock-rate=(int)90000,encoding-name=(string)H264 ! ";
             }
             else
