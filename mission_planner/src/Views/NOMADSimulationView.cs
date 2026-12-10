@@ -21,8 +21,9 @@ namespace NOMAD.MissionPlanner
         private readonly SimulationSession _session;
         private readonly CancellationToken _shutdown;
         private readonly bool _detectOnOpen;
-        private readonly TextBox _tools = Input("SimulationTools"),
-            _workspace = Input("SimulationWorkspace"), _world = Input("SimulationWorld"), _python = Input("SimulationPython");
+        private readonly TextBox _tools = new TextBox { Name = "SimulationTools" },
+            _workspace = new TextBox { Name = "SimulationWorkspace" }, _world = new TextBox { Name = "SimulationWorld" },
+            _python = new TextBox { Name = "SimulationPython" };
         private readonly ComboBox _distribution = new ComboBox { Name = "SimulationDistribution", IsEditable = true };
         private readonly ComboBox _scenarios = new ComboBox { Name = "SimulationScenario" };
         private readonly CheckBox _visible = new CheckBox { Content = "Show Gazebo" },
@@ -33,13 +34,14 @@ namespace NOMAD.MissionPlanner
         private readonly Panel _previewPanel = new Panel { Dock = DockStyle.Fill, BackColor = Color.Black };
         private Button _start, _connect, _stop, _logs, _browseTools, _loadScenario, _loadWorld, _detect;
         private EmbeddedVideoPlayer _preview;
+        private System.Windows.Forms.Integration.ElementHost _previewHost;
         private string _previewUrl, _actionError;
         private bool _detecting, _detectionStarted;
 
         internal NOMADSimulationView(SimulationSession session, CancellationToken shutdown, bool detectOnOpen = true)
         {
             _session = session; _shutdown = shutdown; _detectOnOpen = detectOnOpen;
-            Font = NOMADTheme.Font(); ForeColor = TEXT_PRIMARY;
+            ForeColor = NOMADTheme.TEXT_PRIMARY;
             var preferences = SimulationPreferences.Load();
             if (string.IsNullOrEmpty(preferences.ToolsDirectory))
             {
@@ -56,9 +58,9 @@ namespace NOMAD.MissionPlanner
             _visible.IsChecked = preferences.Visible; _autoConnect.IsChecked = preferences.AutoConnect;
             _minutes.Text = Math.Max(1, Math.Min(1440, preferences.DurationMinutes)).ToString();
             var layout = new System.Windows.Controls.StackPanel { Margin = new System.Windows.Thickness(0, 0, 0, 8) };
-            _browseTools = Button("Browse…", BrowseTools);
-            _loadScenario = Button("Load scenario…", LoadScenario);
-            _loadWorld = Button("Load world…", LoadWorld);
+            _browseTools = WpfUi.Action("Browse…", BrowseTools);
+            _loadScenario = WpfUi.Action("Load scenario…", LoadScenario);
+            _loadWorld = WpfUi.Action("Load world…", LoadWorld);
             layout.Children.Add(Row("Simulation tools folder", _tools, _browseTools));
             _detect = AsyncButton("Detect setup", DetectSetup);
             layout.Children.Add(Row("WSL distribution", _distribution, _detect));
@@ -74,12 +76,12 @@ namespace NOMAD.MissionPlanner
             _start = AsyncButton("Start", Start);
             _connect = AsyncButton("Connect", () => _session.ConnectAsync());
             _stop = AsyncButton("Stop simulation", () => _session.StopAsync());
-            _logs = Button("Open logs", () => { var path = _session?.Status.Directory;
+            _logs = WpfUi.Action("Open logs", () => { var path = _session?.Status.Directory;
                 if (Directory.Exists(path)) { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } });
             foreach (var action in new[] { _start, _connect, _stop, _logs }) { actions.Children.Add(action); }
             layout.Children.Add(actions);
             layout.Children.Add(_status);
-            layout.Children.Add(Row("Video URL", _url, Button("Copy video URL", () =>
+            layout.Children.Add(Row("Video URL", _url, WpfUi.Action("Copy video URL", () =>
             { if (_url.Text.Length > 0) { Clipboard.SetText(_url.Text); } })));
             Controls.Add(_previewPanel);
             var header = WpfUi.Host(new System.Windows.Controls.ScrollViewer
@@ -129,7 +131,6 @@ namespace NOMAD.MissionPlanner
             UpdateData();
         }
 
-        private static TextBox Input(string name) => new TextBox { Name = name };
         private static System.Windows.Controls.Grid Row(string text, System.Windows.FrameworkElement field,
             System.Windows.FrameworkElement action)
         {
@@ -143,13 +144,9 @@ namespace NOMAD.MissionPlanner
             if (action != null) { System.Windows.Controls.Grid.SetColumn(action, 2); row.Children.Add(action); }
             return row;
         }
-        private static Button Button(string text, Action click)
-        {
-            return WpfUi.Action(text, click);
-        }
         private Button AsyncButton(string text, Func<Task> action)
         {
-            var button = Button(text, () => { });
+            var button = WpfUi.Action(text, () => { });
             button.Click += (sender, args) => UiAsync.Run(this, async () =>
             {
                 _actionError = null;
@@ -241,10 +238,14 @@ namespace NOMAD.MissionPlanner
                 HorizontalFovDeg = status.CameraFov, TrackingCalibrated = false };
             // This borrowed view offers pixel detection/selection. Normal profile-bound gimbal control stays on Video.
             _preview = new EmbeddedVideoPlayer(input, true, _shutdown, MediaWorkerPipeline.Create);
-            _previewPanel.Controls.Add(_preview); _preview.Dock = DockStyle.Fill; _preview.StartStream();
+            _previewHost = WpfUi.Host(_preview);
+            _previewPanel.Controls.Add(_previewHost); _preview.StartStream();
         }
         internal void PausePreview()
-        { _preview?.Dispose(); _preview = null; _previewUrl = null; }
+        {
+            _preview?.Dispose(); _previewHost?.Dispose();
+            _preview = null; _previewHost = null; _previewUrl = null;
+        }
         protected override void Dispose(bool disposing)
         {
             if (disposing) { if (_session != null) { _session.Changed -= OnChanged; } PausePreview(); }

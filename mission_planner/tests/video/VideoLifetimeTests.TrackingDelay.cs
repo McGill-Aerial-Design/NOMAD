@@ -22,7 +22,7 @@ internal static partial class VideoLifetimeTests
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, selected) => tracker = new FakeVisualTracker()))
             {
-                form.Controls.Add(player); form.Show(); player.StartStream(); Wait(pipeline.ReadEntered, "delay video");
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream(); Wait(pipeline.ReadEntered, "delay video");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(65, 30, 20, 20)), "Delay selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);

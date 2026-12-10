@@ -76,7 +76,9 @@ internal static partial class VideoLifetimeTests
         using var full = new VideoInputPlayer(config, true, CancellationToken.None,
             () => fullSources.Dequeue(), select, createTracker: (token, mode) => new FakeVisualTracker());
         var player = preview.Player;
-        var handle = player.Handle;
+        using var previewHost = WpfUi.Host(preview);
+        var handle = previewHost.Handle;
+        var source = System.Windows.PresentationSource.FromVisual(player);
         Wait(first.ReadEntered, "selected preview source");
         var oldSession = GetField<VideoSession>(player, "_session");
         long oldGeneration = oldSession.Generation;
@@ -94,8 +96,9 @@ internal static partial class VideoLifetimeTests
         GetField<System.Windows.Controls.ComboBox>(preview, "_selector").SelectedItem = "Alternate";
         WaitUi(() => second.ReadEntered.IsSet, "replacement preview");
         full.RefreshInput();
-        Check(ReferenceEquals(preview.Player, player) && player.Handle == handle,
-            "Input selection recreated the player/control handle.");
+        Check(ReferenceEquals(preview.Player, player) && source != null &&
+            ReferenceEquals(System.Windows.PresentationSource.FromVisual(player), source),
+            "Input selection recreated the player or its host window.");
         CheckClean(first);
         CheckDisposed(frame);
         Check(second.Pipeline == VideoPipeline.Build(config.VideoInputs[1]),

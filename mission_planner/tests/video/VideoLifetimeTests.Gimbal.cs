@@ -97,7 +97,7 @@ internal static partial class VideoLifetimeTests
             using (var player = new EmbeddedVideoPlayer(input, true, CancellationToken.None, () => pipeline, peer.Config,
                 createTracker: (token, mode) => tracker = new FakeVisualTracker { AimPoint = new PointF(80, 20) }))
             {
-                form.Controls.Add(player); form.Show(); player.StartStream();
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
                 Wait(pipeline.ReadEntered, "streaming servo source");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(60, 10, 20, 20)), "Streaming servo selection failed");
@@ -175,7 +175,7 @@ internal static partial class VideoLifetimeTests
                 createTracker: (token, mode) => new FakeVisualTracker { AimPoint = new PointF(80, 20) }))
             using (var panel = new ActuatorControlPanel(peer.Config) { Dock = DockStyle.Bottom, Height = 100 })
             {
-                form.Controls.Add(player); form.Controls.Add(panel); form.Show(); player.StartStream();
+                form.Controls.Add(WpfUi.Host(player)); form.Controls.Add(panel); form.Show(); player.StartStream();
                 Wait(pipeline.ReadEntered, "servo gimbal video source");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(60, 10, 20, 20)), "Servo camera selection failed");

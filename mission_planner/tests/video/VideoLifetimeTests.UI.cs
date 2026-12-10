@@ -13,8 +13,6 @@ using System.Windows.Forms;
 using NOMAD.MissionPlanner;
 using Label = System.Windows.Controls.TextBlock;
 using Button = System.Windows.Controls.Button;
-using Brushes = System.Windows.Media.Brushes;
-using ElementHost = System.Windows.Forms.Integration.ElementHost;
 
 internal static partial class VideoLifetimeTests
 {
@@ -32,7 +30,7 @@ internal static partial class VideoLifetimeTests
         using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "WPF actions", Url = "udp://@:5600" },
             true, CancellationToken.None, () => pipeline, createTracker: (token, mode) => new FakeVisualTracker()))
         {
-            form.Controls.Add(player); form.Show(); Application.DoEvents();
+            form.Controls.Add(WpfUi.Host(player)); form.Show(); Application.DoEvents();
             Check(AreDpiAwarenessContextsEqual(hostDpi, GetThreadDpiAwarenessContext()),
                 "Loading the WPF player changed the Mission Planner host's DPI mode");
             var play = FindVideoButton(player, "Play");
@@ -48,15 +46,15 @@ internal static partial class VideoLifetimeTests
             WaitUi(() => { Tick(player); return player.DisplayedVideoFrame == null; }, "WPF Stop releases displayed pixels");
             CheckClean(pipeline);
             ClickVideoButton(FindVideoButton(player, "Full screen"));
-            Check(player.Toolbar.FindForm() == GetField<Form>(player, "_fullscreenForm"),
+            Check(WpfUi.OwnerForm(player.VideoControls) == GetField<Form>(player, "_fullscreenForm"),
                 "The WPF controls remained in the hidden original viewport");
             var source = System.Windows.PresentationSource.FromVisual(player.VideoControls);
             player.VideoControls.RaiseEvent(new System.Windows.Input.KeyEventArgs(
                 System.Windows.Input.Keyboard.PrimaryDevice, source, Environment.TickCount, System.Windows.Input.Key.Escape)
                 { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
-            Check(GetField<Form>(player, "_fullscreenForm") == null && player.Toolbar.Parent == player,
+            Check(GetField<Form>(player, "_fullscreenForm") == null && WpfUi.OwnerForm(player.VideoControls) == form,
                 "Escape from a WPF control did not restore the embedded video page");
-            // The WinForms host must grow with the WPF airframe bar, or its wrapped hint pushes the buttons off.
+            // The toolbar must grow with the airframe bar, or its wrapped hint pushes the buttons off.
             form.ClientSize = new Size(480, 600); Application.DoEvents();
             var controls = player.VideoControls;
             controls.AirframeHint.Text = string.Join(" ", Enumerable.Repeat("Learning the airframe mask.", 12));
@@ -91,34 +89,33 @@ internal static partial class VideoLifetimeTests
                     $"Playback control {label} has no explanatory tooltip");
             }
             Check(!player.VisionOptions.IsOpen, "Occasional video tools clutter the default toolbar");
-            var footer = GetField<ElementHost>(player, "_statusPanel");
+            var footer = GetField<VideoStatusView>(player, "_statusView");
+            var root = GetField<System.Windows.Controls.DockPanel>(player, "_root");
             for (int index = 0; index < 2; index++)
             {
                 player.ToggleFullscreen();
                 var fullscreen = GetField<Form>(player, "_fullscreenForm");
-                Check(player.Toolbar.Parent == fullscreen && footer.Parent == fullscreen &&
+                Check(WpfUi.OwnerForm(player.VideoControls) == fullscreen && WpfUi.OwnerForm(footer) == fullscreen &&
                     System.Windows.PresentationSource.FromVisual(GetField<Label>(player, "_lblStatus")) != null &&
                     System.Windows.PresentationSource.FromVisual(GetField<Label>(player, "_lblVisionStatus")) != null &&
                     GetField<Button>(player, "_trackButton").IsVisible,
                     "Fullscreen hid playback, tracking controls or live warnings");
                 if (index == 0) { player.ToggleFullscreen(); }
                 else { fullscreen.Close(); }
-                Check(player.Toolbar.Parent == player && !player.Toolbar.IsDisposed &&
-                    footer.Parent == player && !footer.IsDisposed &&
-                    GetField<Form>(player, "_fullscreenForm") == null,
-                    "Leaving fullscreen lost or disposed the player controls");
+                Check(ReferenceEquals(player.Child, root) && root.Children.Contains(player.VideoControls) &&
+                    root.Children.Contains(footer) && GetField<Form>(player, "_fullscreenForm") == null,
+                    "Leaving fullscreen lost the player controls");
             }
-            player.Size = new Size(380, 600);
-            player.PerformLayout();
-            var toolbar = player.Controls.Find("VideoToolbar", true)[0];
-            Check(toolbar.Height > 45 && toolbar.Height < player.Height,
+            player.Measure(new System.Windows.Size(380, 600));
+            player.Arrange(new System.Windows.Rect(0, 0, 380, 600));
+            player.UpdateLayout();
+            Check(player.VideoControls.ActualHeight > 45 && player.VideoControls.ActualHeight < 600,
                 "Narrow video toolbar failed to wrap its controls into available width");
             player.ToggleFullscreen();
             var closing = GetField<Form>(player, "_fullscreenForm");
-            var ownedToolbar = player.Toolbar;
             player.Dispose();
-            Check(closing.IsDisposed && ownedToolbar.IsDisposed && footer.IsDisposed,
-                "Disposing an actively fullscreen player leaked its window, toolbar or footer");
+            Check(closing.IsDisposed && ReferenceEquals(player.Child, root) && root.Children.Contains(footer),
+                "Disposing an actively fullscreen player leaked its window or lost its toolbar or footer");
             Check(System.Windows.Application.Current == null,
                 "The plugin created a WPF Application instead of using the host message loop");
         }
@@ -131,12 +128,12 @@ internal static partial class VideoLifetimeTests
         using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Footer", Url = "udp://@:5600" },
             true, CancellationToken.None, () => throw new InvalidOperationException("A layout test must not start video.")))
         {
-            form.Controls.Add(player); form.Show(); Application.DoEvents();
+            form.Controls.Add(WpfUi.Host(player)); form.Show(); Application.DoEvents();
             var playback = GetField<Label>(player, "_lblStatus");
             var tracking = GetField<Label>(player, "_lblVisionStatus");
-            var footer = GetField<ElementHost>(player, "_statusPanel");
-            var view = (VideoStatusView)footer.Child;
-            Check(playback.Parent == tracking.Parent && footer.Parent == player && footer.Dock == DockStyle.Bottom,
+            var view = GetField<VideoStatusView>(player, "_statusView");
+            Check(playback.Parent == tracking.Parent && GetField<System.Windows.Controls.DockPanel>(player, "_root")
+                .Children.Contains(view) && System.Windows.Controls.DockPanel.GetDock(view) == System.Windows.Controls.Dock.Bottom,
                 "Playback and tracking do not share one bottom footer");
             Check(playback.Text == "Ready - Click Play" && tracking.Text.Contains("calibration"),
                 "The idle footer lost playback readiness or tracking calibration guidance");
@@ -150,11 +147,11 @@ internal static partial class VideoLifetimeTests
                     playback.Text = warning ? "Snapshot could not be saved; check the output folder" : "Ready - Click Play";
                     tracking.Text = warning ? MediaWire.VisualCppRequired : trackingGuidance;
                     playback.FontSize = tracking.FontSize = warning ? 24 : normalFont;
-                    player.PerformLayout(); footer.PerformLayout(); Application.DoEvents();
-                    view.UpdateLayout();
-                    var video = GetField<PictureBox>(player, "_videoBox");
-                    Check(footer.Bottom == player.ClientSize.Height && video.Bottom <= footer.Top &&
-                        footer.Top >= player.Toolbar.Bottom,
+                    Application.DoEvents(); player.UpdateLayout();
+                    var footer = Bounds(view, player);
+                    var video = Bounds(GetField<VideoSurface>(player, "_surface"), player);
+                    Check(Math.Abs(footer.Bottom - player.ActualHeight) < .5 && video.Bottom <= footer.Top + .5 &&
+                        footer.Top >= Bounds(player.VideoControls, player).Bottom - .5,
                         "The status footer overlaps video or controls at width " + width);
                     var playbackBounds = playback.TransformToAncestor(view).TransformBounds(new System.Windows.Rect(playback.RenderSize));
                     var trackingBounds = tracking.TransformToAncestor(view).TransformBounds(new System.Windows.Rect(tracking.RenderSize));
@@ -180,14 +177,15 @@ internal static partial class VideoLifetimeTests
         using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Sheet", Url = "udp://@:5600" },
             true, CancellationToken.None, () => new FakeVideoPipeline()))
         {
-            form.Controls.Add(player); form.Show(); form.Activate(); Application.DoEvents();
-            var video = GetField<PictureBox>(player, "_videoBox");
-            var before = video.Bounds;
+            form.Controls.Add(WpfUi.Host(player)); form.Show(); form.Activate(); Application.DoEvents();
+            var video = GetField<VideoSurface>(player, "_surface");
+            player.UpdateLayout();
+            var before = Bounds(video, player);
             var more = FindVideoButton(player, "Video options");
             ClickVideoButton(more); Application.DoEvents();
             Check(player.VisionOptions.IsOpen, "More did not open the video options sheet");
-            player.PerformLayout();
-            Check(video.Bounds == before, "Opening the video options moved or resized the video");
+            player.UpdateLayout();
+            Check(Bounds(video, player) == before, "Opening the video options moved or resized the video");
             ClickVideoButton(more); Application.DoEvents();
             Check(!player.VisionOptions.IsOpen, "More did not close the video options sheet");
             foreach (var label in new[] { "Take snapshot", "Measure camera delay", "Tracking history", "Depth overlay" })
@@ -202,17 +200,17 @@ internal static partial class VideoLifetimeTests
         using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Sizing", Url = "udp://@:5600" },
             true, CancellationToken.None, () => new FakeVideoPipeline()))
         {
-            form.Controls.Add(player); form.Show(); Application.DoEvents();
+            form.Controls.Add(WpfUi.Host(player)); form.Show(); Application.DoEvents();
             var button = GetField<Button>(player, "_detectButton");
             button.FontSize = 24;
             button.Content = "Detect on";
-            player.PerformLayout(); player.VideoControls.UpdateLayout();
+            player.UpdateLayout();
             Check(button.ActualWidth >= button.DesiredSize.Width - button.Margin.Left - button.Margin.Right &&
                 button.ActualHeight >= button.DesiredSize.Height - button.Margin.Top - button.Margin.Bottom,
                 "Detect on clipped or wrapped at enlarged font size");
             var tracking = GetField<Button>(player, "_trackButton");
             tracking.FontSize = 24;
-            player.PerformLayout(); player.VideoControls.UpdateLayout();
+            player.UpdateLayout();
             var fixedSize = tracking.RenderSize;
             foreach (string caption in new[] { "Start tracking", "Stop tracking", "Start tracking" })
             {
@@ -235,7 +233,7 @@ internal static partial class VideoLifetimeTests
                 TrackingCalibrated = true }, true, CancellationToken.None, () => pipeline,
                 createTracker: (token, mode) => new FakeVisualTracker()))
             {
-                form.Controls.Add(player); form.Show(); player.StartStream();
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
                 Wait(pipeline.ReadEntered, "tracking refusal video");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(20, 20, 20, 20)), "Feedback target selection failed");
@@ -263,14 +261,14 @@ internal static partial class VideoLifetimeTests
             WaitUi(() => { Tick(player); return player.DisplayedVideoFrame != null; }, "initial player image");
             var image = player.DisplayedVideoFrame.Image;
             var status = GetField<Label>(player, "_lblStatus");
-            Check(status.Foreground == Brushes.LimeGreen, "Fresh player frame was not shown as streaming");
+            Check(status.Foreground == WpfTheme.Success, "Fresh player frame was not shown as streaming");
             WaitUi(() => { Tick(player); return status.Text.Contains("stale"); }, "stale player warning");
             Tick(player);
-            Check(status.Foreground == Brushes.Yellow && ReferenceEquals(player.DisplayedVideoFrame.Image, image),
+            Check(status.Foreground == WpfTheme.Warning && ReferenceEquals(player.DisplayedVideoFrame.Image, image),
                 "Silent player stayed healthy or discarded its last frame context");
             fake.Frames.Add(new Bitmap(3, 3));
             WaitUi(() => { Tick(player); return player.DisplayedVideoFrame.Image.Width == 3; }, "fresh player recovery");
-            Check(status.Foreground == Brushes.LimeGreen && fake.Starts == 1,
+            Check(status.Foreground == WpfTheme.Success && fake.Starts == 1,
                 "Fresh player frame did not restore streaming without a restart");
             CheckDisposed(image);
         }
@@ -344,7 +342,7 @@ internal static partial class VideoLifetimeTests
                     Check(rejected && unchanged.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb(),
                         "A snapshot collision overwrote or removed an existing capture");
                 }
-                Check(player.TakeSnapshot(first) == null && GetField<Label>(player, "_lblStatus").Foreground == Brushes.Red &&
+                Check(player.TakeSnapshot(first) == null && GetField<Label>(player, "_lblStatus").Foreground == WpfTheme.Error &&
                     GetField<Label>(player, "_lblStatus").Text.Contains("could not be saved") &&
                     source.GetPixel(0, 0).ToArgb() == Color.Blue.ToArgb() && Directory.GetFiles(directory).Length == 2,
                     "A failed snapshot escaped, claimed success, changed files or disposed the displayed source");
@@ -353,7 +351,7 @@ internal static partial class VideoLifetimeTests
                 {
                     Environment.CurrentDirectory = directory;
                     Check(player.TakeSnapshot("") == null && player.TakeSnapshot(".") == null &&
-                        GetField<Label>(player, "_lblStatus").Foreground == Brushes.Red &&
+                        GetField<Label>(player, "_lblStatus").Foreground == WpfTheme.Error &&
                         Directory.GetFiles(directory).Length == 2,
                         "An unavailable Desktop or relative destination wrote to the host working directory");
                 }
@@ -405,24 +403,13 @@ internal static partial class VideoLifetimeTests
         Check(clicks == 0, "Readable disabled button became actionable");
     }
 
-    private static Button FindVideoButton(Control parent, string label)
+    private static Button FindVideoButton(EmbeddedVideoPlayer player, string label)
     {
-        if (parent is EmbeddedVideoPlayer player)
+        // Logical trees exist before layout; the More sheet is a popup whose tree exists while it is closed.
+        foreach (var item in LogicalTree(player.VideoControls).Concat(LogicalTree(player.VisionOptions.Child)))
         {
-            // The More sheet is a popup: search its logical tree, which exists while it is closed.
-            foreach (var item in WpfTree(player.VideoControls).Concat(LogicalTree(player.VisionOptions.Child)))
-            {
-                if (item is Button button && System.Windows.Automation.AutomationProperties.GetName(button) == label)
-                { return button; }
-            }
-        }
-        foreach (Control child in parent.Controls)
-        {
-            var match = FindVideoButton(child, label);
-            if (match != null)
-            {
-                return match;
-            }
+            if (item is Button button && System.Windows.Automation.AutomationProperties.GetName(button) == label)
+            { return button; }
         }
         return null;
     }
@@ -454,6 +441,32 @@ internal static partial class VideoLifetimeTests
         invoke.Invoke();
         button.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(() => { }));
     }
+
+    // Draws one player paint method (for example PaintOverlays) on a detached surface of the given size.
+    private static Bitmap RenderVideo(EmbeddedVideoPlayer player, string method, Size size)
+    {
+        var surface = new VideoSurface(player);
+        surface.Measure(new System.Windows.Size(size.Width, size.Height));
+        surface.Arrange(new System.Windows.Rect(0, 0, size.Width, size.Height));
+        var visual = new System.Windows.Media.DrawingVisual();
+        using (var graphics = visual.RenderOpen())
+        {
+            typeof(EmbeddedVideoPlayer).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic |
+                BindingFlags.Public).Invoke(player, new object[] { surface, graphics });
+        }
+        var target = new System.Windows.Media.Imaging.RenderTargetBitmap(size.Width, size.Height, 96, 96,
+            System.Windows.Media.PixelFormats.Pbgra32);
+        target.Render(visual);
+        var bitmap = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        var bits = bitmap.LockBits(new Rectangle(Point.Empty, size), System.Drawing.Imaging.ImageLockMode.WriteOnly,
+            System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        try { target.CopyPixels(System.Windows.Int32Rect.Empty, bits.Scan0, bits.Stride * size.Height, bits.Stride); }
+        finally { bitmap.UnlockBits(bits); }
+        return bitmap;
+    }
+
+    private static System.Windows.Rect Bounds(System.Windows.FrameworkElement element, System.Windows.Media.Visual ancestor) =>
+        element.TransformToAncestor(ancestor).TransformBounds(new System.Windows.Rect(element.RenderSize));
 
     private static T GetField<T>(object owner, string name)
     {
@@ -508,16 +521,88 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // Reports the UI-thread cost of showing one 1920x1080 frame: the frame tick plus the WPF layout and render pass
+    // it queues. WPF rasterizes on its render thread, which this does not measure.
+    private static void FrameDisplayCost()
+    {
+        var fake = new FakeVideoPipeline();
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), ClientSize = new Size(1280, 720) })
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Cost", Url = "udp://@:5600" },
+            false, CancellationToken.None, () => fake))
+        {
+            form.Controls.Add(WpfUi.Host(player)); form.Show(); Wait(fake.ReadEntered, "display cost video");
+            var session = GetField<VideoSession>(player, "_session");
+            var clock = new System.Diagnostics.Stopwatch();
+            int renders = 0;
+            EventHandler counted = (sender, args) => renders++;
+            System.Windows.Media.CompositionTarget.Rendering += counted;
+            for (int index = 0; index < 70; index++)
+            {
+                session.PublishFrame(session.Generation,
+                    new Bitmap(1920, 1080, System.Drawing.Imaging.PixelFormat.Format32bppArgb));
+                if (index == 10) { clock.Reset(); }
+                // The tick, then the WPF layout and render pass that it queued on this thread.
+                clock.Start(); Tick(player);
+                player.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.Render);
+                clock.Stop();
+            }
+            System.Windows.Media.CompositionTarget.Rendering -= counted;
+            var surface = GetField<VideoSurface>(player, "_surface");
+            Check(player.DisplayedVideoFrame?.Image.Width == 1920, "Display cost frames were not shown");
+            Console.WriteLine("Frame display cost 1920x1080: " +
+                (clock.Elapsed.TotalMilliseconds / 60).ToString("0.00") + " ms per frame (UI thread), render passes " +
+                renders + ", viewport " + surface.Viewport);
+        }
+        CheckClean(fake);
+    }
+
+    // Frame pixels fill the image rectangle and not the letterbox; a same-size frame reuses the bitmap; Stop clears.
+    private static void FramePixelsReachSurface()
+    {
+        var fake = new FakeVideoPipeline();
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Pixels", Url = "udp://@:5600" },
+            true, CancellationToken.None, () => fake))
+        {
+            player.StartStream(); Wait(fake.ReadEntered, "pixel video");
+            var session = GetField<VideoSession>(player, "_session");
+            var size = new Size(200, 100);
+            Func<Color, bool> shows = color =>
+            {
+                session.PublishFrame(session.Generation, SolidVideoImage(color)); Tick(player);
+                using (var image = RenderVideo(player, "RenderVideo", size))
+                {
+                    var inside = image.GetPixel(120, 70);
+                    var letterbox = image.GetPixel(5, 50);
+                    return inside.R == color.R && inside.G == color.G && inside.B == color.B &&
+                        letterbox.R + letterbox.G + letterbox.B == 0;
+                }
+            };
+            Check(shows(Color.Red), "The first frame did not fill only its image rectangle");
+            var bitmap = GetField<object>(player, "_frameBitmap");
+            Check(shows(Color.Blue) && ReferenceEquals(bitmap, GetField<object>(player, "_frameBitmap")),
+                "A same-size frame was not shown in the reused display bitmap");
+            player.StopStream();
+            using (var image = RenderVideo(player, "RenderVideo", size))
+            {
+                var inside = image.GetPixel(120, 70);
+                Check(inside.R + inside.G + inside.B == 0, "Stopped video still showed its last frame");
+            }
+        }
+        CheckClean(fake);
+    }
+
     private static void HandleRecreation()
     {
         var fake = new FakeVideoPipeline();
         using (var player = new EmbeddedVideoPlayer(
             new VideoInputProfile { Name = "Test input", Url = "rtsp://video.invalid/stream" }, false, CancellationToken.None, () => fake))
         {
-            var handle = player.Handle;
+            var host = WpfUi.Host(player);
+            var handle = host.Handle;
             Wait(fake.ReadEntered, "automatic start");
-            player.GetType().GetMethod("RecreateHandle", BindingFlags.Instance | BindingFlags.NonPublic)
-                .Invoke(player, null);
+            host.GetType().GetMethod("RecreateHandle", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(host, null);
             Check(fake.Starts == 1, "Handle recreation started a duplicate pipeline");
             var session = GetField<VideoSession>(player, "_session");
             var frame = new Bitmap(2, 2);
@@ -527,7 +612,8 @@ internal static partial class VideoLifetimeTests
             player.Dispose();
             CheckDisposed(frame);
             CheckClean(fake);
-            Check(handle != IntPtr.Zero, "Test did not create a control handle");
+            Check(handle != IntPtr.Zero, "Test did not create a host handle");
+            host.Dispose();
         }
     }
 
@@ -630,14 +716,12 @@ internal static partial class VideoLifetimeTests
         using (var player = new EmbeddedVideoPlayer(
             new VideoInputProfile { Name = "Test input", Url = "rtsp://video.invalid/stream" }, true, shutdown.Token, () => fake))
         {
-            var handle = player.Handle;
             player.StartStream();
             Wait(fake.ReadEntered, "background shutdown stream");
             Wait(Task.Run(() => shutdown.Cancel()), "background cancellation without UI pumping");
             CheckClean(fake);
             Application.DoEvents();
             Check(player.IsDisposed, "UI did not release the shutdown view");
-            Check(handle != IntPtr.Zero, "Background shutdown test had no UI handle");
         }
     }
 

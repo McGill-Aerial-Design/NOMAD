@@ -3,9 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Windows.Automation;
-using System.Windows.Forms;
+using Media = System.Windows.Media;
 
 namespace NOMAD.MissionPlanner
 {
@@ -38,7 +37,7 @@ namespace NOMAD.MissionPlanner
             VideoControls.DepthMapButton.Click += (sender, args) =>
             {
                 _showDepthMap = !_showDepthMap;
-                UpdateVisionStatus(); _videoBox.Invalidate(); _fullscreenBox?.Invalidate();
+                UpdateVisionStatus(); _surface.InvalidateVisual();
             };
             VideoControls.FlyFollowButton.Click += (sender, args) =>
             {
@@ -213,7 +212,7 @@ namespace NOMAD.MissionPlanner
             if (_mapViewer == null || _mapViewer.IsDisposed)
             {
                 _mapViewer = new MapViewer(_map, _ground, LivePose);
-                _mapViewer.Show(FindForm());
+                _mapViewer.Show(WpfUi.OwnerForm(this));
             }
             else { _mapViewer.Activate(); }
         }
@@ -292,7 +291,7 @@ namespace NOMAD.MissionPlanner
         private long _followStatusTicks;
 
         // Relative depth as a heatmap over the image: red is near, blue is far. Each frame is normalized on its own.
-        private void PaintDepthMap(PictureBox box, Graphics graphics)
+        private void PaintDepthMap(VideoSurface surface, Media.DrawingContext graphics)
         {
             var depth = _lastDepth;
             var frame = _displayedVideoFrame;
@@ -302,22 +301,14 @@ namespace NOMAD.MissionPlanner
             foreach (float value in depth.Grid)
             { if (GroundProjection.Finite(value)) { low = Math.Min(low, value); high = Math.Max(high, value); } }
             if (!(high > low)) { return; }
-            using (var map = new Bitmap(MediaWorkerDepth.Columns, MediaWorkerDepth.Rows))
+            var cells = new int[depth.Grid.Length];
+            for (int index = 0; index < depth.Grid.Length; index++)
             {
-                for (int index = 0; index < depth.Grid.Length; index++)
-                {
-                    float value = depth.Grid[index];
-                    map.SetPixel(index % MediaWorkerDepth.Columns, index / MediaWorkerDepth.Columns,
-                        GroundProjection.Finite(value) ? HeatColor((value - low) / (high - low)) : Color.Transparent);
-                }
-                var area = VideoGeometry.ImageRectangle(frame.Image.Size, box.ClientSize);
-                var previous = graphics.InterpolationMode;
-                graphics.InterpolationMode = InterpolationMode.Bilinear;
-                graphics.PixelOffsetMode = PixelOffsetMode.Half;
-                graphics.DrawImage(map, area);
-                graphics.InterpolationMode = previous;
-                graphics.PixelOffsetMode = PixelOffsetMode.Default;
+                float value = depth.Grid[index];
+                cells[index] = GroundProjection.Finite(value) ? HeatColor((value - low) / (high - low)).ToArgb() : 0;
             }
+            DrawCells(graphics, cells, MediaWorkerDepth.Columns, MediaWorkerDepth.Rows,
+                VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport), Media.BitmapScalingMode.Linear);
         }
 
         // 0 = far (blue) through green and yellow to 1 = near (red), semi-transparent.

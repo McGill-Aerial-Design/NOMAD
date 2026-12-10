@@ -204,8 +204,9 @@ namespace NOMAD.Simulation
             using (var images = new ImageRecorder(run))
             using (var process = System.Diagnostics.Process.GetCurrentProcess())
             {
-                player.Dock = DockStyle.Fill; form.Controls.Add(player);
-                int stage = 0, verified = 0, eligible = 0, initialCommands = 0, stoppedCommands = 0, width = 0;
+                form.Controls.Add(WpfUi.Host(player));
+                int stage = 0, verified = 0, eligible = 0, initialCommands = 0, stoppedCommands = 0;
+                double width = 0;
                 int currentModel = 0, modelFrames = 0, modelFailures = 0, warmFrames = 0;
                 int searchFrames = 0, recoveryFrames = 0;
                 long pauseTicks = 0, selectedRevision = 0;
@@ -250,10 +251,11 @@ namespace NOMAD.Simulation
                     var field = typeof(EmbeddedVideoPlayer).GetField("_trackingInFlight",
                         BindingFlags.Instance | BindingFlags.NonPublic);
                     if ((int)field.GetValue(player) != 0) { return; }
-                    var toggle = player.Controls.Find("TrackingToggle", true).Cast<Button>().Single();
-                    if (player.IsTracking) { toggle.PerformClick(); }
+                    var toggle = player.VideoControls.TrackButton;
+                    if (player.IsTracking) { Click(toggle); }
                     stoppedCommands = player.SubmittedTrackingCommands;
-                    Require(!player.IsTracking && toggle.Width == width && toggle.Text == "Start tracking",
+                    Require(!player.IsTracking && toggle.ActualWidth == width &&
+                        player.VideoControls.TrackCaption.Text == "Start tracking",
                         "stop_toggle_state_or_width_failed");
                     stage = 3; action = _clock.Elapsed.TotalSeconds;
                 };
@@ -409,10 +411,11 @@ namespace NOMAD.Simulation
                             // One explicit Start after cold initialization; never auto-rearm a stale/retired intent.
                             warmFrames = frame.AgeSeconds <= .2 ? warmFrames + 1 : 0;
                             if (warmFrames < 3) { return; }
-                            var toggle = player.Controls.Find("TrackingToggle", true).Cast<Button>().Single();
-                            width = toggle.Width; initialCommands = player.SubmittedTrackingCommands;
-                            toggle.PerformClick();
-                            Require(player.IsTracking && toggle.Text == "Stop tracking", "tracking_toggle_failed");
+                            var toggle = player.VideoControls.TrackButton;
+                            width = toggle.ActualWidth; initialCommands = player.SubmittedTrackingCommands;
+                            Click(toggle);
+                            Require(player.IsTracking && player.VideoControls.TrackCaption.Text == "Stop tracking",
+                                "tracking_toggle_failed");
                             selectedRevision = authoritative.Region.Revision;
                             videoGeneration = frame.Generation;
                             stage = 2; action = _clock.Elapsed.TotalSeconds;
@@ -608,6 +611,9 @@ namespace NOMAD.Simulation
             }
             throw new TimeoutException("Actual simulated mount did not settle before selection.");
         }
+
+        private static void Click(System.Windows.Controls.Button button) => button.RaiseEvent(
+            new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
 
         private static string Fingerprint(Bitmap image)
         {

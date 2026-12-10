@@ -13,11 +13,11 @@ namespace NOMAD.MissionPlanner
         private List<ServoGimbalAxis> _editingGimbalAxes = new List<ServoGimbalAxis>();
         private Label _gimbalOutputs;
         private Button _configureGimbal;
-        private void AddServoGimbalSettings(TabPage tab, ref int y)
+        private void AddServoGimbalSettings(TabPage tab)
         {
-            AddSectionLabel(tab, "Gimbal outputs", ref y);
-            _gimbalOutputs = AddLabel(tab, "Mission Planner mount", 20, y);
-            _gimbalOutputs.Width = 430;
+            AddSection(tab, "Gimbal outputs");
+            _gimbalOutputs = WpfUi.Text("Mission Planner mount");
+            _gimbalOutputs.Width = 430; _gimbalOutputs.VerticalAlignment = System.Windows.VerticalAlignment.Center;
             _configureGimbal = WpfUi.Action("Configure", () =>
             {
                 using (var editor = new ServoGimbalEditorForm(_editingGimbalAxes))
@@ -29,7 +29,7 @@ namespace NOMAD.MissionPlanner
                 }
             });
             System.Windows.Automation.AutomationProperties.SetName(_configureGimbal, "Configure this video input's gimbal outputs");
-            AddAt(tab, _configureGimbal, 470, y, 110); y += 40;
+            AddLine(tab, _gimbalOutputs, _configureGimbal);
         }
         private void LoadServoGimbalSettings(VideoInputProfile input)
         {

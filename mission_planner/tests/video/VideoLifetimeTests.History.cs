@@ -16,7 +16,7 @@ internal static partial class VideoLifetimeTests
         using (var player = new EmbeddedVideoPlayer(VideoConfig().SelectedVideoInput, true, CancellationToken.None,
             () => throw new InvalidOperationException("History must not activate video")))
         {
-            form.Controls.Add(player); form.Show();
+            form.Controls.Add(WpfUi.Host(player)); form.Show();
             ClickVideoButton(FindVideoButton(player, "Video options"));
             var button = player.VideoControls.HistoryButton;
             var show = typeof(EmbeddedVideoPlayer).GetMethod("ShowTrackingHistory", BindingFlags.Instance | BindingFlags.NonPublic);

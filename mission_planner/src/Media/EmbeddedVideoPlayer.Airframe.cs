@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Drawing;
-using System.Windows.Forms;
+using System.Windows.Input;
+using Media = System.Windows.Media;
 
 namespace NOMAD.MissionPlanner
 {
@@ -14,7 +15,7 @@ namespace NOMAD.MissionPlanner
             "Tilt the gimbal up until the propellers show, and paint again at each angle.";
         private AirframeMask _airframe = new AirframeMask(), _airframeDraft;
         private string _airframeText = "";
-        private PictureBox _airframeBox;
+        private VideoSurface _airframeSurface;
         private PointF _airframeLast;
         private bool _airframeAdding;
 
@@ -65,7 +66,7 @@ namespace NOMAD.MissionPlanner
             _airframeDraft = ActiveAirframe().Copy();
             VideoControls.AirframeBar.Visibility = System.Windows.Visibility.Visible;
             VideoControls.AirframeHint.Text = AirframeHint;
-            Invalidate(true);
+            _surface.InvalidateVisual();
         }
 
         // The draft as profile text to save, and marking ends; null when not marking.
@@ -82,7 +83,7 @@ namespace NOMAD.MissionPlanner
         internal void ClearAirframeDraft()
         {
             _airframeDraft?.Clear();
-            Invalidate(true);
+            _surface.InvalidateVisual();
         }
 
         // After the profile is saved: depth uses the new mask from the next frame.
@@ -101,31 +102,32 @@ namespace NOMAD.MissionPlanner
             _learnTurnWait = false;
             VideoControls.AirframeLearnButton.Content = "Learn automatically";
             _airframeDraft = null;
-            if (_airframeBox != null) { _airframeBox.Capture = false; _airframeBox = null; }
+            if (_airframeSurface != null) { _airframeSurface.ReleaseMouseCapture(); _airframeSurface = null; }
             VideoControls.AirframeBar.Visibility = System.Windows.Visibility.Collapsed;
-            Invalidate(true);
+            _surface.InvalidateVisual();
         }
 
         // Mouse input while marking; true when it was used here (selection must ignore it).
-        private bool AirframeMouse(object sender, MouseEventArgs args, bool down, bool up)
+        // button: the pressed or released button; null for a move.
+        private bool AirframeMouse(VideoSurface surface, MouseButton? button, Point position, bool down, bool up)
         {
             if (_airframeDraft == null) { return false; }
-            var box = (PictureBox)sender;
             if (up)
             {
-                if (ReferenceEquals(box, _airframeBox)) { box.Capture = false; _airframeBox = null; }
+                if (ReferenceEquals(surface, _airframeSurface))
+                { _airframeSurface = null; surface.ReleaseMouseCapture(); }
                 return true;
             }
             if (down)
             {
-                if (args.Button != MouseButtons.Left && args.Button != MouseButtons.Right) { return true; }
-                _airframeAdding = args.Button == MouseButtons.Left;
-                _airframeBox = box; box.Capture = true;
+                if (button != MouseButton.Left && button != MouseButton.Right) { return true; }
+                _airframeAdding = button == MouseButton.Left;
+                _airframeSurface = surface; surface.CaptureMouse();
             }
-            if (!ReferenceEquals(box, _airframeBox)) { return true; }
+            if (!ReferenceEquals(surface, _airframeSurface)) { return true; }
             var frame = _displayedVideoFrame;
             if (frame?.Fresh != true ||
-                !VideoGeometry.TryImagePoint(args.Location, frame.Image.Size, box.ClientSize, out var pixel))
+                !VideoGeometry.TryImagePoint(position, frame.Image.Size, surface.Viewport, out var pixel))
             { return true; }
             var view = DisplayedView(frame);
             if (view == null)
@@ -146,13 +148,13 @@ namespace NOMAD.MissionPlanner
                 _airframeDraft.Paint(azimuth, elevation, _airframeAdding, view.Pointing);
             }
             _airframeLast = pixel;
-            box.Invalidate();
+            surface.InvalidateVisual();
             return true;
         }
 
         // Magenta cells: where depth sees the airframe at this gimbal angle. Shown while marking (the draft) and with
         // the depth overlay (the saved mask), so the blind directions stay visible.
-        private void PaintAirframe(PictureBox box, Graphics graphics)
+        private void PaintAirframe(VideoSurface surface, Media.DrawingContext graphics)
         {
             var mask = _airframeDraft ?? (_showDepthMap ? ActiveAirframe() : null);
             var frame = _displayedVideoFrame;
@@ -161,17 +163,11 @@ namespace NOMAD.MissionPlanner
             if (view == null) { return; }
             const int Columns = 96, Rows = 72;
             var hidden = mask.Cells(Columns, Rows, view);
-            var area = VideoGeometry.ImageRectangle(frame.Image.Size, box.ClientSize);
-            float width = area.Width / Columns, height = area.Height / Rows;
-            using (var brush = new SolidBrush(Color.FromArgb(110, 255, 0, 200)))
-            {
-                for (int index = 0; index < hidden.Length; index++)
-                {
-                    if (!hidden[index]) { continue; }
-                    graphics.FillRectangle(brush, area.X + index % Columns * width, area.Y + index / Columns * height,
-                        width + .5f, height + .5f);
-                }
-            }
+            var cells = new int[hidden.Length];
+            int magenta = Color.FromArgb(110, 255, 0, 200).ToArgb();
+            for (int index = 0; index < hidden.Length; index++) { cells[index] = hidden[index] ? magenta : 0; }
+            DrawCells(graphics, cells, Columns, Rows, VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport),
+                Media.BitmapScalingMode.NearestNeighbor);
         }
     }
 }

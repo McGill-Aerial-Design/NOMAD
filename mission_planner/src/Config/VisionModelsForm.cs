@@ -14,7 +14,7 @@ namespace NOMAD.MissionPlanner
     internal sealed class VisionModelsForm : NOMADForm
     {
         private readonly VisionModelCatalog _catalog;
-        private readonly Wpf.ListBox _models = new Wpf.ListBox { Background = WpfTheme.Input, Foreground = WpfTheme.Text };
+        private readonly Wpf.ListBox _models = new Wpf.ListBox();
         private readonly string _current;
         private readonly Wpf.Button _edit, _export, _remove, _duplicate, _close;
         private readonly Wpf.WrapPanel _actions;

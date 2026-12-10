@@ -30,7 +30,8 @@ internal static partial class VideoLifetimeTests
         var first = new FakeVideoPipeline();
         var dashboard = new NOMADDashboardView(config, null, shutdown.Token, () => first);
         var oldPlayer = GetField<VideoInputPlayer>(dashboard, "_videoHost").Player;
-        var handle = oldPlayer.Handle;
+        // The card host's window shows the preview, which starts it.
+        var handle = dashboard.Controls[0].Handle;
         Wait(first.ReadEntered, "dashboard automatic preview");
         dashboard.Dispose();
         CheckClean(first);
@@ -39,7 +40,7 @@ internal static partial class VideoLifetimeTests
         using (var reopened = new NOMADDashboardView(config, null, shutdown.Token, () => second))
         {
             var player = GetField<VideoInputPlayer>(reopened, "_videoHost").Player;
-            handle = player.Handle;
+            handle = reopened.Controls[0].Handle;
             Wait(second.ReadEntered, "reopened dashboard preview");
             var plugin = new NOMADPlugin();
             SetField(plugin, "_videoShutdown", shutdown);

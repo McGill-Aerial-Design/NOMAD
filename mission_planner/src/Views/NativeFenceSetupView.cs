@@ -32,8 +32,7 @@ namespace NOMAD.MissionPlanner
             _input = input;
             BackColor = NOMADTheme.BG_DARK;
             ForeColor = NOMADTheme.TEXT_PRIMARY;
-            Font = NOMADTheme.Font(NOMADTheme.SIZE_SMALL);
-            var layout = new Wpf.StackPanel { Margin = new Thickness(16) };
+            var layout = new Wpf.StackPanel();
             Add(layout, WpfUi.Section("FENCE SETUP"));
             var polygon = Group(layout, "Polygon draft");
             _order = new Wpf.ComboBox { Width = 240, HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
@@ -57,8 +56,8 @@ namespace NOMAD.MissionPlanner
             };
             Add(polygon, _coordinates);
             var actions = new Wpf.WrapPanel();
-            actions.Children.Add(Button("Open Fence in Plan", (s, e) => OpenPlan()));
-            actions.Children.Add(Button("Stage in Plan…", Stage));
+            actions.Children.Add(WpfUi.Action("Open Fence in Plan", OpenPlan));
+            actions.Children.Add(WpfUi.Action("Stage in Plan…", Stage));
             Add(polygon, actions);
             _status = WpfUi.Text(""); _status.Name = "FenceSetupStatus";
             Add(polygon, _status);
@@ -99,7 +98,7 @@ namespace NOMAD.MissionPlanner
             return planner;
         }
 
-        private void Stage(object sender, EventArgs args)
+        private void Stage()
         {
             if (!Active) { return; }
             if (!FenceCoordinates.TryParse(_coordinates.Text, _order.SelectedIndex == 1, out var points, out var error))
@@ -144,11 +143,6 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        private static Wpf.Button Button(string text, EventHandler click)
-        {
-            return WpfUi.Action(text, () => click(null, EventArgs.Empty));
-        }
-
         private static void Add(Wpf.StackPanel layout, FrameworkElement control)
         {
             control.Margin = new Thickness(0, 0, 0, 10);
@@ -157,9 +151,9 @@ namespace NOMAD.MissionPlanner
 
         private static Wpf.StackPanel Group(Wpf.StackPanel parent, string title)
         {
-            var panel = new Wpf.StackPanel { Background = WpfTheme.Card, Margin = new Thickness(0, 0, 0, 10) };
+            var panel = new Wpf.StackPanel();
             Add(panel, WpfUi.Section(title));
-            Add(parent, panel);
+            Add(parent, WpfUi.Card(panel));
             return panel;
         }
 

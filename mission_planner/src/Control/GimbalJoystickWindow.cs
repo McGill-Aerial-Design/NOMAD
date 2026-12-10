@@ -26,7 +26,7 @@ namespace NOMAD.MissionPlanner
     /// Open with <see cref="ShowSingleton"/>; only one instance lives at a time.
     /// </summary>
     [global::MissionPlanner.Utilities.PreventTheming]
-    public class GimbalJoystickWindow : Form
+    public class GimbalJoystickWindow : NOMADForm
     {
         private static GimbalJoystickWindow s_instance;
 
@@ -85,9 +85,6 @@ namespace NOMAD.MissionPlanner
             _mountMode = GimbalController.SelectedMode;
             StartPosition = FormStartPosition.Manual;
             FormBorderStyle = FormBorderStyle.SizableToolWindow;
-            BackColor = NOMADTheme.BG_DARK;
-            ForeColor = NOMADTheme.TEXT_PRIMARY;
-            Font = NOMADTheme.Font();
             MinimumSize = new Size(300, 470);
             ClientSize = new Size(340, 520);
             Padding = new Padding(NOMADTheme.GAP);

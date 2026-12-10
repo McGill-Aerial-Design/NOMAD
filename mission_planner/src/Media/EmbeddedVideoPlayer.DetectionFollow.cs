@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 using System.Diagnostics;
 using System.Drawing;
+using Media = System.Windows.Media;
 
 namespace NOMAD.MissionPlanner
 {
@@ -75,22 +76,23 @@ namespace NOMAD.MissionPlanner
             if (next != null) { FollowDetection(frame, next); }
         }
 
+        private static readonly Media.Pen ConfirmationPen = Pen(Media.Colors.LimeGreen, 3);
+
         // Yellow is the verified tracker region; green corners and a caption show the detector agreeing with it.
-        private static void PaintConfirmation(Graphics graphics, RectangleF display, VideoDetection detection, Font font)
+        private static void PaintConfirmation(VideoSurface surface, Media.DrawingContext graphics, RectangleF display,
+            VideoDetection detection)
         {
             float arm = System.Math.Max(6, System.Math.Min(display.Width, display.Height) / 4);
-            using (var pen = new Pen(Color.LimeGreen, 3))
+            foreach (var corner in new[] { new PointF(display.Left, display.Top), new PointF(display.Right, display.Top),
+                new PointF(display.Left, display.Bottom), new PointF(display.Right, display.Bottom) })
             {
-                foreach (var corner in new[] { new PointF(display.Left, display.Top), new PointF(display.Right, display.Top),
-                    new PointF(display.Left, display.Bottom), new PointF(display.Right, display.Bottom) })
-                {
-                    float x = corner.X == display.Left ? arm : -arm, y = corner.Y == display.Top ? arm : -arm;
-                    graphics.DrawLine(pen, corner, new PointF(corner.X + x, corner.Y));
-                    graphics.DrawLine(pen, corner, new PointF(corner.X, corner.Y + y));
-                }
+                float x = corner.X == display.Left ? arm : -arm, y = corner.Y == display.Top ? arm : -arm;
+                graphics.DrawLine(ConfirmationPen, At(corner.X, corner.Y), At(corner.X + x, corner.Y));
+                graphics.DrawLine(ConfirmationPen, At(corner.X, corner.Y), At(corner.X, corner.Y + y));
             }
-            graphics.DrawString(detection.Label + " " + detection.Confidence.ToString("0.00") + " · tracked", font,
-                Brushes.Yellow, display.X, System.Math.Max(0, display.Y - font.Height));
+            var text = OverlayText(surface, detection.Label + " " + detection.Confidence.ToString("0.00") + " · tracked",
+                Media.Brushes.Yellow);
+            graphics.DrawText(text, new System.Windows.Point(display.X, System.Math.Max(0, display.Y - text.Height)));
         }
     }
 }

@@ -86,7 +86,6 @@ namespace NOMAD.MissionPlanner
                         StartPosition = FormStartPosition.CenterScreen,
                         Size = new Size(1200, 800),
                         MinimumSize = new Size(900, 600),
-                        BackColor = Color.FromArgb(30, 30, 33),
                         Icon = Host?.MainForm?.Icon,
                     };
 

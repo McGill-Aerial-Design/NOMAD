@@ -105,6 +105,8 @@ internal static partial class VideoLifetimeTests
             Run("late read result during stop", LateReadDuringStop);
             Run("view reopen and shutdown", ViewReopenAndShutdown);
             Run("handle recreation", HandleRecreation);
+            Run("frame display cost 1920x1080", FrameDisplayCost);
+            Run("frame pixels reach the surface, reuse one bitmap and clear on stop", FramePixelsReachSurface);
             Run("HUD disposal and plugin exit", HudAndPluginShutdown);
             Run("disposed view and HUD subscriptions", DisposedSubscriptions);
             Run("background plugin cancellation", BackgroundShutdown);

@@ -85,7 +85,7 @@ namespace NOMAD.MissionPlanner
             dc.DrawLine(cross, new Point(center.X - r, center.Y), new Point(center.X + r, center.Y));
             dc.DrawLine(cross, new Point(center.X, center.Y - r), new Point(center.X, center.Y + r));
             dc.DrawEllipse(null, cross, center, r * _drawDeadzone, r * _drawDeadzone);
-            dc.DrawEllipse(WpfTheme.Accent, new Pen(Brushes.White, 2),
+            dc.DrawEllipse(WpfTheme.Accent, new Pen(WpfTheme.Text, 2),
                 new Point(center.X + _stickNorm.X * r, center.Y + _stickNorm.Y * r), 16, 16);
             DrawLabel(dc, AxisLabel(VerticalLabel, !VerticalInverted), center.X, center.Y - r, 0, -1);
             DrawLabel(dc, AxisLabel(VerticalLabel, VerticalInverted), center.X, center.Y + r, 0, 1);

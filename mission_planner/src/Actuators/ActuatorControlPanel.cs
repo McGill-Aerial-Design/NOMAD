@@ -14,7 +14,7 @@ namespace NOMAD.MissionPlanner
     {
         private readonly NOMADConfig _config;
         private readonly PayloadController _owner;
-        private readonly System.Windows.Controls.TextBlock _status = new System.Windows.Controls.TextBlock { Visibility = System.Windows.Visibility.Collapsed, Foreground = System.Windows.Media.Brushes.Gold, TextWrapping = System.Windows.TextWrapping.Wrap };
+        private readonly System.Windows.Controls.TextBlock _status = new System.Windows.Controls.TextBlock { Visibility = System.Windows.Visibility.Collapsed, Foreground = WpfTheme.Warning, TextWrapping = System.Windows.TextWrapping.Wrap };
         internal System.Windows.FrameworkElement WpfRoot { get; }
         private readonly Dictionary<string, PayloadRow> _payloadRows = new Dictionary<string, PayloadRow>();
         private readonly System.Windows.Forms.Timer _sliderTimer = new System.Windows.Forms.Timer { Interval = 50 };
@@ -101,10 +101,9 @@ namespace NOMAD.MissionPlanner
                         else { row.Pwm.Text = "Target —"; }
                     }
                     layout.Children.Add(buttons);
-                    rows.Children.Add(new System.Windows.Controls.Border { Child = layout, Background = WpfTheme.Input,
-                        BorderBrush = WpfTheme.Outline, BorderThickness = new System.Windows.Thickness(1),
-                        CornerRadius = new System.Windows.CornerRadius(4), Padding = new System.Windows.Thickness(10, 8, 10, 8),
-                        Margin = new System.Windows.Thickness(0, 0, 0, 8) });
+                    var card = WpfUi.Card(layout);
+                    card.Background = WpfTheme.Input; card.Margin = new System.Windows.Thickness(0, 0, 0, 8);
+                    rows.Children.Add(card);
                 }
                 _owner.Changed += OnChanged;
             }

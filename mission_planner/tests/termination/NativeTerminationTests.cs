@@ -512,7 +512,9 @@ internal static class NativeTerminationTests
                 if (scenario == "SessionEnded") { shutdown.Cancel(); }
                 return scenario == "Cancel" ? DialogResult.Cancel : DialogResult.OK;
             };
-            using var widget = (Control)Activator.CreateInstance(widgetType, HiddenInstance, null,
+            // Mission Planner's message loop gives the UI thread this context; the WPF card builds no control to add it.
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            using var widget = (IDisposable)Activator.CreateInstance(widgetType, HiddenInstance, null,
                 new object[] { peer.ControllerInstance, shutdown.Token, (Func<bool>)(() => eligible), confirm }, null);
             var sample = widgetType.GetMethod("SampleState", HiddenInstance);
             Action<bool, bool, bool, long> update = (active, left, right, now) =>

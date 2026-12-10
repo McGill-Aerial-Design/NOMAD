@@ -21,7 +21,7 @@ namespace NOMAD.MissionPlanner
             var tab = CreateTabPage("Inputs");
             _inputList = CreateDefinitionList("Control", "Input", "Action", "Enabled");
             _inputList.CanUserSortColumns = false;
-            AddAt(tab, _inputList, 12, 15, 700, 260);
+            _inputList.Height = 260; Add(tab, _inputList);
             var add = WpfUi.Action("Add control", () => EditInput(-1));
             var edit = WpfUi.Action("Edit", () => EditInput(SelectedRow(_inputList)));
             var remove = WpfUi.Action("Remove", () => RemoveInput());
@@ -30,16 +30,13 @@ namespace NOMAD.MissionPlanner
                 edit.IsEnabled = remove.IsEnabled = SelectedRow(_inputList) >= 0;
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
             buttons.Children.Add(add); buttons.Children.Add(edit); buttons.Children.Add(remove);
-            AddAt(tab, buttons, 12, 290);
-            AddLabel(tab, "Gimbal maximum rate (deg/s):", 12, 340);
-            _numJoyGimbalMaxRate = AddNumericUpDown(tab, 235, 337, 85, 5, 200, 60);
-            AddLabel(tab, "Gimbal screen horizontal axis:", 12, 380);
-            _cmbGimbalHorizontal = AddComboBox(tab, 235, 377, 120, GimbalCommand.ScreenAxes);
-            _chkGimbalHorizontalInverted = AddCheckBox(tab, "Reverse", 375, 379);
-            AddLabel(tab, "Gimbal screen vertical axis:", 12, 415);
-            _cmbGimbalVertical = AddComboBox(tab, 235, 412, 120, GimbalCommand.ScreenAxes);
-            _chkGimbalVerticalInverted = AddCheckBox(tab, "Reverse", 375, 414);
-            AddLabel(tab, "The screen stick and arrow keys use these axes. Physical controls keep their bindings.", 12, 455);
+            Add(tab, buttons);
+            AddRow(tab, "Gimbal maximum rate (deg/s):", _numJoyGimbalMaxRate = Number(85, 5, 200, 60));
+            AddRow(tab, "Gimbal screen horizontal axis:", _cmbGimbalHorizontal = Choice(120, GimbalCommand.ScreenAxes),
+                _chkGimbalHorizontalInverted = new CheckBox { Content = "Reverse" });
+            AddRow(tab, "Gimbal screen vertical axis:", _cmbGimbalVertical = Choice(120, GimbalCommand.ScreenAxes),
+                _chkGimbalVerticalInverted = new CheckBox { Content = "Reverse" });
+            Add(tab, WpfUi.Text("The screen stick and arrow keys use these axes. Physical controls keep their bindings."));
             _inputList.MouseDoubleClick += (sender, args) =>
             {
                 if (ItemsControl.ContainerFromElement(_inputList, args.OriginalSource as System.Windows.DependencyObject) is DataGridRow row)

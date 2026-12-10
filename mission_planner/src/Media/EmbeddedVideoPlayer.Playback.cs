@@ -2,7 +2,6 @@
 // Copyright 2026 The NOMAD Authors
 using System;
 using System.Drawing;
-using Brushes = System.Windows.Media.Brushes;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -39,7 +38,7 @@ namespace NOMAD.MissionPlanner
                 {
                     _frameTimer.Start();
                     _lblStatus.Text = "Connecting...";
-                    _lblStatus.Foreground = Brushes.Yellow;
+                    _lblStatus.Foreground = WpfTheme.Warning;
                 }
             }
             catch (Exception error)
@@ -50,7 +49,7 @@ namespace NOMAD.MissionPlanner
                     _playbackRequested = false; ShowPlaybackButton();
                     _lblStatus.Text = error is FormatException || error is Newtonsoft.Json.JsonSerializationException
                         ? error.Message : "Video could not start; review the input and try again";
-                    _lblStatus.Foreground = Brushes.Red;
+                    _lblStatus.Foreground = WpfTheme.Error;
                 }
             }
         }
@@ -74,7 +73,7 @@ namespace NOMAD.MissionPlanner
             if (!IsDisposed)
             {
                 _lblStatus.Text = "Stopping…";
-                _lblStatus.Foreground = _session.Error == null ? Brushes.Gray : Brushes.Red;
+                _lblStatus.Foreground = _session.Error == null ? WpfTheme.SecondaryText : WpfTheme.Error;
                 _ = UpdateStoppedStatusAsync(revision);
             }
         }

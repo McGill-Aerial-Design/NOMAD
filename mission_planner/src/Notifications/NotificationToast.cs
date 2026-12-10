@@ -150,7 +150,7 @@ namespace NOMAD.MissionPlanner
                 var root = new System.Windows.Controls.Border
                 {
                     Background = critical ? System.Windows.Media.Brushes.DarkRed : System.Windows.Media.Brushes.DarkGoldenrod,
-                    BorderBrush = critical ? System.Windows.Media.Brushes.Red : System.Windows.Media.Brushes.Orange,
+                    BorderBrush = critical ? WpfTheme.Error : WpfTheme.Warning,
                     BorderThickness = new System.Windows.Thickness(5, 0, 0, 0),
                     Padding = new System.Windows.Thickness(9, 6, 8, 4),
                 };
@@ -159,7 +159,7 @@ namespace NOMAD.MissionPlanner
                 {
                     Text = $"{(critical ? "CRITICAL" : "WARNING")} — {n.Title}",
                     FontWeight = System.Windows.FontWeights.Bold,
-                    Foreground = System.Windows.Media.Brushes.White,
+                    Foreground = WpfTheme.Text,
                     TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
                 });
                 content.Children.Add(new System.Windows.Controls.TextBlock

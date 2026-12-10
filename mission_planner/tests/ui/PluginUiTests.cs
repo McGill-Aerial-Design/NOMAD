@@ -66,13 +66,26 @@ internal static class PluginUiTests
         GimbalScreenAxes();
         GimbalPreferenceFailure(directory);
         InputEditorInterpretation(directory);
-        using (var form = new NOMADForm())
+        using (var form = new InactiveRenderForm { ClientSize = new Size(300, 120), StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), ShowInTaskbar = false })
         using (var widget = new TerminationWidget(null, CancellationToken.None))
         {
-            form.Controls.Add(widget);
+            Check(!widget.Contains(Point.Empty), "A termination card without a host window accepted the cursor.");
+            form.Controls.Add(WpfUi.Host(widget));
             Check(!widget.IsForeground(), "An inactive owned form was eligible for termination keys.");
             widget.SampleState(false, true, true, 0);
             Check(widget.PendingReview.IsCompleted, "An ineligible widget began a review.");
+            form.Show(); Application.DoEvents(); widget.UpdateLayout();
+            Check(!widget.IsForeground(), "An inactive shown form was eligible for termination keys.");
+            var inside = widget.PointToScreen(new System.Windows.Point(widget.ActualWidth / 2, widget.ActualHeight / 2));
+            var outside = widget.PointToScreen(new System.Windows.Point(widget.ActualWidth + 4, widget.ActualHeight / 2));
+            Check(widget.Contains(new Point((int)inside.X, (int)inside.Y)) &&
+                !widget.Contains(new Point((int)outside.X, (int)outside.Y)),
+                "The termination hover test did not follow the card bounds.");
+            var sampler = (System.Windows.Forms.Timer)typeof(TerminationWidget).GetField("_timer", Hidden).GetValue(widget);
+            Check(sampler.Enabled, "A hosted termination card does not sample the Shift keys.");
+            widget.Dispose();
+            Check(!sampler.Enabled, "A disposed termination card still samples the Shift keys.");
         }
         int interactionSamples = 0;
         using (var widget = new TerminationWidget(null, CancellationToken.None,
@@ -135,11 +148,10 @@ internal static class PluginUiTests
     {
         using var service = new NotificationService();
         using var panel = new NotificationPanel(service);
-        service.AddNotification(NotificationSeverity.Info, NotificationCategory.System, "Before handle", "Fixture");
-        var handle = panel.Handle;
+        service.AddNotification(NotificationSeverity.Info, NotificationCategory.System, "Before host", "Fixture");
         var list = (System.Windows.Controls.StackPanel)typeof(NotificationPanel).GetField("_notificationListPanel", Hidden).GetValue(panel);
         Check(list.Children.Count == 1 && ReferenceEquals(((System.Windows.FrameworkElement)list.Children[0]).Tag, service.Notifications[0]),
-            "Handle creation did not load the current notification snapshot.");
+            "An unhosted panel did not load the current notification snapshot.");
         var old = (System.Windows.FrameworkElement)list.Children[0];
         panel.RefreshNotificationList();
         Check(old.Parent == null && list.Children.Count == 1, "Notification refresh retained an attached obsolete row.");
@@ -148,9 +160,9 @@ internal static class PluginUiTests
         service.AddNotification(NotificationSeverity.Critical, NotificationCategory.System, "Newest", "Fixture");
         var newest = service.Notifications[0];
         newest.Timestamp = older.Timestamp.AddHours(-1);
-        panel.Size = new Size(700, 400);
         panel.RefreshNotificationList();
-        panel.PerformLayout(); list.UpdateLayout();
+        panel.Measure(new System.Windows.Size(700, 400)); panel.Arrange(new System.Windows.Rect(0, 0, 700, 400));
+        list.UpdateLayout();
         var newestRow = list.Children.Cast<System.Windows.FrameworkElement>().Single(row => ReferenceEquals(row.Tag, newest));
         var olderRow = list.Children.Cast<System.Windows.FrameworkElement>().Single(row => ReferenceEquals(row.Tag, older));
         Check(list.Children.IndexOf(newestRow) < list.Children.IndexOf(olderRow),
@@ -638,6 +650,8 @@ internal static class PluginUiTests
 
     private static void ModelCatalogNavigation(string directory)
     {
+        // Mission Planner's message loop gives the UI thread this context; the WPF player builds no control to add it.
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
         var config = new NOMADConfig();
         config.VideoInputs.Add(new VideoInputProfile { Name = "Camera A", Url = "rtsp://camera-a.invalid/live" });
         config.VideoInputs.Add(new VideoInputProfile { Name = "Camera B", Url = "rtsp://camera-b.invalid/live" });
@@ -723,6 +737,14 @@ internal static class PluginUiTests
             image.Save(Path.Combine(directory, name));
         }
         finally { control.Hide(); host.Controls.Remove(control); }
+    }
+
+    // WPF content renders inside a temporary host, then leaves it for the next capture.
+    private static void Capture(System.Windows.FrameworkElement element, string directory, string name, Size size)
+    {
+        using var host = WpfUi.Host(element);
+        try { Capture(host, directory, name, size); }
+        finally { host.Child = null; }
     }
 
     private static void Theme(string directory)

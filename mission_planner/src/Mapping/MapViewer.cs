@@ -35,7 +35,8 @@ namespace NOMAD.MissionPlanner
     // obstacles, ground and flight trail rebuild once per second. Orbit: drag to turn, wheel to zoom, centred on
     // the aircraft. Camera view: the scene from the gimbal camera pose and field of view.
     // WPF draws in (east, up, -north): Y is up and the frame is right-handed.
-    internal sealed class MapViewer : WinForms.Form
+    [global::MissionPlanner.Utilities.PreventTheming]
+    internal sealed class MapViewer : NOMADForm
     {
         internal const int MaximumShownCells = 20000, MaximumShownTiles = 40000, MaximumTrail = 2000;
         private static readonly (double Top, Color Colour)[] Bands =

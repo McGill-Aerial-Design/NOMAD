@@ -4,12 +4,25 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Forms.Integration;
+using System.Windows.Interop;
 using System.Windows.Media;
 
 namespace NOMAD.MissionPlanner
 {
     internal static class WpfUi
     {
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr window);
+
+        // A WinForms parent hides its native window, not the WPF element: check both. False without a host window.
+        internal static bool OnScreen(UIElement element) => element.IsVisible &&
+            PresentationSource.FromVisual(element) is HwndSource source && IsWindowVisible(source.Handle);
+
+        // The WinForms form that hosts the element; null without a host window.
+        internal static System.Windows.Forms.Form OwnerForm(Visual element) =>
+            PresentationSource.FromVisual(element) is HwndSource source
+                ? System.Windows.Forms.Control.FromChildHandle(source.Handle)?.FindForm() : null;
+
         internal static ElementHost Host(FrameworkElement content)
         {
             var margin = content.Margin;
@@ -33,6 +46,20 @@ namespace NOMAD.MissionPlanner
             System.Windows.Automation.AutomationProperties.SetName(button, text);
             button.Click += (sender, args) => action();
             return button;
+        }
+
+        internal static Border Card(UIElement child)
+        {
+            var card = new Border { Child = child };
+            card.SetResourceReference(FrameworkElement.StyleProperty, "NomadCard");
+            return card;
+        }
+
+        internal static TextBlock CardTitle(string text)
+        {
+            var title = new TextBlock { Text = text.ToUpperInvariant() };
+            title.SetResourceReference(FrameworkElement.StyleProperty, "NomadCardTitle");
+            return title;
         }
 
         internal static TextBlock Text(string text) => new TextBlock

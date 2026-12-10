@@ -124,7 +124,8 @@ function Invoke-HealthObservationTests {
                 [object[]]@([Activator]::CreateInstance($configType), $null, [Threading.CancellationToken]::None))
         $dashboardType.GetMethod('UpdateBatteryCard', $private).Invoke($view, [object[]]@($null)) | Out-Null
         $label = $dashboardType.GetField('_lblBattery', $private).GetValue($view)
-        $neutral = $Plugin.GetType('NOMAD.MissionPlanner.WpfTheme').GetProperty('SecondaryText').GetValue($null)
+        $theme = $Plugin.GetType('NOMAD.MissionPlanner.WpfTheme')
+        $neutral = $theme.GetProperty('SecondaryText').GetValue($null)
         if ($label.Text -ne 'Battery unavailable' -or -not [object]::ReferenceEquals($label.Foreground, $neutral)) {
             throw 'Unavailable battery telemetry displayed a healthy numeric reading or green verdict.'
         }
@@ -142,13 +143,13 @@ function Invoke-HealthObservationTests {
         $battery.ThresholdsFromVehicle = $true
         $dashboardType.GetMethod('UpdateBatteryCard', $private).Invoke($view, [object[]]@($battery)) | Out-Null
         if ($label.Text -notmatch '900 mAh' -or
-            -not [object]::ReferenceEquals($label.Foreground, [Windows.Media.Brushes]::LimeGreen)) {
+            -not [object]::ReferenceEquals($label.Foreground, $theme.GetProperty('Success').GetValue($null))) {
             throw 'Available capacity or configured healthy battery state was lost.'
         }
         foreach ($severity in @(1, 2)) {
             $battery.Severity = $severity
             $dashboardType.GetMethod('UpdateBatteryCard', $private).Invoke($view, [object[]]@($battery)) | Out-Null
-            $expected = if ($severity -eq 1) { [Windows.Media.Brushes]::Orange } else { [Windows.Media.Brushes]::OrangeRed }
+            $expected = $theme.GetProperty($(if ($severity -eq 1) { 'Warning' } else { 'Error' })).GetValue($null)
             if ($label.Text -notmatch '900 mAh' -or -not [object]::ReferenceEquals($label.Foreground, $expected)) {
                 throw "Battery severity $severity lost its displayed reading or warning color."
             }

@@ -5,32 +5,33 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using Forms = System.Windows.Forms;
 
 namespace NOMAD.MissionPlanner
 {
-    public class NotificationPanel : Forms.UserControl
+    // A Dashboard card. Its owner disposes it: WinForms does not dispose WPF children.
+    public class NotificationPanel : Border, IDisposable
     {
+        private bool _disposed;
         private readonly NotificationService _notificationService;
         private readonly StackPanel _notificationListPanel = new StackPanel();
         private readonly TextBlock _lblUnreadCount = new TextBlock();
-        internal FrameworkElement WpfRoot { get; }
 
         public NotificationPanel(NotificationService notificationService)
         {
             _notificationService = notificationService ?? throw new ArgumentNullException(nameof(notificationService));
-            var root = new DockPanel { Background = WpfTheme.Card, Margin = new Thickness(10, 8, 10, 4) };
-            WpfRoot = root;
-            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+            var root = new DockPanel();
+            var header = new DockPanel { Margin = new Thickness(0, 0, 0, NOMADTheme.GAP) };
             DockPanel.SetDock(header, System.Windows.Controls.Dock.Top);
             var clear = WpfUi.Action("Clear", () => _notificationService.ClearAll());
+            clear.Margin = new Thickness(0);
             DockPanel.SetDock(clear, System.Windows.Controls.Dock.Right);
             header.Children.Add(clear);
-            var title = new StackPanel { Orientation = Orientation.Horizontal };
-            title.Children.Add(WpfUi.Section("NOTIFICATIONS"));
+            var title = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            title.Children.Add(WpfUi.CardTitle("Notifications"));
             _lblUnreadCount.Margin = new Thickness(8, 0, 0, 0);
-            _lblUnreadCount.Foreground = Brushes.White;
-            _lblUnreadCount.Background = Brushes.IndianRed;
+            _lblUnreadCount.Padding = new Thickness(5, 1, 5, 1);
+            _lblUnreadCount.Foreground = WpfTheme.Text;
+            _lblUnreadCount.Background = WpfTheme.Accent;
             title.Children.Add(_lblUnreadCount);
             header.Children.Add(title);
             root.Children.Add(header);
@@ -40,32 +41,31 @@ namespace NOMAD.MissionPlanner
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Content = _notificationListPanel,
             });
-            Controls.Add(WpfUi.Host(root));
+            SetResourceReference(StyleProperty, "NomadCard");
+            Child = root;
             _notificationService.NotificationAdded += OnNotificationAdded;
             _notificationService.NotificationsCleared += OnNotificationsCleared;
-            RefreshNotificationList();
-        }
-
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
             RefreshNotificationList();
         }
 
         private void OnNotificationAdded(object sender, NotificationEventArgs e) => RefreshNotificationList();
         private void OnNotificationsCleared(object sender, EventArgs e) => RefreshNotificationList();
 
+        // The service raises its events on any thread.
         public void RefreshNotificationList()
         {
-            UiAsync.RunSync(this, () =>
+            if (!Dispatcher.CheckAccess())
             {
-                _notificationListPanel.Children.Clear();
-                foreach (var notification in _notificationService.Notifications.Take(50))
-                {
-                    _notificationListPanel.Children.Add(CreateItem(notification));
-                }
-                UpdateUnreadCount();
-            }, "RefreshNotificationList");
+                Dispatcher.BeginInvoke(new Action(RefreshNotificationList));
+                return;
+            }
+            if (_disposed) { return; }
+            _notificationListPanel.Children.Clear();
+            foreach (var notification in _notificationService.Notifications.Take(50))
+            {
+                _notificationListPanel.Children.Add(CreateItem(notification));
+            }
+            UpdateUnreadCount();
         }
 
         public void MarkAllAsRead()
@@ -76,8 +76,8 @@ namespace NOMAD.MissionPlanner
 
         private FrameworkElement CreateItem(Notification notification)
         {
-            var severity = notification.Severity == NotificationSeverity.Critical ? Brushes.IndianRed :
-                notification.Severity == NotificationSeverity.Warning ? Brushes.Orange : Brushes.DodgerBlue;
+            var severity = notification.Severity == NotificationSeverity.Critical ? WpfTheme.Error :
+                notification.Severity == NotificationSeverity.Warning ? WpfTheme.Warning : WpfTheme.Info;
             var row = new DockPanel { Background = WpfTheme.Input, Margin = new Thickness(0, 0, 0, 2),
                 Tag = notification, Cursor = System.Windows.Input.Cursors.Hand };
             var bar = new Border { Width = 4, Background = severity, Margin = new Thickness(0, 0, 8, 0) };
@@ -107,14 +107,11 @@ namespace NOMAD.MissionPlanner
             _lblUnreadCount.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        protected override void Dispose(bool disposing)
+        public void Dispose()
         {
-            if (disposing)
-            {
-                _notificationService.NotificationAdded -= OnNotificationAdded;
-                _notificationService.NotificationsCleared -= OnNotificationsCleared;
-            }
-            base.Dispose(disposing);
+            _disposed = true;
+            _notificationService.NotificationAdded -= OnNotificationAdded;
+            _notificationService.NotificationsCleared -= OnNotificationsCleared;
         }
     }
 }
