@@ -13,7 +13,7 @@ using Visibility = System.Windows.Visibility;
 namespace NOMAD.MissionPlanner
 {
     [global::MissionPlanner.Utilities.PreventTheming]
-    internal sealed class InputBindingEditorForm : Form
+    internal sealed class InputBindingEditorForm : NOMADForm
     {
         private readonly NOMADConfig _config;
         private readonly int _index;
@@ -47,7 +47,6 @@ namespace NOMAD.MissionPlanner
             var original = index < 0 ? new InputBinding { Id = "input_" + Guid.NewGuid().ToString("N") } : InputBinding.Parse(config.Inputs)[index];
             _id = original.Id; _originalDeadzone = original.Deadzone;
             Text = index < 0 ? "Add control" : "Edit control";
-            Font = NOMADTheme.Font(); BackColor = NOMADTheme.BG_DARK; ForeColor = NOMADTheme.TEXT_PRIMARY;
             ClientSize = new Size(680, 640); MinimumSize = new Size(620, 560); StartPosition = FormStartPosition.CenterParent;
             var root = new Wpf.DockPanel { Margin = new Thickness(12) };
             var body = new Wpf.StackPanel();
@@ -62,13 +61,13 @@ namespace NOMAD.MissionPlanner
             _name = new Wpf.TextBox { Text = original.Name }; Add("Control name", _name);
             _enabled = new Wpf.CheckBox { Content = "Enabled", IsChecked = original.Enabled }; Add("Use control", _enabled);
             body.Children.Add(WpfUi.Section("Input"));
-            _device = Combo(); Add("Device", _device);
+            _device = new Wpf.ComboBox(); Add("Device", _device);
             var refresh = WpfUi.Action("Refresh devices", RefreshDevices); body.Children.Add(refresh);
             SetChoices(_device, Array.Empty<KeyValuePair<string, string>>(), original.Device); RefreshDevices();
-            _source = Combo(); SetChoices(_source, SourceChoices, original.Source);
+            _source = new Wpf.ComboBox(); SetChoices(_source, SourceChoices, original.Source);
             Add("Input type", _source);
-            _axis = Combo(); foreach (string axis in InputBinding.Axes) { _axis.Items.Add(axis); } _axis.SelectedItem = original.Axis; _axisRow = Add("Axis", _axis);
-            _button = Combo(); _otherButton = Combo();
+            _axis = new Wpf.ComboBox(); foreach (string axis in InputBinding.Axes) { _axis.Items.Add(axis); } _axis.SelectedItem = original.Axis; _axisRow = Add("Axis", _axis);
+            _button = new Wpf.ComboBox(); _otherButton = new Wpf.ComboBox();
             for (int i = 0; i < 128; i++) { _button.Items.Add(InputListenState.ButtonLabel(i)); _otherButton.Items.Add(InputListenState.ButtonLabel(i)); }
             _button.SelectedIndex = original.Button; _otherButton.SelectedIndex = original.OtherButton;
             _buttonRow = Add("Button / positive endpoint", _button); _otherButtonRow = Add("Negative endpoint button", _otherButton);
@@ -76,7 +75,7 @@ namespace NOMAD.MissionPlanner
             _deadzone = new Wpf.TextBox { Text = original.Deadzone.ToString(System.Globalization.CultureInfo.CurrentCulture) };
             _deadzoneRow = Add("Continuous axis deadzone", _deadzone);
             body.Children.Add(WpfUi.Section("Action"));
-            _action = Combo(); _otherAction = Combo(); Add("Action / positive endpoint", _action); _otherActionRow = Add("Negative endpoint action", _otherAction);
+            _action = new Wpf.ComboBox(); _otherAction = new Wpf.ComboBox(); Add("Action / positive endpoint", _action); _otherActionRow = Add("Negative endpoint action", _otherAction);
             _listenButton = WpfUi.Action("Listen for input", () => BeginListen(false));
             _listenOther = WpfUi.Action("Listen negative button", () => BeginListen(true));
             _stopListen = WpfUi.Action("Stop listening", () => StopListen("Listen canceled."));
@@ -104,7 +103,6 @@ namespace NOMAD.MissionPlanner
             _timer = new Timer { Interval = 50 }; _timer.Tick += PollListen; _timer.Start();
             UpdateListenAvailability(); _status.Text = ReadyStatus();
         }
-        private static Wpf.ComboBox Combo() => new Wpf.ComboBox();
         private static string Value(Wpf.ComboBox combo) => combo.SelectedItem is KeyValuePair<string, string> item ? item.Key : "";
         private static void SetChoices(Wpf.ComboBox combo, IEnumerable<KeyValuePair<string, string>> choices, string selected)
         {

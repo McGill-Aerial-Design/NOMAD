@@ -3,11 +3,14 @@
 using System;
 using System.Drawing;
 using System.Threading;
+using System.Windows;
 using System.Windows.Forms;
 
 namespace NOMAD.MissionPlanner
 {
-    public partial class EmbeddedVideoPlayer : UserControl
+    // A WPF element, so the Dashboard can place the video in its card grid. WinForms views host it in an ElementHost
+    // and dispose it themselves: WinForms does not dispose WPF children.
+    public partial class EmbeddedVideoPlayer : System.Windows.Controls.Border, IDisposable
     {
         private VideoInputProfile _input;
         private readonly VideoSession _session;
@@ -16,10 +19,9 @@ namespace NOMAD.MissionPlanner
         private Bitmap _displayFrame;
         private VideoFrame _displayedVideoFrame;
         private readonly NOMADConfig _aircraft;
-        private PictureBox _videoBox;
+        private VideoSurface _surface;
         private System.Windows.Controls.TextBlock _lblStatus;
         private Form _fullscreenForm;
-        private PictureBox _fullscreenBox;
         private readonly bool _showControls;
         private readonly int _uiThread = Thread.CurrentThread.ManagedThreadId;
         private bool _isPlaying => _session.IsActive;
@@ -48,6 +50,7 @@ namespace NOMAD.MissionPlanner
                     return;
                 }
                 _shutdown = shutdown.Register(OnPluginShutdown);
+                PresentationSource.AddSourceChangedHandler(this, OnSourceChanged);
             }
             catch (ObjectDisposedException) when (shutdown.IsCancellationRequested)
             {
@@ -60,13 +63,30 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        protected override void OnHandleCreated(EventArgs e)
+        internal bool IsDisposed { get; private set; }
+
+        // The WinForms control that hosts this element; its visibility is the player's visibility.
+        private Control _host;
+
+        // The host created its window: follow its visibility, and play the preview.
+        private void OnSourceChanged(object sender, SourceChangedEventArgs args)
         {
-            base.OnHandleCreated(e);
-            if (!_showControls)
+            if (_host != null) { _host.VisibleChanged -= OnHostVisibleChanged; }
+            _host = args.NewSource is System.Windows.Interop.HwndSource source
+                ? Control.FromChildHandle(source.Handle) : null;
+            if (_host != null) { _host.VisibleChanged += OnHostVisibleChanged; }
+            if (!_showControls && args.NewSource != null)
             {
                 StartStream();
             }
+        }
+
+        // Hiding the video ends the selection and tracking.
+        private void OnHostVisibleChanged(object sender, EventArgs args)
+        {
+            if (!_showControls || ((Control)sender).Visible) { return; }
+            lock (_visionGate) { _trackingVisible = false; }
+            RetireTracking("Video hidden; select again");
         }
 
         private void ShutdownVideo()
@@ -98,14 +118,7 @@ namespace NOMAD.MissionPlanner
                 Dispose();
                 return;
             }
-            if (IsHandleCreated && !IsDisposed)
-            {
-                try { BeginInvoke(new Action(() =>
-                {
-                    if (!IsDisposed) { Dispose(); }
-                })); }
-                catch (InvalidOperationException) { }
-            }
+            Dispatcher.BeginInvoke(new Action(Dispose));
         }
 
         private void ValidateUiThread()
@@ -116,30 +129,25 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        protected override void Dispose(bool disposing)
+        public void Dispose()
         {
+            if (IsDisposed) { return; }
+            IsDisposed = true;
+            PresentationSource.RemoveSourceChangedHandler(this, OnSourceChanged);
+            if (_host != null) { _host.VisibleChanged -= OnHostVisibleChanged; _host = null; }
+            _shutdown.Dispose();
+            _fullscreenForm?.Close();
             try
             {
-                if (disposing)
-                {
-                    _shutdown.Dispose();
-                    _fullscreenForm?.Close();
-                    try
-                    {
-                        ShutdownVideo();
-                    }
-                    finally
-                    {
-                        _trackingHistoryMenu.IsOpen = false;
-                        _trackingHistoryMenu.PlacementTarget = null;
-                        _trackingHistoryMenu.Items.Clear();
-                        _fullscreenForm?.Dispose();
-                    }
-                }
+                ShutdownVideo();
             }
             finally
             {
-                base.Dispose(disposing);
+                _trackingHistoryMenu.IsOpen = false;
+                _trackingHistoryMenu.PlacementTarget = null;
+                _trackingHistoryMenu.Items.Clear();
+                _fullscreenForm?.Dispose();
+                _frameBitmap = null;
             }
         }
     }

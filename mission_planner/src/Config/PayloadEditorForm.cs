@@ -11,7 +11,7 @@ using Forms = System.Windows.Forms;
 namespace NOMAD.MissionPlanner
 {
     [global::MissionPlanner.Utilities.PreventTheming]
-    internal sealed class PayloadEditorForm : Forms.Form
+    internal sealed class PayloadEditorForm : NOMADForm
     {
         internal static readonly KeyValuePair<string, string>[] BehaviorChoices =
         {

@@ -12,7 +12,7 @@ using Visibility = System.Windows.Visibility;
 namespace NOMAD.MissionPlanner
 {
     [global::MissionPlanner.Utilities.PreventTheming]
-    internal sealed class RouterLinkEditorForm : Form
+    internal sealed class RouterLinkEditorForm : NOMADForm
     {
         private readonly NOMADConfig _draft;
         private readonly int _index;
@@ -29,7 +29,6 @@ namespace NOMAD.MissionPlanner
             _draft = JObject.FromObject(draft).ToObject<NOMADConfig>(); _index = index;
             _original = index < 0 ? new LinkConfig { Id = newId, Name = "New link", Port = 14750 } : _draft.RouterLinks[index].Snapshot();
             Text = index < 0 ? "Add aircraft link" : "Edit aircraft link";
-            Font = NOMADTheme.Font(); BackColor = NOMADTheme.BG_DARK; ForeColor = NOMADTheme.TEXT_PRIMARY;
             ClientSize = new Size(650, 600); MinimumSize = new Size(560, 490); StartPosition = FormStartPosition.CenterParent;
             var root = new Wpf.DockPanel { Margin = new Thickness(12) };
             var body = new Wpf.StackPanel();
@@ -46,7 +45,7 @@ namespace NOMAD.MissionPlanner
             _remotePort = TextInput(_original.RemotePort.ToString(CultureInfo.InvariantCulture)); _remotePortRow = Add(body, "Remote UDP port (0 if learning)", _remotePort);
             _device = TextInput(_original.Device); _deviceRow = Add(body, "Device", _device);
             _baud = Combo(new[] { "9600", "57600", "115200", "230400", "420000", "460800", "921600" });
-            _baud.IsEditable = true; _baud.Style = null;
+            _baud.IsEditable = true;
             _baud.Text = _original.BaudRate.ToString(CultureInfo.InvariantCulture);
             _baudRow = Add(body, "Baud rate", _baud);
             _reconnect = TextInput(_original.ReconnectSeconds.ToString("R", CultureInfo.InvariantCulture));

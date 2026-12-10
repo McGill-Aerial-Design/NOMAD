@@ -192,6 +192,20 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <!-- One card surface for every panel: views set content, not chrome. -->
+    <Style x:Key="NomadCard" TargetType="Border">
+        <Setter Property="Background" Value="{x:Static local:WpfTheme.Card}" />
+        <Setter Property="BorderBrush" Value="{x:Static local:WpfTheme.Outline}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Padding" Value="10" />
+    </Style>
+    <Style x:Key="NomadCardTitle" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{x:Static local:WpfTheme.SecondaryText}" />
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
     <!-- Named so a view can extend the theme style; the implicit styles apply it everywhere else. -->
     <Style TargetType="Button" BasedOn="{StaticResource NomadButton}" />
     <Style TargetType="ComboBox" BasedOn="{StaticResource NomadComboBox}" />

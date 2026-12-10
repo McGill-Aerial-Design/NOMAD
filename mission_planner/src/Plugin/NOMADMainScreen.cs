@@ -40,17 +40,8 @@ namespace NOMAD.MissionPlanner
         // ============================================================
 
         private const int SIDEBAR_WIDTH = 200;
-        // Use NOMADTheme for consistent colors across the plugin
         private static readonly Color SIDEBAR_BG = Color.FromArgb(16, 16, 18);
         private static readonly Color CONTENT_BG = NOMADTheme.BG_DARK;
-        private static readonly Color ACCENT_COLOR = NOMADTheme.ACCENT;
-        private static readonly Color ACCENT_HOVER = Color.FromArgb(240, 60, 70);
-        private static readonly Color TEXT_PRIMARY = NOMADTheme.TEXT_PRIMARY;
-        private static readonly Color TEXT_SECONDARY = NOMADTheme.TEXT_SECONDARY;
-        private static readonly Color CARD_BG = NOMADTheme.CARD_BG;
-        private static readonly Color SUCCESS_COLOR = NOMADTheme.SUCCESS;
-        private static readonly Color WARNING_COLOR = NOMADTheme.WARNING;
-        private static readonly Color ERROR_COLOR = NOMADTheme.ERROR;
 
         // ============================================================
         // Fields

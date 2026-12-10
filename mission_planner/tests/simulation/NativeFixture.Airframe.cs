@@ -127,7 +127,7 @@ namespace NOMAD.Simulation
                         return true;
                     }, 201, 1, false),
                 };
-                player.Dock = DockStyle.Fill; form.Controls.Add(player);
+                form.Controls.Add(WpfUi.Host(player));
                 string stage = "start";
                 double started = _clock.Elapsed.TotalSeconds, stageStarted = started;
                 int pose = -1;

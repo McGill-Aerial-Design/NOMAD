@@ -10,7 +10,8 @@ using System.Windows.Forms;
 
 namespace NOMAD.MissionPlanner
 {
-    internal sealed class TerminationWidget : UserControl
+    // A Dashboard card. Its owner disposes it: WinForms does not dispose WPF children.
+    internal sealed class TerminationWidget : System.Windows.Controls.Border, IDisposable
     {
         private readonly TerminationController _controller;
         private readonly CancellationToken _shutdown;
@@ -19,7 +20,7 @@ namespace NOMAD.MissionPlanner
         private readonly System.Windows.Forms.Timer _timer = new System.Windows.Forms.Timer { Interval = 50 };
         private readonly System.Windows.Controls.TextBlock _status;
         private readonly System.Windows.Controls.Button _check;
-        internal System.Windows.FrameworkElement WpfRoot { get; }
+        internal bool IsDisposed { get; private set; }
         private readonly Func<bool> _canInteract;
         private readonly Func<IWin32Window, string, DialogResult> _confirm;
         internal Task PendingReview { get; private set; } = Task.CompletedTask;
@@ -40,46 +41,42 @@ namespace NOMAD.MissionPlanner
             _confirm = confirm ?? Confirm;
             _controller = controller;
             _shutdown = shutdown;
-            var root = new System.Windows.Controls.DockPanel
-            {
-                Background = WpfTheme.Card, LastChildFill = true,
-                Margin = new System.Windows.Thickness(10, 6, 10, 6),
-            };
-            WpfRoot = root;
-            var header = new System.Windows.Controls.DockPanel();
+            var content = new System.Windows.Controls.DockPanel();
+            var header = new System.Windows.Controls.DockPanel { Margin = new System.Windows.Thickness(0, 0, 0, 4) };
             System.Windows.Controls.DockPanel.SetDock(header, System.Windows.Controls.Dock.Top);
             _check = WpfUi.Action("Check", async () => await CheckSupportAsync());
+            _check.Margin = new System.Windows.Thickness(0);
             System.Windows.Controls.DockPanel.SetDock(_check, System.Windows.Controls.Dock.Right);
             header.Children.Add(_check);
-            header.Children.Add(new System.Windows.Controls.TextBlock
-            {
-                Text = "TERMINATE", Foreground = System.Windows.Media.Brushes.IndianRed,
-                FontWeight = System.Windows.FontWeights.Bold,
-                VerticalAlignment = System.Windows.VerticalAlignment.Center,
-            });
-            root.Children.Add(header);
+            var title = WpfUi.CardTitle("Terminate");
+            title.Foreground = WpfTheme.Accent;
+            header.Children.Add(title);
+            content.Children.Add(header);
             _status = WpfUi.Text("");
+            _status.Margin = new System.Windows.Thickness(0);
             _status.Foreground = WpfTheme.SecondaryText;
-            root.Children.Add(_status);
-            Controls.Add(WpfUi.Host(root));
+            content.Children.Add(_status);
+            SetResourceReference(StyleProperty, "NomadCard");
+            Child = content;
             _timer.Tick += Sample;
+            // Sampling starts when a host window shows the card.
+            System.Windows.PresentationSource.AddSourceChangedHandler(this, (sender, args) =>
+            { if (args.NewSource != null && !IsDisposed) { _timer.Start(); } });
             RefreshStatus();
-        }
-
-        protected override void OnHandleCreated(EventArgs args)
-        {
-            base.OnHandleCreated(args);
-            _timer.Start();
         }
 
         internal bool IsForeground()
         {
-            var form = FindForm();
-            return !_shutdown.IsCancellationRequested && !IsDisposed && Visible && form?.Visible == true &&
+            var form = WpfUi.OwnerForm(this);
+            return !_shutdown.IsCancellationRequested && !IsDisposed && WpfUi.OnScreen(this) && form?.Visible == true &&
                 form.ContainsFocus && GetForegroundWindow() == form.Handle;
         }
 
-        private bool CanInteract() => IsForeground() && ClientRectangle.Contains(PointToClient(Cursor.Position));
+        // True when the screen point (device pixels) is on this card. False without a host window.
+        internal bool Contains(Point screen) => System.Windows.PresentationSource.FromVisual(this) != null &&
+            new System.Windows.Rect(RenderSize).Contains(PointFromScreen(new System.Windows.Point(screen.X, screen.Y)));
+
+        private bool CanInteract() => IsForeground() && Contains(System.Windows.Forms.Cursor.Position);
 
         private void Sample(object sender, EventArgs args)
         {
@@ -152,20 +149,22 @@ namespace NOMAD.MissionPlanner
             try
             {
                 if (_reviewCancelled || !_canInteract() || !_controller.CanRequest) { return; }
-                var result = _confirm(FindForm(), _target);
+                var result = _confirm(WpfUi.OwnerForm(this), _target);
                 if (result != DialogResult.OK || IsDisposed || _shutdown.IsCancellationRequested) { return; }
                 _status.Text = "Request pending";
                 string outcome = await _controller.RequestAsync(_generation, _mode);
-                if (!IsDisposed && !_shutdown.IsCancellationRequested && FindForm() != null)
+                var owner = WpfUi.OwnerForm(this);
+                if (!IsDisposed && !_shutdown.IsCancellationRequested && owner != null)
                 {
-                    MessageBox.Show(FindForm(), outcome, "Termination", MessageBoxButtons.OK,
+                    MessageBox.Show(owner, outcome, "Termination", MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
                 }
             }
             catch (Exception)
             {
                 if (!IsDisposed && !_shutdown.IsCancellationRequested)
-                { MessageBox.Show(FindForm(), "Termination outcome is uncertain. Inspect aircraft; do not replay.",
+                { MessageBox.Show(WpfUi.OwnerForm(this),
+                    "Termination outcome is uncertain. Inspect aircraft; do not replay.",
                     "Termination", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             }
             finally { _confirming = _busy = false; RefreshStatus(); }
@@ -190,20 +189,17 @@ namespace NOMAD.MissionPlanner
             else if (_controller?.Supported == true && !_controller.Armed) { summary = "Supported · disarmed"; }
             else if (_controller?.CanRequest == true) { summary = "Hover · press/release both Shifts to review"; }
             _status.Text = summary;
-            WpfRoot.ToolTip = detail;
+            ToolTip = detail;
             _status.ToolTip = detail;
             _check.ToolTip = detail;
         }
 
-        protected override void Dispose(bool disposing)
+        public void Dispose()
         {
-            if (disposing)
-            {
-                _reviewCancelled = true;
-                _gesture.Reset();
-                _timer.Dispose();
-            }
-            base.Dispose(disposing);
+            IsDisposed = true;
+            _reviewCancelled = true;
+            _gesture.Reset();
+            _timer.Dispose();
         }
     }
 }

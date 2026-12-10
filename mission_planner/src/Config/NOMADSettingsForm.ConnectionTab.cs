@@ -17,16 +17,14 @@ namespace NOMAD.MissionPlanner
         private Label _linkError;
         private TabPage CreateMultiLinkTab()
         {
-            var tab = CreateTabPage("Links"); int y = 15;
-            _chkRouterClientEnabled = AddCheckBox(tab, "Enable", 20, y); y += 38;
-            AddLabel(tab, "Mission Planner UDPCl port:", 20, y);
-            _numRouterLocalPort = AddNumericUpDown(tab, 235, y, 90, 1, 65535, 14600); y += 35;
-            AddLabel(tab, "Preferred enabled link:", 20, y);
-            _cmbRouterPreferred = AddComboBox(tab, 235, y, 400, Array.Empty<string>()); y += 40;
+            var tab = CreateTabPage("Links");
+            _chkRouterClientEnabled = Add(tab, new CheckBox { Content = "Enable" });
+            AddRow(tab, "Mission Planner UDPCl port:", _numRouterLocalPort = Number(90, 1, 65535, 14600));
+            AddRow(tab, "Preferred enabled link:", _cmbRouterPreferred = Choice(400));
             _linkList = CreateDefinitionList("Name", "Transport", "Endpoint", "Priority", "Enabled");
-            _linkList.CanUserSortColumns = false;
+            _linkList.CanUserSortColumns = false; _linkList.Height = 210;
             _linkList.Columns[2].Width = new DataGridLength(2, DataGridLengthUnitType.Star);
-            AddAt(tab, _linkList, 20, y, 690, 210); y += 225;
+            Add(tab, _linkList);
             var add = WpfUi.Action("Add", () => EditRouterLink(-1));
             var edit = WpfUi.Action("Edit", () => EditRouterLink(SelectedRow(_linkList)));
             var remove = WpfUi.Action("Remove", () => RemoveRouterLink());
@@ -35,9 +33,8 @@ namespace NOMAD.MissionPlanner
                 edit.IsEnabled = remove.IsEnabled = SelectedRow(_linkList) >= 0;
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
             buttons.Children.Add(add); buttons.Children.Add(edit); buttons.Children.Add(remove);
-            AddAt(tab, buttons, 20, y); y += 42;
-            _linkError = new Label { Foreground = System.Windows.Media.Brushes.Orange, TextWrapping = System.Windows.TextWrapping.Wrap };
-            AddAt(tab, _linkError, 20, y, 690, 45);
+            Add(tab, buttons);
+            _linkError = Add(tab, new Label { Foreground = WpfTheme.Warning, TextWrapping = System.Windows.TextWrapping.Wrap });
             _linkList.MouseDoubleClick += (sender, args) =>
             {
                 if (ItemsControl.ContainerFromElement(_linkList, args.OriginalSource as System.Windows.DependencyObject) is DataGridRow row)

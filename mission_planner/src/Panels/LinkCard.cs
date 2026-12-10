@@ -18,10 +18,10 @@ namespace NOMAD.MissionPlanner
         private readonly Button _active;
         public event EventHandler SetActiveRequested;
 
-        public LinkCard(string title, string type)
+        public LinkCard(string title)
         {
-            Width = 330; Margin = new Thickness(0, 0, 8, 8); Padding = new Thickness(14, 12, 14, 12);
-            Background = WpfTheme.Card;
+            SetResourceReference(StyleProperty, "NomadCard");
+            Width = 330; Margin = new Thickness(0, 0, 8, 8);
             var stack = new StackPanel(); Child = stack;
             var heading = new DockPanel();
             DockPanel.SetDock(_badge, Dock.Right); heading.Children.Add(_badge);
@@ -55,18 +55,18 @@ namespace NOMAD.MissionPlanner
             _spark.Push(s.DataRateBps, !s.IsStale && s.IsConnected ? HealthColor(s.Health, true) : WpfTheme.SecondaryText);
             _badge.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
             _badge.Text = isOverride ? "ACTIVE (manual)" : "ACTIVE";
-            _badge.Foreground = isOverride ? Brushes.Gold : Brushes.LightGreen;
+            _badge.Foreground = isOverride ? WpfTheme.Warning : WpfTheme.Success;
             _active.IsEnabled = !isActive && !s.IsStale && s.IsEnabled;
         }
 
         private static Brush HealthColor(LinkHealth health, bool connected)
         {
-            if (!connected) return Brushes.OrangeRed;
+            if (!connected) return WpfTheme.Error;
             return health switch
             {
-                LinkHealth.Excellent => Brushes.LimeGreen, LinkHealth.Good => Brushes.LightGreen,
-                LinkHealth.Fair => Brushes.Gold, LinkHealth.Poor => Brushes.Orange,
-                LinkHealth.Critical => Brushes.OrangeRed, _ => Brushes.OrangeRed,
+                LinkHealth.Excellent => WpfTheme.Success, LinkHealth.Good => WpfTheme.Success,
+                LinkHealth.Fair => WpfTheme.Warning, LinkHealth.Poor => WpfTheme.Warning,
+                LinkHealth.Critical => WpfTheme.Error, _ => WpfTheme.Error,
             };
         }
         private static string FormatRate(double value)

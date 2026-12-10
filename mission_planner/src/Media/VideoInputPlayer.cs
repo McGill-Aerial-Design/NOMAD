@@ -2,16 +2,17 @@
 // Copyright 2026 The NOMAD Authors
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Forms;
-using ComboBox = System.Windows.Controls.ComboBox;
+using System.Windows;
+using System.Windows.Controls;
+using MessageBox = System.Windows.Forms.MessageBox;
 
 namespace NOMAD.MissionPlanner
 {
-    internal sealed class VideoInputPlayer : UserControl
+    // The selected input's player, or a hint when there is none. A WPF element; its owner disposes it.
+    internal sealed class VideoInputPlayer : DockPanel, IDisposable
     {
         private readonly NOMADConfig _config;
         private readonly Func<NOMADConfig, string, bool> _selectInput;
@@ -19,14 +20,15 @@ namespace NOMAD.MissionPlanner
         private ComboBox _models;
         private string _modelPath;
         private readonly ComboBox _selector;
-        private readonly System.Windows.Controls.TextBlock _selectionError;
-        private readonly System.Windows.Forms.Integration.ElementHost _empty;
+        private readonly TextBlock _selectionError;
+        private readonly TextBlock _empty;
         private string _inputName;
         private bool _loading;
         private bool _savingModel;
         private long _modelRevision;
         private readonly CancellationToken _shutdown;
         internal EmbeddedVideoPlayer Player { get; }
+        internal bool IsDisposed { get; private set; }
 
         internal VideoInputPlayer(NOMADConfig config, bool showControls, CancellationToken shutdown,
             Func<IVideoPipeline> createPipeline, Func<NOMADConfig, string, bool> selectInput,
@@ -37,26 +39,22 @@ namespace NOMAD.MissionPlanner
             _selectInput = selectInput;
             _updateInput = updateInput;
             _shutdown = shutdown;
-            Dock = DockStyle.Fill;
-            BackColor = Color.Black;
-            var emptyMessage = WpfUi.Text("No video inputs. Configure Settings → Video.");
-            emptyMessage.TextAlignment = System.Windows.TextAlignment.Center;
-            emptyMessage.VerticalAlignment = System.Windows.VerticalAlignment.Center;
-            _empty = WpfUi.Host(emptyMessage);
-            Controls.Add(_empty);
+            var stage = new Grid { Background = System.Windows.Media.Brushes.Black };
+            _empty = WpfUi.Text("No video inputs. Configure Settings → Video.");
+            _empty.TextAlignment = TextAlignment.Center;
+            _empty.VerticalAlignment = VerticalAlignment.Center;
+            stage.Children.Add(_empty);
             if (config.SelectedVideoInput != null)
             {
                 var input = config.SelectedVideoInput;
                 Player = new EmbeddedVideoPlayer(input, showControls, shutdown, createPipeline, config,
                     createTracker: createTracker);
-                Controls.Add(Player);
-                Player.BringToFront();
+                stage.Children.Add(Player);
             }
             _selector = showControls && Player != null ? Player.VideoControls.InputSelector : new ComboBox
             {
-                Resources = WpfTheme.Resources(), MinWidth = 180, MaxWidth = 320,
-                Margin = new System.Windows.Thickness(8, 4, 8, 4),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+                MinWidth = 180, MaxWidth = 320,
+                HorizontalAlignment = HorizontalAlignment.Right,
             };
             foreach (var input in config.VideoInputs) { _selector.Items.Add(input.Name); }
             if (config.VideoInputs.Count == 0) { _selector.Items.Add("No inputs"); }
@@ -67,33 +65,34 @@ namespace NOMAD.MissionPlanner
             _selector.ToolTip = "Active input for HUD, Dashboard and Video. Configure inputs in Settings → Video.";
             _selectionError = showControls && Player != null ? Player.VideoControls.SelectionError : WpfUi.Text("");
             _selectionError.Foreground = WpfTheme.Warning;
-            _selectionError.Visibility = System.Windows.Visibility.Collapsed;
+            _selectionError.Visibility = Visibility.Collapsed;
             if (showControls && Player != null)
             {
                 AddModelSelection(shutdown);
                 Player.VideoControls.MeasureDelayButton.Click += (sender, args) =>
-                    UiAsync.Run(this, MeasureCameraDelayAsync, "Camera delay check");
+                    UiAsync.Run(null, MeasureCameraDelayAsync, "Camera delay check");
                 var controls = Player.VideoControls;
                 controls.MarkAirframeButton.Click += (sender, args) => Player.BeginAirframeMarking();
                 controls.AirframeClearButton.Click += (sender, args) => Player.ClearAirframeDraft();
                 controls.AirframeLearnButton.Click += (sender, args) => Player.ToggleAirframeLearning();
                 controls.AirframeCancelButton.Click += (sender, args) => Player.CancelAirframeMarking();
                 controls.AirframeSaveButton.Click += (sender, args) =>
-                    UiAsync.Run(this, SaveAirframeAsync, "Airframe mask save");
+                    UiAsync.Run(null, SaveAirframeAsync, "Airframe mask save");
             }
             else
             {
-                var row = new System.Windows.Controls.Grid { Background = WpfTheme.Card };
-                row.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = System.Windows.GridLength.Auto });
-                row.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = System.Windows.GridLength.Auto });
-                row.Children.Add(_selector);
-                _selectionError.Margin = new System.Windows.Thickness(8, 0, 8, 6);
-                System.Windows.Controls.Grid.SetRow(_selectionError, 1); row.Children.Add(_selectionError);
-                var header = new System.Windows.Forms.Integration.ElementHost
-                { Dock = DockStyle.Top, AutoSize = true, Child = row, BackColor = NOMADTheme.CARD_BG,
-                    Font = NOMADTheme.Font() };
-                Controls.Add(header);
+                // The Dashboard card header: title on the left, input selector on the right, an error below.
+                var header = new Grid { Margin = new Thickness(0, 0, 0, NOMADTheme.GAP) };
+                header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                header.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                header.Children.Add(WpfUi.CardTitle("Video"));
+                header.Children.Add(_selector);
+                _selectionError.Margin = new Thickness(0, 4, 0, 0);
+                Grid.SetRow(_selectionError, 1); header.Children.Add(_selectionError);
+                SetDock(header, Dock.Top);
+                Children.Add(header);
             }
+            Children.Add(stage);
             RefreshInput();
             _selector.SelectionChanged += SelectionChanged;
         }
@@ -115,8 +114,6 @@ namespace NOMAD.MissionPlanner
                 _selectionError.Text = ""; _selectionError.Visibility = System.Windows.Visibility.Collapsed;
             }
             RefreshInput();
-            Player?.Toolbar.Parent?.PerformLayout();
-            PerformLayout();
         }
 
         internal void RefreshInput()
@@ -133,7 +130,7 @@ namespace NOMAD.MissionPlanner
             }
             if (_inputName != null && input != null) { Player?.UpdateInput(input); }
             _inputName = input?.Name;
-            _empty.Visible = input == null;
+            _empty.Visibility = input == null ? Visibility.Visible : Visibility.Collapsed;
             RefreshModel(input);
         }
 
@@ -149,7 +146,7 @@ namespace NOMAD.MissionPlanner
                     await Task.Run(() => new VisionModelCatalog().Choices(path));
                     if (IsDisposed || _shutdown.IsCancellationRequested) { return; }
                     using (var dialog = new VisionModelsForm(path))
-                    { dialog.ShowDialog(Player.Toolbar.FindForm() ?? FindForm()); }
+                    { dialog.ShowDialog(WpfUi.OwnerForm(Player.VideoControls)); }
                 }
                 catch (Exception failure) when (failure is System.IO.IOException ||
                     failure is UnauthorizedAccessException || failure is Newtonsoft.Json.JsonException ||
@@ -192,10 +189,12 @@ namespace NOMAD.MissionPlanner
         {
             var input = _config.SelectedVideoInput;
             if (input == null || Player.MeasuringDelay || _updateInput == null) { return; }
-            if (MessageBox.Show(FindForm(), "Point the camera at a still, well-lit scene with nothing moving.\n\n" +
+            if (MessageBox.Show(WpfUi.OwnerForm(this),
+                "Point the camera at a still, well-lit scene with nothing moving.\n\n" +
                 "NOMAD will tilt the gimbal 10° four times, time how long the picture takes to change, and " +
-                "return the gimbal to its current angle.", "Measure camera delay", MessageBoxButtons.OKCancel,
-                MessageBoxIcon.Information) != DialogResult.OK) { return; }
+                "return the gimbal to its current angle.", "Measure camera delay",
+                System.Windows.Forms.MessageBoxButtons.OKCancel,
+                System.Windows.Forms.MessageBoxIcon.Information) != System.Windows.Forms.DialogResult.OK) { return; }
             var button = Player.VideoControls.MeasureDelayButton;
             button.IsEnabled = false;
             try
@@ -271,5 +270,11 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        public void Dispose()
+        {
+            if (IsDisposed) { return; }
+            IsDisposed = true;
+            Player?.Dispose();
+        }
     }
 }

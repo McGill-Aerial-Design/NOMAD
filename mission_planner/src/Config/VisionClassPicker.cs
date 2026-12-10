@@ -58,8 +58,7 @@ namespace NOMAD.MissionPlanner
             Wpf.DockPanel.SetDock(tools, Wpf.Dock.Top);
             Children.Add(tools);
 
-            var list = new Wpf.ListBox { ItemsSource = _view, Height = 220, Background = WpfTheme.Input, Foreground = WpfTheme.Text,
-                ItemTemplate = CheckTemplate() };
+            var list = new Wpf.ListBox { ItemsSource = _view, Height = 220, ItemTemplate = CheckTemplate() };
             System.Windows.Automation.AutomationProperties.SetName(list, "Classes to detect");
             Children.Add(list);
 
@@ -84,7 +83,6 @@ namespace NOMAD.MissionPlanner
             var check = new FrameworkElementFactory(typeof(Wpf.CheckBox));
             check.SetBinding(Wpf.Primitives.ToggleButton.IsCheckedProperty, new Binding(nameof(VisionClassRow.Detect)));
             check.SetBinding(Wpf.ContentControl.ContentProperty, new Binding(nameof(VisionClassRow.Label)));
-            check.SetValue(Wpf.Control.ForegroundProperty, WpfTheme.Text);
             return new DataTemplate { VisualTree = check };
         }
 

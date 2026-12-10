@@ -25,27 +25,31 @@ namespace NOMAD.MissionPlanner
             _provider = connectionManager ?? throw new ArgumentNullException(nameof(connectionManager));
             if (config == null) throw new ArgumentNullException(nameof(config));
             Dock = Forms.DockStyle.Fill;
-            var root = new Grid { Margin = new Thickness(12) };
+            var root = new Grid();
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition());
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(190) });
-            var header = new StackPanel { Background = WpfTheme.Card, Margin = new Thickness(0, 0, 0, 8) };
+            var header = new StackPanel();
             header.Children.Add(WpfUi.Section("MAVLink Link Status")); header.Children.Add(_active); header.Children.Add(_status);
             var endpointRow = new WrapPanel(); endpointRow.Children.Add(_endpoint);
             endpointRow.Children.Add(WpfUi.Action("Copy", CopyEndpoint)); endpointRow.Children.Add(_copied);
-            header.Children.Add(endpointRow); root.Children.Add(header);
+            header.Children.Add(endpointRow);
+            var headerCard = WpfUi.Card(header); headerCard.Margin = new Thickness(0, 0, 0, 8); root.Children.Add(headerCard);
             var scroll = new ScrollViewer { Content = _links, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
             Grid.SetRow(scroll, 1); root.Children.Add(scroll);
             var bottom = new Grid(); bottom.ColumnDefinitions.Add(new ColumnDefinition()); bottom.ColumnDefinitions.Add(new ColumnDefinition());
-            var settings = new WrapPanel { Background = WpfTheme.Card, Margin = new Thickness(0, 4, 4, 0) };
+            var settings = new WrapPanel();
             _release = WpfUi.Action("Release override", () => _provider.SwitchToLink(LinkType.None));
-            settings.Children.Add(_release); settings.Children.Add(_override); bottom.Children.Add(settings);
-            var logPanel = new DockPanel { Background = WpfTheme.Card, Margin = new Thickness(4, 4, 0, 0) };
-            var logHeader = new DockPanel();
+            settings.Children.Add(_release); settings.Children.Add(_override);
+            var settingsCard = WpfUi.Card(settings); settingsCard.Margin = new Thickness(0, 4, 4, 0); bottom.Children.Add(settingsCard);
+            var logPanel = new DockPanel();
+            var logHeader = new DockPanel { Margin = new Thickness(0, 0, 0, NOMADTheme.GAP) };
             var clear = WpfUi.Action("Clear", () => _log.Items.Clear()); DockPanel.SetDock(clear, System.Windows.Controls.Dock.Right);
-            logHeader.Children.Add(clear); logHeader.Children.Add(WpfUi.Section("Failover log"));
+            clear.Margin = new Thickness(0);
+            logHeader.Children.Add(clear); logHeader.Children.Add(WpfUi.CardTitle("Failover log"));
             DockPanel.SetDock(logHeader, System.Windows.Controls.Dock.Top); logPanel.Children.Add(logHeader); logPanel.Children.Add(_log);
-            Grid.SetColumn(logPanel, 1); bottom.Children.Add(logPanel); Grid.SetRow(bottom, 2); root.Children.Add(bottom);
+            var logCard = WpfUi.Card(logPanel); logCard.Margin = new Thickness(4, 4, 0, 0);
+            Grid.SetColumn(logCard, 1); bottom.Children.Add(logCard); Grid.SetRow(bottom, 2); root.Children.Add(bottom);
             Controls.Add(WpfUi.Host(root));
             _provider.LinkStatusChanged += OnLinkStatusChanged; _provider.FailoverOccurred += OnFailoverOccurred;
             _provider.ActiveLinkChanged += OnActiveLinkChanged; _provider.LogMessage += OnLogMessage;
@@ -66,9 +70,9 @@ namespace NOMAD.MissionPlanner
             {
                 var links = _provider.LinkStatistics; var active = _provider.ActiveLink; var ovr = _provider.ManualOverride;
                 _active.Text = !_provider.IsRouterAvailable ? "Active: unavailable" : $"Active: {(active == LinkType.None ? "—" : active.ToString())}";
-                _active.Foreground = !_provider.IsRouterAvailable || string.IsNullOrEmpty(active) ? Brushes.Orange : WpfTheme.Text;
+                _active.Foreground = !_provider.IsRouterAvailable || string.IsNullOrEmpty(active) ? WpfTheme.Warning : WpfTheme.Text;
                 _status.Text = LinkStatusDisplay.FormatRouterStatus(_provider.IsMonitoring, links);
-                _status.Foreground = _provider.IsRouterAvailable ? WpfTheme.SecondaryText : Brushes.OrangeRed;
+                _status.Foreground = _provider.IsRouterAvailable ? WpfTheme.SecondaryText : WpfTheme.Error;
                 _endpoint.Text = $"Mode: {_provider.RouterMode}   Local: {_provider.LocalMergedEndpoint}   " +
                     "(set Mission Planner to UDP Client / UDPCl to this port)";
                 if (LinkStatusDisplay.HasMembershipChanged(links, _cards.Keys))
@@ -76,7 +80,7 @@ namespace NOMAD.MissionPlanner
                     _cards.Clear(); _links.Children.Clear();
                     foreach (var stats in links)
                     {
-                        var id = stats.Type; var card = new LinkCard(stats.Name, id);
+                        var id = stats.Type; var card = new LinkCard(stats.Name);
                         card.SetActiveRequested += (s, e) => _provider.SwitchToLink(id);
                         _cards.Add(id, card); _links.Children.Add(card);
                     }

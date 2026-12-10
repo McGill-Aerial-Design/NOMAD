@@ -287,8 +287,7 @@ namespace NOMAD.MissionPlanner
                     Text = "NOMAD MAVLink Link Status",
                     Size = new Size(550, 650),
                     StartPosition = FormStartPosition.CenterParent,
-                    BackColor = Color.FromArgb(30, 30, 30),
-                    MinimumSize = new Size(500, 500),
+                    MinimumSize = new Size(500, 500), Padding = new Padding(NOMADTheme.PAD),
                 };
 
                 var linkPanel = new LinkHealthPanel(_connectionManager, _config);

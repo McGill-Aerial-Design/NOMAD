@@ -107,7 +107,9 @@ internal static partial class VideoLifetimeTests
         using (var hud = new PictureBox())
         using (var overlay = new HudVideoPlayer(hud, frame => hud.Image = frame, () => hud.Image, factory))
         {
-            var handle = dashboard.Handle;
+            // The host window shows the preview, which starts it.
+            using var dashboardHost = WpfUi.Host(dashboard);
+            var handle = dashboardHost.Handle;
             video.StartStream(); overlay.Start(VideoPipeline.Build(profile), VideoPipeline.ShareKey(profile));
             AwaitCapture(() => CaptureSubscribers(VideoPipeline.ShareKey(profile)) == 3 &&
                 GetField<VideoSession>(dashboard, "_session").State == VideoState.Streaming &&
@@ -158,7 +160,9 @@ internal static partial class VideoLifetimeTests
         using (var dashboard = new EmbeddedVideoPlayer(profile, false, CancellationToken.None, factory))
         using (var video = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, factory))
         {
-            var handle = dashboard.Handle;
+            // The host window shows the preview, which starts it.
+            using var dashboardHost = WpfUi.Host(dashboard);
+            var handle = dashboardHost.Handle;
             video.StartStream();
             AwaitCapture(() => CaptureSubscribers(key) == 2 &&
                 GetField<VideoSession>(dashboard, "_session").State == VideoState.Streaming &&

@@ -108,8 +108,7 @@
 
         <Popup x:Name="OptionsRow" PlacementTarget="{Binding ElementName=MoreButton}" Placement="Bottom"
                StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
-            <Border Background="{x:Static local:WpfTheme.Card}" BorderBrush="{x:Static local:WpfTheme.Outline}"
-                    BorderThickness="1" CornerRadius="4" Padding="12,8,6,6" MaxWidth="480">
+            <Border Style="{StaticResource NomadCard}" Padding="12,8,6,6" MaxWidth="480">
                 <StackPanel>
                     <TextBlock Text="Tracking and detection" Style="{StaticResource SheetHeading}" />
                     <WrapPanel>

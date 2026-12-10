@@ -10,12 +10,11 @@
 using System;
 using System.Windows.Forms;
 using MissionPlanner;
-using System.Windows.Media;
 using TextBlock = System.Windows.Controls.TextBlock;
 
 namespace NOMAD.MissionPlanner
 {
-    public partial class NOMADDashboardView : UserControl, IUpdatableView
+    public partial class NOMADDashboardView : NOMADViewBase, IUpdatableView
     {
         private readonly MAVLinkConnectionManager _connectionManager;
         private readonly NOMADConfig _config;
@@ -29,7 +28,6 @@ namespace NOMAD.MissionPlanner
         private TextBlock _lblLinks;
         private TextBlock _lblGimbalCommand;
 
-        private Panel _videoPreviewPanel;
         private VideoInputPlayer _videoHost;
         private TerminationWidget _terminationWidget;
 
@@ -92,7 +90,7 @@ namespace NOMAD.MissionPlanner
             if (!connected)
             {
                 _lblFlightMode.Text = "DISCONNECTED";
-                _lblFlightMode.Foreground = Brushes.OrangeRed;
+                _lblFlightMode.Foreground = WpfTheme.Error;
                 _lblGpsFix.Text = "No telemetry";
                 _lblGpsFix.Foreground = WpfTheme.SecondaryText;
                 _lblBattery.Text = "--.- V";
@@ -101,7 +99,7 @@ namespace NOMAD.MissionPlanner
             }
 
             _lblFlightMode.Text = cs.armed ? $"{cs.mode} · ARMED" : (cs.mode ?? "UNKNOWN");
-            _lblFlightMode.Foreground = cs.armed ? Brushes.Orange : WpfTheme.Text;
+            _lblFlightMode.Foreground = cs.armed ? WpfTheme.Warning : WpfTheme.Text;
 
             int gpsFix = (int)cs.gpsstatus;
             string gpsText = gpsFix switch
@@ -117,8 +115,8 @@ namespace NOMAD.MissionPlanner
             };
             _lblGpsFix.Text = $"{gpsText} ({cs.satcount} sats)";
             _lblGpsFix.Foreground = gpsFix >= 3
-                ? Brushes.LimeGreen
-                : (gpsFix >= 1 ? Brushes.Orange : Brushes.OrangeRed);
+                ? WpfTheme.Success
+                : (gpsFix >= 1 ? WpfTheme.Warning : WpfTheme.Error);
 
             UpdateBatteryCard(BatteryHealth.Read(mav, 1));
         }
@@ -136,9 +134,9 @@ namespace NOMAD.MissionPlanner
                 ? $"{battery.Voltage:F1}V · {battery.RemainingMah:F0} mAh"
                 : $"{battery.Voltage:F1}V";
             _lblBattery.Foreground = battery.Severity == 2
-                ? Brushes.OrangeRed
-                : (battery.Severity == 1 ? Brushes.Orange :
-                    (battery.ThresholdsFromVehicle ? Brushes.LimeGreen : WpfTheme.SecondaryText));
+                ? WpfTheme.Error
+                : (battery.Severity == 1 ? WpfTheme.Warning :
+                    (battery.ThresholdsFromVehicle ? WpfTheme.Success : WpfTheme.SecondaryText));
         }
 
         private void UpdateLinksCard()
@@ -165,14 +163,16 @@ namespace NOMAD.MissionPlanner
         {
             if (disposing)
             {
+                // WPF children: WinForms does not dispose them.
+                _videoHost?.Dispose();
+                _terminationWidget?.Dispose();
+                _notificationPanel?.Dispose();
                 if (_ownsNotificationService && _notificationService != null)
                 {
                     _notificationService.StopMonitoring();
                     _notificationService.Dispose();
                 }
                 _notificationService = null;
-                _videoHost?.Dispose();
-                _terminationWidget?.Dispose();
             }
             base.Dispose(disposing);
         }

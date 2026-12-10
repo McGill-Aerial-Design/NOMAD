@@ -5,7 +5,7 @@ using System.Windows.Forms;
 namespace NOMAD.MissionPlanner
 {
     [global::MissionPlanner.Utilities.PreventTheming]
-    internal class NOMADForm : Form
+    public class NOMADForm : Form
     {
         public NOMADForm()
         {

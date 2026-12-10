@@ -3,7 +3,6 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
-using Brushes = System.Windows.Media.Brushes;
 
 namespace NOMAD.MissionPlanner
 {
@@ -23,7 +22,7 @@ namespace NOMAD.MissionPlanner
                     _session.Stop();
                     ClearVideoDisplayAndDisposeBuffers();
                     _lblStatus.Text = "Video unavailable; restart video";
-                    _lblStatus.Foreground = Brushes.Red;
+                    _lblStatus.Foreground = WpfTheme.Error;
                 }
                 catch (Exception cleanup) { Log.Error("Video view cleanup failed: " + cleanup); }
             }
@@ -51,27 +50,22 @@ namespace NOMAD.MissionPlanner
                 var old = _displayedVideoFrame;
                 _displayedVideoFrame = frame;
                 _displayFrame = frame.Image;
-                _videoBox.Image = frame.Image;
-                if (_fullscreenBox != null && !_fullscreenBox.IsDisposed)
-                {
-                    _fullscreenBox.Image = frame.Image;
-                }
+                ShowPixels(frame.Image);
                 old?.Dispose();
                 _lblStatus.Text = $"Streaming {frame.Image.Width}x{frame.Image.Height}";
-                _lblStatus.Foreground = Brushes.LimeGreen;
+                _lblStatus.Foreground = WpfTheme.Success;
             }
             if (_session.IsActive && _displayedVideoFrame?.Fresh == false)
             {
                 _lblStatus.Text = "Video stale; waiting for frames";
-                _lblStatus.Foreground = Brushes.Yellow;
+                _lblStatus.Foreground = WpfTheme.Warning;
             }
             var sample = _session.TakeTrackingSample();
             if (sample != null) { UpdateVisionSample(sample); }
             UpdateDepthAndFollow(sample);
             UpdateVisionStatus();
             UpdateDetectionFollow();
-            _videoBox.Invalidate();
-            _fullscreenBox?.Invalidate();
+            _surface.InvalidateVisual();
             if (_session.State == VideoState.Stopped)
             {
                 _playbackRequested = false; ShowPlaybackButton();
@@ -79,20 +73,13 @@ namespace NOMAD.MissionPlanner
                 ClearVideoDisplayAndDisposeBuffers();
                 _frameTimer.Stop();
                 _lblStatus.Text = _session.Error == null ? "Stopped" : $"Error: {_session.Error}";
-                _lblStatus.Foreground = _session.Error == null ? Brushes.Gray : Brushes.Red;
+                _lblStatus.Foreground = _session.Error == null ? WpfTheme.SecondaryText : WpfTheme.Error;
             }
         }
 
         private void ClearVideoDisplayAndDisposeBuffers()
         {
-            if (_fullscreenBox != null && !_fullscreenBox.IsDisposed)
-            {
-                _fullscreenBox.Image = null;
-            }
-            if (_videoBox != null && !_videoBox.IsDisposed)
-            {
-                _videoBox.Image = null;
-            }
+            _surface?.InvalidateVisual();
             if (_displayedVideoFrame != null) { _displayedVideoFrame.Dispose(); }
             else if (_displayFrame != null) { MediaPixels.Dispose(_displayFrame); }
             _displayedVideoFrame = null;

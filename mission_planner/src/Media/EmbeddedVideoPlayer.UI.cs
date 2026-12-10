@@ -7,92 +7,143 @@
 
 using System;
 using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
-using System.Windows.Forms.Integration;
-using Brushes = System.Windows.Media.Brushes;
+using Media = System.Windows.Media;
+using WpfPoint = System.Windows.Point;
 
 namespace NOMAD.MissionPlanner
 {
     public partial class EmbeddedVideoPlayer
     {
-        internal ElementHost Toolbar { get; private set; }
         internal VideoToolbarView VideoControls { get; private set; }
         internal System.Windows.Controls.Primitives.Popup VisionOptions => VideoControls.OptionsRow;
-        private ElementHost _statusPanel;
+        private VideoStatusView _statusView;
+        // Toolbar, status footer and video: the content that fullscreen moves into its own window.
+        private System.Windows.Controls.DockPanel _root;
+        // The displayed pixels: one bitmap per frame size, written in place for each new frame.
+        private Media.Imaging.WriteableBitmap _frameBitmap;
 
         private void InitializeUI()
         {
-            BackColor = Color.Black;
-            Dock = DockStyle.Fill;
-
-            _videoBox = new PictureBox
-            {
-                Dock = DockStyle.Fill,
-                BackColor = Color.Black,
-                SizeMode = PictureBoxSizeMode.Zoom,
-            };
-            _videoBox.DoubleClick += (s, e) => ToggleFullscreen();
-            _videoBox.Paint += OnVideoPaint;
-
-            var status = new VideoStatusView();
-            _lblStatus = status.PlaybackStatus;
-            _lblVisionStatus = status.TrackingStatus;
-            _statusPanel = new ElementHost
-            {
-                Name = "VideoStatus", Dock = DockStyle.Bottom, AutoSize = true, Child = status,
-                BackColor = NOMADTheme.CARD_BG, Font = NOMADTheme.Font(),
-            };
+            Background = Media.Brushes.Black;
+            _surface = new VideoSurface(this);
+            AttachSelectionMouse(_surface);
+            // The views always exist so status and tracking code can write to them; only a player with controls
+            // shows them.
+            _statusView = new VideoStatusView();
+            _lblStatus = _statusView.PlaybackStatus;
+            _lblVisionStatus = _statusView.TrackingStatus;
             VideoControls = new VideoToolbarView();
             VideoControls.PlayButton.Click += (sender, args) => { if (_playbackRequested) { StopStream(); } else { StartStream(); } };
             VideoControls.FullscreenButton.Click += (sender, args) => ToggleFullscreen();
             VideoControls.SnapshotButton.Click += (sender, args) => TakeSnapshot();
-            Toolbar = new ElementHost
+            _root = new System.Windows.Controls.DockPanel();
+            _root.PreviewKeyDown += OnFullscreenKey;
+            if (_showControls)
             {
-                Name = "VideoToolbar", Dock = DockStyle.Top, AutoSize = true, Child = VideoControls,
-                BackColor = NOMADTheme.CARD_BG, Font = NOMADTheme.Font(),
-            };
-            // WinForms does not see the WPF toolbar grow: re-measure when the airframe bar shows or its hint wraps.
-            VideoControls.AirframeBar.SizeChanged += (sender, args) => Toolbar.Parent?.PerformLayout();
-            VideoControls.AirframeBar.IsVisibleChanged += (sender, args) => Toolbar.Parent?.PerformLayout();
-            Controls.Add(_videoBox);
-            Controls.Add(_statusPanel);
-            Controls.Add(Toolbar);
-
-            _statusPanel.Visible = _showControls;
-            Toolbar.Visible = _showControls;
+                System.Windows.Controls.DockPanel.SetDock(VideoControls, System.Windows.Controls.Dock.Top);
+                _root.Children.Add(VideoControls);
+                System.Windows.Controls.DockPanel.SetDock(_statusView, System.Windows.Controls.Dock.Bottom);
+                _root.Children.Add(_statusView);
+            }
+            _root.Children.Add(_surface);
+            Child = _root;
         }
 
-        private void OnVideoPaint(object sender, PaintEventArgs e)
+        // Frame first, then the overlays in the same image rectangle, so drawing and mouse input agree.
+        internal void RenderVideo(VideoSurface surface, Media.DrawingContext graphics)
         {
-            var box = (PictureBox)sender;
-            if (box.Image == null)
+            graphics.DrawRectangle(Media.Brushes.Black, null, new System.Windows.Rect(surface.RenderSize));
+            var frame = _displayFrame;
+            if (frame == null || _frameBitmap == null)
             {
                 return;
             }
 
-            PaintDepthMap(box, e.Graphics);
-            PaintAirframe(box, e.Graphics);
-            PaintDetections(box, e.Graphics);
-            PaintMotionEstimates(box, e.Graphics);
-            int centerX = box.Width / 2;
-            int centerY = box.Height / 2;
+            graphics.DrawImage(_frameBitmap, ToRect(VideoGeometry.ImageRectangle(frame.Size, surface.Viewport)));
+            PaintOverlays(surface, graphics);
+        }
+
+        private void PaintOverlays(VideoSurface surface, Media.DrawingContext graphics)
+        {
+            PaintDepthMap(surface, graphics);
+            PaintAirframe(surface, graphics);
+            PaintDetections(surface, graphics);
+            PaintMotionEstimates(surface, graphics);
+            float centerX = surface.Viewport.Width / 2, centerY = surface.Viewport.Height / 2;
             const int arm = 18;
             const int gap = 5;
-            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-
-            using (var outline = new Pen(Color.FromArgb(140, Color.Black), 4f))
-            using (var foreground = new Pen(Color.FromArgb(220, Color.Cyan), 1.5f))
+            foreach (var pen in new[] { CrosshairOutline, CrosshairPen })
             {
-                foreach (var pen in new[] { outline, foreground })
-                {
-                    e.Graphics.DrawLine(pen, centerX - arm, centerY, centerX - gap, centerY);
-                    e.Graphics.DrawLine(pen, centerX + gap, centerY, centerX + arm, centerY);
-                    e.Graphics.DrawLine(pen, centerX, centerY - arm, centerX, centerY - gap);
-                    e.Graphics.DrawLine(pen, centerX, centerY + gap, centerX, centerY + arm);
-                }
+                graphics.DrawLine(pen, At(centerX - arm, centerY), At(centerX - gap, centerY));
+                graphics.DrawLine(pen, At(centerX + gap, centerY), At(centerX + arm, centerY));
+                graphics.DrawLine(pen, At(centerX, centerY - arm), At(centerX, centerY - gap));
+                graphics.DrawLine(pen, At(centerX, centerY + gap), At(centerX, centerY + arm));
             }
+        }
+
+        // Copies the frame into the displayed bitmap. The frame stays the owned image for snapshots and observations.
+        private void ShowPixels(Bitmap image)
+        {
+            if (_frameBitmap == null || _frameBitmap.PixelWidth != image.Width ||
+                _frameBitmap.PixelHeight != image.Height)
+            {
+                _frameBitmap = new Media.Imaging.WriteableBitmap(image.Width, image.Height, 96, 96,
+                    Media.PixelFormats.Bgr32, null);
+            }
+            var bits = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly,
+                PixelFormat.Format32bppArgb);
+            try
+            {
+                _frameBitmap.WritePixels(new System.Windows.Int32Rect(0, 0, image.Width, image.Height), bits.Scan0,
+                    bits.Stride * image.Height, bits.Stride);
+            }
+            finally { image.UnlockBits(bits); }
+        }
+
+        private static readonly Media.Pen CrosshairOutline = Pen(Media.Color.FromArgb(140, 0, 0, 0), 4);
+        private static readonly Media.Pen CrosshairPen = Pen(Media.Color.FromArgb(220, 0, 255, 255), 1.5);
+
+        private static Media.Pen Pen(Media.Color color, double width, bool dashed = false)
+        {
+            var pen = new Media.Pen(new Media.SolidColorBrush(color), width);
+            if (dashed) { pen.DashStyle = Media.DashStyles.Dash; }
+            pen.Freeze();
+            return pen;
+        }
+
+        private static Media.Pen Pen(Media.Brush brush, double width, bool dashed = false)
+        {
+            var pen = new Media.Pen(brush, width);
+            if (dashed) { pen.DashStyle = Media.DashStyles.Dash; }
+            pen.Freeze();
+            return pen;
+        }
+
+        private static WpfPoint At(float x, float y) => new WpfPoint(x, y);
+
+        private static System.Windows.Rect ToRect(RectangleF area) =>
+            new System.Windows.Rect(area.X, area.Y, area.Width, area.Height);
+
+        private static Media.FormattedText OverlayText(VideoSurface surface, string text, Media.Brush brush) =>
+            new Media.FormattedText(text, CultureInfo.CurrentCulture, System.Windows.FlowDirection.LeftToRight,
+                new Media.Typeface(NOMADTheme.FONT_FAMILY), NOMADTheme.SIZE_BODY * 96.0 / 72, brush,
+                Media.VisualTreeHelper.GetDpi(surface).PixelsPerDip);
+
+        // A small grid of ARGB cells stretched over the image rectangle.
+        private static void DrawCells(Media.DrawingContext graphics, int[] argb, int columns, int rows,
+            RectangleF area, Media.BitmapScalingMode scaling)
+        {
+            var cells = Media.Imaging.BitmapSource.Create(columns, rows, 96, 96, Media.PixelFormats.Bgra32, null,
+                argb, columns * 4);
+            var group = new Media.DrawingGroup();
+            Media.RenderOptions.SetBitmapScalingMode(group, scaling);
+            group.Children.Add(new Media.ImageDrawing(cells, ToRect(area)));
+            graphics.DrawDrawing(group);
         }
 
         public void ToggleFullscreen()
@@ -102,70 +153,44 @@ namespace NOMAD.MissionPlanner
             {
                 return;
             }
-            if (_fullscreenForm != null && !_fullscreenForm.IsDisposed)
+            if (_fullscreenForm != null)
             {
-                if (_fullscreenBox != null && !_fullscreenBox.IsDisposed)
-                {
-                    _fullscreenBox.Image = null;
-                }
                 _fullscreenForm.Close();
-                _fullscreenForm = null;
-                _fullscreenBox = null;
                 return;
             }
 
-            _fullscreenForm = new NOMADForm
+            var form = new NOMADForm
             {
                 FormBorderStyle = FormBorderStyle.None,
                 WindowState = FormWindowState.Maximized,
                 BackColor = Color.Black,
                 KeyPreview = true,
             };
-            _fullscreenForm.KeyDown += (s, e) =>
+            form.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Escape)
                 {
                     ToggleFullscreen();
                 }
             };
-            VideoControls.PreviewKeyDown += OnFullscreenKey;
-
-            _fullscreenBox = new PictureBox
+            var slot = new System.Windows.Controls.Border { Background = Media.Brushes.Black };
+            Child = null;
+            slot.Child = _root;
+            form.Controls.Add(WpfUi.Host(slot));
+            form.FormClosed += (sender, args) =>
             {
-                Dock = DockStyle.Fill,
-                BackColor = Color.Black,
-                SizeMode = PictureBoxSizeMode.Zoom,
-            };
-            _fullscreenBox.DoubleClick += (s, e) => ToggleFullscreen();
-            _fullscreenBox.Paint += OnVideoPaint;
-            AttachSelectionMouse(_fullscreenBox);
-
-            _fullscreenBox.Image = _displayFrame;
-
-            _fullscreenForm.Controls.Add(_fullscreenBox);
-            if (_showControls)
-            {
-                _fullscreenForm.Controls.Add(_statusPanel);
-                _fullscreenForm.Controls.Add(Toolbar);
-            }
-            _fullscreenForm.FormClosed += (sender, args) =>
-            {
-                _fullscreenBox.Image = null;
-                VideoControls.PreviewKeyDown -= OnFullscreenKey;
-                if (_showControls)
-                {
-                    Controls.Add(_statusPanel);
-                    Controls.Add(Toolbar);
-                }
+                slot.Child = null;
+                Child = _root;
                 _fullscreenForm = null;
-                _fullscreenBox = null;
             };
-            _fullscreenForm.Show();
+            _fullscreenForm = form;
+            form.Show();
+            _surface.Focus();
         }
 
         private void OnFullscreenKey(object sender, System.Windows.Input.KeyEventArgs args)
         {
-            if (args.Key == System.Windows.Input.Key.Escape)
+            if (_fullscreenForm != null && args.Key == System.Windows.Input.Key.Escape)
             { args.Handled = true; ToggleFullscreen(); }
         }
 
@@ -188,14 +213,14 @@ namespace NOMAD.MissionPlanner
                 string path = Path.Combine(directory, $"NOMAD_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png");
                 WriteSnapshot(source, path);
                 _lblStatus.Text = $"Saved: {Path.GetFileName(path)}";
-                _lblStatus.Foreground = Brushes.LimeGreen;
+                _lblStatus.Foreground = WpfTheme.Success;
                 return path;
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
                 error is ExternalException || error is ArgumentException || error is NotSupportedException)
             {
                 _lblStatus.Text = "Snapshot could not be saved; check the output folder";
-                _lblStatus.Foreground = Brushes.Red;
+                _lblStatus.Foreground = WpfTheme.Error;
                 return null;
             }
         }
@@ -246,5 +271,25 @@ namespace NOMAD.MissionPlanner
                 StartStream();
             }
         }
+    }
+
+    // The video and its overlays, drawn by the player. Black where there is no image, so every point takes the mouse.
+    internal sealed class VideoSurface : System.Windows.FrameworkElement
+    {
+        private readonly EmbeddedVideoPlayer _player;
+
+        internal VideoSurface(EmbeddedVideoPlayer player)
+        {
+            _player = player;
+            Focusable = true;
+            FocusVisualStyle = null;
+            ClipToBounds = true;
+            System.Windows.Input.KeyboardNavigation.SetIsTabStop(this, false);
+        }
+
+        // Whole device-independent pixels, the unit of the shared video geometry.
+        internal Size Viewport => new Size((int)ActualWidth, (int)ActualHeight);
+
+        protected override void OnRender(Media.DrawingContext graphics) => _player.RenderVideo(this, graphics);
     }
 }

@@ -10,7 +10,7 @@ using System.Windows.Controls;
 
 namespace NOMAD.MissionPlanner
 {
-    public class NOMADLinksView : NOMADViewBase, IUpdatableView
+    public class NOMADLinksView : NOMADViewBase
     {
         private readonly MAVLinkConnectionManager _connectionManager;
         private readonly NOMADConfig _config;
@@ -43,13 +43,11 @@ namespace NOMAD.MissionPlanner
             }
 
             // Show guidance when the router status panel is unavailable.
-            var layout = new StackPanel { Margin = new Thickness(24) };
+            var layout = new StackPanel();
             layout.Children.Add(WpfUi.Section("Links"));
             layout.Children.Add(WpfUi.Text(disabled ? "Router disabled. Enable it in Settings → Links." :
                 "Router unavailable. Check Settings → Links."));
             Controls.Add(WpfUi.Host(new ScrollViewer { Content = layout }));
         }
-
-        public void UpdateData() { /* panel refreshes itself */ }
     }
 }

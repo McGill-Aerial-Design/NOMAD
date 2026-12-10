@@ -75,7 +75,7 @@ internal static partial class VideoLifetimeTests
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline, peer.Config,
                 createDetector: (path, token) => new FakeDetector(), createTracker: (token, mode) => new FakeVisualTracker()))
             {
-                form.Controls.Add(player); form.Show(); player.StartStream();
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
                 Wait(pipeline.ReadEntered, "detection follow source");
                 player.EnableDetection(true);
                 FrameUntil(player, pipeline, () => player.DisplayedVideoFrame?.Detections.Count == 1, "first detection");

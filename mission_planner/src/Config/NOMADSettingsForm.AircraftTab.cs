@@ -22,39 +22,24 @@ namespace NOMAD.MissionPlanner
         private TabPage CreateAircraftTab()
         {
             var tab = CreateTabPage("Aircraft");
-            int y = 15;
-            AddSectionLabel(tab, "Aircraft profiles", ref y);
-            _cmbAircraft = AddComboBox(tab, 20, y, 330, Array.Empty<string>());
+            AddSection(tab, "Aircraft profiles");
+            _cmbAircraft = Choice(330);
             _cmbAircraft.DisplayMemberPath = nameof(AircraftProfile.Name);
             _cmbAircraft.SelectionChanged += AircraftSelectionChanged;
-            var create = WpfUi.Action("New", () => AddAircraft(false));
-            AddAt(tab, create, 365, y, 85, 27);
-            var copy = WpfUi.Action("Copy", () => AddAircraft(true));
-            AddAt(tab, copy, 460, y, 85, 27);
             _btnRemoveAircraft = WpfUi.Action("Remove", RemoveAircraft);
-            AddAt(tab, _btnRemoveAircraft, 555, y, 85, 27);
-            y += 45;
-            AddLabel(tab, "Aircraft name:", 20, y);
-            _txtAircraftName = AddTextBox(tab, 180, y, 440);
+            AddLine(tab, _cmbAircraft, WpfUi.Action("New", () => AddAircraft(false)),
+                WpfUi.Action("Copy", () => AddAircraft(true)), _btnRemoveAircraft);
+            _txtAircraftName = new TextBox { Width = 440 };
             _txtAircraftName.TextChanged += (sender, args) => UpdateProfileContext();
-            y += 32;
-            AddSectionLabel(tab, "Optional aircraft notes", ref y);
-            AddLabel(tab, "Flight controller:", 20, y);
-            _txtFlightController = AddTextBox(tab, 180, y, 440);
-            y += 32;
-            AddLabel(tab, "Receiver / RC link:", 20, y);
-            _txtReceiver = AddTextBox(tab, 180, y, 440);
-            y += 32;
-            AddLabel(tab, "Firmware:", 20, y);
-            _txtAircraftFirmware = AddTextBox(tab, 180, y, 440);
-            y += 32;
-            AddLabel(tab, "Airframe:", 20, y);
-            _txtAirframe = AddTextBox(tab, 180, y, 440);
-            y += 35;
-            AddSectionLabel(tab, "Custom controls", ref y);
-            AddLabel(tab, "Gimbal mode preset:", 20, y);
-            _cmbGimbalMountMode = AddComboBox(tab, 180, y, 260,
-                new[] { "Retract", "Neutral", "MAVLink targeting", "RC targeting" });
+            AddRow(tab, "Aircraft name:", _txtAircraftName);
+            AddSection(tab, "Optional aircraft notes");
+            AddRow(tab, "Flight controller:", _txtFlightController = new TextBox { Width = 440 });
+            AddRow(tab, "Receiver / RC link:", _txtReceiver = new TextBox { Width = 440 });
+            AddRow(tab, "Firmware:", _txtAircraftFirmware = new TextBox { Width = 440 });
+            AddRow(tab, "Airframe:", _txtAirframe = new TextBox { Width = 440 });
+            AddSection(tab, "Custom controls");
+            _cmbGimbalMountMode = Choice(260, "Retract", "Neutral", "MAVLink targeting", "RC targeting");
+            AddRow(tab, "Gimbal mode preset:", _cmbGimbalMountMode);
             return tab;
         }
 

@@ -34,8 +34,8 @@ namespace NOMAD.MissionPlanner
             _terminationRows = new Wpf.StackPanel();
             Add(termination, _terminationRows);
             var buttons = new Wpf.WrapPanel();
-            _read = Button("Read aircraft settings", async (s, e) => await ReadSettings(config));
-            _apply = Button("Apply changes…", async (s, e) => await ApplySettings());
+            _read = WpfUi.Action("Read aircraft settings", async () => await ReadSettings(config));
+            _apply = WpfUi.Action("Apply changes…", async () => await ApplySettings());
             _apply.IsEnabled = false;
             buttons.Children.Add(_read); buttons.Children.Add(_apply);
             Add(group, buttons);

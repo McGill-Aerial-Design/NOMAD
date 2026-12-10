@@ -44,39 +44,28 @@ namespace NOMAD.MissionPlanner
         private TabPage CreateVideoTab()
         {
             var tab = CreateTabPage("Video");
-            int y = 15;
-
-            AddSectionLabel(tab, "Named video inputs", ref y);
-            _cmbVideoInputs = AddComboBox(tab, 20, y, 330, Array.Empty<string>());
+            AddSection(tab, "Named video inputs");
+            _cmbVideoInputs = Choice(330);
             _cmbVideoInputs.DisplayMemberPath = nameof(VideoInputProfile.Name);
             _cmbVideoInputs.SelectionChanged += VideoInputSelectionChanged;
-            var add = WpfUi.Action("Add", AddVideoInput);
-            AddAt(tab, add, 365, y, 85, 27);
             _btnRemoveVideo = WpfUi.Action("Remove", RemoveVideoInput);
-            AddAt(tab, _btnRemoveVideo, 460, y, 85, 27);
-            y += 40;
-            AddSectionLabel(tab, "Source", ref y);
-            AddLabel(tab, "Input name:", 20, y);
-            _txtVideoName = AddTextBox(tab, 180, y, 440);
-            y += 32;
-            AddLabel(tab, "Source type:", 20, y);
-            _cmbVideoSourceType = AddComboBox(tab, 180, y, 250, new[] { "Network stream", "Camera / capture card" });
+            AddLine(tab, _cmbVideoInputs, WpfUi.Action("Add", AddVideoInput), _btnRemoveVideo);
+            AddSection(tab, "Source");
+            AddRow(tab, "Input name:", _txtVideoName = new TextBox { Width = 440 });
+            _cmbVideoSourceType = Choice(250, "Network stream", "Camera / capture card");
+            AddRow(tab, "Source type:", _cmbVideoSourceType);
             System.Windows.Automation.AutomationProperties.SetName(_cmbVideoSourceType, "Video source type");
             _cmbVideoSourceType.SelectionChanged += (sender, args) =>
             {
                 if (!_loadingVideo) { _chkTrackingCalibrated.IsChecked = false; }
                 UpdateVideoSourceFields();
             };
-            y += 32;
-            AddLabel(tab, "Source URL:", 20, y);
-            _txtVideoUrl = AddTextBox(tab, 180, y, 440);
+            AddRow(tab, "Source URL:", _txtVideoUrl = new TextBox { Width = 440 });
             _txtVideoUrl.TextChanged += (sender, args) =>
             {
                 if (!_loadingVideo) { _chkTrackingCalibrated.IsChecked = false; }
             };
-            y += 32;
-            AddLabel(tab, "Capture device:", 20, y);
-            _cmbVideoDevice = AddComboBox(tab, 180, y, 330, Array.Empty<string>());
+            _cmbVideoDevice = Choice(330);
             _cmbVideoDevice.DisplayMemberPath = nameof(VideoCaptureDevice.Name);
             System.Windows.Automation.AutomationProperties.SetName(_cmbVideoDevice, "Local camera or capture card");
             _cmbVideoDevice.SelectionChanged += (sender, args) =>
@@ -84,28 +73,16 @@ namespace NOMAD.MissionPlanner
                 if (!_loadingVideo) { _chkTrackingCalibrated.IsChecked = false; }
             };
             _btnVideoDevices = WpfUi.Action("Refresh", RefreshVideoDevices);
-            AddAt(tab, _btnVideoDevices, 520, y, 100, 27);
-            y += 30;
-            _lblVideoDevices = AddLabel(tab, "Refresh to list connected devices.", 180, y);
-            y += 32;
-            AddSectionLabel(tab, "Receiver tuning", ref y);
-            AddLabel(tab, "RTSP transport:", 20, y);
-            _cmbVideoTransport = AddComboBox(tab, 180, y, 140, new[] { "TCP", "UDP" });
-            y += 32;
-            AddLabel(tab, "RTSP jitter buffer (ms):", 20, y);
-            _numVideoLatency = AddNumericUpDown(tab, 180, y, 100, 0, 5000, 100);
-            y += 32;
-            AddLabel(tab, "Decode queue (frames):", 20, y);
-            _numVideoQueue = AddNumericUpDown(tab, 180, y, 100, 1, 120, 1);
-            y += 32;
-            _chkVideoDrop = AddCheckBox(tab, "Drop old frames", 20, y);
-            y += 32;
-            _chkRtspSkipOptions = AddCheckBox(tab, "Skip RTSP OPTIONS and keep-alives", 20, y);
-            y += 32;
-
-            _chkAutoStartHudVideo = AddCheckBox(tab, "Start video on HUD", 20, y);
-            y += 35;
-            var info = new Button { Content = "Input help ⓘ" };
+            AddRow(tab, "Capture device:", _cmbVideoDevice, _btnVideoDevices);
+            AddRow(tab, "", _lblVideoDevices = WpfUi.Text("Refresh to list connected devices."));
+            AddSection(tab, "Receiver tuning");
+            AddRow(tab, "RTSP transport:", _cmbVideoTransport = Choice(140, "TCP", "UDP"));
+            AddRow(tab, "RTSP jitter buffer (ms):", _numVideoLatency = Number(100, 0, 5000, 100));
+            AddRow(tab, "Decode queue (frames):", _numVideoQueue = Number(100, 1, 120, 1));
+            _chkVideoDrop = Add(tab, new CheckBox { Content = "Drop old frames" });
+            _chkRtspSkipOptions = Add(tab, new CheckBox { Content = "Skip RTSP OPTIONS and keep-alives" });
+            _chkAutoStartHudVideo = Add(tab, new CheckBox { Content = "Start video on HUD" });
+            var info = new Button { Content = "Input help ⓘ", HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
             System.Windows.Automation.AutomationProperties.SetName(info, "Video receiver help");
             string help = "Select a network stream or a Windows camera / USB capture card.\n" +
                 "Refresh lists supported devices without opening a camera. Playback and HUD autostart begin capture.\n" +
@@ -125,19 +102,17 @@ namespace NOMAD.MissionPlanner
             _chkRtspSkipOptions.ToolTip = "For receivers such as EDGE T3 that reset OPTIONS requests. Disables RTSP keep-alives; " +
                 "leave off for servers that require them.";
             info.Click += (sender, args) => MessageBox.Show(this, help, "Video receiver help");
-            AddAt(tab, info, 20, y, 150, 28);
-            y += 40;
-            AddVisionSettings(tab, ref y);
+            Add(tab, info);
+            AddVisionSettings(tab);
 
             return tab;
         }
 
-        private void AddVisionSettings(TabPage tab, ref int y)
+        private void AddVisionSettings(TabPage tab)
         {
-            AddServoGimbalSettings(tab, ref y);
-            AddSectionLabel(tab, "Vision and gimbal calibration", ref y);
-            AddLabel(tab, "Detection model:", 20, y);
-            _cmbVisionModel = AddComboBox(tab, 180, y, 340, Array.Empty<string>());
+            AddServoGimbalSettings(tab);
+            AddSection(tab, "Vision and gimbal calibration");
+            _cmbVisionModel = Choice(340);
             System.Windows.Automation.AutomationProperties.SetName(_cmbVisionModel, "Detection model");
             _btnVisionModelBrowse = new Button { Content = "Manage" };
             _btnVisionModelBrowse.Click += (sender, args) =>
@@ -150,55 +125,41 @@ namespace NOMAD.MissionPlanner
                 { _cmbVisionModel.ToolTip = "Model catalog unavailable; current selection is preserved."; }
                 LoadModelChoices(current);
             };
-            AddAt(tab, _btnVisionModelBrowse, 530, y, 85, 27);
+            AddRow(tab, "Detection model:", _cmbVisionModel, _btnVisionModelBrowse);
             _cmbVisionModel.ToolTip = "Models are shared by this groundstation. Manage local YOLOX profiles; weights stay in place.";
-            y += 32;
-            _chkTrackingCalibrated = AddCheckBox(tab, "Camera and mount calibrated", 20, y);
+            _chkTrackingCalibrated = Add(tab, new CheckBox { Content = "Camera and mount calibrated" });
             _chkTrackingCalibrated.ToolTip = "Confirm the camera's field of view, mount travel limits and pitch/yaw directions are calibrated " +
                 "before enabling automatic gimbal tracking.";
-            y += 32;
-            AddLabel(tab, "Horizontal FOV (deg):", 20, y);
-            _numVisionFov = AddNumericUpDown(tab, 180, y, 85, 5, 170, 90);
+            AddRow(tab, "Horizontal FOV (deg):", _numVisionFov = Number(85, 5, 170, 90));
             _numVisionFov.ToolTip = "Rectilinear camera with square pixels and fixed zoom. Vertical FOV is derived from the image aspect ratio. " +
                 "Verify pitch/yaw signs and physical limits before enabling tracking.";
-            y += 32;
-            AddLabel(tab, "Pitch limits (deg):", 20, y);
-            _numVisionPitchMin = AddNumericUpDown(tab, 180, y, 75, -90, 90, -90);
-            _numVisionPitchMax = AddNumericUpDown(tab, 270, y, 75, -90, 90, 90);
+            _numVisionPitchMin = Number(75, -90, 90, -90);
+            _numVisionPitchMax = Number(75, -90, 90, 90);
             System.Windows.Automation.AutomationProperties.SetName(_numVisionPitchMin, "Minimum pitch in degrees");
             System.Windows.Automation.AutomationProperties.SetName(_numVisionPitchMax, "Maximum pitch in degrees");
-            _cmbVisionPitchSign = AddComboBox(tab, 365, y, 140, new[] { "Normal (+1)", "Reverse (-1)" });
-            y += 32;
-            AddLabel(tab, "Yaw limits (deg):", 20, y);
-            _numVisionYawMin = AddNumericUpDown(tab, 180, y, 75,
-                (decimal)GimbalCommand.YAW_MIN_DEG, (decimal)GimbalCommand.YAW_MAX_DEG, -90);
-            _numVisionYawMax = AddNumericUpDown(tab, 270, y, 75,
-                (decimal)GimbalCommand.YAW_MIN_DEG, (decimal)GimbalCommand.YAW_MAX_DEG, 90);
+            _cmbVisionPitchSign = Choice(140, "Normal (+1)", "Reverse (-1)");
+            AddRow(tab, "Pitch limits (deg):", _numVisionPitchMin, _numVisionPitchMax, _cmbVisionPitchSign);
+            _numVisionYawMin = Number(75, (decimal)GimbalCommand.YAW_MIN_DEG, (decimal)GimbalCommand.YAW_MAX_DEG, -90);
+            _numVisionYawMax = Number(75, (decimal)GimbalCommand.YAW_MIN_DEG, (decimal)GimbalCommand.YAW_MAX_DEG, 90);
             System.Windows.Automation.AutomationProperties.SetName(_numVisionYawMin, "Minimum yaw in degrees");
             System.Windows.Automation.AutomationProperties.SetName(_numVisionYawMax, "Maximum yaw in degrees");
-            _cmbVisionYawSign = AddComboBox(tab, 365, y, 140, new[] { "Normal (+1)", "Reverse (-1)" });
-            y += 32;
-            AddLabel(tab, "Tracking rate (deg/s):", 20, y);
-            _numVisionRate = AddNumericUpDown(tab, 180, y, 85, 1, 60, 10);
-            y += 32;
-            AddLabel(tab, "Default tracking:", 20, y);
-            _cmbTrackingMode = AddComboBox(tab, 180, y, 140, new[] { "Object", "Area" }); y += 32;
-            AddLabel(tab, "Object tracker:", 20, y);
-            _cmbObjectTracker = AddComboBox(tab, 180, y, 240, new[] { "Standard (CPU)", "GPU (NVIDIA, EfficientTAM)" });
+            _cmbVisionYawSign = Choice(140, "Normal (+1)", "Reverse (-1)");
+            AddRow(tab, "Yaw limits (deg):", _numVisionYawMin, _numVisionYawMax, _cmbVisionYawSign);
+            AddRow(tab, "Tracking rate (deg/s):", _numVisionRate = Number(85, 1, 60, 10));
+            AddRow(tab, "Default tracking:", _cmbTrackingMode = Choice(140, "Object", "Area"));
+            _cmbObjectTracker = Choice(240, "Standard (CPU)", "GPU (NVIDIA, EfficientTAM)");
+            AddRow(tab, "Object tracker:", _cmbObjectTracker);
             System.Windows.Automation.AutomationProperties.SetName(_cmbObjectTracker, "Object tracker");
             _cmbObjectTracker.ToolTip = "GPU follows the whole selected object with EfficientTAM video memory on an NVIDIA DirectX 12 GPU. " +
                 "If that GPU or model is unavailable, tracking reports it; it never switches tracker silently.";
-            y += 32;
-            _chkGroundPrediction = AddCheckBox(tab, "Use estimated ground-plane search hint", 20, y); y += 32;
+            _chkGroundPrediction = Add(tab, new CheckBox { Content = "Use estimated ground-plane search hint" });
             _chkGroundPrediction.ToolTip = "Area search only: projects the remembered area onto the ground, whose height " +
                 "comes from the flight controller's downward rangefinder or terrain data (HOME level otherwise). " +
                 "Leave off for walls. GPS/pose estimates never authorize steering.";
-            AddLabel(tab, "Camera delay:", 20, y);
-            _lblCameraDelay = AddLabel(tab, "", 180, y); y += 32;
+            AddRow(tab, "Camera delay:", _lblCameraDelay = WpfUi.Text(""));
             _lblCameraDelay.ToolTip = "Measured on the Video page: More → Measure delay. Servo tracking and the " +
                 "ground hint use it to match frames with aircraft motion.";
-            AddLabel(tab, "Airframe mask:", 20, y);
-            _lblAirframe = AddLabel(tab, "", 180, y); y += 32;
+            AddRow(tab, "Airframe mask:", _lblAirframe = WpfUi.Text(""));
             _lblAirframe.ToolTip = "Painted on the Video page: More → Mark airframe. Depth ignores the directions " +
                 "where this camera sees its own propellers and legs. Each camera profile keeps its own mask.";
         }
@@ -424,14 +385,11 @@ namespace NOMAD.MissionPlanner
         private TabPage CreatePreferencesTab()
         {
             var tab = CreateTabPage("Preferences");
-            int y = 15;
-            AddSectionLabel(tab, "Startup", ref y);
-            _chkDebugMode = AddCheckBox(tab, "Show startup diagnostics popup", 20, y);
-            y += 40;
-            AddSectionLabel(tab, "Alerts", ref y);
-            _chkAudioAlerts = AddCheckBox(tab, "Enable audio alerts for critical warnings", 20, y);
-            y += 30;
-            _chkAltitudeCallouts = AddCheckBox(tab, "Speak altitude callouts in flight (Airbus-style)", 20, y);
+            AddSection(tab, "Startup");
+            _chkDebugMode = Add(tab, new CheckBox { Content = "Show startup diagnostics popup" });
+            AddSection(tab, "Alerts");
+            _chkAudioAlerts = Add(tab, new CheckBox { Content = "Enable audio alerts for critical warnings" });
+            _chkAltitudeCallouts = Add(tab, new CheckBox { Content = "Speak altitude callouts in flight (Airbus-style)" });
 
             return tab;
         }

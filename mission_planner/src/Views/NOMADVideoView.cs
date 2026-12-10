@@ -27,7 +27,6 @@ namespace NOMAD.MissionPlanner
             _createPipeline = createPipeline;
             _shutdown = shutdown;
             _config = config ?? new NOMADConfig();
-            Font = NOMADTheme.Font();
             InitializeUI();
         }
 
@@ -44,23 +43,25 @@ namespace NOMAD.MissionPlanner
                 SplitterWidth = 6, BackColor = NOMADTheme.CARD_BORDER, Panel1MinSize = 200,
             };
             _split.Panel1.BackColor = Color.Black;
-            _split.Panel2.BackColor = CARD_BG;
+            _split.Panel2.BackColor = NOMADTheme.CARD_BG;
 
             _videoHost = new VideoInputPlayer(_config, true, _shutdown, _createPipeline,
                 NOMADMainScreen.SelectVideoInput, NOMADMainScreen.UpdateVideoInput);
-            _split.Panel1.Controls.Add(_videoHost);
+            var videoHost = WpfUi.Host(_videoHost);
+            videoHost.BackColor = Color.Black;
+            _split.Panel1.Controls.Add(videoHost);
 
             try
             {
-                _actuatorPanel = new ActuatorControlPanel(_config) { Dock = DockStyle.Fill, BackColor = CARD_BG };
+                _actuatorPanel = new ActuatorControlPanel(_config) { Dock = DockStyle.Fill, BackColor = NOMADTheme.CARD_BG };
                 _split.Panel2.Controls.Add(_actuatorPanel);
             }
             catch (Exception ex)
             {
                 var error = WpfUi.Text($"Actuator controls unavailable: {ex.Message}");
-                error.Foreground = System.Windows.Media.Brushes.OrangeRed;
+                error.Foreground = WpfTheme.Error;
                 error.Margin = new System.Windows.Thickness(NOMADTheme.PAD);
-                var errorHost = WpfUi.Host(error); errorHost.BackColor = CARD_BG;
+                var errorHost = WpfUi.Host(error); errorHost.BackColor = NOMADTheme.CARD_BG;
                 _split.Panel2.Controls.Add(errorHost);
             }
             _split.Panel2.Controls.Add(SidebarHeader());
@@ -73,7 +74,7 @@ namespace NOMAD.MissionPlanner
             var tabRoot = new System.Windows.Controls.Grid { Background = WpfTheme.Card };
             tabRoot.Children.Add(tab);
             var tabHost = WpfUi.Host(tabRoot);
-            tabHost.Dock = DockStyle.Right; tabHost.Width = 40; tabHost.BackColor = CARD_BG; tabHost.Visible = false;
+            tabHost.Dock = DockStyle.Right; tabHost.Width = 40; tabHost.BackColor = NOMADTheme.CARD_BG; tabHost.Visible = false;
             _sidebarTab = tabHost;
 
             Controls.Add(_split);
@@ -106,7 +107,7 @@ namespace NOMAD.MissionPlanner
             }
             header.Children.Add(text);
             var host = WpfUi.Host(header);
-            host.Dock = DockStyle.Top; host.AutoSize = true; host.BackColor = CARD_BG;
+            host.Dock = DockStyle.Top; host.AutoSize = true; host.BackColor = NOMADTheme.CARD_BG;
             return host;
         }
 

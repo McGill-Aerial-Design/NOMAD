@@ -6,8 +6,8 @@ using System.Drawing;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Forms;
 using MissionPlanner;
+using Media = System.Windows.Media;
 using WpfButton = System.Windows.Controls.Button;
 using WpfComboBox = System.Windows.Controls.ComboBox;
 using WpfTextBlock = System.Windows.Controls.TextBlock;
@@ -72,7 +72,6 @@ namespace NOMAD.MissionPlanner
             if (!_showControls) { return; }
             GimbalController.ManualInput += OnManualGimbalInput;
             OutputController.ConnectionChanged += OnAircraftChanged;
-            AttachSelectionMouse(_videoBox);
             _trackingModeSelector = VideoControls.TrackingModeSelector;
             _trackingModeSelector.SelectedIndex = (int)_trackingMode;
             _trackingModeSelector.SelectionChanged += (sender, args) =>
@@ -112,7 +111,7 @@ namespace NOMAD.MissionPlanner
             _session.ConfigureDetection(enabled, _input.DetectorModelProfilePath);
             lock (_visionGate) { RecordTrackingEvent(enabled ? "detection-enabled" : "detection-disabled"); }
             UpdateVisionStatus();
-            _videoBox.Invalidate(); _fullscreenBox?.Invalidate();
+            _surface.InvalidateVisual();
         }
 
         internal void UpdateDetectionModel(string path)
@@ -121,7 +120,7 @@ namespace NOMAD.MissionPlanner
             _input.DetectorModelProfilePath = path ?? "";
             _session.ConfigureDetection(_session.DetectionEnabled, _input.DetectorModelProfilePath);
             UpdateVisionStatus();
-            _videoBox.Invalidate(); _fullscreenBox?.Invalidate();
+            _surface.InvalidateVisual();
         }
 
         private bool CurrentDetections(VideoFrame frame) => frame != null && _session.DetectionEnabled &&
@@ -169,7 +168,7 @@ namespace NOMAD.MissionPlanner
                 RecordTrackingEvent("target-selected");
             }
             UpdateVisionStatus();
-            _videoBox.Invalidate(); _fullscreenBox?.Invalidate();
+            _surface.InvalidateVisual();
             return true;
         }
 
@@ -177,7 +176,7 @@ namespace NOMAD.MissionPlanner
         {
             ValidateUiThread();
             _trackingFeedback = null;
-            if (!Visible || FindForm()?.Visible != true) { return false; }
+            if (!WpfUi.OnScreen(this)) { return false; }
             if (!_input.TrackingCalibrated)
             { SetTrackingStatus("Calibrate this input in Settings → Video before tracking"); return false; }
             if (_input.ServoGimbalAxes.Count > 0 && !_input.ServoGimbalAxes.Any(axis => axis.Axis == "Pitch" || axis.Axis == "Yaw"))
@@ -520,11 +519,13 @@ namespace NOMAD.MissionPlanner
             _clearAreaButton.IsEnabled = SelectedRegion.HasValue;
         }
 
-        private void PaintDetections(PictureBox box, Graphics graphics)
+        private static readonly Media.Pen DetectionPen = Pen(Media.Colors.LimeGreen, 2);
+
+        private void PaintDetections(VideoSurface surface, Media.DrawingContext graphics)
         {
             var frame = _displayedVideoFrame;
             if (frame == null || !frame.Fresh) { return; }
-            var area = VideoGeometry.ImageRectangle(frame.Image.Size, box.ClientSize);
+            var area = VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport);
             float scale = area.Width / frame.Image.Width;
             var detections = CurrentDetections(frame) ? frame.Detections : Array.Empty<VideoDetection>();
             var tracked = VerifiedRegion(frame, out var aim);
@@ -537,14 +538,12 @@ namespace NOMAD.MissionPlanner
                 var bounds = detection.Bounds;
                 var display = new RectangleF(area.X + bounds.X * scale, area.Y + bounds.Y * scale,
                     bounds.Width * scale, bounds.Height * scale);
-                using (var pen = new Pen(Color.LimeGreen, 2))
-                {
-                    graphics.DrawRectangle(pen, display.X, display.Y, display.Width, display.Height);
-                    graphics.DrawString(detection.Label + " " + detection.Confidence.ToString("0.00"), Font,
-                        Brushes.LimeGreen, display.X, Math.Max(area.Y, display.Y - Font.Height));
-                }
+                graphics.DrawRectangle(null, DetectionPen, ToRect(display));
+                var text = OverlayText(surface, detection.Label + " " + detection.Confidence.ToString("0.00"),
+                    Media.Brushes.LimeGreen);
+                graphics.DrawText(text, new System.Windows.Point(display.X, Math.Max(area.Y, display.Y - text.Height)));
             }
-            PaintSelectedRegion(box, graphics, area, scale, tracked, aim, confirmed);
+            PaintSelectedRegion(surface, graphics, area, scale, tracked, aim, confirmed);
         }
     }
 

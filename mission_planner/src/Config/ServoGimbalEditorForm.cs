@@ -10,7 +10,7 @@ using Forms = System.Windows.Forms;
 namespace NOMAD.MissionPlanner
 {
     [global::MissionPlanner.Utilities.PreventTheming]
-    internal sealed class ServoGimbalEditorForm : Forms.Form
+    internal sealed class ServoGimbalEditorForm : NOMADForm
     {
         private sealed class AxisRow
         {

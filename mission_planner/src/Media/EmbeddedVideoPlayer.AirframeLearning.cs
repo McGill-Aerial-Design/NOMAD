@@ -73,7 +73,7 @@ namespace NOMAD.MissionPlanner
                   " directions, none the same). Paint it by hand, or learn again."
                 : "Learned airframe is shown in magenta. Check it at several gimbal angles, right-drag to erase " +
                   "wrong cells, then Save mask.");
-            Invalidate(true);
+            _surface.InvalidateVisual();
         }
 
         // One pass over the sweep targets at the profile's tracking rate (the rate that the gimbal pose model trusts),

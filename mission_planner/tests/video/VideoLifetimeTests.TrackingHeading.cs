@@ -20,7 +20,7 @@ internal static partial class VideoLifetimeTests
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
             {
-                form.Controls.Add(player); form.Show(); player.StartStream();
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
                 Wait(pipeline.ReadEntered, "cadence video");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(65, 30, 20, 20)), "Cadence selection failed");
@@ -54,7 +54,7 @@ internal static partial class VideoLifetimeTests
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
             {
-                form.Controls.Add(player); form.Show();
+                form.Controls.Add(WpfUi.Host(player)); form.Show();
                 player.StartStream(); Wait(pipeline.ReadEntered, "busy visual video");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(65, 30, 20, 20)), "Busy visual selection failed");
@@ -91,7 +91,7 @@ internal static partial class VideoLifetimeTests
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
             {
-                form.Controls.Add(player); form.Show();
+                form.Controls.Add(WpfUi.Host(player)); form.Show();
                 player.StartStream(); Wait(pipeline.ReadEntered, "heading video");
                 foreach (float endpoint in new[] { (float)Math.PI, -(float)Math.PI })
                 {

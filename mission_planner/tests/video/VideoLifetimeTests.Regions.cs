@@ -21,7 +21,7 @@ internal static partial class VideoLifetimeTests
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
             {
-                form.Controls.Add(player); form.Show(); player.StartStream();
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
                 Wait(pipeline.ReadEntered, "independent sample source");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Independent sample selection failed");
@@ -85,13 +85,9 @@ internal static partial class VideoLifetimeTests
     private static void CheckTrackingOutlineVisibility(EmbeddedVideoPlayer player, bool expected)
     {
         foreach (var size in new[] { new Size(100, 80), new Size(320, 240) })
-        using (var box = new PictureBox { Size = size, Image = player.DisplayedVideoFrame?.Image })
-        using (var bitmap = new Bitmap(size.Width, size.Height))
-        using (var graphics = Graphics.FromImage(bitmap))
+        using (var bitmap = player.DisplayedVideoFrame == null ? new Bitmap(size.Width, size.Height)
+            : RenderVideo(player, "PaintOverlays", size))
         {
-            typeof(EmbeddedVideoPlayer).GetMethod("OnVideoPaint",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-                .Invoke(player, new object[] { box, new PaintEventArgs(graphics, box.ClientRectangle) });
             bool yellow = false;
             for (int y = 0; y < bitmap.Height && !yellow; y++)
             for (int x = 0; x < bitmap.Width && !yellow; x++)
@@ -357,7 +353,7 @@ internal static partial class VideoLifetimeTests
         using var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Slow selection", Url = "udp://@:5600" },
             true, CancellationToken.None, () => pipeline,
             createTracker: (token, mode) => tracker = new FakeVisualTracker { HoldUpdates = true });
-        form.Controls.Add(player); form.Show();
+        form.Controls.Add(WpfUi.Host(player)); form.Show();
         player.StartStream(); Wait(pipeline.ReadEntered, "slow selection source");
         PlayerVisionFrame(player, pipeline, Color.Blue);
         Check(player.SelectRegion(new RectangleF(10, 10, 20, 20)), "Slow selection rejected fresh pixels");

@@ -21,7 +21,7 @@ using NumericUpDown = NOMAD.MissionPlanner.WpfNumberBox;
 namespace NOMAD.MissionPlanner
 {
     [global::MissionPlanner.Utilities.PreventTheming]
-    public partial class NOMADSettingsForm : Form
+    public partial class NOMADSettingsForm : NOMADForm
     {
         private TabControl _tabControl;
         private TextBox _txtVideoUrl;
@@ -42,7 +42,6 @@ namespace NOMAD.MissionPlanner
         private void InitializeComponents()
         {
             Text = "NOMAD Settings"; ClientSize = new System.Drawing.Size(780, 670);
-            BackColor = NOMADTheme.BG_DARK; ForeColor = NOMADTheme.TEXT_PRIMARY; Font = NOMADTheme.Font();
             MinimumSize = new System.Drawing.Size(760, 600);
             StartPosition = FormStartPosition.CenterParent;
             var root = new DockPanel { Margin = new Thickness(12) };
@@ -90,24 +89,43 @@ namespace NOMAD.MissionPlanner
             _profileContext.Text = "Editing: " + name; _profileContext.ToolTip = _profileContext.Text;
         }
 
-        private TabPage CreateTabPage(string text)
+        private const double LabelWidth = 210;
+
+        // Tabs stack sections, rows and lists top to bottom; theme margins space them.
+        private static TabPage CreateTabPage(string text) => new TabPage { Header = text, Content = new ScrollViewer
         {
-            var canvas = new Canvas { MinWidth = 720, MinHeight = 480 };
-            return new TabPage { Header = text, Content = new ScrollViewer { Content = canvas,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto } };
+            Content = new StackPanel { Margin = new Thickness(NOMADTheme.PAD) },
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        } };
+
+        private static T Add<T>(TabPage tab, T element) where T : UIElement
+        {
+            ((StackPanel)((ScrollViewer)tab.Content).Content).Children.Add(element);
+            return element;
         }
 
-        private static void AddAt(TabPage tab, FrameworkElement control, double x, double y,
-            double width = double.NaN, double height = double.NaN)
+        private static void AddSection(TabPage tab, string text) => Add(tab, WpfUi.Section(text));
+
+        /// <summary>One form row: a fixed label column, then the fields left to right.</summary>
+        private static Grid AddRow(TabPage tab, string label, params FrameworkElement[] fields)
         {
-            var canvas = (Canvas)((ScrollViewer)tab.Content).Content;
-            Canvas.SetLeft(control, x); Canvas.SetTop(control, y);
-            control.Margin = new Thickness(0);
-            if (!double.IsNaN(width)) { control.Width = width; }
-            if (!double.IsNaN(height)) { control.Height = height; }
-            canvas.MinWidth = Math.Max(canvas.MinWidth, x + (double.IsNaN(width) ? 150 : width) + 15);
-            canvas.MinHeight = Math.Max(canvas.MinHeight, y + (double.IsNaN(height) ? 36 : height) + 15);
-            canvas.Children.Add(control);
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(LabelWidth) });
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            var text = WpfUi.Text(label);
+            text.Margin = new Thickness(0, 0, 8, NOMADTheme.GAP); text.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(text);
+            var line = new WrapPanel();
+            foreach (var field in fields) { line.Children.Add(field); }
+            Grid.SetColumn(line, 1); row.Children.Add(line);
+            return Add(tab, row);
+        }
+
+        private static WrapPanel AddLine(TabPage tab, params FrameworkElement[] fields)
+        {
+            var line = new WrapPanel();
+            foreach (var field in fields) { line.Children.Add(field); }
+            return Add(tab, line);
         }
 
         private static int SelectedRow(DataGrid list) => list.SelectedIndex;
@@ -125,30 +143,14 @@ namespace NOMAD.MissionPlanner
         }
         private static void AddDefinitionRow(DataGrid list, params object[] values) => list.Items.Add(values);
 
-        private void AddSectionLabel(TabPage tab, string text, ref int y)
-        { var label = WpfUi.Section(text); label.Margin = new Thickness(0); AddAt(tab, label, 10, y, 650); y += 25; }
-        private Label AddLabel(TabPage tab, string text, int x, int y, System.Drawing.Color? color = null)
-        { var label = WpfUi.Text(text); if (color.HasValue) { label.Foreground = ColorBrush(color.Value); }
-            AddAt(tab, label, x, y + 3); return label; }
-        private TextBox AddTextBox(TabPage tab, int x, int y, int width)
-        { var field = new TextBox(); AddAt(tab, field, x, y, width, 26); return field; }
-        private NumericUpDown AddNumericUpDown(TabPage tab, int x, int y, int width, decimal min, decimal max,
-            decimal value, int decimals = 0)
-        {
-            var field = new NumericUpDown { Minimum = min, Maximum = max, DecimalPlaces = decimals,
+        private static NumericUpDown Number(double width, decimal min, decimal max, decimal value, int decimals = 0) =>
+            new NumericUpDown { Width = width, Minimum = min, Maximum = max, DecimalPlaces = decimals,
                 Value = Math.Max(min, Math.Min(max, value)) };
-            AddAt(tab, field, x, y, width, 26); return field;
-        }
-        private CheckBox AddCheckBox(TabPage tab, string text, int x, int y, System.Drawing.Color? color = null)
-        { var field = new CheckBox { Content = text }; if (color.HasValue) { field.Foreground = ColorBrush(color.Value); }
-            AddAt(tab, field, x, y); return field; }
-        private static System.Windows.Media.Brush ColorBrush(System.Drawing.Color color) =>
-            new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(color.A, color.R, color.G, color.B));
-        private ComboBox AddComboBox(TabPage tab, int x, int y, int width, string[] items)
+        private static ComboBox Choice(double width, params string[] items)
         {
-            var field = new ComboBox(); foreach (string item in items) { field.Items.Add(item); }
+            var field = new ComboBox { Width = width }; foreach (string item in items) { field.Items.Add(item); }
             if (field.Items.Count > 0) { field.SelectedIndex = 0; }
-            AddAt(tab, field, x, y, width); return field;
+            return field;
         }
 
         private void BtnReset_Click(object sender, EventArgs e)

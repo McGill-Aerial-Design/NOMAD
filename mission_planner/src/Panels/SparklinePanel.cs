@@ -22,12 +22,15 @@ namespace NOMAD.MissionPlanner
             InvalidateVisual();
         }
 
+        private static readonly Pen Baseline = FrozenPen(WpfTheme.Outline);
+        private static Pen FrozenPen(Brush brush) { var pen = new Pen(brush, 1); pen.Freeze(); return pen; }
+
         protected override void OnRender(DrawingContext drawing)
         {
             base.OnRender(drawing);
             double width = ActualWidth, height = ActualHeight;
-            drawing.DrawRectangle(new SolidColorBrush(Color.FromRgb(28, 28, 30)), null, new Rect(0, 0, width, height));
-            drawing.DrawLine(new Pen(Brushes.DimGray, 1), new Point(0, height - 1), new Point(width, height - 1));
+            drawing.DrawRectangle(WpfTheme.Input, null, new Rect(0, 0, width, height));
+            drawing.DrawLine(Baseline, new Point(0, height - 1), new Point(width, height - 1));
             if (_values.Count < 2) return;
             double max = Math.Max(1, _values.Max());
             double dx = width / (MaxPoints - 1);

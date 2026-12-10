@@ -36,7 +36,7 @@ internal static partial class VideoLifetimeTests
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new WrongHintVisualTracker(token, mode)))
             {
-                form.Controls.Add(player); form.Show(); player.StartStream(); Wait(pipeline.ReadEntered, "real Area source");
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream(); Wait(pipeline.ReadEntered, "real Area source");
                 PlayerSurfaceFrame(player, pipeline, surface);
                 Check(player.SelectRegion(new RectangleF(280, 170, 180, 140)), "Native Area selection failed");
                 var initialization = Stopwatch.StartNew();
@@ -113,7 +113,7 @@ internal static partial class VideoLifetimeTests
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => visual = new FakeVisualTracker { AimPoint = new PointF(50, 40) }))
             {
-                form.Controls.Add(player); form.Show(); player.StartStream(); Wait(pipeline.ReadEntered, "area source");
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream(); Wait(pipeline.ReadEntered, "area source");
                 var session = GetField<VideoSession>(player, "_session");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.TrackingMode == trackingMode &&
@@ -267,7 +267,7 @@ internal static partial class VideoLifetimeTests
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => visual = new FakeVisualTracker { AimPoint = new PointF(50, 40) }))
             {
-                form.Controls.Add(player); form.Show();
+                form.Controls.Add(WpfUi.Host(player)); form.Show();
                 player.StartStream(); Wait(pipeline.ReadEntered, "ground-frame source");
                 PlayerVisionFrame(player, pipeline, Color.Black);
                 Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Ground-frame selection failed");
@@ -349,12 +349,8 @@ internal static partial class VideoLifetimeTests
 
     private static void CheckGroundHintVisibility(EmbeddedVideoPlayer player, bool expected)
     {
-        var box = GetField<PictureBox>(player, "_videoBox");
-        using (var bitmap = new Bitmap(box.Width, box.Height))
-        using (var graphics = Graphics.FromImage(bitmap))
+        using (var bitmap = RenderVideo(player, "PaintMotionEstimates", GetField<VideoSurface>(player, "_surface").Viewport))
         {
-            typeof(EmbeddedVideoPlayer).GetMethod("PaintMotionEstimates", BindingFlags.NonPublic | BindingFlags.Instance)
-                .Invoke(player, new object[] { box, graphics });
             bool amber = false;
             for (int y = 0; y < bitmap.Height && !amber; y++)
             for (int x = 0; x < bitmap.Width && !amber; x++)
@@ -388,35 +384,22 @@ internal static partial class VideoLifetimeTests
 
     private static void CheckHeadingViewportRendering(EmbeddedVideoPlayer player, bool expectedMarker = true)
     {
-        var paint = typeof(EmbeddedVideoPlayer).GetMethod("OnVideoPaint", BindingFlags.NonPublic | BindingFlags.Instance);
-        var primary = GetField<PictureBox>(player, "_videoBox");
-        using (var fullscreen = new PictureBox { Size = new Size(320, 240), Image = player.DisplayedVideoFrame.Image })
+        var surface = GetField<VideoSurface>(player, "_surface");
+        typeof(EmbeddedVideoPlayer).GetMethod("MotionEstimateDetail", BindingFlags.NonPublic |
+            BindingFlags.Instance).Invoke(player, null);
+        Check(!string.IsNullOrEmpty(System.Windows.Automation.AutomationProperties.GetHelpText(surface)),
+            "Video hover obscured the feed or removed accessible motion details");
+        // The live viewport and a fullscreen-sized one: the marker follows each viewport's centre.
+        foreach (var size in new[] { surface.Viewport, new Size(320, 240) })
+        using (var bitmap = RenderVideo(player, "PaintOverlays", size))
         {
-            SetField(player, "_fullscreenBox", fullscreen);
-            try
-            {
-                typeof(EmbeddedVideoPlayer).GetMethod("MotionEstimateDetail", BindingFlags.NonPublic |
-                    BindingFlags.Instance).Invoke(player, null);
-                Check(!string.IsNullOrEmpty(primary.AccessibleDescription) &&
-                    fullscreen.AccessibleDescription == primary.AccessibleDescription,
-                    "Video hover obscured the feed or removed accessible motion details");
-            }
-            finally { SetField(player, "_fullscreenBox", null); }
-            foreach (var box in new[] { primary, fullscreen })
-            {
-                using (var bitmap = new Bitmap(box.Width, box.Height))
-                using (var graphics = Graphics.FromImage(bitmap))
-                {
-                    paint.Invoke(player, new object[] { box, new PaintEventArgs(graphics, box.ClientRectangle) });
-                    bool marker = false;
-                    for (int y = box.Height / 2 - 38; y < box.Height / 2 - 31; y++)
-                    for (int x = box.Width / 2 - 3; x <= box.Width / 2 + 3; x++)
-                    { var color = bitmap.GetPixel(x, y); marker |= color.B > 180 && color.G > 90 && color.R < 90; }
-                    Check(marker == expectedMarker, "Current/stale heading marker did not match its viewport binding: " +
-                        box.Size + ", heading=" + player.DisplayedVideoFrame.Motion.Heading?.RelativeDegrees +
-                        ", current=" + player.DisplayedVideoFrame.Motion.IsCurrent);
-                }
-            }
+            bool marker = false;
+            for (int y = size.Height / 2 - 38; y < size.Height / 2 - 31; y++)
+            for (int x = size.Width / 2 - 3; x <= size.Width / 2 + 3; x++)
+            { var color = bitmap.GetPixel(x, y); marker |= color.B > 180 && color.G > 90 && color.R < 90; }
+            Check(marker == expectedMarker, "Current/stale heading marker did not match its viewport binding: " +
+                size + ", heading=" + player.DisplayedVideoFrame.Motion.Heading?.RelativeDegrees +
+                ", current=" + player.DisplayedVideoFrame.Motion.IsCurrent);
         }
     }
 }

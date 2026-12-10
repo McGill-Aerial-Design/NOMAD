@@ -18,7 +18,7 @@ namespace NOMAD.MissionPlanner
             var tab = CreateTabPage("Payloads");
             _payloadList = CreateDefinitionList("Name", "Type", "Output", "Interlocks");
             _payloadList.CanUserSortColumns = false;
-            AddAt(tab, _payloadList, 12, 15, 700, 260);
+            _payloadList.Height = 260; Add(tab, _payloadList);
             var add = WpfUi.Action("Add", () => EditPayload(-1));
             var edit = WpfUi.Action("Edit", () => EditPayload(SelectedRow(_payloadList)));
             var remove = WpfUi.Action("Remove", () => RemovePayload());
@@ -27,7 +27,7 @@ namespace NOMAD.MissionPlanner
                 edit.IsEnabled = remove.IsEnabled = SelectedRow(_payloadList) >= 0;
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
             buttons.Children.Add(add); buttons.Children.Add(edit); buttons.Children.Add(remove);
-            AddAt(tab, buttons, 12, 290);
+            Add(tab, buttons);
             _payloadList.MouseDoubleClick += (sender, args) =>
             {
                 if (ItemsControl.ContainerFromElement(_payloadList, args.OriginalSource as System.Windows.DependencyObject) is DataGridRow row)
