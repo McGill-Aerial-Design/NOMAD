@@ -117,7 +117,7 @@ internal static partial class VideoLifetimeTests
         {
             long now = Stopwatch.GetTimestamp();
             var camera = Camera(Epoch);
-            var motion = new VideoMotionSnapshot(Epoch, new VideoHeadingEstimate(25, "test", now), () => true, camera,
+            var motion = new VideoMotionSnapshot(Epoch, new VideoHeadingEstimate(25, "test", now), _ => true, camera,
                 body: new BodyAttitude(0, 0, 0), orientation: camera);
             var target = new RectangleF(676, 380, 52, 82);
             var region = new VideoRegionResult(_revision, VisualTrackingMode.Area,
