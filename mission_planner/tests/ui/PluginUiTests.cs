@@ -72,6 +72,8 @@ internal static class PluginUiTests
         NOMADMainScreen.SetVideoInputSelection(null);
         Check(!cachedSelection(new NOMADConfig(), "retired") && selections == 0,
             "A cached video selector invoked the retired plugin callback.");
+        // Off-screen captures need no GPU; a busy desktop GPU blocked the 3D map capture without end. CI is software.
+        System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
         ForegroundCheck();
         Gesture();
         Menu();
