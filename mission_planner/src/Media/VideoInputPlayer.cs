@@ -15,8 +15,9 @@ namespace NOMAD.MissionPlanner
     internal sealed class VideoInputPlayer : DockPanel, IDisposable
     {
         private readonly NOMADConfig _config;
-        // The selection error line shows the simulation camera warning (SimulationSession.CameraFovWarning).
-        private bool _fovWarning;
+        // The selection error line also shows the simulation camera warning (SimulationSession.CameraFovWarning);
+        // the warning shown, or null. A selection error is never replaced by it.
+        private string _fovWarning;
         private readonly Func<NOMADConfig, string, bool> _selectInput;
         private readonly Func<NOMADConfig, string, Action<VideoInputProfile>, Task<bool>> _updateInput;
         private ComboBox _models;
@@ -123,11 +124,11 @@ namespace NOMAD.MissionPlanner
             if (IsDisposed) { return; }
             var input = _config.SelectedVideoInput;
             string fovWarning = SimulationSession.CameraFovWarning(SimulationSession.RunningCameraFov, input);
-            if (fovWarning != null || _fovWarning)
+            if (_selectionError.Text == "" || _selectionError.Text == _fovWarning)
             {
                 _selectionError.Text = fovWarning ?? "";
                 _selectionError.Visibility = fovWarning != null ? Visibility.Visible : Visibility.Collapsed;
-                _fovWarning = fovWarning != null;
+                _fovWarning = fovWarning;
             }
             _loading = true;
             try { _selector.SelectedItem = input?.Name ?? "No inputs"; }
