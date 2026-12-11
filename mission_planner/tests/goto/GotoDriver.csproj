@@ -13,6 +13,9 @@
     <Compile Include="../../src/Control/PathPlanner.cs" />
     <Compile Include="../../src/Control/PlannedGoTo.cs" />
     <Compile Include="../../src/Mapping/ObstacleMemory.cs" />
+    <Compile Include="../../src/Mapping/GeoMath.cs" />
+    <Compile Include="../../src/Mapping/DepthObstacleScan.cs" />
+    <Compile Include="../../src/Mapping/FramePose.cs" />
     <Compile Include="../../src/Mapping/AirframeMask.cs" />
     <Compile Include="../../src/Mapping/AirframeView.cs" />
     <Compile Include="../../src/Vision/GroundProjection.cs" />

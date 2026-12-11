@@ -101,10 +101,10 @@ namespace NOMAD.MissionPlanner
         // TargetFollowLaw.NextYaw: a 5-degree deadband, then at most rate * seconds toward the bearing.
         private static double NextYaw(double previous, double bearing, double seconds, double rate)
         {
-            double error = GroundProjection.Wrap(bearing - previous);
+            double error = GeoMath.Wrap(bearing - previous);
             if (Math.Abs(error) <= 5) { return previous; }
             double step = rate * Math.Max(0, Math.Min(.5, seconds));
-            return GroundProjection.Wrap(previous + Math.Max(-step, Math.Min(step, error)));
+            return GeoMath.Wrap(previous + Math.Max(-step, Math.Min(step, error)));
         }
 
         // TargetFollowLaw.LimitToView: velocity outside the view cone is cut; a backward command is a hold.
