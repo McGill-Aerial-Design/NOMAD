@@ -238,15 +238,17 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    // The fly to here preflight: shared items once, go-to items marked; tracking refuses, a wide AVOID_MARGIN warns.
+    // The fly to here preflight: shared items once, go-to items marked; tracking refuses. AVOID_MARGIN is not an item:
+    // ArduPilot gets no NOMAD points during the go-to; only the avoidance division warns.
     private static void PlannedGoToPreflight()
     {
         var input = ReadyPreflight();
         input.GoTo = true; input.Tracking = false; input.Calibrated = null;
-        input.ScanFresh = true; input.AvoidMargin = 1;
+        input.ScanFresh = true; input.AvoidMargin = 5;
         var items = FollowPreflight.Check(input);
-        Check(items.All(item => item.State == PreflightState.Pass) && FollowPreflight.Refusal(items) == null &&
-            items.Count(item => item.Name.EndsWith(FollowPreflight.GoToMark, StringComparison.Ordinal)) == 3 &&
+        Check(items.All(item => item.State == PreflightState.Pass || item.Fix == FollowPreflight.Division) &&
+            FollowPreflight.Refusal(items) == null && items.All(item => !item.Name.StartsWith("AVOID_MARGIN")) &&
+            items.Count(item => item.Name.EndsWith(FollowPreflight.GoToMark, StringComparison.Ordinal)) == 2 &&
             items.Select(item => item.Name).Distinct().Count() == items.Count && !items.Any(item =>
             item.Name == "Gimbal tracking" || item.Name == "Camera calibration"), "A ready go-to must pass: " +
             string.Join("; ", items.Select(item => item.Name + " " + item.State)));
@@ -259,20 +261,8 @@ internal static partial class VideoLifetimeTests
             "Fly to here needs a fresh obstacle scan (no ground in view).", StringComparison.Ordinal),
             "A stale obstacle scan must refuse the go-to");
         input.ScanFresh = true;
-        foreach (var (margin, state) in new (double?, PreflightState)[] { (5, PreflightState.Warn),
-            (2, PreflightState.Warn), (1.5, PreflightState.Pass), (null, PreflightState.Warn) })
-        {
-            input.AvoidMargin = margin;
-            items = FollowPreflight.Check(input);
-            var row = items.Single(item => item.Name == "AVOID_MARGIN" + FollowPreflight.GoToMark);
-            Check(row.State == state && FollowPreflight.Refusal(items) == null, "AVOID_MARGIN " + margin + " is " +
-                row.State + ", not " + state + ", or it refused: " + row.Fix);
-        }
-        input.AvoidMargin = 5;
         Check(FollowPreflight.Check(input).Single(item => item.State == PreflightState.Warn).Fix ==
-            "ArduPilot stops 5 m from obstacles: forest gaps up to 10 m wide can hold. In SITL at 2 m, its move back " +
-            "from obstacles (AVOID_BACKUP_SPD above 0) also pushed the aircraft into trunks. NOMAD does not change them.",
-            "The AVOID_MARGIN warning must state its consequence");
+            FollowPreflight.Division, "The go-to must warn with the avoidance division only");
         var controls = new VideoToolbarView();
         Check(EmbeddedVideoPlayer.ShowPreflight(controls, FollowPreflight.Check(input)) == "Ready" &&
             controls.PreflightMark.Text == "✓", "A warning alone must not block the card");
@@ -295,15 +285,15 @@ internal static partial class VideoLifetimeTests
             reached = EmbeddedVideoPlayer.GoToHost;
             Check(reached == player, "The map menu does not reach the player with controls");
             string refusal = player.GoToRefusal();
-            Check(refusal == "Fly to here needs Depth on, so ArduPilot can avoid obstacles.",
+            Check(refusal == "Fly to here needs Depth on: NOMAD's planner avoids only the obstacles that Depth mapped.",
                 "The go-to refusal is not the first failing item: " + refusal);
             Check(player.StartGoTo(45.001, 0) != null && player.GoToSummary(45.001, 0) == null,
                 "A blocked go-to started or showed a summary without an aircraft");
             Tick(player);
             Check(player.VideoControls.FlyFollowCaption.Text == "Fly follow", "A refused go-to changed the button: " +
                 player.VideoControls.FlyFollowCaption.Text);
-            Check(player.GoToWarnings().StartsWith("AVOID_MARGIN not received", StringComparison.Ordinal),
-                "The confirmation does not get the AVOID_MARGIN warning: " + player.GoToWarnings());
+            Check(player.GoToWarnings().StartsWith(FollowPreflight.Division, StringComparison.Ordinal),
+                "The confirmation does not state the avoidance division: " + player.GoToWarnings());
         }
         Check(EmbeddedVideoPlayer.GoToHost == null && reached.GoToRefusal() == "open the NOMAD Video page first.",
             "A closed player is still reached by the map menu");

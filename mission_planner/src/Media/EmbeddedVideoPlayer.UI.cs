@@ -98,9 +98,15 @@ namespace NOMAD.MissionPlanner
             string badge = goTo ? GoToBadge(_goTo.Status) : FollowBadge(_flightFollow.Status);
             bool normal = goTo ? badge.StartsWith("GO TO: ", StringComparison.Ordinal) : badge == "FOLLOWING";
             var area = VideoGeometry.ImageRectangle(frame.Size, surface.Viewport);
-            DrawLabel(surface, graphics, badge, normal ? WpfTheme.Info : WpfTheme.Warning,
+            var plate = DrawLabel(surface, graphics, badge, normal ? WpfTheme.Info : WpfTheme.Warning,
                 area.X + area.Width / 2, area.Top + 8, .5, 0, area);
+            DrawLabel(surface, graphics, PlannerBadge, WpfTheme.Info, area.X + area.Width / 2, plate.Bottom + 2, .5, 0,
+                area);
         }
+
+        // While NOMAD's planner commands: who avoids obstacles (EmbeddedVideoPlayer.PlannerCommands).
+        internal const string PlannerAvoids = "NOMAD planner avoids";
+        internal const string PlannerBadge = PlannerAvoids + "; no points to ArduPilot";
 
         internal static string FollowBadge(string status) =>
             status.StartsWith("Following prediction", StringComparison.Ordinal) ? "PREDICTING" :

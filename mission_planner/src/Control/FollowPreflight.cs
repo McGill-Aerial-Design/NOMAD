@@ -41,12 +41,16 @@ namespace NOMAD.MissionPlanner
         internal bool GoTo { get; set; }
         internal bool? ScanFresh { get; set; }
         internal string ScanGap { get; set; }
+        // "PRX2_TYPE = 5" when a proximity source other than NOMAD's (PRX*_TYPE not 0 or 2) is set; else null.
+        // Its warning names AVOID_MARGIN.
+        internal string OtherProximity { get; set; }
         internal double? AvoidMargin { get; set; }
     }
 
     // The fly follow or fly to here start checks, in refusal order. Items only fly to here has end in GoToMark; the
     // others are shared. NOMAD never writes an ArduPilot parameter: a fix names the value to set in the Mission
-    // Planner parameter page.
+    // Planner parameter page. While NOMAD's planner commands, ArduPilot gets no NOMAD obstacle points
+    // (EmbeddedVideoPlayer.PlannerCommands): the proximity parameters are advice for flight NOMAD does not command.
     internal static class FollowPreflight
     {
         internal const uint CopterGuided = 4;
@@ -55,8 +59,8 @@ namespace NOMAD.MissionPlanner
         // frame every 0.6-0.7 s) fails this; the GPU modes scan every 0.03-0.2 s.
         internal const double MaximumDepthScanSeconds = .25;
         internal const string GoToMark = " (fly to here)";
-        // SITL (docs/video.md): AVOID_MARGIN 1.5 let the aircraft through 3 m and 4 m gaps; 2 stopped it at 3 m/s.
-        internal const double GapMargin = 1.5;
+        internal const string Division = "During fly follow and fly to here, NOMAD's planner is the only obstacle " +
+            "avoidance. ArduPilot avoidance acts when NOMAD does not command.";
 
         internal static List<PreflightItem> Check(FollowPreflightInput input)
         {
@@ -79,7 +83,7 @@ namespace NOMAD.MissionPlanner
             if (input.DepthOn.HasValue)
             {
                 items.Add(Flag("Depth", input.DepthOn.Value, "on", "off", "on", (input.GoTo ? "Fly to here" :
-                    "Fly follow") + " needs Depth on, so ArduPilot can avoid obstacles."));
+                    "Fly follow") + " needs Depth on: NOMAD's planner avoids only the obstacles that Depth mapped."));
             }
             if (input.GoTo && input.ScanFresh.HasValue)
             {
@@ -103,18 +107,28 @@ namespace NOMAD.MissionPlanner
                 "Select GUIDED in Mission Planner.", wait));
             string unknown = input.Connected ? " not received. Refresh the aircraft parameters in Mission Planner." :
                 " not received. Connect the aircraft in Mission Planner.";
-            items.Add(Parameter("PRX1_TYPE", input.ProximityType, value => value == 2,
-                "2: MAVLink proximity data from NOMAD",
-                "Avoidance needs PRX1_TYPE = 2 (proximity from MAVLink). Set it in the Mission Planner " +
-                "parameter page.", unknown));
-            items.Add(Parameter("AVOID_ENABLE", input.AvoidEnable, value => ((int)value & 2) != 0,
-                "bit 1 (2): avoid with proximity data", "Avoidance needs AVOID_ENABLE to include proximity " +
-                "(bit 1, value 2). Set it in the Mission Planner parameter page.", unknown));
+            // The stop rule assumes ArduCopter flies the last setpoint for GUID_TIMEOUT and then stops.
             items.Add(Parameter("GUID_TIMEOUT", input.GuidedTimeout,
                 value => value >= MinimumGuidedTimeout && value <= MaximumGuidedTimeout, "0.1 s to 30 s; set 0.5 s",
-                "Fly follow needs GUID_TIMEOUT from 0.1 s to 30 s. Set 0.5 in the Mission Planner parameter page.",
-                unknown));
-            if (input.GoTo) { items.Add(AvoidMargin(input.AvoidMargin)); }
+                "Fly follow needs GUID_TIMEOUT from 0.1 s to 30 s: it is the backstop that stops the aircraft when " +
+                "NOMAD or the link stops. Set 0.5 in the Mission Planner parameter page.", unknown));
+            items.Add(new PreflightItem("Obstacle avoidance", "NOMAD planner only", "no other avoidance on NOMAD's " +
+                "commands", PreflightState.Warn, Division));
+            items.Add(Advice("PRX1_TYPE", input.ProximityType, value => value == 2, "2: MAVLink proximity data from NOMAD",
+                "ArduPilot brakes for NOMAD's obstacle points when you fly manually only with PRX1_TYPE = 2 (proximity " +
+                "from MAVLink). Set it in the Mission Planner parameter page."));
+            items.Add(Advice("AVOID_ENABLE", input.AvoidEnable, value => ((int)value & 2) != 0, "bit 1 (2): avoid with proximity data",
+                "ArduPilot brakes for NOMAD's obstacle points when you fly manually only when AVOID_ENABLE includes " +
+                "proximity (bit 1, value 2). Set it in the Mission Planner parameter page."));
+            if (input.OtherProximity != null)
+            {
+                string margin = input.AvoidMargin.HasValue ?
+                    input.AvoidMargin.Value.ToString("0.#", CultureInfo.InvariantCulture) + " m" : "AVOID_MARGIN";
+                items.Add(new PreflightItem("Other proximity sensor", input.OtherProximity, "none (PRX*_TYPE 0 or 2)",
+                    PreflightState.Warn, "ArduPilot has a proximity sensor that NOMAD does not control (" +
+                    input.OtherProximity + "). It also brakes at its own margin (" + margin + ") during NOMAD's " +
+                    "commands: narrow gaps will hold."));
+            }
             return items;
         }
 
@@ -130,22 +144,14 @@ namespace NOMAD.MissionPlanner
             "FLOWHOLD", "FOLLOW", "ZIGZAG", "SYSTEMID", "AUTOROTATE", "AUTO_RTL", "TURTLE",
         };
 
-        // ArduPilot simple avoidance stops a velocity setpoint AVOID_MARGIN from each obstacle, before the planner's
-        // 1 m clearance. A warning, not a refusal: the aircraft then holds in a gap that the planner can pass.
-        private static PreflightItem AvoidMargin(double? margin)
+        // A parameter that protects flight NOMAD does not command: a warning, never a refusal.
+        private static PreflightItem Advice(string name, double? value, System.Func<double, bool> pass, string required,
+            string fix)
         {
-            string name = "AVOID_MARGIN" + GoToMark, required = "1.5 m or less for forest gaps";
-            if (!margin.HasValue || double.IsNaN(margin.Value))
-            {
-                return new PreflightItem(name, "not received", required, PreflightState.Warn,
-                    "AVOID_MARGIN not received: ArduPilot may stop before gaps that the planner can pass.");
-            }
-            string current = margin.Value.ToString("0.#", CultureInfo.InvariantCulture);
-            if (margin.Value <= GapMargin) { return new PreflightItem(name, current, required, PreflightState.Pass, ""); }
-            return new PreflightItem(name, current, required, PreflightState.Warn, "ArduPilot stops " + current +
-                " m from obstacles: forest gaps up to " + (2 * margin.Value).ToString("0.#",
-                CultureInfo.InvariantCulture) + " m wide can hold. In SITL at 2 m, its move back from obstacles " +
-                "(AVOID_BACKUP_SPD above 0) also pushed the aircraft into trunks. NOMAD does not change them.");
+            if (!value.HasValue) { return new PreflightItem(name, "not received", required, PreflightState.Warn, fix); }
+            bool good = !double.IsNaN(value.Value) && pass(value.Value);
+            return new PreflightItem(name, value.Value.ToString("0.###", CultureInfo.InvariantCulture), required,
+                good ? PreflightState.Pass : PreflightState.Warn, fix);
         }
 
         // The fix of the first item that does not pass; null when all pass. A warning never refuses.
@@ -164,8 +170,8 @@ namespace NOMAD.MissionPlanner
             string every = seconds.Value.ToString("0.00", CultureInfo.InvariantCulture);
             return new PreflightItem("Depth scan rate", "every " + every + " s", required,
                 seconds.Value <= MaximumDepthScanSeconds ? PreflightState.Pass : PreflightState.Fail,
-                (goTo ? "Fly to here" : "Fly follow") + " needs a depth scan every " + MaximumDepthScanSeconds.ToString("0.00",
-                CultureInfo.InvariantCulture) + " s or less. Depth scans every " + every + " s. Wait if Depth " +
+                (goTo ? "Fly to here" : "Fly follow") + " needs a depth scan every " +
+                MaximumDepthScanSeconds.ToString("0.00", CultureInfo.InvariantCulture) + " s or less. Depth scans every " + every + " s. Wait if Depth " +
                 "has just started. CPU depth is too slow: use a computer with an NVIDIA GPU.");
         }
 

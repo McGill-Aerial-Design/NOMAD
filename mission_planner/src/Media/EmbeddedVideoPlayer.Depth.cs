@@ -336,7 +336,7 @@ namespace NOMAD.MissionPlanner
         }
 
         private const string DepthHelp = "Estimate obstacle distances from this camera with the built-in depth model " +
-            "and send them to ArduPilot proximity.";
+            "and send them to ArduPilot proximity while NOMAD does not command the aircraft.";
         private const string FlyFollowHelp = "Fly the aircraft to keep the standoff from the gimbal-tracked ground " +
             "target. Arm and select GUIDED in Mission Planner first; any mode change or loss stops it.";
         private const string GoToHelp = "NOMAD flies the aircraft to the map point around mapped obstacles in the " +
@@ -361,10 +361,11 @@ namespace NOMAD.MissionPlanner
             if (scanning)
             {
                 // Read-only: NOMAD never writes these parameters.
-                string avoidance = TargetFollowController.AvoidanceRefusal(OutputController.CaptureTarget(_aircraft));
-                depth += "\n" + (avoidance != null ? avoidance + " See the Fly follow preflight (the mark beside " +
-                    "Fly follow)." : "ArduPilot avoidance uses this scan in Loiter and on Guided velocity commands. " +
-                    "Guided \"Fly to here\" also needs OA_TYPE = 1 and GUID_OPTIONS bit 6 (64).");
+                string avoidance = TargetFollowController.AvoidanceAdvice(OutputController.CaptureTarget(_aircraft));
+                depth += "\n" + (PlannerCommands ? PlannerAvoids + ": ArduPilot gets no points now." :
+                    avoidance != null ? avoidance + " See the Fly follow preflight (the mark beside Fly follow)." :
+                    "ArduPilot avoidance uses these points in Loiter and on Guided commands that NOMAD does not send. " +
+                    "Guided \"Fly to here\" of Mission Planner also needs OA_TYPE = 1 and GUID_OPTIONS bit 6 (64).");
             }
             VideoControls.DepthButton.ToolTip = depth == null ? DepthHelp : depth + "\n\n" + DepthHelp;
             AutomationProperties.SetName(VideoControls.DepthButton, VideoControls.DepthCaption.Text);
@@ -378,8 +379,9 @@ namespace NOMAD.MissionPlanner
             string follow = _goToLast ? _goTo?.Status : _flightFollow?.Status;
             VideoControls.FlyFollowCaption.Text = goingTo ? "Stop fly to here" : following ? "Stop fly follow" : "Fly follow";
             VideoControls.FlyFollowButton.Foreground = following ? WpfTheme.Info : WpfTheme.Text;
-            VideoControls.FlyFollowButton.ToolTip = goingTo ? GoToBadge(follow) + "\n\n" + GoToHelp :
-                following ? FlyFollowText(follow) + "\n\n" + FlyFollowHelp : FlyFollowTip();
+            VideoControls.FlyFollowButton.ToolTip = goingTo ? GoToBadge(follow) + "\n" + PlannerBadge + "\n\n" +
+                GoToHelp : following ? FlyFollowText(follow) + "\n" + PlannerBadge + "\n\n" + FlyFollowHelp :
+                FlyFollowTip();
             AutomationProperties.SetName(VideoControls.FlyFollowButton, VideoControls.FlyFollowCaption.Text);
             // A failed depth model and every follow hold or stop are warnings; normal following is not.
             if (!depthOn && depth != null && depth.StartsWith("Depth off", StringComparison.Ordinal)) { return depth; }

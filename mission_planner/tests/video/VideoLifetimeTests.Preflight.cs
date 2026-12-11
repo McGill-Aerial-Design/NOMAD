@@ -29,21 +29,30 @@ internal static partial class VideoLifetimeTests
         Check(item.State == state, name + " is " + item.State + ", not " + state + " (current " + item.Current + ")");
         Check(!string.IsNullOrWhiteSpace(item.Fix) && !string.IsNullOrWhiteSpace(item.Required) &&
             !string.IsNullOrWhiteSpace(item.Current), name + " row has an empty field");
-        if (state != PreflightState.Pass)
+        if (state == PreflightState.Fail || state == PreflightState.Unknown)
         {
-            Check(FollowPreflight.Refusal(items) == items.First(row => row.State != PreflightState.Pass).Fix,
-                "The refusal is not the first failing item's fix for " + name);
+            Check(FollowPreflight.Refusal(items) == items.First(row => row.State == PreflightState.Fail ||
+                row.State == PreflightState.Unknown).Fix, "The refusal is not the first failing item's fix for " + name);
         }
+        if (state == PreflightState.Warn)
+        { Check(FollowPreflight.Refusal(items) == null, "The advice item " + name + " refused the start: " + item.Fix); }
     }
 
+    private static string PreflightMarkFor(PreflightState state) => state == PreflightState.Pass ? "\u2713" :
+        state == PreflightState.Fail ? "\u2717" : state == PreflightState.Warn ? "!" : "?";
+
     // Every preflight item passes, fails and (heartbeat and parameters) waits; GUID_TIMEOUT boundaries; the start
-    // refusal is the first failing item, and a parameter not received is Unknown, not Fail.
+    // refusal is the first failing item, and a parameter not received is Unknown, not Fail. The proximity parameters
+    // and another proximity sensor only advise: NOMAD's planner is the only avoidance on its own commands.
     private static void FollowPreflightItems()
     {
         var ready = FollowPreflight.Check(ReadyPreflight());
-        Check(ready.Count == 11 && ready.All(row => row.State == PreflightState.Pass) &&
-            FollowPreflight.Refusal(ready) == null, "A ready aircraft must pass all eleven items: " +
-            string.Join("; ", ready.Select(row => row.Name + " " + row.State)));
+        Check(ready.Count == 12 && ready.All(row => row.State == PreflightState.Pass ||
+            row.Name == "Obstacle avoidance" && row.State == PreflightState.Warn && row.Fix == FollowPreflight.Division) &&
+            FollowPreflight.Refusal(ready) == null, "A ready aircraft must pass eleven items and state the avoidance " +
+            "division: " + string.Join("; ", ready.Select(row => row.Name + " " + row.State)));
+        Check(FollowPreflight.Division == "During fly follow and fly to here, NOMAD's planner is the only obstacle " +
+            "avoidance. ArduPilot avoidance acts when NOMAD does not command.", "The division text changed");
         ExpectPreflight(input => input.Tracking = false, "Gimbal tracking", PreflightState.Fail);
         ExpectPreflight(input => input.Calibrated = false, "Camera calibration", PreflightState.Fail);
         ExpectPreflight(input => input.DepthOn = false, "Depth", PreflightState.Fail);
@@ -71,12 +80,23 @@ internal static partial class VideoLifetimeTests
         ExpectPreflight(input => input.ArduCopter = false, "Vehicle", PreflightState.Fail);
         ExpectPreflight(input => input.Armed = false, "Armed", PreflightState.Fail);
         ExpectPreflight(input => input.Mode = 5, "Flight mode", PreflightState.Fail);
-        ExpectPreflight(input => input.ProximityType = 0, "PRX1_TYPE", PreflightState.Fail);
-        ExpectPreflight(input => input.ProximityType = null, "PRX1_TYPE", PreflightState.Unknown);
-        ExpectPreflight(input => input.AvoidEnable = 1, "AVOID_ENABLE", PreflightState.Fail);
+        ExpectPreflight(input => input.ProximityType = 0, "PRX1_TYPE", PreflightState.Warn);
+        ExpectPreflight(input => input.ProximityType = null, "PRX1_TYPE", PreflightState.Warn);
+        ExpectPreflight(input => input.AvoidEnable = 1, "AVOID_ENABLE", PreflightState.Warn);
         ExpectPreflight(input => input.AvoidEnable = 2, "AVOID_ENABLE", PreflightState.Pass);
-        ExpectPreflight(input => input.AvoidEnable = double.NaN, "AVOID_ENABLE", PreflightState.Fail);
-        ExpectPreflight(input => input.AvoidEnable = null, "AVOID_ENABLE", PreflightState.Unknown);
+        ExpectPreflight(input => input.AvoidEnable = double.NaN, "AVOID_ENABLE", PreflightState.Warn);
+        ExpectPreflight(input => input.AvoidEnable = null, "AVOID_ENABLE", PreflightState.Warn);
+        Check(PreflightRow(ReadyPreflight(), "PRX1_TYPE").Fix.StartsWith("ArduPilot brakes for NOMAD's obstacle points " +
+            "when you fly manually", StringComparison.Ordinal), "The PRX1_TYPE advice must say what it protects");
+        Check(FollowPreflight.Check(ReadyPreflight()).All(row => row.Name != "Other proximity sensor"),
+            "Without another proximity sensor there is no such row");
+        ExpectPreflight(input => { input.OtherProximity = "PRX2_TYPE = 5"; input.AvoidMargin = 5; },
+            "Other proximity sensor", PreflightState.Warn);
+        var other = ReadyPreflight();
+        other.OtherProximity = "PRX2_TYPE = 5"; other.AvoidMargin = 5;
+        Check(PreflightRow(other, "Other proximity sensor").Fix == "ArduPilot has a proximity sensor that NOMAD does " +
+            "not control (PRX2_TYPE = 5). It also brakes at its own margin (5 m) during NOMAD's commands: narrow " +
+            "gaps will hold.", "The other proximity warning: " + PreflightRow(other, "Other proximity sensor").Fix);
         ExpectPreflight(input => input.GuidedTimeout = null, "GUID_TIMEOUT", PreflightState.Unknown);
         foreach (var (seconds, state) in new[] { (.1, PreflightState.Pass), (30.0, PreflightState.Pass),
             (.09, PreflightState.Fail), (30.1, PreflightState.Fail), (double.NaN, PreflightState.Fail),
@@ -97,15 +117,22 @@ internal static partial class VideoLifetimeTests
         {
             var follow = new TargetFollowController(peer.Config) { Map = new ObstacleMemory() };
             string none = follow.Start();
-            Check(none == "PRX1_TYPE not received. Refresh the aircraft parameters in Mission Planner.",
+            Check(none == "GUID_TIMEOUT not received. Refresh the aircraft parameters in Mission Planner.",
                 "Without parameters the start refusal was: " + none);
-            foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .05) })
+            foreach (var (name, value) in new[] { ("PRX1_TYPE", 0.0), ("AVOID_ENABLE", 0.0), ("GUID_TIMEOUT", .05),
+                ("PRX2_TYPE", 5.0), ("PRX3_TYPE", 2.0) })
             { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32, null); }
             var target = OutputController.CaptureTarget(peer.Config);
             string refusal = follow.Start();
             Check(!follow.Active && refusal == FollowPreflight.Refusal(TargetFollowController.Preflight(target)) &&
-                refusal.StartsWith("Fly follow needs GUID_TIMEOUT from 0.1 s to 30 s.", StringComparison.Ordinal),
-                "GUID_TIMEOUT 0.05 s must refuse with the first failing item: " + refusal);
+                refusal.StartsWith("Fly follow needs GUID_TIMEOUT from 0.1 s to 30 s: it is the backstop",
+                StringComparison.Ordinal), "GUID_TIMEOUT 0.05 s must refuse with the first failing item: " + refusal);
+            var items = TargetFollowController.Preflight(target);
+            Check(items.Single(row => row.Name == "Other proximity sensor").Current == "PRX2_TYPE = 5" &&
+                items.Single(row => row.Name == "PRX1_TYPE").State == PreflightState.Warn &&
+                TargetFollowController.AvoidanceAdvice(target) == items.Single(row => row.Name == "PRX1_TYPE").Fix,
+                "The aircraft's other proximity sensor or the advice is wrong: " +
+                string.Join("; ", items.Select(row => row.Name + " " + row.State + " " + row.Current)));
         }
     }
 
@@ -123,7 +150,7 @@ internal static partial class VideoLifetimeTests
             ("all-pass", ReadyPreflight(), "Ready", "\u2713"),
             ("one-fail", oneFail, "Blocked: Select GUIDED in Mission Planner.", "\u2717"),
             ("not-received", notReceived,
-                "Blocked: PRX1_TYPE not received. Refresh the aircraft parameters in Mission Planner.", "?"),
+                "Blocked: GUID_TIMEOUT not received. Refresh the aircraft parameters in Mission Planner.", "?"),
         })
         {
             var controls = new VideoToolbarView();
@@ -140,8 +167,7 @@ internal static partial class VideoLifetimeTests
                 var row = cells.First(cell => cell.Text == item.Name);
                 var marked = cells.First(cell => System.Windows.Controls.Grid.GetRow(cell) ==
                     System.Windows.Controls.Grid.GetRow(row) && System.Windows.Controls.Grid.GetColumn(cell) == 0);
-                string expected = item.State == PreflightState.Pass ? "\u2713" :
-                    item.State == PreflightState.Fail ? "\u2717" : "?";
+                string expected = PreflightMarkFor(item.State);
                 Check(marked.Text == expected, name + ": " + item.Name + " mark " + marked.Text);
                 Check(cells.Any(cell => cell.Text == item.Fix) == (item.State != PreflightState.Pass),
                     name + ": " + item.Name + " fix shown only when it does not pass");

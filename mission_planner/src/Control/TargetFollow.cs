@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using MissionPlanner;
 
@@ -357,10 +358,11 @@ namespace NOMAD.MissionPlanner
             return null;
         }
 
-        // ArduPilot must use NOMAD's obstacle data: proximity from MAVLink, and avoidance that includes proximity.
-        // Then its simple avoidance also acts in Loiter and on GUIDED velocity, without NOMAD commands.
-        internal static string AvoidanceRefusal(OutputController.NativeTarget target) => FollowPreflight.Refusal(
-            Preflight(target).Where(item => item.Name == "PRX1_TYPE" || item.Name == "AVOID_ENABLE"));
+        // ArduPilot uses NOMAD's obstacle points in flight NOMAD does not command (Loiter, Mission Planner commands)
+        // only with proximity from MAVLink and avoidance that includes proximity. The first advice; null when both pass.
+        internal static string AvoidanceAdvice(OutputController.NativeTarget target) => Preflight(target)
+            .FirstOrDefault(item => (item.Name == "PRX1_TYPE" || item.Name == "AVOID_ENABLE") &&
+                item.State != PreflightState.Pass)?.Fix;
 
         // The fly follow preflight from this aircraft's heartbeat and parameters (read-only), plus the video states
         // when given. The stop rule needs GUID_TIMEOUT: how long ArduCopter flies a setpoint when no other comes.
@@ -386,6 +388,10 @@ namespace NOMAD.MissionPlanner
                 parameters != null && parameters.ContainsKey(name) ? parameters[name].Value : (double?)null;
             input.ProximityType = Read("PRX1_TYPE"); input.AvoidEnable = Read("AVOID_ENABLE");
             input.GuidedTimeout = Read("GUID_TIMEOUT"); input.AvoidMargin = Read("AVOID_MARGIN");
+            input.OtherProximity = string.Join(", ", new[] { 1, 2, 3, 4 }.Select(index => "PRX" + index + "_TYPE")
+                .Where(name => Read(name) is double type && type != 0 && type != 2)
+                .Select(name => name + " = " + Read(name).Value.ToString("0", CultureInfo.InvariantCulture)));
+            if (input.OtherProximity.Length == 0) { input.OtherProximity = null; }
             return FollowPreflight.Check(input);
         }
 
