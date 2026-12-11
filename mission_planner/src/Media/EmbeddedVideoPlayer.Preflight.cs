@@ -79,7 +79,8 @@ namespace NOMAD.MissionPlanner
             { AddPreflightCell(rows, header, column, title, WpfTheme.SecondaryText).FontWeight = FontWeights.SemiBold; }
             foreach (var item in items)
             {
-                if (item.State != PreflightState.Pass && first == null) { first = item; }
+                bool blocks = item.State == PreflightState.Fail || item.State == PreflightState.Unknown;
+                if (blocks && first == null) { first = item; }
                 if (item.State == PreflightState.Fail) { unknownOnly = false; }
                 int row = AddPreflightRow(rows);
                 AddPreflightCell(rows, row, 0, Mark(item.State), Brush(item.State)).FontWeight = FontWeights.Bold;
@@ -117,10 +118,11 @@ namespace NOMAD.MissionPlanner
         }
 
         private static string Mark(PreflightState state) =>
-            state == PreflightState.Pass ? "✓" : state == PreflightState.Fail ? "✗" : "?";
+            state == PreflightState.Pass ? "✓" : state == PreflightState.Fail ? "✗" :
+            state == PreflightState.Warn ? "!" : "?";
 
         private static System.Windows.Media.Brush Brush(PreflightState state) =>
             state == PreflightState.Pass ? WpfTheme.Success : state == PreflightState.Fail ? WpfTheme.Error :
-            WpfTheme.SecondaryText;
+            state == PreflightState.Warn ? WpfTheme.Warning : WpfTheme.SecondaryText;
     }
 }

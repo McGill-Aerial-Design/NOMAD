@@ -48,12 +48,13 @@ Partial files divide one owner; they are not separate services or new extension 
 ## Core boundary
 
 The core set is the plugin logic that has no host, UI or platform dependency.
-The core set has 15 files and 1,616 lines, about 6% of the plugin C# source.
+The core set has 16 files and 1,827 lines, about 6% of the plugin C# source.
 These files are in the core set:
 
 - `Control/FollowPreflight.cs`
 - `Control/GimbalCommand.cs`
 - `Control/PathPlanner.cs`: the path planner and the stop rule.
+- `Control/PlannedGoTo.cs`: the NOMAD fly to here law.
 - `Control/TargetFollowLaw.cs`: the follow law and the target velocity estimate.
 - `Control/TerminationGesture.cs`
 - `Input/GimbalInputState.cs`

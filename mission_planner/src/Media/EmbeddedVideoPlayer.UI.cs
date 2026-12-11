@@ -93,15 +93,25 @@ namespace NOMAD.MissionPlanner
         private void PaintFollowBadge(VideoSurface surface, Media.DrawingContext graphics)
         {
             var frame = _displayFrame;
-            if (_flightFollow?.Active != true || frame == null) { return; }
-            string badge = FollowBadge(_flightFollow.Status);
+            bool goTo = _goTo?.Active == true;
+            if ((_flightFollow?.Active != true && !goTo) || frame == null) { return; }
+            string badge = goTo ? GoToBadge(_goTo.Status) : FollowBadge(_flightFollow.Status);
+            bool normal = goTo ? badge.StartsWith("GO TO: ", StringComparison.Ordinal) : badge == "FOLLOWING";
             var area = VideoGeometry.ImageRectangle(frame.Size, surface.Viewport);
-            DrawLabel(surface, graphics, badge, badge == "FOLLOWING" ? WpfTheme.Info : WpfTheme.Warning,
+            var plate = DrawLabel(surface, graphics, badge, normal ? WpfTheme.Info : WpfTheme.Warning,
                 area.X + area.Width / 2, area.Top + 8, .5, 0, area);
+            DrawLabel(surface, graphics, PlannerBadge, WpfTheme.Info, area.X + area.Width / 2, plate.Bottom + 2, .5, 0,
+                area);
         }
+
+        // While NOMAD's planner commands: who avoids obstacles (EmbeddedVideoPlayer.PlannerCommands).
+        internal const string PlannerAvoids = "NOMAD planner avoids";
+        internal const string PlannerBadge = PlannerAvoids + "; no points to ArduPilot";
 
         internal static string FollowBadge(string status) =>
             status.StartsWith("Following prediction", StringComparison.Ordinal) ? "PREDICTING" :
+            status.StartsWith("Follow starting: ", StringComparison.Ordinal) ?
+                "STARTING: " + status.Substring("Follow starting: ".Length) :
             status.StartsWith("Follow holding: ", StringComparison.Ordinal) ?
                 "HOLDING: " + status.Substring("Follow holding: ".Length).TrimEnd('.') :
             status.StartsWith("Holding position", StringComparison.Ordinal) ? "HOLDING: inside standoff" : "FOLLOWING";

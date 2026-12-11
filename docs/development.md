@@ -106,6 +106,24 @@ Set the trunk distance with `--trunk-m`.
 The `forest` case flies a GUIDED target through a seeded trunk corridor (`--seeds`). It sends true sectors,
 or the camera view with `--camera`. `--latency-ms` delays the sectors.
 `--points` sends levelled `OBSTACLE_DISTANCE_3D` points, as the plugin does, in place of sectors.
+`--plugin-points` sends points with the plugin rule: the nearest confirmed point in each 5-degree bin.
+With `--camera`, these points come only from the camera view, and the memory keeps them for 10 s.
+The forest cases also report the path length over the shortest path with the same clearance.
+They also count stops and course reversals.
+`--corridor-dir <folder>` reads each corridor from a JSON file in that folder.
+If the file is missing, the script writes it. Other tools can then fly the same corridor.
+`--results <file>` adds each forest result to the file as one JSON line.
+`scripts/simulation/follow_planner_sitl.py --driver "dotnet GotoDriver.dll"` flies the NOMAD planner to the same goal.
+Build the driver from `mission_planner/tests/goto` with the .NET 8 SDK. It runs on Linux and Windows.
+Set the corridor with `--case` and `--corridor-dir`, and the speed with `--speed`.
+The driver flies the NOMAD fly to here law, so the copter yaws to the course first.
+`--face 180` turns the copter in place before the go-to, so the goal starts behind it.
+`--plugin-points` sends ArduPilot the points of the camera view, 0.3 s late, so its simple avoidance acts.
+Use it with `--param AVOID_MARGIN=<metres>`. `--variant <name>` names the rows in `--results`.
+`--withhold` sends what the plugin sends: no proximity message while the go-to flies.
+With `--driver`, `--stall <s>` stops the setpoints at that time.
+`python scripts/simulation/planner_authority_sitl.py --sitl <arducopter> <case>` measures what ArduPilot does when
+NOMAD's points stop and start again. The cases are `silence`, `start`, `resume`, `pilot`, `loiter` and `stall`.
 `forest-open` adds 60 m of open ground and flies at `WP_SPD` 10 with the `OA_SPD_NEAR` limit. It needs the
 NOMAD-built SITL, because Mission Planner's SITL does not have that parameter.
 `forest-walled` puts walls beside the corridor and behind the start. BendyRuler does not pass it yet.

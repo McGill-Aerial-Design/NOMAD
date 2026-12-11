@@ -401,6 +401,8 @@ In Gazebo with SITL ArduPilot and the aircraft held 15° nose down, every object
 0.01 m of the aircraft height. Points without this height would be 1.5–5 m low at the 6–20 m trunk ranges.
 NOMAD sends a batch every 0.2 s. A scan can confirm a new obstacle that is nearer than the last point sent at its
 bearing. Then a batch goes at once, but not sooner than 0.1 s after the last such batch.
+While fly follow or fly to here runs, NOMAD sends no batch. See
+[Obstacle avoidance during NOMAD commands](#obstacle-avoidance-during-nomad-commands).
 A batch can be 72 messages of 40 bytes, up to 10 times each second (up to 29 kB/s).
 Use a network link to the aircraft, not a 57600 baud telemetry radio.
 The **Depth** tooltip shows the nearest confirmed obstacle and its bearing from the nose.
@@ -428,7 +430,7 @@ Limits:
 
 - The camera sees only its field of view. Sectors it does not see report no obstacle.
 - When the gimbal points down at a target, few obstacles at flight altitude are visible.
-- Video delay makes every distance late. ArduPilot discards proximity data after 0.5 s.
+- Video delay makes every distance late. ArduPilot marks proximity unhealthy 0.4 s to 0.5 s after the last data.
 - Sloped ground, water, glass, thin wires and sky reflections give wrong distances.
 - Confirmation delays a new obstacle by 0.1 s or more. At 30 frames per second, the fourth or fifth frame confirms it.
   In the video gate (fixture depth model, 30 FPS), the first point reached the MAVLink connection 110–145 ms after the
@@ -504,6 +506,8 @@ Each real airframe and camera mount needs its own mask. A mask from the simulato
 
 ### ArduPilot setup for obstacle data
 
+These parameters let ArduPilot brake for NOMAD's obstacle points when NOMAD does not command the aircraft:
+in LOITER, in other pilot modes and for Mission Planner commands. Fly follow and fly to here do not need them.
 Set these parameters in Mission Planner. Reboot after `PRX1_TYPE`.
 
 | Parameter | Value | Purpose |
@@ -519,7 +523,8 @@ Turn on **Depth** before you arm. On the ground, depth cannot scale, so NOMAD se
 that it keeps. Without a confirmed obstacle, or without the aircraft position, heading or attitude, the batch is one
 zero point. ArduPilot discards the point but counts it as data, so proximity stays healthy.
 
-NOMAD sends the obstacle data in every flight mode while **Depth** is on. NOMAD does not write the parameters.
+NOMAD sends the obstacle data in every flight mode while **Depth** is on, except while fly follow or fly to here
+runs. NOMAD does not write the parameters.
 While NOMAD scans, the **Depth** tooltip shows a missing or wrong parameter and points to the fly follow preflight.
 Otherwise it shows that ArduPilot avoidance uses the data.
 NOMAD sends the data only while the video runs with **Depth** on.
@@ -621,6 +626,80 @@ The same SITL compared other ArduPilot-owned ways to follow a target moving at 5
 | GUIDED position targets | Smooth, 5 m/s | Flies through it |
 | GUIDED position targets with `GUID_OPTIONS` 64 and `OA_TYPE` 1 (BendyRuler) | 0.06 m/s; each new target restarts the path | Goes around it |
 
+### Obstacle avoidance during NOMAD commands
+
+During fly follow and fly to here, NOMAD's planner is the only obstacle avoidance on NOMAD's setpoints.
+NOMAD sends ArduPilot no `OBSTACLE_DISTANCE_3D` then. A hold inside these commands counts too.
+NOMAD sends a zero-velocity setpoint for the hold. ArduCopter keeps it, and after `GUID_TIMEOUT` it stops and holds.
+Some holds end the command after 3 s (no target, no fresh obstacle scan). Others last until the cause clears or the
+operator stops: inside the standoff, no path in the camera view, or no clear turn.
+At the start, NOMAD stops the points and then waits 2.5 s after the last point before the first setpoint.
+It sends nothing in this time: no zero-velocity setpoint either. The status and the badge show
+"waiting N s for ArduPilot to clear NOMAD's points". This occurs at each start, also right after a stop.
+A stop in this time ends the command with its one zero-velocity setpoint, as any stop does.
+When the command stops for any reason, NOMAD sends the remembered points on the next video frame.
+ArduPilot avoidance then brakes for whatever follows: LOITER, a pilot mode or a Mission Planner command.
+NOMAD does not send "clear" data. ArduPilot gets true points or no points.
+
+The reason: in ArduCopter 4.7.3 SITL, the two avoidance systems together were worse than NOMAD's planner alone.
+With `AVOID_MARGIN` 5, ArduPilot held the aircraft at forest gaps (2 of 10 and 0 of 10 reached).
+With 2, its move back from obstacles pushed the aircraft into other trunks (6 and 7 runs with a collision).
+See [NOMAD fly to here](#nomad-fly-to-here) for the tables.
+
+The trade-off:
+
+- During NOMAD commands, ArduPilot does not brake for NOMAD's mapped obstacles.
+- The protections are the stop rule and the `GUID_TIMEOUT` hold. If NOMAD or the link stops, ArduCopter flies the
+  last setpoint for `GUID_TIMEOUT` and then stops.
+- Space that the camera has not seen and objects that Depth has not mapped are not covered.
+- A proximity sensor that NOMAD does not control (`PRX*_TYPE` not 0 or 2) still acts. ArduPilot then brakes at
+  `AVOID_MARGIN` during NOMAD commands, and narrow gaps hold. The preflight shows a warning.
+- Another MAVLink source of proximity data, for example a companion computer, also acts. The parameters do not
+  show it, so the preflight cannot warn. Do not use one with fly follow or fly to here.
+- There is no flight test on the actual aircraft. The results below are SITL results.
+
+The status shows the division. While NOMAD commands, a second badge line on the video and the **Fly follow**
+tooltip show "NOMAD planner avoids; no points to ArduPilot".
+
+ArduCopter 4.7.3 SITL (2026-12-11, `PRX1_TYPE` 2, `AVOID_ENABLE` 7, `AVOID_MARGIN` 5, `GUID_TIMEOUT` 0.5 s,
+`scripts/simulation/planner_authority_sitl.py`). A 1 m pole is 25 m north of the hover point:
+
+| Case | Result |
+|---|---|
+| Points stop in flight | Proximity health (`SYS_STATUS`) false after 0.41 s to 0.48 s. No `STATUSTEXT`, no mode change, no failsafe |
+| Points stop while avoidance holds a 3 m/s setpoint, no move back (`AVOID_BACKUP_SPD` 0) | The aircraft started to move 1.5 s after the last point and passed 0.3 m/s at 1.8 s |
+| The same, with the default move back from the pole (`AVOID_BACKUP_SPD` 0.75) | The move back at 0.8 m/s went on for 1.8 s after the last point. The aircraft moved forward 2.4 s after it |
+| Start 2.5 m from the pole with its points in ArduPilot, 3 m/s north-east, no wait | The aircraft moved after 0.70 s and reached 2.7 m/s after 3.1 s (1.8 s without the move back). Nearest pole surface 1.73 m |
+| The same with the 2.5 s wait (5 runs) | No move back. The aircraft moved 0.70 s after the first setpoint and reached 2.7 m/s after 1.71 s. Nearest pole surface 1.59 m |
+| Start right after NOMAD's stop hold (a zero-velocity setpoint), no wait (5 runs) | The aircraft moved back 1.41 m before the start and 1.67 m after the first setpoint |
+| The same with the 2.5 s wait (5 runs) | The move back of 1.66 m occurred in the wait. 0.03 m more after the first setpoint |
+| The 2.5 s wait with zero-velocity setpoints in it (3 runs) | The setpoints caused a move back of 1.03 m in the wait |
+| Land and disarm without points | `PreArm: PRX1: No Data`. Arming failed with `Arm: PRX1: No Data` until a batch came; the empty batch then armed |
+| Stop at 12 m from the pole, points again at once, LOITER with the stick forward | Proximity healthy 0.16 s after the first batch. The aircraft stopped 3.5 m before the pole surface |
+| The same with points all the time (reference) | Stopped 3.1 m before the pole surface |
+| The pilot selects LOITER, points again 1 s later (next heartbeat) | Stopped 2.6 m before the pole surface |
+
+Thus ArduPilot acts on the last points for about 1.5 s after they stop.
+Inside `AVOID_MARGIN`, it also moves the aircraft back from an obstacle at `AVOID_BACKUP_SPD` for up to 1.8 s.
+It does this only against a velocity setpoint, also a zero one. It does not do it in a GUIDED position hold.
+The stop rule does not model this move back, and the camera has not seen the space behind the aircraft.
+The 2.5 s wait at the start keeps this move back out of NOMAD's command. It covers the 1.8 s with 0.7 s of margin.
+After a NOMAD stop hold, ArduPilot can still move the aircraft back in the wait. That is ArduPilot avoidance on
+NOMAD's stop hold, before NOMAD commands motion.
+NOMAD sends again after a pilot mode change only when Mission Planner gets the next heartbeat, often 1 s later.
+With `PRX1_TYPE` 2, the aircraft cannot arm without NOMAD's data. NOMAD sends it while it does not command, so
+arming is as before: turn on **Depth** before you arm.
+
+Distance that the aircraft flew after NOMAD stopped sending setpoints, straight and level (SITL, measured):
+
+| Speed | `GUID_TIMEOUT` 0.5 s | `GUID_TIMEOUT` 3 s |
+|---|---|---|
+| 3 m/s | 4.6 m in 2.4 s | 12.1 m in 4.9 s |
+| 5 m/s | 9.7 m in 3.4 s | 22.2 m in 5.9 s |
+
+The stop rule's slowest response bounds each value. Calculated (speed × `GUID_TIMEOUT` plus the Slowest stop), it
+gives 5.9 m, 11.9 m, 13.4 m and 24.4 m.
+
 ### 3D map
 
 While **Depth** is on, NOMAD keeps two maps in east, north and up metres from HOME.
@@ -690,8 +769,17 @@ The mark to the right of **Fly follow** shows the preflight state before you sta
 
 Click the mark to open the **Fly follow preflight** card. It shows each check in this order:
 gimbal tracking, camera calibration, **Depth**, depth scan rate (one depth frame every 0.25 s or less),
-aircraft link, vehicle (ArduCopter), armed, flight mode (GUIDED),
-`PRX1_TYPE` (2), `AVOID_ENABLE` (bit 1, value 2) and `GUID_TIMEOUT` (0.1 s to 30 s; set 0.5 s).
+aircraft link, vehicle (ArduCopter), armed, flight mode (GUIDED) and `GUID_TIMEOUT` (0.1 s to 30 s; set 0.5 s).
+`GUID_TIMEOUT` is the backstop when NOMAD or the link stops.
+Then come warnings, marked ! (amber). A warning never blocks the start:
+
+- Obstacle avoidance: "During fly follow and fly to here, NOMAD's planner is the only obstacle avoidance.
+  ArduPilot avoidance acts when NOMAD does not command." This warning is always there.
+- `PRX1_TYPE` (2) and `AVOID_ENABLE` (bit 1, value 2), when not set: ArduPilot brakes for NOMAD's obstacle points
+  when you fly manually only with these values.
+- Other proximity sensor, when a `PRX*_TYPE` is not 0 or 2: ArduPilot also brakes at its own margin during NOMAD
+  commands, and narrow gaps will hold.
+
 Each row shows the current value (**Now**) and the required value (**Needs**). A row that does not pass shows its fix.
 The flight mode shows the ArduCopter mode name, for example LOITER.
 The card is never taller than half the video. If the rows do not fit, scroll the card.
@@ -748,7 +836,9 @@ The range is the nearer of the ground-ray range and the depth range at the centr
 The **Fly follow** tooltip shows both. A hold or a stop also shows its reason in the status bar.
 While fly follow is on, a badge at the top centre of the video shows its state.
 It is not in a corner, because propellers often show there. The badge shows:
-**FOLLOWING**, **PREDICTING** or **HOLDING:** and the reason. The **Stop fly follow** button is blue.
+**STARTING:** and the wait, **FOLLOWING**, **PREDICTING** or **HOLDING:** and the reason.
+The **Stop fly follow** button is blue.
+A second line under the badge shows "NOMAD planner avoids; no points to ArduPilot".
 The aircraft holds its altitude and turns to face the target. Bearing changes under 5° are ignored.
 The turn rate is 70% of **Settings → Video → Tracking rate**, and 30°/s at most.
 The first turn also starts from the aircraft heading at this rate.
@@ -761,7 +851,7 @@ It uses no target speed for the first 1.8 s after it finds the target.
 
 Fly follow supports ArduCopter only. It needs active gimbal tracking, a calibrated camera and fresh telemetry.
 It also needs **Depth** on with one depth frame every 0.25 s or less (an NVIDIA GPU; CPU depth is too slow),
-`PRX1_TYPE` = 2, `AVOID_ENABLE` with bit 1 (proximity) set and `GUID_TIMEOUT`.
+and `GUID_TIMEOUT`. While it runs, NOMAD sends ArduPilot no obstacle points.
 NOMAD sends motion only while the frame of the last obstacle scan is less than 1 s old. NOMAD counts the age from
 the capture time: the receipt time less the **Camera delay** of the video profile. The same applies to the 2 s age
 limit of a depth frame and the 0.5 s age limit of a tracking sample for fly follow.
@@ -781,10 +871,10 @@ See [How depth becomes obstacle distance](#how-depth-becomes-obstacle-distance).
 | The obstacle memory has no scan for this HOME and link (new HOME, reboot, new link or **Clear**) | Zero-velocity hold until the next scan. The planner and the stop rule need that scan |
 | No measured target for 3 s (4 s when following a prediction) | Fly follow stops. It sends one zero-velocity hold if the aircraft is still armed in GUIDED on the same link |
 | **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED on the same link. The status shows "zero-velocity setpoint sent" or "no command sent" |
-| A software fault in the fly follow update | Fly follow stops, with one zero-velocity hold under the same condition. The status bar and the log show the fault. Video, gimbal tracking, depth and the obstacle data to ArduPilot continue |
+| A software fault in the fly follow update | Fly follow stops, with one zero-velocity hold under the same condition. The status bar and the log show the fault. Video, gimbal tracking and depth continue, and NOMAD sends the obstacle points to ArduPilot again |
 | Gimbal tracking paused (target searching) | The gimbal holds. Fly follow predicts or holds as above, and resumes on the same verified target |
 | Pilot changes mode or disarms (seen at the next heartbeat), or the connection or aircraft changes | Fly follow stops and sends nothing |
-| No setpoint for 3 s (link loss) | ArduPilot's guided timeout stops the aircraft. In SITL at 5 m/s it flew 21.9 m before it stopped (`GUID_TIMEOUT` 3 s) |
+| No setpoint (NOMAD stalls or the link drops) | ArduPilot's guided timeout stops the aircraft. ArduPilot gets no obstacle points then, so it does not brake for obstacles. In SITL at 5 m/s it flew 9.7 m before it stopped (`GUID_TIMEOUT` 0.5 s; 22.2 m with 3 s) |
 
 The pilot can take control at any time with an RC mode change. The ground position is an estimate.
 It assumes flat ground at the ground-prediction height and the camera delay in the profile.
@@ -912,8 +1002,10 @@ apart. The margins (Fastest, Slowest) protect against a different aircraft in it
 Limits: the benchmark and SITL do not model wind, pose error, sloped ground, thin wires, moving obstacles or
 space outside the camera view. The stop rule checks only mapped obstacle points. Flight tests on the actual
 aircraft must qualify the result.
-ArduPilot simple avoidance (`AVOID_MARGIN`, 5 m in `scenarios/follow-avoidance.parm`) still acts on each command.
-ArduCopter SITL (2026-12-10, `AVOID_BEHAVE` 1, `AVOID_ACCEL_MAX` 1.5) measured this with a straight GUIDED
+ArduPilot simple avoidance (`AVOID_MARGIN`, 5 m in `scenarios/follow-avoidance.parm`) acts on a GUIDED velocity
+when it has obstacle points. NOMAD therefore sends none during fly follow and fly to here (see
+[Obstacle avoidance during NOMAD commands](#obstacle-avoidance-during-nomad-commands)).
+ArduCopter SITL (2026-12-10, `AVOID_BEHAVE` 1, `AVOID_ACCEL_MAX` 1.5) measured its effect with a straight GUIDED
 velocity setpoint north for 25 s. Trunks (0.3 m radius) are 25 m north: two with a 3 m or 4 m gap on the line,
 or one on the line. NOMAD-shaped `OBSTACLE_DISTANCE_3D` points give the same result as 5° sectors.
 Each cell shows whether the aircraft went through the gap or stopped, and the nearest trunk surface:
@@ -930,8 +1022,117 @@ Each cell shows whether the aircraft went through the gap or stopped, and the ne
 ArduPilot stops about 2.3 m (3 m/s) to 3.3 m (5 m/s) past its margin. Thus no margin both lets the aircraft
 through a 3 m to 4 m gap and stops it before a trunk on its line. `AVOID_ACCEL_MAX` 0.5 or 0.75 and
 `AVOID_BEHAVE` 0 (slide) did not change this at `AVOID_MARGIN` 1 or 1.5: the trunk ahead was hit each time.
-With `AVOID_MARGIN` 4 or more, ArduPilot stops fly follow before forest gaps. With 2 or less, NOMAD's planner and its stop rule are the only protection from a
-trunk ahead. Flight tests on the actual aircraft must qualify the result.
+With `AVOID_MARGIN` 4 or more, ArduPilot stopped the aircraft before forest gaps. With 2 or less, it did not stop
+it before a trunk ahead. Flight tests on the actual aircraft must qualify the result.
+
+### NOMAD fly to here
+
+NOMAD fly to here flies the aircraft to a point on the Mission Planner map.
+It uses the fly follow planner and stop rule, so the path goes around mapped obstacles.
+It is a NOMAD command. It does not replace Mission Planner's own **Fly To Here**.
+For the operator steps, see [Operations](operations.md#nomad-fly-to-here).
+
+Start checks (the fly follow checks, with these changes):
+
+| Check | Requirement |
+|---|---|
+| Gimbal tracking (fly to here) | Off. Tracking steers the camera away from the course. |
+| **Depth** | On. |
+| Depth scan rate | One depth frame every 0.25 s or less, as for fly follow. |
+| Obstacle scan (fly to here) | A scan in the last 1 s. Fly where Depth sees the ground ahead. |
+| Aircraft link, vehicle, armed, flight mode | ArduCopter, armed, GUIDED. |
+| `GUID_TIMEOUT` | As for fly follow. |
+| Warnings | As for fly follow: the avoidance division, `PRX1_TYPE`, `AVOID_ENABLE` and another proximity sensor. |
+| Goal | 2 m to 300 m from the aircraft, and not within 1 m of a mapped obstacle point. |
+
+Fly follow and fly to here do not run at the same time. NOMAD refuses the second command.
+NOMAD sends GUIDED velocity setpoints at up to 10 Hz, at the fly follow speed limit (5 m/s).
+The speed is 0.5 times the distance to the goal, up to that limit.
+When the goal is outside the camera view, the aircraft first turns in place at the limited yaw rate.
+It moves only when the goal is inside the camera view less 5° on each side.
+In flight, the aircraft heading follows the planned course, so the camera looks where the aircraft goes.
+The planner, the stop rule, the holds and the `GUID_TIMEOUT` rollout are the same as for fly follow.
+Within 2 m of the goal, NOMAD sends one zero-velocity setpoint, and fly to here ends.
+These events also end it: **Stop fly to here**, a mode change, disarm, a link change, gimbal tracking, a closed
+**Video** page and a fault in its update.
+The status says "zero-velocity setpoint sent" only when NOMAD sent one.
+The badge at the top centre shows the state, for example "GO TO: starting, waiting 2.1 s for ArduPilot to clear
+NOMAD's points", "GO TO: 43 m" or "GO TO HOLDING:" and the reason.
+A second line shows "NOMAD planner avoids; no points to ArduPilot".
+The video shows the planned path and a "GO TO goal" label at the goal.
+
+While fly to here runs, NOMAD sends ArduPilot no obstacle points. Thus `AVOID_MARGIN` does not act on NOMAD's
+points then. The map item tooltip and the confirmation show the preflight warnings.
+
+ArduCopter 4.7.3 SITL (2026-12-11) flew fly to here on the forest corridors of
+`follow_avoidance_sitl.py` (seeds 1 to 10, 0.35 m vehicle radius, `GUID_TIMEOUT` 0.5 s).
+`follow_planner_sitl.py --driver` ran `GotoDriver`: the fly to here law, `PathPlanner` and the stop rule, with a
+synthetic camera (90°, 4 Hz, exact depth, 0.3 s late). It did not run the controller, the preflight or the
+MAVLink sender. The view limit and the yaw rate limit are copies of the fly follow ones.
+"Path" is the path length over the shortest path with 1 m clearance. Values are median / worst.
+In the "clear" rows, ArduPilot received clear sectors, so its avoidance did not act.
+In the "plugin feed" rows, ArduPilot received what NOMAD sends now (`--withhold`), with `AVOID_MARGIN` 5 and
+`AVOID_ENABLE` 7. It got the empty batch on the ground and in the climb and 2 s of camera-view points in the hover.
+It got no points while the go-to flew.
+
+| Corridor | Case | Reached | Runs with a collision | Nearest trunk | Time | Path | Stops |
+|---|---|---|---|---|---|---|---|
+| forest | plugin feed, 3 m/s | 10/10 | 0 | 1.14 / 0.69 m | 30 / 41 s | 1.04 / 1.17 | 0 / 4 |
+| forest | plugin feed, 5 m/s | 10/10 | 0 | 1.02 / 0.63 m | 25 / 31 s | 1.11 / 1.18 | 0 / 3 |
+| forest-walled | plugin feed, 3 m/s | 10/10 | 0 | 1.17 / 0.78 m | 30 / 35 s | 1.04 / 1.11 | 0 / 2 |
+| forest-walled | plugin feed, 5 m/s | 10/10 | 0 | 1.07 / 0.84 m | 23 / 26 s | 1.05 / 1.08 | 0 / 1 |
+| forest-open | plugin feed, 3 m/s | 10/10 | 0 | 1.16 / 0.89 m | 73 / 76 s | 1.04 / 1.05 | 0 / 1 |
+| forest-open | plugin feed, 5 m/s | 10/10 | 0 | 1.22 / 0.93 m | 45 / 48 s | 1.02 / 1.04 | 0 / 0 |
+| forest | plugin feed and the 2.5 s start wait, 3 m/s | 10/10 | 0 | 1.15 / 0.75 m | 33 / 40 s | 1.07 / 1.16 | 0 / 3 |
+| forest-walled | plugin feed and the 2.5 s start wait, 3 m/s | 9/10 | 0 | 1.14 / 0.97 m | 30 / 33 s | 1.04 / 1.08 | 0 / 1 |
+| forest | clear, same VM and day, 3 m/s | 10/10 | 0 | 1.17 / 0.79 m | 30 / 37 s | 1.05 / 1.13 | 0 / 1 |
+| forest | clear, same VM and day, 5 m/s | 10/10 | 0 | 1.09 / 0.65 m | 24 / 32 s | 1.14 / 1.21 | 0.5 / 3 |
+| forest | plugin feed, `AVOID_BACKUP_SPD` 0, 3 m/s | 10/10 | 0 | 1.20 / 0.78 m | 30 / 39 s | 1.04 / 1.15 | 0 / 2 |
+| forest | plugin feed, `AVOID_BACKUP_SPD` 0, 5 m/s | 10/10 | 0 | 0.99 / 0.79 m | 23 / 32 s | 1.05 / 1.19 | 0 / 3 |
+| forest | clear, 3 m/s | 10/10 | 0 | 1.15 / 0.91 m | 30 / 39 s | 1.05 / 1.15 | 0 / 1 |
+| forest | clear, 5 m/s | 10/10 | 0 | 1.12 / 0.83 m | 24 / 32 s | 1.06 / 1.18 | 0 / 2 |
+| forest | clear, goal behind, 3 m/s | 10/10 | 0 | 1.10 / 0.98 m | 50 / 62 s | 1.05 / 1.21 | 0 / 3 |
+| forest-walled | clear, 3 m/s | 10/10 | 0 | 1.20 / 0.94 m | 30 / 33 s | 1.04 / 1.11 | 0 / 1 |
+| forest-walled | clear, 5 m/s | 10/10 | 0 | 1.12 / 0.87 m | 24 / 25 s | 1.06 / 1.10 | 0 / 1 |
+| forest-walled | clear, goal behind, 3 m/s | 10/10 | 0 | 1.15 / 0.79 m | 50 / 53 s | 1.04 / 1.11 | 0 / 0 |
+| forest-open | clear, 3 m/s | 10/10 | 0 | 1.07 / 0.79 m | 73 / 77 s | 1.03 / 1.04 | 0 / 1 |
+| forest-open | clear, 5 m/s | 10/10 | 0 | 1.13 / 0.97 m | 46 / 49 s | 1.02 / 1.04 | 0 / 0 |
+
+"Goal behind": the copter first faced south. The time includes the turn in place (about 20 s at 7°/s).
+On the same corridors, BendyRuler "Fly to here" (`OA_TYPE` 1) collided in all 20 forest-walled runs
+(path 2.00 / 3.95) and took a path of 1.43 in the forest. Those runs sent ArduPilot the obstacle points with
+`AVOID_MARGIN` 5, as the plugin did before. The plugin feed rows are the present behaviour.
+In the start wait rows, the time includes the 2.5 s wait. Forest-walled seed 1 did not reach the goal:
+the planner found no path after 54 m and held until the 150 s limit, 1.26 m from the nearest trunk.
+Seed 1 then reached the goal in 3 more runs with the wait and in 2 runs without it, so this is run-to-run spread.
+The plugin feed rows match the clear rows within run-to-run spread. On the same VM and day, clear sectors gave a
+worst nearest trunk of 0.65 m at 5 m/s and up to 3 stops. Thus the lower worst values are not from the feed.
+
+Stall: in the forest-walled corridor, NOMAD stopped sending setpoints 3 s + 1.3 s × seed after the start, with the
+plugin feed. No run collided:
+
+| Speed | `GUID_TIMEOUT` 0.5 s: nearest trunk | `GUID_TIMEOUT` 3 s: nearest trunk |
+|---|---|---|
+| 3 m/s | 1.34 / 1.05 m | 1.30 / 0.96 m |
+| 5 m/s | 1.05 / 0.92 m | 1.24 / 1.11 m |
+
+Before this change, NOMAD sent ArduPilot the points during the go-to too. `--plugin-points` sent ArduPilot the
+camera-view points 0.3 s late, at 3 m/s:
+
+| `AVOID_MARGIN` | forest: reached, runs with a collision | forest-walled: reached, runs with a collision |
+|---|---|---|
+| 1 m | 10/10, 0 (stops 3 / 12) | 10/10, 2 (stops 4.5 / 6) |
+| 2 m | 6/10, 6 | 0/10, 7 |
+| 2 m, `AVOID_BACKUP_SPD` 0 | Not run | 0/10, 0 |
+| 5 m | 2/10, 0 | 0/10, 0 |
+
+At 2 m and 5 m, ArduPilot held the aircraft at gaps. At 2 m, the aircraft also hit trunks.
+With `AVOID_BACKUP_SPD` 0 (no move back from obstacles), no run collided. Thus the move back is the probable cause.
+NOMAD does not read `AVOID_BACKUP_SPD`.
+
+Limits: there is no flight test on the actual aircraft. NOMAD avoids mapped obstacle points only.
+It plans only inside the camera view. Space that the camera has not seen is unknown, not clear.
+A goal behind an unseen obstacle can make the aircraft hold.
 
 ## Media failure and recovery
 

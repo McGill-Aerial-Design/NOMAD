@@ -23,7 +23,8 @@ namespace NOMAD.MissionPlanner
 
         private void PaintPlannedPath(VideoSurface surface, Media.DrawingContext graphics)
         {
-            var route = _flightFollow?.Active == true ? _flightFollow.Route : null;
+            PaintGoToGoal(surface, graphics);
+            var route = _flightFollow?.Active == true ? _flightFollow.Route : _goTo?.Active == true ? _goTo.Route : null;
             var frame = _displayedVideoFrame;
             var camera = frame?.Fresh == true && frame.Motion?.IsCurrent == true ? frame.Motion.Camera : null;
             long now = Stopwatch.GetTimestamp();
@@ -39,6 +40,7 @@ namespace NOMAD.MissionPlanner
             }
             if (!DrawRoute(graphics, route, _map, now / (double)Stopwatch.Frequency, camera, _input, frame.Image.Size,
                 area) || route.EastNorth.Count > 0) { return; }
+            if (_goTo?.Active == true) { return; } // the badge says why fly to here yaws or holds
             DrawLabel(surface, graphics, "Fly follow: no path inside the camera view; holding", WpfTheme.Error,
                 area.X + area.Width / 2, area.Y + 36, .5, 0, area);
         }
