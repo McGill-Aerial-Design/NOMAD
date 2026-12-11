@@ -39,7 +39,7 @@ namespace NOMAD.MissionPlanner
                 (GoToCamera(out _, out _) == null ? "Fly to here needs a current camera pose." : null);
         }
 
-        // The go-to preflight warnings (AVOID_MARGIN) for the confirmation, one per line; empty when none.
+        // The go-to preflight warnings (the avoidance division, proximity advice) for the confirmation, one per line.
         internal string GoToWarnings() => _goTo == null ? "" : string.Join("\n", _goTo.Preflight(IsTracking,
             _session.DepthEnabled, ScanSecondsNow()).Where(item => item.State == PreflightState.Warn).Select(item => item.Fix));
 
