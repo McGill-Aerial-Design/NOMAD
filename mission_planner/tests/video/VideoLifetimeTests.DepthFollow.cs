@@ -402,6 +402,41 @@ internal static partial class VideoLifetimeTests
             "A fixed-yaw gimbal must only tilt");
     }
 
+    // Fly follow with a fresh obstacle scan time but an obstacle memory with no frame for this HOME and link (no scan
+    // yet, Clear or a new HOME): the planner and the stop rule cannot run, so the aircraft must hold.
+    private static void FollowHoldsWithoutMapFrame()
+    {
+        using (var peer = new TrackingPeer())
+        {
+            foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .5) })
+            { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32, null); }
+            var setpoints = new System.Collections.Concurrent.ConcurrentQueue<(float North, float East)>();
+            peer.Observer = (packet, ticks) =>
+            {
+                if (packet.msgid != (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_LOCAL_NED) { return; }
+                var setpoint = packet.ToStructure<MAVLink.mavlink_set_position_target_local_ned_t>();
+                setpoints.Enqueue((setpoint.vx, setpoint.vy));
+            };
+            var follow = new TargetFollowController(peer.Config) { Map = new ObstacleMemory() };
+            string refusal = follow.Start();
+            Check(refusal == null, "Fly follow did not start: " + refusal);
+            peer.MotionPosition(45, 0, 150, 100); peer.Pump(100);
+            follow.ObstacleTicks = Stopwatch.GetTimestamp();
+            // 50 m up, looking north and 30 degrees down: the box bottom lands on the ground about 50 m ahead.
+            var camera = new GroundCameraEstimate(new object(), 45, 0, 150, 100, -30, 0, 0, Stopwatch.GetTimestamp(),
+                "test", 0, 45, 0);
+            var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
+            follow.Update(true, 0, calibration, new Size(640, 480), new PointF(320, 400), camera);
+            peer.Until(() => setpoints.Count > 0, "a setpoint after the follow update");
+            peer.Pump(100);
+            Check(follow.Active && setpoints.All(value => value.North == 0 && value.East == 0) &&
+                follow.Status.StartsWith("Follow holding"), "Without a map frame the follow velocity went out: " +
+                string.Join("; ", setpoints.Select(value => value.North + " N " + value.East + " E")) + "; " +
+                follow.Status);
+            follow.Stop("test end");
+        }
+    }
+
     private static void TargetFollowGeometry()
     {
         double north100 = 45 + 100 / 6378137.0 * 180 / Math.PI;

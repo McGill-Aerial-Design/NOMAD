@@ -668,6 +668,7 @@ See [How depth becomes obstacle distance](#how-depth-becomes-obstacle-distance).
 | Moving target (1 m/s or more) unverified or hidden, for up to 4 s and 25 m, with a current sample | Follows the predicted position: last position plus last velocity. All other checks stay. The status bar shows "Following prediction" |
 | Slow target unverified, sample older than 0.5 s, projection invalid, or a prediction stopped by its 25 m limit | One zero-velocity hold at once, then no setpoints. ArduCopter acts on a setpoint about 0.5 s later, so the next fresh command replaces a short hold |
 | No obstacle scan for 1 s (Depth off, no level ground or no pose) | Zero-velocity hold; stops after 3 s without a target measurement |
+| The obstacle memory has no scan for this HOME and link (new HOME, reboot, new link or **Clear**) | Zero-velocity hold until the next scan. The planner and the stop rule need that scan |
 | No measured target for 3 s (4 s when following a prediction) | Fly follow stops after one zero-velocity hold |
 | **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED |
 | Gimbal tracking paused (target searching) | The gimbal holds. Fly follow predicts or holds as above, and resumes on the same verified target |

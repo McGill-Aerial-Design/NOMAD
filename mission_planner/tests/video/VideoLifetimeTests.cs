@@ -76,6 +76,7 @@ internal static partial class VideoLifetimeTests
             Run("ground anchor geometry, dateline, mirrored rays and invalidation", GroundProjectionGeometry);
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);
+            Run("fly follow holds while the obstacle memory has no frame for the aircraft", FollowHoldsWithoutMapFrame);
             Run("airframe mask body frame, propellers in nose-down flight and scan", AirframeMaskGeometry);
             Run("airframe mask pointing sectors", AirframeSectors);
             Run("obstacle memory confirmation, expiry, points, PLY and integration time", ObstacleMemoryConfirmation);

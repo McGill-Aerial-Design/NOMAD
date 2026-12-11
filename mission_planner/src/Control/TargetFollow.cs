@@ -318,29 +318,34 @@ namespace NOMAD.MissionPlanner
 
             double halfView = calibration.HorizontalFovDeg / 2 - ViewMarginDegrees;
             TargetFollowLaw.LimitToView(north, east, camera.HeadingDegrees, halfView, out north, out east);
-            string steering = "";
-            if (Map != null && Map.TryLocal(camera.Epoch, camera.Latitude, camera.Longitude,
+            // Without the memory's frame (no scan since HOME, reboot, link change or Clear) neither the planner nor
+            // the stop rule can run: hold, never the unchecked follow velocity.
+            if (Map == null || !Map.TryLocal(camera.Epoch, camera.Latitude, camera.Longitude,
                 camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters, out double mapEast, out double mapNorth,
                 out double mapUp))
             {
-                var near = Map.Near(mapEast, mapNorth, mapUp, PathPlanner.RadiusMeters + PathPlanner.ComfortMeters,
-                    DepthObstacles.BelowClearanceMeters, Seconds(now));
-                // The path leads to the standoff point on the line of sight to the target.
-                GroundProjection.Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
-                    out double goalNorth, out double goalEast);
-                double along = Math.Max(0, range - StandoffMeters) / Math.Max(range, 1e-6);
-                Accelerate(velocityNorth, velocityEast, velocityMilliseconds);
-                var motion = new AircraftMotion(velocityNorth, velocityEast, _accelerationNorth, _accelerationEast,
-                    _sent.Select(sent => new[] { Seconds(now - sent.Ticks), sent.North, sent.East }).ToList(),
-                    _guidedTimeout, positionAge);
-                bool planned = PathPlanner.Plan(north, east, goalNorth * along, goalEast * along, motion, near,
-                    camera.HeadingDegrees, halfView, out north, out east, out var path);
-                Route = new FollowRoute(camera.Epoch, mapEast, mapNorth, path, now);
-                if (!planned) { steering = " (no path inside the camera view; holding)"; }
-                else if (north * north + east * east < .0025)
-                { steering = " (holding until the aircraft can turn clear of a mapped obstacle)"; }
-                else if (path.Count > 2) { steering = " (path around " + near.Count + " mapped obstacle cells)"; }
+                Send(target, 0, 0, null); _holding = true;
+                Status = "Follow holding: the obstacle memory has no scan for this HOME and link yet.";
+                return;
             }
+            var near = Map.Near(mapEast, mapNorth, mapUp, PathPlanner.RadiusMeters + PathPlanner.ComfortMeters,
+                DepthObstacles.BelowClearanceMeters, Seconds(now));
+            // The path leads to the standoff point on the line of sight to the target.
+            GroundProjection.Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
+                out double goalNorth, out double goalEast);
+            double along = Math.Max(0, range - StandoffMeters) / Math.Max(range, 1e-6);
+            Accelerate(velocityNorth, velocityEast, velocityMilliseconds);
+            var motion = new AircraftMotion(velocityNorth, velocityEast, _accelerationNorth, _accelerationEast,
+                _sent.Select(sent => new[] { Seconds(now - sent.Ticks), sent.North, sent.East }).ToList(),
+                _guidedTimeout, positionAge);
+            bool planned = PathPlanner.Plan(north, east, goalNorth * along, goalEast * along, motion, near,
+                camera.HeadingDegrees, halfView, out north, out east, out var path);
+            Route = new FollowRoute(camera.Epoch, mapEast, mapNorth, path, now);
+            string steering = "";
+            if (!planned) { steering = " (no path inside the camera view; holding)"; }
+            else if (north * north + east * east < .0025)
+            { steering = " (holding until the aircraft can turn clear of a mapped obstacle)"; }
+            else if (path.Count > 2) { steering = " (path around " + near.Count + " mapped obstacle cells)"; }
             Send(target, north, east, _yaw);
             _holding = false;
             Status = label + range.ToString("0") + " m (ground ray " + groundRange.ToString("0") +
