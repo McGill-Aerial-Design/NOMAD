@@ -27,13 +27,20 @@ namespace NOMAD.MissionPlanner
             var frame = _displayedVideoFrame;
             var camera = frame?.Fresh == true && frame.Motion?.IsCurrent == true ? frame.Motion.Camera : null;
             long now = Stopwatch.GetTimestamp();
-            if (route == null || camera == null || (now - route.Ticks) / (double)Stopwatch.Frequency > RouteFreshSeconds)
-            { return; }
+            if (route == null || frame?.Fresh != true ||
+                (now - route.Ticks) / (double)Stopwatch.Frequency > RouteFreshSeconds) { return; }
             var area = VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport);
+            // Below the fly follow badge.
+            if (camera == null)
+            {
+                DrawLabel(surface, graphics, "Planned path not shown: " + (frame.Motion?.CameraGap ?? "no camera pose"),
+                    WpfTheme.Warning, area.X + area.Width / 2, area.Y + 36, .5, 0, area);
+                return;
+            }
             if (!DrawRoute(graphics, route, _map, now / (double)Stopwatch.Frequency, camera, _input, frame.Image.Size,
                 area) || route.EastNorth.Count > 0) { return; }
             DrawLabel(surface, graphics, "Fly follow: no path inside the camera view; holding", WpfTheme.Error,
-                area.X + area.Width / 2, area.Y + 8, .5, 0, area);
+                area.X + area.Width / 2, area.Y + 36, .5, 0, area);
         }
 
         // Draws the route and the map's obstacle columns over the image rectangle area, projected with camera.
@@ -67,12 +74,19 @@ namespace NOMAD.MissionPlanner
             return true;
         }
 
-        // Left edge forward, then right edge back, for the path samples from the aircraft that project into the image.
-        private static List<WpfPoint> Ribbon(IReadOnlyList<double[]> path, double ground,
+        // One outline per run of path samples that project into the image: left edge forward, then right edge back.
+        // A sample that does not project ends the run, so no outline bridges a part of the path out of view.
+        internal static List<List<WpfPoint>> Ribbon(IReadOnlyList<double[]> path, double ground,
             Func<double, double, double, WpfPoint?> pixel)
         {
+            var runs = new List<List<WpfPoint>>();
             var left = new List<WpfPoint>();
             var right = new List<WpfPoint>();
+            void EndRun()
+            {
+                if (left.Count >= 2) { right.Reverse(); left.AddRange(right); runs.Add(left); }
+                left = new List<WpfPoint>(); right = new List<WpfPoint>();
+            }
             for (int index = 1; index < path.Count; index++)
             {
                 double de = path[index][0] - path[index - 1][0], dn = path[index][1] - path[index - 1][1];
@@ -84,23 +98,25 @@ namespace NOMAD.MissionPlanner
                     double e = path[index - 1][0] + de * step / length, n = path[index - 1][1] + dn * step / length;
                     var l = pixel(e - dn * across, n + de * across, ground);
                     var r = pixel(e + dn * across, n - de * across, ground);
-                    if (l == null || r == null) { continue; }
+                    if (l == null || r == null) { EndRun(); continue; }
                     left.Add(l.Value); right.Add(r.Value);
                 }
             }
-            right.Reverse();
-            left.AddRange(right);
-            return left;
+            EndRun();
+            return runs;
         }
 
-        private static void PaintRibbon(Media.DrawingContext graphics, List<WpfPoint> outline)
+        private static void PaintRibbon(Media.DrawingContext graphics, List<List<WpfPoint>> outlines)
         {
-            if (outline.Count < 4) { return; }
+            if (outlines.Count == 0) { return; }
             var ribbon = new Media.StreamGeometry();
             using (var draw = ribbon.Open())
             {
-                draw.BeginFigure(outline[0], true, true);
-                draw.PolyLineTo(outline.GetRange(1, outline.Count - 1), true, false);
+                foreach (var outline in outlines)
+                {
+                    draw.BeginFigure(outline[0], true, true);
+                    draw.PolyLineTo(outline.GetRange(1, outline.Count - 1), true, false);
+                }
             }
             ribbon.Freeze();
             graphics.DrawGeometry(RouteFill, RouteEdge, ribbon);

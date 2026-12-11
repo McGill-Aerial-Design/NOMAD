@@ -383,6 +383,20 @@ internal static partial class VideoLifetimeTests
         Check(redAtPole > 30, "The pole bounding the route must stand as a red column at its bearing, was " + redAtPole);
     }
 
+    // A path that leaves the view and comes back draws two ribbon parts, never one outline across the gap.
+    private static void RouteRibbonSplitsAtGaps()
+    {
+        var path = new List<double[]> { new[] { 0.0, 0.0 }, new[] { 0.0, 20.0 } };
+        System.Windows.Point? Pixel(double east, double north, double height) =>
+            north > 8 && north < 12 ? (System.Windows.Point?)null : new System.Windows.Point(100 + east * 10, north * 10);
+        var runs = EmbeddedVideoPlayer.Ribbon(path, 0, Pixel);
+        Check(runs.Count == 2 && runs[0].All(point => point.Y <= 80) && runs[1].All(point => point.Y >= 120),
+            "A path out of view in its middle must draw two ribbon parts, was " + runs.Count + ": " +
+            string.Join(" | ", runs.Select(run => run.Min(point => point.Y) + ".." + run.Max(point => point.Y))));
+        Check(EmbeddedVideoPlayer.Ribbon(path, 0, (east, north, height) => new System.Windows.Point(east, north))
+            .Count == 1, "A path fully in view must draw one ribbon");
+    }
+
     private static double SegmentDistance(double[] a, double[] b, double[] point)
     {
         double dn = b[0] - a[0], de = b[1] - a[1], squared = dn * dn + de * de;
