@@ -110,6 +110,8 @@ namespace NOMAD.MissionPlanner
 
         internal static string FollowBadge(string status) =>
             status.StartsWith("Following prediction", StringComparison.Ordinal) ? "PREDICTING" :
+            status.StartsWith("Follow starting: ", StringComparison.Ordinal) ?
+                "STARTING: " + status.Substring("Follow starting: ".Length) :
             status.StartsWith("Follow holding: ", StringComparison.Ordinal) ?
                 "HOLDING: " + status.Substring("Follow holding: ".Length).TrimEnd('.') :
             status.StartsWith("Holding position", StringComparison.Ordinal) ? "HOLDING: inside standoff" : "FOLLOWING";

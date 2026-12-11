@@ -114,6 +114,14 @@ namespace NOMAD.MissionPlanner
             // The pilot changed mode or disarmed: the aircraft is no longer ours; send nothing.
             if (refusal != null) { _target = null; _velocity.Reset(); Status = "Follow stopped: " + refusal; return; }
             long now = Stopwatch.GetTimestamp();
+            double quiet = QuietSeconds(now);
+            if (quiet > 0)
+            {
+                // The target and scan timers start when the quiet start ends.
+                _lastSeen = now;
+                Status = "Follow starting: waiting " + quiet.ToString("0.0") + " s for ArduPilot to clear NOMAD's points";
+                return;
+            }
             if (Seconds(now - ObstacleTicks) > MaximumObstacleAge)
             {
                 string why = ObstacleGap ?? "no depth frame";
@@ -282,7 +290,27 @@ namespace NOMAD.MissionPlanner
                 min_distance = (float)DepthObstacles.MinimumRangeMeters,
                 max_distance = (float)DepthObstacles.MaximumRangeMeters, obstacle_id = ushort.MaxValue,
                 sensor_type = (byte)MAVLink.MAV_DISTANCE_SENSOR.UNKNOWN, frame = (byte)MAVLink.MAV_FRAME.BODY_FRD,
-            }).Select(message => (Func<bool>)(() => !withheld() && Write(target, message))).ToArray());
+            }).Select(message => (Func<bool>)(() => !withheld() && Wrote(Write(target, message)))).ToArray());
+        }
+
+        // Quiet start: after the last obstacle point on the link, ArduPilot still acts on it for a while, and NOMAD sends
+        // no motion setpoint until then. ArduCopter 4.7.3 SITL (AVOID_MARGIN 5, docs/video.md): proximity health went
+        // false 0.41-0.48 s after the last point, but a held setpoint started to move only after 1.5 s, and the move
+        // back from an obstacle (AVOID_BACKUP_SPD 0.75) went on for 1.8 s. 2.5 s covers 1.8 s with 0.7 s to spare.
+        internal const double QuietStartSeconds = 2.5;
+        private long _obstacleWrittenTicks;
+
+        private bool Wrote(bool written)
+        {
+            if (written) { System.Threading.Interlocked.Exchange(ref _obstacleWrittenTicks, Stopwatch.GetTimestamp()); }
+            return written;
+        }
+
+        // Seconds left in the quiet start; 0 when no obstacle point went out in the last QuietStartSeconds.
+        internal double QuietSeconds(long now)
+        {
+            long written = System.Threading.Interlocked.Read(ref _obstacleWrittenTicks);
+            return written == 0 ? 0 : Math.Max(0, QuietStartSeconds - Seconds(now - written));
         }
 
         // Forgets the setpoints and velocity reports of an earlier command (fly follow or fly to here).

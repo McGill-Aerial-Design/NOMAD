@@ -101,6 +101,12 @@ namespace NOMAD.MissionPlanner
             // The pilot changed mode or disarmed: the aircraft is no longer ours; send nothing.
             if (refusal != null) { _target = null; Status = "GO TO stopped: " + refusal + " No command sent."; return; }
             long now = Stopwatch.GetTimestamp();
+            double quiet = _output.QuietSeconds(now);
+            if (quiet > 0)
+            {
+                Status = "GO TO: starting, waiting " + quiet.ToString("0.0") + " s for ArduPilot to clear NOMAD's points";
+                return;
+            }
             if (Seconds(now - _lastSend) < SendPeriod) { return; }
             string why = Seconds(now - _output.ObstacleTicks) > MaximumObstacleAge ?
                 "no fresh obstacle scan (" + (_output.ObstacleGap ?? "no depth frame") + ")" :

@@ -286,9 +286,32 @@ internal static partial class VideoLifetimeTests
                     () => "a measured depth scan rate that fly follow accepts: " +
                         GetField<double>(player, "_scanSeconds") + " s");
                 if (!fault) { Steps(false); }
+                // Quiet start: no motion setpoint on the wire until QuietStartSeconds after the last obstacle point;
+                // the status says so. Returns ms from the last point to the first setpoint.
+                var quiets = new List<double>();
+                double QuietStart(long started, Func<string> status)
+                {
+                    PumpUntil(() => status().Contains("s for ArduPilot to clear NOMAD's points"), 1,
+                        () => "the quiet start status: " + status());
+                    PumpUntil(() => setpoints.Any(value => value.Ticks > started),
+                        TargetFollowController.QuietStartSeconds + 3, () => "the first setpoint after the quiet start: " +
+                        status());
+                    long lastPoint = obstacles.Where(message => message.Ticks <= started).Select(message => message.Ticks)
+                        .DefaultIfEmpty(0).Max();
+                    long first = setpoints.First(value => value.Ticks > started).Ticks;
+                    double quiet = (first - lastPoint) * 1000.0 / Stopwatch.Frequency;
+                    double late = (first - started) * 1000.0 / Stopwatch.Frequency;
+                    Check(lastPoint != 0 && quiet >= TargetFollowController.QuietStartSeconds * 1000 - 50 &&
+                        late <= TargetFollowController.QuietStartSeconds * 1000 + 500, "The first setpoint came " +
+                        quiet.ToString("F0") + " ms after the last obstacle point and " + late.ToString("F0") +
+                        " ms after the start; the quiet start is " + TargetFollowController.QuietStartSeconds + " s");
+                    quiets.Add(quiet);
+                    return quiet;
+                }
                 typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
                 long followStarted = Stopwatch.GetTimestamp();
                 Check(follow.Active, "Fly follow did not start: " + follow.Status + "; " + player.TrackingStatus);
+                QuietStart(followStarted, () => follow.Status);
                 PumpUntil(() =>
                 {
                     if (setpoints.Count >= 5) { baseline = (setpoints.Last().North, setpoints.Last().East); }
@@ -346,10 +369,20 @@ internal static partial class VideoLifetimeTests
                 }
                 WayOut("fly follow operator stop", followStarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
                     .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
+                // A stop in the quiet start sends its one zero-velocity hold and no motion setpoint.
                 start.Invoke(player, null);
                 Check(follow.Active, "Fly follow did not start again: " + follow.Status);
                 long restarted = Stopwatch.GetTimestamp();
                 PumpUntil(() => Stopwatch.GetTimestamp() - restarted > Stopwatch.Frequency / 2, 2, () => "0.5 s of follow");
+                WayOut("fly follow stop in the quiet start", restarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
+                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
+                var inQuiet = setpoints.Where(value => value.Ticks > restarted).ToList();
+                Check(inQuiet.Count <= 1 && inQuiet.All(value => value.North == 0 && value.East == 0),
+                    "A stop in the quiet start sent a motion setpoint: " + string.Join("; ", inQuiet.Select(value =>
+                    value.North + " N " + value.East + " E")) + "; " + follow.Status);
+                start.Invoke(player, null);
+                restarted = Stopwatch.GetTimestamp();
+                QuietStart(restarted, () => follow.Status);
                 WayOut("fly follow pilot mode change", restarted, () => !follow.Active, () => peer.Heartbeat(5));
                 peer.Heartbeat(4); peer.Pump(100);
                 // Fly to here 30 m north: stop, a fault and arrival.
@@ -360,7 +393,9 @@ internal static partial class VideoLifetimeTests
                     string refused = player.StartGoTo(45 + 30 / 111132.0, 0);
                     Check(refused == null, "Fly to here did not start: " + refused);
                     long started = Stopwatch.GetTimestamp();
-                    PumpUntil(() => Stopwatch.GetTimestamp() - started > Stopwatch.Frequency / 2, 2, () => "0.5 s of go-to");
+                    QuietStart(started, () => goToController.Status);
+                    long moving = Stopwatch.GetTimestamp();
+                    PumpUntil(() => Stopwatch.GetTimestamp() - moving > Stopwatch.Frequency / 2, 2, () => "0.5 s of go-to");
                     Check(goToController.Active, "Fly to here ended early: " + goToController.Status);
                     return started;
                 }
@@ -387,6 +422,8 @@ internal static partial class VideoLifetimeTests
                     "Planner authority (obstacle messages while NOMAD commanded; first batch after it ended, limit " +
                     LatencyResumeLimitMs + " ms):\n" + string.Concat(ways.Select(way => "  " + way.Way.PadRight(52) +
                     way.During + " messages, " + way.Resume.ToString("F1") + " ms\n")) +
+                    "Quiet start, last obstacle point to first setpoint (ms): " +
+                    string.Join(", ", quiets.Select(value => value.ToString("F0"))) + "\n" +
                     "Obstacle memory: " + map.Scans + " scans since the last Clear, " + map.TurningScans + " turning\n" +
                     transfer.GetAwaiter().GetResult();
                 Console.Write(report);
