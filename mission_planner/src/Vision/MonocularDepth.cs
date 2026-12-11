@@ -4,7 +4,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
@@ -19,7 +18,7 @@ namespace NOMAD.MissionPlanner
     // The output is relative inverse depth (larger = nearer), pooled to a small grid: pixels never leave the worker.
     internal sealed class MonocularDepth : IDisposable
     {
-        internal const int GridColumns = 32, GridRows = 24, InputWidth = 518;
+        internal const int GridColumns = 32, GridRows = 24, InputWidth = DepthInput.Width;
         internal const string ModelHash = "2df6223f206b5164e21f664ace61dabeb9bb6a49b8b5a3e00510b4807d0f5b04";
         private static readonly float[] Mean = { .485f, .456f, .406f }, Deviation = { .229f, .224f, .225f };
         private readonly InferenceSession _session;
@@ -70,9 +69,7 @@ namespace NOMAD.MissionPlanner
             Identity = name + (adapter != null ? " (DirectML " + adapter.Name + ")" : " (CPU)");
         }
 
-        // Model input height keeps the frame aspect; the ViT patch is 14 pixels.
-        internal static int InputHeight(Size image) =>
-            Math.Max(140, Math.Min(518, (int)Math.Round(InputWidth * (double)image.Height / image.Width / 14) * 14));
+        internal static int InputHeight(Size image) => DepthInput.Height(image);
 
         // Returns the obstacle grid.
         internal float[] Estimate(Bitmap frame, CancellationToken token)
@@ -96,17 +93,15 @@ namespace NOMAD.MissionPlanner
         }
 
         // The frame scaled to width x height as ImageNet-normalised RGB planes (the layout both embedded models take).
+        // A frame of that size is used as it is: the plugin scaled it with DepthInput.Scaled.
         internal static float[] Normalized(Bitmap frame, int width, int height)
         {
             var data = new float[3 * width * height];
-            using (var scaled = new Bitmap(width, height, PixelFormat.Format24bppRgb))
+            bool sized = frame.Width == width && frame.Height == height;
+            using (var scaled = sized ? null : DepthInput.Scaled(frame, width, height))
             {
-                using (var graphics = Graphics.FromImage(scaled))
-                {
-                    graphics.InterpolationMode = InterpolationMode.Bilinear;
-                    graphics.DrawImage(frame, new Rectangle(0, 0, width, height));
-                }
-                var bits = scaled.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly,
+                var source = scaled ?? frame;
+                var bits = source.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly,
                     PixelFormat.Format24bppRgb);
                 try
                 {
@@ -125,7 +120,7 @@ namespace NOMAD.MissionPlanner
                         }
                     }
                 }
-                finally { scaled.UnlockBits(bits); }
+                finally { source.UnlockBits(bits); }
             }
             return data;
         }

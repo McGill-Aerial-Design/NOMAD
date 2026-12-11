@@ -81,49 +81,64 @@ internal static partial class VideoLifetimeTests
             // Each call locks its own bitmap.
             using (var depthView = new Bitmap(view))
             using (var depth = new MediaWorkerDepth(view.Size, CancellationToken.None))
-            foreach (bool gpu in cohorts)
-            using (var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Object, gpu))
             {
-                Console.WriteLine("  " + depth.Identity + "; tracker " + tracker.Provider);
-                tracker.Initialize(view, selected, CancellationToken.None);
-                foreach (int rate in new[] { 0, 5, 10, 15, 30 })
+                Console.WriteLine("  Depth alone, 1920x1080, back to back, with IPC: " + DepthAlone(depth, depthView));
+                foreach (bool gpu in cohorts)
+                using (var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Object, gpu))
                 {
-                    var estimates = new List<double>();
-                    int stop = 0;
-                    var load = rate == 0 ? Task.CompletedTask : Task.Run(() =>
+                    Console.WriteLine("  " + depth.Identity + "; tracker " + tracker.Provider);
+                    tracker.Initialize(view, selected, CancellationToken.None);
+                    foreach (int rate in new[] { 0, 5, 10, 15, 30 })
                     {
-                        long next = Stopwatch.GetTimestamp();
-                        while (Volatile.Read(ref stop) == 0)
+                        var estimates = new List<double>();
+                        int stop = 0;
+                        var load = rate == 0 ? Task.CompletedTask : Task.Run(() =>
                         {
-                            WaitUntil(next);
-                            next = Math.Max(next + Stopwatch.Frequency / rate, Stopwatch.GetTimestamp());
+                            long next = Stopwatch.GetTimestamp();
+                            while (Volatile.Read(ref stop) == 0)
+                            {
+                                WaitUntil(next);
+                                next = Math.Max(next + Stopwatch.Frequency / rate, Stopwatch.GetTimestamp());
+                                var clock = Stopwatch.StartNew();
+                                depth.Estimate(depthView, false, CancellationToken.None, out _);
+                                lock (estimates) { estimates.Add(clock.Elapsed.TotalMilliseconds); }
+                            }
+                        });
+                        var updates = new List<double>();
+                        int found = 0;
+                        long frame = Stopwatch.GetTimestamp(), started = frame;
+                        for (int index = 0; index < 98; index++)
+                        {
+                            WaitUntil(frame);
+                            frame += Stopwatch.Frequency / 30;
                             var clock = Stopwatch.StartNew();
-                            depth.Estimate(depthView, false, CancellationToken.None, out _);
-                            lock (estimates) { estimates.Add(clock.Elapsed.TotalMilliseconds); }
+                            var result = tracker.Update(view, CancellationToken.None);
+                            if (index < 8) { continue; }
+                            updates.Add(clock.Elapsed.TotalMilliseconds);
+                            if (result.Found) { found++; }
                         }
-                    });
-                    var updates = new List<double>();
-                    int found = 0;
-                    long frame = Stopwatch.GetTimestamp(), started = frame;
-                    for (int index = 0; index < 98; index++)
-                    {
-                        WaitUntil(frame);
-                        frame += Stopwatch.Frequency / 30;
-                        var clock = Stopwatch.StartNew();
-                        var result = tracker.Update(view, CancellationToken.None);
-                        if (index < 8) { continue; }
-                        updates.Add(clock.Elapsed.TotalMilliseconds);
-                        if (result.Found) { found++; }
+                        double seconds = (Stopwatch.GetTimestamp() - started) / (double)Stopwatch.Frequency;
+                        Volatile.Write(ref stop, 1);
+                        Wait(load, "depth load at " + rate + " Hz");
+                        Console.WriteLine("  " + (gpu ? "GPU" : "CPU") + " tracker, depth " + rate.ToString().PadLeft(2) +
+                            " Hz: update " + Stats(updates) + ", found " + found + "/90; depth " + Stats(estimates) + ", " +
+                            (estimates.Count / seconds).ToString("F1") + " per s");
                     }
-                    double seconds = (Stopwatch.GetTimestamp() - started) / (double)Stopwatch.Frequency;
-                    Volatile.Write(ref stop, 1);
-                    Wait(load, "depth load at " + rate + " Hz");
-                    Console.WriteLine("  " + (gpu ? "GPU" : "CPU") + " tracker, depth " + rate.ToString().PadLeft(2) +
-                        " Hz: update " + Stats(updates) + ", found " + found + "/90; depth " + Stats(estimates) + ", " +
-                        (estimates.Count / seconds).ToString("F1") + " per s");
                 }
             }
         }
+    }
+
+    private static string DepthAlone(MediaWorkerDepth depth, Bitmap view)
+    {
+        var times = new List<double>();
+        for (int index = 0; index < 45; index++)
+        {
+            var clock = Stopwatch.StartNew();
+            depth.Estimate(view, false, CancellationToken.None, out _);
+            if (index >= 5) { times.Add(clock.Elapsed.TotalMilliseconds); }
+        }
+        return Stats(times);
     }
 
     private static void WaitUntil(long ticks)

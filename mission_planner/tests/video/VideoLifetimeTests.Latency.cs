@@ -256,16 +256,43 @@ internal static partial class VideoLifetimeTests
                 Check(follow.Active && player.IsTracking, "Fly follow or tracking ended: " + follow.Status);
                 long finished = Stopwatch.GetTimestamp();
                 CaptureTimeGates(player, follow, lastDepth, PumpUntil);
+                var transfer = Task.Run(PixelRoundTrips);
+                PumpUntil(() => transfer.IsCompleted, 30, () => "the pixel round trips");
                 probe.Stop(); camera.Stop();
                 string report = LatencyReport(steps, camera, probe, measured, finished, clock.Elapsed) +
                     WireRates(setpoints.Select(value => value.Ticks), obstacles, measured, finished) +
-                    "Obstacle memory: " + map.Scans + " scans since the last Clear, " + map.TurningScans + " turning\n";
+                    "Obstacle memory: " + map.Scans + " scans since the last Clear, " + map.TurningScans + " turning\n" +
+                    transfer.GetAwaiter().GetResult();
                 Console.Write(report);
                 string path = Environment.GetEnvironmentVariable("NOMAD_LATENCY_REPORT");
                 if (!string.IsNullOrEmpty(path)) { File.WriteAllText(path, report); }
             }
         }
         finally { probe?.Stop(); camera.Stop(); }
+    }
+
+    // One image call to the fixture worker and back, with no inference (fixture tracker): the pixel copies and IPC that
+    // each depth frame pays on top of the model.
+    private static string PixelRoundTrips()
+    {
+        var text = new StringBuilder("Pixel round trip to the worker (fixture tracker, no inference, ms):\n");
+        using (var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Object, false))
+        {
+            foreach (var size in new[] { new Size(64, 48), new Size(LatencyWidth, LatencyHeight), new Size(1920, 1080) })
+            using (var image = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb))
+            {
+                tracker.Initialize(image, new RectangleF(8, 8, 16, 16), CancellationToken.None);
+                var times = new List<double>();
+                for (int call = 0; call < 45; call++)
+                {
+                    var clock = Stopwatch.StartNew();
+                    tracker.Update(image, CancellationToken.None);
+                    if (call >= 5) { times.Add(clock.Elapsed.TotalMilliseconds); }
+                }
+                text.AppendLine("  " + (size.Width + "x" + size.Height).PadRight(52) + Stats(times));
+            }
+        }
+        return text.ToString();
     }
 
     // Depth, map and follow ages count from capture: receipt less the profile's camera delay. With 250 ms, the scan
