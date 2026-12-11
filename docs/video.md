@@ -693,7 +693,7 @@ gimbal tracking, camera calibration, **Depth**, depth scan rate (one depth frame
 aircraft link, vehicle (ArduCopter), armed, flight mode (GUIDED),
 `PRX1_TYPE` (2), `AVOID_ENABLE` (bit 1, value 2) and `GUID_TIMEOUT` (0.1 s to 30 s; set 0.5 s).
 Each row shows the current value (**Now**) and the required value (**Needs**). A row that does not pass shows its fix.
-The flight mode shows the Mission Planner mode name, for example LOITER.
+The flight mode shows the ArduCopter mode name, for example LOITER.
 The card is never taller than half the video. If the rows do not fit, scroll the card.
 "Not received" means that Mission Planner does not have the parameter yet. Refresh the parameters.
 The **Fly follow** tooltip shows "Ready" or "Blocked:" and the first fix.
