@@ -290,6 +290,65 @@ Detector-assisted selection retains the original model label through model chang
 URLs are omitted. Aircraft position, search hints and submitted targets are not
 measured object position or physical mount feedback.
 
+### Geo snapshots
+
+Geo snapshots freeze a frame with its camera pose. Mark objects on the frozen frame to count and group them.
+NOMAD sends no command to the aircraft from this tool. To fly to a pin, use **Fly To Here** in the Mission Planner
+map menu.
+
+Before you start, calibrate the camera and measure the camera delay (see
+[Camera and mount calibration](#camera-and-mount-calibration)).
+
+1. Choose **⋯ → Geo snapshots**. A bar with the status and the controls opens.
+2. Hover above the objects. Read the hover label at the bottom of the video.
+3. In **Target height (m)**, enter the height of the clicked surface above the ground. Use 0 for the ground.
+4. Push Space or click **Freeze (Space)**. The live video continues behind the frozen frame.
+5. Left-click each object. Right-click a mark to remove it.
+6. Click **Live**. Fly to the next objects and freeze again.
+7. Click **Save** to write the JSON files.
+8. Click **Close** to save and remove all snapshots.
+
+The hover label shows the ground speed, the turn rate, the ground height source and the gimbal pose source.
+A steady hover is less than 0.8 m/s and 5°/s, with a measured ground height. You can freeze in a poor hover.
+NOMAD then marks the snapshot "not a steady hover" and records the problems.
+NOMAD refuses a freeze without a calibrated camera or a current camera pose.
+
+The frozen frame shows these items:
+
+- Marks: your clicks, with their object numbers.
+- Ghosts: objects that you marked in other frames, in amber, with a 2 m ring for the GNSS error between frames.
+  A click on a ghost gives the new mark the number of that object. A click elsewhere adds a new object.
+- Group circles: the smallest circle around each group. Green has no warning. Amber has a warning.
+
+NOMAD groups the objects with two rules and a 10 m radius:
+
+- Exact: the fewest groups that each fit in a 10 m radius circle. For equal counts, the least total radius.
+- Connected: objects that are 10 m or less apart, directly or through other objects.
+
+The bar shows the exact group sizes and these warnings:
+
+- A group radius is within 0.5 m of the limit.
+- Two objects are 18–22 m apart in different groups.
+- The two rules give different groups.
+
+Each object takes its position from the frame where its mark is nearest the image centre.
+Distances between objects from the same frame have no GNSS position or heading error.
+Distances between objects from different frames include these errors.
+The ground height comes from the same sources as [ground prediction](#gps-and-altitude-search-prediction).
+HOME level is not a measurement, so the hover label shows it as a problem.
+A click on a raised surface with a target height of 0 reads too far from the point below the camera.
+For a 1 m surface at 25 m, the error is about 4%. A camera tilt adds error away from the image centre.
+
+At each freeze, NOMAD writes `snapshot_<n>.png` to a new folder in `NOMAD/geo-snapshots` under the host plugin
+data directory. **Save** writes `snapshot_<n>.json` beside it. The JSON has the camera pose, the target height,
+the hover quality, the marks and the groups. These are camera estimates, not a measured survey.
+
+The snapshots belong to one video stream, aircraft, connection and profile. When one of them changes, NOMAD saves
+the unsaved snapshots and then removes them. Video stop and camera input changes do the same.
+
+The Mission Planner Flight Data map shows each object as a blue pin and each group as a circle. The pins are read
+only. NOMAD removes them when you close the snapshots or Mission Planner.
+
 ### Replace the detection model
 
 The bundled YOLOX Nano detector uses CPU inference and its 80 COCO classes, with
