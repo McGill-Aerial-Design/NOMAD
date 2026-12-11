@@ -19,7 +19,7 @@ namespace NOMAD.MissionPlanner
         private long _learnFrom = long.MaxValue;
         // The heading pass that votes now (AirframeLearner.Pass); waiting for the turn between the two sweeps.
         private int _learnPass;
-        private bool _learnTurnWait;
+        private bool _learnTurnWait, _learnServo;
         private string _learnView = "", _learnGap;
 
         // Starts or stops learning. NOMAD sweeps the gimbal slowly while the disarmed aircraft stands still, and every depth scan
@@ -170,6 +170,7 @@ namespace NOMAD.MissionPlanner
             var camera = motion.Orientation;
             if (body == null || camera == null) { return "no aircraft attitude, or the gimbal is still moving"; }
             if (camera.CaptureTicks < _learnFrom) { return "gimbal moving"; }
+            _learnServo = camera.Source?.Contains("servo") == true;
             if (depth.Airframe == null) { return "the airframe model is loading"; }
             if (motion.Armed) { StopAirframeLearning("Learning stopped: the aircraft armed"); return "armed"; }
             if (_learner.Pass(body.YawDegrees) != _learnPass)
@@ -185,7 +186,8 @@ namespace NOMAD.MissionPlanner
             if (_learner == null || _learnTurnWait) { return; }
             VideoControls.AirframeHint.Text = "Learning airframe: " + _learnView + " (heading " + (_learnPass + 1) +
                 " of 2). Airframe directions found: " + _learner.Found(_learnPass) +
-                (gap == null ? "" : "  · waiting: " + gap) + "\n" + LearningHint;
+                (gap == null ? "" : "  · waiting: " + gap) + "\n" + LearningHint + (_learnServo ? " The gimbal angle " +
+                "is the commanded angle (servo mount): NOMAD cannot see a stuck gimbal. Watch that it moves." : "");
         }
     }
 }

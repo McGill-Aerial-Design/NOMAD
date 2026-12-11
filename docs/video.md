@@ -427,6 +427,8 @@ HOME or metric depth.
    The sweep starts at the tilt nearest level and goes out to one pitch limit, then to the other.
    It stays 85° or less from level: straight down or up, a yaw step only turns the image.
    It holds at each step until 6 depth frames vote. The hint shows the view number, the tilt and the yaw.
+   A servo mount has no angle feedback: its pose is the commanded angle, and NOMAD cannot see a stuck gimbal.
+   Watch the gimbal move.
    The gimbal moves at **Tracking rate** in the video settings. Set that rate at or below the real gimbal speed:
    a higher rate gives a faster sweep.
 3. After the first sweep, the gimbal goes back to its start angle. Turn the aircraft about 90° by hand.
