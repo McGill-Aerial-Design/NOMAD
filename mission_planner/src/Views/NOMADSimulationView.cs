@@ -225,6 +225,16 @@ namespace NOMAD.MissionPlanner
             var status = _session?.Status;
             _start.IsEnabled = status != null && !status.Active && !_detecting && status.Phase != "Cleanup failed" && !_shutdown.IsCancellationRequested;
             _connect.IsEnabled = status?.CanConnect == true;
+            // A disabled button says what blocks it.
+            _start.ToolTip = _start.IsEnabled ? null : _shutdown.IsCancellationRequested ? "Mission Planner is closing." :
+                status == null ? "Simulation owner unavailable." :
+                status.Active ? "A simulation is running. Stop it first." :
+                _detecting ? "Wait until NOMAD finds WSL and the simulator folder." :
+                "The last cleanup failed. See the status and the logs.";
+            _connect.ToolTip = _connect.IsEnabled ? null : status?.Active != true ? "Start a simulation first." :
+                "Wait until the simulator has started. Connect is off while its link is connected.";
+            System.Windows.Controls.ToolTipService.SetShowOnDisabled(_start, true);
+            System.Windows.Controls.ToolTipService.SetShowOnDisabled(_connect, true);
             _stop.IsEnabled = status?.Active == true;
             _logs.IsEnabled = Directory.Exists(status?.Directory);
             _status.Text = _detecting ? "Finding WSL and the simulator folder…" :

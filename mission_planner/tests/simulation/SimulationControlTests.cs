@@ -175,7 +175,16 @@ internal static class SimulationControlTests
             "User-selected paths, distribution or Python command were replaced");
         File.WriteAllText(SimulationPreferences.StoragePath, "{\"ToolsDirectory\":null}");
         using (var view = new NOMADSimulationView(null, CancellationToken.None, detectOnOpen: false))
-        { Check(view.ForeColor == NOMADTheme.TEXT_PRIMARY, "Simulation labels inherit black on dark background"); }
+        {
+            Check(view.ForeColor == NOMADTheme.TEXT_PRIMARY, "Simulation labels inherit black on dark background");
+            // A disabled Start or Connect says what blocks it.
+            view.UpdateData();
+            System.Windows.Controls.Button Field(string name) => (System.Windows.Controls.Button)typeof(NOMADSimulationView)
+                .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(view);
+            Check(!Field("_start").IsEnabled && (Field("_start").ToolTip as string) == "Simulation owner unavailable." &&
+                !Field("_connect").IsEnabled && (Field("_connect").ToolTip as string) == "Start a simulation first.",
+                "Disabled Start or Connect gives no reason: " + Field("_start").ToolTip + "; " + Field("_connect").ToolTip);
+        }
         options.Save();
     }
 
