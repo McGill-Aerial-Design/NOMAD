@@ -57,7 +57,7 @@ internal static partial class VideoLifetimeTests
             HorizontalFovDeg = 90, TrackingMaxRateDegSec = 60, DropOldFrames = true, QueueMaxBuffers = 1 };
         var flat = Enumerable.Repeat(.1f, DepthColumns * DepthRows).ToArray();
         var camera = new SyntheticCamera(LatencyPixels(flat, out _));
-        var wire = new ConcurrentQueue<(long Ticks, bool Obstacle, float X, float Y, uint Batch)>();
+        var wire = new ConcurrentQueue<(long Ticks, bool Obstacle, float X, float Y, uint Batch, int Bytes)>();
         LatencyProbe probe = null;
         try
         {
@@ -79,12 +79,12 @@ internal static partial class VideoLifetimeTests
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.OBSTACLE_DISTANCE_3D)
                     {
                         var point = packet.ToStructure<MAVLink.mavlink_obstacle_distance_3d_t>();
-                        wire.Enqueue((ticks, true, point.x, point.y, point.time_boot_ms));
+                        wire.Enqueue((ticks, true, point.x, point.y, point.time_boot_ms, packet.buffer.Length));
                     }
                     else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_LOCAL_NED)
                     {
                         var setpoint = packet.ToStructure<MAVLink.mavlink_set_position_target_local_ned_t>();
-                        wire.Enqueue((ticks, false, setpoint.vx, setpoint.vy, 0));
+                        wire.Enqueue((ticks, false, setpoint.vx, setpoint.vy, 0, packet.buffer.Length));
                     }
                 };
                 var session = GetField<VideoSession>(player, "_session");
@@ -96,6 +96,7 @@ internal static partial class VideoLifetimeTests
                 long lastPose = 0, clearTicks = 0, lastObstacleTicks = 0;
                 bool lastObstacleZero = false;
                 var setpoints = new List<(long Ticks, float North, float East)>();
+                var obstacles = new List<(long Ticks, uint Batch, int Bytes)>();
                 (float North, float East) baseline = (float.NaN, float.NaN);
                 LatencyStep step = null;
                 double Moved(float north, float east) => Math.Sqrt(Math.Pow(north - baseline.North, 2) +
@@ -122,6 +123,7 @@ internal static partial class VideoLifetimeTests
                         if (message.Obstacle)
                         {
                             lastObstacleTicks = message.Ticks; lastObstacleZero = message.X == 0 && message.Y == 0;
+                            obstacles.Add((message.Ticks, message.Batch, message.Bytes));
                             bool pole = message.X > 10 && message.X < 30 && Math.Abs(message.Y) < 3;
                             if (step != null && step.ObstacleWire == 0 && pole && message.Ticks > step.Start)
                             { step.ObstacleWire = message.Ticks; step.ObstacleBatch = message.Batch; }
@@ -250,7 +252,10 @@ internal static partial class VideoLifetimeTests
                 }
                 Check(follow.Active && player.IsTracking, "Fly follow or tracking ended: " + follow.Status);
                 probe.Stop(); camera.Stop();
-                string report = LatencyReport(steps, camera, probe, measured, clock.Elapsed);
+                long finished = Stopwatch.GetTimestamp();
+                string report = LatencyReport(steps, camera, probe, measured, clock.Elapsed) +
+                    WireRates(setpoints.Select(value => value.Ticks), obstacles, measured, finished) +
+                    "Obstacle memory: " + map.Scans + " scans since the last Clear, " + map.TurningScans + " turning\n";
                 Console.Write(report);
                 string path = Environment.GetEnvironmentVariable("NOMAD_LATENCY_REPORT");
                 if (!string.IsNullOrEmpty(path)) { File.WriteAllText(path, report); }
@@ -405,10 +410,14 @@ internal static partial class VideoLifetimeTests
                 var ready = (VideoDepthSample)_ready.GetValue(_session);
                 var applied = (VideoDepthSample)_applied.GetValue(_player);
                 long tick = (long)_tick.GetValue(_player), now = Stopwatch.GetTimestamp();
+                // Publication is the sample's own stamp: a fast UI pass can take it before this poll sees it.
                 if (ready != null && !ReferenceEquals(ready, lastReady))
-                { lastReady = ready; Ready.TryAdd(ready.ReceivedTicks, now); }
+                { lastReady = ready; Ready.TryAdd(ready.ReceivedTicks, ready.PublishedTicks); }
                 if (applied != null && !ReferenceEquals(applied, lastApplied))
-                { lastApplied = applied; Applied.TryAdd(applied.ReceivedTicks, now); }
+                {
+                    lastApplied = applied; Applied.TryAdd(applied.ReceivedTicks, now);
+                    Ready.TryAdd(applied.ReceivedTicks, applied.PublishedTicks);
+                }
                 if (tick != lastTick) { lastTick = tick; UiTicks.Add(tick); }
                 int sends = _follow.PendingSends;
                 MostSends = Math.Max(MostSends, sends);
@@ -480,7 +489,8 @@ internal static partial class VideoLifetimeTests
             .Select(h => Ms(h.Applied - h.Ready)));
         Line("enqueue -> applied on UI", hops.Select(h => Ms(h.Applied - h.Enqueued)));
         text.AppendLine("  samples whose publication the probe missed: " + hops.Count(h => h.Ready == 0) + " of " +
-            hops.Count);
+            hops.Count + "; applied per second: " + (hops.Count / Math.Max(1e-9, Ms(hops.Select(h => h.Applied)
+            .DefaultIfEmpty(measured).Max() - measured) / 1000)).ToString("F1"));
         var ticks = probe.UiTicks.Where(tick => tick >= measured).ToList();
         Line("UI timer tick gap (33 ms interval)", ticks.Skip(1).Select((tick, index) => Ms(tick - ticks[index])));
         var frames = camera.Enqueued.Where(tick => tick >= measured).ToList();
@@ -512,6 +522,24 @@ internal static partial class VideoLifetimeTests
                 .Prepend(steps.IndexOf(s).ToString())));
         }
         return text.ToString();
+    }
+
+    // Message rates on the wire after follow started: mean, and the most in any 1 s window.
+    private static string WireRates(IEnumerable<long> setpoints, List<(long Ticks, uint Batch, int Bytes)> obstacles,
+        long from, long to)
+    {
+        double seconds = (to - from) / (double)Stopwatch.Frequency;
+        string Rate(List<long> ticks) => (ticks.Count / seconds).ToString("F1") + " per s, most in 1 s " +
+            ticks.Select(start => ticks.Count(tick => tick >= start && tick - start < Stopwatch.Frequency))
+                .DefaultIfEmpty(0).Max();
+        var sent = obstacles.Where(message => message.Ticks >= from && message.Ticks <= to).ToList();
+        var batches = sent.GroupBy(message => message.Batch).Select(batch => batch.Min(message => message.Ticks)).ToList();
+        return "Wire after follow started (" + seconds.ToString("F1") + " s):\n" +
+            "  setpoints: " + Rate(setpoints.Where(tick => tick >= from && tick <= to).ToList()) + "\n" +
+            "  obstacle batches: " + Rate(batches) + "; messages " + sent.Count + ", bytes " +
+            (sent.Sum(message => message.Bytes) / seconds).ToString("F0") + " per s, largest batch " +
+            sent.GroupBy(message => message.Batch).Select(batch => batch.Count()).DefaultIfEmpty(0).Max() +
+            " messages of " + sent.Select(message => message.Bytes).DefaultIfEmpty(0).Max() + " bytes\n";
     }
 
     private static string Stats(IEnumerable<double> values)

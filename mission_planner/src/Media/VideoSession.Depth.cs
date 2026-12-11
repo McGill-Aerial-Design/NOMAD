@@ -14,6 +14,8 @@ namespace NOMAD.MissionPlanner
         internal Size ImageSize { get; }
         internal long Generation { get; }
         internal long ReceivedTicks { get; }
+        // Stopwatch time the depth lane published this sample (it is created at publication), for the latency report.
+        internal long PublishedTicks { get; }
         internal VideoMotionSnapshot Motion { get; }
         internal double AgeSeconds =>
             (System.Diagnostics.Stopwatch.GetTimestamp() - ReceivedTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
@@ -21,6 +23,7 @@ namespace NOMAD.MissionPlanner
             VideoMotionSnapshot motion)
         {
             Grid = grid; Airframe = airframe; ImageSize = image; Generation = generation; ReceivedTicks = received; Motion = motion;
+            PublishedTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         }
     }
 
