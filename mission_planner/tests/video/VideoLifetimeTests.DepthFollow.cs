@@ -652,6 +652,9 @@ internal static partial class VideoLifetimeTests
             Check(speed == 0 || worst <= 1.5, "A 1.2 m/s walker was not predicted through 3 s within 1.5 m: " +
                 Worst(worst));
             Check(predicted == 0, "A still target was predicted to move in " + predicted + " frames");
+        }
+    }
+
     // Stop says it sent a zero-velocity setpoint only when it did: never after the pilot took the aircraft back.
     private static void FollowStopStatesWhatWasSent()
     {
