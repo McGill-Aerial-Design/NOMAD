@@ -111,6 +111,8 @@ internal static partial class VideoLifetimeTests
             Run("path planner around mapped obstacles and depth range", MapSteering);
             Run("path planner never throws or returns a non-finite command on random inputs", PathPlannerRobustness);
             Run("path planner reuses its grid buffers", PathPlannerAllocation);
+            Run("fly to here law: goal, refusals, yaw first, speed, arrival and course", PlannedGoToLawCases);
+            Run("fly to here law never throws or commands a non-finite velocity", PlannedGoToLawRobustness);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
             Run("obstacle columns fade with the age of their cell", ObstacleColumnsFadeByAge);
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);
