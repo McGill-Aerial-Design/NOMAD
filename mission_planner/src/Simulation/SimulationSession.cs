@@ -115,7 +115,11 @@ namespace NOMAD.MissionPlanner
         {
             bool notify;
             lock (_gate)
-            { if (!ReferenceEquals(_run, run)) { return; } _phase = phase; _message = message; notify = !_disposed; }
+            {
+                // Once Stop owns the run, a late Running, Connecting or Connected must not replace Stopping.
+                if (!ReferenceEquals(_run, run) || run.Stopping) { return; }
+                _phase = phase; _message = message; notify = !_disposed;
+            }
             if (notify) { Changed?.Invoke(); }
         }
 
@@ -228,10 +232,9 @@ namespace NOMAD.MissionPlanner
             try
             {
                 await run.NativeConnect.ConfigureAwait(false);
-                if (!run.Stopping) { Update(run, "Connected", "Connected to the owned simulator. Parameters remain available through MP setup."); }
+                Update(run, "Connected", "Connected to the owned simulator. Parameters remain available through MP setup.");
             }
-            catch (Exception error)
-            { if (!run.Stopping) { Update(run, "Running", "Simulator ready; native connection: " + error.Message); } }
+            catch (Exception error) { Update(run, "Running", "Simulator ready; native connection: " + error.Message); }
             finally { lock (_gate) { run.Connecting = false; } Changed?.Invoke(); }
         }
 
@@ -240,6 +243,7 @@ namespace NOMAD.MissionPlanner
         private Task StopAsync(Run expected)
         {
             Run run;
+            bool notify;
             lock (_gate)
             {
                 run = _run;
@@ -247,8 +251,10 @@ namespace NOMAD.MissionPlanner
                 if (expected != null && !ReferenceEquals(run, expected)) { return Task.CompletedTask; }
                 if (run.Stopping) { return run.Stopped.Task; }
                 run.Stopping = true; run.Cancellation.Cancel();
+                _phase = "Stopping"; _message = "Stopping owned processes; a dispatched native helper may still finish.";
+                notify = !_disposed;
             }
-            Update(run, "Stopping", "Stopping owned processes; a dispatched native helper may still finish.");
+            if (notify) { Changed?.Invoke(); }
             _ = FinishStopAsync(run);
             return run.Stopped.Task;
         }
