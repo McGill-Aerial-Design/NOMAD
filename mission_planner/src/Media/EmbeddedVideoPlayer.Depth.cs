@@ -194,13 +194,16 @@ namespace NOMAD.MissionPlanner
             return nearer;
         }
 
-        // Seconds between depth frames: the median of the last 5 capture intervals; NaN before two frames.
+        // Seconds between depth frames: the median of the last 5 capture intervals; NaN before two frames. A frame over
+        // DepthAliveSeconds old starts no interval: the first frame waits while the model loads.
         private readonly List<double> _scanIntervals = new List<double>();
         private long _lastDepthCaptured;
         private double _scanSeconds = double.NaN;
 
         private void MeasureScanInterval(long captured)
         {
+            if ((Stopwatch.GetTimestamp() - captured) / (double)Stopwatch.Frequency > DepthAliveSeconds)
+            { _lastDepthCaptured = 0; return; }
             if (_lastDepthCaptured != 0 && captured > _lastDepthCaptured)
             {
                 _scanIntervals.Add((captured - _lastDepthCaptured) / (double)Stopwatch.Frequency);

@@ -343,11 +343,12 @@ The scan uses the aircraft and gimbal pose of its own capture time, so its point
 The **Depth** tooltip shows the model, CPU or DirectML, and the measured time between depth frames.
 With frames more than 1 s apart, no obstacle can get 3 scans within 2 s. The tooltip then says so.
 CPU depth gives the map and the ArduPilot obstacle data, but later. In the video gate with a fixture model that takes
-0.65 s a frame, the first obstacle point reached the MAVLink connection 2.7 s to 2.9 s after the obstacle showed (4 runs).
+0.65 s a frame, the first obstacle point reached the MAVLink connection 2.7 s to 2.9 s after the obstacle showed
+(4 runs).
 A smaller model input or more threads makes CPU depth faster, but costs accuracy or CPU tracker time (measured
-2026-12-11, 1280x720, 9 runs each, other programs loaded the CPU 35–65%):
+2026-12-11, 1280x720, 9 runs each, one pass, other programs loaded the CPU 56–67%):
 
-| Input width, threads | Depth p50 / p95 | Grid agreement with 518 wide (r) | CPU tracker update p95 |
+| Input width, threads | Depth p50 / max | Grid agreement with 518 wide (r) | CPU tracker update p95 |
 |---|---|---|---|
 | 518, 2 (used) | 574 / 631 ms | 1.000 | 32.9 ms |
 | 392, 2 | 310 / 333 ms | 0.953 | 32.0 ms |
@@ -359,7 +360,8 @@ A smaller model input or more threads makes CPU depth faster, but costs accuracy
 
 The CPU tracker alone had a p95 of 26.2 ms. Its budget is 33 ms (30 updates a second).
 After a scale fit, 5% of the depth cells of a 392-wide input differ from the 518-wide cells by 20% of the depth
-range or more (one test image). No real-scene test shows that this error is safe. Thus CPU depth stays at 518 wide with 2 threads.
+range or more (one test image). No real-scene test shows that this error is safe.
+Thus CPU depth stays at 518 wide with 2 threads.
 `pixi run test-plugin-vision -BenchmarkCpuDepth` repeats this measurement.
 Fly follow does not start on CPU depth (see [Fly follow preflight](#fly-follow-preflight)).
 
@@ -855,8 +857,12 @@ The bench has no 1 s obstacle age hold, so it shows the effect of the scan rate 
 | 1.5 Hz (0.65 s), 0.7 s | 3 m/s | 172 | 2 | 0.03 m | 71 | 29.6 s |
 | 1.5 Hz (0.65 s), 0.7 s | 2 m/s | 177 | 0 | 0.68 m | 68 | 41.9 s |
 
-At CPU rate, no speed keeps 1 m from the trunks. Thus fly follow needs one depth frame every 0.25 s or less.
-This is the 4 Hz rate of the tables above, with 0 collisions. The preflight refuses a slower rate.
+At the default 5 m/s, 0.25 s (4 Hz, the tables above) is the slowest rate with 0 collisions. At 0.4 s, 6 runs hit.
+Thus fly follow needs one depth frame every 0.25 s or less. The preflight refuses a slower rate.
+At CPU rate, 2 m/s gave 0 collisions with 0.68 m clearance, near the 4 Hz result (0.69 m). NOMAD does not use it:
+- No tested speed keeps 1 m from the trunks at CPU rate.
+- At CPU rate the obstacle scan becomes about 1.35 s old before the next one. The 1 s age limit then holds the
+  aircraft between scans, and the bench does not model this hold.
 
 Progress on the same model aircraft (in-envelope runs, 2026-12-10):
 

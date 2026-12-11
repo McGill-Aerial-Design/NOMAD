@@ -17,7 +17,12 @@ namespace NOMAD.MissionPlanner
 
         private List<PreflightItem> FlyFollowPreflight() => TargetFollowController.Preflight(
             OutputController.CaptureTarget(_aircraft), IsTracking, _input.TrackingCalibrated, _session.DepthEnabled,
-            double.IsNaN(_scanSeconds) ? (double?)null : _scanSeconds);
+            ScanSecondsNow());
+
+        // The measured depth frame interval; null before two frames or when the last frame is over 2 s old.
+        private double? ScanSecondsNow() => double.IsNaN(_scanSeconds) ||
+            (Stopwatch.GetTimestamp() - _lastDepthCaptured) / (double)Stopwatch.Frequency > DepthAliveSeconds ?
+            (double?)null : _scanSeconds;
 
         private void InitializePreflight()
         {

@@ -276,7 +276,7 @@ internal static partial class VideoLifetimeTests
                         SetpointsSteady(3, clearTicks) &&
                         map.Obstacles(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency).Count == 0, 5,
                         () => "a settled state: empty obstacle batch " + lastObstacleZero + ", setpoint " +
-                            LastSetpoint());
+                            LastSetpoint() + "; " + follow.Status + "; " + GetField<string>(player, "_depthRefusal"));
                     // Random phase against the 200 ms depth gate and the 33 ms UI timer.
                     long phase = Stopwatch.GetTimestamp() + random.Next(400) * Stopwatch.Frequency / 1000;
                     PumpUntil(() => Stopwatch.GetTimestamp() >= phase, 1, () => "the step phase");
