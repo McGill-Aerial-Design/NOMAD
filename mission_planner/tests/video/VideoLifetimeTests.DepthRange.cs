@@ -52,8 +52,10 @@ internal static partial class VideoLifetimeTests
 
     // Open sky with noise, optionally behind a 15 m treeline wall across the whole image. Curved reads disparity as
     // (1 / depth)^1.5, as the sky case in DepthObstacleGeometry: the linear fit then puts the sky within tens of metres.
+    // Far sky makes the ground 32 to 50 m away read as sky (water, haze or a crest), so the far-ground gate sees sky.
     // Returns hit cells, then 3D points on open rays (within 5 degrees of the horizon or above) and their farthest range.
-    private static string SkyCase(double height, double pitch, bool curved, double treeline, out int hits)
+    private static string SkyCase(double height, double pitch, bool curved, double treeline, out int hits,
+        bool farSky = false)
     {
         var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
         var image = new Size(640, 480);
@@ -69,6 +71,7 @@ internal static partial class VideoLifetimeTests
             double depth = treeline / east, z = down * depth;
             if (treeline > 0 && east > 0 && z <= height && z >= height - 15 && 2 / depth + .1 > grid[index])
             { grid[index] = (float)(2 / depth + .1); }
+            if (farSky && !open[index] && height / down >= 32 && height / down <= 50) { grid[index] = .1f; }
             if (grid[index] == .1f) { grid[index] = (float)(.1 + random.NextDouble() * .002); }
             else if (curved) { grid[index] = (float)(.1 + 2 * Math.Pow((grid[index] - .1) / 2, 1.5)); }
         }
@@ -95,13 +98,22 @@ internal static partial class VideoLifetimeTests
                         sky.Append(SkyCase(height, pitch, curved, treeline, out int skyHit)).Append(' ');
                         skyHits.Append(skyHit).Append(' ');
                     }
+                    sky.Append("far-sky ").Append(SkyCase(height, pitch, curved, 0, out int farHit, true)).Append(' ');
+                    skyHits.Append(farHit).Append(' ');
                 }
             }
         }
         Console.WriteLine("constructed-grid sky/treeline hits/open points/farthest open point m (h 4, 10, 30, 50 m; " +
             "each level, pitched -20; each linear sky, linear treeline 80 m, curved sky, curved treeline): " + sky);
-        Check(skyHits.ToString().Split(' ').All(value => value == "" || value == "0"),
-            "Sky or a far treeline gave hits: " + sky);
+        // Pinned on the code before the far-ground band (8aa7ea9): the gate change must not add sky hits or points.
+        string expectedSky = "0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 " +
+            "far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/232/2944 0/0/0 0/0/0 far-sky 0/232/77 0/0/0 0/0/0 " +
+            "far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky refused 0/161/172 0/0/0 " +
+            "far-sky 0/113/7140 0/0/0 0/0/0 far-sky 0/0/0 0/116/185 0/0/0 far-sky refused 0/0/0 0/0/0 " +
+            "far-sky 0/0/0 0/309/286 0/309/290 far-sky 0/309/286 0/0/0 0/0/0 far-sky 0/0/0 0/160/260 " +
+            "0/160/269 far-sky 0/160/274 ";
+        Check(sky.ToString() == expectedSky && skyHits.ToString().Split(' ').All(value => value == "" || value == "0" ||
+            value == "-1"), "Sky or a far treeline changed: " + sky);
 
         var table = new StringBuilder("constructed-grid trunk, 1 cell wide, 12 m tall, 90 deg HFOV, 640x480\n");
         var hits = new StringBuilder();
@@ -119,8 +131,9 @@ internal static partial class VideoLifetimeTests
         }
         Console.WriteLine(table);
         // h4 level, h4 pitched, h10 level, h10 pitched; each 20, 30, 45 m.
-        // At 4 m the 30 m trunk stands in the horizon band, farther than the far ground sample: the sky gate drops it.
-        const string expected = "H--H--HH-HH-";
+        // Pitched 20 degrees down at 4 m, the farthest ground in view is 30 m: a 30 m trunk there reads as far as
+        // that ground and stays unknown, because nothing nearer than the sky separates it from sky noise.
+        const string expected = "HH-H--HH-HH-";
         Check(hits.ToString() == expected, "Far trunk hits changed: " + hits + ", expected " + expected + "\n" + table);
     }
 }

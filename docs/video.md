@@ -345,6 +345,10 @@ It fits the relative depth to that plane on a 32 x 24 grid, then examines each c
 - A cell that reads at 60% of the ground depth or nearer is an obstacle candidate.
 - Near or above the horizon there is no ground to compare with. There, a cell must read nearer than the far
   ground of the same frame. Sky is unknown: it is not an obstacle and not a map point.
+  The far ground is the farthest 10% of the ground cells, or the ground 32 m to 50 m away if that is farther.
+  The ground 32 m to 50 m away counts only if it reads as ground and nearer than most cells near or above the horizon.
+  At low height, the camera sees little far ground. Thus an obstacle farther than all ground in view is unknown.
+  For example, at 4 m height with the camera 20° down, the farthest ground in view is about 30 m away.
 - A candidate is an obstacle only when a neighbour cell is a candidate too. One cell alone is depth noise.
 - Only points from 3 m below to 10 m above the aircraft, and 1 m to 40 m away horizontally, count.
   Ground-level objects, such as the tracked target, are below the aircraft and do not count.
