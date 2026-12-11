@@ -692,6 +692,7 @@ The range is the nearer of the ground-ray range and the depth range at the centr
 The **Fly follow** tooltip shows both. A hold or a stop also shows its reason in the status bar.
 The aircraft holds its altitude and turns to face the target. Bearing changes under 5° are ignored.
 The turn rate is 70% of **Settings → Video → Tracking rate**, and 30°/s at most.
+The first turn also starts from the aircraft heading at this rate.
 The gimbal counters the aircraft turn from the same rate, so it keeps up and keeps the rest to center the target.
 At the default tracking rate of 10°/s, the aircraft turns at 7°/s.
 

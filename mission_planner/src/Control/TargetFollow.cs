@@ -343,7 +343,8 @@ namespace NOMAD.MissionPlanner
                 _velocity.North, _velocity.East, StandoffMeters, MaximumSpeed, Gain,
                 out double north, out double east, out double yaw))
             { Send(target, 0, 0, null); _holding = true; Status = "Follow holding: target geometry out of range."; return; }
-            _yaw = TargetFollowLaw.NextYaw(_yaw, yaw, sinceSend, TargetFollowLaw.YawRate(calibration));
+            // The first yaw turns from the aircraft heading at the same limited rate.
+            _yaw = TargetFollowLaw.NextYaw(_yaw ?? Heading(target), yaw, sinceSend, TargetFollowLaw.YawRate(calibration));
 
             double halfView = calibration.HorizontalFovDeg / 2 - ViewMarginDegrees;
             TargetFollowLaw.LimitToView(north, east, camera.HeadingDegrees, halfView, out north, out east);
@@ -525,6 +526,14 @@ namespace NOMAD.MissionPlanner
             velocityNorth = position.vx / 100.0; velocityEast = position.vy / 100.0;
             milliseconds = position.time_boot_ms;
             return true;
+        }
+
+        // Aircraft heading in degrees from a fresh ATTITUDE; null without one (then the first yaw faces the target).
+        private static double? Heading(OutputController.NativeTarget target)
+        {
+            var packet = Fresh(target, MAVLink.MAVLINK_MSG_ID.ATTITUDE, 1);
+            if (packet == null) { return null; }
+            return packet.ToStructure<MAVLink.mavlink_attitude_t>().yaw * 180 / Math.PI;
         }
 
         private static MAVLink.MAVLinkMessage Fresh(OutputController.NativeTarget target, MAVLink.MAVLINK_MSG_ID id,

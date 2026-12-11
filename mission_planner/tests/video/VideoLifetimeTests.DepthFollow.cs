@@ -561,6 +561,28 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // The aircraft heads 300 degrees and the target is due north. The first yaw setpoint turns from the aircraft
+    // heading at the limited rate (7 degrees per second, at most 0.5 s of turn), not straight to the bearing.
+    private static void FollowFirstYawFromHeading()
+    {
+        using (var peer = new TrackingPeer())
+        {
+            var setpoints = new System.Collections.Concurrent.ConcurrentQueue<MAVLink.mavlink_set_position_target_local_ned_t>();
+            var epoch = new object();
+            var follow = StartedFollow(peer, epoch, setpoints);
+            peer.Attitude((float)(-60 * Math.PI / 180)); peer.MotionPosition(45, 0, 150, 100); peer.Pump(100);
+            var camera = FollowCamera(epoch, Stopwatch.GetTimestamp());
+            follow.ObstacleTicks = Stopwatch.GetTimestamp();
+            follow.Update(true, 0, FollowLens, new Size(640, 480), ContactNorth(camera, 40), camera);
+            peer.Until(() => setpoints.Any(value => (value.type_mask & 1024) == 0), "a yaw setpoint");
+            double yaw = setpoints.First(value => (value.type_mask & 1024) == 0).yaw * 180 / Math.PI;
+            double turn = GroundProjection.Wrap(yaw + 60);
+            Check(turn > 0 && turn <= 3.5 + 1e-3, "The first yaw turned " + turn.ToString("0.0") +
+                " degrees from the aircraft heading; the limit is 3.5 (" + follow.Status + ")");
+            follow.Stop("test end");
+        }
+    }
+
     // A slow link (200 ms a message) under 5 s of setpoints at 10 Hz and 5-point obstacle batches at 5 Hz, then a
     // hold. The queue stays bounded; a setpoint waits for one message at most; no setpoint goes out after a newer one;
     // the hold goes out last; and a setpoint counts as sent only after its write, never when it was replaced.
