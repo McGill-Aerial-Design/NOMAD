@@ -53,8 +53,9 @@ namespace NOMAD.MissionPlanner
         private object _epoch;
         private double _homeLatitude, _homeLongitude, _lastHeading = double.NaN, _lastSeconds;
         internal int Scans { get; private set; }
-        // Cells that the last scan confirmed and that were not confirmed (within MemorySeconds) before it:
-        // (mean hit east, north, top).
+        // New obstacles of the last scan: cells it confirmed with no cell confirmed (within MemorySeconds) in their 3x3
+        // neighbourhood before it, as (mean hit east, north, top). A known trunk whose hits spread into the next cell
+        // is not new.
         internal IReadOnlyList<double[]> NewlyConfirmed => _fresh;
         private readonly List<double[]> _fresh = new List<double[]>();
         // Scans taken while the view turned faster than ClearTurnDegreesPerSecond: hits only, no clearing.
@@ -135,12 +136,15 @@ namespace NOMAD.MissionPlanner
         {
             var scans = new HashSet<int>();
             double first = double.PositiveInfinity, last = double.NegativeInfinity;
+            bool known = false;
             Unpack(key, out long x, out long y);
             for (long dx = -1; dx <= 1; dx++)
             {
                 for (long dy = -1; dy <= 1; dy++)
                 {
                     if (!_cells.TryGetValue(Pack(x + dx, y + dy), out var near)) { continue; }
+                    // Confirmed by an earlier scan; this scan's own confirmations have Confirmed == now.
+                    known |= near.Confirmed < now && now - near.Confirmed <= MemorySeconds;
                     foreach (var hit in near.Hits)
                     {
                         if (now - hit.Seconds > ConfirmSeconds || number - hit.Scan >= ConfirmWindowScans) { continue; }
@@ -151,8 +155,7 @@ namespace NOMAD.MissionPlanner
             }
             if (scans.Count < ConfirmScans || last - first < MinimumSpanSeconds) { return; }
             var cell = _cells[key];
-            if (now - cell.Confirmed > MemorySeconds)
-            { _fresh.Add(new[] { cell.SumEast / cell.Points, cell.SumNorth / cell.Points, cell.Up }); }
+            if (!known) { _fresh.Add(new[] { cell.SumEast / cell.Points, cell.SumNorth / cell.Points, cell.Up }); }
             cell.Confirmed = now;
         }
 

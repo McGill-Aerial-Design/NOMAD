@@ -81,6 +81,11 @@ internal static partial class VideoLifetimeTests
         for (int scan = 0; scan < offsets.Length; scan++)
         { jitter.Integrate(MapCamera(epoch, 0), PointScan(new[] { new[] { 20.2, offsets[scan], 0 } }), 1 + scan * .3); }
         Check(jitter.Obstacles(2).Count >= 1, "A pole whose hits move less than a cell must be confirmed");
+        // A new obstacle is new once: hits that spread into the next cell confirm it, but it is not a new obstacle.
+        Check(jitter.NewlyConfirmed.Count == 1, "The pole's first confirmation is not a new obstacle");
+        jitter.Integrate(MapCamera(epoch, 0), PointScan(new[] { new[] { 20.2, .5, 0 } }), 2);
+        Check(jitter.Obstacles(2).Count == 2 && jitter.NewlyConfirmed.Count == 0,
+            "Hits spread into the next cell counted as a new obstacle: " + jitter.NewlyConfirmed.Count);
         // The pole walks away: ground seen through its cell in 3 scans in a row removes it, also from the map.
         var moved = new ObstacleMemory();
         for (int scan = 0; scan < 3; scan++) { moved.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 10 + scan * .2); }

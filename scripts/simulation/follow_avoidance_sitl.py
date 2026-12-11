@@ -324,28 +324,32 @@ class CameraView:
     """What NOMAD Depth can report: only trunks its forward camera confirmed, by the ObstacleMemory rules.
 
     A scan sees trunks within 40 m inside the horizontal field of view, also while the view turns. A trunk is
-    confirmed by 3 scans within 2 s and is reported for 10 s after its last confirmation.
+    confirmed by 3 of the last 10 scans, within 2 s and 0.1 s or more apart, and is reported for 10 s after its last
+    confirmation.
     Depth itself is taken as exact: the 2026-12-02 crash log showed 20.5 m reported for a 21.4 m trunk.
     """
 
     def __init__(self, trees: list, hfov_degrees: float, scan_hz: float):
         self.trees, self.half_view, self.period = trees, hfov_degrees / 2, 1 / scan_hz
-        self.hits = [[] for _ in trees]
+        self.hits = [[] for _ in trees]  # (scan number, seconds) of each hit
         self.confirmed = [None] * len(trees)
         self.last = None  # seconds of the previous scan
+        self.scans = 0
 
     def seen(self, now: float, north: float, east: float, yaw: float) -> list:
         """Trunks confirmed in the last 10 s, after this scan."""
         heading = math.degrees(yaw)
         if self.last is None or now - self.last >= self.period:
             self.last = now
+            self.scans += 1
             for index, (tree_north, tree_east, _) in enumerate(self.trees):
                 dn, de = tree_north - north, tree_east - east
                 bearing = (math.degrees(math.atan2(de, dn)) - heading + 180) % 360 - 180
                 if math.hypot(dn, de) > 40 or abs(bearing) > self.half_view:
                     continue
-                self.hits[index] = [t for t in self.hits[index] if now - t <= 2] + [now]
-                if len(self.hits[index]) >= 3:
+                hits = [(n, t) for n, t in self.hits[index] if now - t <= 2 and self.scans - n < 10]
+                self.hits[index] = hits = hits + [(self.scans, now)]
+                if len(hits) >= 3 and now - hits[0][1] >= 0.1:
                     self.confirmed[index] = now
         return [tree for tree, at in zip(self.trees, self.confirmed) if at is not None and now - at <= 10]
 
