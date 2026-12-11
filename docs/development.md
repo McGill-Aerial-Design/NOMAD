@@ -158,7 +158,9 @@ nearly unmarked.
 
 #### Train the airframe model
 
-The airframe model is NOMAD's own export. `prepare_vision.ps1` pins it as release asset `airframe-model-1`.
+The airframe model is NOMAD's own export. `prepare_vision.ps1` pins it as release asset `airframe-model-2`.
+Its input is 640 x 480. At 320 x 240 the model cannot resolve thin legs at level side views.
+Asset 2 is asset 1 fine-tuned at 640 x 480 for 5 epochs. The release notes give the settings.
 To train a new model:
 
 1. Run `python3 scripts/simulation/airframe_dataset.py --out local/airframe-data/train --worlds 120 --images 250`

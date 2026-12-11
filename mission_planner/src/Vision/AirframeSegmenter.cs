@@ -16,8 +16,8 @@ namespace NOMAD.MissionPlanner
     // propellers, legs, payload) and returns, per depth-grid cell, the share of them: pixels never leave the worker.
     internal sealed class AirframeSegmenter : IDisposable
     {
-        internal const int InputWidth = 320, InputHeight = 240;
-        internal const string ModelHash = "c78587b4ccb096e21e0618c860f60b76c4c1b1659c11878615bd980a4e544b03";
+        internal const int InputWidth = 640, InputHeight = 480;
+        internal const string ModelHash = "8f0a063ca30e83bb77dd988a9bf13ed02575aeefa14fc72870db9412465e333d";
         private readonly InferenceSession _session;
         private readonly string _input;
 
