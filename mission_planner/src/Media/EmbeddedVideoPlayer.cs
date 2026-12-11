@@ -40,6 +40,7 @@ namespace NOMAD.MissionPlanner
                     VisualTrackerFactory.Create(token, mode, _input.ObjectTracker == "GPU")) : null, aircraft, _input);
             _frameTimer = new System.Windows.Forms.Timer { Interval = 33 };
             _frameTimer.Tick += OnFrameTick;
+            _session.ResultPublished = QueueResultPass;
             try
             {
                 InitializeUI();
@@ -95,6 +96,7 @@ namespace NOMAD.MissionPlanner
             RetireTracking("Video closed");
             GimbalController.ManualInput -= OnManualGimbalInput;
             OutputController.ConnectionChanged -= OnAircraftChanged;
+            _session.ResultPublished = null;
             try
             {
                 _session.Dispose();

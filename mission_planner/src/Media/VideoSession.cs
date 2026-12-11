@@ -253,7 +253,13 @@ namespace NOMAD.MissionPlanner
                     sample.Sequence <= _trackingSequence) { return; }
                 _trackingSequence = sample.Sequence; _pendingTracking = sample;
             }
+            ResultPublished?.Invoke();
         }
+
+        // Runs on the publishing thread after a tracking or depth result is published, so the UI can take it before
+        // its next timer tick. It must not block: PublishVideoFrame calls it under _gate.
+        internal Action ResultPublished { get => _resultPublished; set => _resultPublished = value; }
+        private volatile Action _resultPublished;
 
         internal VideoTrackingSample TakeTrackingSample()
         { lock (_gate) { var result = _pendingTracking; _pendingTracking = null; return result; } }

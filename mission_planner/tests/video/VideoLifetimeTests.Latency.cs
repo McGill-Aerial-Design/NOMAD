@@ -21,6 +21,9 @@ using NOMAD.MissionPlanner;
 internal static partial class VideoLifetimeTests
 {
     private const int LatencySteps = 20, LatencyWidth = 640, LatencyHeight = 480;
+    // NOMAD_LATENCY_FPS sets the synthetic camera rate (default 30) to check UI load at 60 and 120 FPS.
+    private static readonly int LatencyFps =
+        int.TryParse(Environment.GetEnvironmentVariable("NOMAD_LATENCY_FPS"), out int fps) && fps > 0 ? fps : 30;
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
     private sealed class LatencyStep
@@ -318,7 +321,7 @@ internal static partial class VideoLifetimeTests
 
         private void Produce()
         {
-            long period = Stopwatch.Frequency / 30, next = Stopwatch.GetTimestamp();
+            long period = Stopwatch.Frequency / LatencyFps, next = Stopwatch.GetTimestamp();
             bool painted = false;
             while (!_stopping)
             {
@@ -494,7 +497,7 @@ internal static partial class VideoLifetimeTests
         var ticks = probe.UiTicks.Where(tick => tick >= measured).ToList();
         Line("UI timer tick gap (33 ms interval)", ticks.Skip(1).Select((tick, index) => Ms(tick - ticks[index])));
         var frames = camera.Enqueued.Where(tick => tick >= measured).ToList();
-        Line("camera frame period (30 Hz target)", frames.Skip(1).Select((tick, index) => Ms(tick - frames[index])));
+        Line("camera frame period (" + LatencyFps + " Hz target)", frames.Skip(1).Select((tick, index) => Ms(tick - frames[index])));
         text.AppendLine("  camera frames replaced before a pull (whole run): " + camera.Dropped);
 
         text.AppendLine("Data age at send (wire minus enqueue of the depth frame that confirmed the obstacle, ms):");

@@ -84,6 +84,7 @@ namespace NOMAD.MissionPlanner
                         _owner._pendingDepth = new VideoDepthSample(grid, airframe, frame.Image.Size, generation,
                             frame.ReceivedTicks, frame.Motion);
                     }
+                    _owner.ResultPublished?.Invoke();
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception error)
