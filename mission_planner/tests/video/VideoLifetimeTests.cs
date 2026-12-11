@@ -79,6 +79,7 @@ internal static partial class VideoLifetimeTests
             Run("ground anchor geometry, dateline, mirrored rays and invalidation", GroundProjectionGeometry);
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);
+            Run("target velocity estimate of a noisy walker and a still target", TargetVelocityWalker);
             Run("fly follow holds while the obstacle memory has no frame for the aircraft", FollowHoldsWithoutMapFrame);
             Run("fly follow refuses a target position jump and stops when it persists", FollowRejectsTargetJump);
             Run("fly follow first yaw turns from the aircraft heading at the limited rate", FollowFirstYawFromHeading);

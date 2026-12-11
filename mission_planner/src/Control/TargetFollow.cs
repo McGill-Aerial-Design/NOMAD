@@ -86,8 +86,9 @@ namespace NOMAD.MissionPlanner
         }
 
         // A hidden target keeps its last measured velocity for a bounded time and distance. False when it was
-        // standing still (projection jitter alone reads up to 0.6 m/s), the time or distance limit is spent, or the inputs are not finite.
-        internal const double PredictSeconds = 4, PredictMeters = 25, PredictMinimumSpeed = 1;
+        // standing still, the time or distance limit is spent, or the inputs are not finite. With 0.5 m projection
+        // noise, a still target reads 0.33 m/s at most and a 1.2 m/s walker 0.87 m/s at least (tests).
+        internal const double PredictSeconds = 4, PredictMeters = 25, PredictMinimumSpeed = .6;
 
         internal static bool Predict(double latitude, double longitude, double north, double east, double seconds,
             out double predictedLatitude, out double predictedLongitude)
@@ -117,36 +118,51 @@ namespace NOMAD.MissionPlanner
         }
     }
 
-    // Smoothed target ground velocity. Positions are differenced over at least 0.5 s, because per-frame
-    // projection jitter (about 0.5 m) at 30 Hz would read as 15 m/s. A gap or impossible jump restarts it.
+    // Target ground velocity: the least-squares slope of the positions of the last 2 s. With per-frame projection
+    // jitter (about 0.5 m) at 30 Hz, a still target reads 0.33 m/s at most that way; the earlier average of 0.5 s
+    // differences read up to 2 m/s. No velocity before 1.8 s of positions: a shorter fit is too noisy (about
+    // 0.9 m/s over 0.5 s). A gap or impossible jump restarts it.
     internal sealed class TargetVelocityEstimate
     {
-        private const double MaximumSpeed = 25, Smoothing = .3;
-        private const double Baseline = .5, Gap = 1.5;
+        private const double MaximumSpeed = 25, Window = 2, Baseline = 1.8, Gap = 1.5;
+        // North and east metres from the first position, with Stopwatch ticks, oldest first.
+        private readonly List<(double North, double East, long Ticks)> _positions = new List<(double, double, long)>();
         private double _latitude, _longitude;
-        private long _ticks;
         internal double North { get; private set; }
         internal double East { get; private set; }
 
         internal void Update(double latitude, double longitude, long ticks)
         {
-            double seconds = _ticks == 0 ? -1 : (ticks - _ticks) / (double)Stopwatch.Frequency;
-            if (seconds >= 0 && seconds < Baseline) { return; }
-            if (seconds >= Baseline && seconds <= Gap)
+            if (_positions.Count == 0) { _latitude = latitude; _longitude = longitude; }
+            GroundProjection.Offset(_latitude, _longitude, latitude, longitude, out double north, out double east);
+            if (_positions.Count > 0)
             {
-                GroundProjection.Offset(_latitude, _longitude, latitude, longitude, out double north, out double east);
-                north /= seconds; east /= seconds;
-                if (Math.Sqrt(north * north + east * east) <= MaximumSpeed)
-                {
-                    North += Smoothing * (north - North); East += Smoothing * (east - East);
-                    _latitude = latitude; _longitude = longitude; _ticks = ticks;
-                    return;
-                }
+                var last = _positions[_positions.Count - 1];
+                double seconds = Seconds(ticks - last.Ticks);
+                if (seconds <= 0) { return; }
+                double step = Math.Sqrt((north - last.North) * (north - last.North) +
+                    (east - last.East) * (east - last.East));
+                if (seconds > Gap || step / Math.Max(seconds, .5) > MaximumSpeed)
+                { Reset(); Update(latitude, longitude, ticks); return; }
             }
-            North = East = 0; _latitude = latitude; _longitude = longitude; _ticks = ticks;
+            _positions.Add((north, east, ticks));
+            while (Seconds(ticks - _positions[0].Ticks) > Window) { _positions.RemoveAt(0); }
+            North = East = 0;
+            if (Seconds(ticks - _positions[0].Ticks) < Baseline) { return; }
+            double meanTime = _positions.Average(p => Seconds(p.Ticks - ticks));
+            double meanNorth = _positions.Average(p => p.North), meanEast = _positions.Average(p => p.East);
+            double spread = 0;
+            foreach (var p in _positions)
+            {
+                double time = Seconds(p.Ticks - ticks) - meanTime;
+                spread += time * time; North += time * (p.North - meanNorth); East += time * (p.East - meanEast);
+            }
+            North /= spread; East /= spread;
         }
 
-        internal void Reset() { North = East = 0; _ticks = 0; }
+        internal void Reset() { North = East = 0; _positions.Clear(); }
+
+        private static double Seconds(long ticks) => ticks / (double)Stopwatch.Frequency;
     }
 
     // One fly follow plan in the obstacle memory frame (ENU metres from HOME): the path from the aircraft, or no

@@ -697,6 +697,8 @@ The gimbal counters the aircraft turn from the same rate, so it keeps up and kee
 At the default tracking rate of 10°/s, the aircraft turns at 7°/s.
 
 The velocity closes the standoff error at 0.5 m/s per metre and adds the measured target speed.
+NOMAD measures the target speed as the slope of its ground positions over the last 2 s.
+It uses no target speed for the first 1.8 s after it finds the target.
 
 Fly follow supports ArduCopter only. It needs active gimbal tracking, a calibrated camera and fresh telemetry.
 It also needs **Depth** on, `PRX1_TYPE` = 2, `AVOID_ENABLE` with bit 1 (proximity) set and `GUID_TIMEOUT`.
@@ -712,7 +714,7 @@ See [How depth becomes obstacle distance](#how-depth-becomes-obstacle-distance).
 
 | Event | Response |
 |---|---|
-| Moving target (1 m/s or more) unverified or hidden, for up to 4 s and 25 m, with a current sample | Follows the predicted position: last position plus last velocity. All other checks stay. The status bar shows "Following prediction" |
+| Moving target (0.6 m/s or more) unverified or hidden, for up to 4 s and 25 m, with a current sample | Follows the predicted position: last position plus last velocity. All other checks stay. The status bar shows "Following prediction" |
 | Slow target unverified, sample older than 0.5 s, projection invalid, or a prediction stopped by its 25 m limit | One zero-velocity hold at once, then no setpoints. ArduCopter acts on a setpoint about 0.5 s later, so the next fresh command replaces a short hold |
 | The tracked position jumps farther than a 15 m/s target can move, plus 3 m or 20% of the range | NOMAD ignores that sample: the target is not measured. The status bar shows "target position jumped". The rows above and the 3 s stop apply. The first position after **Fly follow** starts is always used |
 | No obstacle scan for 1 s (Depth off, no level ground or no pose) | Zero-velocity hold; stops after 3 s without a target measurement |

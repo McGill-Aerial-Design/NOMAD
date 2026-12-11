@@ -583,6 +583,55 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // 20 runs of a walker at 1.2 m/s north and of a still target, 30 Hz projections with 0.5 m (1 sigma) noise on
+    // each axis for 6 s. The walker is then hidden for 3 s: predicted from its last projection and estimate, it must
+    // be within 1.5 m of the truth. The still target must never be predicted to move.
+    private static void TargetVelocityWalker()
+    {
+        double metre = 1 / 6378137.0 * 180 / Math.PI;
+        long second = Stopwatch.Frequency, start = 1000 * second;
+        string Worst(double meters) => double.IsInfinity(meters) ? "not predicted" : meters.ToString("0.00") + " m";
+        foreach (double speed in new[] { 0.0, 1.2 })
+        {
+            var mean = new double[7];
+            double least = double.MaxValue, most = 0, worst = 0;
+            int predicted = 0;
+            for (int run = 0; run < 20; run++)
+            {
+                var random = new Random(run);
+                double Noise() => .5 * Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) *
+                    Math.Cos(2 * Math.PI * random.NextDouble());
+                var estimate = new TargetVelocityEstimate();
+                double north = 0, east = 0;
+                for (int frame = 0; frame <= 180; frame++)
+                {
+                    double seconds = frame / 30.0;
+                    north = speed * seconds + Noise(); east = Noise();
+                    estimate.Update(45 + north * metre, east * metre, start + (long)(seconds * second));
+                    double read = Math.Sqrt(estimate.North * estimate.North + estimate.East * estimate.East);
+                    if (frame % 30 == 0) { mean[frame / 30] += read / 20; }
+                    if (seconds >= 3) { least = Math.Min(least, read); most = Math.Max(most, read); }
+                    if (speed == 0 && TargetFollowLaw.Predict(45, 0, estimate.North, estimate.East, 1, out _, out _))
+                    { predicted++; }
+                }
+                if (speed > 0)
+                {
+                    bool moved = TargetFollowLaw.Predict(45 + north * metre, east * metre, estimate.North,
+                        estimate.East, 3, out double latitude, out double longitude);
+                    double error = TargetFollowLaw.Range(45 + speed * 9 * metre, 0, latitude, longitude);
+                    worst = Math.Max(worst, moved ? error : double.PositiveInfinity);
+                }
+            }
+            Console.WriteLine("  " + speed + " m/s target, mean estimate at 0..6 s: " +
+                string.Join(" ", mean.Select(value => value.ToString("0.00"))) + " m/s; after 3 s from " +
+                least.ToString("0.00") + " to " + most.ToString("0.00") + " m/s" +
+                (speed > 0 ? "; worst 3 s prediction error " + Worst(worst) : ""));
+            Check(speed == 0 || worst <= 1.5, "A 1.2 m/s walker was not predicted through 3 s within 1.5 m: " +
+                Worst(worst));
+            Check(predicted == 0, "A still target was predicted to move in " + predicted + " frames");
+        }
+    }
+
     // A slow link (200 ms a message) under 5 s of setpoints at 10 Hz and 5-point obstacle batches at 5 Hz, then a
     // hold. The queue stays bounded; a setpoint waits for one message at most; no setpoint goes out after a newer one;
     // the hold goes out last; and a setpoint counts as sent only after its write, never when it was replaced.
@@ -685,7 +734,7 @@ internal static partial class VideoLifetimeTests
             "A hidden target must be predicted along its last velocity");
         Check(!TargetFollowLaw.Predict(45, 0, 2, 0, 4.1, out _, out _), "Prediction must end after 4 s");
         Check(!TargetFollowLaw.Predict(45, 0, 8, 0, 3.5, out _, out _), "Prediction must end after 25 m");
-        Check(!TargetFollowLaw.Predict(45, 0, .7, 0, 1, out _, out _), "A target standing still must not be predicted");
+        Check(!TargetFollowLaw.Predict(45, 0, .5, 0, 1, out _, out _), "A target standing still must not be predicted");
 
         // Prediction -> follow law -> camera cone, camera facing north, target 30 m north (at standoff), hidden 2 s.
         double north30m = 45 + 30 / 6378137.0 * 180 / Math.PI;
@@ -709,11 +758,13 @@ internal static partial class VideoLifetimeTests
         long second = Stopwatch.Frequency, start = 1000 * second;
         estimate.Update(45, 0, start);
         estimate.Update(45 + 5 / 6378137.0 * 180 / Math.PI, 0, start + second);
-        Check(Math.Abs(estimate.North - 1.5) < 1e-3 && Math.Abs(estimate.East) < 1e-6,
-            "Smoothed target velocity must take 30% of a 5 m/s step");
-        estimate.Update(45 + 105 / 6378137.0 * 180 / Math.PI, 0, start + 2 * second);
+        Check(estimate.North == 0, "Positions 1 s apart are too short a fit and must read 0 m/s");
+        estimate.Update(45 + 10 / 6378137.0 * 180 / Math.PI, 0, start + 2 * second);
+        Check(Math.Abs(estimate.North - 5) < 1e-3 && Math.Abs(estimate.East) < 1e-6,
+            "Positions 5 m and 1 s apart over 2 s must read 5 m/s: " + estimate.North.ToString("F2"));
+        estimate.Update(45 + 110 / 6378137.0 * 180 / Math.PI, 0, start + 3 * second);
         Check(estimate.North == 0 && estimate.East == 0, "A 100 m/s jump must restart the estimate");
-        estimate.Update(45 + 110 / 6378137.0 * 180 / Math.PI, 0, start + 5 * second);
+        estimate.Update(45 + 115 / 6378137.0 * 180 / Math.PI, 0, start + 6 * second);
         Check(estimate.North == 0, "A 3 s gap must restart the estimate");
 
         // 30 Hz projections with +/-0.5 m jitter: a still target must read near zero, a 5 m/s target near 5.
