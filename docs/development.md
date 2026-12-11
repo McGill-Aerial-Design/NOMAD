@@ -166,6 +166,10 @@ outside the update measurement. It is separate from the ordinary CI gate because
 timing depends on the target CPU and contention. The video gate also reports actual
 CPU tracker latency across the private worker IPC on HD frames. Neither check measures
 camera exposure, network latency, native ACK rate or physical mount response.
+The `obstacle pipeline latency baseline` case paints a pole into 30 Hz synthetic frames.
+Depth runs in the fixture worker, which uses mean cell brightness in place of the model.
+The case reports the time from the pole frame to `OBSTACLE_DISTANCE_3D` and to a changed setpoint.
+It checks only that each step reaches the wire. Set `NOMAD_LATENCY_REPORT` to a file path to keep the report.
 
 The video gate also exercises the position-servo feedback controller against an
 independent PWM plant with moving targets, aircraft turns, camera delay, mechanical

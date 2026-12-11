@@ -32,6 +32,8 @@ internal static partial class VideoLifetimeTests
         private readonly List<(int Message, int Microseconds)> _intervals = new List<(int, int)>();
         internal (int Message, int Microseconds)[] IntervalRequests { get { lock (_gate) { return _intervals.ToArray(); } } }
         internal bool StreamAttitude = true;
+        // Optional: sees each packet NOMAD sent, with the Stopwatch time the peer decoded it (on the peer thread).
+        internal volatile Action<MAVLink.MAVLinkMessage, long> Observer;
         internal int ServoAckLimit = int.MaxValue, ServoAckDelayMs;
         private float _heading;
         private long _attitudeTicks, _heartbeatTicks;
@@ -117,9 +119,9 @@ internal static partial class VideoLifetimeTests
                 relative_alt = (int)((altitude - homeAltitude) * 1000), time_boot_ms = boot });
         }
 
-        internal void MotionMount(byte device, byte system = 201)
+        internal void MotionMount(byte device, byte system = 201, double yawDegrees = 30, double pitchDegrees = -45)
         {
-            double yaw = 30 * Math.PI / 360, pitch = -45 * Math.PI / 360;
+            double yaw = yawDegrees * Math.PI / 360, pitch = pitchDegrees * Math.PI / 360;
             Send(MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS,
                 new MAVLink.mavlink_gimbal_device_attitude_status_t { gimbal_device_id = device, flags = 32,
                     q = new[] { (float)(Math.Cos(yaw) * Math.Cos(pitch)), (float)(-Math.Sin(yaw) * Math.Sin(pitch)),
@@ -142,6 +144,7 @@ internal static partial class VideoLifetimeTests
                 {
                     var packet = parser.ReadPacket(_server.GetStream());
                     if (packet == null) { continue; }
+                    Observer?.Invoke(packet, Stopwatch.GetTimestamp());
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.MOUNT_CONTROL)
                     { Interlocked.Increment(ref _mountTargets); }
                     else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG)
