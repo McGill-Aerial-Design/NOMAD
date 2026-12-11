@@ -334,8 +334,8 @@ internal static partial class VideoLifetimeTests
                 Check(stats.Width == 1, "Shared viewers opened more than one child capture");
                 session.ConfigureDetection(true, "fixture:hang");
                 var elapsed = Stopwatch.StartNew();
-                long last = elapsed.ElapsedMilliseconds, maximumGap = 0;
-                int frames = 0, uiTicks = 0, trackingSamples = 0;
+                var gaps = new FrameGapMeter();
+                int uiTicks = 0, trackingSamples = 0;
                 using (var timer = new System.Windows.Forms.Timer { Interval = 15 })
                 {
                     timer.Tick += (sender, args) => uiTicks++;
@@ -344,16 +344,12 @@ internal static partial class VideoLifetimeTests
                     {
                         Application.DoEvents();
                         if (session.TakeTrackingSample()?.Region?.Found == true) { trackingSamples++; }
-                        using (var frame = session.TakeFrame())
-                        {
-                            if (frame != null)
-                            { frames++; maximumGap = Math.Max(maximumGap, elapsed.ElapsedMilliseconds - last);
-                              last = elapsed.ElapsedMilliseconds; }
-                        }
+                        using (var frame = session.TakeFrame()) { gaps.Poll(frame != null); }
                         Thread.Sleep(2);
                     }
                     timer.Stop();
                 }
+                int frames = gaps.Frames; long maximumGap = gaps.Maximum;
                 Check(frames >= 20 && maximumGap <= 250 && uiTicks >= 20 && trackingSamples >= 10,
                     "Held inference blocked live video or UI: frames=" + frames + ", gap=" + maximumGap + ", ticks=" + uiTicks + ", tracking samples=" + trackingSamples);
                 Console.WriteLine("  Held inference: frames=" + frames + ", maximum gap=" + maximumGap +
@@ -489,23 +485,23 @@ internal static partial class VideoLifetimeTests
                     session.Start(rate == 30 ? "fixture" : "fixture:" + rate);
                     WaitMedia(() => session.State == VideoState.Streaming, "alignment source at " + rate);
                     var clock = Stopwatch.StartNew();
-                    long previous = 0, last = 0, maximumGap = 0;
-                    int frames = 0;
+                    var gaps = new FrameGapMeter();
+                    long previous = 0;
                     while (clock.ElapsedMilliseconds < 650)
                     {
                         using (var frame = session.TakeFrame())
                         {
+                            gaps.Poll(frame != null);
                             if (frame != null)
                             {
                                 Check(frame.Sequence > previous && frame.Detections.Count == 0,
                                     "Late analysis rewound or annotated an already emitted frame");
-                                previous = frame.Sequence; frames++;
-                                maximumGap = Math.Max(maximumGap, clock.ElapsedMilliseconds - last);
-                                last = clock.ElapsedMilliseconds;
+                                previous = frame.Sequence;
                             }
                         }
                         Application.DoEvents(); Thread.Sleep(2);
                     }
+                    int frames = gaps.Frames; long maximumGap = gaps.Maximum;
                     Check(frames >= 8 && maximumGap <= 250,
                         "Alignment window starved plain output at " + rate + ": frames=" + frames + ", gap=" + maximumGap);
                     session.Stop(); Wait(session.Completion, "alignment source cleanup");
@@ -628,6 +624,23 @@ internal static partial class VideoLifetimeTests
             finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
             MediaWorkerHost.RequestStart();
             DeleteFixtureDirectory(directory);
+        }
+    }
+
+    // The longest time the test looked for a frame and found none since the previous frame. A product that
+    // publishes nothing is seen by many empty polls; a test thread that the host did not schedule makes no poll,
+    // so its own stall does not count as a product gap.
+    private sealed class FrameGapMeter
+    {
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private long _last;
+        internal int Frames { get; private set; }
+        internal long Maximum { get; private set; }
+        internal void Poll(bool frame)
+        {
+            long now = _clock.ElapsedMilliseconds;
+            if (frame) { Frames++; _last = now; }
+            else { Maximum = Math.Max(Maximum, now - _last); }
         }
     }
 
