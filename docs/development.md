@@ -120,6 +120,10 @@ The driver flies the NOMAD fly to here law, so the copter yaws to the course fir
 `--face 180` turns the copter in place before the go-to, so the goal starts behind it.
 `--plugin-points` sends ArduPilot the points of the camera view, 0.3 s late, so its simple avoidance acts.
 Use it with `--param AVOID_MARGIN=<metres>`. `--variant <name>` names the rows in `--results`.
+`--withhold` sends what the plugin sends: no proximity message while the go-to flies.
+With `--driver`, `--stall <s>` stops the setpoints at that time.
+`python scripts/simulation/planner_authority_sitl.py --sitl <arducopter> <case>` measures what ArduPilot does when
+NOMAD's points stop and start again. The cases are `silence`, `start`, `resume`, `pilot`, `loiter` and `stall`.
 `forest-open` adds 60 m of open ground and flies at `WP_SPD` 10 with the `OA_SPD_NEAR` limit. It needs the
 NOMAD-built SITL, because Mission Planner's SITL does not have that parameter.
 `forest-walled` puts walls beside the corridor and behind the start. BendyRuler does not pass it yet.

@@ -170,7 +170,14 @@ Limits:
 - There is no flight test on the actual aircraft. SITL results are in the [video guide](video.md#nomad-fly-to-here).
 - NOMAD avoids only obstacles that Depth has mapped. It does not avoid wires or moving obstacles.
 - NOMAD plans only inside the camera view. The aircraft turns first when the point is outside the view.
-- ArduPilot `AVOID_MARGIN` above 1.5 m can stop the aircraft before narrow gaps. The preflight shows a warning.
+- During NOMAD fly to here and fly follow, NOMAD's planner is the only obstacle avoidance.
+  NOMAD sends ArduPilot no obstacle points then, so ArduPilot does not brake for them.
+  The badge on the video shows "NOMAD planner avoids; no points to ArduPilot".
+- When NOMAD stops, it sends the points again at once. ArduPilot avoidance then brakes in LOITER and for
+  Mission Planner commands. This needs `PRX1_TYPE` = 2 and `AVOID_ENABLE` bit 1. The preflight shows a warning
+  when they are not set.
+- If NOMAD or the link stops, `GUID_TIMEOUT` stops the aircraft. Set it to 0.5 s. In SITL at 5 m/s, the aircraft
+  flew 9.7 m before it stopped (22.2 m with the default of 3 s).
 - ArduPilot failsafes stay active. NOMAD does not change ArduPilot parameters.
 
 ## ELRS and LTE links
