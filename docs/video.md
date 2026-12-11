@@ -846,7 +846,7 @@ trunk ahead. Flight tests on the actual aircraft must qualify the result.
 A decoder or native vision crash/hang retires automatic tracking and affects all
 NOMAD media views together. Mission Planner retains aircraft connectivity and ordinary
 controls. One automatic restart restores plain video with detection/tracking off;
-select a fresh target and press Track explicitly to resume. A second worker failure
+select a fresh target and click **Start tracking** to resume. A second worker failure
 requires Start/Retry. Saved profiles/model choices are not rewritten during recovery.
 Cold GPU loading stays visible as Loading tracker; if the selected image expires
 during loading, select a current image after the model is ready.
