@@ -104,6 +104,8 @@ internal static partial class VideoLifetimeTests
                     { points.Add(new[] { 100.5 + patch / 12 * 30 + cell / 32, -399.5 + patch % 12 * 40 + cell % 32, 0 }); }
                     for (int scan = 0; scan < 3; scan++) { time += .06; Scan(points, time); }
                 }
+                // The fill takes time: the poles are aged from the time after it.
+                now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
                 time = now - 9;
             }
             for (int scan = 0; scan < 3; scan++) { Scan(Pole(16.2, -8.8), time + scan * .2); }
