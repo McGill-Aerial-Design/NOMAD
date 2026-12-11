@@ -100,7 +100,7 @@
                        Margin="0,0,0,6" />
             <WrapPanel>
             <Button x:Name="AirframeLearnButton" Content="Learn automatically" AutomationProperties.Name="Learn airframe automatically"
-                    ToolTip="Hover 5 m or more above open ground, 10 m or more from obstacles. NOMAD sweeps the gimbal slowly and finds the directions that read nearer than 3 m. Review the result, then Save mask." />
+                    ToolTip="Disarm the aircraft on open ground, 2 m or more from objects, with Depth on. NOMAD sweeps the gimbal at two aircraft headings and marks the airframe. Review the result, then Save mask." />
             <Button x:Name="AirframeSaveButton" Content="Save mask"
  AutomationProperties.Name="Save airframe mask"
                     ToolTip="Save the painted airframe to this camera profile. Depth ignores those directions." />

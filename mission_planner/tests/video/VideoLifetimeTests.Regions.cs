@@ -229,6 +229,18 @@ internal static partial class VideoLifetimeTests
                 }
                 Check(Tinted(0), "A depth frame of the shown image drew no tint");
                 Check(!Tinted(.6), "A depth frame 0.6 s older than the shown image drew a tint");
+
+                // The snapshot result stays readable over the next frames.
+                string folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "NOMAD-snapshot-" + Guid.NewGuid());
+                System.IO.Directory.CreateDirectory(folder);
+                try
+                {
+                    Check(player.TakeSnapshot(folder) != null, "The snapshot was not saved");
+                    PlayerVisionFrame(player, pipeline, Color.Blue);
+                    string status = GetField<System.Windows.Controls.TextBlock>(player, "_lblStatus").Text;
+                    Check(status.StartsWith("Saved: "), "The next frame replaced the snapshot result: " + status);
+                }
+                finally { System.IO.Directory.Delete(folder, true); }
                 player.StopStream();
             }
         }

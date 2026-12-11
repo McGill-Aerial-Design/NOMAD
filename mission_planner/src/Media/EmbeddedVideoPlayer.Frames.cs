@@ -9,7 +9,7 @@ namespace NOMAD.MissionPlanner
 {
     public partial class EmbeddedVideoPlayer
     {
-        private long _lastFrameTickTicks;
+        private long _lastFrameTickTicks, _savedStatusUntil;
         // 1 while a result pass is queued on the UI thread: at most one waits, however fast results come.
         private int _resultPassQueued;
 
@@ -75,8 +75,12 @@ namespace NOMAD.MissionPlanner
                 _displayFrame = frame.Image;
                 ShowPixels(frame.Image);
                 old?.Dispose();
-                _lblStatus.Text = $"Streaming {frame.Image.Width}x{frame.Image.Height}";
-                _lblStatus.Foreground = WpfTheme.Success;
+                // A snapshot result stays readable for 3 s before the stream size replaces it.
+                if (Stopwatch.GetTimestamp() >= _savedStatusUntil)
+                {
+                    _lblStatus.Text = $"Streaming {frame.Image.Width}x{frame.Image.Height}";
+                    _lblStatus.Foreground = WpfTheme.Success;
+                }
             }
             if (_session.IsActive && _displayedVideoFrame?.Fresh == false)
             {

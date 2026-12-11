@@ -214,6 +214,7 @@ namespace NOMAD.MissionPlanner
                 string path = Path.Combine(directory, $"NOMAD_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png");
                 WriteSnapshot(source, path);
                 _lblStatus.Text = $"Saved: {Path.GetFileName(path)}";
+                _savedStatusUntil = System.Diagnostics.Stopwatch.GetTimestamp() + 3 * System.Diagnostics.Stopwatch.Frequency;
                 _lblStatus.Foreground = WpfTheme.Success;
                 return path;
             }

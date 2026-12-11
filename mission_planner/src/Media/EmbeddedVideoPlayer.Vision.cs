@@ -370,7 +370,7 @@ namespace NOMAD.MissionPlanner
                 { RetireTracking(sample.Region.Status ?? "Target lost; select again"); return; }
                 _selectedRegion = sample.Region.Bounds; _regionReady = true;
                 _selectedAimPoint = sample.Region.AimPoint;
-                if (!_tracking) { _trackingStatus = "Region locked; press Track to move the gimbal"; }
+                if (!_tracking) { _trackingStatus = "Region locked; click Start tracking to move the gimbal"; }
                 _latestSequence = sample.Sequence; _latestReceivedTicks = sample.ReceivedTicks;
             }
             if (ResumeTracking(sample)) { return; }

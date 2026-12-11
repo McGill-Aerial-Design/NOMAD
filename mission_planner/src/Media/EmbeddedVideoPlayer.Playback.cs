@@ -37,7 +37,7 @@ namespace NOMAD.MissionPlanner
                 if (_session.Start(BuildGStreamerPipeline(), VideoPipeline.ShareKey(_input)))
                 {
                     _frameTimer.Start();
-                    _lblStatus.Text = "Connecting...";
+                    _lblStatus.Text = "Connecting…";
                     _lblStatus.Foreground = WpfTheme.Warning;
                 }
             }

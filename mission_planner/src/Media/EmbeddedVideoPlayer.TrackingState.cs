@@ -30,7 +30,7 @@ namespace NOMAD.MissionPlanner
                 if (!_regionReady) { _selectedAimPoint = null; }
                 _lastStepTicks = _lastRequestTicks = _nextRequestTicks = 0;
                 _servoTrackingController = default;
-                _trackingStatus = reason + "; target retained, press Track when verified";
+                _trackingStatus = reason + "; target retained, click Start tracking when verified";
                 RecordTrackingEvent("tracking-disarmed");
             }
         }
