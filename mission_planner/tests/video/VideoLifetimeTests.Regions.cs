@@ -286,6 +286,13 @@ internal static partial class VideoLifetimeTests
             Check(EmbeddedVideoPlayer.FollowBadge(status) == badge, "Fly follow badge for '" + status + "' is " +
                 EmbeddedVideoPlayer.FollowBadge(status));
         }
+        foreach (var (status, shown) in new[] { ("Follow holding: target not measured.", "Fly follow holding: target " +
+            "not measured."), ("Follow stopped: x", "Fly follow stopped: x"), ("Fly follow stopped: y", "Fly follow " +
+            "stopped: y"), ("Following: target 30 m", "Following: target 30 m") })
+        {
+            Check(EmbeddedVideoPlayer.FlyFollowText(status) == shown, "Fly follow status '" + status + "' shows as " +
+                EmbeddedVideoPlayer.FlyFollowText(status));
+        }
     }
 
     private static void CheckTrackingOutlineVisibility(EmbeddedVideoPlayer player, bool expected)

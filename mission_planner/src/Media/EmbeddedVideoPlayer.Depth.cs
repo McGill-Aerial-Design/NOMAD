@@ -325,7 +325,7 @@ namespace NOMAD.MissionPlanner
             string follow = _flightFollow?.Status;
             VideoControls.FlyFollowCaption.Text = following ? "Stop fly follow" : "Fly follow";
             VideoControls.FlyFollowButton.Foreground = following ? WpfTheme.Info : WpfTheme.Text;
-            VideoControls.FlyFollowButton.ToolTip = following ? follow + "\n\n" + FlyFollowHelp : FlyFollowTip();
+            VideoControls.FlyFollowButton.ToolTip = following ? FlyFollowText(follow) + "\n\n" + FlyFollowHelp : FlyFollowTip();
             AutomationProperties.SetName(VideoControls.FlyFollowButton, VideoControls.FlyFollowCaption.Text);
             // A failed depth model and every follow hold or stop are warnings; normal following is not.
             if (!depthOn && depth != null && depth.StartsWith("Depth off", StringComparison.Ordinal)) { return depth; }
@@ -333,8 +333,12 @@ namespace NOMAD.MissionPlanner
             bool recent = (Stopwatch.GetTimestamp() - _followStatusTicks) / (double)Stopwatch.Frequency < 10;
             if (follow == null || follow == "Follow off" || (following && follow.StartsWith("Following:", StringComparison.Ordinal)) ||
                 (!following && !recent)) { return null; }
-            return follow;
+            return FlyFollowText(follow);
         }
+
+        // The controller says "Follow stopped/holding/off"; the operator sees one name for the mode: "Fly follow".
+        internal static string FlyFollowText(string status) => status != null &&
+            status.StartsWith("Follow ", StringComparison.Ordinal) ? "Fly f" + status.Substring(1) : status;
 
         // The nearest confirmed obstacle that ArduPilot gets, from the last sent sectors.
         // sent is nearest first.
