@@ -186,7 +186,7 @@ internal static partial class VideoLifetimeTests
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-handles-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
-        MediaWorkerHost.Worker worker = null;
+        MediaWorkerHost.Worker worker = null, stalled = null;
         try
         {
             MediaWorkerHost.RequestStart();
@@ -201,13 +201,27 @@ internal static partial class VideoLifetimeTests
                 Check(handle.IsClosed && MediaWorkerHost.WorkerEpoch == 0,
                     "Shutdown retained the retired process handle or current-worker reference");
             }
+            // A shutdown whose exit wait times out still closes the process handle once the child exits.
+            MediaWorkerHost.RequestStart();
+            using (var detector = new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
+            stalled = CurrentMediaWorker();
+            var stalledHandle = stalled.Process.SafeHandle;
+            MediaWorkerHost.FixtureStallExit = true;
+            MediaWorkerHost.Shutdown();
+            var completion = MediaWorkerHost.ShutdownCompletion;
+            Check(SpinWait.SpinUntil(() => completion.IsCompleted, 10000) && completion.IsFaulted &&
+                completion.Exception.GetBaseException().Message == "Owned media worker did not exit.",
+                "A stalled exit did not report the timeout: " + completion.Status);
+            Check(SpinWait.SpinUntil(() => stalledHandle.IsClosed, 5000),
+                "A shutdown that timed out kept the process handle after the child exited");
         }
         finally
         {
+            MediaWorkerHost.FixtureStallExit = false;
             try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "handle fixture worker exit"); }
             finally
             {
-                worker?.Dispose();
+                worker?.Dispose(); stalled?.Dispose();
                 MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null;
             }
             MediaWorkerHost.RequestStart();

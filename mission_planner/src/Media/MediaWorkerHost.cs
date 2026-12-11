@@ -29,7 +29,7 @@ namespace NOMAD.MissionPlanner
         private static int _failures, _shutdown;
         private static long _nextEpoch;
         internal static bool FixtureMode;
-        internal static bool FixtureHoldResourceHello, FixtureFailAttach;
+        internal static bool FixtureHoldResourceHello, FixtureFailAttach, FixtureStallExit;
         internal static string FixtureDirectory;
         internal static long WorkerEpoch => _current?.Epoch ?? 0;
         internal static Task ShutdownCompletion => Volatile.Read(ref _shutdownCompletion);
@@ -179,8 +179,11 @@ namespace NOMAD.MissionPlanner
                         var current = _current;
                         if (current == null) { return; }
                         current.Stop();
-                        if (!current.WaitForExit(2000)) { throw new InvalidOperationException("Owned media worker did not exit."); }
+                        bool exited = current.WaitForExit(FixtureMode && FixtureStallExit ? 0 : 2000);
+                        // Dispose does not wait: it closes the process handle when the child exits, also after a
+                        // timeout. Until then _current keeps Open from starting a second worker beside this one.
                         current.Dispose();
+                        if (!exited) { throw new InvalidOperationException("Owned media worker did not exit."); }
                         _current = null;
                     }
                     finally { MediaPixels.ReleasePool(); Launch.Release(); }
