@@ -697,9 +697,11 @@ Fly follow needs the `GUID_TIMEOUT` parameter. A short timeout lets the aircraft
 If no command of 1, 3/4, 1/2 or 1/4 of the speed passes, the aircraft stops.
 Inside 1 m of a point seen late, the aircraft first moves straight away from it at 1 m/s.
 The video shows the plan. The blue band on the ground is the path, 2 m wide.
-A red column is a mapped obstacle within 3 m of the path. An amber column is another mapped obstacle.
+A solid red column is a mapped obstacle within 3 m of the path. A dashed amber column is another mapped obstacle.
 The range is the nearer of the ground-ray range and the depth range at the centre of the tracked box.
 The **Fly follow** tooltip shows both. A hold or a stop also shows its reason in the status bar.
+While fly follow is on, a badge at the top right of the video shows its state:
+**FOLLOWING**, **PREDICTING** or **HOLDING:** and the reason. The **Stop fly follow** button is blue.
 The aircraft holds its altitude and turns to face the target. Bearing changes under 5° are ignored.
 The turn rate is 70% of **Settings → Video → Tracking rate**, and 30°/s at most.
 The first turn also starts from the aircraft heading at this rate.

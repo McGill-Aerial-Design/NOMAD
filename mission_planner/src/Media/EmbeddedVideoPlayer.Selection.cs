@@ -16,8 +16,8 @@ namespace NOMAD.MissionPlanner
         private Point _clickPosition;
         private System.Windows.Threading.DispatcherTimer _clickTimer;
         private const string FlyFollowSelectionHint = "Stop fly follow to select a new target.";
-        private static readonly Media.Pen RegionPen = Pen(Media.Colors.Yellow, 2);
-        private static readonly Media.Pen DragPen = Pen(Media.Colors.Yellow, 2, true);
+        private static readonly Media.Pen RegionPen = Pen(WpfTheme.Brush(NOMADTheme.OVERLAY_TARGET, 255), 2);
+        private static readonly Media.Pen DragPen = Pen(RegionPen.Brush, 2, true);
 
         private void AttachSelectionMouse(VideoSurface surface)
         {

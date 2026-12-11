@@ -320,7 +320,7 @@ namespace NOMAD.MissionPlanner
             bool following = _flightFollow?.Active == true;
             string follow = _flightFollow?.Status;
             VideoControls.FlyFollowCaption.Text = following ? "Stop fly follow" : "Fly follow";
-            VideoControls.FlyFollowButton.Foreground = following ? WpfTheme.Accent : WpfTheme.Text;
+            VideoControls.FlyFollowButton.Foreground = following ? WpfTheme.Info : WpfTheme.Text;
             VideoControls.FlyFollowButton.ToolTip = following ? follow + "\n\n" + FlyFollowHelp : FlyFollowTip();
             AutomationProperties.SetName(VideoControls.FlyFollowButton, VideoControls.FlyFollowCaption.Text);
             // A failed depth model and every follow hold or stop are warnings; normal following is not.

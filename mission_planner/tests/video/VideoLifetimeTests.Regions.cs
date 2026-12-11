@@ -118,6 +118,9 @@ internal static partial class VideoLifetimeTests
                 player.SelectionUp(surface, left, new Point(60, 60));
                 Check(follow.Active && Revision() == first && player.TrackingStatus.Contains("Stop fly follow"),
                     "A drag during fly follow changed the target or gave no hint: " + player.TrackingStatus);
+                Check(ReferenceEquals(GetField<System.Windows.Controls.TextBlock>(player, "_lblVisionStatus").Foreground,
+                    WpfTheme.Warning) && ReferenceEquals(player.VideoControls.FlyFollowButton.Foreground, WpfTheme.Info),
+                    "The hint is not in the warning colour or fly follow is not in the active colour");
                 follow.Stop("test");
 
                 void WaitDoubleClickTime()
@@ -262,6 +265,13 @@ internal static partial class VideoLifetimeTests
                 Check(plate.Top >= area.Top && plate.Left >= area.Left && plate.Right <= area.Right &&
                     plate.Bottom <= area.Bottom && plate.Width > 20, "An overlay label left the image area: " + plate);
             }
+        }
+        foreach (var (status, badge) in new[] { ("Following", "FOLLOWING"), ("Following: target 30 m", "FOLLOWING"),
+            ("Following prediction: target hidden 1.0 of 4 s", "PREDICTING"),
+            ("Follow holding: target not measured.", "HOLDING: target not measured") })
+        {
+            Check(EmbeddedVideoPlayer.FollowBadge(status) == badge, "Fly follow badge for '" + status + "' is " +
+                EmbeddedVideoPlayer.FollowBadge(status));
         }
     }
 

@@ -15,11 +15,11 @@ namespace NOMAD.MissionPlanner
         // planner's clearance corridor, and a column from the ground to the top of each mapped obstacle cell within
         // the planning radius, red where it bounds the path. Only while fly follow runs and the plan is fresh.
         private const double RouteFreshSeconds = .5, RouteSampleMeters = 1;
-        private static readonly Media.Brush RouteFill = Frozen(Media.Color.FromArgb(70, 0, 200, 255));
-        private static readonly Media.Pen RouteEdge = Pen(Media.Color.FromArgb(220, 0, 200, 255), 1.5);
+        private static readonly Media.Brush RouteFill = WpfTheme.Brush(NOMADTheme.OVERLAY_ROUTE, 70);
+        private static readonly Media.Pen RouteEdge = Pen(WpfTheme.Brush(NOMADTheme.OVERLAY_ROUTE, 220), 1.5);
         private static readonly Media.Pen ColumnHalo = Pen(Media.Color.FromArgb(150, 0, 0, 0), 5);
         private static readonly Media.Pen ColumnNear = Pen(WpfTheme.Error, 3);
-        private static readonly Media.Pen ColumnFar = Pen(WpfTheme.Warning, 2);
+        private static readonly Media.Pen ColumnFar = Pen(WpfTheme.Warning, 2, true);
 
         private void PaintPlannedPath(VideoSurface surface, Media.DrawingContext graphics)
         {

@@ -164,7 +164,7 @@ namespace NOMAD.MissionPlanner
             const int Columns = 96, Rows = 72;
             var hidden = mask.Cells(Columns, Rows, view);
             var cells = new int[hidden.Length];
-            int magenta = Color.FromArgb(110, 255, 0, 200).ToArgb();
+            int magenta = Color.FromArgb(110, NOMADTheme.OVERLAY_AIRFRAME).ToArgb();
             for (int index = 0; index < hidden.Length; index++) { cells[index] = hidden[index] ? magenta : 0; }
             DrawCells(graphics, cells, Columns, Rows, VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport),
                 Media.BitmapScalingMode.NearestNeighbor);

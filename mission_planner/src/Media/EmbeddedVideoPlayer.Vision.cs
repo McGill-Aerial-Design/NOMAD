@@ -504,6 +504,9 @@ namespace NOMAD.MissionPlanner
             // A flight warning outranks tracking guidance; the bar shows one short line and the tooltip has it all.
             string flight = DepthFollowStatus();
             if (flight != null && _trackingFeedback == null) { _lblVisionStatus.Text = flight; }
+            if (_trackingFeedback != null || flight != null || error != null)
+            { _lblVisionStatus.Foreground = WpfTheme.Warning; }
+            else { _lblVisionStatus.ClearValue(System.Windows.Controls.TextBlock.ForegroundProperty); }
             _lblStatus.ToolTip = _lblStatus.Text + "\n" + detail;
             _lblVisionStatus.ToolTip = _lblVisionStatus.Text + "\n" + detail.Replace(" | ", "\n");
             _detectButton.Content = _session.DetectionLoading ? "Loading…" : _session.DetectionEnabled ? "Detect on" : "Detect";
@@ -519,7 +522,7 @@ namespace NOMAD.MissionPlanner
             _clearAreaButton.IsEnabled = SelectedRegion.HasValue;
         }
 
-        private static readonly Media.Pen DetectionPen = Pen(Media.Colors.LimeGreen, 2);
+        private static readonly Media.Pen DetectionPen = Pen(WpfTheme.Brush(NOMADTheme.OVERLAY_DETECTION, 255), 2);
 
         private void PaintDetections(VideoSurface surface, Media.DrawingContext graphics)
         {
@@ -540,7 +543,7 @@ namespace NOMAD.MissionPlanner
                     bounds.Width * scale, bounds.Height * scale);
                 graphics.DrawRectangle(null, DetectionPen, ToRect(display));
                 DrawLabel(surface, graphics, detection.Label + " " + detection.Confidence.ToString("0.00"),
-                    Media.Brushes.LimeGreen, display.X, display.Y, 0, 1, area);
+                    DetectionPen.Brush, display.X, display.Y, 0, 1, area);
             }
             PaintSelectedRegion(surface, graphics, area, scale, tracked, aim, confirmed);
         }

@@ -24,6 +24,14 @@ namespace NOMAD.MissionPlanner
         public static readonly Color TEXT_PRIMARY = Color.White;
         public static readonly Color TEXT_SECONDARY = Color.FromArgb(150, 150, 150);
 
+        // Video overlay: saturated hues that read over any image. Overlay text sits on OVERLAY_PLATE.
+        public static readonly Color OVERLAY_DETECTION = Color.FromArgb(50, 205, 50);
+        public static readonly Color OVERLAY_TARGET = Color.FromArgb(255, 255, 0);
+        public static readonly Color OVERLAY_GUIDE = Color.FromArgb(0, 255, 255);
+        public static readonly Color OVERLAY_ROUTE = Color.FromArgb(0, 200, 255);
+        public static readonly Color OVERLAY_AIRFRAME = Color.FromArgb(255, 0, 200);
+        public static readonly Color OVERLAY_PLATE = Color.FromArgb(153, 0, 0, 0);
+
         public const string FONT_FAMILY = "Segoe UI";
         public const float SIZE_HEADING = 11f; // card / section headings, points
         public const float SIZE_BODY = 9f;     // default body text, points

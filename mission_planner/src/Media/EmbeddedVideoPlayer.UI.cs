@@ -85,7 +85,24 @@ namespace NOMAD.MissionPlanner
                 graphics.DrawLine(pen, At(centerX, centerY - arm), At(centerX, centerY - gap));
                 graphics.DrawLine(pen, At(centerX, centerY + gap), At(centerX, centerY + arm));
             }
+            PaintFollowBadge(surface, graphics);
         }
+
+        // Fly follow state at the top right of the image, from the controller's own status. Text, not only colour.
+        private void PaintFollowBadge(VideoSurface surface, Media.DrawingContext graphics)
+        {
+            var frame = _displayFrame;
+            if (_flightFollow?.Active != true || frame == null) { return; }
+            string badge = FollowBadge(_flightFollow.Status);
+            var area = VideoGeometry.ImageRectangle(frame.Size, surface.Viewport);
+            DrawLabel(surface, graphics, badge, badge == "FOLLOWING" ? WpfTheme.Info : WpfTheme.Warning,
+                area.Right - 8, area.Top + 8, 1, 0, area);
+        }
+
+        internal static string FollowBadge(string status) =>
+            status.StartsWith("Following prediction", StringComparison.Ordinal) ? "PREDICTING" :
+            status.StartsWith("Follow holding: ", StringComparison.Ordinal) ?
+                "HOLDING: " + status.Substring("Follow holding: ".Length).TrimEnd('.') : "FOLLOWING";
 
         // Copies the frame into the displayed bitmap. The frame stays the owned image for snapshots and observations.
         private void ShowPixels(Bitmap image)
@@ -107,7 +124,7 @@ namespace NOMAD.MissionPlanner
         }
 
         private static readonly Media.Pen CrosshairOutline = Pen(Media.Color.FromArgb(140, 0, 0, 0), 4);
-        private static readonly Media.Pen CrosshairPen = Pen(Media.Color.FromArgb(220, 0, 255, 255), 1.5);
+        private static readonly Media.Pen CrosshairPen = Pen(WpfTheme.Brush(NOMADTheme.OVERLAY_GUIDE, 220), 1.5);
 
         private static Media.Pen Pen(Media.Color color, double width, bool dashed = false)
         {
@@ -135,7 +152,7 @@ namespace NOMAD.MissionPlanner
                 new Media.Typeface(NOMADTheme.FONT_FAMILY), NOMADTheme.SIZE_BODY * 96.0 / 72, brush,
                 Media.VisualTreeHelper.GetDpi(surface).PixelsPerDip);
 
-        private static readonly Media.Brush LabelPlate = Frozen(Media.Color.FromArgb(153, 0, 0, 0));
+        private static readonly Media.Brush LabelPlate = WpfTheme.Brush(NOMADTheme.OVERLAY_PLATE, NOMADTheme.OVERLAY_PLATE.A);
 
         // All overlay text: on a 60 % black plate (theme corner radius 3), kept inside area. (x, y) is the anchor;
         // alignX and alignY place it: 0 = plate left/top at the anchor, .5 = centred, 1 = right/bottom.
