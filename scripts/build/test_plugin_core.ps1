@@ -23,6 +23,7 @@ $core = @(
     'Control/FollowPreflight.cs',
     'Control/GimbalCommand.cs',
     'Control/PathPlanner.cs',
+    'Control/PlannedGoTo.cs',
     'Control/TargetFollowLaw.cs',
     'Control/TerminationGesture.cs',
     'Input/GimbalInputState.cs',
