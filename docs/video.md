@@ -656,6 +656,7 @@ NOMAD moves the aircraft only forward, inside the camera view less 5° on each s
 The one exception is the move away from a point seen late, described below.
 The camera has not seen the space behind or beside the aircraft. A backward command becomes a hold.
 When the target is closer than the standoff, the aircraft holds and keeps facing it.
+The status bar then shows "Holding position, yaw only" with the target range and the standoff.
 With each setpoint, NOMAD plans a path to the standoff point around the confirmed obstacles within 30 m.
 The path keeps 1 m from each obstacle point and prefers the middle of a gap.
 The aircraft itself can pass nearer (0.47 m from a trunk surface in the benchmark below).

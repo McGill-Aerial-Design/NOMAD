@@ -389,16 +389,24 @@ namespace NOMAD.MissionPlanner
             }
             var motion = new AircraftMotion(velocityNorth, velocityEast, _accelerationNorth, _accelerationEast, written,
                 _guidedTimeout, positionAge);
+            // Only a moving command that the planner stopped is an obstacle hold.
+            bool moving = north * north + east * east >= .0025;
             bool planned = PathPlanner.Plan(north, east, goalNorth * along, goalEast * along, motion, near,
                 camera.HeadingDegrees, halfView, out north, out east, out var path);
             Route = new FollowRoute(camera.Epoch, mapEast, mapNorth, path, now);
             string steering = "";
             if (!planned) { steering = " (no path inside the camera view; holding)"; }
-            else if (north * north + east * east < .0025)
+            else if (moving && north * north + east * east < .0025)
             { steering = " (holding until the aircraft can turn clear of a mapped obstacle)"; }
             else if (path.Count > 2) { steering = " (path around " + near.Count + " mapped obstacle cells)"; }
             Send(target, north, east, _yaw);
             _holding = false;
+            if (!moving && range < StandoffMeters && north * north + east * east < .0025)
+            {
+                Status = "Holding position, yaw only: target is " + range.ToString("0") + " m away, inside the " +
+                    StandoffMeters.ToString("0") + " m standoff.";
+                return;
+            }
             Status = label + range.ToString("0") + " m (ground ray " + groundRange.ToString("0") +
                 (depthRange.HasValue ? " m, depth " + depthRange.Value.ToString("0") : "") + " m), standoff " +
                 StandoffMeters.ToString("0") + " m, command " + Math.Sqrt(north * north + east * east).ToString("0.0") +

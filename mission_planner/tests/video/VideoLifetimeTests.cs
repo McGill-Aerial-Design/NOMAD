@@ -83,6 +83,7 @@ internal static partial class VideoLifetimeTests
             Run("fly follow holds while the obstacle memory has no frame for the aircraft", FollowHoldsWithoutMapFrame);
             Run("fly follow refuses a target position jump and stops when it persists", FollowRejectsTargetJump);
             Run("fly follow first yaw turns from the aircraft heading at the limited rate", FollowFirstYawFromHeading);
+            Run("fly follow inside the standoff holds position and yaws, and says so", FollowInsideStandoff);
             Run("fly follow send queue stays bounded and newest-first on a slow link", FollowSendQueueBounded);
             Run("fly follow preflight items, GUID_TIMEOUT bounds and first-failure refusal", FollowPreflightItems);
             Run("fly follow preflight card rows, marks, fixes and summary", FollowPreflightCard);

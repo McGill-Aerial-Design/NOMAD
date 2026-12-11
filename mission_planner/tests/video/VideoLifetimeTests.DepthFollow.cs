@@ -508,13 +508,13 @@ internal static partial class VideoLifetimeTests
             var epoch = new object();
             var follow = StartedFollow(peer, epoch, setpoints);
             var image = new Size(640, 480);
-            // 10 m/s north from 30 m, one frame each 0.1 s of capture time.
+            // 10 m/s north from 40 m, one frame each 0.1 s of capture time.
             long start = Stopwatch.GetTimestamp(), tenth = Stopwatch.Frequency / 10;
             for (int frame = 0; frame < 20; frame++)
             {
                 var camera = FollowCamera(epoch, start + frame * tenth);
                 follow.ObstacleTicks = Stopwatch.GetTimestamp();
-                follow.Update(true, 0, FollowLens, image, ContactNorth(camera, 30 + frame), camera);
+                follow.Update(true, 0, FollowLens, image, ContactNorth(camera, 40 + frame), camera);
                 Check(!follow.Status.Contains("jumped"), "A 10 m/s target was refused at frame " + frame + ": " +
                     follow.Status);
             }
@@ -579,6 +579,29 @@ internal static partial class VideoLifetimeTests
             double turn = GroundProjection.Wrap(yaw + 60);
             Check(turn > 0 && turn <= 3.5 + 1e-3, "The first yaw turned " + turn.ToString("0.0") +
                 " degrees from the aircraft heading; the limit is 3.5 (" + follow.Status + ")");
+            follow.Stop("test end");
+        }
+    }
+
+    // A still target 12 m away, inside the 30 m standoff: the aircraft holds position and only yaws, and the status
+    // says so (not a loss, refusal or obstacle hold), so the operator does not take it for a failure.
+    private static void FollowInsideStandoff()
+    {
+        using (var peer = new TrackingPeer())
+        {
+            var setpoints = new System.Collections.Concurrent.ConcurrentQueue<MAVLink.mavlink_set_position_target_local_ned_t>();
+            var epoch = new object();
+            var follow = StartedFollow(peer, epoch, setpoints);
+            var camera = FollowCamera(epoch, Stopwatch.GetTimestamp());
+            follow.ObstacleTicks = Stopwatch.GetTimestamp();
+            follow.Update(true, 0, FollowLens, new Size(640, 480), ContactNorth(camera, 12), camera);
+            peer.Until(() => setpoints.Count > 0, "a setpoint after the follow update");
+            Check(follow.Active && follow.Status ==
+                "Holding position, yaw only: target is 12 m away, inside the 30 m standoff.",
+                "Inside the standoff the status was: " + follow.Status);
+            Check(setpoints.All(value => value.vx == 0 && value.vy == 0 && (value.type_mask & 1024) == 0),
+                "Inside the standoff a setpoint was not a hold with a yaw: " + string.Join("; ",
+                setpoints.Select(value => value.vx + " N " + value.vy + " E mask " + value.type_mask)));
             follow.Stop("test end");
         }
     }
