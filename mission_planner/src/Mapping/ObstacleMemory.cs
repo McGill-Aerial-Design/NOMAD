@@ -223,6 +223,22 @@ namespace NOMAD.MissionPlanner
         // Confirmed obstacle cells (mean hit east, north, up of the highest hit, ground), within the memory time.
         internal List<double[]> Obstacles(double nowSeconds) => Mapped(nowSeconds).Where(cell => cell[4] == 1).ToList();
 
+        // As Obstacles, only within radius metres (horizontal) of (east, north), with each cell's age: (mean hit east,
+        // north, top, ground, seconds since its last confirmation). Read-only; for the video overlay.
+        internal List<double[]> ObstaclesWithAge(double east, double north, double radius, double nowSeconds)
+        {
+            var result = new List<double[]>();
+            foreach (var cell in _cells.Values)
+            {
+                double age = nowSeconds - cell.Confirmed;
+                if (!(age <= MemorySeconds)) { continue; }
+                double cellEast = cell.SumEast / cell.Points, cellNorth = cell.SumNorth / cell.Points;
+                if (Squared(cellEast - east, cellNorth - north) > radius * radius) { continue; }
+                result.Add(new[] { cellEast, cellNorth, cell.Up, cell.Ground, age });
+            }
+            return result;
+        }
+
         // Every cell ever confirmed, for the map: (mean hit east, north, top, ground, 1 when within the memory time
         // else 0).
         internal List<double[]> Mapped(double nowSeconds)

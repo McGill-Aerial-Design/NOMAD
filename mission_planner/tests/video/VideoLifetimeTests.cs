@@ -112,6 +112,7 @@ internal static partial class VideoLifetimeTests
             Run("path planner never throws or returns a non-finite command on random inputs", PathPlannerRobustness);
             Run("path planner reuses its grid buffers", PathPlannerAllocation);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
+            Run("obstacle columns fade with the age of their cell", ObstacleColumnsFadeByAge);
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);
             Run("path planner forest benchmark", PathPlannerBenchmark);
             Run("path planner on ArduCopter SITL", PathPlannerSitl);

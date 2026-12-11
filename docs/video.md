@@ -743,6 +743,7 @@ If no command of 1, 3/4, 1/2 or 1/4 of the speed passes, the aircraft stops.
 Inside 1 m of a point seen late, the aircraft first moves straight away from it at 1 m/s.
 The video shows the plan. The blue band on the ground is the path, 2 m wide.
 A solid red column is a mapped obstacle within 3 m of the path. A dashed amber column is another mapped obstacle.
+A column fades as its cell gets older: full colour when the camera saw it now, about 35 % after 10 s.
 The range is the nearer of the ground-ray range and the depth range at the centre of the tracked box.
 The **Fly follow** tooltip shows both. A hold or a stop also shows its reason in the status bar.
 While fly follow is on, a badge at the top centre of the video shows its state.
