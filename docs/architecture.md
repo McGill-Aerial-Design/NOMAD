@@ -77,8 +77,8 @@ These files are next. Each item names the blocker.
 
 | File | Blocker |
 |---|---|
-| `Vision/GroundProjection.cs` | Its signatures use `Size`, `PointF` and `VideoInputProfile`. 28 calls use them. |
-| `Vision/DepthObstacles.cs` | `Scan` takes `Size` and `VideoInputProfile`. It uses only the image size, field of view and signs. 27 calls use it. |
+| `Vision/GroundProjection.cs` | Its signatures use `Size`, `PointF` and `VideoInputProfile`. |
+| `Vision/DepthObstacles.cs` | `Scan` takes `Size` and `VideoInputProfile`. It uses only the image size, field of view and signs. |
 | `Mapping/AirframeMask.cs` | `Cells` and `DepthCells` take `AirframeView`, which uses `Size` and `VideoInputProfile`. |
 | `Config/VideoInputProfile.cs`, `Config/ServoGimbalAxis.cs` | Validation throws Newtonsoft `JsonSerializationException`. |
 | `Geofence/FenceCoordinates.cs` | Its signatures use GMap `PointLatLng`. |
