@@ -270,7 +270,8 @@ internal static partial class VideoLifetimeTests
         }
         input.AvoidMargin = 5;
         Check(FollowPreflight.Check(input).Single(item => item.State == PreflightState.Warn).Fix ==
-            "ArduPilot stops 5 m from obstacles: forest gaps up to 10 m wide can hold. NOMAD does not change it.",
+            "ArduPilot stops 5 m from obstacles: forest gaps up to 10 m wide can hold. In SITL at 2 m, its move back " +
+            "from obstacles (AVOID_BACKUP_SPD above 0) also pushed the aircraft into trunks. NOMAD does not change them.",
             "The AVOID_MARGIN warning must state its consequence");
         var controls = new VideoToolbarView();
         Check(EmbeddedVideoPlayer.ShowPreflight(controls, FollowPreflight.Check(input)) == "Ready" &&

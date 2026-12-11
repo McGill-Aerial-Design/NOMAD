@@ -969,7 +969,8 @@ The video shows the planned path and a "GO TO goal" label at the goal.
 `AVOID_MARGIN`: ArduPilot simple avoidance stops a velocity setpoint at this distance from each obstacle point.
 This occurs before the planner's 1 m clearance. NOMAD does not write this parameter.
 Above 1.5 m, the preflight shows a warning: "ArduPilot stops M m from obstacles: forest gaps up to 2M m wide can
-hold." The fly follow table above shows the measured gaps.
+hold." It also says that ArduPilot's move back from obstacles pushed the aircraft into trunks in SITL at 2 m.
+The fly follow table above shows the measured gaps.
 The map item tooltip and the confirmation also show this warning.
 
 ArduCopter 4.7.3 SITL (2026-12-11) flew fly to here on the forest corridors of
@@ -993,7 +994,10 @@ In the first rows, ArduPilot received no obstacle points, as in the earlier plan
 
 "Goal behind": the copter first faced south. The time includes the turn in place (about 20 s at 7°/s).
 On the same corridors, BendyRuler "Fly to here" (`OA_TYPE` 1) collided in all 20 forest-walled runs
-(path 2.00 / 3.95) and took a path of 1.43 in the forest.
+(path 2.00 / 3.95) and took a path of 1.43 in the forest. Those runs sent ArduPilot the obstacle points with
+`AVOID_MARGIN` 5, so the 5 m rows below are their like-for-like comparison, not the rows above.
+With Depth on, NOMAD always sends ArduPilot the obstacle points, and the preflight needs `AVOID_ENABLE` bit 1.
+Thus in use, ArduPilot avoidance acts on each fly to here setpoint, as in the rows below.
 
 `AVOID_MARGIN` with ArduPilot avoidance active: `--plugin-points` sent ArduPilot the camera-view points 0.3 s late,
 at 3 m/s.

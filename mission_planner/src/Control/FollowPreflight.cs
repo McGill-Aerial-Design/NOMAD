@@ -144,7 +144,8 @@ namespace NOMAD.MissionPlanner
             if (margin.Value <= GapMargin) { return new PreflightItem(name, current, required, PreflightState.Pass, ""); }
             return new PreflightItem(name, current, required, PreflightState.Warn, "ArduPilot stops " + current +
                 " m from obstacles: forest gaps up to " + (2 * margin.Value).ToString("0.#",
-                CultureInfo.InvariantCulture) + " m wide can hold. NOMAD does not change it.");
+                CultureInfo.InvariantCulture) + " m wide can hold. In SITL at 2 m, its move back from obstacles " +
+                "(AVOID_BACKUP_SPD above 0) also pushed the aircraft into trunks. NOMAD does not change them.");
         }
 
         // The fix of the first item that does not pass; null when all pass. A warning never refuses.
