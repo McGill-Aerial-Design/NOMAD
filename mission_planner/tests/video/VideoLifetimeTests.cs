@@ -97,6 +97,7 @@ internal static partial class VideoLifetimeTests
             Run("path planner forest benchmark", PathPlannerBenchmark);
             Run("path planner on ArduCopter SITL", PathPlannerSitl);
             Run("heading ring cardinal directions and native yaw frames", HeadingReportedFrames);
+            Run("servo mount pose stays continuous through nadir", ServoPoseThroughNadir);
             Run("gimbal demand holds only after the gimbal can reach it", DemandFollowerTiming);
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);
