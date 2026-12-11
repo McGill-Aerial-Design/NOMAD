@@ -233,7 +233,8 @@ namespace NOMAD.MissionPlanner
                     newView = _linksView;
                     break;
                 case "Simulation":
-                    if (_simulationView == null) { _simulationView = new NOMADSimulationView(_simulation?.Invoke(), _videoShutdown); }
+                    if (_simulationView == null) { _simulationView = new NOMADSimulationView(_simulation?.Invoke(), _videoShutdown,
+                        videoInput: () => _config?.SelectedVideoInput); }
                     newView = _simulationView;
                     break;
             }

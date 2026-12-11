@@ -209,6 +209,8 @@ changes can remain Searching. A retained reference does not establish current po
 Configure each camera before enabling tracking:
 
 - Use fixed zoom, rectilinear projection and square pixels; enter horizontal FOV.
+  The Gazebo simulation camera is 115° (2.0 rad). If a running simulation and the active video profile differ
+  by more than 2°, the Simulation page and the Video page show a warning with the two values.
 - Enter actual pitch/yaw travel, correction directions and requested-angle rate
   (1-60 degrees/s). Yaw supports -180/+180 degrees; new inputs start at -90/+90.
 - Enable **Drop old frames** with a one-frame decode queue. Start from a manual

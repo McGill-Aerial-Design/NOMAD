@@ -75,7 +75,24 @@ namespace NOMAD.MissionPlanner
         internal SimulationSession() : this(new NativeSimulationConnection(), BuildCommandAsync) { }
         internal SimulationSession(ISimulationConnection native,
             Func<SimulationPreferences, SimulationScenario, string, Task<ProcessStartInfo>> command)
-        { _native = native; _command = command; }
+        { _native = native; _command = command; _latest = this; }
+
+        // ponytail: the plugin owns one session; the Video page reads the newest one without a reference to it.
+        private static SimulationSession _latest;
+
+        // The camera field of view of the running simulation with video, or 0.
+        internal static int RunningCameraFov
+        { get { var status = _latest?.Status; return status?.Active == true && status.VideoUrl != "" ? status.CameraFov : 0; } }
+
+        // A warning when the simulation camera and the video profile disagree by more than 2°, else null. Depth,
+        // tracking and airframe learning use the profile value, not the simulation value.
+        internal static string CameraFovWarning(int cameraFov, VideoInputProfile input)
+        {
+            if (cameraFov <= 0 || input == null || Math.Abs(cameraFov - input.HorizontalFovDeg) <= 2) { return null; }
+            return "The simulation camera field of view is " + cameraFov + "°, but video profile \"" + input.Name +
+                "\" uses " + input.HorizontalFovDeg + "°. Depth, tracking and airframe learning use the wrong " +
+                "geometry. Set the camera field of view to " + cameraFov + "° in the video profile.";
+        }
 
         internal SimulationStatus Status
         {
