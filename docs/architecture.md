@@ -45,6 +45,44 @@ unless shown otherwise.
 Read the owning symbol, callers and closest tests before changing behavior.
 Partial files divide one owner; they are not separate services or new extension points.
 
+## Core boundary
+
+The core set is the plugin logic that has no host, UI or platform dependency.
+These files are in the core set:
+
+- `Control/GimbalCommand.cs`
+- `Control/TerminationGesture.cs`
+- `Input/GimbalInputState.cs`
+- `Media/VideoStreamAddress.cs`
+- `Notifications/AltitudeCallout.cs`
+- `Plugin/MissionPlannerVersion.cs`
+- `Telemetry/AltitudeUnits.cs`
+
+A core file must not use Mission Planner, WinForms, WPF, GMap, MAVLink or Newtonsoft types.
+A core file must not use `System.Drawing`, OpenCvSharp, ONNX or `DllImport`.
+`pixi run test-plugin-core` compiles the core set alone with `System`, `System.Core` and `System.Numerics`.
+The gate fails and names each file that breaks the rule.
+Add a file to the core set only when this gate passes with the file in its list.
+
+These files are next. Each item names the blocker.
+
+| File | Blocker |
+|---|---|
+| `Control/PathPlanner.cs` | Uses `GroundProjection.Finite` and `Wrap`. `GroundProjection` uses `PointF` and `VideoInputProfile`. |
+| `Mapping/ObstacleMemory.cs`, `Mapping/GroundGrid.cs` | Use `DepthObstacleScan` and `GroundProjection`. `DepthObstacles` uses `Size` and `VideoInputProfile`. |
+| `Mapping/ObstacleMemory.cs` | Also uses `BodyAttitude` from `AirframeMask.cs`, which uses `AirframeView` and `VideoInputProfile`. |
+| `Config/VideoInputProfile.cs`, `Config/ServoGimbalAxis.cs` | Validation throws Newtonsoft `JsonSerializationException`. |
+| `Geofence/FenceCoordinates.cs` | Its signatures use GMap `PointLatLng`. |
+| `Geofence/FenceParameters.cs`, `Control/TargetFollow.cs` | Use MAVLink types. |
+| `Control/PayloadController.cs` | The release confirmation is in `Confirmed`. The class uses `NOMADConfig` and `OutputController`, which use MAVLink. |
+| `Control/FollowPreflight.cs` | Candidate. Add it to the gate list when it is on the branch. |
+
+The target is a separate library that the plugin and other hosts reference.
+Move the core set into that library when the list is stable.
+
+debt: the core set is 7 files and the plugin compiles it; revisit when PathPlanner and ObstacleMemory pass the gate;
+then move the core set into a .NET Standard 2.0 library that the plugin references.
+
 ## Read aircraft telemetry
 
 For display-only state, follow `NOMADDashboardView.UpdateFlightCards`:

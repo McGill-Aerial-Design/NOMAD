@@ -68,7 +68,7 @@ jobs:
         run: powershell -NoProfile -File scripts/build/build_plugin_installer.ps1
       - name: Run retained product gates
         run: |
-          $checks = @('lint_plugin_deadcode', 'test_plugin_gimbal', 'test_plugin_payload',
+          $checks = @('lint_plugin_deadcode', 'test_plugin_core', 'test_plugin_gimbal', 'test_plugin_payload',
             'test_plugin_config_validation', 'test_plugin_geometry', 'test_plugin_fence', 'test_plugin_native_preflight',
             'test_simulation_host', 'test_plugin_simulation',
             'test_plugin_audio', 'test_plugin_version', 'test_ground_router',
