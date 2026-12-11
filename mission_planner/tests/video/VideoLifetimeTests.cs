@@ -89,6 +89,8 @@ internal static partial class VideoLifetimeTests
             Run("servo position feedback settles faster than the previous angular-rate integrator", ServoTrackingStepResponse);
             Run("servo feedback bounds acceleration, travel, windup and reset", ServoTrackingLimitsAndReset);
             Run("ground anchor geometry, dateline, mirrored rays and invalidation", GroundProjectionGeometry);
+            Run("ground projection to a target height round-trips and removes raised-surface error",
+                GroundProjectionTargetHeight);
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
             Run("depth far trunks at low and high altitude", DepthFarTrunks);
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);

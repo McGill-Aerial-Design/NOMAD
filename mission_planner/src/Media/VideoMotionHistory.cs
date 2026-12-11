@@ -509,7 +509,9 @@ namespace NOMAD.MissionPlanner
                     double tilt = Math.Cos(rollRadians) * Math.Cos(pitchRadians);
                     if (tilt < Math.Cos(30 * Math.PI / 180))
                     { return "the aircraft tilts more than 30°, so the downward rangefinder does not give height"; }
-                    height = position.relative_alt / 1000.0 - sensor.current_distance / 100.0 * tilt;
+                    // Same datum as every user of the ground (altitude less HOME less ground), not relative_alt:
+                    // the two may differ by up to 3 m, and that error would go into the height above the ground.
+                    height = position.alt / 1000.0 - homeMslMeters - sensor.current_distance / 100.0 * tilt;
                     source = "downward rangefinder";
                     return Checked(height, source);
                 }
