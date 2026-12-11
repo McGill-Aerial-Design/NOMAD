@@ -105,18 +105,26 @@ internal static partial class VideoLifetimeTests
                 Check(player.StartTracking(), "Streaming servo refused tracking");
                 peer.Pump(40); PlayerVisionFrame(player, pipeline, Color.Blue);
                 peer.Until(() => player.SubmittedTrackingCommands > 0, "initial acknowledged servo pose");
+                peer.Pump(34, precise: true);
                 int commands = peer.ServoTargets.Length;
                 int frames = 0;
                 var clock = Stopwatch.StartNew();
                 while (clock.ElapsedMilliseconds < 1200)
                 {
+                    double pushed = clock.Elapsed.TotalSeconds;
                     PlayerVisionFrame(player, pipeline, Color.Blue);
                     frames++;
                     peer.Pump(1, precise: true);
-                    while (clock.Elapsed.TotalSeconds < frames / 30.0) { peer.Pump(1, precise: true); }
+                    // 30 FPS on average with 12.5 ms of jitter: five 30.8 ms gaps, then one 45.8 ms gap. After a
+                    // stalled push the next frame still waits 25 ms, as a 30 FPS camera never sends two frames closer.
+                    double due = Math.Max(frames / 30.0 - frames % 6 * .0025, pushed + .025);
+                    while (clock.Elapsed.TotalSeconds < due) { peer.Pump(1, precise: true); }
                 }
                 double hz = (peer.ServoTargets.Length - commands) / 2.0 / clock.Elapsed.TotalSeconds;
                 double inputHz = frames / clock.Elapsed.TotalSeconds;
+                peer.Pump(100);
+                int pairs = (peer.ServoTargets.Length - commands) / 2;
+                Check(pairs == frames, $"Servo stream dropped fresh frames: {pairs} position pairs from {frames} frames");
                 Check(player.IsTracking && hz >= 25 && hz <= 34,
                     $"Native servo stream stalled: {hz:F1} Hz from {inputHz:F1} FPS; {player.TrackingStatus}");
                 Console.WriteLine($"  Native MP servo stream without update ACKs: {hz:F1} Hz from {inputHz:F1} FPS (two axes)");
