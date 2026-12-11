@@ -12,6 +12,10 @@ namespace NOMAD.MissionPlanner
         private Point _dragStart, _dragEnd;
         private Size _dragViewport, _dragImageSize;
         private long _dragGeneration;
+        private VideoSurface _clickSurface;
+        private Point _clickPosition;
+        private System.Windows.Threading.DispatcherTimer _clickTimer;
+        private const string FlyFollowSelectionHint = "Stop fly follow to select a new target.";
         private static readonly Media.Pen RegionPen = Pen(Media.Colors.Yellow, 2);
         private static readonly Media.Pen DragPen = Pen(Media.Colors.Yellow, 2, true);
 
@@ -28,26 +32,8 @@ namespace NOMAD.MissionPlanner
             return new Point((int)point.X, (int)point.Y);
         }
 
-        private void OnSelectionDown(object sender, MouseButtonEventArgs args)
-        {
-            var surface = (VideoSurface)sender;
-            if (args.ChangedButton == MouseButton.Left && args.ClickCount == 2)
-            {
-                // Fullscreen moves this surface to another window: not inside its own mouse event.
-                Dispatcher.BeginInvoke(new Action(ToggleFullscreen));
-                return;
-            }
-            var position = Position(surface, args);
-            if (AirframeMouse(surface, args.ChangedButton, position, true, false)) { return; }
-            var frame = _displayedVideoFrame;
-            if (!_showControls || args.ChangedButton != MouseButton.Left || frame?.Fresh != true ||
-                !VideoGeometry.TryImagePoint(position, frame.Image.Size, surface.Viewport, out _)) { return; }
-            ForgetFollowTarget();
-            RetireTracking("Selecting a new region");
-            _dragSurface = surface; _dragStart = position; _dragEnd = position;
-            _dragViewport = surface.Viewport; _dragImageSize = frame.Image.Size; _dragGeneration = frame.Generation;
-            surface.CaptureMouse();
-        }
+        private void OnSelectionDown(object sender, MouseButtonEventArgs args) =>
+            SelectionDown((VideoSurface)sender, args.ChangedButton, Position((VideoSurface)sender, args), args.ClickCount);
 
         private void OnSelectionMove(object sender, MouseEventArgs args)
         {
@@ -59,23 +45,73 @@ namespace NOMAD.MissionPlanner
             surface.InvalidateVisual();
         }
 
-        private void OnSelectionUp(object sender, MouseButtonEventArgs args)
+        private void OnSelectionUp(object sender, MouseButtonEventArgs args) =>
+            SelectionUp((VideoSurface)sender, args.ChangedButton, Position((VideoSurface)sender, args));
+
+        // A press never retires the current target: only a valid release selection replaces it.
+        internal void SelectionDown(VideoSurface surface, MouseButton button, Point position, int clicks)
         {
-            var surface = (VideoSurface)sender;
-            var position = Position(surface, args);
-            if (AirframeMouse(surface, args.ChangedButton, position, false, true)) { return; }
-            if (args.ChangedButton != MouseButton.Left || !ReferenceEquals(sender, _dragSurface)) { return; }
+            if (button == MouseButton.Left && clicks == 2)
+            {
+                // A double-click is fullscreen only: drop the drag and the pending click of its first press.
+                _clickTimer?.Stop(); _dragSurface = null; surface.ReleaseMouseCapture();
+                // Fullscreen moves this surface to another window: not inside its own mouse event.
+                Dispatcher.BeginInvoke(new Action(ToggleFullscreen));
+                return;
+            }
+            if (AirframeMouse(surface, button, position, true, false)) { return; }
+            var frame = _displayedVideoFrame;
+            if (!_showControls || button != MouseButton.Left || frame?.Fresh != true ||
+                !VideoGeometry.TryImagePoint(position, frame.Image.Size, surface.Viewport, out _)) { return; }
+            if (_flightFollow?.Active == true) { SetTrackingStatus(FlyFollowSelectionHint); return; }
+            _clickTimer?.Stop();
+            _dragSurface = surface; _dragStart = position; _dragEnd = position;
+            _dragViewport = surface.Viewport; _dragImageSize = frame.Image.Size; _dragGeneration = frame.Generation;
+            surface.CaptureMouse();
+        }
+
+        internal void SelectionUp(VideoSurface surface, MouseButton button, Point position)
+        {
+            if (AirframeMouse(surface, button, position, false, true)) { return; }
+            if (button != MouseButton.Left || !ReferenceEquals(surface, _dragSurface)) { return; }
             _dragSurface = null;
             surface.ReleaseMouseCapture();
-            var frame = _displayedVideoFrame;
-            if (frame?.Fresh != true || frame.Generation != _dragGeneration ||
-                frame.Image.Size != _dragImageSize || surface.Viewport != _dragViewport) { return; }
             if (Math.Abs(position.X - _dragStart.X) < 6 && Math.Abs(position.Y - _dragStart.Y) < 6)
-            { SelectTargetAt(position, surface.Viewport); }
-            else if (VideoGeometry.TryImageRegion(_dragStart, position, frame.Image.Size, surface.Viewport,
-                out var region))
-            { SelectRegion(region); }
+            {
+                // A click waits one double-click time: the first press of a double-click must not select.
+                _clickSurface = surface; _clickPosition = position;
+                if (_clickTimer == null)
+                {
+                    _clickTimer = new System.Windows.Threading.DispatcherTimer(
+                        TimeSpan.FromMilliseconds(System.Windows.Forms.SystemInformation.DoubleClickTime),
+                        System.Windows.Threading.DispatcherPriority.Input, (sender, args) => SelectPendingClick(),
+                        Dispatcher);
+                }
+                _clickTimer.Stop(); _clickTimer.Start();
+            }
+            else if (SelectionStillValid(surface) && VideoGeometry.TryImageRegion(_dragStart, position,
+                _dragImageSize, _dragViewport, out var region))
+            { ForgetFollowTarget(); SelectRegion(region); }
             surface.InvalidateVisual();
+        }
+
+        private void SelectPendingClick()
+        {
+            _clickTimer.Stop();
+            var surface = _clickSurface; _clickSurface = null;
+            if (surface == null || !SelectionStillValid(surface)) { return; }
+            ForgetFollowTarget();
+            SelectTargetAt(_clickPosition, _dragViewport);
+            surface.InvalidateVisual();
+        }
+
+        // The image and view of the press are still shown, and fly follow did not start meanwhile.
+        private bool SelectionStillValid(VideoSurface surface)
+        {
+            if (_flightFollow?.Active == true) { SetTrackingStatus(FlyFollowSelectionHint); return false; }
+            var frame = _displayedVideoFrame;
+            return _showControls && _dragSurface == null && frame?.Fresh == true && frame.Generation == _dragGeneration &&
+                frame.Image.Size == _dragImageSize && surface.Viewport == _dragViewport;
         }
 
         // The latest fresh tracker result for the displayed frame and current selection, if verified.

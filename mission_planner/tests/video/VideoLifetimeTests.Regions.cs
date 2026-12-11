@@ -82,6 +82,74 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // A press keeps the target; fly follow blocks reselection; a double-click never selects; a drag selects.
+    private static void SelectionKeepsTargetUntilRelease()
+    {
+        using (var peer = new TrackingPeer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), Size = new Size(800, 600) })
+        {
+            foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .5) })
+            { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32, null); }
+            var pipeline = new FakeVideoPipeline();
+            var profile = new VideoInputProfile { Name = "Selection flow", Url = "udp://@:5600", TrackingCalibrated = true };
+            using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
+                peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
+            {
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
+                Wait(pipeline.ReadEntered, "selection flow source");
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Selection flow: first selection failed");
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                // The surface is the image size, so a surface point is an image pixel.
+                var surface = new VideoSurface(player);
+                surface.Measure(new System.Windows.Size(100, 80));
+                surface.Arrange(new System.Windows.Rect(0, 0, 100, 80));
+                var left = System.Windows.Input.MouseButton.Left;
+                long Revision() => GetField<long>(player, "_regionRevision");
+                long first = Revision();
+
+                var follow = GetField<TargetFollowController>(player, "_flightFollow");
+                Check(follow.Start() == null, "Selection flow: fly follow did not start: " + follow.Status);
+                SetField(player, "_flyFollowRevision", first);
+                player.SelectionDown(surface, left, new Point(10, 10), 1);
+                Check(follow.Active && player.SelectedRegion.HasValue,
+                    "A press during fly follow stopped it or cleared the target: " + player.TrackingStatus);
+                player.SelectionUp(surface, left, new Point(60, 60));
+                Check(follow.Active && Revision() == first && player.TrackingStatus.Contains("Stop fly follow"),
+                    "A drag during fly follow changed the target or gave no hint: " + player.TrackingStatus);
+                follow.Stop("test");
+
+                void WaitDoubleClickTime()
+                {
+                    var waited = Stopwatch.StartNew();
+                    while (waited.ElapsedMilliseconds < SystemInformation.DoubleClickTime + 300)
+                    { PlayerVisionFrame(player, pipeline, Color.Blue); Application.DoEvents(); Thread.Sleep(50); }
+                }
+                player.SelectionDown(surface, left, new Point(10, 10), 1);
+                player.SelectionUp(surface, left, new Point(10, 10));
+                WaitDoubleClickTime();
+                long clicked = Revision();
+                Check(clicked != first, "A single click did not select: " + player.TrackingStatus);
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                player.SelectionDown(surface, left, new Point(70, 50), 1);
+                player.SelectionUp(surface, left, new Point(70, 50));
+                player.SelectionDown(surface, left, new Point(70, 50), 2);
+                player.SelectionUp(surface, left, new Point(70, 50));
+                WaitDoubleClickTime();
+                Check(Revision() == clicked && player.SelectedRegion.HasValue,
+                    "A double-click selected a new target: " + player.TrackingStatus);
+
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                first = Revision();
+                player.SelectionDown(surface, left, new Point(10, 10), 1);
+                player.SelectionUp(surface, left, new Point(40, 40));
+                Check(Revision() != first, "A drag without fly follow did not select: " + player.TrackingStatus);
+                player.StopStream();
+            }
+        }
+    }
+
     private static void CheckTrackingOutlineVisibility(EmbeddedVideoPlayer player, bool expected)
     {
         foreach (var size in new[] { new Size(100, 80), new Size(320, 240) })

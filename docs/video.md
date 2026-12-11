@@ -112,6 +112,11 @@ Choose **Object** or **Area**, then click or drag a selection. **Detect** can pr
 recognized objects but is optional. Once visually verified, select **Start tracking**
 to center the target with the gimbal. Detection/selection alone sends no commands.
 
+A press on the video does not stop tracking. A new selection replaces the target when you release
+the mouse button. A click selects after the double-click time. A double-click only toggles fullscreen.
+While **Fly follow** is on, a click or drag does not change the target. Stop fly follow to select a
+new target.
+
 With **Detect** on in Object mode, clicking a green detection box follows it: the box seeds the
 visual tracker, and tracking starts once that tracker verifies the region and the usual
 calibration and telemetry checks pass. When the detector agrees with the tracked region, the
