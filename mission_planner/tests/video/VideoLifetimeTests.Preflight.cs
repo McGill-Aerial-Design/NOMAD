@@ -81,8 +81,10 @@ internal static partial class VideoLifetimeTests
         Check(missing.Current == "not received" && missing.Fix.Contains("Refresh the aircraft parameters"),
             "A parameter not received must ask for a refresh: " + missing.Current + "; " + missing.Fix);
         var mode = PreflightRow(new FollowPreflightInput { Connected = true, ArduCopter = true, Mode = 5 }, "Flight mode");
-        Check(mode.Current == "mode 5" && mode.Fix == "select GUIDED in Mission Planner first.",
-            "The mode row must show the mode and keep the refusal: " + mode.Current + "; " + mode.Fix);
+        Check(mode.Current == "LOITER" && mode.Fix == "Select GUIDED in Mission Planner." &&
+            FollowPreflight.ModeName(4) == "GUIDED" && FollowPreflight.ModeName(999) == "mode 999",
+            "The mode row must show the Mission Planner mode name, the number only as a fallback: " + mode.Current +
+            "; " + mode.Fix);
 
         // The follow controller refuses with the first failing item of the aircraft it reads.
         using (var peer = new TrackingPeer())
@@ -113,7 +115,7 @@ internal static partial class VideoLifetimeTests
         foreach (var (name, input, summary, mark) in new[]
         {
             ("all-pass", ReadyPreflight(), "Ready", "\u2713"),
-            ("one-fail", oneFail, "Blocked: select GUIDED in Mission Planner first.", "\u2717"),
+            ("one-fail", oneFail, "Blocked: Select GUIDED in Mission Planner.", "\u2717"),
             ("not-received", notReceived,
                 "Blocked: PRX1_TYPE not received. Refresh the aircraft parameters in Mission Planner.", "?"),
         })
@@ -125,7 +127,7 @@ internal static partial class VideoLifetimeTests
                 controls.PreflightMark.Text);
             var cells = controls.PreflightRows.Children.OfType<System.Windows.Controls.TextBlock>().ToList();
             int failing = items.Count(item => item.State != PreflightState.Pass);
-            Check(cells.Count == items.Count * 4 + failing, name + ": " + cells.Count + " cells for " + items.Count +
+            Check(cells.Count == 3 + items.Count * 4 + failing, name + ": " + cells.Count + " cells for " + items.Count +
                 " items and " + failing + " fixes");
             foreach (var item in items)
             {
@@ -154,6 +156,18 @@ internal static partial class VideoLifetimeTests
             using (var file = System.IO.File.Create(System.IO.Path.Combine(folder, "preflight-" + name + ".png")))
             { encoder.Save(file); }
         }
+        // On a 300 px high video the tallest card stays inside the top half and its rows scroll.
+        var small = new VideoToolbarView();
+        EmbeddedVideoPlayer.ShowPreflight(small, FollowPreflight.Check(notReceived));
+        small.PreflightCard.MaxHeight = EmbeddedVideoPlayer.PreflightCardHeight(300);
+        var scroll = (System.Windows.Controls.ScrollViewer)small.PreflightRows.Parent;
+        scroll.ApplyTemplate();
+        small.PreflightCard.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        small.PreflightCard.Arrange(new System.Windows.Rect(small.PreflightCard.DesiredSize));
+        small.PreflightCard.UpdateLayout();
+        Check(small.PreflightCard.ActualHeight <= 142 && scroll.ExtentHeight > scroll.ViewportHeight,
+            "A capped card must stay 142 px high and scroll: card " + small.PreflightCard.ActualHeight + ", rows " +
+            scroll.ExtentHeight + " in " + scroll.ViewportHeight);
     }
 
     // In a live player without an aircraft, the Fly follow tooltip names the first fix, the mark is a cross and the

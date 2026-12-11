@@ -71,29 +71,42 @@ namespace NOMAD.MissionPlanner
             items.Add(new PreflightItem("Aircraft link", !input.Connected ? "no writable connection" :
                 heartbeat ? "fresh heartbeat" : "no fresh heartbeat", "fresh heartbeat",
                 heartbeat ? PreflightState.Pass : PreflightState.Fail, !input.Connected ?
-                "Follow needs a writable aircraft connection." : "no fresh heartbeat."));
+                "Follow needs a writable aircraft connection." : "Wait for a fresh heartbeat."));
             string wait = input.Connected ? "Wait for a fresh heartbeat." : "Connect the aircraft in Mission Planner.";
             items.Add(Heartbeat("Vehicle", input.ArduCopter, input.ArduCopter == true ? "ArduCopter" : "other",
-                "ArduCopter", "follow supports ArduCopter only.", wait));
+                "ArduCopter", "Fly follow supports ArduCopter only.", wait));
             items.Add(Heartbeat("Armed", input.Armed, input.Armed == true ? "armed" : "disarmed", "armed",
-                "arm the aircraft in Mission Planner first.", wait));
+                "Arm the aircraft in Mission Planner.", wait));
             items.Add(Heartbeat("Flight mode", input.Mode.HasValue ? input.Mode == CopterGuided : (bool?)null,
-                input.Mode == CopterGuided ? "GUIDED" : "mode " + input.Mode, "GUIDED",
-                "select GUIDED in Mission Planner first.", wait));
+                input.Mode.HasValue ? ModeName(input.Mode.Value) : null, "GUIDED",
+                "Select GUIDED in Mission Planner.", wait));
             string unknown = input.Connected ? " not received. Refresh the aircraft parameters in Mission Planner." :
                 " not received. Connect the aircraft in Mission Planner.";
-            items.Add(Parameter("PRX1_TYPE", input.ProximityType, value => value == 2, "2 (MAVLink)",
+            items.Add(Parameter("PRX1_TYPE", input.ProximityType, value => value == 2,
+                "2: MAVLink proximity data from NOMAD",
                 "Avoidance needs PRX1_TYPE = 2 (proximity from MAVLink). Set it in the Mission Planner " +
                 "parameter page.", unknown));
             items.Add(Parameter("AVOID_ENABLE", input.AvoidEnable, value => ((int)value & 2) != 0,
-                "includes bit 1 (2)", "Avoidance needs AVOID_ENABLE to include proximity (bit 1, value 2). Set it " +
-                "in the Mission Planner parameter page.", unknown));
+                "bit 1 (2): avoid with proximity data", "Avoidance needs AVOID_ENABLE to include proximity " +
+                "(bit 1, value 2). Set it in the Mission Planner parameter page.", unknown));
             items.Add(Parameter("GUID_TIMEOUT", input.GuidedTimeout,
-                value => value >= MinimumGuidedTimeout && value <= MaximumGuidedTimeout, "0.1 s to 30 s (0.5 s)",
+                value => value >= MinimumGuidedTimeout && value <= MaximumGuidedTimeout, "0.1 s to 30 s; set 0.5 s",
                 "Fly follow needs GUID_TIMEOUT from 0.1 s to 30 s. Set 0.5 in the Mission Planner parameter page.",
                 unknown));
             return items;
         }
+
+        // ArduCopter's own name for a custom mode, as in its mode list; the number only for a mode not in the list.
+        // Mission Planner's list (Common.getModesList) is empty until it loads the parameter metadata.
+        internal static string ModeName(uint mode) =>
+            mode < CopterModes.Length && CopterModes[mode] != null ? CopterModes[mode] : "mode " + mode;
+
+        private static readonly string[] CopterModes =
+        {
+            "STABILIZE", "ACRO", "ALT_HOLD", "AUTO", "GUIDED", "LOITER", "RTL", "CIRCLE", null, "LAND", null, "DRIFT",
+            null, "SPORT", "FLIP", "AUTOTUNE", "POSHOLD", "BRAKE", "THROW", "AVOID_ADSB", "GUIDED_NOGPS", "SMART_RTL",
+            "FLOWHOLD", "FOLLOW", "ZIGZAG", "SYSTEMID", "AUTOROTATE", "AUTO_RTL", "TURTLE",
+        };
 
         // The fix of the first item that does not pass; null when all pass.
         internal static string Refusal(IEnumerable<PreflightItem> items) =>

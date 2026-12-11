@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Windows;
@@ -28,10 +29,16 @@ namespace NOMAD.MissionPlanner
         {
             long closedTicks = 0;
             VideoControls.PreflightFlyout.Closed += (sender, args) => closedTicks = Stopwatch.GetTimestamp();
-            VideoControls.PreflightButton.Click += (sender, args) => VideoControls.PreflightFlyout.IsOpen =
-                !VideoControls.PreflightFlyout.IsOpen &&
-                (Stopwatch.GetTimestamp() - closedTicks) / (double)Stopwatch.Frequency > .3;
+            VideoControls.PreflightButton.Click += (sender, args) =>
+            {
+                // At most half the video high, so the card that opens at the video top never covers its centre.
+                VideoControls.PreflightCard.MaxHeight = PreflightCardHeight(_surface.ActualHeight);
+                VideoControls.PreflightFlyout.IsOpen = !VideoControls.PreflightFlyout.IsOpen &&
+                    (Stopwatch.GetTimestamp() - closedTicks) / (double)Stopwatch.Frequency > .3;
+            };
         }
+
+        internal static double PreflightCardHeight(double videoHeight) => Math.Max(120, videoHeight / 2 - 8);
 
         // The Fly follow tooltip while fly follow is off. Reads the preflight at most every 0.5 s and rebuilds the
         // card only when an item changed; otherwise it returns the cached text.
@@ -67,6 +74,9 @@ namespace NOMAD.MissionPlanner
             rows.Children.Clear(); rows.RowDefinitions.Clear();
             PreflightItem first = null;
             bool unknownOnly = true;
+            int header = AddPreflightRow(rows);
+            foreach (var (column, title) in new[] { (1, "Check"), (2, "Now"), (3, "Needs") })
+            { AddPreflightCell(rows, header, column, title, WpfTheme.SecondaryText).FontWeight = FontWeights.SemiBold; }
             foreach (var item in items)
             {
                 if (item.State != PreflightState.Pass && first == null) { first = item; }
@@ -75,7 +85,7 @@ namespace NOMAD.MissionPlanner
                 AddPreflightCell(rows, row, 0, Mark(item.State), Brush(item.State)).FontWeight = FontWeights.Bold;
                 AddPreflightCell(rows, row, 1, item.Name, WpfTheme.Text);
                 AddPreflightCell(rows, row, 2, item.Current, Brush(item.State));
-                AddPreflightCell(rows, row, 3, "needs " + item.Required, WpfTheme.SecondaryText);
+                AddPreflightCell(rows, row, 3, item.Required, WpfTheme.SecondaryText);
                 if (item.State == PreflightState.Pass) { continue; }
                 var fix = AddPreflightCell(rows, AddPreflightRow(rows), 1, item.Fix, WpfTheme.SecondaryText);
                 Grid.SetColumnSpan(fix, 3);
