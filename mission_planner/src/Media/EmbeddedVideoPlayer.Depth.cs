@@ -402,18 +402,30 @@ namespace NOMAD.MissionPlanner
             if (!_showDepthMap || depth == null || frame == null || depth.Generation != _session.Generation ||
                 Math.Abs(depth.ReceivedTicks - frame.ReceivedTicks) > DepthTintSeconds * Stopwatch.Frequency ||
                 depth.ImageSize != frame.Image.Size) { return; }
+            // One tint per depth sample: a sample's grid never changes after it is published.
+            if (!ReferenceEquals(depth, _tintDepth)) { _tintDepth = depth; _tint = DepthTint(depth.Grid); }
+            if (_tint == null) { return; }
+            DrawCells(graphics, _tint, VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport),
+                Media.BitmapScalingMode.Linear);
+        }
+
+        private VideoDepthSample _tintDepth;
+        private Media.ImageSource _tint;
+
+        // Null when the grid has no depth range.
+        private static Media.ImageSource DepthTint(float[] grid)
+        {
             float low = float.MaxValue, high = float.MinValue;
-            foreach (float value in depth.Grid)
+            foreach (float value in grid)
             { if (GeoMath.Finite(value)) { low = Math.Min(low, value); high = Math.Max(high, value); } }
-            if (!(high > low)) { return; }
-            var cells = new int[depth.Grid.Length];
-            for (int index = 0; index < depth.Grid.Length; index++)
+            if (!(high > low)) { return null; }
+            var cells = new int[grid.Length];
+            for (int index = 0; index < grid.Length; index++)
             {
-                float value = depth.Grid[index];
+                float value = grid[index];
                 cells[index] = GeoMath.Finite(value) ? HeatColor((value - low) / (high - low)).ToArgb() : 0;
             }
-            DrawCells(graphics, cells, MediaWorkerDepth.Columns, MediaWorkerDepth.Rows,
-                VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport), Media.BitmapScalingMode.Linear);
+            return CellImage(cells, MediaWorkerDepth.Columns, MediaWorkerDepth.Rows);
         }
 
         // 0 = far (blue) through green and yellow to 1 = near (red), semi-transparent.

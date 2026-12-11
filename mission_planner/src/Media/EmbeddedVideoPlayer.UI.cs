@@ -172,12 +172,19 @@ namespace NOMAD.MissionPlanner
             return plate;
         }
 
-        // A small grid of ARGB cells stretched over the image rectangle.
-        private static void DrawCells(Media.DrawingContext graphics, int[] argb, int columns, int rows,
-            RectangleF area, Media.BitmapScalingMode scaling)
+        // A small grid of ARGB cells as a frozen image, to keep across repaints.
+        private static Media.ImageSource CellImage(int[] argb, int columns, int rows)
         {
             var cells = Media.Imaging.BitmapSource.Create(columns, rows, 96, 96, Media.PixelFormats.Bgra32, null,
                 argb, columns * 4);
+            cells.Freeze();
+            return cells;
+        }
+
+        // A cell image stretched over the image rectangle.
+        private static void DrawCells(Media.DrawingContext graphics, Media.ImageSource cells, RectangleF area,
+            Media.BitmapScalingMode scaling)
+        {
             var group = new Media.DrawingGroup();
             Media.RenderOptions.SetBitmapScalingMode(group, scaling);
             group.Children.Add(new Media.ImageDrawing(cells, ToRect(area)));

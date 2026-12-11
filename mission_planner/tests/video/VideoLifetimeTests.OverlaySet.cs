@@ -204,7 +204,7 @@ internal static partial class VideoLifetimeTests
 
     // Renders the whole overlay set on both scenes, in a 16:9 and a 4:3 control, with each fly follow badge.
     // NOMAD_OVERLAY_PNG names a folder for the PNGs. Each render must show the near pole as a red column and the
-    // badge in the top right corner of the image.
+    // badge at the top centre of the image.
     private static void OverlaySetRender()
     {
         string folder = Environment.GetEnvironmentVariable("NOMAD_OVERLAY_PNG");
@@ -272,36 +272,50 @@ internal static partial class VideoLifetimeTests
             var surface = new VideoSurface(scene.Player);
             surface.Measure(new System.Windows.Size(1280, 720));
             surface.Arrange(new System.Windows.Rect(0, 0, 1280, 720));
-            var times = new List<double>();
-            long bytes = 0;
-            for (int paint = 0; paint < 60; paint++)
+            // First with the airframe mask being marked (a draft), then with the same mask saved in the profile.
+            foreach (bool saved in new[] { false, true })
             {
+                if (saved)
+                {
+                    GetField<VideoInputProfile>(scene.Player, "_input").AirframeMask =
+                        GetField<AirframeMask>(scene.Player, "_airframeDraft").Encode();
+                    SetField(scene.Player, "_airframeDraft", null);
+                }
+                var times = new List<double>();
+                long bytes = 0;
+                for (int paint = 0; paint < 60; paint++)
+                {
+                    scene.Refresh();
+                    var visual = new System.Windows.Media.DrawingVisual();
+                    long allocated = GC.GetAllocatedBytesForCurrentThread();
+                    var clock = Stopwatch.StartNew();
+                    using (var graphics = visual.RenderOpen()) { scene.Player.RenderVideo(surface, graphics); }
+                    clock.Stop();
+                    if (paint < 10) { continue; }
+                    bytes += GC.GetAllocatedBytesForCurrentThread() - allocated;
+                    times.Add(clock.Elapsed.TotalMilliseconds);
+                }
+                times.Sort();
+                // The timed paints drew the overlays: the frame is still fresh and the near pole is red.
                 scene.Refresh();
-                var visual = new System.Windows.Media.DrawingVisual();
-                long allocated = GC.GetAllocatedBytesForCurrentThread();
-                var clock = Stopwatch.StartNew();
-                using (var graphics = visual.RenderOpen()) { scene.Player.RenderVideo(surface, graphics); }
-                clock.Stop();
-                if (paint < 10) { continue; }
-                bytes += GC.GetAllocatedBytesForCurrentThread() - allocated;
-                times.Add(clock.Elapsed.TotalMilliseconds);
+                Check(scene.Player.DisplayedVideoFrame.Fresh, "The cost frame went stale");
+                using (var bitmap = RenderVideo(scene.Player, "RenderVideo", new Size(1280, 720)))
+                {
+                    int red = 0;
+                    for (int y = 250; y < 400; y++)
+                    for (int x = 620; x < 680; x++)
+                    { var color = bitmap.GetPixel(x, y); if (color.R > 150 && color.G < 100 && color.B < 100) { red++; } }
+                    Check(red > 20, "The cost paint drew no near pole: " + red + " red pixels");
+                    // The airframe mask covers the top left corner, from the draft and from the kept saved image.
+                    var corner = bitmap.GetPixel(20, 20);
+                    Check(corner.R > 80 && corner.R > corner.G + 40, "No airframe mask in the top left corner, " +
+                        (saved ? "saved" : "draft") + ": " + corner);
+                }
+                Console.WriteLine("Overlay paint cost, " + map.Mapped(Stopwatch.GetTimestamp() /
+                    (double)Stopwatch.Frequency).Count + " mapped cells: p50 " + times[times.Count / 2].ToString("0.00") +
+                    " ms, p95 " + times[(int)(times.Count * .95)].ToString("0.00") + " ms, " + bytes / times.Count +
+                    " bytes per paint, airframe mask " + (saved ? "saved" : "draft"));
             }
-            times.Sort();
-            // The timed paints drew the overlays: the frame is still fresh and the near pole is red.
-            scene.Refresh();
-            Check(scene.Player.DisplayedVideoFrame.Fresh, "The cost frame went stale");
-            using (var bitmap = RenderVideo(scene.Player, "RenderVideo", new Size(1280, 720)))
-            {
-                int red = 0;
-                for (int y = 250; y < 400; y++)
-                for (int x = 620; x < 680; x++)
-                { var color = bitmap.GetPixel(x, y); if (color.R > 150 && color.G < 100 && color.B < 100) { red++; } }
-                Check(red > 20, "The cost paint drew no near pole: " + red + " red pixels");
-            }
-            Console.WriteLine("Overlay paint cost, " + map.Mapped(Stopwatch.GetTimestamp() /
-                (double)Stopwatch.Frequency).Count + " mapped cells: p50 " + times[times.Count / 2].ToString("0.00") +
-                " ms, p95 " + times[(int)(times.Count * .95)].ToString("0.00") + " ms, " + bytes / times.Count +
-                " bytes per paint");
         }
     }
 }
