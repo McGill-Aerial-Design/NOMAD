@@ -215,6 +215,40 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // A start that fails after the child process started (here the job attach) must not leave the child running:
+    // outside the job it would wait for a connection until Mission Planner exits.
+    private static void MediaWorkerFailedStart()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-attach-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+        try
+        {
+            MediaWorkerHost.RequestStart();
+            MediaWorkerHost.FixtureFailAttach = true;
+            Exception failure = null;
+            try { using (new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { } }
+            catch (Exception error) { failure = error; }
+            Check(failure is System.ComponentModel.Win32Exception, "The job attach fixture did not fail: " + failure);
+            var clock = Stopwatch.StartNew();
+            while (LiveWorkersUnder(directory).Count > 0 && clock.ElapsedMilliseconds < 2000) { Thread.Sleep(20); }
+            var live = LiveWorkersUnder(directory);
+            Check(live.Count == 0, "A failed worker start left its child running: process " + string.Join(", ", live));
+            Check(MediaWorkerHost.WorkerEpoch == 0, "A failed worker start became the current worker");
+        }
+        finally
+        {
+            MediaWorkerHost.FixtureFailAttach = false;
+            // Keep later cases clean when the check above fails.
+            foreach (int id in LiveWorkersUnder(directory))
+            { using (var orphan = Process.GetProcessById(id)) { orphan.Kill(); orphan.WaitForExit(2000); } }
+            try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "attach fixture cleanup"); }
+            finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
     private static void MediaWorkerIsolation()
     {
         VideoTrackingSample lastTracking = null;
