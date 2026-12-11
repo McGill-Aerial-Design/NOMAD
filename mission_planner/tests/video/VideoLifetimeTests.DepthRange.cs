@@ -9,8 +9,9 @@ using NOMAD.MissionPlanner;
 internal static partial class VideoLifetimeTests
 {
     // Constructed grids only: the disparity a far trunk would truly have, not what the model resolves.
-    // A 12 m trunk one cell wide stands at a forward distance ahead of a camera looking east over flat ground.
-    private static string TrunkCase(double height, double pitch, double distance, out bool hit)
+    // A 12 m trunk one cell wide stands at a forward distance ahead of a camera looking east over flat ground; columns
+    // puts one trunk in each listed grid column (all columns: a wall).
+    private static string TrunkCase(double height, double pitch, double distance, out bool hit, int[] columns = null)
     {
         var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
         var image = new Size(640, 480);
@@ -18,10 +19,11 @@ internal static partial class VideoLifetimeTests
         var grid = GroundDisparity(calibration, image, camera);
         double focal = image.Width / 2.0;
         var trunk = new List<int>();
+        foreach (int column in columns ?? new[] { 16 })
         for (int row = 0; row < DepthRows; row++)
         {
-            int index = row * DepthColumns + 16;
-            GroundProjection.Rotate(camera, 1, (16.5 * image.Width / DepthColumns - image.Width / 2.0) / focal,
+            int index = row * DepthColumns + column;
+            GroundProjection.Rotate(camera, 1, ((column + .5) * image.Width / DepthColumns - image.Width / 2.0) / focal,
                 ((row + .5) * image.Height / DepthRows - image.Height / 2.0) / focal, out _, out double east, out double down);
             double depth = distance / east, z = down * depth;
             if (east > 0 && z <= height && z >= height - 12) { grid[index] = (float)(2 / depth + .1); trunk.Add(index); }
@@ -37,8 +39,8 @@ internal static partial class VideoLifetimeTests
             double n = scan.North[index], e = scan.East[index], d = scan.Down[index];
             if (double.IsNaN(n)) { rules.Add("sky gate"); continue; }
             double h = Math.Sqrt(n * n + e * e);
-            GroundProjection.Rotate(camera, 1, (16.5 * image.Width / DepthColumns - image.Width / 2.0) / focal,
-                ((index / DepthColumns + .5) * image.Height / DepthRows - image.Height / 2.0) / focal,
+            GroundProjection.Rotate(camera, 1, ((index % DepthColumns + .5) * image.Width / DepthColumns - image.Width / 2.0)
+                / focal, ((index / DepthColumns + .5) * image.Height / DepthRows - image.Height / 2.0) / focal,
                 out double rn, out double re, out double rd);
             bool open = rd / Math.Sqrt(rn * rn + re * re + rd * rd) <= Math.Sin(5 * Math.PI / 180);
             double depth = e / re;
@@ -129,11 +131,20 @@ internal static partial class VideoLifetimeTests
                 }
             }
         }
+        // Several trunks every fourth column, and a wall, 30 m ahead at 4 m height with the camera level.
+        foreach (int count in new[] { 2, 4, 8, 32 })
+        {
+            var columns = Enumerable.Range(0, count).Select(i => count == 32 ? i : 2 + 4 * i).ToArray();
+            string result = TrunkCase(4, 0, 30, out bool hit, columns);
+            table.AppendLine("h 4 m, pitch 0, " + (count == 32 ? "wall" : count + " trunks") + " 30 m: " + result);
+            hits.Append(hit ? 'H' : '-');
+        }
         Console.WriteLine(table);
-        // h4 level, h4 pitched, h10 level, h10 pitched; each 20, 30, 45 m.
+        // h4 level, h4 pitched, h10 level, h10 pitched; each 20, 30, 45 m; then 2, 4, 8 trunks and a wall at 30 m.
+        // Eight trunks or a wall at 30 m cover the 32-50 m ground, so the gate keeps the nearer 10th percentile.
         // Pitched 20 degrees down at 4 m, the farthest ground in view is 30 m: a 30 m trunk there reads as far as
         // that ground and stays unknown, because nothing nearer than the sky separates it from sky noise.
-        const string expected = "HH-H--HH-HH-";
+        const string expected = "HH-H--HH-HH-HH--";
         Check(hits.ToString() == expected, "Far trunk hits changed: " + hits + ", expected " + expected + "\n" + table);
     }
 }
