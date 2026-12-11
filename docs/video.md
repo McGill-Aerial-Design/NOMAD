@@ -171,6 +171,13 @@ Its short local recovery window can still accept an indistinguishable nearby dec
 this case is unqualified. Overlapping lookalikes can also produce merged model bounds.
 A completely unseen side or full occlusion may need reselection.
 
+**Camera turn.** A calibrated input with a reported camera pose gives the camera turn between two frames.
+Each Object tracker moves its search by the image shift of that turn.
+The shift moves only the search. The gates and the appearance checks do not change.
+A turn larger than the gate needs three new matches. Without a pose, the search does not change.
+There is no pose while the gimbal can still move to a commanded angle.
+A wrong pose can move the search onto an identical copy of the target. Three matches then accept the copy.
+
 **Settings -> Video -> Object tracker** selects GPU Object tracking for that input;
 restart the video view for the setting to take effect. The tested model/runtime and
 licenses are embedded, hash-verified and extracted to the plugin's vision cache.

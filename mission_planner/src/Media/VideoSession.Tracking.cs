@@ -88,6 +88,9 @@ namespace NOMAD.MissionPlanner
             private RectangleF _referenceSelection;
             private bool _groundPriorDisabled;
             private long _lastReceivedTicks;
+            // Camera pose of the last offered frame that had one, and the target point its turn is measured at.
+            private GroundCameraEstimate _shiftPose;
+            private PointF _shiftPoint;
 
             internal RegionWorker(VideoSession owner, CancellationToken token)
             {
@@ -172,13 +175,18 @@ namespace NOMAD.MissionPlanner
                             _owner._selectionCancellation = _cancellation;
                         }
                         _tracker.Initialize(selection.Image, selection.Bounds, _cancellation.Token);
+                        _shiftPose = selection.Frame.Motion?.IsCurrent == true ? selection.Frame.Motion.Orientation : null;
+                        _shiftPoint = new PointF(selection.Bounds.X + selection.Bounds.Width / 2,
+                            selection.Bounds.Y + selection.Bounds.Height / 2);
                     }
                     if (_tracker == null || _cancellation == null) { return _lastResult; }
                     PointF? hint = GroundHint(image.Size, motion);
                     bool gap = _lastReceivedTicks != 0 && (received <= _lastReceivedTicks ||
                         (received - _lastReceivedTicks) / (double)Stopwatch.Frequency >= .5);
                     _lastReceivedTicks = received;
-                    var result = _tracker.Update(image, _cancellation.Token, new VisualFrameContext(hint, gap));
+                    var context = new VisualFrameContext(_mode == VisualTrackingMode.Area ? hint :
+                        CameraShift(image.Size, motion), gap);
+                    var result = _tracker.Update(image, _cancellation.Token, context);
                     bool found = result.Found && result.Bounds.HasValue && result.AimPoint.HasValue &&
                         ValidRegion(result.Bounds.Value, image.Size, false) &&
                         new RectangleF(0, 0, image.Width, image.Height).Contains(result.AimPoint.Value);
@@ -189,6 +197,7 @@ namespace NOMAD.MissionPlanner
                     { current = _revision == _owner._selectionRevision; if (current) { _owner._selectionFound = found; } }
                     if (!current) { Clear(); return null; }
                     if (result.State == VisualTrackingState.Lost) { return Lost(result.Status); }
+                    if (found) { _shiftPoint = result.AimPoint.Value; }
                     if (found && hint.HasValue)
                     {
                         float radius = VisualFrameContext.PriorSearchRadius(image.Size, _referenceSelection);
@@ -230,6 +239,17 @@ namespace NOMAD.MissionPlanner
                     motion.Camera, out var point) ? point : (PointF?)null;
             }
 
+            // Object mode: image shift of a static point at the target since the previous offered frame, from the
+            // reported camera turn. Null without a calibrated pose, so tracking then works as without a pose.
+            private PointF? CameraShift(Size image, VideoMotionSnapshot motion)
+            {
+                var before = _shiftPose;
+                var after = motion?.IsCurrent == true ? motion.Orientation : null;
+                if (after != null) { _shiftPose = after; }
+                return before != null && after != null && GroundProjection.TryRotationShift(_owner._trackingProfile,
+                    image, before, after, _shiftPoint, out var shift) ? shift : (PointF?)null;
+            }
+
             private void Clear(bool keepWarm = false)
             {
                 bool keepTracker = keepWarm && _cancellation == null;
@@ -238,7 +258,7 @@ namespace NOMAD.MissionPlanner
                 _lastResult = null;
                 _groundAnchor = null;
                 _groundPriorDisabled = false;
-                _lastReceivedTicks = 0;
+                _lastReceivedTicks = 0; _shiftPose = null;
                 lock (_owner._gate)
                 { if (ReferenceEquals(_owner._selectionCancellation, source)) { _owner._selectionCancellation = null; } }
                 try { if (!keepTracker) { _tracker?.Dispose(); } }

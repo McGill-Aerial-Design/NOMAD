@@ -28,7 +28,8 @@ namespace NOMAD.MissionPlanner
         private double _objectAngle;
         private PointF _appearanceAnchor;
         private double[] _lastColour;
-        private PointF _objectCentre, _objectMotion;
+        // _cameraShift: known camera rotation since _objectCentre was measured; it moves only the search prior.
+        private PointF _objectCentre, _objectMotion, _cameraShift;
         private bool _hasObjectCentre;
         internal int LearnedViews { get; private set; }
         internal string LastObjectDiagnostic { get; private set; }
@@ -91,7 +92,12 @@ namespace NOMAD.MissionPlanner
             if (!_following) { return RecoverObject(image, token); }
             var previous = _workingView ?? _originalView;
             bool thin = ThinShape(previous);
-            var predicted = new PointF(_objectCentre.X + _objectMotion.X, _objectCentre.Y + _objectMotion.Y);
+            var predicted = new PointF(_objectCentre.X + _objectMotion.X + _cameraShift.X,
+                _objectCentre.Y + _objectMotion.Y + _cameraShift.Y);
+            // The camera shift only centres the search: a turn larger than the continuity gate needs 3 new matches.
+            if (Math.Sqrt(_cameraShift.X * _cameraShift.X + _cameraShift.Y * _cameraShift.Y) >
+                6 + Math.Max(_lastObjectBounds.Width, _lastObjectBounds.Height) * .65 && _heldFrames == 0)
+            { _heldFrames = 1; _heldConfirmations = 0; _acceptedViews = 0; }
             var fallback = new Rectangle((int)Math.Round(predicted.X - _lastObjectBounds.Width / 2f),
                 (int)Math.Round(predicted.Y - _lastObjectBounds.Height / 2f), _lastObjectBounds.Width, _lastObjectBounds.Height);
             var proposed = thin || _heldFrames > 0 ? null : Propose(image, fallback, token);
@@ -101,7 +107,7 @@ namespace NOMAD.MissionPlanner
                 if (accepted != null) { _proposedFrames++; return accepted; }
             }
             _proposedFrames = 0;
-            var search = thin ? fallback : proposed ?? FlowProposal(image, token) ?? fallback;
+            var search = thin ? fallback : proposed ?? FlowProposal(image, token, _cameraShift) ?? fallback;
             var seed = ForegroundSeed(image, search);
             // Pad the prior so a turning object's outline can regrow instead of ratcheting to the last tight box.
             var fresh = ObjectForeground.TryExtract(image, Padded(search), seed, _objectAngle, token,
@@ -246,7 +252,7 @@ namespace NOMAD.MissionPlanner
                 { Remember(observed); RememberFlow(image, observed); }
                 else
                 {
-                    _lastObjectBounds = region;
+                    _lastObjectBounds = region; _cameraShift = PointF.Empty;
                     _objectCentre = new PointF(region.X + region.Width / 2f, region.Y + region.Height / 2f);
                 }
             }
@@ -264,7 +270,8 @@ namespace NOMAD.MissionPlanner
             if (_frames - _rememberedFrame > MaximumNearbyFrames)
             { LastObjectDiagnostic = "Nearby search expired; global identity required"; return null; }
             int size = Math.Max(8, Math.Max(_lastObjectBounds.Width, _lastObjectBounds.Height));
-            var window = new Rect((int)_objectCentre.X - 3 * size, (int)_objectCentre.Y - 3 * size, 6 * size, 6 * size);
+            var window = new Rect((int)(_objectCentre.X + _cameraShift.X) - 3 * size,
+                (int)(_objectCentre.Y + _cameraShift.Y) - 3 * size, 6 * size, 6 * size);
             window = Rect.Intersect(window, new Rect(0, 0, image.Width, image.Height));
             if (window.Width < size || window.Height < size) { return null; }
             var objectSize = new OpenCvSharp.Size(_lastObjectBounds.Width, _lastObjectBounds.Height);
@@ -412,8 +419,9 @@ namespace NOMAD.MissionPlanner
 
         private void Remember(ObjectForeground target)
         {
-            _objectMotion = _hasObjectCentre ? new PointF(target.Centre.X - _objectCentre.X, target.Centre.Y - _objectCentre.Y) : PointF.Empty;
-            _objectCentre = target.Centre; _hasObjectCentre = true; _rememberedFrame = _frames;
+            _objectMotion = _hasObjectCentre ? new PointF(target.Centre.X - _objectCentre.X - _cameraShift.X,
+                target.Centre.Y - _objectCentre.Y - _cameraShift.Y) : PointF.Empty;
+            _cameraShift = PointF.Empty; _objectCentre = target.Centre; _hasObjectCentre = true; _rememberedFrame = _frames;
             _lastObjectBounds = target.Bounds; _lastObjectArea = target.Area;
             _objectAngle = target.AngleDegrees; _lastColour = target.ColourMean;
         }

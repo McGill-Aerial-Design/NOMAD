@@ -249,6 +249,44 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // A reported aircraft turn reaches the Object tracker as the image shift of a static point at the target.
+    private static void ObjectCameraTurnShift()
+    {
+        using (var peer = new TrackingPeer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), Size = new Size(800, 600) })
+        {
+            var profile = new VideoInputProfile { Name = "Camera turn", Url = "udp://@:5600", TrackingMode = "Object",
+                TrackingCalibrated = true, TrackingMaxRateDegSec = 60 };
+            UseServoGimbal(peer, profile);
+            GimbalController.SetTargetAngles(-45, 0);
+            var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
+                GimbalController.ManualRevision, () => true);
+            peer.Until(() => command.IsCompleted, "turn pose"); Check(command.Result.Submitted, "No turn pose");
+            peer.Pump(3100); peer.Attitude(0); peer.Pump(20);
+            var pipeline = new FakeVideoPipeline(); FakeVisualTracker visual = null;
+            using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
+                peer.Config, createTracker: (token, mode) => visual = new FakeVisualTracker { AimPoint = new PointF(50, 40) }))
+            {
+                form.Controls.Add(WpfUi.Host(player)); form.Show();
+                player.StartStream(); Wait(pipeline.ReadEntered, "turn source");
+                PlayerVisionFrame(player, pipeline, Color.Black);
+                Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Turn selection failed");
+                PlayerVisionFrame(player, pipeline, Color.Black); PlayerVisionFrame(player, pipeline, Color.Black);
+                Check(visual.LastContext.SearchHint.HasValue && Distance(visual.LastContext.SearchHint.Value, PointF.Empty) < .01,
+                    "A still camera gave no zero shift or a nonzero one: " + visual.LastContext.SearchHint);
+                peer.Attitude((float)(10 * Math.PI / 180)); peer.Pump(20);
+                PlayerVisionFrame(player, pipeline, Color.Black);
+                var shift = visual.LastContext.SearchHint;
+                double focal = player.DisplayedVideoFrame.Image.Width / 2.0;
+                // Camera 45 degrees down: a 10-degree right turn moves the scene left by about 0.12 focal lengths.
+                Check(shift.HasValue && shift.Value.X < -.08 * focal && shift.Value.X > -.2 * focal &&
+                    !player.DisplayedVideoFrame.Region.GroundSearchHint.HasValue,
+                    "A right camera turn did not shift the search left, or the shift became a ground hint: " + shift);
+            }
+        }
+    }
+
     private static void GroundHintAndHeadingFrame()
     {
         using (var peer = new TrackingPeer())

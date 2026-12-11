@@ -118,6 +118,7 @@ internal static partial class VideoLifetimeTests
             Run("Object memory, paused steering, Stop/manual/stale disarm and guarded return", ObjectRuntimeRecovery);
             Run("persistent wrong coarse prior preserves native Area verification and new commands", PersistentWrongPriorStillCommands);
             Run("frame-consistent estimated ground hint and heading in both viewports", GroundHintAndHeadingFrame);
+            Run("Object camera turn shifts only the tracker search", ObjectCameraTurnShift);
             Run("start-stop and repeated stop", StartStop);
             Run("duplicate start", DuplicateStart);
             Run("partial startup failure", PartialStartupFailure);

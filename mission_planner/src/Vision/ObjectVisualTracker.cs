@@ -70,7 +70,9 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     token.ThrowIfCancellationRequested();
-                    var result = FollowVerifiedObject(image, token, context.Discontinuous);
+                    var shift = context.CameraShift;
+                    shift = new PointF(shift.X * image.Width / frame.Width, shift.Y * image.Height / frame.Height);
+                    var result = FollowVerifiedObject(image, token, context.Discontinuous, shift);
                     if (_templateTracker != null) { LastObjectDiagnostic = _templateTracker.Diagnostic; }
                     token.ThrowIfCancellationRequested();
                     if (!result.Found) { return result; }
@@ -85,10 +87,12 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        private VisualTrackingResult FollowVerifiedObject(Mat image, CancellationToken token, bool discontinuous)
+        private VisualTrackingResult FollowVerifiedObject(Mat image, CancellationToken token, bool discontinuous,
+            PointF cameraShift)
         {
+            if (_hasObjectCentre) { _cameraShift = new PointF(_cameraShift.X + cameraShift.X, _cameraShift.Y + cameraShift.Y); }
             if (_templateTracker == null) { return FollowObject(image, token); }
-            var learned = _templateTracker.Update(image, token, discontinuous);
+            var learned = _templateTracker.Update(image, token, discontinuous, cameraShift);
             if (learned.Found && !_templateAccepted) { _templateAccepted = true; ClearForeground(); }
             if (!_templateAccepted && !_templateTracker.HasCandidate && _appearance != null)
             { _templateTracker.Dispose(); _templateTracker = null; return FollowObject(image, token); }
@@ -143,7 +147,7 @@ namespace NOMAD.MissionPlanner
             _workingReference?.Dispose(); _workingReference = null; _workingAppearance?.Dispose(); _workingAppearance = null;
             _originalView?.Dispose(); _originalView = null; _workingView?.Dispose(); _workingView = null;
             _previousView?.Dispose(); _previousView = null; _proposer?.Dispose(); _proposer = null;
-            _hasObjectCentre = false; _objectMotion = PointF.Empty;
+            _hasObjectCentre = false; _objectMotion = PointF.Empty; _cameraShift = PointF.Empty;
         }
 
         public void Dispose()

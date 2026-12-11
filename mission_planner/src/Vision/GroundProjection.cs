@@ -99,7 +99,30 @@ namespace NOMAD.MissionPlanner
             double north, double east, double down, out PointF pixel)
         {
             pixel = PointF.Empty;
-            if (!Valid(calibration, image, camera)) { return false; }
+            return Valid(calibration, image, camera) && Project(calibration, image, camera, north, east, down, out pixel);
+        }
+
+        // Image shift of a distant static point at a pixel when the camera turns from one pose to the next. It uses
+        // orientation only, so it needs no position. False without a calibrated camera or across a pose epoch.
+        internal static bool TryRotationShift(VideoInputProfile calibration, Size image, GroundCameraEstimate before,
+            GroundCameraEstimate after, PointF pixel, out PointF shift)
+        {
+            shift = PointF.Empty;
+            if (!Oriented(calibration, image, before) || !Oriented(calibration, image, after) ||
+                !ReferenceEquals(before.Epoch, after.Epoch) || !Finite(pixel.X) || !Finite(pixel.Y)) { return false; }
+            double focal = image.Width / (2 * Math.Tan(calibration.HorizontalFovDeg * Radians / 2));
+            Rotate(before, 1, (pixel.X - image.Width / 2.0) / focal * calibration.YawSign,
+                (pixel.Y - image.Height / 2.0) / focal * calibration.PitchSign, out double north, out double east,
+                out double down);
+            if (!Project(calibration, image, after, north, east, down, out var moved)) { return false; }
+            shift = new PointF(moved.X - pixel.X, moved.Y - pixel.Y);
+            return true;
+        }
+
+        private static bool Project(VideoInputProfile calibration, Size image, GroundCameraEstimate camera,
+            double north, double east, double down, out PointF pixel)
+        {
+            pixel = PointF.Empty;
             Rotate(camera, 1, 0, 0, out double fn, out double fe, out double fd);
             Rotate(camera, 0, 1, 0, out double rn, out double re, out double rd);
             Rotate(camera, 0, 0, 1, out double dn, out double de, out double dd);
@@ -116,12 +139,14 @@ namespace NOMAD.MissionPlanner
         }
 
         private static bool Valid(VideoInputProfile calibration, Size image, GroundCameraEstimate camera) =>
+            Oriented(calibration, image, camera) && Finite(camera.Latitude) && Math.Abs(camera.Latitude) <= 85 &&
+            Finite(camera.Longitude) && Math.Abs(camera.Longitude) <= 180 &&
+            Finite(camera.AltitudeMslMeters) && Finite(camera.HomeAltitudeMslMeters);
+
+        private static bool Oriented(VideoInputProfile calibration, Size image, GroundCameraEstimate camera) =>
             calibration?.TrackingCalibrated == true && image.Width > 0 && image.Height > 0 &&
             calibration.HorizontalFovDeg >= 5 && calibration.HorizontalFovDeg <= 170 &&
-            Math.Abs(calibration.PitchSign) == 1 && Math.Abs(calibration.YawSign) == 1 &&
-            camera?.Epoch != null && Finite(camera.Latitude) && Math.Abs(camera.Latitude) <= 85 &&
-            Finite(camera.Longitude) && Math.Abs(camera.Longitude) <= 180 &&
-            Finite(camera.AltitudeMslMeters) && Finite(camera.HomeAltitudeMslMeters) &&
+            Math.Abs(calibration.PitchSign) == 1 && Math.Abs(calibration.YawSign) == 1 && camera?.Epoch != null &&
             Finite(camera.PitchDegrees) && Math.Abs(camera.PitchDegrees) <= 90 &&
             Finite(camera.RollDegrees) && Math.Abs(camera.RollDegrees) <= 180 && Finite(camera.HeadingDegrees);
 

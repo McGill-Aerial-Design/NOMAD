@@ -20,6 +20,8 @@ namespace NOMAD.MissionPlanner
         private RectangleF? _confirmation;
         // Constant-velocity search prior: it only moves the search window and motion gate, never the accepted bounds.
         private PointF _velocity;
+        // Known camera rotation since _bounds and _confirmation were measured: it moves only the search prior.
+        private PointF _boundsShift, _confirmationShift;
         private int _matches, _misses;
         // ponytail: coast ~1/3 s at 30 fps, then search the last accepted place; Kalman if cadence varies widely.
         private const int MaximumCoastFrames = 10;
@@ -52,7 +54,8 @@ namespace NOMAD.MissionPlanner
             catch { _session.Dispose(); throw; }
         }
 
-        internal VisualTrackingResult Update(Mat image, CancellationToken token, bool discontinuous)
+        internal VisualTrackingResult Update(Mat image, CancellationToken token, bool discontinuous,
+            PointF cameraShift = default)
         {
             token.ThrowIfCancellationRequested();
             if (_unverifiedSince != 0 && (Stopwatch.GetTimestamp() - _unverifiedSince) / (double)Stopwatch.Frequency >= 5)
@@ -61,9 +64,15 @@ namespace NOMAD.MissionPlanner
             if (discontinuous) { Reject(); _velocity = PointF.Empty; }
             // Consistent proposals may guide confirmation; only the third match advances accepted bounds.
             var previous = _confirmation ?? _bounds;
+            _boundsShift = Add(_boundsShift, cameraShift); _confirmationShift = Add(_confirmationShift, cameraShift);
+            var camera = _confirmation.HasValue ? _confirmationShift : _boundsShift;
             int coast = Math.Min(_misses, MaximumCoastFrames) + 1;
             var anchor = _misses > MaximumCoastFrames ? previous : new RectangleF(previous.X + _velocity.X * coast,
                 previous.Y + _velocity.Y * coast, previous.Width, previous.Height);
+            anchor.Offset(camera);
+            // The camera shift only centres the search: a turn larger than the verified gate needs 3 new matches.
+            if (_verified && Math.Sqrt(camera.X * camera.X + camera.Y * camera.Y) >
+                Math.Max(anchor.Width, anchor.Height) * .75) { _verified = false; _matches = 0; }
             var (candidate, best, score, competing) = Propose(image, anchor, _recovering ? 6 : 4, token);
             double ratio = candidate.Width * candidate.Height / (_bounds.Width * _bounds.Height);
             double shift = Math.Sqrt(Math.Pow(candidate.X + candidate.Width / 2 - anchor.X - anchor.Width / 2, 2) +
@@ -110,23 +119,26 @@ namespace NOMAD.MissionPlanner
                 // A wider search locates a returning target; confirmation uses the model's trained crop scale.
                 _recovering = false;
                 // Per-update displacement; a coasted gap divides by the frames it spanned.
-                _velocity = new PointF((candidate.X - previous.X) / coast, (candidate.Y - previous.Y) / coast);
+                _velocity = new PointF((candidate.X - previous.X - camera.X) / coast,
+                    (candidate.Y - previous.Y - camera.Y) / coast);
                 _misses = 0;
                 if (!_verified)
                 {
                     if (_confirmation.HasValue && Overlap(anchor, candidate) < .5) { _matches = 0; }
-                    _confirmation = candidate;
+                    _confirmation = candidate; _confirmationShift = PointF.Empty;
                     if (++_matches < 3) { return Searching("Confirming CPU object template (" + _matches + "/3)"); }
                     _verified = true;
                 }
                 _confirmation = null;
-                _bounds = candidate;
+                _bounds = candidate; _boundsShift = PointF.Empty;
                 _unverifiedSince = 0;
                 _appearance?.Dispose(); _appearance = observed.Clone();
             }
             return new VisualTrackingResult(VisualTrackingState.Verified, "Selected object template verified", candidate,
                 new PointF(candidate.X + candidate.Width / 2, candidate.Y + candidate.Height / 2));
         }
+
+        private static PointF Add(PointF a, PointF b) => new PointF(a.X + b.X, a.Y + b.Y);
 
         private void Reject()
         {

@@ -25,6 +25,64 @@ internal static partial class VisualTrackerTests
         }
         Check(passed, "A smoothly accelerating fast target was lost or verified in the wrong place; see report above");
         DeerLeavesFrame();
+        CameraTurnStep();
+    }
+
+    // A camera turn moves the whole scene by 150 px in one frame, far past the 26 px deer's gate. The known
+    // turn (the camera shift hint) may only re-centre the search: the deer still needs three new matches.
+    private static void CameraTurnStep()
+    {
+        var none = TurnStep(null, false);
+        var right = TurnStep(new PointF(150, 0), false);
+        var wrong = TurnStep(new PointF(-150, 0), false);
+        var decoy = TurnStep(new PointF(-150, 0), true);
+        Func<Sweep, string> text = x => x.Followed + "/" + x.Frames + " on the deer, wrong=" + x.Wrong +
+            ", first verified frame " + x.PeakSpeed;
+        Console.WriteLine("  Camera turn step, 12 frames after it: no hint " + text(none) + "; correct hint " +
+            text(right) + "; wrong hint " + text(wrong) + "; wrong hint on a copy " + text(decoy));
+        Check(none.Followed == 0 && none.Wrong == 0, "The control must lose the deer without the camera shift: " + none);
+        Check(right.Wrong == 0 && right.Followed >= 10 && right.PeakSpeed <= 3,
+            "The known camera turn did not keep the deer within three confirmation frames: " + right);
+        Check(wrong.Followed == 0 && wrong.Wrong == 0, "A wrong camera shift produced a verified target: " + wrong);
+        Check(decoy.PeakSpeed >= 3, "A wrong camera shift admitted a copy of the deer without three new matches: " + decoy);
+    }
+
+    // PeakSpeed reports the first verified frame after the turn (1-based; 0 = never).
+    private static Sweep TurnStep(PointF? hint, bool copy)
+    {
+        var fixture = CpuDeerFixture();
+        var selection = (JArray)fixture["selection"];
+        string file = (string)((JArray)fixture["frames"])[0]["file"];
+        var box = (JArray)((JArray)fixture["frames"])[0]["bounds"];
+        var sweep = new Sweep();
+        using (var tracker = VisualTrackerFactory.Create(CancellationToken.None))
+        {
+            using (var first = CpuDeerFrame(file))
+            {
+                tracker.Initialize(first, new RectangleF(880 + (float)selection[0], 455 + (float)selection[1],
+                    (float)selection[2], (float)selection[3]), CancellationToken.None);
+                for (int frame = 1; frame <= 5; frame++)
+                { Check(tracker.Update(first, CancellationToken.None).Found == (frame >= 3),
+                    "The still deer was not admitted before the camera turn"); }
+            }
+            var truth = new RectangleF(880 + 150 + (float)box[0], 455 + (float)box[1], (float)box[2], (float)box[3]);
+            for (int frame = 1; frame <= 12; frame++)
+            using (var image = CpuDeerFrame(file, 150))
+            {
+                if (copy)
+                {
+                    using (var crop = RenderedAreaImage(file))
+                    using (var graphics = Graphics.FromImage(image)) { graphics.DrawImageUnscaled(crop, 880 - 150, 455); }
+                }
+                var result = tracker.Update(image, CancellationToken.None,
+                    new VisualFrameContext(frame == 1 ? hint : null));
+                sweep.Frames++;
+                if (!result.Found) { continue; }
+                if (sweep.PeakSpeed == 0) { sweep.PeakSpeed = frame; }
+                if (PointDistance(result.AimPoint.Value, Center(truth)) <= 6) { sweep.Followed++; } else { sweep.Wrong++; }
+            }
+        }
+        return sweep;
     }
 
     // A fast deer accelerates out of the left edge, so its coasting search window then leaves the image entirely.
