@@ -288,11 +288,20 @@ try {
         @('"LensFx":875.3796184509259', '"LensFx":0'),
         @('"LensCx":1008.826178978306', '"LensCx":1921'),
         @('"LensK1":0.019818197451961703', '"LensK1":"0.02"'),
+        @('"LensK1":0.019818197451961703', '"LensK1":10.1'),
         @('"LensK2":0.035909643954229624', '"LensK2":-0.5'),
         @('"LensWidth":1920', '"LensWidth":1920.5'))) {
         $rejected = $false
         try { Load-Config $fisheyeJson.Replace($change[0], $change[1]) | Out-Null } catch { $rejected = $true }
         if (!$rejected) { throw "An invalid fisheye lens was accepted: $($change[1])" }
+    }
+    foreach ($badPinhole in @(
+        '{"VideoInputs":[{"Name":"FPV","Url":"udp://@:5600","LensModel":"Pinhole","LensFx":NaN}],"SelectedVideoInputName":"FPV"}',
+        '{"VideoInputs":[{"Name":"FPV","Url":"udp://@:5600","LensModel":"Pinhole","LensCy":Infinity}],"SelectedVideoInputName":"FPV"}',
+        '{"VideoInputs":[{"Name":"FPV","Url":"udp://@:5600","LensModel":"Pinhole","LensK4":-Infinity}],"SelectedVideoInputName":"FPV"}')) {
+        $rejected = $false
+        try { Load-Config $badPinhole | Out-Null } catch { $rejected = $true }
+        if (!$rejected) { throw "A pinhole profile with non-finite lens values was accepted: $badPinhole" }
     }
     Write-Host 'Pinhole and fisheye lens profiles, round trip and limits passed.'
 

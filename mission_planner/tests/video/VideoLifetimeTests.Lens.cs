@@ -155,10 +155,10 @@ internal static partial class VideoLifetimeTests
 
     private static string GyroflowJson(FisheyeLens lens)
     {
-        Func<double, string> number = value => value.ToString("R", CultureInfo.InvariantCulture);
+        Func<double, string> number = value => value.ToString("G17", CultureInfo.InvariantCulture);
         return "{\"calib_dimension\":{\"w\":" + lens.Width + ",\"h\":" + lens.Height + "}," +
             "\"input_horizontal_stretch\":1.0,\"input_vertical_stretch\":1.0,\"asymmetrical\":false," +
-            "\"distortion_model\":null,\"fisheye_params\":{\"RMS_error\":0.46,\"camera_matrix\":[[" +
+            "\"distortion_model\":null,\"digital_lens\":null,\"fisheye_params\":{\"RMS_error\":0.46,\"camera_matrix\":[[" +
             number(lens.Fx) + ",0.0," + number(lens.Cx) + "],[0.0," + number(lens.Fy) + "," + number(lens.Cy) +
             "],[0.0,0.0,1.0]],\"distortion_coeffs\":[" + number(lens.K1) + "," + number(lens.K2) + "," +
             number(lens.K3) + "," + number(lens.K4) + "]}}";
@@ -176,6 +176,22 @@ internal static partial class VideoLifetimeTests
         Check(false, diagnostic);
     }
 
+    private static void ExpectInvalidLensData(Action action, string diagnostic)
+    {
+        try { action(); }
+        catch (InvalidDataException error)
+        {
+            Check(error.Message == "Invalid lens.", diagnostic + ": " + error.Message);
+            return;
+        }
+        catch (Exception error)
+        {
+            Check(false, diagnostic + ": threw " + error.GetType().Name + " instead of InvalidDataException");
+            return;
+        }
+        Check(false, diagnostic);
+    }
+
     private static void LensProfileLimits()
     {
         // Slope 1 - 2.5 t^4 is negative past 45.6 deg. The corner of a 16:9 view is 48.9 deg at 90 deg HFOV
@@ -183,6 +199,28 @@ internal static partial class VideoLifetimeTests
         var folding = new FisheyeLens(1920, 1080, 900, 900, 960, 540, 0, -0.5, 0, 0);
         Check(folding.Problem(90, 1920, 1080) != null && folding.Problem(60, 1920, 1080) == null,
             "The fold-back check did not stop at the corner angle of the output view");
+        // Analytic fold check: a narrow dip strictly between steps 800 and 801 of a 1000-step grid must be caught.
+        double corner90 = Math.Atan(Math.Sqrt(1 + Math.Pow(1080 / 1920.0, 2)));
+        double tMid = corner90 * 800.5 / 1000, uMid = tMid * tMid;
+        var narrowFold = new FisheyeLens(1920, 1080, 900, 900, 960, 540,
+            -(2.0 + 1e-6) / (3 * uMid), 1.0 / (5 * uMid * uMid), 0, 0);
+        Check(narrowFold.Problem(90, 1920, 1080) != null,
+            "The fold-back check skipped a narrow interior fold between uniform sample points");
+        // 1% taller corner check: a lens that folds between 1920x1080 and 1920x1090 (0.9% taller, accepted by the
+        // rectifier) must already be refused at calibration size.
+        double uCal = corner90 * corner90;
+        double uTall = Math.Pow(Math.Atan(Math.Sqrt(1 + Math.Pow(1090 / 1920.0, 2))), 2);
+        var tallBorderline = new FisheyeLens(1920, 1080, 900, 900, 960, 540, -1.0 / (3 * (0.5 * (uCal + uTall))), 0, 0, 0);
+        Check(tallBorderline.Problem(90, 1920, 1080) != null,
+            "A lens that folds at a 1% taller frame passed calibration-size validation");
+        // Infinite and NaN slopes must be refused; distortion coefficients are bounded to |k| <= 10.
+        Check(!FisheyeLens.IsPositiveFiniteSlope(double.PositiveInfinity) &&
+            !FisheyeLens.IsPositiveFiniteSlope(double.NegativeInfinity) &&
+            !FisheyeLens.IsPositiveFiniteSlope(double.NaN) &&
+            FisheyeLens.IsPositiveFiniteSlope(1.0),
+            "Non-finite slope was treated as monotonic");
+        Check(new FisheyeLens(1920, 1080, 900, 900, 960, 540, 10, 0, 0, 0).Problem(90, 1920, 1080) == null,
+            "Distortion boundary k = 10 was rejected");
         var input = new VideoInputProfile { Name = "Fisheye", Url = "rtsp://video.invalid/fisheye" };
         input.SetLens(folding);
         input.HorizontalFovDeg = 90;
@@ -197,6 +235,8 @@ internal static partial class VideoLifetimeTests
             new FisheyeLens(1920, 1080, 0, 875, 1008, 525, 0, 0, 0, 0),
             new FisheyeLens(1920, 1080, 875, 875, 1921, 525, 0, 0, 0, 0),
             new FisheyeLens(1920, 1080, 875, 875, 1008, 525, double.NaN, 0, 0, 0),
+            new FisheyeLens(1920, 1080, 875, 875, 1008, 525, 10.1, 0, 0, 0),
+            new FisheyeLens(1920, 1080, 875, 875, 1008, 525, 0, 0, 0, -10.1),
             new FisheyeLens(0, 1080, 875, 875, 0, 525, 0, 0, 0, 0),
         })
         {
@@ -213,8 +253,19 @@ internal static partial class VideoLifetimeTests
         Check(!VideoPipeline.Build(pinhole).Contains("lens:"), "A pinhole pipeline carried a lens");
         pinhole.HorizontalFovDeg = 171;
         ExpectRefused(pinhole.Validate, null, "A pinhole HFOV above 170 deg was accepted");
+        // LensFx..LensK4 must be finite for every LensModel, including Pinhole.
+        foreach (string property in new[] { "LensFx", "LensFy", "LensCx", "LensCy", "LensK1", "LensK2", "LensK3", "LensK4" })
+        {
+            foreach (double nonFinite in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+            {
+                var badPinhole = new VideoInputProfile { Name = "Pinhole", Url = "rtsp://video.invalid/pinhole" };
+                typeof(VideoInputProfile).GetProperty(property).SetValue(badPinhole, nonFinite);
+                ExpectRefused(badPinhole.Validate, null,
+                    "Pinhole profile accepted non-finite " + property + " = " + nonFinite);
+            }
+        }
 
-        // The worker gets exactly the profile's lens and HFOV.
+        // The worker gets exactly the profile's lens and HFOV, with bit-exact G17 round-trip and LastIndexOf.
         input.SetLens(AvatarV2); input.HorizontalFovDeg = 100;
         string pipeline = VideoPipeline.Build(input);
         string gstreamer = FisheyeLens.Detach(pipeline, out var lens, out int fov);
@@ -222,8 +273,23 @@ internal static partial class VideoLifetimeTests
         plain.SetLens(null);
         Check(gstreamer == VideoPipeline.Build(plain) && lens.Same(AvatarV2) && fov == 100,
             "The pipeline text lost the lens, its HFOV or the receiver settings");
-        ExpectRefused(() => FisheyeLens.Detach("fixture\nlens:100 1920 1080 0 875 1008 525 0 0 0 0", out _, out _),
-            null, "The worker accepted an invalid lens");
+        const double LossyUnderR = 0.84551240822557006;
+        var exactLens = new FisheyeLens(1920, 1080, 875.5, 875.5, 960.5, 540.5, LossyUnderR, 0, 0, 0);
+        string prefixed = FisheyeLens.Attach("prefix\nlens:earlier", exactLens, 100);
+        string detachedPrefix = FisheyeLens.Detach(prefixed, out var roundTripped, out int roundTrippedFov);
+        Check(detachedPrefix == "prefix\nlens:earlier" && roundTrippedFov == 100 && roundTripped.Same(exactLens),
+            "Attach/Detach lost precision (G17) or failed on an earlier marker");
+        foreach (string malformed in new[]
+        {
+            "fixture\nlens:100 1920 1080 0 875 1008 525 0 0 0 0",
+            "fixture\nlens:100 1920 1080 abc 875 1008 525 0 0 0 0",
+            "fixture\nlens:100 1920 1080 1e999 875 1008 525 0 0 0 0",
+            "fixture\nlens:100 1920 1080",
+        })
+        {
+            ExpectInvalidLensData(() => FisheyeLens.Detach(malformed, out _, out _),
+                "Detach did not throw InvalidDataException(\"Invalid lens.\") for: " + malformed);
+        }
 
         // Aspect: within 1% is accepted (1920x1088 is 0.7%); a 4:3 mode with a 16:9 calibration is refused.
         new LensRectifier(AvatarV2, 90, 1920, 1088);
@@ -238,10 +304,32 @@ internal static partial class VideoLifetimeTests
 
         // Gyroflow import: the OpenCV fisheye model only.
         Check(FisheyeLens.FromGyroflow(GyroflowJson(AvatarV2)).Same(AvatarV2), "A Gyroflow profile lost a value");
+        var accepted = new List<Action<JObject>>
+        {
+            json => json.Remove("distortion_model"),
+            json => json["distortion_model"] = JValue.CreateNull(),
+            json => json["distortion_model"] = "",
+            json => json["distortion_model"] = "opencv_fisheye",
+            json => json.Remove("digital_lens"),
+            json => json["digital_lens"] = JValue.CreateNull(),
+            json => json["digital_lens"] = "",
+        };
+        foreach (var change in accepted)
+        {
+            var json = JObject.Parse(GyroflowJson(AvatarV2));
+            change(json);
+            Check(FisheyeLens.FromGyroflow(json.ToString()).Same(AvatarV2),
+                "A valid OpenCV fisheye Gyroflow profile was refused: " + json);
+        }
         var refusals = new List<Action<JObject>>
         {
             json => json["distortion_model"] = "poly3",
+            json => json["distortion_model"] = 0,
             json => json["distortion_model_id"] = 3,
+            json => json["digital_lens"] = "gopro_superview",
+            json => json["digital_lens"] = 1,
+            json => json["fisheye_params"]["camera_matrix"][0][1] = 0.01,
+            json => json["fisheye_params"]["camera_matrix"][0][1] = -0.5,
             json => json["asymmetrical"] = true,
             json => json["input_horizontal_stretch"] = 1.2,
             json => ((JArray)json["fisheye_params"]["distortion_coeffs"]).Add(0.1),
@@ -255,6 +343,13 @@ internal static partial class VideoLifetimeTests
             ExpectRefused(() => FisheyeLens.FromGyroflow(json.ToString()), null,
                 "A non-fisheye Gyroflow profile was read: " + json);
         }
+        // Integer beyond Int64 (BigInteger) must throw FormatException, never InvalidCastException.
+        string bigIntJson = GyroflowJson(AvatarV2).Replace(
+            AvatarV2.Fx.ToString("G17", CultureInfo.InvariantCulture), "999999999999999999999999999999");
+        try { FisheyeLens.FromGyroflow(bigIntJson); Check(false, "A BigInteger Gyroflow profile was accepted"); }
+        catch (FormatException) { }
+        catch (Exception error)
+        { Check(false, "A BigInteger Gyroflow profile threw " + error.GetType().Name + " instead of FormatException"); }
         ExpectRefused(() => FisheyeLens.FromGyroflow("not json"), null, "Text that is not JSON was read as a lens");
     }
 
@@ -339,12 +434,25 @@ internal static partial class VideoLifetimeTests
             {
                 Action save = () => typeof(NOMADSettingsForm).GetMethod("SaveVideoInput", flags).Invoke(form, null);
                 var lens = GetField<System.Windows.Controls.ComboBox>(form, "_cmbLens");
+                var importButton = GetField<System.Windows.Controls.Button>(form, "_btnLensImport");
                 var warning = GetField<System.Windows.Controls.TextBlock>(form, "_lblLensWarning");
                 var fov = GetField<WpfNumberBox>(form, "_numVisionFov");
                 var calibrated = GetField<System.Windows.Controls.CheckBox>(form, "_chkTrackingCalibrated");
+                Action clickImport = () => importButton.RaiseEvent(
+                    new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                 Check(lens.SelectedItem.ToString() == "Pinhole (rectilinear)" && calibrated.IsChecked == true &&
                     warning.Visibility == System.Windows.Visibility.Visible && warning.Text.Contains("fisheye"),
                     "A stored 160 deg pinhole profile loaded without a fisheye warning: " + warning.Text);
+                // Browsing every item in the lens combo must never open the file picker (no Import pseudo-item).
+                int pickerCalls = 0;
+                SetField(form, "_chooseLensFile", new Func<string>(() => { pickerCalls++; return null; }));
+                for (int index = 0; index < lens.Items.Count; index++)
+                {
+                    Check(!lens.Items[index].ToString().Contains("Import"),
+                        "Lens combo still contains an Import pseudo-item: " + lens.Items[index]);
+                    lens.SelectedIndex = index;
+                }
+                Check(pickerCalls == 0, "Browsing the lens combo opened the file picker");
                 lens.SelectedIndex = 2;
                 Check(lens.SelectedItem.ToString().Contains("Avatar V2") && calibrated.IsChecked != true &&
                     warning.Text.Contains("120"), "A lens preset kept the calibration or did not warn above 120 deg");
@@ -358,20 +466,60 @@ internal static partial class VideoLifetimeTests
                 Check(saved.LensModel == "Fisheye" && saved.Lens.Same(AvatarV2) && saved.HorizontalFovDeg == 100 &&
                     form.Config.Clone().SelectedVideoInput.Lens.Same(AvatarV2), "The Avatar V2 preset did not save");
 
-                var custom = new FisheyeLens(1920, 1080, 900.25, 901.5, 950.125, 530.5, 0.01, 0.02, -0.03, 0.01);
-                File.WriteAllText(file, GyroflowJson(custom));
+                // Import works even with an empty FOV box, selects the lens like a preset, and UpdateLensWarning
+                // checks Problem live against the current FOV while blocking save.
+                var folding = new FisheyeLens(1920, 1080, 900, 900, 960, 540, 0, -0.5, 0, 0);
+                File.WriteAllText(file, GyroflowJson(folding));
                 SetField(form, "_chooseLensFile", new Func<string>(() => file));
-                lens.SelectedIndex = lens.Items.Count - 1;
+                fov.Text = "";
+                clickImport();
+                Check(lens.SelectedItem.ToString() == "Imported fisheye lens (1920x1080)" &&
+                    GetField<FisheyeLens>(form, "_lens").Same(folding) &&
+                    warning.Visibility == System.Windows.Visibility.Visible,
+                    "Importing with an empty FOV box failed or did not warn: " + warning.Text);
+                try { save(); Check(false, "Saved with an empty FOV box"); }
+                catch (TargetInvocationException error) when (error.InnerException is FormatException) { }
+                fov.Value = 90;
+                Check(warning.Visibility == System.Windows.Visibility.Visible && warning.Text.Contains("folds back"),
+                    "UpdateLensWarning did not report fold-back live at 90 deg: " + warning.Text);
+                try { save(); Check(false, "Saved while lens folded back at 90 deg"); }
+                catch (TargetInvocationException error)
+                    when (error.InnerException is Newtonsoft.Json.JsonSerializationException) { }
+                fov.Value = 60;
+                Check(warning.Visibility == System.Windows.Visibility.Collapsed,
+                    "Live fold-back warning did not clear at 60 deg: " + warning.Text);
+                save();
+                Check(form.Config.SelectedVideoInput.Lens.Same(folding), "The folding lens did not save at 60 deg");
+
+                var custom = new FisheyeLens(1920, 1080, 900.25, 901.5, 950.125, 530.5, 0.01, 0.02, -0.03, 0.01);
+                fov.Value = 100;
+                File.WriteAllText(file, GyroflowJson(custom));
+                clickImport();
                 Check(lens.SelectedItem.ToString() == "Imported fisheye lens (1920x1080)" &&
                     GetField<FisheyeLens>(form, "_lens").Same(custom), "The Gyroflow import did not select its lens");
+                // Every refusal message (parse, BigInteger, intrinsic failure) starts with "The lens profile was not imported."
                 var json = JObject.Parse(GyroflowJson(AvatarV2)); json["distortion_model"] = "poly3";
                 File.WriteAllText(file, json.ToString());
-                lens.SelectedIndex = lens.Items.Count - 1;
+                clickImport();
                 Check(lens.SelectedItem.ToString() == "Imported fisheye lens (1920x1080)" &&
-                    GetField<FisheyeLens>(form, "_lens").Same(custom) && warning.Text.Contains("not imported"),
-                    "A refused import changed the lens or did not say why");
+                    GetField<FisheyeLens>(form, "_lens").Same(custom) &&
+                    warning.Text.StartsWith("The lens profile was not imported.", StringComparison.Ordinal),
+                    "A refused import changed the lens or lacked the prefix: " + warning.Text);
+                var badIntrinsic = new FisheyeLens(1920, 1080, 0, 900, 960, 540, 0, 0, 0, 0);
+                File.WriteAllText(file, GyroflowJson(badIntrinsic));
+                clickImport();
+                Check(GetField<FisheyeLens>(form, "_lens").Same(custom) &&
+                    warning.Text.StartsWith("The lens profile was not imported.", StringComparison.Ordinal),
+                    "An intrinsic refusal changed the lens or lacked the prefix: " + warning.Text);
+                string bigIntFile = GyroflowJson(AvatarV2).Replace(
+                    AvatarV2.Fx.ToString("G17", CultureInfo.InvariantCulture), "999999999999999999999999999999");
+                File.WriteAllText(file, bigIntFile);
+                clickImport();
+                Check(GetField<FisheyeLens>(form, "_lens").Same(custom) &&
+                    warning.Text.StartsWith("The lens profile was not imported.", StringComparison.Ordinal),
+                    "A BigInteger import did not refuse cleanly: " + warning.Text);
                 SetField(form, "_chooseLensFile", new Func<string>(() => null));
-                lens.SelectedIndex = lens.Items.Count - 1;
+                clickImport();
                 Check(GetField<FisheyeLens>(form, "_lens").Same(custom), "A cancelled import changed the lens");
                 save();
                 Check(form.Config.SelectedVideoInput.Lens.Same(custom), "The imported lens did not save");

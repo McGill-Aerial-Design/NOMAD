@@ -41,6 +41,7 @@ namespace NOMAD.MissionPlanner
         private Label _lblAirframe;
         private string _airframeMask = "";
         private ComboBox _cmbLens;
+        private Button _btnLensImport;
         private Label _lblLensWarning;
         private FisheyeLens _lens;
         private Func<string> _chooseLensFile;
@@ -54,8 +55,6 @@ namespace NOMAD.MissionPlanner
         }
 
         private static readonly LensChoice PinholeLens = new LensChoice("Pinhole (rectilinear)", null);
-        private static readonly LensChoice ImportLensChoice =
-            new LensChoice("Import Gyroflow lens profile (.json)…", null);
         // Gyroflow lens profiles (CC0, github.com/gyroflow/lens_profiles), Walksnail, 1920x1080 16:9.
         // Avatar Pro / HD Pro kit uses the Avatar Pro Wide calibration (Tom McCullough, RMS 0.31 px).
         private static readonly LensChoice[] LensPresets =
@@ -166,7 +165,10 @@ namespace NOMAD.MissionPlanner
             _cmbLens.ToolTip = "A fisheye lens is rectified once per frame to a pinhole image of the horizontal FOV " +
                 "below. All views, depth, detection and tracking use that image.";
             _chooseLensFile = ChooseLensFile;
-            AddRow(tab, "Lens:", _cmbLens);
+            _btnLensImport = WpfUi.Action("Import", ImportLensClicked);
+            System.Windows.Automation.AutomationProperties.SetName(_btnLensImport, "Import Gyroflow lens profile");
+            _btnLensImport.ToolTip = "Import a Gyroflow lens profile (.json) with the OpenCV fisheye model.";
+            AddRow(tab, "Lens:", _cmbLens, _btnLensImport);
             AddRow(tab, "Horizontal FOV (deg):", _numVisionFov = Number(85, 5, 170, 90));
             _numVisionFov.ToolTip = "Pinhole: the camera's horizontal FOV. " +
                 "Fisheye: the FOV of the rectified image (5–120°). Square pixels and fixed zoom. " +
@@ -256,7 +258,7 @@ namespace NOMAD.MissionPlanner
             _cmbVisionYawSign.SelectedIndex = input?.YawSign == -1 ? 1 : 0;
             foreach (var control in new FrameworkElement[] { _txtVideoName, _txtVideoUrl, _cmbVideoTransport,
                 _numVideoLatency, _numVideoQueue, _chkVideoDrop, _chkRtspSkipOptions, _btnRemoveVideo, _cmbVisionModel,
-                _chkTrackingCalibrated, _cmbLens, _numVisionFov, _numVisionPitchMin, _numVisionPitchMax,
+                _chkTrackingCalibrated, _cmbLens, _btnLensImport, _numVisionFov, _numVisionPitchMin, _numVisionPitchMax,
                 _numVisionYawMin, _numVisionYawMax, _numVisionRate, _cmbVisionPitchSign, _cmbVisionYawSign,
                 _btnVisionModelBrowse, _cmbTrackingMode, _cmbObjectTracker, _chkGroundPrediction })
             { control.IsEnabled = input != null; }
@@ -296,7 +298,6 @@ namespace NOMAD.MissionPlanner
                     selected = new LensChoice("Imported fisheye lens (" + lens.Width + "x" + lens.Height + ")", lens);
                     _cmbLens.Items.Add(selected);
                 }
-                _cmbLens.Items.Add(ImportLensChoice);
                 _cmbLens.SelectedItem = selected;
             }
             finally { _loadingVideo = loading; }
@@ -306,18 +307,25 @@ namespace NOMAD.MissionPlanner
         private void LensSelectionChanged()
         {
             if (_loadingVideo || !(_cmbLens.SelectedItem is LensChoice choice)) { return; }
-            if (ReferenceEquals(choice, ImportLensChoice))
+            _lens = choice.Lens;
+            UpdateLensWarning();
+            _chkTrackingCalibrated.IsChecked = false;
+        }
+
+        private void ImportLensClicked()
+        {
+            var imported = ImportLens(out string refusal);
+            if (imported == null)
             {
-                var imported = ImportLens(out string refusal);
-                LoadLensChoices(imported ?? _lens);
                 if (refusal != null)
                 {
                     _lblLensWarning.Text = refusal;
                     _lblLensWarning.Visibility = Visibility.Visible;
                 }
-                if (imported == null) { return; }
+                else { UpdateLensWarning(); }
+                return;
             }
-            else { _lens = choice.Lens; UpdateLensWarning(); }
+            LoadLensChoices(imported);
             _chkTrackingCalibrated.IsChecked = false;
         }
 
@@ -330,9 +338,10 @@ namespace NOMAD.MissionPlanner
             try
             {
                 var lens = FisheyeLens.FromGyroflow(System.IO.File.ReadAllText(path));
-                int fov = (int)Math.Min(FisheyeLens.MaximumFovDeg, _numVisionFov.Value);
-                refusal = lens.Problem(fov, lens.Width, lens.Height);
-                return refusal == null ? lens : null;
+                string problem = lens.IntrinsicProblem();
+                if (problem == null) { return lens; }
+                refusal = "The lens profile was not imported. " + problem;
+                return null;
             }
             catch (Exception error) when (error is System.IO.IOException || error is UnauthorizedAccessException ||
                 error is FormatException || error is ArgumentException || error is NotSupportedException)
@@ -348,12 +357,12 @@ namespace NOMAD.MissionPlanner
 
         private void UpdateLensWarning()
         {
-            decimal fov;
-            try { fov = _numVisionFov.Value; }
-            catch (FormatException) { fov = 0; }
-            _lblLensWarning.Text = fov <= FisheyeLens.MaximumFovDeg ? "" : _lens != null
-                ? "A fisheye lens gives a pinhole image of " + FisheyeLens.MaximumFovDeg + "° or less. " +
-                  "Enter a lower FOV."
+            int fov = 0;
+            try { fov = (int)_numVisionFov.Value; }
+            catch (FormatException) { }
+            _lblLensWarning.Text = _lens != null
+                ? (_lens.Problem(fov, _lens.Width, _lens.Height) ?? "")
+                : fov <= FisheyeLens.MaximumFovDeg ? ""
                 : "A rectilinear lens above " + FisheyeLens.MaximumFovDeg + "° is not probable. An FPV camera sold as " +
                   "150–170° is a fisheye lens: select its lens above.";
             _lblLensWarning.Visibility = _lblLensWarning.Text == "" ? Visibility.Collapsed : Visibility.Visible;

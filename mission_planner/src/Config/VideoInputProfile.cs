@@ -105,6 +105,9 @@ namespace NOMAD.MissionPlanner
             // Pinhole keeps the 5..170 limits: stored profiles above 120 must still load. Settings warns instead.
             if (LensModel != "Pinhole" && LensModel != "Fisheye")
             { throw new JsonSerializationException("The lens model must be Pinhole or Fisheye."); }
+            if (new[] { LensFx, LensFy, LensCx, LensCy, LensK1, LensK2, LensK3, LensK4 }
+                .Any(value => double.IsNaN(value) || double.IsInfinity(value)))
+            { throw new JsonSerializationException("Lens calibration values must be finite numbers."); }
             string lensProblem = Lens?.Problem(HorizontalFovDeg, LensWidth, LensHeight);
             if (lensProblem != null) { throw new JsonSerializationException(lensProblem); }
             try

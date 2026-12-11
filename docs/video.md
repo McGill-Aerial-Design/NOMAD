@@ -73,7 +73,7 @@ width approximately 13° off.
 To use a fisheye camera:
 
 1. In **Settings -> Video**, select the input.
-2. In **Lens**, select the camera, or select **Import Gyroflow lens profile (.json)** and choose the file.
+2. In **Lens**, select the camera, or click **Import** and choose a Gyroflow lens profile (.json).
 3. In **Horizontal FOV**, enter the FOV of the rectified image: 5 to 120°.
 4. Save, then confirm **Camera and mount calibrated** again. A lens change clears it.
 5. If the airframe mask was made with an earlier lens, mark the airframe again.

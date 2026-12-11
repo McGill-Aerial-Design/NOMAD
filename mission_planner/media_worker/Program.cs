@@ -78,8 +78,9 @@ namespace NOMAD.MissionPlanner
                 {
                     long closing = Interlocked.Read(ref resource.Closing);
                     if (closing != 0 && Seconds(now - closing) > 2) { Environment.Exit(72); }
+                    int budget = Volatile.Read(ref resource.Budget);
                     long active = Interlocked.Read(ref resource.Active);
-                    if (active != 0 && Seconds(now - active) * 1000 > Volatile.Read(ref resource.Budget))
+                    if (active != 0 && Seconds(now - active) * 1000 > budget)
                     { Environment.Exit(73); }
                 }
                 Thread.Sleep(50);
@@ -169,7 +170,7 @@ namespace NOMAD.MissionPlanner
             internal readonly long Id;
             internal readonly CancellationTokenSource Cancellation = new CancellationTokenSource();
             internal long Active, Closing;
-            internal int Budget;
+            internal int Budget = 2000;
             private IVideoPipeline _pipeline;
             private IVideoDetector _detector;
             private IVisualTracker _tracker;
@@ -189,7 +190,7 @@ namespace NOMAD.MissionPlanner
             internal string Kind => _kind;
             internal Resource(long id) { Id = id; }
             internal void Begin(int budget)
-            { Volatile.Write(ref Budget, budget); Interlocked.Exchange(ref Active, Stopwatch.GetTimestamp()); }
+            { Interlocked.Exchange(ref Active, Stopwatch.GetTimestamp()); Volatile.Write(ref Budget, budget); }
             internal void Cancel()
             {
                 if (Interlocked.CompareExchange(ref Closing, Stopwatch.GetTimestamp(), 0) != 0) { return; }
