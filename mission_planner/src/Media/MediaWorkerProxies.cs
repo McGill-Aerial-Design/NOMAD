@@ -87,15 +87,21 @@ namespace NOMAD.MissionPlanner
             catch { _channel.StopAndWait(); throw; }
         }
         // Relative disparity per cell. With markAirframe, also the share of airframe pixels per airframe cell; else null.
+        // A frame twice the model input width or more goes at the input size (1920x1080: 8.4 ms of copies and IPC at
+        // full size, measured). The airframe model takes the full frame.
         internal float[] Estimate(Bitmap image, bool markAirframe, CancellationToken token, out float[] airframe)
         {
-            var reply = _channel.ImageCall(markAirframe ? "estimate-airframe" : "estimate", image, token);
-            if (reply.Depth == null || reply.Width != Columns || reply.Height != Rows ||
-                reply.Depth.Length != Columns * Rows ||
-                (markAirframe && reply.Airframe?.Length != AirframeColumns * AirframeRows))
-            { throw new System.IO.InvalidDataException("Media depth grid has an unexpected shape."); }
-            airframe = reply.Airframe;
-            return reply.Depth;
+            bool scale = !markAirframe && image.Width >= 2 * DepthInput.Width;
+            using (var input = scale ? DepthInput.Scaled(image, DepthInput.Width, DepthInput.Height(image.Size)) : null)
+            {
+                var reply = _channel.ImageCall(markAirframe ? "estimate-airframe" : "estimate", input ?? image, token);
+                if (reply.Depth == null || reply.Width != Columns || reply.Height != Rows ||
+                    reply.Depth.Length != Columns * Rows ||
+                    (markAirframe && reply.Airframe?.Length != AirframeColumns * AirframeRows))
+                { throw new System.IO.InvalidDataException("Media depth grid has an unexpected shape."); }
+                airframe = reply.Airframe;
+                return reply.Depth;
+            }
         }
         public void Dispose() { _channel.StopAndWait(); }
     }

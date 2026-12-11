@@ -88,7 +88,7 @@ namespace NOMAD.MissionPlanner
             }
             if (!TryFit(grid, groundDepth, samples, out double scale, out double shift, out int used))
             { return "too little level ground in view to scale depth (" + samples.Count + " cells); tilt the camera down"; }
-            double skyGate = FarGround(grid, samples);
+            double skyGate = FarGround(grid, samples, groundDepth, scale, shift);
             var distances = Enumerable.Repeat(DepthObstacleScan.NoObstacle, DepthObstacleScan.Sectors).ToArray();
             var pointNorth = Enumerable.Repeat(double.NaN, count).ToArray();
             var pointEast = (double[])pointNorth.Clone(); var pointDown = (double[])pointNorth.Clone();
@@ -145,10 +145,36 @@ namespace NOMAD.MissionPlanner
         // percentile of the ground cells, up to 300 m away). The model puts the sky farther than any ground, but the
         // ground fit's shift can turn the sky's small disparity into tens of metres. An obstacle within 40 m reads
         // nearer than the far ground, also when it fills the whole sky band and no sky shows.
-        private static double FarGround(float[] grid, List<int> samples)
+        // Low over the ground the 10th percentile is only about 6 x height away (25 m at 4 m), so the gate also takes
+        // the median ground the model sees 32 to 50 m away. Only cells that read as ground there count (within 25% of
+        // the fitted ground depth, at least 4 cells, nearer than most open cells): sky, water or haze there must not
+        // lower the gate. The gate never goes past ground in view: a fit carried beyond it let sky noise through as
+        // obstacles at 40 m in tests.
+        private static double FarGround(float[] grid, List<int> samples, double[] groundDepth, double scale,
+            double shift)
         {
             var values = samples.Select(index => grid[index]).OrderBy(value => value).ToList();
-            return values[values.Count / 10];
+            double gate = values[values.Count / 10];
+            var far = new List<float>();
+            foreach (int index in samples)
+            {
+                double depth = groundDepth[index];
+                if (depth >= .8 * MaximumRangeMeters && depth <= 1.25 * MaximumRangeMeters &&
+                    Math.Abs(scale / (grid[index] - shift) / depth - 1) <= GroundTolerance) { far.Add(grid[index]); }
+            }
+            if (far.Count < 4) { return gate; }
+            far.Sort();
+            double median = far[far.Count / 2];
+            if (median >= gate) { return gate; }
+            // The far ground must also read nearer than nine tenths of the open cells (mostly sky), else it is sky too.
+            int open = 0, above = 0;
+            for (int index = 0; index < grid.Length; index++)
+            {
+                if (!double.IsPositiveInfinity(groundDepth[index]) || !GroundProjection.Finite(grid[index])) { continue; }
+                open++;
+                if (grid[index] >= median) { above++; }
+            }
+            return open > 0 && above >= open - open * 9 / 10 ? gate : median;
         }
 
         // Least squares disparity = scale * (1/depth) + shift on ground cells, refitted twice without outliers.

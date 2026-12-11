@@ -82,6 +82,220 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // A press keeps the target; fly follow blocks reselection; a double-click never selects; a drag selects.
+    private static void SelectionKeepsTargetUntilRelease()
+    {
+        using (var peer = new TrackingPeer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), Size = new Size(800, 600) })
+        {
+            foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .5) })
+            { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32, null); }
+            var pipeline = new FakeVideoPipeline();
+            var profile = new VideoInputProfile { Name = "Selection flow", Url = "udp://@:5600", TrackingCalibrated = true };
+            using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
+                peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
+            {
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
+                Wait(pipeline.ReadEntered, "selection flow source");
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Selection flow: first selection failed");
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                // The surface is the image size, so a surface point is an image pixel.
+                var surface = new VideoSurface(player);
+                surface.Measure(new System.Windows.Size(100, 80));
+                surface.Arrange(new System.Windows.Rect(0, 0, 100, 80));
+                var left = System.Windows.Input.MouseButton.Left;
+                long Revision() => GetField<long>(player, "_regionRevision");
+                long first = Revision();
+
+                var follow = GetField<TargetFollowController>(player, "_flightFollow");
+                Check(follow.Start() == null, "Selection flow: fly follow did not start: " + follow.Status);
+                SetField(player, "_flyFollowRevision", first);
+                player.SelectionDown(surface, left, new Point(10, 10), 1);
+                Check(follow.Active && player.SelectedRegion.HasValue,
+                    "A press during fly follow stopped it or cleared the target: " + player.TrackingStatus);
+                player.SelectionUp(surface, left, new Point(60, 60));
+                var visionStatus = GetField<System.Windows.Controls.TextBlock>(player, "_lblVisionStatus");
+                Check(follow.Active && Revision() == first && visionStatus.Text.Contains("Stop fly follow"),
+                    "A drag during fly follow changed the target or gave no hint: " + visionStatus.Text);
+                Check(ReferenceEquals(visionStatus.Foreground, WpfTheme.Warning) &&
+                    ReferenceEquals(player.VideoControls.FlyFollowButton.Foreground, WpfTheme.Info),
+                    "The hint is not in the warning colour or fly follow is not in the active colour");
+                follow.Stop("test");
+                Tick(player);
+                Check(!visionStatus.Text.Contains("Stop fly follow"), "The fly follow hint stayed after fly follow " +
+                    "stopped: " + visionStatus.Text);
+
+                void WaitDoubleClickTime()
+                {
+                    var waited = Stopwatch.StartNew();
+                    while (waited.ElapsedMilliseconds < SystemInformation.DoubleClickTime + 300)
+                    { PlayerVisionFrame(player, pipeline, Color.Blue); Application.DoEvents(); Thread.Sleep(50); }
+                }
+                player.SelectionDown(surface, left, new Point(10, 10), 1);
+                player.SelectionUp(surface, left, new Point(10, 10));
+                WaitDoubleClickTime();
+                long clicked = Revision();
+                Check(clicked != first, "A single click did not select: " + player.TrackingStatus);
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                player.SelectionDown(surface, left, new Point(70, 50), 1);
+                player.SelectionUp(surface, left, new Point(70, 50));
+                player.SelectionDown(surface, left, new Point(70, 50), 2);
+                player.SelectionUp(surface, left, new Point(70, 50));
+                WaitDoubleClickTime();
+                Check(Revision() == clicked && player.SelectedRegion.HasValue,
+                    "A double-click selected a new target: " + player.TrackingStatus);
+
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                first = Revision();
+                player.SelectionDown(surface, left, new Point(10, 10), 1);
+                player.SelectionUp(surface, left, new Point(40, 40));
+                Check(Revision() != first, "A drag without fly follow did not select: " + player.TrackingStatus);
+                player.StopStream();
+            }
+        }
+    }
+
+    // A newer tracking sample gates the box; its geometry comes from the displayed frame's own result.
+    private static void TrackingBoxMatchesDisplayedFrame()
+    {
+        using (var peer = new TrackingPeer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), Size = new Size(800, 600) })
+        {
+            var pipeline = new FakeVideoPipeline();
+            var profile = new VideoInputProfile { Name = "Box frame", Url = "udp://@:5600", TrackingCalibrated = true };
+            using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
+                peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
+            {
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
+                Wait(pipeline.ReadEntered, "box frame source");
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Box frame selection failed");
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                var shown = player.DisplayedVideoFrame;
+                Check(player.RegionReady && shown.Region != null, "Box frame: no verified region");
+                var size = shown.Image.Size;
+                VideoRegionResult At(RectangleF bounds) => new VideoRegionResult(shown.Region.Revision,
+                    VisualTrackingMode.Object, new VisualTrackingResult(VisualTrackingState.Verified, "Box", bounds,
+                        new PointF(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2)));
+                var session = GetField<VideoSession>(player, "_session");
+                session.PublishVideoFrame(shown.Generation, new VideoFrame(SolidVideoImage(Color.Black),
+                    Array.Empty<VideoDetection>(), shown.Sequence + 100, shown.Generation, Stopwatch.GetTimestamp(),
+                    DateTime.UtcNow, "", At(new RectangleF(5, 5, 20, 20))));
+                Tick(player);
+                SetField(player, "_latestTrackingSample", new VideoTrackingSample(size, shown.Sequence + 101,
+                    shown.Generation, Stopwatch.GetTimestamp(), DateTime.UtcNow, At(new RectangleF(70, 50, 20, 20))));
+                using (var bitmap = RenderVideo(player, "PaintOverlays", new Size(100, 80)))
+                {
+                    bool Yellow(int x0, int y0, int x1, int y1)
+                    {
+                        for (int y = y0; y < y1; y++)
+                        for (int x = x0; x < x1; x++)
+                        {
+                            var color = bitmap.GetPixel(x, y);
+                            if (color.R > 200 && color.G > 200 && color.B < 80) { return true; }
+                        }
+                        return false;
+                    }
+                    Check(Yellow(0, 0, 30, 30) && !Yellow(65, 45, 100, 80), "The tracking box was not drawn from " +
+                        "the displayed frame's own region: frame at left " + Yellow(0, 0, 30, 30) + ", newer sample " +
+                        "at right " + Yellow(65, 45, 100, 80));
+                }
+                player.StopStream();
+            }
+        }
+    }
+
+    // The depth tint is drawn only for a depth frame within 150 ms of the shown image.
+    private static void DepthTintMatchesShownFrame()
+    {
+        using (var peer = new TrackingPeer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), Size = new Size(800, 600) })
+        {
+            var pipeline = new FakeVideoPipeline();
+            var profile = new VideoInputProfile { Name = "Depth tint", Url = "udp://@:5600", TrackingCalibrated = true };
+            using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
+                peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
+            {
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
+                Wait(pipeline.ReadEntered, "depth tint source");
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                var frame = player.DisplayedVideoFrame;
+                // With Depth off and no selection: the overlay button is off, and Track says what blocks it.
+                var track = GetField<System.Windows.Controls.Button>(player, "_trackButton");
+                Check(!player.VideoControls.DepthMapButton.IsEnabled && !track.IsEnabled &&
+                    (track.ToolTip as string ?? "").StartsWith("Click or drag on the video"),
+                    "Disabled controls do not state why: depth overlay enabled " +
+                    player.VideoControls.DepthMapButton.IsEnabled + ", Track tooltip " + track.ToolTip);
+                using (var first = new NOMADForm())
+                using (var second = new NOMADForm())
+                { Check(ReferenceEquals(first.Font, second.Font), "Each NOMAD form made its own font"); }
+                var grid = new float[MediaWorkerDepth.Columns * MediaWorkerDepth.Rows];
+                for (int index = 0; index < grid.Length; index++) { grid[index] = index; }
+                SetField(player, "_showDepthMap", true);
+                bool Tinted(double olderSeconds)
+                {
+                    SetField(player, "_lastDepth", new VideoDepthSample(grid, null, frame.Image.Size, frame.Generation,
+                        frame.ReceivedTicks - (long)(olderSeconds * Stopwatch.Frequency), null));
+                    using (var bitmap = RenderVideo(player, "PaintDepthMap", new Size(100, 80)))
+                    { return bitmap.GetPixel(50, 40).A > 0; }
+                }
+                Check(Tinted(0), "A depth frame of the shown image drew no tint");
+                Check(!Tinted(.6), "A depth frame 0.6 s older than the shown image drew a tint");
+
+                // The snapshot result stays readable over the next frames.
+                string folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "NOMAD-snapshot-" + Guid.NewGuid());
+                System.IO.Directory.CreateDirectory(folder);
+                try
+                {
+                    Check(player.TakeSnapshot(folder) != null, "The snapshot was not saved");
+                    PlayerVisionFrame(player, pipeline, Color.Blue);
+                    string status = GetField<System.Windows.Controls.TextBlock>(player, "_lblStatus").Text;
+                    Check(status.StartsWith("Saved: "), "The next frame replaced the snapshot result: " + status);
+                }
+                finally { System.IO.Directory.Delete(folder, true); }
+                player.StopStream();
+            }
+        }
+    }
+
+    // Overlay labels sit on a plate inside the image area, also for an anchor at the area's top or right edge.
+    private static void OverlayLabelsStayInsideImage()
+    {
+        var area = new RectangleF(40, 20, 200, 150);
+        var draw = typeof(EmbeddedVideoPlayer).GetMethod("DrawLabel",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        var visual = new System.Windows.Media.DrawingVisual();
+        using (var graphics = visual.RenderOpen())
+        {
+            foreach (var (x, y) in new[] { (area.Left, area.Top), (area.Right, area.Top + 40), (area.Left - 30, 0f) })
+            {
+                var plate = (System.Windows.Rect)draw.Invoke(null, new object[] { new VideoSurface(null), graphics,
+                    "person 0.91 · tracked", System.Windows.Media.Brushes.Yellow, (double)x, (double)y, 0.0, 1.0, area });
+                Check(plate.Top >= area.Top && plate.Left >= area.Left && plate.Right <= area.Right &&
+                    plate.Bottom <= area.Bottom && plate.Width > 20, "An overlay label left the image area: " + plate);
+            }
+        }
+        foreach (var (status, badge) in new[] { ("Following", "FOLLOWING"), ("Following: target 30 m", "FOLLOWING"),
+            ("Following prediction: target hidden 1.0 of 4 s", "PREDICTING"),
+            ("Follow holding: target not measured.", "HOLDING: target not measured"),
+            ("Holding position, yaw only: target is 12 m away, inside the 30 m standoff.", "HOLDING: inside standoff") })
+        {
+            Check(EmbeddedVideoPlayer.FollowBadge(status) == badge, "Fly follow badge for '" + status + "' is " +
+                EmbeddedVideoPlayer.FollowBadge(status));
+        }
+        foreach (var (status, shown) in new[] { ("Follow holding: target not measured.", "Fly follow holding: target " +
+            "not measured."), ("Follow stopped: x", "Fly follow stopped: x"), ("Fly follow stopped: y", "Fly follow " +
+            "stopped: y"), ("Following: target 30 m", "Following: target 30 m") })
+        {
+            Check(EmbeddedVideoPlayer.FlyFollowText(status) == shown, "Fly follow status '" + status + "' shows as " +
+                EmbeddedVideoPlayer.FlyFollowText(status));
+        }
+    }
+
     private static void CheckTrackingOutlineVisibility(EmbeddedVideoPlayer player, bool expected)
     {
         foreach (var size in new[] { new Size(100, 80), new Size(320, 240) })

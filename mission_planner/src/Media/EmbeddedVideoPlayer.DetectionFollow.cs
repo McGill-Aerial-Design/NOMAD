@@ -76,11 +76,11 @@ namespace NOMAD.MissionPlanner
             if (next != null) { FollowDetection(frame, next); }
         }
 
-        private static readonly Media.Pen ConfirmationPen = Pen(Media.Colors.LimeGreen, 3);
+        private static readonly Media.Pen ConfirmationPen = Pen(WpfTheme.Brush(NOMADTheme.OVERLAY_DETECTION, 255), 3);
 
         // Yellow is the verified tracker region; green corners and a caption show the detector agreeing with it.
         private static void PaintConfirmation(VideoSurface surface, Media.DrawingContext graphics, RectangleF display,
-            VideoDetection detection)
+            VideoDetection detection, RectangleF area)
         {
             float arm = System.Math.Max(6, System.Math.Min(display.Width, display.Height) / 4);
             foreach (var corner in new[] { new PointF(display.Left, display.Top), new PointF(display.Right, display.Top),
@@ -90,9 +90,8 @@ namespace NOMAD.MissionPlanner
                 graphics.DrawLine(ConfirmationPen, At(corner.X, corner.Y), At(corner.X + x, corner.Y));
                 graphics.DrawLine(ConfirmationPen, At(corner.X, corner.Y), At(corner.X, corner.Y + y));
             }
-            var text = OverlayText(surface, detection.Label + " " + detection.Confidence.ToString("0.00") + " · tracked",
-                Media.Brushes.Yellow);
-            graphics.DrawText(text, new System.Windows.Point(display.X, System.Math.Max(0, display.Y - text.Height)));
+            DrawLabel(surface, graphics, detection.Label + " " + detection.Confidence.ToString("0.00") + " · tracked",
+                RegionPen.Brush, display.X, display.Y, 0, 1, area);
         }
     }
 }

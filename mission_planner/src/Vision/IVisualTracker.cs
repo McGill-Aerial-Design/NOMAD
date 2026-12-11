@@ -10,10 +10,14 @@ namespace NOMAD.MissionPlanner
 
     internal readonly struct VisualFrameContext
     {
+        // Area: the expected image point. Object: the image shift of a static scene point near the target from the
+        // previous update, caused by known camera rotation. Either only centres the search; it never admits.
         internal PointF? SearchHint { get; }
         internal bool Discontinuous { get; }
         internal VisualFrameContext(PointF? searchHint, bool discontinuous = false)
         { SearchHint = searchHint; Discontinuous = discontinuous; }
+        internal PointF CameraShift => SearchHint.HasValue && VideoDetection.Finite(SearchHint.Value.X) &&
+            VideoDetection.Finite(SearchHint.Value.Y) ? SearchHint.Value : PointF.Empty;
         internal static float PriorSearchRadius(Size image, RectangleF referenceSelection) =>
             Math.Max(64 * Math.Max(1, Math.Max(image.Width, image.Height) / 640f),
                 Math.Max(referenceSelection.Width, referenceSelection.Height) * 1.25f);

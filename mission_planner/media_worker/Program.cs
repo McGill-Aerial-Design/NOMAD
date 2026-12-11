@@ -175,7 +175,7 @@ namespace NOMAD.MissionPlanner
             private IVisualTracker _tracker;
             private MonocularDepth _depth;
             private AirframeSegmenter _airframe;
-            private bool _gpu, _fixtureDetector, _fixtureTracker;
+            private bool _gpu, _fixtureDetector, _fixtureTracker, _fixtureDepth;
             private string _fixtureModel, _kind;
             private int _fixturePeriod = 33;
             internal string LastOperation;
@@ -306,12 +306,14 @@ namespace NOMAD.MissionPlanner
                         break;
                     case "depth":
                         Begin(120000);
+                        if (_fixture) { _fixtureDepth = true; reply.Text = "fixture"; break; }
                         _depth = MonocularDepth.Create(new Size(request.Width, request.Height), token);
                         reply.Text = _depth.Identity;
                         break;
                     case "estimate":
                     case "estimate-airframe":
-                        if (_depth == null) { throw new InvalidDataException(); }
+                        if (_depth == null && !_fixtureDepth) { throw new InvalidDataException(); }
+                        if (_fixtureDepth && request.Operation != "estimate") { throw new InvalidDataException(); }
                         var depthFrame = MediaPixels.Read(request, _prefix);
                         // DirectML sessions share the GPU with EfficientTAM; serialize them like the tracker.
                         try
@@ -322,7 +324,8 @@ namespace NOMAD.MissionPlanner
                                 bool airframe = request.Operation == "estimate-airframe";
                                 if (airframe && _airframe == null) { _airframe = AirframeSegmenter.Create(token); }
                                 Begin(2000);
-                                reply.Depth = _depth.Estimate(depthFrame, token);
+                                reply.Depth = _fixtureDepth ? FixtureDepth(depthFrame) :
+                                    _depth.Estimate(depthFrame, token);
                                 if (airframe)
                                 {
                                     reply.Airframe = _airframe.Estimate(depthFrame, 2 * MonocularDepth.GridColumns,
@@ -343,6 +346,31 @@ namespace NOMAD.MissionPlanner
                         break;
                     default: throw new InvalidDataException("Unknown media operation.");
                 }
+            }
+
+            // Fixture only: each cell's mean brightness (0-1) on the depth model's grid, a cheap deterministic model.
+            private static float[] FixtureDepth(Bitmap frame)
+            {
+                int width = frame.Width, height = frame.Height;
+                int columns = MonocularDepth.GridColumns, rows = MonocularDepth.GridRows;
+                var bits = frame.LockBits(new Rectangle(0, 0, width, height),
+                    System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                var bytes = new byte[bits.Stride * height];
+                try { Marshal.Copy(bits.Scan0, bytes, 0, bytes.Length); }
+                finally { frame.UnlockBits(bits); }
+                var grid = new float[columns * rows];
+                for (int cell = 0; cell < grid.Length; cell++)
+                {
+                    int row = cell / columns, column = cell % columns;
+                    double sum = 0; int count = 0;
+                    for (int y = row * height / rows; y < (row + 1) * height / rows; y++)
+                    {
+                        for (int x = column * width / columns; x < (column + 1) * width / columns; x++)
+                        { int at = y * bits.Stride + x * 4; sum += bytes[at] + bytes[at + 1] + bytes[at + 2]; count++; }
+                    }
+                    grid[cell] = count == 0 ? float.NaN : (float)(sum / (3 * 255.0 * count));
+                }
+                return grid;
             }
 
             private void Deliver(MediaMessage request, MediaMessage reply)

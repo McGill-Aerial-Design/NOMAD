@@ -78,6 +78,11 @@
                     <TextBlock x:Name="FlyFollowCaption" Text="Fly follow" HorizontalAlignment="Center" />
                 </Grid>
             </Button>
+            <!-- Fly follow preflight: the mark shows the state; the flyout lists every start check. -->
+            <Button x:Name="PreflightButton" Style="{StaticResource Icon}" AutomationProperties.Name="Fly follow preflight"
+                    ToolTip="Fly follow preflight: every start check, its value and its fix.">
+                <TextBlock x:Name="PreflightMark" Text="?" FontFamily="Segoe UI" FontWeight="Bold" />
+            </Button>
             <Button x:Name="MapButton" Style="{StaticResource Icon}" Content="&#xE909;" AutomationProperties.Name="3D map"
                     ToolTip="3D map: obstacles seen by Depth, the live aircraft and its camera view." />
             <Button x:Name="FullscreenButton" Style="{StaticResource Icon}" Content="&#xE740;" AutomationProperties.Name="Full screen"
@@ -95,7 +100,7 @@
                        Margin="0,0,0,6" />
             <WrapPanel>
             <Button x:Name="AirframeLearnButton" Content="Learn automatically" AutomationProperties.Name="Learn airframe automatically"
-                    ToolTip="Hover 5 m or more above open ground, 10 m or more from obstacles. NOMAD sweeps the gimbal slowly and finds the directions that read nearer than 3 m. Review the result, then Save mask." />
+                    ToolTip="Disarm the aircraft on open ground, 2 m or more from objects, with Depth on. NOMAD sweeps the gimbal at two aircraft headings and marks the airframe. Review the result, then Save mask." />
             <Button x:Name="AirframeSaveButton" Content="Save mask"
  AutomationProperties.Name="Save airframe mask"
                     ToolTip="Save the painted airframe to this camera profile. Depth ignores those directions." />
@@ -124,7 +129,7 @@
                     <TextBlock Text="Depth and fly follow" Style="{StaticResource SheetHeading}" />
                     <WrapPanel>
                         <Button x:Name="DepthMapButton" AutomationProperties.Name="Depth overlay"
-                                ToolTip="Show the estimated depth over the video: red is near, blue is far. Turn on Depth first.">
+                                ToolTip="Show relative depth over the video: red is nearest in view, blue is farthest. Turn on Depth first.">
                             <Grid MinWidth="100">
                                 <TextBlock Text="Hide depth overlay" Visibility="Hidden" />
                                 <TextBlock x:Name="DepthMapCaption" Text="Depth overlay" HorizontalAlignment="Center" />
@@ -150,6 +155,21 @@
                         <Button x:Name="HistoryButton" Content="History" AutomationProperties.Name="Tracking history"
                                 ToolTip="Review the last 32 selection and tracking transitions." />
                     </WrapPanel>
+                </StackPanel>
+            </Border>
+        </Popup>
+        <!-- Opens under Fly follow, at the top of the video, so the video centre stays clear. -->
+        <Popup x:Name="PreflightFlyout" PlacementTarget="{Binding ElementName=FlyFollowButton}" Placement="Bottom"
+               StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+            <Border x:Name="PreflightCard" Style="{StaticResource NomadCard}" Padding="10,6,10,8" MaxWidth="560">
+                <StackPanel>
+                    <TextBlock Text="Fly follow preflight" Style="{StaticResource SheetHeading}" />
+                    <Grid x:Name="PreflightRows" AutomationProperties.Name="Fly follow preflight items">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                    </Grid>
                 </StackPanel>
             </Border>
         </Popup>

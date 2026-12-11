@@ -81,6 +81,11 @@ internal static partial class VideoLifetimeTests
         for (int scan = 0; scan < offsets.Length; scan++)
         { jitter.Integrate(MapCamera(epoch, 0), PointScan(new[] { new[] { 20.2, offsets[scan], 0 } }), 1 + scan * .3); }
         Check(jitter.Obstacles(2).Count >= 1, "A pole whose hits move less than a cell must be confirmed");
+        // A new obstacle is new once: hits that spread into the next cell confirm it, but it is not a new obstacle.
+        Check(jitter.NewlyConfirmed.Count == 1, "The pole's first confirmation is not a new obstacle");
+        jitter.Integrate(MapCamera(epoch, 0), PointScan(new[] { new[] { 20.2, .5, 0 } }), 2);
+        Check(jitter.Obstacles(2).Count == 2 && jitter.NewlyConfirmed.Count == 0,
+            "Hits spread into the next cell counted as a new obstacle: " + jitter.NewlyConfirmed.Count);
         // The pole walks away: ground seen through its cell in 3 scans in a row removes it, also from the map.
         var moved = new ObstacleMemory();
         for (int scan = 0; scan < 3; scan++) { moved.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 10 + scan * .2); }
@@ -136,6 +141,104 @@ internal static partial class VideoLifetimeTests
         double milliseconds = watch.Elapsed.TotalMilliseconds / 10;
         Console.WriteLine("  Obstacle memory: " + milliseconds.ToString("F1") + " ms per 768-cell scan");
         Check(milliseconds < 15, "Obstacle integration took " + milliseconds.ToString("F1") + " ms per scan");
+        ObstacleMemoryScanRate(epoch);
+    }
+
+    // Depth can scan at the camera rate. Frames 33 ms apart share their errors: a blunder in 3 frames (67 ms) must not
+    // confirm (it needs 0.1 s from first to last), and frames that see through a real obstacle must not remove it
+    // before 0.4 s (ObstacleMemory.ClearSpanSeconds).
+    // Random single-scan noise must confirm no more often per scan at 30 Hz than at 5 Hz.
+    private static void ObstacleMemoryScanRate(object epoch)
+    {
+        // Frames 34 ms apart: 3 span 68 ms, 4 span 102 ms (a 33.3 ms frame lands on 0.1 s and confirms by jitter).
+        const double Frame = .034;
+        var burst = new ObstacleMemory();
+        for (int scan = 0; scan < 3; scan++) { burst.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), scan * Frame); }
+        Check(burst.Obstacles(1).Count == 0, "Three frames 67 ms apart confirmed an obstacle");
+        burst.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 3 * Frame);
+        Check(burst.Obstacles(1).Count == 1, "Four frames 0.1 s apart did not confirm the pole");
+        var ground = PoleScene().Where(point => point[2] > 5).ToList();
+        for (int scan = 4; scan < 16; scan++) { burst.Integrate(MapCamera(epoch, 0), PointScan(ground), scan * Frame); }
+        Check(burst.Mapped(1).Count == 1, "Twelve frames 0.37 s apart that saw through the pole removed it");
+        burst.Integrate(MapCamera(epoch, 0), PointScan(ground), 16 * Frame);
+        Check(burst.Mapped(1).Count == 0, "Frames 0.4 s apart that saw through the pole did not remove it");
+
+        // 30 places 20 m away, 4 m or more apart (no common neighbour cells), each hit by a scan's noise with
+        // probability 0.06, independently. The same hits replay at 5 Hz and 30 Hz.
+        const int Places = 30, Scans = 60, Trials = 40;
+        var places = Enumerable.Range(0, Places).Select(index => new[] {
+            Math.Floor(20 * Math.Cos(index * 2 * Math.PI / Places)) + .5,
+            Math.Floor(20 * Math.Sin(index * 2 * Math.PI / Places)) + .5, 0.0 }).ToList();
+        var random = new Random(20261211);
+        int memory5 = 0, memory30 = 0, window5 = 0, window30 = 0;
+        for (int trial = 0; trial < Trials; trial++)
+        {
+            var hits = Enumerable.Range(0, Scans).Select(scan => places.Where(place => random.NextDouble() < .06)
+                .ToList()).ToList();
+            foreach (double rate in new[] { 5.0, 30 })
+            {
+                var map = new ObstacleMemory();
+                for (int scan = 0; scan < Scans; scan++)
+                { map.Integrate(MapCamera(epoch, 0), PointScan(hits[scan]), 1000 + scan / rate); }
+                // Before the scan-count window and the span: 3 scans within 2 s (a count here).
+                int window = places.Count(place =>
+                {
+                    var times = hits.Select((points, scan) => (points, scan)).Where(pair => pair.points.Contains(place))
+                        .Select(pair => pair.scan / rate).ToList();
+                    return times.Any(time => times.Count(other => other <= time && time - other <= 2) >= 3);
+                });
+                if (rate == 5) { memory5 += map.Mapped(2000).Count; window5 += window; }
+                else { memory30 += map.Mapped(2000).Count; window30 += window; }
+            }
+        }
+        int total = Places * Trials;
+        Console.WriteLine("  Scan-rate noise, places confirmed of " + total + " in " + Scans + " scans: 5 Hz " + memory5 +
+            " (3 scans in 2 s: " + window5 + "), 30 Hz " + memory30 + " (3 scans in 2 s: " + window30 + ")");
+        Check(window30 > 2 * window5, "The noise case must confirm more at 30 Hz with a 2 s window: " + window30 + " of " +
+            total + " against " + window5);
+        Check(memory5 <= window5 && memory30 <= memory5 * 1.15,
+            "Random single-scan noise confirmed more often per scan at 30 Hz: " + memory30 + " against " + memory5 +
+            " at 5 Hz, of " + total);
+    }
+
+    // A long flight fills the memory: confirmed cells stay until seen through. When it is full, a new obstacle near the
+    // aircraft must still confirm; the farthest cells make room.
+    private static void ObstacleMemoryFull()
+    {
+        var map = new ObstacleMemory();
+        var epoch = new object();
+        double time = 0;
+        int heading = 0;
+        // Scans that turn 90 degrees in 0.2 s add hits and never clear a cell, so each patch stays.
+        bool Scan(IList<double[]> points)
+        {
+            heading = (heading + 90) % 360; time += .2;
+            return map.Integrate(MapCamera(epoch, heading), PointScan(points), time);
+        }
+        // Patches of 32 x 24 cells (north, east), 100 to 424 m north of the aircraft at HOME, each confirmed by 3 scans:
+        // more cells than the memory holds.
+        int patches = (ObstacleMemory.MaximumCells + 767) / 768;
+        var all = new List<double[]>();
+        for (int patch = 0; patch < patches; patch++)
+        {
+            var points = new List<double[]>();
+            for (int cell = 0; cell < 768; cell++)
+            { points.Add(new[] { 100.5 + patch / 12 * 30 + cell / 32, -399.5 + patch % 12 * 40 + cell % 32, 0 }); }
+            for (int scan = 0; scan < 3; scan++) { Scan(points); }
+            all.AddRange(points);
+        }
+        for (int scan = 0; scan < 3; scan++) { Check(Scan(PoleScene()), "A pole scan was refused"); }
+        var near = map.Near(0, 0, 10, 40, 3, time);
+        Check(near.Count == 1 && near[0][0] > 19 && near[0][0] < 22,
+            "A full memory dropped a new obstacle 20 m ahead: " + near.Count + " near cells");
+        // Each cell holds one point, so it reports that point exactly (map cells are east, north).
+        var kept = new HashSet<(double, double)>(map.Mapped(time).Select(cell => (cell[1], cell[0])));
+        double Range(double[] point) => Math.Sqrt(point[0] * point[0] + point[1] * point[1]);
+        var nearest = all.OrderBy(Range).First();
+        var farthest = all.OrderBy(Range).Last();
+        Check(kept.Count <= ObstacleMemory.MaximumCells && kept.Contains((nearest[0], nearest[1])) &&
+            !kept.Contains((farthest[0], farthest[1])), "A full memory must drop the farthest cells and keep the " +
+            "nearest: " + kept.Count + " cells");
     }
 
     // Flat ground stays flat: every tile is drawn at the autopilot's ground height, whatever the depth noise.
@@ -226,20 +329,238 @@ internal static partial class VideoLifetimeTests
         Check(nose[2] < -5, "Pitched nose down, an obstacle level ahead must sit above the body axis, was " + nose[2]);
     }
 
+    // The fly follow overlay over a 640 x 480 frame from HOME, 10 m up, pitched 10 degrees down: a pole 20 m north is
+    // mapped and the route bends 3 m east past it. The ribbon must lie below the horizon, the pole must stand as a red
+    // column (it bounds the route) at its bearing, and a route from another epoch must draw nothing.
+    private static void PlannedPathOverlay()
+    {
+        var epoch = new object();
+        var map = new ObstacleMemory();
+        for (int scan = 0; scan < 3; scan++) { map.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 100 + scan * .2); }
+        var route = new FollowRoute(epoch, 0, 0, new List<double[]> { new[] { 0.0, 0.0 }, new[] { 12.0, 3.0 },
+            new[] { 30.0, 3.0 } }, 0);
+        var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
+        var image = new System.Drawing.Size(640, 480);
+        byte[] pixels = null;
+        bool drawn = false, foreign = true;
+        var thread = new System.Threading.Thread(() =>
+        {
+            var visual = new System.Windows.Media.DrawingVisual();
+            using (var graphics = visual.RenderOpen())
+            {
+                drawn = EmbeddedVideoPlayer.DrawRoute(graphics, route, map, 100.5, MapCamera(epoch, 0), calibration,
+                    image, new System.Drawing.RectangleF(0, 0, 640, 480));
+                foreign = EmbeddedVideoPlayer.DrawRoute(graphics, new FollowRoute(new object(), 0, 0, null, 0), map,
+                    100.5, MapCamera(epoch, 0), calibration, image, new System.Drawing.RectangleF(0, 0, 640, 480));
+            }
+            var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(640, 480, 96, 96,
+                System.Windows.Media.PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            pixels = new byte[640 * 480 * 4];
+            bitmap.CopyPixels(pixels, 640 * 4, 0);
+            var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+            using (var file = File.Create(Path.Combine(Path.GetTempPath(), "nomad-route-overlay.png"))) { png.Save(file); }
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        Check(thread.Join(TimeSpan.FromSeconds(10)), "The overlay render did not finish within 10 s");
+        Check(drawn && !foreign, "The route must draw in its own epoch and nothing in another");
+        // Horizon: 10 degrees above the image centre; focal length 320 px for a 90-degree view.
+        int horizon = (int)(240 - 320 * Math.Tan(10 * Math.PI / 180));
+        int ribbonAbove = 0, ribbonBelow = 0, redAtPole = 0;
+        for (int y = 0; y < 480; y++)
+        {
+            for (int x = 0; x < 640; x++)
+            {
+                int at = (y * 640 + x) * 4;
+                byte blue = pixels[at], green = pixels[at + 1], red = pixels[at + 2];
+                if (blue > 60 && green > 50 && red < 30) { if (y < horizon) { ribbonAbove++; } else { ribbonBelow++; } }
+                if (red > 150 && green < 120 && blue < 120 && Math.Abs(x - 323) <= 6) { redAtPole++; }
+            }
+        }
+        Check(ribbonBelow > 2000 && ribbonAbove == 0, "The route ribbon must lie on the ground below the horizon, was " +
+            ribbonBelow + " below and " + ribbonAbove + " above");
+        Check(redAtPole > 30, "The pole bounding the route must stand as a red column at its bearing, was " + redAtPole);
+    }
+
+    // A path that leaves the view and comes back draws two ribbon parts, never one outline across the gap.
+    private static void RouteRibbonSplitsAtGaps()
+    {
+        var path = new List<double[]> { new[] { 0.0, 0.0 }, new[] { 0.0, 20.0 } };
+        System.Windows.Point? Pixel(double east, double north, double height) =>
+            north > 8 && north < 12 ? (System.Windows.Point?)null : new System.Windows.Point(100 + east * 10, north * 10);
+        var runs = EmbeddedVideoPlayer.Ribbon(path, 0, Pixel);
+        Check(runs.Count == 2 && runs[0].All(point => point.Y <= 80) && runs[1].All(point => point.Y >= 120),
+            "A path out of view in its middle must draw two ribbon parts, was " + runs.Count + ": " +
+            string.Join(" | ", runs.Select(run => run.Min(point => point.Y) + ".." + run.Max(point => point.Y))));
+        Check(EmbeddedVideoPlayer.Ribbon(path, 0, (east, north, height) => new System.Windows.Point(east, north))
+            .Count == 1, "A path fully in view must draw one ribbon");
+    }
+
+    private static double SegmentDistance(double[] a, double[] b, double[] point)
+    {
+        double dn = b[0] - a[0], de = b[1] - a[1], squared = dn * dn + de * de;
+        double t = squared > 0 ? Math.Max(0, Math.Min(1, ((point[0] - a[0]) * dn + (point[1] - a[1]) * de) / squared)) : 0;
+        return Math.Sqrt(Math.Pow(point[0] - a[0] - t * dn, 2) + Math.Pow(point[1] - a[1] - t * de, 2));
+    }
+
     private static string Describe(List<float[]> points) =>
         string.Join("; ", points.Select(p => string.Join(",", p.Select(v => v.ToString("0.###")))));
 
+    // Steady flight at (north, east): the setpoints sent in the last second were that velocity.
+    private static AircraftMotion Steady(double north, double east) => new AircraftMotion(north, east, 0, 0,
+        new List<double[]> { new[] { 1.0, north, east }, new[] { .1, north, east } }, PathPlanner.CommandSeconds, 0);
+
+    // The nearest trunk distance ahead (0.1 m steps) at which a 3 m/s command still leaves a stop.
+    private static double Room(AircraftMotion motion)
+    {
+        double meters = 1;
+        while (meters < 40 && !PathPlanner.CanStop(new List<double[]> { new[] { meters, 0.0 } }, motion, 3, 0)) { meters += .1; }
+        return meters;
+    }
+
+    // Random inputs from a fixed seed: goals near and far, outside the grid or inside an obstacle, aircraft inside the
+    // clearance, empty and dense maps, missing and non-finite values. Plan must never throw, never return a
+    // non-finite command or path point, and hold whenever it refuses.
+    private static void PathPlannerRobustness()
+    {
+        var random = new Random(20261210);
+        double[] special = { double.NaN, double.PositiveInfinity, double.NegativeInfinity, 0, 1e-12, 1e300, -1e300 };
+        double Value(double range) => random.Next(25) == 0 ? special[random.Next(special.Length)] :
+            (random.NextDouble() * 2 - 1) * range;
+        bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+        int planned = 0, moving = 0;
+        var clock = Stopwatch.StartNew();
+        for (int index = 0; index < 4000; index++)
+        {
+            double goalRange = new[] { 0, 2.5, 25, 80 }[random.Next(4)];
+            double goalNorth = Value(goalRange), goalEast = Value(goalRange);
+            var near = random.Next(30) == 0 ? null : new List<double[]>();
+            int count = new[] { 0, 1, 5, 40, 250 }[random.Next(5)];
+            for (int point = 0; near != null && point < count; point++)
+            {
+                // Around the goal, inside the aircraft's clearance, or anywhere within reach.
+                int place = random.Next(3);
+                near.Add(place == 0 ? new[] { goalNorth + Value(1.5), goalEast + Value(1.5) } :
+                    place == 1 ? new[] { Value(1.2), Value(1.2) } : new[] { Value(35), Value(35) });
+            }
+            var sent = new List<double[]>();
+            for (int setpoint = random.Next(4); setpoint > 0; setpoint--)
+            { sent.Add(new[] { random.NextDouble() * 1.5, Value(6), Value(6) }); }
+            var motion = new AircraftMotion(Value(6), Value(6), Value(5), Value(5), random.Next(40) == 0 ? null : sent,
+                random.Next(10) == 0 ? Value(40) : .1 + random.NextDouble() * 3,
+                random.Next(10) == 0 ? Value(2) : random.NextDouble() * .5);
+            double north = Value(5), east = Value(5), heading = Value(400), halfView = Value(90);
+            string Input() => "input " + index + ": command " + north + ", " + east + "; goal " + goalNorth + ", " +
+                goalEast + "; view " + heading + " +/- " + halfView + "; " + (near?.Count.ToString() ?? "null") +
+                " points; velocity " + motion.VelocityNorth + ", " + motion.VelocityEast + "; hold " +
+                motion.HoldSeconds + " s";
+            bool ok;
+            double plannedNorth, plannedEast;
+            List<double[]> path;
+            try
+            {
+                ok = PathPlanner.Plan(north, east, goalNorth, goalEast, motion, near, heading, halfView,
+                    out plannedNorth, out plannedEast, out path);
+            }
+            catch (Exception error) { throw new InvalidOperationException("Plan threw on " + Input(), error); }
+            Check(Finite(plannedNorth) && Finite(plannedEast) &&
+                (path == null || path.All(point => point.Length == 2 && Finite(point[0]) && Finite(point[1]))),
+                "Plan returned a non-finite command or path on " + Input());
+            Check(ok || (plannedNorth == 0 && plannedEast == 0 && path == null), "A refused plan did not hold on " +
+                Input());
+            if (ok) { planned++; }
+            if (plannedNorth * plannedNorth + plannedEast * plannedEast > .0025) { moving++; }
+        }
+        Console.WriteLine("  Planner robustness: 4000 inputs, " + planned + " planned, " + moving + " moving, " +
+            clock.ElapsedMilliseconds + " ms");
+    }
+
+    // A blocked straight line runs the grid search, up to 10 times a second inside Mission Planner. Its 121 x 121
+    // grids are 117 kB each, above the 85 kB large object heap threshold: they must be reused, not allocated per plan.
+    private static void PathPlannerAllocation()
+    {
+        const int Plans = 3000;
+        var pole = new List<double[]> { new[] { 8.0, 0.0 } };
+        var motion = Steady(0, 0);
+        Check(PathPlanner.Plan(3, 0, 20, 0, motion, pole, 0, 40, out _, out _, out var path) && path.Count > 2,
+            "The allocation fixture must run the grid search");
+        AppDomain.MonitoringIsEnabled = true;
+        GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+        long bytes = AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;
+        int full = GC.CollectionCount(2);
+        var clock = Stopwatch.StartNew();
+        for (int index = 0; index < Plans; index++) { PathPlanner.Plan(3, 0, 20, 0, motion, pole, 0, 40, out _, out _, out _); }
+        double perPlan = (AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize - bytes) / (double)Plans;
+        full = GC.CollectionCount(2) - full;
+        Console.WriteLine("  Planner allocation: " + (perPlan / 1024).ToString("F1") + " kB per blocked plan, " + full +
+            " gen 2 collections in " + Plans + " plans, " + (clock.Elapsed.TotalMilliseconds / Plans).ToString("F2") +
+            " ms per plan");
+        Check(perPlan < 117128, "A blocked plan allocated " + (perPlan / 1024).ToString("F1") +
+            " kB, at least one grid array");
+    }
+
     private static void MapSteering()
     {
+        // ArduCopter SITL stopped from 3 m/s in 3.1 m and from 5 m/s in 7.1 m (GUIDED velocity steps, 2026-12-10).
+        // The planner's own response must never stop shorter, delay included.
+        foreach (var (speed, measured) in new[] { (3.0, 3.1), (5.0, 7.06) })
+        {
+            double stop = speed * PathPlanner.Slow.DelaySeconds + PathPlanner.Slow.StopMeters(speed);
+            Check(stop >= measured, "The planner must not assume a shorter stop than SITL from " + speed + " m/s: " +
+                stop.ToString("0.00") + " m against " + measured + " m");
+            Console.WriteLine("planner stop from " + speed + " m/s: " + stop.ToString("0.00") + " m (SITL " + measured + " m)");
+        }
         var pole = new List<double[]> { new[] { 8.0, 0.0 } };
-        Check(TargetFollowLaw.Steer(3, 0, new List<double[]>(), 0, 40, out double n, out double e, out double turn) &&
-            n == 3 && e == 0 && turn == 0, "An empty map must not change the command");
-        Check(TargetFollowLaw.Steer(3, 0, pole, 0, 40, out n, out e, out turn) && Math.Abs(turn) >= 20 &&
-            Math.Abs(Math.Sqrt(n * n + e * e) - 3) < 1e-9, "A pole 8 m ahead must be steered around at the same speed");
-        Check(!TargetFollowLaw.Steer(3, 0, pole, 0, 10, out n, out e, out _) && n == 0 && e == 0,
-            "With a narrow view and the pole ahead, steering must hold rather than leave the view");
-        Check(TargetFollowLaw.Steer(3, 0, new List<double[]> { new[] { -5.0, 0.0 }, new[] { 30.0, 0.0 } }, 0, 40,
-            out _, out _, out turn) && turn == 0, "Obstacles behind or beyond the lookahead must not steer");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), new List<double[]>(), 0, 40, out double n, out double e, out var path) &&
+            n == 3 && e == 0 && path.Count == 2, "An empty map must not change the command");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), pole, 0, 40, out n, out e, out path) && path.Count > 2 &&
+            Math.Abs(e) > .1 && n > 0, "A pole 8 m ahead must be planned around, was " + n + ", " + e);
+        Check(path.Zip(path.Skip(1), (a, b) => SegmentDistance(a, b, pole[0])).Min() >= PathPlanner.ClearanceMeters - 1e-9,
+            "The planned path must keep the clearance from the pole");
+        Check(!PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), pole, 0, 2, out n, out e, out path) && n == 0 && e == 0 &&
+            path == null, "With a narrow view and the pole ahead, the planner must hold rather than leave the view");
+        // Within GoalToleranceMeters of a goal whose straight line is blocked, no path leaves the aircraft: hold.
+        Check(!PathPlanner.Plan(1, 0, 1.5, 0, Steady(0, 0), new List<double[]> { new[] { 1.5, .8 } }, 0, 40, out n,
+            out e, out path) && n == 0 && e == 0 && path == null, "A blocked goal 1.5 m away must hold");
+        var wall = Enumerable.Range(-30, 61).Select(east => new[] { 10.0, east * .5 }).ToList();
+        Check(!PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), wall, 0, 40, out n, out e, out _) && n == 0 && e == 0,
+            "A wall across the whole view must hold");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), new List<double[]> { new[] { -5.0, 0.0 }, new[] { 30.0, 0.0 } }, 0,
+            40, out n, out e, out _) && n == 3 && e == 0, "Obstacles behind or beyond the goal must not steer");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady( 5, 0), new List<double[]> { new[] { 4.0, 1.5 } }, 0, 40, out n, out e, out _) &&
+            n == 3 && e == 0, "Momentum that passes an obstacle with clearance must keep the command");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 5), new List<double[]> { new[] { 0.0, 3.0 } }, 0, 40, out n, out e, out _) &&
+            n * n + e * e < 9, "Sliding east at 5 m/s toward an obstacle 3 m east, the north command must slow, was " +
+            n + ", " + e);
+        Check(!PathPlanner.Plan(3, 0, double.NaN, 0, Steady( 0, 0), pole, 0, 40, out n, out e, out path) && n == 0 && e == 0 &&
+            path == null, "A non-finite goal must hold");
+        Check(!PathPlanner.Plan(3, 0, 20, 0, Steady( 0, double.PositiveInfinity), pole, 0, 40, out n, out e, out _) && n == 0 &&
+            e == 0, "A non-finite velocity must hold");
+        Check(!PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), new List<double[]> { new[] { double.NaN, 0.0 } }, 0, 40, out n, out e,
+            out _) && n == 0 && e == 0, "A non-finite obstacle point must hold");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), new List<double[]> { new[] { 0.0, .5 } }, 0, 40, out n, out e, out _) &&
+            n * n + e * e > .01 && e <= 0, "An aircraft already too near an obstacle must still move away from it");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady(0, 0), new List<double[]> { new[] { .5, 0.0 } }, 0, 40, out n, out e,
+            out _) && n < -.1 && Math.Abs(e) < .05, "The move out of clearance must lead straight away from the point");
+        Check(!PathPlanner.Plan(3, 0, 20, 0, new AircraftMotion(0, 0, 0, 0, null, PathPlanner.CommandSeconds, 0), pole, 0, 40, out n, out e, out _) &&
+            n == 0 && e == 0, "Missing sent setpoints must hold");
+        Check(!PathPlanner.Plan(3, 0, 20, 0, new AircraftMotion(0, 0, 0, 0, new List<double[]> { new[] { double.NaN, 1, 0 } }, PathPlanner.CommandSeconds, 0),
+            pole, 0, 40, out n, out e, out _) && n == 0 && e == 0, "A non-finite sent setpoint must hold");
+        // At 3 m/s, queued 5 m/s setpoints (not yet flown by ArduCopter) need more room ahead than steady 3 m/s ones.
+        var queued = new AircraftMotion(3, 0, 0, 0, new List<double[]> { new[] { .5, 5.0, 0 }, new[] { .3, 5.0, 0 },
+            new[] { .1, 5.0, 0 } }, PathPlanner.CommandSeconds, 0);
+        double steadyRoom = Room(Steady(3, 0)), queuedRoom = Room(queued);
+        Check(queuedRoom >= steadyRoom + .2, "Queued 5 m/s setpoints must need more room: " + queuedRoom + " m against " +
+            steadyRoom + " m");
+        // GUID_TIMEOUT 3 s: ArduCopter may fly the command 3 s if NOMAD stops, so it needs far more room.
+        var held = new AircraftMotion(3, 0, 0, 0, new List<double[]> { new[] { 1.0, 3.0, 0 }, new[] { .1, 3.0, 0 } }, 3, 0);
+        Check(Room(held) >= steadyRoom + 8, "A 3 s guided timeout must need 9 m more room at 3 m/s");
+        // A report 0.5 s old: the aircraft has moved on since, so it needs more room.
+        var old = new AircraftMotion(3, 0, 0, 0, new List<double[]> { new[] { 1.0, 3.0, 0 }, new[] { .1, 3.0, 0 } },
+            PathPlanner.CommandSeconds, .5);
+        Check(Room(old) >= steadyRoom + 1.3, "A 0.5 s old report must need 1.5 m more room at 3 m/s");
         TargetFollowLaw.AtRange(45, 0, 45 + 100 / 6378137.0 * 180 / Math.PI, 0, 25, out double latitude, out double longitude);
         Check(Math.Abs(TargetFollowLaw.Range(45, 0, latitude, longitude) - 25) < 1e-6 && longitude == 0,
             "The depth range must move the target along the line of sight");

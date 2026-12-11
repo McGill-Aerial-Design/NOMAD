@@ -172,7 +172,7 @@ namespace NOMAD.MissionPlanner
                 var tracking = new RegionWorker(this, source.Token);
                 var display = new DisplayWindow(this, generation, source.Token);
                 var depthWorker = new DepthWorker(this, source.Token);
-                long depthOffered = 0;
+                long depthDue = 0;
                 var depth = new AnalysisLane((candidate, frame) =>
                 {
                     try { depthWorker.Process(frame, generation); }
@@ -226,9 +226,17 @@ namespace NOMAD.MissionPlanner
                             image = null;
                             var candidate = new DisplayCandidate(frame, enabled, path);
                             detector.Offer(candidate); tracker.Offer(candidate);
-                            // ponytail: depth at 5 Hz is enough for ArduPilot's 0.5 s proximity expiry and spares the GPU.
-                            if (DepthEnabled && Stopwatch.GetTimestamp() - depthOffered >= Stopwatch.Frequency / 5)
-                            { depthOffered = Stopwatch.GetTimestamp(); depth.Offer(candidate); }
+                            // At most DepthOfferHz on average: the due time moves one period per offer, so frame jitter does
+                            // not skip frames at the camera rate. The lane self-paces to the model: one running frame and
+                            // one waiting frame that a newer one replaces.
+                            long offerNow = Stopwatch.GetTimestamp();
+                            if (DepthEnabled && offerNow >= depthDue)
+                            {
+                                bool slow = _markAirframe || _trackingProfile.ObjectTracker == "GPU";
+                                long period = Stopwatch.Frequency / (slow ? SlowDepthHz : DepthOfferHz);
+                                depthDue = Math.Max(depthDue, offerNow - period) + period;
+                                depth.Offer(candidate);
+                            }
                             display.Offer(candidate);
                             frame = null;
                         }
@@ -253,7 +261,13 @@ namespace NOMAD.MissionPlanner
                     sample.Sequence <= _trackingSequence) { return; }
                 _trackingSequence = sample.Sequence; _pendingTracking = sample;
             }
+            ResultPublished?.Invoke();
         }
+
+        // Runs on the publishing thread after a tracking or depth result is published, so the UI can take it before
+        // its next timer tick. It must not block: PublishVideoFrame calls it under _gate.
+        internal Action ResultPublished { get => _resultPublished; set => _resultPublished = value; }
+        private volatile Action _resultPublished;
 
         internal VideoTrackingSample TakeTrackingSample()
         { lock (_gate) { var result = _pendingTracking; _pendingTracking = null; return result; } }

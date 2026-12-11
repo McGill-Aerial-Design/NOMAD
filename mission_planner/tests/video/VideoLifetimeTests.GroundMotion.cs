@@ -117,6 +117,80 @@ internal static partial class VideoLifetimeTests
             "Servo joints must compose yaw, then roll, then pitch: " + p + ", " + h);
     }
 
+    // An ArduPilot servo mount reports its joint demand as a Z-Y-X quaternion (AP_Mount_Servo). Past -90° pitch the
+    // Euler extraction gives the same rotation with roll 180°; the composed camera must still look down.
+    private static void ServoPoseThroughNadir()
+    {
+        foreach (var body in new[] { new BodyAttitude(0, 0, 0), new BodyAttitude(4, -3, 25), new BodyAttitude(-5, 6, -40) })
+        {
+            foreach (double jointPitch in new[] { -89.7, -90.0, -90.3, 90.3 })
+            {
+                foreach (double jointRoll in new[] { 0.0, 3.0 })
+                {
+                    // Exactly at ±90° the report cannot tell a roll joint from a yaw joint: roll there is lost.
+                    if (Math.Abs(jointPitch) == 90 && jointRoll != 0) { continue; }
+                    foreach (double jointYaw in new[] { 0.0, 40.0 })
+                    {
+                        var report = new MAVLink.mavlink_gimbal_device_attitude_status_t
+                        { q = EulerQuaternion(jointRoll, jointPitch, jointYaw) };
+                        Check(VideoMotionHistory.TryReportedPose(report, out double pitch, out double roll,
+                            out double yaw, out _, true), "Servo report refused at pitch " + jointPitch);
+                        VideoMotionHistory.Compose(body, roll, pitch, yaw, out _, out double p, out double h);
+                        double cp = Math.Cos(p * Math.PI / 180);
+                        var actual = new[] { cp * Math.Cos(h * Math.PI / 180), cp * Math.Sin(h * Math.PI / 180),
+                            -Math.Sin(p * Math.PI / 180) };
+                        var expected = Apply(Rotation(body.RollDegrees, body.PitchDegrees, body.YawDegrees),
+                            Apply(Axis(2, jointYaw), Apply(Axis(0, jointRoll), Apply(Axis(1, jointPitch),
+                            new[] { 1.0, 0, 0 }))));
+                        double error = Math.Acos(Math.Min(1, actual[0] * expected[0] + actual[1] * expected[1] +
+                            actual[2] * expected[2])) * 180 / Math.PI;
+                        Check(error < .05, "Servo camera at joints (" + jointRoll + ", " + jointPitch + ", " +
+                            jointYaw + ") on body (" + body.RollDegrees + ", " + body.PitchDegrees + ", " +
+                            body.YawDegrees + ") composed to pitch " + p.ToString("0.0") + ", heading " +
+                            h.ToString("0.0") + ": " + error.ToString("0.0") + "° from the true direction");
+                    }
+                }
+            }
+        }
+    }
+
+    // ArduPilot Quaternion::from_euler (Z-Y-X), as float like the MAVLink field.
+    private static float[] EulerQuaternion(double roll, double pitch, double yaw)
+    {
+        double r = roll * Math.PI / 360, p = pitch * Math.PI / 360, y = yaw * Math.PI / 360;
+        double cr = Math.Cos(r), sr = Math.Sin(r), cp = Math.Cos(p), sp = Math.Sin(p);
+        double cy = Math.Cos(y), sy = Math.Sin(y);
+        return new[] { (float)(cr * cp * cy + sr * sp * sy), (float)(sr * cp * cy - cr * sp * sy),
+            (float)(cr * sp * cy + sr * cp * sy), (float)(cr * cp * sy - sr * sp * cy) };
+    }
+
+    // Rotation about one axis (0 x, 1 y, 2 z), right-handed, in degrees.
+    private static double[,] Axis(int axis, double degrees)
+    {
+        double c = Math.Cos(degrees * Math.PI / 180), s = Math.Sin(degrees * Math.PI / 180);
+        var m = new double[3, 3];
+        int a = (axis + 1) % 3, b = (axis + 2) % 3;
+        m[axis, axis] = 1; m[a, a] = c; m[b, b] = c; m[a, b] = -s; m[b, a] = s;
+        return m;
+    }
+
+    private static double[,] Rotation(double roll, double pitch, double yaw) =>
+        Multiply(Axis(2, yaw), Multiply(Axis(1, pitch), Axis(0, roll)));
+
+    private static double[,] Multiply(double[,] a, double[,] b)
+    {
+        var m = new double[3, 3];
+        for (int row = 0; row < 3; row++)
+        { for (int column = 0; column < 3; column++) { m[row, column] = Apply(a, new[] { b[0, column], b[1, column], b[2, column] })[row]; } }
+        return m;
+    }
+
+    private static double[] Apply(double[,] m, double[] v) => new[]
+    {
+        m[0, 0] * v[0] + m[0, 1] * v[1] + m[0, 2] * v[2], m[1, 0] * v[0] + m[1, 1] * v[1] + m[1, 2] * v[2],
+        m[2, 0] * v[0] + m[2, 1] * v[1] + m[2, 2] * v[2],
+    };
+
     // Gimbal limits and rate for motion history tests: a full travel takes 180 / 60 = 3 s.
     private static readonly VideoInputProfile MotionProfile = new VideoInputProfile { TrackingMaxRateDegSec = 60 };
 

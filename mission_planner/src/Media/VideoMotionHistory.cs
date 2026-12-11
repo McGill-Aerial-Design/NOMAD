@@ -328,15 +328,15 @@ namespace NOMAD.MissionPlanner
             if (primary != 0 && packet != null && Ticks(packet, utc) >= _minimumTicks)
             {
                 var reported = packet.ToStructure<MAVLink.mavlink_gimbal_device_attitude_status_t>();
-                if (!TryReportedPose(reported, out double pitch, out double roll, out double yaw, out bool earth))
-                { _poses.Clear(); _lastPose = null; _reportedDemand.Reset(); return; }
-                if (_lastPose != null && Rebooted(_lastPose
-                    .ToStructure<MAVLink.mavlink_gimbal_device_attitude_status_t>().time_boot_ms, reported.time_boot_ms))
-                { ResetSamples(); _minimumTicks = Ticks(packet, utc); return; }
                 // ArduPilot servo mounts (MNT_TYPE 1) have no attitude feedback: they report the servo demand,
                 // which is relative to the body (AP_Mount_Servo::get_attitude_quaternion), in every mode.
                 bool servo = _mav.param.ContainsKey("MNT" + primary + "_TYPE") &&
                     _mav.param["MNT" + primary + "_TYPE"].Value == 1;
+                if (!TryReportedPose(reported, out double pitch, out double roll, out double yaw, out bool earth, servo))
+                { _poses.Clear(); _lastPose = null; _reportedDemand.Reset(); return; }
+                if (_lastPose != null && Rebooted(_lastPose
+                    .ToStructure<MAVLink.mavlink_gimbal_device_attitude_status_t>().time_boot_ms, reported.time_boot_ms))
+                { ResetSamples(); _minimumTicks = Ticks(packet, utc); return; }
                 string source = "Estimated autopilot primary mount " + primary + " report";
                 source += servo ? " / servo body angles" : earth ? " / earth yaw" : " / vehicle yaw";
                 if (!ReferenceEquals(_lastPose, packet))
@@ -379,8 +379,9 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        // Z-Y-X angles of a mount report. servoJoints: the report is the joint demand of a servo mount (Compose).
         internal static bool TryReportedPose(MAVLink.mavlink_gimbal_device_attitude_status_t reported,
-            out double pitch, out double roll, out double yaw, out bool earth)
+            out double pitch, out double roll, out double yaw, out bool earth, bool servoJoints = false)
         {
             pitch = roll = yaw = 0; earth = false;
             int frameFlags = reported.flags & 96;
@@ -393,9 +394,21 @@ namespace NOMAD.MissionPlanner
             if (norm < .95 || norm > 1.05) { return false; }
             double scale = Math.Sqrt(norm), w = reported.q[0] / scale, x = reported.q[1] / scale;
             double y = reported.q[2] / scale, z = reported.q[3] / scale;
+            double sinPitch = Math.Max(-1, Math.Min(1, 2 * (w * y - z * x)));
+            pitch = Math.Asin(sinPitch) * 180 / Math.PI;
             roll = Math.Atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)) * 180 / Math.PI;
-            pitch = Math.Asin(Math.Max(-1, Math.Min(1, 2 * (w * y - z * x)))) * 180 / Math.PI;
             yaw = Math.Atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) * 180 / Math.PI;
+            // Straight down or up, roll and yaw turn about the same axis and their split is noise: all goes to yaw.
+            if (Math.Abs(sinPitch) > 1 - 1e-6)
+            { roll = 0; yaw = Math.Atan2(2 * (w * z - x * y), 1 - 2 * (x * x + z * z)) * 180 / Math.PI; }
+            // Past ±90° pitch the extraction gives the same rotation as roll + 180, 180 - pitch, yaw + 180. A servo
+            // roll joint never turns that far, and Compose nests the joints in another order: undo the flip.
+            if (servoJoints && Math.Abs(roll) > 90)
+            {
+                roll -= Math.Sign(roll) * 180;
+                pitch = (pitch < 0 ? -180 : 180) - pitch;
+                yaw = GroundProjection.Wrap(yaw + 180);
+            }
             earth = frameFlags == 64 || (frameFlags == 0 && (reported.flags & 16) != 0);
             return true;
         }

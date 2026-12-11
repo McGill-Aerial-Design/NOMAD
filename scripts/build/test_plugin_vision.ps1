@@ -35,7 +35,7 @@ $sources = @('VideoDetection', 'VisionDetectorFactory', 'VisionModelProfile', 'V
     'IVisualTracker', 'VisualTrackerFactory', 'ObjectVisualTracker', 'FrozenAppearance', 'VisualTrackingImage',
     'AreaVisualTracker', 'AreaVisualTracker.Matching', 'ObjectRecoveryReference', 'ObjectForeground',
     'ObjectVisualTracker.Appearance', 'ObjectVisualTracker.Motion', 'CpuTemplateTracker', 'VisualFeatureMatching',
-    'EfficientTamVisualTracker', 'EfficientTamCore', 'MonocularDepth', 'AirframeSegmenter',
+    'EfficientTamVisualTracker', 'EfficientTamCore', 'MonocularDepth', 'DepthInput', 'AirframeSegmenter',
     'GpuAdapter') |
     ForEach-Object { Join-Path $repoRoot "mission_planner\src\Vision\$_.cs" }
 $sources += Join-Path $repoRoot 'mission_planner\src\Media\MediaWorkerProtocol.cs'

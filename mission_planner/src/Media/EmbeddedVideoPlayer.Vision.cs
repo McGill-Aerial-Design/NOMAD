@@ -370,7 +370,7 @@ namespace NOMAD.MissionPlanner
                 { RetireTracking(sample.Region.Status ?? "Target lost; select again"); return; }
                 _selectedRegion = sample.Region.Bounds; _regionReady = true;
                 _selectedAimPoint = sample.Region.AimPoint;
-                if (!_tracking) { _trackingStatus = "Region locked; press Track to move the gimbal"; }
+                if (!_tracking) { _trackingStatus = "Region locked; click Start tracking to move the gimbal"; }
                 _latestSequence = sample.Sequence; _latestReceivedTicks = sample.ReceivedTicks;
             }
             if (ResumeTracking(sample)) { return; }
@@ -493,6 +493,9 @@ namespace NOMAD.MissionPlanner
             if (SelectedRegion.HasValue && RegionReady && _latestTrackingSample?.Fresh != true)
             { DisarmTracking("Video stale"); }
             string error = _session.TrackerError ?? _session.VisionError;
+            // The fly follow selection hint shows for 3 s at most, and never after fly follow stops.
+            if (_trackingFeedback == FlyFollowSelectionHint && (_flightFollow?.Active != true ||
+                Stopwatch.GetTimestamp() > _flyFollowHintUntil)) { _trackingFeedback = null; }
             _lblVisionStatus.Text = _trackingFeedback ?? (IsTracking ? TrackingStatus.Replace(" selected region", "") :
                 _session.TrackerLoading ? "Loading tracker" : error != null ? error : WaitingForRegionInitialization ? "Selecting target" :
                 SelectedRegion.HasValue && !RegionReady ? _trackingMode + " searching" :
@@ -504,6 +507,9 @@ namespace NOMAD.MissionPlanner
             // A flight warning outranks tracking guidance; the bar shows one short line and the tooltip has it all.
             string flight = DepthFollowStatus();
             if (flight != null && _trackingFeedback == null) { _lblVisionStatus.Text = flight; }
+            if (_trackingFeedback != null || flight != null || error != null)
+            { _lblVisionStatus.Foreground = WpfTheme.Warning; }
+            else { _lblVisionStatus.ClearValue(System.Windows.Controls.TextBlock.ForegroundProperty); }
             _lblStatus.ToolTip = _lblStatus.Text + "\n" + detail;
             _lblVisionStatus.ToolTip = _lblVisionStatus.Text + "\n" + detail.Replace(" | ", "\n");
             _detectButton.Content = _session.DetectionLoading ? "Loading…" : _session.DetectionEnabled ? "Detect on" : "Detect";
@@ -514,12 +520,17 @@ namespace NOMAD.MissionPlanner
             _trackButton.IsEnabled = IsTracking || (_input.TrackingCalibrated && RegionReady &&
                 _latestTrackingSample?.Fresh == true &&
                 _session.IsRegionCurrent(_regionRevision));
+            // A disabled button says what blocks it.
             _trackButton.ToolTip = IsTracking ? "Stop automatic gimbal tracking." :
-                "Follow the verified selection with the gimbal.";
+                _trackButton.IsEnabled ? "Follow the verified selection with the gimbal." :
+                !_input.TrackingCalibrated ? "Calibrate this input in Settings → Video before tracking." :
+                !SelectedRegion.HasValue ? "Click or drag on the video to select a target first." :
+                "Wait until the selected target is verified.";
+            System.Windows.Controls.ToolTipService.SetShowOnDisabled(_trackButton, true);
             _clearAreaButton.IsEnabled = SelectedRegion.HasValue;
         }
 
-        private static readonly Media.Pen DetectionPen = Pen(Media.Colors.LimeGreen, 2);
+        private static readonly Media.Pen DetectionPen = Pen(WpfTheme.Brush(NOMADTheme.OVERLAY_DETECTION, 255), 2);
 
         private void PaintDetections(VideoSurface surface, Media.DrawingContext graphics)
         {
@@ -539,9 +550,8 @@ namespace NOMAD.MissionPlanner
                 var display = new RectangleF(area.X + bounds.X * scale, area.Y + bounds.Y * scale,
                     bounds.Width * scale, bounds.Height * scale);
                 graphics.DrawRectangle(null, DetectionPen, ToRect(display));
-                var text = OverlayText(surface, detection.Label + " " + detection.Confidence.ToString("0.00"),
-                    Media.Brushes.LimeGreen);
-                graphics.DrawText(text, new System.Windows.Point(display.X, Math.Max(area.Y, display.Y - text.Height)));
+                DrawLabel(surface, graphics, detection.Label + " " + detection.Confidence.ToString("0.00"),
+                    DetectionPen.Brush, display.X, display.Y, 0, 1, area);
             }
             PaintSelectedRegion(surface, graphics, area, scale, tracked, aim, confirmed);
         }

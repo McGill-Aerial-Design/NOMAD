@@ -20,6 +20,10 @@ namespace NOMAD.MissionPlanner
         public static Brush Text { get; } = Brush(NOMADTheme.TEXT_PRIMARY);
         public static Brush SecondaryText { get; } = Brush(NOMADTheme.TEXT_SECONDARY);
 
+        // A theme colour with the given opacity, for overlays drawn over video.
+        internal static Brush Brush(System.Drawing.Color color, byte alpha) =>
+            Brush(System.Drawing.Color.FromArgb(alpha, color));
+
         private static Brush Brush(System.Drawing.Color color)
         {
             var brush = new SolidColorBrush(Color.FromArgb(color.A, color.R, color.G, color.B));

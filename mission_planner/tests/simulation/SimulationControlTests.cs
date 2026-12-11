@@ -73,6 +73,7 @@ internal static class SimulationControlTests
         {
             Arguments(); Preferences(args[1]);
             SetupDefaults();
+            CameraFieldOfView();
             QueryEncoding().GetAwaiter().GetResult();
             Lifecycle(args[1]).GetAwaiter().GetResult();
             NativeGuards();
@@ -90,6 +91,25 @@ internal static class SimulationControlTests
     }
     private static async Task Reject<T>(Func<Task> action, string message) where T : Exception
     { try { await action().ConfigureAwait(false); } catch (T) { _checks++; return; } throw new Exception(message); }
+
+    // The Gazebo camera is 2.0 rad (114.6°); the default video profile is 90°. The mismatch must show, with the fix.
+    private static void CameraFieldOfView()
+    {
+        var endpoint = SimulationEndpoint.Parse("{\"event\":\"ready\",\"schema\":1,\"host\":\"127.0.0.1\"," +
+            "\"mavlink_port\":5760,\"system_id\":1,\"video_tcp_port\":0,\"camera_hfov\":114.59}");
+        Check(endpoint.CameraFov == 115, "Simulation camera field of view parsed as " + endpoint.CameraFov);
+        string warning = SimulationSession.CameraFovWarning(endpoint.CameraFov, new VideoInputProfile { Name = "Sim" });
+        Check(warning != null && warning.Contains("115°") && warning.Contains("90°") &&
+            warning.Contains("Set the camera field of view to 115° in the video profile"),
+            "Field of view mismatch warning: " + warning);
+        foreach (int fov in new[] { 113, 115, 117 })
+        {
+            Check(SimulationSession.CameraFovWarning(115, new VideoInputProfile { HorizontalFovDeg = fov }) == null,
+                "A field of view within 2° must not warn: " + fov);
+        }
+        Check(SimulationSession.CameraFovWarning(0, new VideoInputProfile()) == null &&
+            SimulationSession.CameraFovWarning(115, null) == null, "No simulation or no profile must not warn");
+    }
 
     private static void Arguments()
     {

@@ -54,6 +54,7 @@ assemblies; UI checks run in isolated STA fixtures and router checks use loopbac
 | Change | Commands (`pixi run <task>`) |
 |---|---|
 | Build/tooling | `test-plugin-build-only`, `build-plugin-only`, `lint-plugin` |
+| Core boundary (sources without host or UI types) | `test-plugin-core` |
 | Profiles/configuration/storage | `test-plugin-config-validation` (includes aircraft profiles, storage, setup editors and health observations); `test-aircraft-profiles` for a focused run |
 | Gimbal/payload/HID | `test-plugin-gimbal`, `test-plugin-payload`, `test-plugin-gimbal-ui` |
 | UI and routing | `test-plugin-ui`, `test-plugin-router-ui`, `test-ground-router-logic` |
@@ -77,6 +78,9 @@ open a camera or real aircraft. The parent pixel pool is bounded to 512 MiB allo
 and 128 MiB idle; frame dimensions retain the existing 16,384/64M-pixel ceilings.
 
 The vision gate runs the embedded depth model on a fixture frame. It checks pooling, a finite grid and the CPU time.
+The video case `obstacle pipeline latency` measures each stage from a camera frame to the MAVLink connection.
+It fails when the p95 is more than about 1.5 times the measured value. Set `NOMAD_LATENCY_REPORT` to a file to keep
+the report. Set `NOMAD_DEPTH_LOAD=1` to report the tracker update time while the real depth model runs at 0–30 Hz.
 `-DepthOnly` runs only the depth cases.
 
 `python scripts/simulation/follow_avoidance_sitl.py --sitl "<Mission Planner>/sitl"` runs Mission Planner's
@@ -166,6 +170,10 @@ outside the update measurement. It is separate from the ordinary CI gate because
 timing depends on the target CPU and contention. The video gate also reports actual
 CPU tracker latency across the private worker IPC on HD frames. Neither check measures
 camera exposure, network latency, native ACK rate or physical mount response.
+The `obstacle pipeline latency baseline` case paints a pole into 30 Hz synthetic frames.
+Depth runs in the fixture worker, which uses mean cell brightness in place of the model.
+The case reports the time from the pole frame to `OBSTACLE_DISTANCE_3D` and to a changed setpoint.
+It checks only that each step reaches the wire. Set `NOMAD_LATENCY_REPORT` to a file path to keep the report.
 
 The video gate also exercises the position-servo feedback controller against an
 independent PWM plant with moving targets, aircraft turns, camera delay, mechanical

@@ -30,6 +30,14 @@ internal static class MonocularDepthTests
             Throws<InvalidDataException>(() => { using (var other = new Bitmap(640, 640)) { depth.Estimate(other,
                 CancellationToken.None); } }, "A frame with another aspect is refused by a fixed-shape session.");
             var values = depth.Estimate(frame, CancellationToken.None);
+            // The plugin sends a large frame at the model input size: the model must get the same input.
+            int inputHeight = DepthInput.Height(frame.Size);
+            using (var input = DepthInput.Scaled(frame, DepthInput.Width, inputHeight))
+            {
+                Check(MonocularDepth.Normalized(input, DepthInput.Width, inputHeight).SequenceEqual(
+                    MonocularDepth.Normalized(frame, DepthInput.Width, inputHeight)),
+                    "A frame scaled before the worker call gives the model another input.");
+            }
             Check(values.All(v => !float.IsNaN(v) && !float.IsInfinity(v)), "Embedded depth model returns a finite grid.");
             Check(values.Max() > values.Min(), "Embedded depth output varies across the scene.");
             var timings = new double[20];

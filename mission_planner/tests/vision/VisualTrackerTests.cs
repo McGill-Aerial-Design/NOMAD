@@ -154,6 +154,16 @@ internal static partial class VisualTrackerTests
                 { Check(!tracker.Update(duplicates, CancellationToken.None).Found,
                     "Two identical Object placements were accepted as a unique returning target"); }
             }
+            // A camera shift that points at the copy only moves the search; it must not resolve the ambiguity.
+            using (var tracker = VisualTrackerFactory.Create(CancellationToken.None))
+            {
+                tracker.Initialize(reference, Truth(0), CancellationToken.None);
+                tracker.Update(blank, CancellationToken.None);
+                for (int i = 0; i < 4; i++)
+                { Check(!tracker.Update(duplicates, CancellationToken.None,
+                    new VisualFrameContext(new PointF(i == 0 ? 250 : 0, 0))).Found,
+                    "A camera shift toward an identical copy made it a unique target"); }
+            }
         }
     }
 

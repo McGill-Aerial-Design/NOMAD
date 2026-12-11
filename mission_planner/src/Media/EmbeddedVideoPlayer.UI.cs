@@ -71,6 +71,7 @@ namespace NOMAD.MissionPlanner
         private void PaintOverlays(VideoSurface surface, Media.DrawingContext graphics)
         {
             PaintDepthMap(surface, graphics);
+            PaintPlannedPath(surface, graphics);
             PaintAirframe(surface, graphics);
             PaintDetections(surface, graphics);
             PaintMotionEstimates(surface, graphics);
@@ -84,7 +85,25 @@ namespace NOMAD.MissionPlanner
                 graphics.DrawLine(pen, At(centerX, centerY - arm), At(centerX, centerY - gap));
                 graphics.DrawLine(pen, At(centerX, centerY + gap), At(centerX, centerY + arm));
             }
+            PaintFollowBadge(surface, graphics);
         }
+
+        // Fly follow state at the top right of the image, from the controller's own status. Text, not only colour.
+        private void PaintFollowBadge(VideoSurface surface, Media.DrawingContext graphics)
+        {
+            var frame = _displayFrame;
+            if (_flightFollow?.Active != true || frame == null) { return; }
+            string badge = FollowBadge(_flightFollow.Status);
+            var area = VideoGeometry.ImageRectangle(frame.Size, surface.Viewport);
+            DrawLabel(surface, graphics, badge, badge == "FOLLOWING" ? WpfTheme.Info : WpfTheme.Warning,
+                area.Right - 8, area.Top + 8, 1, 0, area);
+        }
+
+        internal static string FollowBadge(string status) =>
+            status.StartsWith("Following prediction", StringComparison.Ordinal) ? "PREDICTING" :
+            status.StartsWith("Follow holding: ", StringComparison.Ordinal) ?
+                "HOLDING: " + status.Substring("Follow holding: ".Length).TrimEnd('.') :
+            status.StartsWith("Holding position", StringComparison.Ordinal) ? "HOLDING: inside standoff" : "FOLLOWING";
 
         // Copies the frame into the displayed bitmap. The frame stays the owned image for snapshots and observations.
         private void ShowPixels(Bitmap image)
@@ -106,7 +125,7 @@ namespace NOMAD.MissionPlanner
         }
 
         private static readonly Media.Pen CrosshairOutline = Pen(Media.Color.FromArgb(140, 0, 0, 0), 4);
-        private static readonly Media.Pen CrosshairPen = Pen(Media.Color.FromArgb(220, 0, 255, 255), 1.5);
+        private static readonly Media.Pen CrosshairPen = Pen(WpfTheme.Brush(NOMADTheme.OVERLAY_GUIDE, 220), 1.5);
 
         private static Media.Pen Pen(Media.Color color, double width, bool dashed = false)
         {
@@ -133,6 +152,24 @@ namespace NOMAD.MissionPlanner
             new Media.FormattedText(text, CultureInfo.CurrentCulture, System.Windows.FlowDirection.LeftToRight,
                 new Media.Typeface(NOMADTheme.FONT_FAMILY), NOMADTheme.SIZE_BODY * 96.0 / 72, brush,
                 Media.VisualTreeHelper.GetDpi(surface).PixelsPerDip);
+
+        private static readonly Media.Brush LabelPlate = WpfTheme.Brush(NOMADTheme.OVERLAY_PLATE, NOMADTheme.OVERLAY_PLATE.A);
+
+        // All overlay text: on a 60 % black plate (theme corner radius 3), kept inside area. (x, y) is the anchor;
+        // alignX and alignY place it: 0 = plate left/top at the anchor, .5 = centred, 1 = right/bottom.
+        private static System.Windows.Rect DrawLabel(VideoSurface surface, Media.DrawingContext graphics, string text,
+            Media.Brush brush, double x, double y, double alignX, double alignY, RectangleF area)
+        {
+            const double Pad = 3;
+            var formatted = OverlayText(surface, text, brush);
+            double width = formatted.Width + 2 * Pad, height = formatted.Height + 2 * Pad;
+            x = Math.Max(area.Left, Math.Min(area.Right - width, x - alignX * width));
+            y = Math.Max(area.Top, Math.Min(area.Bottom - height, y - alignY * height));
+            var plate = new System.Windows.Rect(x, y, width, height);
+            graphics.DrawRoundedRectangle(LabelPlate, null, plate, 3, 3);
+            graphics.DrawText(formatted, new WpfPoint(x + Pad, y + Pad));
+            return plate;
+        }
 
         // A small grid of ARGB cells stretched over the image rectangle.
         private static void DrawCells(Media.DrawingContext graphics, int[] argb, int columns, int rows,
@@ -213,6 +250,7 @@ namespace NOMAD.MissionPlanner
                 string path = Path.Combine(directory, $"NOMAD_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png");
                 WriteSnapshot(source, path);
                 _lblStatus.Text = $"Saved: {Path.GetFileName(path)}";
+                _savedStatusUntil = System.Diagnostics.Stopwatch.GetTimestamp() + 3 * System.Diagnostics.Stopwatch.Frequency;
                 _lblStatus.Foreground = WpfTheme.Success;
                 return path;
             }

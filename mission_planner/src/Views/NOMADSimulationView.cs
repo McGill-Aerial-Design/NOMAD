@@ -37,10 +37,12 @@ namespace NOMAD.MissionPlanner
         private System.Windows.Forms.Integration.ElementHost _previewHost;
         private string _previewUrl, _actionError;
         private bool _detecting, _detectionStarted;
+        private readonly Func<VideoInputProfile> _videoInput;
 
-        internal NOMADSimulationView(SimulationSession session, CancellationToken shutdown, bool detectOnOpen = true)
+        internal NOMADSimulationView(SimulationSession session, CancellationToken shutdown, bool detectOnOpen = true,
+            Func<VideoInputProfile> videoInput = null)
         {
-            _session = session; _shutdown = shutdown; _detectOnOpen = detectOnOpen;
+            _session = session; _shutdown = shutdown; _detectOnOpen = detectOnOpen; _videoInput = videoInput;
             ForeColor = NOMADTheme.TEXT_PRIMARY;
             var preferences = SimulationPreferences.Load();
             if (string.IsNullOrEmpty(preferences.ToolsDirectory))
@@ -227,6 +229,9 @@ namespace NOMAD.MissionPlanner
             _logs.IsEnabled = Directory.Exists(status?.Directory);
             _status.Text = _detecting ? "Finding WSL and the simulator folder…" :
                 _actionError ?? (status == null ? "Simulation owner unavailable." : status.Phase + " — " + status.Message);
+            string fovWarning = status?.Active == true && status.VideoUrl != ""
+                ? SimulationSession.CameraFovWarning(status.CameraFov, _videoInput?.Invoke()) : null;
+            if (fovWarning != null) { _status.Text += "\n" + fovWarning; }
             _url.Text = status?.VideoUrl ?? "";
             foreach (var control in new System.Windows.UIElement[] { _tools, _distribution, _workspace, _python, _scenarios, _world,
                 _visible, _autoConnect, _minutes, _browseTools, _loadScenario, _loadWorld, _detect })

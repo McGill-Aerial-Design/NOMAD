@@ -227,7 +227,7 @@ namespace NOMAD.MissionPlanner
 
         private void ShowStatus(string warning)
         {
-            _status.Text = (warning == null ? "" : warning + " ") + _obstacleCount + " obstacle cells sent to ArduPilot, " + _pastCount + " older (grey), " +
+            _status.Text = (warning == null ? "" : warning + " ") + _obstacleCount + " confirmed cells (last " + ObstacleMemory.MemorySeconds + " s), " + _pastCount + " older (grey), " +
                 _ground.Count + " ground tiles, " + _map.Scans + " scans" +
                 (_map.TurningScans > 0 ? " (" + _map.TurningScans + " while turning: they add, never clear)" : "") +
                 ". " +

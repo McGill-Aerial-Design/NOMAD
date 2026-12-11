@@ -53,7 +53,8 @@ internal static partial class VideoLifetimeTests
                 for (int index = 0; index < 8; index++)
                 {
                     Thread.Sleep(80); peer.Pump(20); PlayerSurfaceFrame(player, pipeline, surface); peer.Pump(20);
-                    Check(player.DisplayedVideoFrame.Region.Found && player.IsTracking && player.RegionReady,
+                    // A frame shown before its analysis has no region; that is timing, not a pause.
+                    Check(player.DisplayedVideoFrame.Region?.Found != false && player.IsTracking && player.RegionReady,
                         "A persistent wrong prior caused Media to pause an always-unique native Area");
                 }
                 peer.Until(() => player.SubmittedTrackingCommands > commands, "native command despite persistent wrong prior");
@@ -244,6 +245,57 @@ internal static partial class VideoLifetimeTests
                 player.UpdateInput(profile.Copy());
                 Check(!player.SelectedRegion.HasValue && !player.IsTracking && player.DisplayedVideoFrame == null,
                     "Source/profile replacement retained Area memory or commands");
+            }
+        }
+    }
+
+    // A reported aircraft turn reaches the Object tracker as the image shift of a static point at the target.
+    private static void ObjectCameraTurnShift()
+    {
+        using (var peer = new TrackingPeer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), Size = new Size(800, 600) })
+        {
+            var profile = new VideoInputProfile { Name = "Camera turn", Url = "udp://@:5600", TrackingMode = "Object",
+                TrackingCalibrated = true, TrackingMaxRateDegSec = 60 };
+            UseServoGimbal(peer, profile);
+            GimbalController.SetTargetAngles(-45, 0);
+            var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
+                GimbalController.ManualRevision, () => true);
+            peer.Until(() => command.IsCompleted, "turn pose"); Check(command.Result.Submitted, "No turn pose");
+            peer.Pump(3100); peer.Attitude(0); peer.Pump(20);
+            var pipeline = new FakeVideoPipeline(); FakeVisualTracker visual = null;
+            using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
+                peer.Config, createTracker: (token, mode) => visual = new FakeVisualTracker { AimPoint = new PointF(50, 40) }))
+            {
+                form.Controls.Add(WpfUi.Host(player)); form.Show();
+                player.StartStream(); Wait(pipeline.ReadEntered, "turn source");
+                PlayerVisionFrame(player, pipeline, Color.Black);
+                Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Turn selection failed");
+                // A loaded host can miss one frame's pose; the shift then spans the gap from the last pose.
+                for (int frame = 0; frame < 10 && (frame < 2 || !visual.LastContext.SearchHint.HasValue); frame++)
+                { peer.Attitude(0); peer.Pump(20); PlayerVisionFrame(player, pipeline, Color.Black); }
+                Check(visual.LastContext.SearchHint.HasValue && Distance(visual.LastContext.SearchHint.Value, PointF.Empty) < .01,
+                    "A still camera gave no zero shift or a nonzero one: " + visual.LastContext.SearchHint);
+                for (int frame = 0; frame < 10 && (frame < 1 || !visual.LastContext.SearchHint.HasValue); frame++)
+                { peer.Attitude((float)(10 * Math.PI / 180)); peer.Pump(20); PlayerVisionFrame(player, pipeline, Color.Black); }
+                var shift = visual.LastContext.SearchHint;
+                double focal = player.DisplayedVideoFrame.Image.Width / 2.0;
+                // Camera 45 degrees down: a 10-degree right turn moves the scene left by about 0.12 focal lengths.
+                Check(shift.HasValue && shift.Value.X < -.08 * focal && shift.Value.X > -.2 * focal &&
+                    !player.DisplayedVideoFrame.Region.GroundSearchHint.HasValue,
+                    "A right camera turn did not shift the search left, or the shift became a ground hint: " + shift);
+                // The same right turn made by the gimbal pan, once the servo demand has had time to arrive.
+                var pan = GimbalController.RequestTrackingTargetAsync(-45, 10, OutputController.Generation,
+                    GimbalController.ManualRevision, () => true);
+                peer.Until(() => pan.IsCompleted, "pan pose"); Check(pan.Result.Submitted, "No pan pose");
+                peer.Pump(600);
+                for (int frame = 0; frame < 10 && (frame < 1 || !visual.LastContext.SearchHint.HasValue ||
+                    Math.Abs(visual.LastContext.SearchHint.Value.X) < 1); frame++)
+                { peer.Attitude((float)(10 * Math.PI / 180)); peer.Pump(20); PlayerVisionFrame(player, pipeline, Color.Black); }
+                shift = visual.LastContext.SearchHint;
+                Check(shift.HasValue && shift.Value.X < -.08 * focal && shift.Value.X > -.2 * focal,
+                    "A right gimbal pan did not shift the search left: " + shift);
             }
         }
     }

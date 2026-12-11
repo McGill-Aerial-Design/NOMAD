@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Automation;
 using Media = System.Windows.Media;
 
@@ -21,7 +22,11 @@ namespace NOMAD.MissionPlanner
         private bool _showDepthMap;
         private long _lastFollowSampleTicks, _flyFollowRevision, _lastScanTicks, _lastObstacleSendTicks;
         // ArduPilot marks MAVLink proximity unhealthy after 0.5 s without data; a depth pass can take longer.
-        private const double ObstacleResendSeconds = .2, DepthAliveSeconds = 2;
+        // A new nearer obstacle sends at once, at most every NearerSendSeconds: up to 10 batches of 72 points a second
+        // (29 kB/s) in place of 5 (14 kB/s).
+        private const double ObstacleSendSeconds = .2, NearerSendSeconds = .1, DepthAliveSeconds = 2;
+        private long _lastNearerSendTicks;
+        private bool _nearerWaits;
         private readonly ObstacleMemory _map = new ObstacleMemory();
         private readonly GroundGrid _ground = new GroundGrid();
         private MapViewer _mapViewer;
@@ -29,6 +34,7 @@ namespace NOMAD.MissionPlanner
         private void InitializeDepth()
         {
             _flightFollow = new TargetFollowController(_aircraft) { Map = _map };
+            InitializePreflight();
             VideoControls.MapButton.Click += (sender, args) => ShowMap();
             VideoControls.StandoffSelector.SelectedIndex = 1;
             VideoControls.StandoffSelector.SelectionChanged += (sender, args) =>
@@ -51,7 +57,7 @@ namespace NOMAD.MissionPlanner
         private void StopFlyFollow(string reason)
         {
             if (_flightFollow?.Active != true) { return; }
-            _flightFollow.Stop("Fly follow stopped: " + reason + "; holding.");
+            _flightFollow.Stop("Fly follow stopped: " + reason);
             lock (_visionGate) { RecordTrackingEvent("fly-follow-stopped"); }
         }
 
@@ -59,17 +65,14 @@ namespace NOMAD.MissionPlanner
         {
             ValidateUiThread();
             _session.ConfigureDepth(enabled);
-            _lastScan = null; _lastDepth = null; _depthRefusal = null; _lastSent = null;
+            _lastScan = null; _lastDepth = null; _depthRefusal = null; _lastSent = null; _nearerWaits = false;
             lock (_visionGate) { RecordTrackingEvent(enabled ? "depth-enabled" : "depth-disabled"); }
             UpdateVisionStatus();
         }
 
         private void StartFlyFollow()
         {
-            string refusal = !IsTracking ? "Fly follow needs active gimbal tracking of a verified target." :
-                !_input.TrackingCalibrated ? "Fly follow needs a calibrated camera." :
-                !_session.DepthEnabled ? "Fly follow needs Depth on, so ArduPilot can avoid obstacles." :
-                _flightFollow.Start();
+            string refusal = FollowPreflight.Refusal(FlyFollowPreflight()) ?? _flightFollow.Start();
             if (refusal != null) { SetTrackingStatus(refusal); return; }
             _lastFollowSampleTicks = Stopwatch.GetTimestamp();
             lock (_visionGate) { _flyFollowRevision = _regionRevision; RecordTrackingEvent("fly-follow-started"); }
@@ -80,8 +83,8 @@ namespace NOMAD.MissionPlanner
         {
             if (!_showControls || _flightFollow == null) { return; }
             var depth = _session.TakeDepthSample();
-            if (depth != null) { ApplyDepth(depth); }
-            else { ResendRemembered(); }
+            bool nearer = depth != null && ApplyDepth(depth);
+            SendObstaclesWhenDue(depth, nearer);
             if (!_flightFollow.Active) { return; }
             long revision;
             lock (_visionGate) { revision = _regionRevision; }
@@ -96,16 +99,39 @@ namespace NOMAD.MissionPlanner
                 var box = sample.Region?.Bounds;
                 var contact = box.HasValue ? new System.Drawing.PointF(box.Value.X + box.Value.Width / 2,
                     Math.Min(box.Value.Bottom, sample.ImageSize.Height)) : sample.Region?.AimPoint;
-                _flightFollow.Update(verified, sample.AgeSeconds, _input, sample.ImageSize, contact, camera,
+                UpdateFollow(verified, CaptureAge(sample.ReceivedTicks), sample.ImageSize, contact, camera,
                     DepthRangeAt(box, sample.ImageSize));
             }
             // No sample at all: let the controller hold and time out rather than keep the last setpoint alive.
             else if ((now - _lastFollowSampleTicks) / (double)Stopwatch.Frequency > .3)
-            { _flightFollow.Update(false, double.NaN, _input, System.Drawing.Size.Empty, null, null); }
+            { UpdateFollow(false, double.NaN, System.Drawing.Size.Empty, null, null, null); }
             if (!_flightFollow.Active) { lock (_visionGate) { RecordTrackingEvent("fly-follow-stopped"); } }
         }
 
-        private void ApplyDepth(VideoDepthSample depth)
+        // Capture time of a frame: its receipt less the profile's camera delay, as well as NOMAD knows it. The depth,
+        // map and follow gates measure ages from it. Gimbal tracking keeps receipt times.
+        private long CaptureTicks(long receivedTicks) =>
+            receivedTicks - (long)(_input.CameraDelayEstimateMs / 1000.0 * Stopwatch.Frequency);
+
+        private double CaptureAge(long receivedTicks) =>
+            (Stopwatch.GetTimestamp() - CaptureTicks(receivedTicks)) / (double)Stopwatch.Frequency;
+
+        // A fault in the follow update (planner, map, follow law) stops fly follow with one hold and says so. Video,
+        // gimbal tracking, depth and the OBSTACLE_DISTANCE_3D output that ArduPilot avoidance uses go on.
+        private void UpdateFollow(bool verified, double ageSeconds, System.Drawing.Size image,
+            System.Drawing.PointF? contact, GroundCameraEstimate camera, double? depthRange)
+        {
+            try { _flightFollow.Update(verified, ageSeconds, _input, image, contact, camera, depthRange); }
+            catch (Exception error)
+            {
+                Log.Error("Fly follow stopped after a fault in its update: " + error);
+                _flightFollow.Stop("Fly follow stopped: fault in the follow update (" + error.GetType().Name +
+                    "; see the log)");
+            }
+        }
+
+        // Returns true when the scan confirmed an obstacle nearer than the point last sent in its bearing bin.
+        private bool ApplyDepth(VideoDepthSample depth)
         {
             _lastDepth = depth;
             var motion = depth.Motion;
@@ -117,7 +143,8 @@ namespace NOMAD.MissionPlanner
             _session.MarkAirframe = learning;
             var airframe = camera == null || learning ? null : AirframeCells(depth.ImageSize, motion, camera,
                 out airframeGap);
-            string frameGap = depth.Generation != _session.Generation || depth.AgeSeconds > .5 ? "depth frame is stale" :
+            string frameGap = depth.Generation != _session.Generation || CaptureAge(depth.ReceivedTicks) > .5 ?
+                "depth frame is stale" :
                 motion == null || !motion.IsCurrent ? "no current aircraft link for this frame" : null;
             // Learning reads the airframe model, not metric depth: it needs no ground in view, GPS or HOME.
             if (learning)
@@ -134,20 +161,23 @@ namespace NOMAD.MissionPlanner
                     airframe);
             }
             _lastScan = scan;
-            long now = Stopwatch.GetTimestamp();
-            double seconds = now / (double)Stopwatch.Frequency;
+            // Map cells and the scan age carry the capture time, not the time this UI pass applied the frame.
+            long captured = CaptureTicks(depth.ReceivedTicks);
+            double seconds = captured / (double)Stopwatch.Frequency;
             // ArduPilot gets confirmed obstacles only: a single scan never reaches it, so a depth blunder (sky,
             // glare, a mis-scaled patch) does not brake the aircraft. Sectors without one are unknown, not clear, and
             // the message keeps ArduPilot proximity healthy, so the aircraft can arm on the ground, where depth
             // cannot scale.
             // Fly follow moves only while scans reach the memory. Scans taken while the view turns still do.
+            bool nearer = false;
             if (scan != null)
             {
-                _lastScanTicks = now;
+                _lastScanTicks = captured;
                 if (_map.Integrate(camera, scan, seconds))
                 {
                     _ground.Integrate(camera, scan);
-                    _flightFollow.ObstacleTicks = now;
+                    _flightFollow.ObstacleTicks = captured;
+                    nearer = NewObstacleNearer(motion.Aircraft);
                 }
                 else
                 {
@@ -155,7 +185,22 @@ namespace NOMAD.MissionPlanner
                 }
             }
             _flightFollow.ObstacleGap = _depthRefusal;
-            SendObstacles(motion?.IsCurrent == true ? motion : null, seconds, now);
+            return nearer;
+        }
+
+        // True when a cell that the last scan confirmed is nearer than the point last sent in its bearing bin.
+        private bool NewObstacleNearer(AircraftFix aircraft)
+        {
+            var fresh = _map.NewlyConfirmed;
+            if (fresh.Count == 0 || !_map.TryLocal(aircraft.Epoch, aircraft.Latitude, aircraft.Longitude,
+                aircraft.AltitudeAboveHomeMeters, out double east, out double north, out double up)) { return false; }
+            var relative = fresh.Where(cell => cell[2] >= up - DepthObstacles.BelowClearanceMeters)
+                .Select(cell => new[] { cell[1] - north, cell[0] - east }).ToList();
+            var sent = new Dictionary<int, double>();
+            foreach (var point in _lastSent ?? new List<float[]>()) { sent[ObstacleMemory.Bin(point)] = ObstacleMemory.Range(point); }
+            return ObstacleMemory.Points(relative, aircraft.HeadingDegrees, DepthObstacles.MinimumRangeMeters,
+                DepthObstacles.MaximumRangeMeters).Any(point => !sent.TryGetValue(ObstacleMemory.Bin(point),
+                out double range) || ObstacleMemory.Range(point) < range);
         }
 
         // Without the aircraft position, heading or attitude no obstacle can be placed: the batch is empty, as before
@@ -163,22 +208,31 @@ namespace NOMAD.MissionPlanner
         private void SendObstacles(VideoMotionSnapshot motion, double seconds, long now)
         {
             _lastSent = Remembered(motion?.Aircraft, motion?.Body, seconds) ?? new List<float[]>();
-            TargetFollowController.SendObstacles(OutputController.CaptureTarget(_aircraft), _lastSent, motion?.Body);
+            _flightFollow.SendObstacles(OutputController.CaptureTarget(_aircraft), _lastSent, motion?.Body);
             _lastObstacleSendTicks = now;
         }
 
-        // Between depth frames: remembered obstacles at the current pose, every 0.2 s, so ArduPilot proximity stays
-        // healthy. Only while the depth lane works; when it stops, ArduPilot sees the data stop too.
-        private void ResendRemembered()
+        // Confirmed obstacles go to ArduPilot every 0.2 s, at any depth rate, so proximity stays healthy and the link
+        // load stays bounded. A scan that confirms an obstacle nearer than the point last sent in its bearing bin sends
+        // at once, or NearerSendSeconds after the last such send. Only while the depth lane works; when it stops,
+        // ArduPilot sees the data stop too. The pose is the depth frame's when one was just applied, else the frame on
+        // screen.
+        private void SendObstaclesWhenDue(VideoDepthSample applied, bool nearer)
         {
-            long now = Stopwatch.GetTimestamp();
+            long ticks = Stopwatch.GetTimestamp();
+            _nearerWaits |= nearer;
+            bool urgent = _nearerWaits && (ticks - _lastNearerSendTicks) / (double)Stopwatch.Frequency >= NearerSendSeconds;
             var depth = _lastDepth;
             if (!_session.DepthEnabled || depth == null || depth.Generation != _session.Generation ||
-                depth.AgeSeconds > DepthAliveSeconds ||
-                (now - _lastObstacleSendTicks) / (double)Stopwatch.Frequency < ObstacleResendSeconds) { return; }
-            var frame = _displayedVideoFrame;
-            SendObstacles(frame?.Fresh == true && frame.Motion?.IsCurrent == true ? frame.Motion : null,
-                now / (double)Stopwatch.Frequency, now);
+                CaptureAge(depth.ReceivedTicks) > DepthAliveSeconds ||
+                (!urgent && (ticks - _lastObstacleSendTicks) / (double)Stopwatch.Frequency < ObstacleSendSeconds))
+            { return; }
+            if (urgent) { _lastNearerSendTicks = ticks; }
+            // Every batch carries the newest map, so it also sends a nearer obstacle that waits.
+            _nearerWaits = false;
+            var motion = applied != null ? applied.Motion :
+                _displayedVideoFrame?.Fresh == true ? _displayedVideoFrame.Motion : null;
+            SendObstacles(motion?.IsCurrent == true ? motion : null, ticks / (double)Stopwatch.Frequency, ticks);
         }
 
         // Level points of confirmed obstacles around the aircraft; null without its position, heading or attitude.
@@ -192,7 +246,8 @@ namespace NOMAD.MissionPlanner
                 DepthObstacles.MaximumRangeMeters);
         }
 
-        // Horizontal depth range at the centre of the tracked box, from the latest fresh scan of the same frame size.
+        // Horizontal depth range at the centre of the tracked box, from the latest scan of the same frame size captured
+        // in the last 0.5 s.
         private double? DepthRangeAt(RectangleF? box, System.Drawing.Size image)
         {
             var scan = _lastScan;
@@ -254,18 +309,23 @@ namespace NOMAD.MissionPlanner
             {
                 // Read-only: NOMAD never writes these parameters.
                 string avoidance = TargetFollowController.AvoidanceRefusal(OutputController.CaptureTarget(_aircraft));
-                depth += "\n" + (avoidance ?? "ArduPilot avoidance uses this scan in Loiter and on Guided velocity " +
-                    "commands. Guided \"Fly to here\" also needs OA_TYPE = 1 and GUID_OPTIONS bit 6 (64).");
+                depth += "\n" + (avoidance != null ? avoidance + " See the Fly follow preflight (the mark beside " +
+                    "Fly follow)." : "ArduPilot avoidance uses this scan in Loiter and on Guided velocity commands. " +
+                    "Guided \"Fly to here\" also needs OA_TYPE = 1 and GUID_OPTIONS bit 6 (64).");
             }
             VideoControls.DepthButton.ToolTip = depth == null ? DepthHelp : depth + "\n\n" + DepthHelp;
             AutomationProperties.SetName(VideoControls.DepthButton, VideoControls.DepthCaption.Text);
+            // The overlay has nothing to show without Depth: off and disabled; its tooltip says to turn on Depth.
+            if (!depthOn) { _showDepthMap = false; }
+            VideoControls.DepthMapButton.IsEnabled = depthOn;
+            System.Windows.Controls.ToolTipService.SetShowOnDisabled(VideoControls.DepthMapButton, true);
             VideoControls.DepthMapCaption.Text = _showDepthMap ? "Hide depth overlay" : "Depth overlay";
             AutomationProperties.SetName(VideoControls.DepthMapButton, VideoControls.DepthMapCaption.Text);
             bool following = _flightFollow?.Active == true;
             string follow = _flightFollow?.Status;
             VideoControls.FlyFollowCaption.Text = following ? "Stop fly follow" : "Fly follow";
-            VideoControls.FlyFollowButton.Foreground = following ? WpfTheme.Accent : WpfTheme.Text;
-            VideoControls.FlyFollowButton.ToolTip = following ? follow + "\n\n" + FlyFollowHelp : FlyFollowHelp;
+            VideoControls.FlyFollowButton.Foreground = following ? WpfTheme.Info : WpfTheme.Text;
+            VideoControls.FlyFollowButton.ToolTip = following ? FlyFollowText(follow) + "\n\n" + FlyFollowHelp : FlyFollowTip();
             AutomationProperties.SetName(VideoControls.FlyFollowButton, VideoControls.FlyFollowCaption.Text);
             // A failed depth model and every follow hold or stop are warnings; normal following is not.
             if (!depthOn && depth != null && depth.StartsWith("Depth off", StringComparison.Ordinal)) { return depth; }
@@ -273,8 +333,12 @@ namespace NOMAD.MissionPlanner
             bool recent = (Stopwatch.GetTimestamp() - _followStatusTicks) / (double)Stopwatch.Frequency < 10;
             if (follow == null || follow == "Follow off" || (following && follow.StartsWith("Following:", StringComparison.Ordinal)) ||
                 (!following && !recent)) { return null; }
-            return follow;
+            return FlyFollowText(follow);
         }
+
+        // The controller says "Follow stopped/holding/off"; the operator sees one name for the mode: "Fly follow".
+        internal static string FlyFollowText(string status) => status != null &&
+            status.StartsWith("Follow ", StringComparison.Ordinal) ? "Fly f" + status.Substring(1) : status;
 
         // The nearest confirmed obstacle that ArduPilot gets, from the last sent sectors.
         // sent is nearest first.
@@ -290,13 +354,16 @@ namespace NOMAD.MissionPlanner
         private string _shownFollowStatus;
         private long _followStatusTicks;
 
-        // Relative depth as a heatmap over the image: red is near, blue is far. Each frame is normalized on its own.
+        // Relative depth as a heatmap over the image: red is nearest in view, blue is farthest. Each frame is
+        // normalized on its own. A depth frame more than DepthTintSeconds from the shown image is not drawn.
+        private const double DepthTintSeconds = .15;
         private void PaintDepthMap(VideoSurface surface, Media.DrawingContext graphics)
         {
             var depth = _lastDepth;
             var frame = _displayedVideoFrame;
             if (!_showDepthMap || depth == null || frame == null || depth.Generation != _session.Generation ||
-                depth.AgeSeconds > 1 || depth.ImageSize != frame.Image.Size) { return; }
+                Math.Abs(depth.ReceivedTicks - frame.ReceivedTicks) > DepthTintSeconds * Stopwatch.Frequency ||
+                depth.ImageSize != frame.Image.Size) { return; }
             float low = float.MaxValue, high = float.MinValue;
             foreach (float value in depth.Grid)
             { if (GroundProjection.Finite(value)) { low = Math.Min(low, value); high = Math.Max(high, value); } }

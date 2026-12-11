@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: Apache-2.0
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using NOMAD.MissionPlanner;
+
+// Closed-loop fly follow through seeded trunk corridors, hardware-free. A synthetic depth camera (90-degree view,
+// 4 Hz, 40 m, occlusion, exact or biased depth, 0.3 or 0.5 s late) feeds the real ObstacleMemory; the real follow
+// law, view limit and PathPlanner command an aircraft: a velocity response model (ModelAircraft), or ArduCopter SITL
+// through scripts/simulation/follow_planner_sitl.py (SitlAircraft). The target stands 90 m north.
+// Before PathPlanner (TargetFollowLaw.Steer, 2026-12-10, 30 seeds, exact depth): 0 of 60 reached with its 3.5 m
+// clearance (it held about 2 m from HOME); 12 of 60 with 16 collisions at 1 m. Results are in docs/video.md.
+// The oracle is the shortest path on the true trunks at a given surface clearance: no planner can be shorter.
+// This does not model ArduPilot simple avoidance, wind or pose error; flight tests remain the qualifier.
+internal static partial class VideoLifetimeTests
+{
+    private const double BenchStep = .05, BenchCommand = .1, BenchScan = .25, BenchLatency = .3;
+    // GUID_TIMEOUT the benchmark assumes (the ArduCopter default is 3 s).
+    private const double BenchHold = .5;
+    // Aircraft: the SITL fit and the slow bound the planner assumes, and ones outside them: faster, and slower still.
+    internal static readonly VelocityResponse MiddleAircraft = new VelocityResponse(.16, .38, 3.65, 6.1);
+    internal static readonly VelocityResponse FasterAircraft = new VelocityResponse(0, .15, 7.5, 12);
+    internal static readonly VelocityResponse SlowerAircraft = new VelocityResponse(.5, .7, 1.8, 3.2);
+    private const double BenchTargetNorth = 90, BenchStandoff = 10, BenchSpeed = 5, BenchView = 90;
+    private const double BenchRadius = .35, BenchTimeout = 120, BenchWallEast = 16.5, BenchMinimumClearance = .45;
+    private const double EarthRadius = 6378137, Degrees = 180 / Math.PI;
+
+    internal sealed class BenchRun
+    {
+        internal bool Reached;
+        internal int Collisions;
+        internal double Clearance = 99, Seconds, Length, PlanTicks, PlanMaxTicks;
+        internal int Plans;
+        // Setpoints after which the aircraft could not stop clear of the map: with a point new since the last
+        // setpoint (seen late), or with the previous map too (the rollout did not match the aircraft).
+        internal int SeenLate, ModelBreaks;
+    }
+
+    // wildlife.forest: one trunk always on the straight line, the rest seeded at least 3 m apart in a 30 m corridor.
+    internal static List<double[]> BenchForest(int seed, bool walled)
+    {
+        var random = new Random(seed);
+        var trees = new List<double[]> { new[] { 40.0, 0.0, .5 } };
+        for (int attempt = 0; attempt < 4000; attempt++)
+        {
+            double north = 12 + 56 * random.NextDouble(), east = -15 + 30 * random.NextDouble();
+            double radius = .2 + .3 * random.NextDouble();
+            if (trees.All(t => Math.Sqrt(Math.Pow(north - t[0], 2) + Math.Pow(east - t[1], 2)) > radius + t[2] + 3))
+            { trees.Add(new[] { north, east, radius }); }
+        }
+        if (!walled) { return trees; }
+        for (int north = -15; north <= 95; north++)
+        {
+            trees.Add(new[] { (double)north, -BenchWallEast, .5 }); trees.Add(new[] { (double)north, BenchWallEast, .5 });
+        }
+        for (int east = -16; east <= 16; east++) { trees.Add(new[] { -15.0, east, .5 }); }
+        return trees;
+    }
+
+    private static double Surface(List<double[]> trees, double north, double east) =>
+        trees.Count == 0 ? 99 : trees.Min(t => Math.Sqrt(Math.Pow(north - t[0], 2) + Math.Pow(east - t[1], 2)) - t[2]);
+
+    private static void BenchLatLon(double north, double east, out double latitude, out double longitude)
+    {
+        latitude = MapHomeLatitude + north / EarthRadius * Degrees;
+        longitude = MapHomeLongitude + east / (EarthRadius * Math.Cos(MapHomeLatitude / Degrees)) * Degrees;
+    }
+
+    // What the camera sees from (north, east) facing heading: the nearest trunk per 1-degree ray, as points 2 m
+    // above, level with and 2 m below the camera; a ray with no trunk ends on the ground at 40 m. With error, a trunk
+    // range reads as the Gazebo tier 2 depth did on upright trunks (2026-12-02): -20% at 6 m to +15% at 28 m, plus
+    // 5% noise per ray.
+    private static DepthObstacleScan BenchScanFrom(List<double[]> trees, double north, double east, double heading,
+        Random error = null)
+    {
+        var points = new List<double[]>();
+        for (double offset = -BenchView / 2; offset <= BenchView / 2; offset += 1)
+        {
+            double angle = (heading + offset) / Degrees, dn = Math.Cos(angle), de = Math.Sin(angle);
+            double nearest = DepthObstacles.MaximumRangeMeters;
+            foreach (var t in trees)
+            {
+                double ox = t[0] - north, oy = t[1] - east, along = ox * dn + oy * de;
+                double miss = ox * ox + oy * oy - along * along;
+                if (along <= 0 || miss > t[2] * t[2]) { continue; }
+                nearest = Math.Min(nearest, along - Math.Sqrt(t[2] * t[2] - miss));
+            }
+            if (nearest >= DepthObstacles.MaximumRangeMeters) { points.Add(new[] { 40 * dn, 40 * de, 10.0 }); continue; }
+            if (error != null)
+            {
+                double bias = Math.Max(-.2, Math.Min(.15, -.2 + (nearest - 6) * .35 / 22));
+                double noise = Math.Sqrt(-2 * Math.Log(1 - error.NextDouble())) * Math.Cos(2 * Math.PI * error.NextDouble());
+                nearest *= 1 + bias + .05 * noise;
+            }
+            foreach (double down in new[] { -2.0, 0, 2 }) { points.Add(new[] { nearest * dn, nearest * de, down }); }
+        }
+        return PointScan(points);
+    }
+
+    // The stop rule alone: fixed obstacle points, one response for the rollout and the aircraft, true acceleration.
+    // Every setpoint is the largest of 1, 3/4, 1/2, 1/4, 0 of a 5 m/s run at a trunk that still leaves a stop;
+    // after it, a stop must still be possible. Returns the deepest break below ClearanceMeters (0: none).
+    internal static double StopRuleBreak(VelocityResponse response, double headingDegrees)
+    {
+        var near = new List<double[]>();
+        for (double bearing = 0; bearing < 360; bearing += 20)
+        {
+            near.Add(new[] { 12 + .3 * Math.Cos(bearing * Math.PI / 180), .3 * Math.Sin(bearing * Math.PI / 180) });
+        }
+        double north = 0, east = 0, vn = 0, ve = 0, an = 0, ae = 0, deepest = 0;
+        var sent = new List<(double Seconds, double North, double East)> { (double.NegativeInfinity, 0, 0) };
+        double cn = 5 * Math.Cos(headingDegrees * Math.PI / 180), ce = 5 * Math.Sin(headingDegrees * Math.PI / 180);
+        for (double time = 0; time < 12; time += BenchStep)
+        {
+            if (Math.Abs(time / BenchCommand - Math.Round(time / BenchCommand)) < 1e-6)
+            {
+                var relative = near.Select(point => new[] { point[0] - north, point[1] - east }).ToList();
+                var motion = new AircraftMotion(vn, ve, an, ae, sent.Where(command => time - command.Seconds < 2)
+                    .Select(command => new[] { time - command.Seconds, command.North, command.East }).ToList(),
+                    PathPlanner.CommandSeconds, 0);
+                if (!PathPlanner.CanStop(relative, motion, 0, 0, response))
+                {
+                    deepest = Math.Max(deepest, PathPlanner.ClearanceMeters - relative.Min(point =>
+                        Math.Sqrt(point[0] * point[0] + point[1] * point[1])));
+                }
+                double scale = 1;
+                while (scale > 0 && !PathPlanner.CanStop(relative, motion, cn * scale, ce * scale, response))
+                { scale -= .25; }
+                sent.Add((time, cn * Math.Max(0, scale), ce * Math.Max(0, scale)));
+            }
+            for (int sub = 0; sub < 5; sub++)
+            {
+                double at = time + sub * BenchStep / 5;
+                var applied = sent.Last(command => command.Seconds + response.DelaySeconds <= at + 1e-9);
+                response.Step(applied.North, applied.East, BenchStep / 5, ref vn, ref ve, ref an, ref ae);
+                north += vn * BenchStep / 5; east += ve * BenchStep / 5;
+            }
+        }
+        return deepest;
+    }
+
+    // The flown aircraft. Each BenchStep it takes the setpoint just sent (or null), moves, and gives its new state.
+    internal interface IBenchAircraft
+    {
+        // ArduCopter GUID_TIMEOUT: how long the aircraft keeps a setpoint when no other comes.
+        double HoldSeconds { get; }
+        void Advance(double time, double[] setpoint, ref double north, ref double east, ref double vn, ref double ve);
+    }
+
+    // A response model that flies the setpoint sent one delay earlier, and stops after HoldSeconds without one.
+    internal sealed class ModelAircraft : IBenchAircraft
+    {
+        private readonly VelocityResponse _response;
+        private readonly List<(double Seconds, double North, double East)> _sent =
+            new List<(double, double, double)> { (double.NegativeInfinity, 0, 0) };
+        private double _an, _ae;
+        public double HoldSeconds { get; }
+        internal VelocityResponse Response => _response;
+
+        internal ModelAircraft(VelocityResponse response, double holdSeconds)
+        { _response = response; HoldSeconds = holdSeconds; }
+
+        public void Advance(double time, double[] setpoint, ref double north, ref double east, ref double vn,
+            ref double ve)
+        {
+            if (setpoint != null) { _sent.Add((time, setpoint[0], setpoint[1])); }
+            for (int sub = 0; sub < 5; sub++)
+            {
+                double at = time + sub * BenchStep / 5;
+                var applied = _sent.Last(command => command.Seconds + _response.DelaySeconds <= at + 1e-9);
+                bool timedOut = at - applied.Seconds - _response.DelaySeconds > HoldSeconds;
+                _response.Step(timedOut ? 0 : applied.North, timedOut ? 0 : applied.East, BenchStep / 5, ref vn, ref ve,
+                    ref _an, ref _ae);
+                north += vn * BenchStep / 5; east += ve * BenchStep / 5;
+            }
+        }
+    }
+
+    // ArduCopter SITL through scripts/simulation/follow_planner_sitl.py, which reads "SITL> CMD north east" and
+    // "SITL> STEP" from this process, keeps real time (BenchStep a step) and answers "STATE north east vn ve" in metres
+    // from the start point.
+    internal sealed class SitlAircraft : IBenchAircraft
+    {
+        public double HoldSeconds { get; }
+        internal SitlAircraft(double holdSeconds) { HoldSeconds = holdSeconds; }
+
+        public void Advance(double time, double[] setpoint, ref double north, ref double east, ref double vn,
+            ref double ve)
+        {
+            if (setpoint != null)
+            {
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "SITL> CMD {0:R} {1:R}", setpoint[0],
+                    setpoint[1]));
+            }
+            Console.WriteLine("SITL> STEP");
+            string[] state = (Console.ReadLine() ?? "").Split(' ');
+            Check(state.Length == 5 && state[0] == "STATE", "The SITL driver must answer STATE");
+            north = double.Parse(state[1], CultureInfo.InvariantCulture);
+            east = double.Parse(state[2], CultureInfo.InvariantCulture);
+            vn = double.Parse(state[3], CultureInfo.InvariantCulture);
+            ve = double.Parse(state[4], CultureInfo.InvariantCulture);
+        }
+    }
+
+    // The same follow law, view limit and planner as TargetFollowController.Command.
+    // stallSeconds: NOMAD sends no setpoint from then on (a stall or a link loss); the run ends when the aircraft stops.
+    // scan: seconds between depth scans. Below BenchStep, a step takes more than one scan, all from its one pose and
+    // time.
+    internal static BenchRun FlyFollowBench(List<double[]> trees, double latency, bool depthError = false,
+        IBenchAircraft aircraft = null, double stallSeconds = double.PositiveInfinity, double scan = BenchScan)
+    {
+        aircraft = aircraft ?? new ModelAircraft(MiddleAircraft, BenchHold);
+        var sent = new List<(double Seconds, double North, double East)> { (double.NegativeInfinity, 0, 0) };
+        double seenNorth = 0, seenEast = 0, stalled = double.NaN;
+        IList<double[]> previousNear = new List<double[]>();
+        bool stoppable = true;
+        var run = new BenchRun();
+        var map = new ObstacleMemory();
+        var epoch = new object();
+        var error = depthError ? new Random(trees.Count) : null;
+        var pending = new Queue<(double Due, double Captured, GroundCameraEstimate Camera, DepthObstacleScan Scan)>();
+        BenchLatLon(BenchTargetNorth, 0, out double targetLatitude, out double targetLongitude);
+        double north = 0, east = 0, vn = 0, ve = 0, cn = 0, ce = 0, nextCommand = 0, nextScan = 0, time = 0;
+        double halfView = BenchView / 2 - 5;
+        bool inside = false;
+        for (; time < BenchTimeout; time += BenchStep)
+        {
+            double heading = Math.Atan2(-east, BenchTargetNorth - north) * Degrees; // the gimbal holds the target
+            BenchLatLon(north, east, out double latitude, out double longitude);
+            while (time >= nextScan)
+            {
+                nextScan += scan;
+                var camera = new GroundCameraEstimate(epoch, latitude, longitude, 110, 100, -10, 0, heading, 1, "bench",
+                    0, MapHomeLatitude, MapHomeLongitude);
+                pending.Enqueue((time + latency, time, camera, BenchScanFrom(trees, north, east, heading, error)));
+            }
+            while (pending.Count > 0 && pending.Peek().Due <= time)
+            {
+                var due = pending.Dequeue();
+                // As the plugin: the map takes the capture time.
+                map.Integrate(due.Camera, due.Scan, due.Captured);
+            }
+            double[] setpoint = null;
+            if (time >= stallSeconds)
+            {
+                if (double.IsNaN(stalled)) { stalled = time; }
+                if (time - stalled > aircraft.HoldSeconds + 1 && vn * vn + ve * ve < .01) { break; }
+            }
+            else if (time >= nextCommand)
+            {
+                nextCommand += BenchCommand;
+                if (Math.Sqrt(Math.Pow(BenchTargetNorth - north, 2) + east * east) <= BenchStandoff + 2)
+                { run.Reached = true; break; }
+                Check(TargetFollowLaw.TryVelocity(latitude, longitude, targetLatitude, targetLongitude, 0, 0,
+                    BenchStandoff, BenchSpeed, .5, out cn, out ce, out _), "Bench follow geometry was refused");
+                TargetFollowLaw.LimitToView(cn, ce, heading, halfView, out cn, out ce);
+                long started = Stopwatch.GetTimestamp();
+                var near = map.Near(east, north, 10, PathPlanner.RadiusMeters + PathPlanner.ComfortMeters,
+                    DepthObstacles.BelowClearanceMeters, time);
+                double gn = BenchTargetNorth - north, ge = -east, range = Math.Sqrt(gn * gn + ge * ge);
+                double along = Math.Max(0, range - BenchStandoff) / range;
+                // The controller differences reported velocity; it does not see the aircraft's acceleration.
+                var motion = new AircraftMotion(vn, ve, (vn - seenNorth) / BenchCommand, (ve - seenEast) / BenchCommand,
+                    sent.Where(command => time - command.Seconds < 1).Select(command =>
+                        new[] { time - command.Seconds, command.North, command.East }).ToList(),
+                    aircraft.HoldSeconds, 0);
+                seenNorth = vn; seenEast = ve;
+                PathPlanner.Plan(cn, ce, gn * along, ge * along, motion, near, heading, halfView, out cn, out ce, out _);
+                bool canStop = PathPlanner.CanStop(near, motion, cn, ce);
+                if (!canStop && stoppable)
+                {
+                    if (PathPlanner.CanStop(previousNear.Select(point => new[] { point[0] - (north - point[2]),
+                        point[1] - (east - point[3]) }).ToList(), motion, cn, ce)) { run.SeenLate++; }
+                    else { run.ModelBreaks++; }
+                }
+                stoppable = canStop;
+                previousNear = near.Select(point => new[] { point[0], point[1], north, east }).ToList();
+                sent.Add((time, cn, ce));
+                setpoint = new[] { cn, ce };
+                long ticks = Stopwatch.GetTimestamp() - started;
+                run.PlanTicks += ticks; run.PlanMaxTicks = Math.Max(run.PlanMaxTicks, ticks); run.Plans++;
+            }
+            aircraft.Advance(time, setpoint, ref north, ref east, ref vn, ref ve);
+            run.Length += Math.Sqrt(vn * vn + ve * ve) * BenchStep;
+            double surface = Surface(trees, north, east);
+            run.Clearance = Math.Min(run.Clearance, surface);
+            if (surface < BenchRadius && !inside) { run.Collisions++; }
+            inside = surface < BenchRadius;
+        }
+        run.Seconds = time;
+        return run;
+    }
+
+    // Shortest path length from HOME to within standoff + 2 m of the target that keeps clearance from every trunk
+    // surface: 8-connected Dijkstra on a 0.25 m grid, then string-pulled. Infinity when no such path exists.
+    internal static double OracleLength(List<double[]> trees, double clearance)
+    {
+        const double cell = .25, minNorth = -14, maxNorth = BenchTargetNorth, minEast = -40, maxEast = 40;
+        int rows = (int)((maxNorth - minNorth) / cell) + 1, columns = (int)((maxEast - minEast) / cell) + 1;
+        var free = new bool[rows * columns];
+        for (int r = 0; r < rows; r++)
+        {
+            for (int c = 0; c < columns; c++) { free[r * columns + c] = true; }
+        }
+        foreach (var t in trees)
+        {
+            double reach = t[2] + clearance;
+            int firstRow = Math.Max(0, (int)((t[0] - reach - minNorth) / cell));
+            int firstColumn = Math.Max(0, (int)((t[1] - reach - minEast) / cell));
+            for (int r = firstRow; r < rows && minNorth + r * cell <= t[0] + reach; r++)
+            {
+                for (int c = firstColumn; c < columns && minEast + c * cell <= t[1] + reach; c++)
+                {
+                    if (Math.Pow(minNorth + r * cell - t[0], 2) + Math.Pow(minEast + c * cell - t[1], 2) < reach * reach)
+                    { free[r * columns + c] = false; }
+                }
+            }
+        }
+        int start = (int)(-minNorth / cell) * columns + (int)(-minEast / cell);
+        if (!free[start]) { return double.PositiveInfinity; }
+        var cost = Enumerable.Repeat(double.PositiveInfinity, rows * columns).ToArray();
+        var parent = new int[rows * columns];
+        var queue = new SortedSet<(double Cost, int Index)>();
+        cost[start] = 0; queue.Add((0, start));
+        int goal = -1;
+        while (queue.Count > 0)
+        {
+            var top = queue.Min; queue.Remove(top);
+            int r0 = top.Index / columns, c0 = top.Index % columns;
+            if (Math.Sqrt(Math.Pow(minNorth + r0 * cell - BenchTargetNorth, 2) + Math.Pow(minEast + c0 * cell, 2)) <=
+                BenchStandoff + 2) { goal = top.Index; break; }
+            for (int dr = -1; dr <= 1; dr++)
+            {
+                for (int dc = -1; dc <= 1; dc++)
+                {
+                    int r = r0 + dr, c = c0 + dc, next = r * columns + c;
+                    if ((dr == 0 && dc == 0) || r < 0 || c < 0 || r >= rows || c >= columns || !free[next]) { continue; }
+                    double step = top.Cost + cell * Math.Sqrt(dr * dr + dc * dc);
+                    if (step >= cost[next]) { continue; }
+                    if (!double.IsPositiveInfinity(cost[next])) { queue.Remove((cost[next], next)); }
+                    cost[next] = step; parent[next] = top.Index; queue.Add((step, next));
+                }
+            }
+        }
+        if (goal < 0) { return double.PositiveInfinity; }
+        var path = new List<int> { goal };
+        while (path[path.Count - 1] != start) { path.Add(parent[path[path.Count - 1]]); }
+        path.Reverse();
+        bool Sight(int a, int b)
+        {
+            double ra = a / columns, ca = a % columns, rb = b / columns, cb = b % columns;
+            int steps = (int)(Math.Sqrt(Math.Pow(rb - ra, 2) + Math.Pow(cb - ca, 2)) * 2) + 1;
+            for (int s = 0; s <= steps; s++)
+            {
+                int r = (int)Math.Round(ra + (rb - ra) * s / steps), c = (int)Math.Round(ca + (cb - ca) * s / steps);
+                if (!free[r * columns + c]) { return false; }
+            }
+            return true;
+        }
+        double length = 0;
+        int anchor = 0;
+        for (int index = 1; index < path.Count; index++)
+        {
+            if (index + 1 < path.Count && Sight(path[anchor], path[index + 1])) { continue; }
+            length += cell * Math.Sqrt(Math.Pow(path[index] / columns - path[anchor] / columns, 2) +
+                Math.Pow(path[index] % columns - path[anchor] % columns, 2));
+            anchor = index;
+        }
+        return length;
+    }
+
+    // One seeded corridor flown by ArduCopter SITL; scripts/simulation/follow_planner_sitl.py starts it and sets
+    // NOMAD_SITL_SEED, NOMAD_SITL_WALLED, NOMAD_SITL_HOLD and NOMAD_SITL_STALL (seconds; none: no stall). Without
+    // them the case reports unavailable.
+    private static void PathPlannerSitl()
+    {
+        string seed = Environment.GetEnvironmentVariable("NOMAD_SITL_SEED");
+        if (seed == null) { Console.WriteLine("path planner SITL: unavailable (run follow_planner_sitl.py)"); return; }
+        var trees = BenchForest(int.Parse(seed, CultureInfo.InvariantCulture),
+            Environment.GetEnvironmentVariable("NOMAD_SITL_WALLED") == "1");
+        double hold = double.Parse(Environment.GetEnvironmentVariable("NOMAD_SITL_HOLD"), CultureInfo.InvariantCulture);
+        string stall = Environment.GetEnvironmentVariable("NOMAD_SITL_STALL");
+        var run = FlyFollowBench(trees, BenchLatency, false, new SitlAircraft(hold), string.IsNullOrEmpty(stall) ?
+            double.PositiveInfinity : double.Parse(stall, CultureInfo.InvariantCulture));
+        Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+            "SITL> RESULT reached {0} collisions {1} clearance {2:0.00} seconds {3:0.0} breaks {4}/{5}",
+            run.Reached ? 1 : 0, run.Collisions, run.Clearance, run.Seconds, run.SeenLate, run.ModelBreaks));
+    }
+
+    private static void PathPlannerBenchmark()
+    {
+        double straight = BenchTargetNorth - BenchStandoff - 2, tick = 1e6 / Stopwatch.Frequency;
+        // NOMAD_PLANNER_SEEDS=30 runs the longer holdout set (about 4 minutes).
+        foreach (var response in new[] { PathPlanner.Fastest, PathPlanner.Fast, PathPlanner.Slow, PathPlanner.Slowest })
+        {
+            foreach (double heading in new[] { 0.0, 1, 3 })
+            {
+                double deepest = StopRuleBreak(response, heading);
+                Console.WriteLine("stop rule, delay {0} s, heading {1}: deepest break {2:0.000} m", response.DelaySeconds,
+                    heading, deepest);
+                // 0.017 m at most (2026-12-10, Slowest): rollout and aircraft both step 0.01 s, at other phases.
+                Check(deepest <= .02, "The stop rule must hold when the aircraft is the planner's own model");
+            }
+        }
+        int seeds = int.TryParse(Environment.GetEnvironmentVariable("NOMAD_PLANNER_SEEDS"), out int count) ? count : 10;
+        var open = FlyFollowBench(new List<double[]>(), BenchLatency);
+        Console.WriteLine("open field: {0:0.0} s, path ratio {1:0.000}", open.Seconds, open.Length / straight);
+        Check(open.Reached && open.Length / straight < 1.01, "Follow must fly straight across an empty field");
+        Console.WriteLine("case   depth  aircraft lat_s seeds reach collide minClear time_s pathRatio oracleRatio plan_us");
+        // NOMAD stops sending (a stall or link loss) part way: ArduCopter flies the last setpoint for GUID_TIMEOUT and
+        // then stops. The stop rule assumed that, so no run may collide.
+        int stallHits = 0;
+        double stallClearance = double.PositiveInfinity;
+        for (int seed = 1; seed <= seeds; seed++)
+        {
+            foreach (bool walled in new[] { false, true })
+            {
+                foreach (var aircraft in new[] { PathPlanner.Fast, MiddleAircraft, PathPlanner.Slow })
+                {
+                    var stall = FlyFollowBench(BenchForest(seed, walled), BenchLatency, false,
+                        new ModelAircraft(aircraft, BenchHold), 3 + 1.3 * seed);
+                    stallHits += stall.Collisions; stallClearance = Math.Min(stallClearance, stall.Clearance);
+                }
+            }
+        }
+        Console.WriteLine("stall: {0} runs, {1} collisions, nearest trunk {2:0.00} m", seeds * 6, stallHits, stallClearance);
+        Check(stallHits == 0, "A stall must not lead to a collision");
+        // Depth at 30 Hz (VideoSession.DepthOfferHz) with the confirmation rules, and 0.03 s less delay: the measured
+        // drop of NOMAD's own pull-to-applied time (2026-12-11). The rest of the 0.3 s and 0.5 s is camera and link.
+        const double Fast = 1 / 30.0, Slow = BenchScan;
+        var cases = new[] {
+            (.3, false, MiddleAircraft, BenchHold, Slow), (.5, false, MiddleAircraft, BenchHold, Slow),
+            (.3, true, MiddleAircraft, BenchHold, Slow), (.3, false, PathPlanner.Fast, BenchHold, Slow),
+            (.3, false, PathPlanner.Slow, BenchHold, Slow), (.3, false, PathPlanner.Fastest, BenchHold, Slow),
+            (.3, false, PathPlanner.Slowest, BenchHold, Slow), (.3, false, MiddleAircraft, 3.0, Slow),
+            (.3, false, FasterAircraft, BenchHold, Slow), (.3, false, SlowerAircraft, BenchHold, Slow),
+            (.27, false, MiddleAircraft, BenchHold, Fast), (.47, false, MiddleAircraft, BenchHold, Fast),
+            (.27, true, MiddleAircraft, BenchHold, Fast), (.27, false, SlowerAircraft, BenchHold, Fast) };
+        foreach (var (latency, depthError, aircraft, hold, scan) in cases)
+        {
+            foreach (bool walled in new[] { false, true })
+            {
+                var runs = new List<BenchRun>();
+                var oracle = new List<double>();
+                for (int seed = 1; seed <= seeds; seed++)
+                {
+                    var trees = BenchForest(seed, walled);
+                    runs.Add(FlyFollowBench(trees, latency, depthError, new ModelAircraft(aircraft, hold), scan: scan));
+                    oracle.Add(OracleLength(trees, PathPlanner.ClearanceMeters) / straight);
+                }
+                var reached = runs.Where(r => r.Reached).ToList();
+                string row = string.Format(
+                    "{0,-6} {11,-6} {12,-8} {1,5:0.0} {2,5} {3,5} {4,7} {5,8:0.00} {6,6:0.0} {7,9:0.000} {8,11:0.000}  {9,6:0}/{10:0}",
+                    walled ? "walled" : "forest", latency, runs.Count, reached.Count, runs.Sum(r => r.Collisions),
+                    runs.Min(r => r.Clearance), reached.Count > 0 ? reached.Average(r => r.Seconds) : double.NaN,
+                    reached.Count > 0 ? reached.Average(r => r.Length / straight) : double.NaN, oracle.Average(),
+                    runs.Sum(r => r.PlanTicks) / runs.Sum(r => r.Plans) * tick, runs.Max(r => r.PlanMaxTicks) * tick, depthError ? "error" : "exact",
+                    (aircraft == MiddleAircraft ? "middle" : aircraft == PathPlanner.Fast ? "fast" :
+                    aircraft == PathPlanner.Slow ? "slow" : aircraft == PathPlanner.Fastest ? "fastest" :
+                    aircraft == PathPlanner.Slowest ? "slowest" : aircraft == FasterAircraft ? "faster" : "slower") +
+                    (hold == BenchHold ? "" : " hold " + hold + " s") + (scan == BenchScan ? "" : " 30 Hz"));
+                string failed = string.Join(", ", runs.Select((r, index) => (r, index + 1))
+                    .Where(pair => !pair.r.Reached || pair.r.Collisions > 0).Select(pair => "seed " + pair.Item2));
+                row += string.Format("  breaks: seen late {0}, other {1}; commands {2:0.0}/s", runs.Sum(r => r.SeenLate),
+                    runs.Sum(r => r.ModelBreaks), runs.Sum(r => r.Plans) / runs.Sum(r => r.Seconds));
+                Console.WriteLine(row + (failed.Length > 0 ? "  failed: " + failed : ""));
+                // Inside the response envelope (Fast to Slow), no run may come nearer than BenchMinimumClearance to a
+                // trunk, and at most two runs in ten may hold in front of a blocked view. Aircraft outside the
+                // envelope (faster, slower) are a report only: the stop rule does not assume them. With 40 seeds
+                // (2026-12-11) the slower aircraft hits trunks in 5 of 80 runs at 4 Hz, 8 at 30 Hz (4 with a 0.3 s
+                // delay), 7 to 10 at 10, 15 and 20 Hz; seeds 1 to 10 at 4 Hz happen to have none. Do not assert it.
+                bool inside = aircraft != SlowerAircraft && aircraft != FasterAircraft;
+                Check(seeds != 10 || !inside || runs.Sum(r => r.Collisions) == 0 && reached.Count >= 8 &&
+                    runs.Min(r => r.Clearance) >= BenchMinimumClearance,
+                    "Fly follow must cross the corridors without a collision: " + row);
+            }
+        }
+    }
+}

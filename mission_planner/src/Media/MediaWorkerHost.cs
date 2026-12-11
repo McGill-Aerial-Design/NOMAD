@@ -29,7 +29,7 @@ namespace NOMAD.MissionPlanner
         private static int _failures, _shutdown;
         private static long _nextEpoch;
         internal static bool FixtureMode;
-        internal static bool FixtureHoldResourceHello;
+        internal static bool FixtureHoldResourceHello, FixtureFailAttach, FixtureStallExit;
         internal static string FixtureDirectory;
         internal static long WorkerEpoch => _current?.Epoch ?? 0;
         internal static Task ShutdownCompletion => Volatile.Read(ref _shutdownCompletion);
@@ -124,7 +124,10 @@ namespace NOMAD.MissionPlanner
             Worker worker = null;
             try
             {
-                process = Process.Start(start); job.Attach(process);
+                process = Process.Start(start);
+                // Fixture: a closed job makes the real attach fail after the child has started.
+                if (FixtureMode && FixtureFailAttach) { job.Dispose(); }
+                job.Attach(process);
                 process.PriorityClass = ProcessPriorityClass.BelowNormal;
                 worker = new Worker(process, job, pipe, secret, epoch);
                 worker.Control = new MediaChannel(worker, true, CancellationToken.None);
@@ -135,7 +138,14 @@ namespace NOMAD.MissionPlanner
             }
             catch (Exception error)
             {
-                if (worker == null) { job.Dispose(); process?.Dispose(); }
+                if (worker == null)
+                {
+                    // A child outside the job waits for a connection until Mission Planner exits: stop it here.
+                    try { if (process != null && !process.HasExited) { process.Kill(); } }
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                    job.Dispose(); process?.Dispose();
+                }
                 else
                 {
                     worker.Stop();
@@ -169,8 +179,11 @@ namespace NOMAD.MissionPlanner
                         var current = _current;
                         if (current == null) { return; }
                         current.Stop();
-                        if (!current.WaitForExit(2000)) { throw new InvalidOperationException("Owned media worker did not exit."); }
+                        bool exited = current.WaitForExit(FixtureMode && FixtureStallExit ? 0 : 2000);
+                        // Dispose does not wait: it closes the process handle when the child exits, also after a
+                        // timeout. Until then _current keeps Open from starting a second worker beside this one.
                         current.Dispose();
+                        if (!exited) { throw new InvalidOperationException("Owned media worker did not exit."); }
                         _current = null;
                     }
                     finally { MediaPixels.ReleasePool(); Launch.Release(); }

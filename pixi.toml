@@ -31,6 +31,7 @@ lint-plugin = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build
 test-plugin-build-only = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_build_plugin_windows.ps1"
 test-plugin-config-validation = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_plugin_config_validation.ps1"
 test-aircraft-profiles = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_aircraft_profiles.ps1"
+test-plugin-core = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_plugin_core.ps1"
 test-plugin-gimbal = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_plugin_gimbal.ps1"
 test-plugin-payload = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_plugin_payload.ps1"
 test-plugin-gimbal-ui = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_plugin_gimbal_ui.ps1"
