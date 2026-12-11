@@ -20,6 +20,10 @@ internal static class PluginUiTests
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDesktopWindow();
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
 
     [STAThread]
     private static int Main(string[] args)
@@ -46,6 +50,7 @@ internal static class PluginUiTests
         NOMADMainScreen.SetVideoInputSelection(null);
         Check(!cachedSelection(new NOMADConfig(), "retired") && selections == 0,
             "A cached video selector invoked the retired plugin callback.");
+        ForegroundCheck();
         Gesture();
         Menu();
         NotificationRows();
@@ -344,9 +349,17 @@ internal static class PluginUiTests
         var type = typeof(GimbalJoystickWindow);
         using var window = (Form)type.GetConstructor(Hidden, null, new[] { typeof(NOMADConfig) }, null)
             .Invoke(new object[] { config });
+        // An activating Show() takes the operator's focus and hands it to another window on close.
+        using var host = new InactiveRenderForm { ClientSize = window.Size, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-20000, -20000), ShowInTaskbar = false };
+        window.TopLevel = false; window.FormBorderStyle = FormBorderStyle.None;
+        host.Controls.Add(window);
         try
         {
-            window.Location = new Point(-20000, -20000); window.Show(); Application.DoEvents();
+            IntPtr foreground = GetForegroundWindow();
+            host.Show(); window.Show(); Application.DoEvents();
+            IntPtr after = GetForegroundWindow();
+            Check(KeptForeground(foreground, after), "Gimbal screen fixture took foreground focus: " + Describe(after));
             ((System.Windows.Forms.Timer)type.GetField("_streamTimer", Hidden).GetValue(window)).Stop();
             var pad = (System.Windows.FrameworkElement)type.GetField("_pad", Hidden).GetValue(window);
             Check((string)pad.GetType().GetProperty("HorizontalLabel", Hidden).GetValue(pad) == "Roll" &&
@@ -715,6 +728,35 @@ internal static class PluginUiTests
         }
     }
 
+    // The fixture must never take the operator's focus. Another process may change the foreground at any
+    // time (CI agent, desktop use); only a new foreground window owned by this process is the fixture's doing.
+    private static bool KeptForeground(IntPtr before, IntPtr after) =>
+        after == before || WindowProcess(after) != (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+
+    private static uint WindowProcess(IntPtr window)
+    {
+        GetWindowThreadProcessId(window, out uint process);
+        return process;
+    }
+
+    private static string Describe(IntPtr window) => "window 0x" + window.ToString("X") + " of process " +
+        WindowProcess(window) + " (test process " + System.Diagnostics.Process.GetCurrentProcess().Id + ")";
+
+    // ponytail: judges real windows without moving the operator's focus; a live foreground steal needs luck.
+    private static void ForegroundCheck()
+    {
+        IntPtr unrelated = GetDesktopWindow();
+        Check(WindowProcess(unrelated) != 0 &&
+            WindowProcess(unrelated) != (uint)System.Diagnostics.Process.GetCurrentProcess().Id,
+            "The desktop window fixture is not owned by another process: " + Describe(unrelated));
+        using var own = new InactiveRenderForm();
+        Check(KeptForeground(IntPtr.Zero, unrelated),
+            "Another process taking the foreground was blamed on the render fixture.");
+        Check(!KeptForeground(unrelated, own.Handle),
+            "The render fixture's own window took the foreground and the check passed.");
+        Check(KeptForeground(own.Handle, own.Handle), "An unchanged foreground failed the fixture check.");
+    }
+
     private static void Capture(Control control, string directory, string name, Size size)
     {
         using var host = new InactiveRenderForm
@@ -732,7 +774,8 @@ internal static class PluginUiTests
             control.Show();
             host.PerformLayout();
             Application.DoEvents();
-            Check(GetForegroundWindow() == foreground, "Owned render fixture changed foreground focus.");
+            IntPtr after = GetForegroundWindow();
+            Check(KeptForeground(foreground, after), "Owned render fixture took foreground focus: " + Describe(after));
             using var image = NOMAD.Testing.ControlRender.Capture(control);
             image.Save(Path.Combine(directory, name));
         }
