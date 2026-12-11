@@ -109,6 +109,7 @@ internal static partial class VideoLifetimeTests
                 probe = new LatencyProbe(player, session, follow);
 
                 long lastPose = 0, clearTicks = 0, lastObstacleTicks = 0;
+                double latitude = 45;
                 bool lastObstacleZero = false;
                 int emptyAfterPole = 0;
                 var setpoints = new List<(long Ticks, float North, float East)>();
@@ -132,7 +133,7 @@ internal static partial class VideoLifetimeTests
                     if (now - lastPose >= Stopwatch.Frequency / 10)
                     {
                         lastPose = now;
-                        peer.MotionPosition(45, 0, 150, 100); peer.MotionMount(1, yawDegrees: 0, pitchDegrees: -30);
+                        peer.MotionPosition(latitude, 0, 150, 100); peer.MotionMount(1, yawDegrees: 0, pitchDegrees: -30);
                     }
                     while (wire.TryDequeue(out var message))
                     {
@@ -330,32 +331,62 @@ internal static partial class VideoLifetimeTests
                 Check(follow.Active && player.IsTracking, "Fly follow or tracking ended: " + follow.Status);
                 long finished = Stopwatch.GetTimestamp();
                 CaptureTimeGates(player, follow, lastDepth, PumpUntil);
-                // Operator stop: one batch of the remembered points within one scan; none reached the wire before.
-                typeof(EmbeddedVideoPlayer).GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" });
-                long followStopped = Stopwatch.GetTimestamp();
-                int duringFollow = Withheld(followStarted, followStopped);
-                double followResume = Resumed(followStopped);
-                // Fly to here 30 m north: no points while it flies or holds, one batch at once after its stop.
-                player.StopTracking();
-                PumpUntil(() => player.GoToRefusal() == null, 3, () => "fly to here ready: " + player.GoToRefusal());
-                string goTo = player.StartGoTo(45 + 30 / 111132.0, 0);
-                Check(goTo == null, "Fly to here did not start: " + goTo);
-                long goToStarted = Stopwatch.GetTimestamp();
-                PumpUntil(() => Stopwatch.GetTimestamp() - goToStarted > Stopwatch.Frequency, 2, () => "1 s of go-to");
+                // Each way out of NOMAD's command: none reached the wire while it ran (its holds included: the stale
+                // scan hold of CaptureTimeGates), and one batch of the remembered points within one scan after.
+                var ways = new List<(string Way, int During, double Resume)>();
+                var start = typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private);
                 var goToController = GetField<PlannedGoToController>(player, "_goTo");
-                Check(goToController.Active, "Fly to here ended early: " + goToController.Status);
-                typeof(EmbeddedVideoPlayer).GetMethod("StopGoTo", Private).Invoke(player, new object[] { "test" });
-                long goToStopped = Stopwatch.GetTimestamp();
-                int duringGoTo = Withheld(goToStarted, goToStopped);
-                double goToResume = Resumed(goToStopped);
+                void WayOut(string way, long started, Func<bool> stopped, Action stop)
+                {
+                    stop();
+                    PumpUntil(stopped, 3, () => way + " to end NOMAD's command: " + follow.Status + "; " +
+                        goToController.Status);
+                    long ended = Stopwatch.GetTimestamp();
+                    ways.Add((way, Withheld(started, ended), Resumed(ended)));
+                }
+                WayOut("fly follow operator stop", followStarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
+                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
+                start.Invoke(player, null);
+                Check(follow.Active, "Fly follow did not start again: " + follow.Status);
+                long restarted = Stopwatch.GetTimestamp();
+                PumpUntil(() => Stopwatch.GetTimestamp() - restarted > Stopwatch.Frequency / 2, 2, () => "0.5 s of follow");
+                WayOut("fly follow pilot mode change", restarted, () => !follow.Active, () => peer.Heartbeat(5));
+                peer.Heartbeat(4); peer.Pump(100);
+                // Fly to here 30 m north: stop, a fault and arrival.
+                player.StopTracking();
+                long GoTo()
+                {
+                    PumpUntil(() => player.GoToRefusal() == null, 3, () => "fly to here ready: " + player.GoToRefusal());
+                    string refused = player.StartGoTo(45 + 30 / 111132.0, 0);
+                    Check(refused == null, "Fly to here did not start: " + refused);
+                    long started = Stopwatch.GetTimestamp();
+                    PumpUntil(() => Stopwatch.GetTimestamp() - started > Stopwatch.Frequency / 2, 2, () => "0.5 s of go-to");
+                    Check(goToController.Active, "Fly to here ended early: " + goToController.Status);
+                    return started;
+                }
+                WayOut("fly to here operator stop", GoTo(), () => !goToController.Active, () => typeof(EmbeddedVideoPlayer)
+                    .GetMethod("StopGoTo", Private).Invoke(player, new object[] { "test" }));
+                // The fault of the fly follow fault case: a map in the same frame whose cells are gone.
+                var emptied = new ObstacleMemory();
+                var epochField = typeof(ObstacleMemory).GetField("_epoch", Private);
+                long faultStarted = GoTo();
+                epochField.SetValue(emptied, epochField.GetValue(map));
+                typeof(ObstacleMemory).GetField("_cells", Private).SetValue(emptied, null);
+                WayOut("fly to here fault", faultStarted, () => !goToController.Active, () => follow.Map = emptied);
+                Check(goToController.Status.StartsWith("GO TO stopped: fault", StringComparison.Ordinal),
+                    "The go-to did not stop on the fault: " + goToController.Status);
+                follow.Map = map;
+                WayOut("fly to here arrival", GoTo(), () => !goToController.Active, () => latitude = 45 + 30 / 111132.0);
+                Check(goToController.Status.StartsWith("GO TO: arrived", StringComparison.Ordinal),
+                    "The go-to did not arrive: " + goToController.Status);
                 var transfer = Task.Run(PixelRoundTrips);
                 PumpUntil(() => transfer.IsCompleted, 30, () => "the pixel round trips");
                 probe.Stop(); camera.Stop();
                 string report = LatencyReport(steps, camera, probe, measured, finished, clock.Elapsed) +
                     WireRates(setpoints.Select(value => value.Ticks), obstacles, measured, finished) +
-                    "Planner authority: obstacle messages during fly follow " + duringFollow + ", during fly to here " +
-                    duringGoTo + "; first batch after the stop " + followResume.ToString("F1") + " ms (fly follow), " +
-                    goToResume.ToString("F1") + " ms (fly to here); limit " + LatencyResumeLimitMs + " ms\n" +
+                    "Planner authority (obstacle messages while NOMAD commanded; first batch after it ended, limit " +
+                    LatencyResumeLimitMs + " ms):\n" + string.Concat(ways.Select(way => "  " + way.Way.PadRight(52) +
+                    way.During + " messages, " + way.Resume.ToString("F1") + " ms\n")) +
                     "Obstacle memory: " + map.Scans + " scans since the last Clear, " + map.TurningScans + " turning\n" +
                     transfer.GetAwaiter().GetResult();
                 Console.Write(report);
@@ -370,11 +401,12 @@ internal static partial class VideoLifetimeTests
                     Percentile(point, .95).ToString("F1") + " ms (limit " + LatencyPointLimitMs + "), to the changed " +
                     "setpoint " + Percentile(command, .95).ToString("F1") + " ms (limit " + LatencySetpointLimitMs +
                     "). The report above has the stages.");
-                Check(duringFollow == 0 && duringGoTo == 0, "Obstacle messages reached the wire while NOMAD's planner " +
-                    "commanded: " + duringFollow + " during fly follow, " + duringGoTo + " during fly to here");
-                Check(followResume <= LatencyResumeLimitMs && goToResume <= LatencyResumeLimitMs, "The points did not " +
-                    "go out again within one scan: " + followResume.ToString("F0") + " ms after fly follow, " +
-                    goToResume.ToString("F0") + " ms after fly to here");
+                foreach (var way in ways)
+                {
+                    Check(way.During == 0 && way.Resume <= LatencyResumeLimitMs, way.Way + ": " + way.During +
+                        " obstacle messages while NOMAD commanded, first batch " + way.Resume.ToString("F0") +
+                        " ms after it ended (limit " + LatencyResumeLimitMs + " ms)");
+                }
             }
         }
         finally { probe?.Stop(); camera.Stop(); }
@@ -646,7 +678,7 @@ internal static partial class VideoLifetimeTests
             "Windows timer resolution.");
         text.AppendLine();
         text.AppendLine("Step response from t0 (ms):");
-        Line("t0 -> first OBSTACLE_DISTANCE_3D point (fly follow off)", steps.Select(s => Since(s.Start, s.ObstacleWire)));
+        Line("t0 -> first obstacle point (fly follow off)", steps.Select(s => Since(s.Start, s.ObstacleWire)));
         Line("t0 -> first changed setpoint (fly follow on)", steps.Select(s => Since(s.Start, s.SetpointWire)));
         text.AppendLine("Step stages from t0 (ms):");
         Line("first pole frame pulled", steps.Select(s => Since(s.Start, FirstPole(pulls, s.Start))));
