@@ -142,28 +142,15 @@ internal static partial class VideoLifetimeTests
                     "$p = Get-Process -Id " + Process.GetCurrentProcess().Id + "; " +
                     "$s = $n::NtSuspendProcess($p.Handle); Start-Sleep -Milliseconds 3000; " +
                     "$r = $n::NtResumeProcess($p.Handle); exit $(if ($s -eq 0 -and $r -eq 0) { 0 } else { 1 })";
-                long gap = 0, last = Stopwatch.GetTimestamp();
-                using (var stop = new ManualResetEventSlim())
+                // A CI runner once returned success from NtSuspendProcess without freezing this process. The
+                // worker checks below need a proven suspension, so the fixture tries once more and reports both.
+                var gaps = new List<double>();
+                for (int attempt = 0; attempt < 2 && (gaps.Count == 0 || gaps[gaps.Count - 1] <= 2.5); attempt++)
                 {
-                    var ticker = Task.Factory.StartNew(() =>
-                    {
-                        while (!stop.Wait(20))
-                        {
-                            long now = Stopwatch.GetTimestamp();
-                            gap = Math.Max(gap, now - last); last = now;
-                        }
-                    }, TaskCreationOptions.LongRunning);
-                    var start = new ProcessStartInfo("powershell.exe",
-                        "-NoProfile -NonInteractive -Command \"" + suspend.Replace("\"", "\\\"") + "\"")
-                    { UseShellExecute = false, CreateNoWindow = true };
-                    using (var helper = Process.Start(start))
-                    {
-                        Check(helper.WaitForExit(60000) && helper.ExitCode == 0, "The parent suspension helper failed");
-                    }
-                    stop.Set(); Wait(ticker, "suspension gap ticker");
+                    gaps.Add(SuspendParent(suspend));
                 }
-                Check(gap / (double)Stopwatch.Frequency > 2.5,
-                    "The parent was not suspended for 2.5 s: longest gap " + gap / (double)Stopwatch.Frequency + " s");
+                Check(gaps[gaps.Count - 1] > 2.5,
+                    "The parent was not suspended for 2.5 s: longest gaps " + string.Join(", ", gaps) + " s");
                 Thread.Sleep(500);
                 Check(!worker.Process.HasExited && !worker.IsFailed && MediaWorkerHost.WorkerEpoch == epoch,
                     "A 3 s parent suspension stopped the media worker: " + MediaWorkerHost.LastFailure);
@@ -179,6 +166,32 @@ internal static partial class VideoLifetimeTests
             MediaWorkerHost.RequestStart();
             DeleteFixtureDirectory(directory);
         }
+    }
+
+    // Runs the suspension helper and returns the longest gap, in seconds, that a ticker in this process saw.
+    private static double SuspendParent(string script)
+    {
+        long gap = 0, last = Stopwatch.GetTimestamp();
+        using (var stop = new ManualResetEventSlim())
+        {
+            var ticker = Task.Factory.StartNew(() =>
+            {
+                while (!stop.Wait(20))
+                {
+                    long now = Stopwatch.GetTimestamp();
+                    gap = Math.Max(gap, now - last); last = now;
+                }
+            }, TaskCreationOptions.LongRunning);
+            var start = new ProcessStartInfo("powershell.exe",
+                "-NoProfile -NonInteractive -Command \"" + script.Replace("\"", "\\\"") + "\"")
+            { UseShellExecute = false, CreateNoWindow = true };
+            using (var helper = Process.Start(start))
+            {
+                Check(helper.WaitForExit(60000) && helper.ExitCode == 0, "The parent suspension helper failed");
+            }
+            stop.Set(); Wait(ticker, "suspension gap ticker");
+        }
+        return gap / (double)Stopwatch.Frequency;
     }
 
     private static void MediaWorkerShutdownHandles()
