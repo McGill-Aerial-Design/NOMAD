@@ -129,7 +129,7 @@
                     <TextBlock Text="Depth and fly follow" Style="{StaticResource SheetHeading}" />
                     <WrapPanel>
                         <Button x:Name="DepthMapButton" AutomationProperties.Name="Depth overlay"
-                                ToolTip="Show the estimated depth over the video: red is near, blue is far. Turn on Depth first.">
+                                ToolTip="Show relative depth over the video: red is nearest in view, blue is farthest. Turn on Depth first.">
                             <Grid MinWidth="100">
                                 <TextBlock Text="Hide depth overlay" Visibility="Hidden" />
                                 <TextBlock x:Name="DepthMapCaption" Text="Depth overlay" HorizontalAlignment="Center" />

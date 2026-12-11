@@ -201,6 +201,39 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // The depth tint is drawn only for a depth frame within 150 ms of the shown image.
+    private static void DepthTintMatchesShownFrame()
+    {
+        using (var peer = new TrackingPeer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), Size = new Size(800, 600) })
+        {
+            var pipeline = new FakeVideoPipeline();
+            var profile = new VideoInputProfile { Name = "Depth tint", Url = "udp://@:5600", TrackingCalibrated = true };
+            using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
+                peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
+            {
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
+                Wait(pipeline.ReadEntered, "depth tint source");
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                var frame = player.DisplayedVideoFrame;
+                var grid = new float[MediaWorkerDepth.Columns * MediaWorkerDepth.Rows];
+                for (int index = 0; index < grid.Length; index++) { grid[index] = index; }
+                SetField(player, "_showDepthMap", true);
+                bool Tinted(double olderSeconds)
+                {
+                    SetField(player, "_lastDepth", new VideoDepthSample(grid, null, frame.Image.Size, frame.Generation,
+                        frame.ReceivedTicks - (long)(olderSeconds * Stopwatch.Frequency), null));
+                    using (var bitmap = RenderVideo(player, "PaintDepthMap", new Size(100, 80)))
+                    { return bitmap.GetPixel(50, 40).A > 0; }
+                }
+                Check(Tinted(0), "A depth frame of the shown image drew no tint");
+                Check(!Tinted(.6), "A depth frame 0.6 s older than the shown image drew a tint");
+                player.StopStream();
+            }
+        }
+    }
+
     private static void CheckTrackingOutlineVisibility(EmbeddedVideoPlayer player, bool expected)
     {
         foreach (var size in new[] { new Size(100, 80), new Size(320, 240) })

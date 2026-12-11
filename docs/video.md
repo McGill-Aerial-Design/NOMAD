@@ -331,6 +331,10 @@ While NOMAD learns the airframe, the limit is also 5 times per second.
 The same laptop's CPU takes about 0.6 s per frame. A depth frame older than 0.5 s gives no scan.
 Thus a computer without an NVIDIA GPU makes no obstacle scans.
 
+**More** → **Depth overlay** shows relative depth as a tint. Red is nearest in view and blue is farthest.
+The colours are scaled again for each depth frame, so they do not show a distance in metres.
+The tint shows only when its depth frame is within 150 ms of the shown image.
+
 ### How depth becomes obstacle distance
 
 Depth Anything V2 gives relative depth only, with no unit. NOMAD converts it to metres with the ground plane.

@@ -346,13 +346,16 @@ namespace NOMAD.MissionPlanner
         private string _shownFollowStatus;
         private long _followStatusTicks;
 
-        // Relative depth as a heatmap over the image: red is near, blue is far. Each frame is normalized on its own.
+        // Relative depth as a heatmap over the image: red is nearest in view, blue is farthest. Each frame is
+        // normalized on its own. A depth frame more than DepthTintSeconds from the shown image is not drawn.
+        private const double DepthTintSeconds = .15;
         private void PaintDepthMap(VideoSurface surface, Media.DrawingContext graphics)
         {
             var depth = _lastDepth;
             var frame = _displayedVideoFrame;
             if (!_showDepthMap || depth == null || frame == null || depth.Generation != _session.Generation ||
-                depth.AgeSeconds > 1 || depth.ImageSize != frame.Image.Size) { return; }
+                Math.Abs(depth.ReceivedTicks - frame.ReceivedTicks) > DepthTintSeconds * Stopwatch.Frequency ||
+                depth.ImageSize != frame.Image.Size) { return; }
             float low = float.MaxValue, high = float.MinValue;
             foreach (float value in depth.Grid)
             { if (GroundProjection.Finite(value)) { low = Math.Min(low, value); high = Math.Max(high, value); } }
