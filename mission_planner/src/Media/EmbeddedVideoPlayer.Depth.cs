@@ -22,7 +22,11 @@ namespace NOMAD.MissionPlanner
         private bool _showDepthMap;
         private long _lastFollowSampleTicks, _flyFollowRevision, _lastScanTicks, _lastObstacleSendTicks;
         // ArduPilot marks MAVLink proximity unhealthy after 0.5 s without data; a depth pass can take longer.
-        private const double ObstacleSendSeconds = .2, DepthAliveSeconds = 2;
+        // A new nearer obstacle sends at once, at most every NearerSendSeconds: up to 10 batches of 72 points a second
+        // (29 kB/s) in place of 5 (14 kB/s).
+        private const double ObstacleSendSeconds = .2, NearerSendSeconds = .1, DepthAliveSeconds = 2;
+        private long _lastNearerSendTicks;
+        private bool _nearerWaits;
         private readonly ObstacleMemory _map = new ObstacleMemory();
         private readonly GroundGrid _ground = new GroundGrid();
         private MapViewer _mapViewer;
@@ -60,7 +64,7 @@ namespace NOMAD.MissionPlanner
         {
             ValidateUiThread();
             _session.ConfigureDepth(enabled);
-            _lastScan = null; _lastDepth = null; _depthRefusal = null; _lastSent = null;
+            _lastScan = null; _lastDepth = null; _depthRefusal = null; _lastSent = null; _nearerWaits = false;
             lock (_visionGate) { RecordTrackingEvent(enabled ? "depth-enabled" : "depth-disabled"); }
             UpdateVisionStatus();
         }
@@ -91,7 +95,8 @@ namespace NOMAD.MissionPlanner
             long now = Stopwatch.GetTimestamp();
             if (confirmed) { _flightFollow.Replan(); }
             if (sample != null) { _lastFollowSampleTicks = now; _followSample = sample; FollowSample(sample); }
-            // A newly confirmed obstacle: plan again at once from the latest tracking sample, within its age limit.
+            // A newly confirmed obstacle: plan again at once from the latest tracking sample, within its 0.5 s age
+            // limit. The controller counts that sample as seen again now: the lost-target time can grow by its age.
             else if (confirmed && _followSample != null) { FollowSample(_followSample); }
             // No sample at all: let the controller hold and time out rather than keep the last setpoint alive.
             else if ((now - _lastFollowSampleTicks) / (double)Stopwatch.Frequency > .3)
@@ -222,15 +227,22 @@ namespace NOMAD.MissionPlanner
 
         // Confirmed obstacles go to ArduPilot every 0.2 s, at any depth rate, so proximity stays healthy and the link
         // load stays bounded. A scan that confirms an obstacle nearer than the point last sent in its bearing bin sends
-        // at once. Only while the depth lane works; when it stops, ArduPilot sees the data stop too. The pose is the
-        // depth frame's when one was just applied, else the frame on screen.
-        private void SendObstaclesWhenDue(VideoDepthSample applied, bool now)
+        // at once, or NearerSendSeconds after the last such send. Only while the depth lane works; when it stops,
+        // ArduPilot sees the data stop too. The pose is the depth frame's when one was just applied, else the frame on
+        // screen.
+        private void SendObstaclesWhenDue(VideoDepthSample applied, bool nearer)
         {
             long ticks = Stopwatch.GetTimestamp();
+            _nearerWaits |= nearer;
+            bool urgent = _nearerWaits && (ticks - _lastNearerSendTicks) / (double)Stopwatch.Frequency >= NearerSendSeconds;
             var depth = _lastDepth;
             if (!_session.DepthEnabled || depth == null || depth.Generation != _session.Generation ||
                 CaptureAge(depth.ReceivedTicks) > DepthAliveSeconds ||
-                (!now && (ticks - _lastObstacleSendTicks) / (double)Stopwatch.Frequency < ObstacleSendSeconds)) { return; }
+                (!urgent && (ticks - _lastObstacleSendTicks) / (double)Stopwatch.Frequency < ObstacleSendSeconds))
+            { return; }
+            if (urgent) { _lastNearerSendTicks = ticks; }
+            // Every batch carries the newest map, so it also sends a nearer obstacle that waits.
+            _nearerWaits = false;
             var motion = applied != null ? applied.Motion :
                 _displayedVideoFrame?.Fresh == true ? _displayedVideoFrame.Motion : null;
             SendObstacles(motion?.IsCurrent == true ? motion : null, ticks / (double)Stopwatch.Frequency, ticks);
