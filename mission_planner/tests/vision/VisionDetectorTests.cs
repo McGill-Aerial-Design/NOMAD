@@ -30,6 +30,8 @@ internal static class VisionDetectorTests
         {
             if (args.Length == 1 && args[0] == "--tracking-benchmark")
             { VisualTrackerTests.BenchmarkCpu(); return 0; }
+            if (args.Length == 1 && args[0] == "--cpu-depth-benchmark")
+            { VisualTrackerTests.BenchmarkCpuDepth(DepthFixture()); return 0; }
             if (args.Length == 1 && args[0] == "--depth")
             {
                 MonocularDepthTests.Run(DepthFixture()); AirframeSegmenterTests.Run(DepthFixture());

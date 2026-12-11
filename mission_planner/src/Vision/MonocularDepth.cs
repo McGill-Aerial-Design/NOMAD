@@ -18,17 +18,21 @@ namespace NOMAD.MissionPlanner
     // The output is relative inverse depth (larger = nearer), pooled to a small grid: pixels never leave the worker.
     internal sealed class MonocularDepth : IDisposable
     {
-        internal const int GridColumns = 32, GridRows = 24, InputWidth = DepthInput.Width;
+        internal const int GridColumns = 32, GridRows = 24;
+        // CPU only (no NVIDIA GPU): model input width and ORT intra-op threads.
+        internal const int CpuInputWidth = DepthInput.Width, CpuThreads = 2;
         internal const string ModelHash = "2df6223f206b5164e21f664ace61dabeb9bb6a49b8b5a3e00510b4807d0f5b04";
         private static readonly float[] Mean = { .485f, .456f, .406f }, Deviation = { .229f, .224f, .225f };
         private readonly InferenceSession _session;
         private readonly string _input, _output;
-        private readonly int _height;
+        // Model input size; frameHeight: DepthInput.Height of the frame size that the session serves.
+        private readonly int _width, _height, _frameHeight;
         internal string Identity { get; }
         internal double LastMilliseconds { get; private set; }
 
         // ORT types resolve only after the embedded runtime loader is installed (see VisionDetectorFactory).
-        internal static MonocularDepth Create(Size frame, CancellationToken token, bool allowGpu = true)
+        internal static MonocularDepth Create(Size frame, CancellationToken token, bool allowGpu = true,
+            int cpuWidth = CpuInputWidth, int cpuThreads = CpuThreads)
         {
             token.ThrowIfCancellationRequested();
             if (frame.Width < 16 || frame.Height < 16 || frame.Width > 16384 || frame.Height > 16384)
@@ -36,36 +40,41 @@ namespace NOMAD.MissionPlanner
             string path = VisionRuntime.EnsureDepthModel(token);
             var adapter = allowGpu ? GpuAdapter.FindNvidia() : null;
             if (adapter != null) { VisionRuntime.EnsureDirectMlLoaded(token); }
-            return CreateLoaded(path, "Depth Anything V2 Small", adapter, frame);
+            return CreateLoaded(path, "Depth Anything V2 Small", adapter, frame, cpuWidth, cpuThreads);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static MonocularDepth CreateLoaded(string path, string name, GpuAdapter.Selection adapter, Size frame) =>
-            new MonocularDepth(path, name, adapter, frame);
+        private static MonocularDepth CreateLoaded(string path, string name, GpuAdapter.Selection adapter, Size frame,
+            int cpuWidth, int cpuThreads) => new MonocularDepth(path, name, adapter, frame, cpuWidth, cpuThreads);
 
-        private MonocularDepth(string path, string name, GpuAdapter.Selection adapter, Size frame)
+        private MonocularDepth(string path, string name, GpuAdapter.Selection adapter, Size frame, int cpuWidth,
+            int cpuThreads)
         {
+            if (cpuWidth < 140 || cpuWidth > DepthInput.Width || cpuWidth % 14 != 0 || cpuThreads < 1)
+            { throw new ArgumentOutOfRangeException(nameof(cpuWidth), "Depth CPU input or threads are invalid."); }
+            _width = adapter != null ? DepthInput.Width : cpuWidth;
+            _height = DepthInput.Height(frame, _width);
+            _frameHeight = DepthInput.Height(frame);
             // ORT 1.24.4's CPU layer-norm fusion fails on the fp16 export; basic optimization loads both exports.
             var level = adapter != null ? GraphOptimizationLevel.ORT_ENABLE_ALL : GraphOptimizationLevel.ORT_ENABLE_BASIC;
             using (var options = new SessionOptions { GraphOptimizationLevel = level })
             {
                 // DirectML compiles a much faster graph when every dimension is fixed (export names them so).
                 options.AddFreeDimensionOverrideByName("batch_size", 1);
-                options.AddFreeDimensionOverrideByName("height", InputHeight(frame));
-                options.AddFreeDimensionOverrideByName("width", InputWidth);
+                options.AddFreeDimensionOverrideByName("height", _height);
+                options.AddFreeDimensionOverrideByName("width", _width);
                 if (adapter != null)
                 {
                     options.EnableMemoryPattern = false;
                     options.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
                     options.AppendExecutionProvider_DML(adapter.Index);
                 }
-                else { options.IntraOpNumThreads = 2; options.InterOpNumThreads = 1; }
+                else { options.IntraOpNumThreads = cpuThreads; options.InterOpNumThreads = 1; }
                 _session = new InferenceSession(path, options);
             }
             if (_session.InputMetadata.Count != 1 || _session.OutputMetadata.Count != 1)
             { _session.Dispose(); throw new InvalidDataException("Depth model needs one input and one output."); }
             _input = _session.InputMetadata.Keys.Single(); _output = _session.OutputMetadata.Keys.Single();
-            _height = InputHeight(frame);
             Identity = name + (adapter != null ? " (DirectML " + adapter.Name + ")" : " (CPU)");
         }
 
@@ -75,8 +84,9 @@ namespace NOMAD.MissionPlanner
         internal float[] Estimate(Bitmap frame, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            int width = InputWidth, height = _height;
-            if (InputHeight(frame.Size) != height) { throw new InvalidDataException("Depth frame size changed; reload."); }
+            int width = _width, height = _height;
+            // The plugin may send the frame scaled to DepthInput.Width: that keeps DepthInput.Height.
+            if (InputHeight(frame.Size) != _frameHeight) { throw new InvalidDataException("Depth frame size changed; reload."); }
             var data = Normalized(frame, width, height);
             var tensor = new DenseTensor<float>(data, new[] { 1, 3, height, width });
             var watch = Stopwatch.StartNew();

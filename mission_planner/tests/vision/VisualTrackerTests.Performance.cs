@@ -103,6 +103,92 @@ internal static partial class VisualTrackerTests
         }
     }
 
+    // Report only (--cpu-depth-benchmark): CPU depth time per model input width and ORT thread count at 1280x720,
+    // the grid agreement with the 518-wide input, and the CPU Object tracker update time while that depth runs
+    // back to back on another thread (as in the media worker).
+    internal static void BenchmarkCpuDepth(string fixtureImage)
+    {
+        using (var image = new Bitmap(fixtureImage))
+        using (var frame = new Bitmap(image, 1280, 720))
+        using (var tile = Texture())
+        {
+            Console.WriteLine("CPU DEPTH: tracker alone " + TrackerUnderDepth(tile, null, null));
+            float[] reference = null;
+            foreach (int threads in new[] { 2, 4, 8 })
+            {
+                foreach (int width in new[] { 518, 392, 336 })
+                {
+                    using (var depth = MonocularDepth.Create(frame.Size, CancellationToken.None, false, width, threads))
+                    {
+                        var grid = depth.Estimate(frame, CancellationToken.None);
+                        reference = reference ?? grid;
+                        var times = new List<double>();
+                        for (int run = 0; run < 9; run++)
+                        {
+                            var clock = Stopwatch.StartNew(); depth.Estimate(frame, CancellationToken.None);
+                            times.Add(clock.Elapsed.TotalMilliseconds);
+                        }
+                        times.Sort();
+                        Console.WriteLine("CPU DEPTH: width " + width + ", threads " + threads + ": p50 " +
+                            times[times.Count / 2].ToString("F0") + " ms, p95 " + times.Last().ToString("F0") +
+                            " ms, min " + times[0].ToString("F0") + " ms; " + GridAgreement(reference, grid) +
+                            "; tracker " + TrackerUnderDepth(tile, depth, frame));
+                    }
+                }
+            }
+        }
+    }
+
+    // Pearson r of two depth grids, and the 95th percentile of the residual of an affine fit (relative depth has
+    // no scale or offset) as a share of the reference range.
+    private static string GridAgreement(float[] reference, float[] grid)
+    {
+        double meanA = reference.Average(), meanB = grid.Average(), ab = 0, aa = 0, bb = 0;
+        for (int i = 0; i < grid.Length; i++)
+        {
+            ab += (reference[i] - meanA) * (grid[i] - meanB); aa += Math.Pow(reference[i] - meanA, 2);
+            bb += Math.Pow(grid[i] - meanB, 2);
+        }
+        double slope = ab / bb, range = reference.Max() - reference.Min();
+        var residual = grid.Select((value, i) => Math.Abs(meanA + slope * (value - meanB) - reference[i]) / range)
+            .OrderBy(value => value).ToList();
+        return "r " + (ab / Math.Sqrt(aa * bb)).ToString("F4") + ", fit residual p95 " +
+            (100 * residual[(int)(residual.Count * .95)]).ToString("F1") + "% of range";
+    }
+
+    // CPU Object tracker update time (p50/p95 of 90 updates, back to back) while depth runs back to back.
+    private static string TrackerUnderDepth(Bitmap tile, MonocularDepth depth, Bitmap depthFrame)
+    {
+        int stop = 0;
+        var load = System.Threading.Tasks.Task.Run(() =>
+        {
+            while (depth != null && Volatile.Read(ref stop) == 0) { depth.Estimate(depthFrame, CancellationToken.None); }
+        });
+        var times = new List<double>();
+        try
+        {
+            using (var tracker = VisualTrackerFactory.Create(CancellationToken.None, VisualTrackingMode.Object))
+            using (var first = Frame(tile, 0))
+            {
+                tracker.Initialize(first, Truth(0), CancellationToken.None);
+                for (int frame = 0; frame < 98; frame++)
+                {
+                    int index = frame % 20; if (index > 10) { index = 20 - index; }
+                    using (var image = Frame(tile, index))
+                    {
+                        var timer = Stopwatch.StartNew();
+                        tracker.Update(image, CancellationToken.None);
+                        if (frame >= 8) { times.Add(timer.Elapsed.TotalMilliseconds); }
+                    }
+                }
+            }
+        }
+        finally { Volatile.Write(ref stop, 1); load.Wait(); }
+        times.Sort();
+        return "p50 " + times[times.Count / 2].ToString("F1") + " ms, p95 " +
+            times[(int)Math.Ceiling(times.Count * .95) - 1].ToString("F1") + " ms";
+    }
+
     private static double[,] AreaMotion(int index) => new double[,]
         { { 1, .001 * index, index }, { -.001 * index, 1, -index / 2.0 }, { .00001 * index, 0, 1 } };
 

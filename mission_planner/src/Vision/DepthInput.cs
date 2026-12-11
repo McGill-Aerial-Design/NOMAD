@@ -12,9 +12,9 @@ namespace NOMAD.MissionPlanner
     {
         internal const int Width = 518;
 
-        // Model input height keeps the frame aspect; the ViT patch is 14 pixels.
-        internal static int Height(Size image) =>
-            Math.Max(140, Math.Min(518, (int)Math.Round(Width * (double)image.Height / image.Width / 14) * 14));
+        // Model input height for an input width; it keeps the frame aspect. The ViT patch is 14 pixels.
+        internal static int Height(Size image, int width = Width) =>
+            Math.Max(140, Math.Min(518, (int)Math.Round(width * (double)image.Height / image.Width / 14) * 14));
 
         internal static Bitmap Scaled(Bitmap frame, int width, int height)
         {
