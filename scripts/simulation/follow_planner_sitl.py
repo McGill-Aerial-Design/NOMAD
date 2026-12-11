@@ -13,10 +13,16 @@ Usage: python scripts/simulation/follow_planner_sitl.py --sitl "%USERPROFILE%/Do
        [--seeds 1-10] [--walled] [--hold 0.5] [--stall 3] [--parallel 4]
 --stall S stops NOMAD's setpoints at S + 1.3 * seed seconds; ArduCopter then flies the last one for --hold.
 Build the harness first: pixi run test-plugin-video -Filter "path planner on ArduCopter SITL".
+--driver "dotnet GotoDriver.dll" flies a go-to on Linux or Windows instead (mission_planner/tests/goto): it reads the
+--case corridor that follow_avoidance_sitl.py --corridor-dir wrote and flies to its goal at --speed. Each go-to run
+reports the forest metrics of follow_avoidance_sitl.py and appends them to --results as one JSON line.
 """
 
 import argparse
+import json
+import math
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -42,7 +48,46 @@ def newest(link):
         sample = later
 
 
-def fly(sitl: Path, instance: int, seed: int, walled: bool, hold: float, stall: float) -> str:
+class Track:
+    """The forest_goto metrics of follow_avoidance_sitl.py from each STATE sent: a stop is a fall under 0.3 m/s after
+    leaving the start, a reversal a course change over 90 degrees within 2 s while over 0.5 m/s."""
+
+    def __init__(self, trees: list):
+        self.trees, self.clearance, self.collisions, self.inside, self.length = trees, 99.0, 0, False, 0.0
+        self.last, self.stops, self.moving, self.reversals, self.courses = None, 0, False, 0, []
+
+    def add(self, now: float, north: float, east: float, vn: float, ve: float) -> None:
+        speed = math.hypot(vn, ve)
+        if math.hypot(north, east) > 2:
+            self.stops += self.moving and speed < 0.3
+            self.moving = speed >= 0.3
+        if speed > 0.5:
+            course = math.atan2(ve, vn)
+            self.courses = [(at, c) for at, c in self.courses if now - at <= 2]
+            if any(abs((course - c + math.pi) % (2 * math.pi) - math.pi) > math.pi / 2 for _, c in self.courses):
+                self.reversals, self.courses = self.reversals + 1, []
+            self.courses.append((now, course))
+        nearest = min(math.hypot(north - n, east - e) - r for n, e, r in self.trees)
+        self.clearance = min(self.clearance, nearest)
+        self.collisions += nearest < h.VEHICLE_RADIUS and not self.inside
+        self.inside = nearest < h.VEHICLE_RADIUS
+        self.length += math.dist(self.last, (north, east)) if self.last else 0.0
+        self.last = (north, east)
+
+
+def fly(
+    sitl: Path,
+    instance: int,
+    seed: int,
+    walled: bool,
+    hold: float,
+    stall: float,
+    driver: str = None,
+    case: str = "forest",
+    corridor_dir: Path = None,
+    speed: float = 3.0,
+    results: Path = None,
+) -> str:
     h.INSTANCE = instance  # each run is its own process, so the module global is its own
     work = Path(tempfile.mkdtemp(prefix="nomad-planner-"))
     process = h.start(sitl, work, {"GUID_TIMEOUT": hold})
@@ -60,8 +105,14 @@ def fly(sitl: Path, instance: int, seed: int, walled: bool, hold: float, stall: 
             NOMAD_SITL_HOLD=repr(hold),
             NOMAD_SITL_STALL="" if stall is None else repr(stall),
         )
+        track, command = None, [str(EXE), str(MISSION_PLANNER), "--filter", "path planner on ArduCopter SITL"]
+        if driver:
+            trees, goal, fence = h.corridor(case, seed, corridor_dir)
+            track = Track(trees + fence)
+            command = shlex.split(driver) + [str(corridor_dir / f"{case}-seed{seed}.json"), repr(hold), repr(speed)]
+        started = time.monotonic()
         harness = subprocess.Popen(
-            [str(EXE), str(MISSION_PLANNER), "--filter", "path planner on ArduCopter SITL"],
+            command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -78,6 +129,8 @@ def fly(sitl: Path, instance: int, seed: int, walled: bool, hold: float, stall: 
                 time.sleep(max(0.0, tick - time.monotonic()))
                 h.obstacles(link, 0, False)
                 p = newest(link)
+                if track:
+                    track.add(time.monotonic(), p.x - origin.x, p.y - origin.y, p.vx, p.vy)
                 harness.stdin.write(f"STATE {p.x - origin.x!r} {p.y - origin.y!r} {p.vx!r} {p.vy!r}\n")
                 harness.stdin.flush()
             elif line.startswith("SITL> RESULT"):
@@ -85,6 +138,19 @@ def fly(sitl: Path, instance: int, seed: int, walled: bool, hold: float, stall: 
             elif "FAIL" in line or "Exception" in line:
                 result = result or "harness failed: " + line.strip()
         h.velocity(link, 0, 0)
+        if track:
+            reached = track.last is not None and math.dist(track.last, (goal, 0.0)) < 3
+            clearance = max(track.clearance, h.VEHICLE_RADIUS)
+            oracle = h.oracle_length(track.trees, (0.0, 0.0), (goal, 0.0), clearance) if reached else None
+            record = {"scenario": case, "seed": seed, "feed": "nomad-planner", "variant": "nomad", "speed": speed}
+            record |= {"hold_s": hold, "reached": reached, "seconds": time.monotonic() - started}
+            record |= {"clearance_m": track.clearance, "collisions": track.collisions, "path_m": track.length}
+            record |= {"oracle_m": oracle, "path_over_oracle": track.length / oracle if oracle else None}
+            record |= {"stops": track.stops, "reversals": track.reversals, "driver": result}
+            if results:
+                with results.open("a") as out:
+                    out.write(json.dumps(record) + "\n")
+            return f"seed {seed} {case}: {json.dumps(record)}"
         return f"seed {seed} {'walled' if walled else 'forest'}: {result or 'no result'}"
     except Exception as error:  # report and continue with the next seed
         return f"seed {seed} {'walled' if walled else 'forest'}: ERROR {error}"
@@ -105,6 +171,11 @@ def main() -> int:
     parser.add_argument("--stall", type=float, help="NOMAD sends nothing from this many seconds on (link loss)")
     parser.add_argument("--parallel", type=int, default=4, help="SITL instances side by side")
     parser.add_argument("--instance", type=int, default=30, help="first SITL instance (ports 5760 + 10 * n)")
+    parser.add_argument("--driver", help="go-to driver command, e.g. 'dotnet GotoDriver.dll' (not the Windows bench)")
+    parser.add_argument("--case", default="forest", help="go-to corridor: forest, forest-walled or forest-open")
+    parser.add_argument("--corridor-dir", type=Path, help="corridor JSON files (follow_avoidance_sitl.py)")
+    parser.add_argument("--speed", type=float, default=3.0, help="go-to speed cap, m/s (BendyRuler runs use WP_SPD 3)")
+    parser.add_argument("--results", type=Path, help="append each go-to result as a JSON line")
     args = parser.parse_args()
     first, last = (int(value) for value in args.seeds.split("-"))
     seeds = list(range(first, last + 1))
@@ -120,13 +191,18 @@ def main() -> int:
                 args.walled,
                 args.hold,
                 None if args.stall is None else args.stall + 1.3 * seed,
+                args.driver,
+                args.case,
+                args.corridor_dir,
+                args.speed,
+                args.results,
             )
             for index, seed in enumerate(seeds)
         ]
         for run in runs:
             line = run.result()
             print(line, flush=True)
-            failed |= "collisions 0" not in line or "ERROR" in line
+            failed |= ("collisions 0" not in line and '"collisions": 0' not in line) or "ERROR" in line
     return 1 if failed else 0
 
 

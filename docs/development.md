@@ -113,6 +113,9 @@ They also count stops and course reversals.
 `--corridor-dir <folder>` reads each corridor from a JSON file in that folder.
 If the file is missing, the script writes it. Other tools can then fly the same corridor.
 `--results <file>` adds each forest result to the file as one JSON line.
+`scripts/simulation/follow_planner_sitl.py --driver "dotnet GotoDriver.dll"` flies the NOMAD planner to the same goal.
+Build the driver from `mission_planner/tests/goto` with the .NET 8 SDK. It runs on Linux and Windows.
+Set the corridor with `--case` and `--corridor-dir`, and the speed with `--speed`.
 `forest-open` adds 60 m of open ground and flies at `WP_SPD` 10 with the `OA_SPD_NEAR` limit. It needs the
 NOMAD-built SITL, because Mission Planner's SITL does not have that parameter.
 `forest-walled` puts walls beside the corridor and behind the start. BendyRuler does not pass it yet.
