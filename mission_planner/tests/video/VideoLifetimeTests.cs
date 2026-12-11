@@ -45,7 +45,9 @@ internal static partial class VideoLifetimeTests
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
             // Uses the fixture worker; later cases start the production worker again.
-            Run("obstacle pipeline latency baseline", ObstaclePipelineLatency);
+            Run("obstacle pipeline latency baseline", () => ObstaclePipelineLatency(false));
+            Run("fly follow fault stops fly follow only; video, depth and obstacle output go on",
+                () => ObstaclePipelineLatency(true));
             Run("native RTSP discovery preserves normal OPTIONS", () => NativeRtspDiscovery(false));
             Run("native RTSP discovery tolerates receivers that reset OPTIONS", () => NativeRtspDiscovery(true));
             Run("native media transport and opt-in isolated GPU pipeline", NativeMediaTransport);

@@ -96,13 +96,27 @@ namespace NOMAD.MissionPlanner
                 var box = sample.Region?.Bounds;
                 var contact = box.HasValue ? new System.Drawing.PointF(box.Value.X + box.Value.Width / 2,
                     Math.Min(box.Value.Bottom, sample.ImageSize.Height)) : sample.Region?.AimPoint;
-                _flightFollow.Update(verified, sample.AgeSeconds, _input, sample.ImageSize, contact, camera,
+                UpdateFollow(verified, sample.AgeSeconds, sample.ImageSize, contact, camera,
                     DepthRangeAt(box, sample.ImageSize));
             }
             // No sample at all: let the controller hold and time out rather than keep the last setpoint alive.
             else if ((now - _lastFollowSampleTicks) / (double)Stopwatch.Frequency > .3)
-            { _flightFollow.Update(false, double.NaN, _input, System.Drawing.Size.Empty, null, null); }
+            { UpdateFollow(false, double.NaN, System.Drawing.Size.Empty, null, null, null); }
             if (!_flightFollow.Active) { lock (_visionGate) { RecordTrackingEvent("fly-follow-stopped"); } }
+        }
+
+        // A fault in the follow update (planner, map, follow law) stops fly follow with one hold and says so. Video,
+        // gimbal tracking, depth and the OBSTACLE_DISTANCE_3D output that ArduPilot avoidance uses go on.
+        private void UpdateFollow(bool verified, double ageSeconds, System.Drawing.Size image,
+            System.Drawing.PointF? contact, GroundCameraEstimate camera, double? depthRange)
+        {
+            try { _flightFollow.Update(verified, ageSeconds, _input, image, contact, camera, depthRange); }
+            catch (Exception error)
+            {
+                Log.Error("Fly follow stopped after a fault in its update: " + error);
+                _flightFollow.Stop("Fly follow stopped: fault in the follow update (" + error.GetType().Name +
+                    "); holding. See the log.");
+            }
         }
 
         private void ApplyDepth(VideoDepthSample depth)

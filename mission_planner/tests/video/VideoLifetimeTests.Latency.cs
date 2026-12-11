@@ -31,14 +31,15 @@ internal static partial class VideoLifetimeTests
         internal string Status;
     }
 
-    private static void ObstaclePipelineLatency()
+    // fault: instead of the latency steps, break the fly follow update and check what goes on.
+    private static void ObstaclePipelineLatency(bool fault)
     {
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-latency-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         // An earlier case can leave a production worker running; depth must run in the fixture worker.
         MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the latency fixture");
         MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
-        try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(); }
+        try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(fault); }
         finally
         {
             try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "latency fixture worker exit"); }
@@ -48,7 +49,7 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    private static void MeasureObstacleLatency()
+    private static void MeasureObstacleLatency(bool fault)
     {
         var clock = Stopwatch.StartNew();
         var size = new Size(LatencyWidth, LatencyHeight);
@@ -189,6 +190,31 @@ internal static partial class VideoLifetimeTests
                 }, 5, () => "a steady follow setpoint: " + LastSetpoint() + "; " + follow.Status);
                 Check(Moved(0, 0) > 1, "The follow setpoint does not fly toward the target: " + LastSetpoint());
                 long measured = Stopwatch.GetTimestamp();
+                if (fault)
+                {
+                    // An obstacle memory in the map's frame whose cells are gone: Near throws inside the follow update.
+                    var broken = new ObstacleMemory();
+                    var epoch = typeof(ObstacleMemory).GetField("_epoch", Private);
+                    epoch.SetValue(broken, epoch.GetValue(map));
+                    typeof(ObstacleMemory).GetField("_cells", Private).SetValue(broken, null);
+                    follow.Map = broken;
+                    long faulted = Stopwatch.GetTimestamp();
+                    PumpUntil(() => !follow.Active, 3, () => "fly follow to stop after the fault: " + follow.Status);
+                    long stopped = Stopwatch.GetTimestamp();
+                    var shown = player.DisplayedVideoFrame;
+                    PumpUntil(() => lastObstacleTicks > stopped && probe.Applied.Values.Any(applied => applied > stopped) &&
+                        !ReferenceEquals(player.DisplayedVideoFrame, shown), 3, () => "video, depth and obstacle " +
+                        "output after the fault: obstacle sent " + (lastObstacleTicks > stopped) + ", video " +
+                        session.State + ", " + player.TrackingStatus);
+                    var after = setpoints.Where(value => value.Ticks > faulted).ToList();
+                    Check(follow.Status.StartsWith("Fly follow stopped: fault in the follow update") &&
+                        after.Count > 0 && after.Last().North == 0 && after.Last().East == 0,
+                        "A follow fault did not stop fly follow with a hold: " + follow.Status + "; setpoints after " +
+                        "the fault: " + string.Join("; ", after.Select(value => value.North + " N " + value.East + " E")));
+                    Check(session.State == VideoState.Streaming && player.IsTracking && player.DisplayedVideoFrame.Fresh,
+                        "A follow fault stopped video or tracking: " + session.State + ", " + player.TrackingStatus);
+                    return;
+                }
 
                 var steps = new List<LatencyStep>();
                 var random = new Random(20261210);
