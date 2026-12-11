@@ -465,7 +465,8 @@ that it keeps. Without a confirmed obstacle, or without the aircraft position, h
 zero point. ArduPilot discards the point but counts it as data, so proximity stays healthy.
 
 NOMAD sends the obstacle data in every flight mode while **Depth** is on. NOMAD does not write the parameters.
-While NOMAD scans, the **Depth** tooltip shows a missing parameter, or that ArduPilot avoidance uses the data.
+While NOMAD scans, the **Depth** tooltip shows a missing or wrong parameter and points to the fly follow preflight.
+Otherwise it shows that ArduPilot avoidance uses the data.
 NOMAD sends the data only while the video runs with **Depth** on.
 
 ArduCopter applies this simple avoidance in LOITER (pilot sticks) and to GUIDED velocity setpoints.

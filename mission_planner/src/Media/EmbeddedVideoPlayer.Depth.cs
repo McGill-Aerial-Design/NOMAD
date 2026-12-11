@@ -309,8 +309,9 @@ namespace NOMAD.MissionPlanner
             {
                 // Read-only: NOMAD never writes these parameters.
                 string avoidance = TargetFollowController.AvoidanceRefusal(OutputController.CaptureTarget(_aircraft));
-                depth += "\n" + (avoidance ?? "ArduPilot avoidance uses this scan in Loiter and on Guided velocity " +
-                    "commands. Guided \"Fly to here\" also needs OA_TYPE = 1 and GUID_OPTIONS bit 6 (64).");
+                depth += "\n" + (avoidance != null ? avoidance + " See the Fly follow preflight (the mark beside " +
+                    "Fly follow)." : "ArduPilot avoidance uses this scan in Loiter and on Guided velocity commands. " +
+                    "Guided \"Fly to here\" also needs OA_TYPE = 1 and GUID_OPTIONS bit 6 (64).");
             }
             VideoControls.DepthButton.ToolTip = depth == null ? DepthHelp : depth + "\n\n" + DepthHelp;
             AutomationProperties.SetName(VideoControls.DepthButton, VideoControls.DepthCaption.Text);
