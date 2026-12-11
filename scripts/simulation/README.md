@@ -160,6 +160,10 @@ are per simulation second; product freshness checks remain unchanged.
 below before `-Scene natural`. `-Visible` shows owned windows; `-Preview` adds an
 interactive period excluded from automated evidence. Object runs use 1000 Hz and
 cannot combine with endurance; rendered and last_letter cannot run together.
+`-Fisheye` (or `NOMAD_SIMULATION_FISHEYE=walksnail` / a Gyroflow JSON profile path)
+opts a rendered run into the Walksnail HD Pro kit Kannala-Brandt fisheye lens (~123° H × 67° V),
+warping active 92° cube-face RGB and nearest-neighbour semantic renders in Python and recording
+`camera.lens` in `world-manifest.json` for `score_obstacles.py` and `score_airframe.py`.
 
 Each run creates `build/tests/simulation/run-<id>` with source/binary identity,
 configuration, clocks, results and logs. Review case success, preservation checks

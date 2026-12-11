@@ -68,7 +68,16 @@ def main():
     parser.add_argument("--horizontal-fov", type=int, default=90)
     # Obstacle evaluation: labelled trunks around the fixed aircraft (needs --airframe-pose and the natural scene).
     parser.add_argument("--obstacles", action="store_true")
+    parser.add_argument("--fisheye", default=None)
     args = parser.parse_args()
+    fisheye_spec = args.fisheye if args.fisheye is not None else os.environ.get("NOMAD_SIMULATION_FISHEYE")
+    if fisheye_spec:
+        # The lens tools need numpy; pinhole runs do not import them.
+        from fisheye import parse_spec
+
+        fisheye_spec = parse_spec(fisheye_spec)
+    if fisheye_spec and not args.rendered:
+        raise ValueError("Fisheye requires rendered Gazebo")
     if args.object_motion and (
         not args.rendered or args.occlusion or args.endurance_seconds or args.scene == "photo-board"
     ):
@@ -140,6 +149,7 @@ def main():
     }
     process = None
     renderer = None
+    fisheye_bridge = None
     gui = None
     last_letter = None
     relay = None
@@ -213,6 +223,7 @@ def main():
                     args.airframe_pose,
                     args.obstacles,
                     args.horizontal_fov,
+                    fisheye_spec,
                 )
                 result["physics_hz"] = args.physics_hz
                 environment.update(
@@ -269,6 +280,18 @@ def main():
                     gui_path = args.run / "gui.config"
                     gui_path.write_text(gui_config)
                 render_command.append(str(world))
+                if fisheye_spec:
+                    with (args.run / "fisheye-bridge.log").open("w") as bridge_log:
+                        fisheye_bridge = subprocess.Popen(
+                            [sys.executable, str(Path(__file__).with_name("fisheye.py")), "--bridge", str(args.run)],
+                            cwd=args.run,
+                            env=renderer_environment,
+                            stdout=bridge_log,
+                            stderr=subprocess.STDOUT,
+                            start_new_session=True,
+                        )
+                    result["fisheye"] = fisheye_spec
+                    result["fisheye_bridge_pid"] = fisheye_bridge.pid
                 with (args.run / "gazebo-console.log").open("w") as render_log:
                     renderer = subprocess.Popen(
                         render_command,
@@ -294,6 +317,8 @@ def main():
                             not list((args.run / "frames").glob("*.json")) and time.monotonic() < end and not stopping
                         ):
                             check_renderer(renderer, args.run)
+                            if fisheye_bridge is not None and fisheye_bridge.poll() is not None:
+                                raise RuntimeError("Owned fisheye bridge exited during startup")
                             time.sleep(0.1)
                         if not list((args.run / "frames").glob("*.json")):
                             raise TimeoutError("Rendered camera capture not ready")
@@ -333,6 +358,8 @@ def main():
             while process.poll() is None and time.monotonic() < end and not stopping:
                 if renderer is not None:
                     check_renderer(renderer, args.run)
+                if fisheye_bridge is not None and fisheye_bridge.poll() is not None:
+                    raise RuntimeError("Owned fisheye bridge exited during the case")
                 if relay is not None and relay.stats.get("error"):
                     raise RuntimeError("RTP relay failed: " + relay.stats["error"])
                 if gui is not None and gui.poll() is not None:
@@ -343,6 +370,8 @@ def main():
                     groups = {process.pid}
                     if renderer is not None:
                         groups.add(renderer.pid)
+                    if fisheye_bridge is not None:
+                        groups.add(fisheye_bridge.pid)
                     if gui is not None:
                         groups.add(gui.pid)
                     if last_letter is not None:
@@ -358,6 +387,7 @@ def main():
         for owner, key in (
             (process, "owned_process_exited"),
             (gui, "gui_exited"),
+            (fisheye_bridge, "fisheye_bridge_exited"),
             (renderer, "renderer_exited"),
             (last_letter, "last_letter_exited"),
         ):

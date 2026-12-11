@@ -67,6 +67,7 @@ def create(
     airframe_pose=None,
     obstacles=False,
     horizontal_fov=90,
+    fisheye=None,
 ):
     if type(physics_hz) is not int or physics_hz not in (400, 1000):
         raise ValueError("physics_hz must be 400 or 1000")
@@ -297,6 +298,12 @@ def create(
         body = ET.parse(body_path)
         disable_gravity(body.getroot())
         body.write(body_path, encoding="utf-8", xml_declaration=True)
+    lens_info = None
+    if fisheye:
+        from fisheye import configure_camera_sdf
+
+        lens_info = configure_camera_sdf(camera.getroot(), fisheye)
+        camera.write(camera_path, encoding="utf-8", xml_declaration=True)
     path = run / "world.sdf"
     ET.ElementTree(world).write(path, encoding="utf-8", xml_declaration=True)
     files = [path, *sorted(file for file in models.rglob("*") if file.is_file()), run / "ground.png"]
@@ -338,6 +345,7 @@ def create(
                     "hz": float(sensor.findtext("update_rate")),
                     "encoder_kbps": encoder_kbps,
                     "use_cuda": bool(object_motion) and not cpu_only,
+                    **({"lens": lens_info} if lens_info is not None else {}),
                 },
                 "body_fixed": not bool(object_motion),
                 "airframe": {"pose": list(airframe_pose), "label": AIRFRAME_LABEL} if airframe_pose else None,

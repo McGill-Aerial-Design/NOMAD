@@ -17,9 +17,13 @@ import json
 import math
 from pathlib import Path
 
-import cv2
 import numpy as np
-from score_airframe import angle, cell_fractions, moving_near, nomad_axes, percentiles, rotate, truth_axes
+from score_airframe import angle, cell_fractions, cell_rays, moving_near, nomad_axes, percentiles, truth_axes
+
+try:
+    import cv2
+except (ImportError, OSError):
+    cv2 = None
 
 RANGE_M, BELOW_M, ABOVE_M = 40, 3, 10
 MARGIN_M, RANGE_MARGIN_M = 0.5, 2
@@ -31,18 +35,7 @@ def rate(part, whole):
     return round(part / whole, 3) if whole else None
 
 
-def cell_rays(quaternion, width, height, hfov, columns, rows):
-    """Unit-free ENU ray per cell centre; Gazebo camera looks along +X with +Y left and +Z up."""
-    focal = width / (2 * math.tan(hfov / 2))
-    rays = []
-    for index in range(columns * rows):
-        u = (index % columns + 0.5) * width / columns
-        v = (index // columns + 0.5) * height / rows
-        rays.append(rotate(quaternion, (1, -(u - width / 2) / focal, -(v - height / 2) / focal)))
-    return rays
-
-
-def classify(labels, record, capture, items, airframe_label, ignore_label):
+def classify(labels, record, capture, items, airframe_label, ignore_label, lens=None):
     """Per cell: ('hit', label, horizontal metres), ('clear',) or ('ignore',); plus the airframe cells."""
     columns, rows = record["columns"], record["rows"]
     height, width = labels.shape
@@ -53,10 +46,14 @@ def classify(labels, record, capture, items, airframe_label, ignore_label):
     airframe = fraction(labels == airframe_label)
     other = fraction((labels == airframe_label) | (labels == ignore_label))
     trunks = {item["label"]: fraction(labels == item["label"]) for item in items}
-    rays = cell_rays(capture["quaternion"], width, height, capture["hfov_radians"], columns, rows)
+    active_lens = capture.get("lens") if lens is None else lens
+    rays = cell_rays(capture["quaternion"], width, height, capture["hfov_radians"], columns, rows, lens=active_lens)
     east, north = capture["position"][0], capture["position"][1]
     classes = []
     for index, ray in enumerate(rays):
+        if ray is None:
+            classes.append(("ignore",))
+            continue
         stamp = index % columns * width / columns < STAMP_PX and index // columns * height / rows < STAMP_PX
         best = max(items, key=lambda item: trunks[item["label"]][index])
         covered = sum(trunks[item["label"]][index] for item in items)
@@ -114,6 +111,7 @@ def score(run):
     run = Path(run)
     manifest = json.loads((run / "world-manifest.json").read_text())
     plan, airframe = manifest["obstacles"], manifest["airframe"]
+    lens = manifest.get("camera", {}).get("lens")
     items, known = plan["items"], plan["items"] + plan["ignored"]
     # Gazebo yaw turns +X (east) toward +Y (north): NED heading = 90 - yaw.
     heading = 90 - math.degrees(airframe["pose"][5])
@@ -163,7 +161,9 @@ def score(run):
         pose["scans"] += 1
         pose["age_seconds"].append(row["age_seconds"])
         labels = cv2.imread(str(run / "frames" / capture["mask"]), cv2.IMREAD_GRAYSCALE)
-        classes, airframe_cells = classify(labels, row, capture, items, airframe["label"], plan["ignore_label"])
+        classes, airframe_cells = classify(
+            labels, row, capture, items, airframe["label"], plan["ignore_label"], lens=capture.get("lens", lens)
+        )
         wanted = {}
         for cell in classes:
             if cell[0] == "hit":
@@ -194,6 +194,8 @@ def score(run):
         pose["scans_with_fp"] += false_here > 0
         sector_scores(row["distances_cm"], east, north, heading, wanted, known, pose["sectors"])
     report = {"run": run.name, "scans": len(rows), "unmatched": unmatched, "poses": {}}
+    if lens is not None:
+        report["lens"] = lens
     total = {
         "must_hit": 0,
         "tp": 0,
@@ -325,6 +327,15 @@ def self_check():
     assert scores["height_m"]["max"] == 0.2, scores
     on_surface = autopilot_scores([line(0, east)], items, items, [0, 0, 4])["surface_error_m"]["max"]
     assert on_surface < 1e-6, on_surface
+    # Fisheye lens classification uses Kannala-Brandt rays when lens metadata is present.
+    from fisheye import load_lens
+
+    lens = load_lens("walksnail", 160, 90)
+    fe_capture = {"quaternion": (1, 0, 0, 0), "position": (0, 0, 4), "hfov_radians": lens["hfov_radians"], "lens": lens}
+    fe_labels = np.full((90, 160), 51, np.uint8)
+    fe_classes, _ = classify(fe_labels, {"columns": 16, "rows": 9}, fe_capture, items, 50, 40)
+    assert fe_classes[4 * 16 + 7][0] == "hit" and abs(fe_classes[4 * 16 + 7][2] - 9.5) < 1e-9, fe_classes[4 * 16 + 7]
+    assert fe_classes[8 * 16 + 7] == ("ignore",), fe_classes[8 * 16 + 7]
     print("score_obstacles self-check passed")
 
 

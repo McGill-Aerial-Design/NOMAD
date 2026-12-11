@@ -15,9 +15,13 @@ import json
 import math
 from pathlib import Path
 
-import cv2
 import numpy as np
 from analyze_rendered import rotate
+
+try:
+    import cv2
+except (ImportError, OSError):
+    cv2 = None
 
 MOVING_DEG_S = 2.0
 # Profile tracking rate over the simulated gimbal rate (NativeFixture 20 deg/s, NomadTestSystem 30 deg/s), and the
@@ -65,9 +69,40 @@ def angle(a, b):
     return math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(a, b) / np.linalg.norm(a) / np.linalg.norm(b))))))
 
 
+def cell_rays(quaternion, width, height, hfov, columns, rows, lens=None):
+    """Unit-free ENU ray per cell centre; Gazebo camera looks along +X with +Y left and +Z up."""
+    if lens is not None:
+        from fisheye import pixel_ray
+
+        rays = []
+        for index in range(columns * rows):
+            u = (index % columns + 0.5) * width / columns
+            v = (index // columns + 0.5) * height / rows
+            local = pixel_ray(u, v, lens, width, height)
+            rays.append(rotate(quaternion, local) if local is not None else None)
+        return rays
+    focal = width / (2 * math.tan(hfov / 2))
+    rays = []
+    for index in range(columns * rows):
+        u = (index % columns + 0.5) * width / columns
+        v = (index // columns + 0.5) * height / rows
+        rays.append(rotate(quaternion, (1, -(u - width / 2) / focal, -(v - height / 2) / focal)))
+    return rays
+
+
 def cell_fractions(mask, columns, rows):
     """Airframe pixel fraction per cell, row-major."""
-    return cv2.resize(mask.astype(np.float32), (columns, rows), interpolation=cv2.INTER_AREA).reshape(-1)
+    if cv2 is not None:
+        return cv2.resize(mask.astype(np.float32), (columns, rows), interpolation=cv2.INTER_AREA).reshape(-1)
+    height, width = mask.shape
+    if height % rows == 0 and width % columns == 0:
+        return (
+            mask.astype(np.float32)
+            .reshape(rows, height // rows, columns, width // columns)
+            .mean(axis=(1, 3))
+            .reshape(-1)
+        )
+    raise ImportError("OpenCV (cv2) is required when image dimensions are not integer multiples of the grid")
 
 
 def mask_scores(hidden, fractions):
@@ -110,7 +145,9 @@ def percentiles(values):
 
 def score(run):
     run = Path(run)
-    label = json.loads((run / "world-manifest.json").read_text())["airframe"]["label"]
+    manifest = json.loads((run / "world-manifest.json").read_text())
+    label = manifest["airframe"]["label"]
+    lens = manifest.get("camera", {}).get("lens")
     rows = [json.loads(line) for line in (run / "airframe-frames.jsonl").read_text().splitlines() if line]
     stages = {}
     unmatched = 0
@@ -174,6 +211,8 @@ def score(run):
         "slow_simulated_seconds": sorted(slow),
         "stages": {},
     }
+    if lens is not None:
+        report["lens"] = lens
     for name, stage in stages.items():
         report["stages"][name] = {
             "frames": stage["frames"],
@@ -214,6 +253,15 @@ def self_check():
     assert abs(scores["false_area"] - 0.25) < 1e-9
     # Real time for seconds 0 and 2; second 1 takes 3 s of real time (factor 1/3).
     assert slow_seconds([(0.0, 10.0), (1.0, 11.0), (2.0, 14.0), (3.0, 15.0)]) == {1}
+    # Pinhole and fisheye cell rays: pinhole matches tan(hfov/2), fisheye matches Kannala-Brandt projection.
+    pinhole = cell_rays((1, 0, 0, 0), 640, 480, math.pi / 2, 16, 12)
+    assert math.dist(pinhole[0], (1.0, 300.0 / 320.0, 220.0 / 320.0)) < 1e-12
+    from fisheye import load_lens, project_ray
+
+    lens = load_lens("walksnail", 640)
+    fisheye_rays = cell_rays((1, 0, 0, 0), 640, 360, lens["hfov_radians"], 16, 9, lens=lens)
+    u, v = project_ray(fisheye_rays[4 * 16 + 12], lens)
+    assert abs(u - 12.5 * 40) < 1e-6 and abs(v - 4.5 * 40) < 1e-6, (u, v)
     print("score_airframe self-check passed")
 
 
