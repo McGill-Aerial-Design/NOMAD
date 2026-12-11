@@ -132,7 +132,7 @@ def obstacles(link, north_now: float, obstacle: bool) -> None:
     )
 
 
-def velocity(link, north: float, east: float) -> None:
+def velocity(link, north: float, east: float, yaw_degrees: float = 0.0) -> None:
     link.mav.set_position_target_local_ned_send(
         0,
         link.target_system,
@@ -148,7 +148,7 @@ def velocity(link, north: float, east: float) -> None:
         0,
         0,
         0,
-        0,
+        math.radians(yaw_degrees),
         0,
     )
 

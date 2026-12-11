@@ -8,14 +8,14 @@ using Newtonsoft.Json.Linq;
 
 namespace NOMAD.MissionPlanner
 {
-    // A NOMAD-planned go-to, flown by ArduCopter SITL through scripts/simulation/follow_planner_sitl.py --driver.
-    // It is FlyFollowBench (tests/video/VideoLifetimeTests.PlannerBench.cs) with a static goal from a corridor file
-    // that follow_avoidance_sitl.py --corridor-dir wrote: the same synthetic camera (90 degrees facing the goal, 4 Hz,
-    // 40 m, 1-degree rays, exact depth, 0.3 s late) feeds the real ObstacleMemory, and the real PathPlanner and stop
-    // rule set each 10 Hz velocity. The command before the planner is TargetFollowLaw.TryVelocity with standoff 0
-    // (gain 0.5, speed cap): TargetFollow.cs needs MAVLink and OutputController, and TryVelocity refuses a standoff
-    // under 5 m. The camera faces the goal, so TargetFollowLaw.LimitToView leaves that command unchanged.
-    // Usage: GotoDriver <corridor.json> <GUID_TIMEOUT s> <speed m/s>. Protocol: SitlAircraft in PlannerBench.cs.
+    // NOMAD fly to here, flown by ArduCopter SITL through scripts/simulation/follow_planner_sitl.py --driver, to the
+    // static goal of a corridor file that follow_avoidance_sitl.py --corridor-dir wrote. A synthetic camera (90
+    // degrees along the SITL heading, 4 Hz, 40 m, 1-degree rays, exact depth, 0.3 s late) feeds the real
+    // ObstacleMemory. Each 10 Hz command is PlannedGoToController's: the real PlannedGoToLaw (yaw first, gain 0.5,
+    // speed cap, arrival), the view limit, the real PathPlanner and stop rule, and the rate-limited yaw to the course.
+    // LimitToView and NextYaw are copied from TargetFollowLaw: TargetFollow.cs needs MAVLink and OutputController.
+    // Usage: GotoDriver <corridor.json> <GUID_TIMEOUT s> <speed m/s>. Protocol: SitlAircraft in PlannerBench.cs, with
+    // a yaw (degrees) after CMD and the SITL heading (degrees) after STATE.
     internal static class GotoDriver
     {
         private const double Step = .05, Command = .1, Scan = .25, Latency = .3, View = 90, Timeout = 150;
@@ -28,18 +28,17 @@ namespace NOMAD.MissionPlanner
             double speed = double.Parse(args[2], CultureInfo.InvariantCulture);
             var trees = corridor["trees"].Concat(corridor["walls"]).Select(t => t.ToObject<double[]>()).ToList();
             double goalNorth = (double)corridor["goal"][0], goalEast = (double)corridor["goal"][1];
-            double reach = (double)corridor["reach_m"];
             var sent = new List<(double Seconds, double North, double East)> { (double.NegativeInfinity, 0, 0) };
             var pending = new Queue<(double Due, GroundCameraEstimate Camera, DepthObstacleScan Scan)>();
             var map = new ObstacleMemory();
             var epoch = new object();
-            double north = 0, east = 0, vn = 0, ve = 0, cn = 0, ce = 0, seenNorth = 0, seenEast = 0;
-            double nextCommand = 0, nextScan = 0, time = 0, halfView = View / 2 - 5;
-            bool reached = false;
+            double north = 0, east = 0, vn = 0, ve = 0, cn = 0, ce = 0, seenNorth = 0, seenEast = 0, heading = 0;
+            double nextCommand = Step, nextScan = Step, time = 0, halfView = View / 2 - 5, yaw = double.NaN;
+            double yawRate = Math.Min(30, .7 * new VideoInputProfile().TrackingMaxRateDegSec);
+            bool reached = false, first = true;
             for (; time < Timeout; time += Step)
             {
-                double gn = goalNorth - north, ge = goalEast - east, range = Math.Sqrt(gn * gn + ge * ge);
-                double heading = Math.Atan2(ge, gn) * Degrees; // the camera faces the goal
+                double gn = goalNorth - north, ge = goalEast - east;
                 LatLon(north, east, out double latitude, out double longitude);
                 if (time >= nextScan)
                 {
@@ -57,34 +56,68 @@ namespace NOMAD.MissionPlanner
                 if (time >= nextCommand)
                 {
                     nextCommand += Command;
-                    if (range <= reach) { reached = true; break; }
-                    double closing = Math.Min(speed, .5 * range);
-                    cn = closing * gn / range; ce = closing * ge / range;
+                    var phase = PlannedGoToLaw.Step(gn, ge, heading, halfView, speed, .5, out cn, out ce,
+                        out double bearing);
+                    if (phase == GoToPhase.Arrived)
+                    { Console.WriteLine("SITL> CMD 0 0 " + Text(first ? heading : yaw)); reached = true; break; }
                     var near = map.Near(east, north, 10, PathPlanner.RadiusMeters + PathPlanner.ComfortMeters,
                         DepthObstacles.BelowClearanceMeters, time);
                     var motion = new AircraftMotion(vn, ve, (vn - seenNorth) / Command, (ve - seenEast) / Command,
                         sent.Where(command => time - command.Seconds < 1).Select(command =>
                             new[] { time - command.Seconds, command.North, command.East }).ToList(), hold, 0);
                     seenNorth = vn; seenEast = ve;
-                    PathPlanner.Plan(cn, ce, gn, ge, motion, near, heading, halfView, out cn, out ce, out _);
+                    if (phase == GoToPhase.Fly)
+                    {
+                        LimitToView(cn, ce, heading, halfView, out cn, out ce);
+                        PathPlanner.Plan(cn, ce, gn, ge, motion, near, heading, halfView, out cn, out ce, out _);
+                    }
+                    else { cn = ce = 0; }
+                    // The camera is fixed forward: the aircraft yaw is the camera course.
+                    yaw = NextYaw(first ? heading : yaw, PlannedGoToLaw.Course(cn, ce, bearing), Command, yawRate);
+                    first = false;
                     sent.Add((time, cn, ce));
                     setpoint = new[] { cn, ce };
                 }
                 if (setpoint != null)
                 {
-                    Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "SITL> CMD {0:R} {1:R}", cn, ce));
+                    Console.WriteLine("SITL> CMD " + Text(cn) + " " + Text(ce) + " " + Text(yaw));
                 }
                 Console.WriteLine("SITL> STEP");
                 string[] state = (Console.ReadLine() ?? "").Split(' ');
-                if (state.Length != 5 || state[0] != "STATE") { Console.WriteLine("SITL> FAIL no STATE"); return 1; }
+                if (state.Length != 6 || state[0] != "STATE") { Console.WriteLine("SITL> FAIL no STATE"); return 1; }
                 north = double.Parse(state[1], CultureInfo.InvariantCulture);
                 east = double.Parse(state[2], CultureInfo.InvariantCulture);
                 vn = double.Parse(state[3], CultureInfo.InvariantCulture);
                 ve = double.Parse(state[4], CultureInfo.InvariantCulture);
+                heading = double.Parse(state[5], CultureInfo.InvariantCulture);
             }
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "SITL> RESULT reached {0} seconds {1:0.0}",
                 reached ? 1 : 0, time));
             return 0;
+        }
+
+        private static string Text(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+
+        // TargetFollowLaw.NextYaw: a 5-degree deadband, then at most rate * seconds toward the bearing.
+        private static double NextYaw(double previous, double bearing, double seconds, double rate)
+        {
+            double error = GroundProjection.Wrap(bearing - previous);
+            if (Math.Abs(error) <= 5) { return previous; }
+            double step = rate * Math.Max(0, Math.Min(.5, seconds));
+            return GroundProjection.Wrap(previous + Math.Max(-step, Math.Min(step, error)));
+        }
+
+        // TargetFollowLaw.LimitToView: velocity outside the view cone is cut; a backward command is a hold.
+        private static void LimitToView(double north, double east, double heading, double halfAngle,
+            out double limitedNorth, out double limitedEast)
+        {
+            limitedNorth = limitedEast = 0;
+            double angle = heading / Degrees, along = north * Math.Cos(angle) + east * Math.Sin(angle);
+            if (along <= 0) { return; }
+            double cross = -north * Math.Sin(angle) + east * Math.Cos(angle), limit = along * Math.Tan(halfAngle / Degrees);
+            cross = Math.Max(-limit, Math.Min(limit, cross));
+            limitedNorth = along * Math.Cos(angle) - cross * Math.Sin(angle);
+            limitedEast = along * Math.Sin(angle) + cross * Math.Cos(angle);
         }
 
         private static void LatLon(double north, double east, out double latitude, out double longitude)

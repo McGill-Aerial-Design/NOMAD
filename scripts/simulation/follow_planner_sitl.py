@@ -16,6 +16,10 @@ Build the harness first: pixi run test-plugin-video -Filter "path planner on Ard
 --driver "dotnet GotoDriver.dll" flies a go-to on Linux or Windows instead (mission_planner/tests/goto): it reads the
 --case corridor that follow_avoidance_sitl.py --corridor-dir wrote and flies to its goal at --speed. Each go-to run
 reports the forest metrics of follow_avoidance_sitl.py and appends them to --results as one JSON line.
+The driver flies PlannedGoToLaw (NOMAD fly to here): CMD carries a yaw and STATE the SITL heading, which the
+driver's camera follows. --face DEG yaws the copter in place first (180: the goal starts behind it).
+--plugin-points sends ArduPilot the plugin-rule points of the camera view, 0.3 s late (PluginFeed), so its simple
+avoidance acts; --param NAME=VALUE (for example AVOID_MARGIN=2) sets ArduPilot parameters. --variant names the rows.
 """
 
 import argparse
@@ -87,16 +91,23 @@ def fly(
     corridor_dir: Path = None,
     speed: float = 3.0,
     results: Path = None,
+    params: dict = None,
+    face: float = None,
+    plugin_points: bool = False,
+    variant: str = "nomad",
 ) -> str:
     h.INSTANCE = instance  # each run is its own process, so the module global is its own
     work = Path(tempfile.mkdtemp(prefix="nomad-planner-"))
-    process = h.start(sitl, work, {"GUID_TIMEOUT": hold})
+    params = {"GUID_TIMEOUT": hold, **(params or {})}
+    process = h.start(sitl, work, params)
     harness = None
     try:
         link = h.connect()
-        h.check_params(link, {"GUID_TIMEOUT": hold})
+        h.check_params(link, params)
         h.takeoff(link)
         link.mav.command_long_send(link.target_system, link.target_component, 511, 0, 32, 20000, 0, 0, 0, 0, 0)
+        if face is not None:
+            turn(link, face)
         origin = newest(link)
         environment = dict(
             os.environ,
@@ -106,9 +117,11 @@ def fly(
             NOMAD_SITL_STALL="" if stall is None else repr(stall),
         )
         track, command = None, [str(EXE), str(MISSION_PLANNER), "--filter", "path planner on ArduCopter SITL"]
+        feed, pending = None, []
         if driver:
             trees, goal, fence = h.corridor(case, seed, corridor_dir)
             track = Track(trees + fence)
+            feed = h.PluginFeed(trees + fence, 90, 4) if plugin_points else None
             command = shlex.split(driver) + [str(corridor_dir / f"{case}-seed{seed}.json"), repr(hold), repr(speed)]
         started = time.monotonic()
         harness = subprocess.Popen(
@@ -123,15 +136,21 @@ def fly(
         for line in harness.stdout:
             words = line.split()
             if line.startswith("SITL> CMD"):
-                h.velocity(link, float(words[2]), float(words[3]))
+                h.velocity(link, float(words[2]), float(words[3]), float(words[4]) if len(words) > 4 else 0.0)
             elif line.startswith("SITL> STEP"):
                 tick += STEP
                 time.sleep(max(0.0, tick - time.monotonic()))
-                h.obstacles(link, 0, False)
                 p = newest(link)
+                attitude = link.messages.get("ATTITUDE")
+                yaw = attitude.yaw if attitude else 0.0
+                if feed and attitude:
+                    send_points(link, feed, pending, p.x - origin.x, p.y - origin.y, attitude)
+                else:
+                    h.obstacles(link, 0, False)
                 if track:
                     track.add(time.monotonic(), p.x - origin.x, p.y - origin.y, p.vx, p.vy)
-                harness.stdin.write(f"STATE {p.x - origin.x!r} {p.y - origin.y!r} {p.vx!r} {p.vy!r}\n")
+                heading = f" {math.degrees(yaw)!r}" if driver else ""
+                harness.stdin.write(f"STATE {p.x - origin.x!r} {p.y - origin.y!r} {p.vx!r} {p.vy!r}{heading}\n")
                 harness.stdin.flush()
             elif line.startswith("SITL> RESULT"):
                 result = line[len("SITL> RESULT ") :].strip()
@@ -142,7 +161,8 @@ def fly(
             reached = track.last is not None and math.dist(track.last, (goal, 0.0)) < 3
             clearance = max(track.clearance, h.VEHICLE_RADIUS)
             oracle = h.oracle_length(track.trees, (0.0, 0.0), (goal, 0.0), clearance) if reached else None
-            record = {"scenario": case, "seed": seed, "feed": "nomad-planner", "variant": "nomad", "speed": speed}
+            record = {"scenario": case, "seed": seed, "feed": "nomad-planner", "variant": variant, "speed": speed}
+            record |= {"params": params, "face": face, "plugin_points": plugin_points}
             record |= {"hold_s": hold, "reached": reached, "seconds": time.monotonic() - started}
             record |= {"clearance_m": track.clearance, "collisions": track.collisions, "path_m": track.length}
             record |= {"oracle_m": oracle, "path_over_oracle": track.length / oracle if oracle else None}
@@ -162,6 +182,39 @@ def fly(
         shutil.rmtree(work, ignore_errors=True)
 
 
+def turn(link, degrees: float) -> None:
+    """Yaw in place to a heading with zero-velocity GUIDED setpoints, and hold it 2 s."""
+    deadline, steady = time.monotonic() + 60, None
+    while time.monotonic() < deadline:
+        h.velocity(link, 0, 0, degrees)
+        h.obstacles(link, 0, False)
+        newest(link)
+        attitude = link.messages.get("ATTITUDE")
+        if attitude and abs((math.degrees(attitude.yaw) - degrees + 180) % 360 - 180) < 3:
+            steady = steady or time.monotonic()
+            if time.monotonic() - steady > 2:
+                return
+        else:
+            steady = None
+        time.sleep(0.1)
+    raise RuntimeError(f"copter did not hold heading {degrees} deg")
+
+
+def send_points(link, feed, pending: list, north: float, east: float, attitude) -> None:
+    """The plugin-rule points of the camera view as one OBSTACLE_DISTANCE_3D batch, 0.3 s late (forest_goto)."""
+    now = time.monotonic()
+    feed.scan(now, north, east, attitude.yaw)
+    level = feed.points(now, north, east, attitude.yaw)
+    pending.append((now, [h.body(ahead, side, attitude.roll, attitude.pitch) for ahead, side in level]))
+    while len(pending) > 1 and now - pending[1][0] >= 0.3:
+        pending.pop(0)
+    batch = int(now * 1000) % 2**32 + 1
+    for forward, right, down in pending[0][1] or [(0, 0, 0)]:
+        link.mav.obstacle_distance_3d_send(
+            batch, 4, h.mavutil.mavlink.MAV_FRAME_BODY_FRD, 65535, forward, right, down, 1.0, 40.0
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sitl", type=Path, required=True, help="folder with ArduCopter.exe and default_params")
@@ -176,7 +229,12 @@ def main() -> int:
     parser.add_argument("--corridor-dir", type=Path, help="corridor JSON files (follow_avoidance_sitl.py)")
     parser.add_argument("--speed", type=float, default=3.0, help="go-to speed cap, m/s (BendyRuler runs use WP_SPD 3)")
     parser.add_argument("--results", type=Path, help="append each go-to result as a JSON line")
+    parser.add_argument("--param", action="append", default=[], metavar="NAME=VALUE", help="ArduPilot parameter")
+    parser.add_argument("--face", type=float, help="yaw in place to this heading before the go-to (degrees)")
+    parser.add_argument("--plugin-points", action="store_true", help="send ArduPilot the plugin-rule points")
+    parser.add_argument("--variant", default="nomad", help="variant name in --results")
     args = parser.parse_args()
+    params = {name: float(value) for name, value in (item.split("=", 1) for item in args.param)}
     first, last = (int(value) for value in args.seeds.split("-"))
     seeds = list(range(first, last + 1))
 
@@ -196,6 +254,10 @@ def main() -> int:
                 args.corridor_dir,
                 args.speed,
                 args.results,
+                params,
+                args.face,
+                args.plugin_points,
+                args.variant,
             )
             for index, seed in enumerate(seeds)
         ]
