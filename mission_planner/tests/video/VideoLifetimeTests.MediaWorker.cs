@@ -458,9 +458,11 @@ internal static partial class VideoLifetimeTests
                             "Held tracking selection was refused"); }
                     }
                     string operation = stage == "model load" ? "detector" : stage == "tracker load" ? "tracker" : stage;
+                    // Only reaching the held call matters here, not its speed: a fresh below-normal worker on a
+                    // loaded host took over 7 s. The 30 s deadline still fails a call that never arrives.
                     if (stage != "dispose")
                     { WaitMedia(() => (MediaWorkerHost.FixtureStats().Text ?? "").Split(',').Contains("held " + operation),
-                        "native entry for held " + stage); }
+                        "native entry for held " + stage, 30000); }
                     if (stage == "dispose") { WaitMedia(() => session.State == VideoState.Streaming, "capture before disposal"); }
                     var timer = Stopwatch.StartNew();
                     session.Stop();
