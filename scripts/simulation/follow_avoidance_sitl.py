@@ -23,6 +23,10 @@ It sends the exact message shapes TargetFollowController sends (GUIDED velocity 
 forest reports reach, time, closest trunk clearance, collisions and path length; --seeds, --latency-ms set the case.
 --camera makes forest send only what the camera view confirmed (CameraView), not true sectors in every direction.
 --points makes forest send OBSTACLE_DISTANCE_3D points (the nearest surface point of each trunk), not 5-degree sectors.
+--plugin-points sends points by the plugin's rule (PluginFeed); with --camera only what the camera view confirmed.
+forest also reports path over the oracle (the shortest path with the same clearance), stops and reversals.
+--corridor-dir reads each case and seed's corridor from JSON there, or writes it, so other tools fly the same one.
+--results appends each run's result as one JSON line.
 blind-turn reports the same; --hfov and --scan-hz set the camera view, --trunk-m the trunk distance.
 --param NAME=VALUE adds a parameter to every case; the case fails when ArduPilot does not report that value back.
 
@@ -31,6 +35,8 @@ Usage: python scripts/simulation/follow_avoidance_sitl.py --sitl "%USERPROFILE%/
 
 import argparse
 import collections
+import heapq
+import json
 import math
 import shutil
 import subprocess
@@ -39,6 +45,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import numpy as np
 from pymavlink import mavutil
 from wildlife import forest  # the same corridor as the Gazebo forest scene
 
@@ -282,6 +289,74 @@ def walls() -> list:
     return sides + [(-15.0, float(east), 0.5) for east in range(-16, 17)]
 
 
+def oracle_length(trees: list, start: tuple, goal: tuple, clearance: float, reach: float = 3.0) -> float:
+    """Shortest path from start to within reach of goal that keeps clearance from every trunk surface: 8-connected
+    A* on a 0.25 m grid over the true trunks, then string-pulled (VideoLifetimeTests.OracleLength). No planner can
+    be shorter. None when no such path exists inside 40 m east or west."""
+    cell, min_north, min_east = 0.25, min(start[0], goal[0]) - 15, -40.0
+    rows, columns = int((max(start[0], goal[0]) + 5 - min_north) / cell) + 1, int(80 / cell) + 1
+    free = bytearray(b"\x01") * (rows * columns)
+    for north, east, radius in trees:
+        limit = radius + clearance
+        for row in range(
+            max(0, int((north - limit - min_north) / cell)), min(rows, int((north + limit - min_north) / cell) + 2)
+        ):
+            for column in range(
+                max(0, int((east - limit - min_east) / cell)), min(columns, int((east + limit - min_east) / cell) + 2)
+            ):
+                if (min_north + row * cell - north) ** 2 + (min_east + column * cell - east) ** 2 < limit**2:
+                    free[row * columns + column] = 0
+
+    def at(index: int) -> tuple:
+        return min_north + index // columns * cell, min_east + index % columns * cell
+
+    def remaining(index: int) -> float:
+        north, east = at(index)
+        return max(0.0, math.hypot(goal[0] - north, goal[1] - east) - reach)
+
+    first = round((start[0] - min_north) / cell) * columns + round((start[1] - min_east) / cell)
+    if not free[first]:
+        return None
+    cost, parent, queue, last = {first: 0.0}, {first: first}, [(remaining(first), 0.0, first)], None
+    while queue:
+        _, spent, index = heapq.heappop(queue)
+        if spent > cost[index]:
+            continue
+        if remaining(index) == 0:
+            last = index
+            break
+        row, column = divmod(index, columns)
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                r, c = row + dr, column + dc
+                if (dr or dc) and 0 <= r < rows and 0 <= c < columns and free[r * columns + c]:
+                    step, following = spent + cell * math.hypot(dr, dc), r * columns + c
+                    if step < cost.get(following, math.inf):
+                        cost[following], parent[following] = step, index
+                        heapq.heappush(queue, (step + remaining(following), step, following))
+    if last is None:
+        return None
+    path = [last]
+    while path[-1] != first:
+        path.append(parent[path[-1]])
+    path.reverse()
+
+    def sight(a: int, b: int) -> bool:
+        (ra, ca), (rb, cb) = divmod(a, columns), divmod(b, columns)
+        steps = int(math.hypot(rb - ra, cb - ca) * 2) + 1
+        return all(
+            free[round(ra + (rb - ra) * s / steps) * columns + round(ca + (cb - ca) * s / steps)]
+            for s in range(steps + 1)
+        )
+
+    length, anchor = 0.0, 0
+    for index in range(1, len(path)):
+        if index == len(path) - 1 or not sight(path[anchor], path[index + 1]):
+            length += math.dist(at(path[anchor]), at(path[index]))
+            anchor = index
+    return length
+
+
 POINT_LIMIT = 60  # nearest trunks per OBSTACLE_DISTANCE_3D batch; ArduPilot queues at most OA_DB_QUEUE_SIZE points
 
 
@@ -291,7 +366,6 @@ def points(trees: list, north: float, east: float, yaw: float, roll: float = 0.0
     ArduPilot rotates each point by the full attitude and BendyRuler measures margins in 3D, so a point sent with
     z = 0 lands below the path while the vehicle pitches forward; the level vector is rotated into the body here.
     """
-    cr, sr, cp, sp = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch)
     found = []
     for tree_north, tree_east, radius in trees:
         dn, de = tree_north - north, tree_east - east
@@ -299,9 +373,86 @@ def points(trees: list, north: float, east: float, yaw: float, roll: float = 0.0
         if distance > 40:
             continue
         bearing, surface = math.atan2(de, dn) - yaw, max(distance - radius, 1)
-        ahead, side = surface * math.cos(bearing), surface * math.sin(bearing)
-        found.append((surface, cp * ahead, cr * side + sr * sp * ahead, -sr * side + cr * sp * ahead))
-    return [point[1:] for point in sorted(found)[:POINT_LIMIT]]
+        found.append((surface, surface * math.cos(bearing), surface * math.sin(bearing)))
+    return [body(ahead, side, roll, pitch) for _, ahead, side in sorted(found)[:POINT_LIMIT]]
+
+
+def body(ahead: float, side: float, roll: float, pitch: float) -> tuple:
+    """A level (forward, right) point as body FRD at the vehicle's height (ObstacleMemory.Body)."""
+    cr, sr, cp, sp = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch)
+    return cp * ahead, cr * side + sr * sp * ahead, -sr * side + cr * sp * ahead
+
+
+class PluginFeed:
+    """The points the plugin sends: ObstacleMemory confirmation and ObstacleMemory.Points, on exact depth.
+
+    Each scan casts 1-degree rays (inside the camera view, or all around without one) to the nearest trunk surface
+    within 40 m. A 1 m cell is confirmed when 3 scans within 2 s hit it or a cell next to it, and is sent for 10 s
+    after its last confirmation at the mean of its hits. Points: the nearest confirmed cell per 5-degree bin (at
+    least 1 m), so at most 72, nearest first, levelled to the vehicle.
+    ponytail: trunks never move, so seen-through clearing and the turn rule are left out.
+    """
+
+    def __init__(self, trees: list, hfov_degrees: float = None, scan_hz: float = 4):
+        self.trees = np.array(trees, dtype=float).reshape(-1, 3)
+        half = (hfov_degrees or 360) / 2
+        self.offsets = np.radians(np.arange(-half, half + (1e-9 if hfov_degrees else 0), 1.0))
+        self.period, self.last, self.scans, self.cells = 1 / scan_hz, None, 0, {}
+
+    def scan(self, now: float, north: float, east: float, yaw: float) -> None:
+        if self.last is not None and now - self.last < self.period:
+            return
+        self.last, self.scans = now, self.scans + 1
+        relative = self.trees[:, :2] - (north, east)
+        near = np.hypot(relative[:, 0], relative[:, 1]) < 41
+        relative, radius = relative[near], self.trees[near, 2]
+        angles = yaw + self.offsets
+        rays = np.stack([np.cos(angles), np.sin(angles)], axis=1)
+        along = rays @ relative.T
+        off2 = (relative**2).sum(axis=1) - along**2
+        inside = (along > 0) & (off2 <= radius**2)
+        ranges = np.where(inside, along - np.sqrt(np.maximum(radius**2 - off2, 0)), np.inf).min(axis=1, initial=np.inf)
+        touched = set()
+        for (ray_north, ray_east), distance in zip(rays, ranges):
+            if distance > 40:
+                continue
+            hit_north, hit_east = north + distance * ray_north, east + distance * ray_east
+            key = (math.floor(hit_east), math.floor(hit_north))
+            cell = self.cells.setdefault(key, {"hits": [], "north": 0.0, "east": 0.0, "points": 0, "confirmed": None})
+            cell["north"], cell["east"], cell["points"] = (
+                cell["north"] + hit_north,
+                cell["east"] + hit_east,
+                cell["points"] + 1,
+            )
+            if key not in touched:
+                touched.add(key)
+                cell["hits"] = (cell["hits"] + [(self.scans, now)])[-6:]
+        for x, y in touched:
+            scans = {
+                scan
+                for dx in (-1, 0, 1)
+                for dy in (-1, 0, 1)
+                for scan, at in self.cells.get((x + dx, y + dy), {"hits": []})["hits"]
+                if now - at <= 2
+            }
+            if len(scans) >= 3:
+                self.cells[(x, y)]["confirmed"] = now
+
+    def points(self, now: float, north: float, east: float, yaw: float) -> list:
+        """Level (forward, right) metres, nearest confirmed cell per 5-degree bin, nearest first."""
+        nearest = {}
+        for cell in self.cells.values():
+            if cell["confirmed"] is None or now - cell["confirmed"] > 10:
+                continue
+            dn, de = cell["north"] / cell["points"] - north, cell["east"] / cell["points"] - east
+            horizontal = math.hypot(dn, de)
+            if horizontal > 40:
+                continue
+            bearing, distance = math.atan2(de, dn) - yaw, max(1.0, horizontal)
+            index = round(math.degrees(bearing) % 360 / 5) % 72
+            if index not in nearest or nearest[index][0] > distance:
+                nearest[index] = (distance, distance * math.cos(bearing), distance * math.sin(bearing))
+        return [point[1:] for point in sorted(nearest.values())]
 
 
 def sectors(trees: list, north: float, east: float, yaw: float) -> list:
@@ -392,9 +543,11 @@ def face(link, heading_degrees: float, view) -> None:
 
 
 def forest_goto(
-    link, trees: list, latency: float, seconds: float, view=None, goal=FOREST_GOAL_NORTH, as_points=False
+    link, trees: list, latency: float, seconds: float, view=None, goal=FOREST_GOAL_NORTH, as_points=False, feed=None
 ) -> dict:
-    """One GUIDED position target past the corridor; sectors or points at 10 Hz (true, or the camera view), late."""
+    """One GUIDED position target past the corridor; sectors or points at 10 Hz (true, the camera view or the plugin
+    feed), late. A stop is a fall under 0.3 m/s after leaving the start; a reversal is a course change over 90 degrees
+    within 2 s while over 0.5 m/s."""
     link.mav.set_position_target_local_ned_send(
         0,
         link.target_system,
@@ -415,13 +568,18 @@ def forest_goto(
     )
     started, pending = time.monotonic(), collections.deque()
     clearance, collisions, length, last, inside, furthest = 99.0, 0, 0.0, None, False, 0.0
+    stops, reversals, moving, courses, start = 0, 0, False, [], None
     while time.monotonic() - started < seconds:
         p = position(link)
         # The latest attitude: position() drops queued ATTITUDE messages, link.messages keeps the newest.
         attitude = link.messages.get("ATTITUDE")
         yaw = attitude.yaw if attitude else 0.0
-        visible = view.seen(time.monotonic(), p.x, p.y, yaw) if view else trees
-        if as_points:
+        visible = view.seen(time.monotonic(), p.x, p.y, yaw) if view and not feed else trees
+        if feed:
+            feed.scan(time.monotonic(), p.x, p.y, yaw)
+            level = feed.points(time.monotonic(), p.x, p.y, yaw)
+            report = [body(ahead, side, attitude.roll, attitude.pitch) for ahead, side in level] if attitude else []
+        elif as_points:
             report = points(visible, p.x, p.y, yaw, attitude.roll, attitude.pitch) if attitude else []
         else:
             report = sectors(visible, p.x, p.y, yaw)
@@ -440,6 +598,16 @@ def forest_goto(
             link.mav.obstacle_distance_send(
                 int(time.time() * 1e6), 4, pending[0][1], 5, 100, 4000, 0, 0, mavutil.mavlink.MAV_FRAME_BODY_FRD
             )
+        now, speed, start = time.monotonic(), math.hypot(p.vx, p.vy), start or (p.x, p.y)
+        if math.dist(start, (p.x, p.y)) > 2:
+            stops += moving and speed < 0.3
+            moving = speed >= 0.3
+        if speed > 0.5:
+            course = math.atan2(p.vy, p.vx)
+            courses = [(at, c) for at, c in courses if now - at <= 2]
+            if any(abs((course - c + math.pi) % (2 * math.pi) - math.pi) > math.pi / 2 for _, c in courses):
+                reversals, courses = reversals + 1, []
+            courses.append((now, course))
         nearest = min(math.hypot(p.x - n, p.y - e) - r for n, e, r in trees)
         clearance = min(clearance, nearest)
         collisions += nearest < VEHICLE_RADIUS and not inside  # count entries, not samples
@@ -449,14 +617,40 @@ def forest_goto(
         if math.hypot(goal - p.x, p.y) < 3:
             break
         time.sleep(0.1)
+    reached = math.hypot(goal - last[0], last[1]) < 3
+    oracle = oracle_length(trees, start, (goal, 0.0), max(clearance, VEHICLE_RADIUS)) if reached else None
     return {
-        "reached": math.hypot(goal - last[0], last[1]) < 3,
+        "reached": reached,
         "seconds": time.monotonic() - started,
         "clearance_m": clearance,
         "collisions": collisions,
         "path_ratio": length / goal,
         "furthest_north_m": furthest,
+        "path_m": length,
+        "oracle_m": oracle,
+        "path_over_oracle": length / oracle if oracle else None,
+        "stops": stops,
+        "reversals": reversals,
     }
+
+
+def corridor(scenario: str, seed: int, folder: Path = None) -> tuple:
+    """(trunks, goal north, walls) for a forest case. With a folder, the corridor is read from
+    <folder>/<scenario>-seed<seed>.json when it exists, else written there: north, east, radius in metres from the
+    takeoff point; the start is (0, 0) and the goal is (goal_north, 0)."""
+    path = folder / f"{scenario}-seed{seed}.json" if folder else None
+    if path and path.exists():
+        data = json.loads(path.read_text())
+        return [tuple(t) for t in data["trees"]], data["goal"][0], [tuple(w) for w in data["walls"]]
+    trees, goal = forest(seed), FOREST_GOAL_NORTH
+    if scenario == "forest-open":
+        trees, goal = [(north + OPEN_SHIFT_M, east, radius) for north, east, radius in trees], OPEN_GOAL_NORTH
+    fence = walls() if scenario == "forest-walled" else []
+    if path:
+        data = {"scenario": scenario, "seed": seed, "start": [0.0, 0.0], "goal": [goal, 0.0], "reach_m": 3.0}
+        data |= {"vehicle_radius_m": VEHICLE_RADIUS, "trees": trees, "walls": fence}
+        path.write_text(json.dumps(data, indent=1) + "\n")
+    return trees, goal, fence
 
 
 def run(
@@ -470,6 +664,9 @@ def run(
     trunk: float = 28,
     camera: bool = False,
     as_points: bool = False,
+    plugin_points: bool = False,
+    corridor_dir: Path = None,
+    results: Path = None,
 ) -> str:
     work = Path(tempfile.mkdtemp(prefix="nomad-follow-sitl-"))
     path_planning = scenario in ("goto", "forest", "forest-open", "forest-walled") or scenario.startswith("blind-turn")
@@ -497,15 +694,18 @@ def run(
                 raise AssertionError(text)
             return "PASS " + text
         if scenario.startswith("forest"):
-            trees, goal = forest(seed), FOREST_GOAL_NORTH
-            if scenario == "forest-open":
-                trees, goal = [(north + OPEN_SHIFT_M, east, radius) for north, east, radius in trees], OPEN_GOAL_NORTH
-            if scenario == "forest-walled":
-                trees = trees + walls()
+            trees, goal, fence = corridor(scenario, seed, corridor_dir)
+            trees = trees + fence
             view = CameraView(trees, hfov, scan_hz) if camera else None
-            result = forest_goto(link, trees, latency, 150, view, goal, as_points)
+            feed = PluginFeed(trees, hfov if camera else None, scan_hz) if plugin_points else None
+            result = forest_goto(link, trees, latency, 150, view, goal, as_points or plugin_points, feed)
+            feed_name = "plugin-points" if plugin_points else "points" if as_points else "sectors"
+            if results:
+                with results.open("a") as out:
+                    record = {"scenario": scenario, "seed": seed, "camera": camera, "feed": feed_name}
+                    out.write(json.dumps({**record, "latency_s": latency, "params": extra, **result}) + "\n")
             text = (
-                f"{scenario} {'camera' if camera else 'true'} {'points' if as_points else 'sectors'} seed {seed} "
+                f"{scenario} {'camera' if camera else 'true'} {feed_name} seed {seed} "
                 + f"latency {latency * 1000:.0f} ms trees {len(trees)}: "
                 + ", ".join(
                     f"{key} {value:.2f}" if isinstance(value, float) else f"{key} {value}"
@@ -578,6 +778,9 @@ def main() -> int:
     parser.add_argument("--trunk-m", type=float, default=28, help="blind-turn trunk distance north, metres")
     parser.add_argument("--camera", action="store_true", help="forest sends the camera view, not true sectors")
     parser.add_argument("--points", action="store_true", help="forest sends OBSTACLE_DISTANCE_3D points, not sectors")
+    parser.add_argument("--plugin-points", action="store_true", help="forest sends points by the plugin's rule")
+    parser.add_argument("--corridor-dir", type=Path, help="read forest corridors as JSON here, or write them")
+    parser.add_argument("--results", type=Path, help="append each forest result as a JSON line")
     # NOMAD Depth has no fixed rate; the crash log confirmed 3 scans about 0.8 s after the turn ended.
     parser.add_argument("--scan-hz", type=float, default=4, help="blind-turn depth scans per second")
     parser.add_argument("--param", action="append", default=[], metavar="NAME=VALUE", help="extra ArduPilot parameter")
@@ -601,6 +804,9 @@ def main() -> int:
                         args.trunk_m,
                         args.camera,
                         args.points,
+                        args.plugin_points,
+                        args.corridor_dir,
+                        args.results,
                     ),
                     flush=True,
                 )
