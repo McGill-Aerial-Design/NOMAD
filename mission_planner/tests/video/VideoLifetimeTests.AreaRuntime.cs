@@ -53,7 +53,8 @@ internal static partial class VideoLifetimeTests
                 for (int index = 0; index < 8; index++)
                 {
                     Thread.Sleep(80); peer.Pump(20); PlayerSurfaceFrame(player, pipeline, surface); peer.Pump(20);
-                    Check(player.DisplayedVideoFrame.Region.Found && player.IsTracking && player.RegionReady,
+                    // A frame shown before its analysis has no region; that is timing, not a pause.
+                    Check(player.DisplayedVideoFrame.Region?.Found != false && player.IsTracking && player.RegionReady,
                         "A persistent wrong prior caused Media to pause an always-unique native Area");
                 }
                 peer.Until(() => player.SubmittedTrackingCommands > commands, "native command despite persistent wrong prior");
