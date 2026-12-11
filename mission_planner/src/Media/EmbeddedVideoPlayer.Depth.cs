@@ -194,8 +194,9 @@ namespace NOMAD.MissionPlanner
             return nearer;
         }
 
-        // Seconds between depth frames: the median of the last 5 capture intervals; NaN before two frames. A frame over
-        // DepthAliveSeconds old starts no interval: the first frame waits while the model loads.
+        // Seconds between depth frames: the median of the last 5 capture intervals; NaN until there are 3. The first
+        // intervals after Depth starts include worker and model start-up (1.4 s seen on a GPU machine), and one of
+        // them must not read as a slow computer. A frame over DepthAliveSeconds old starts no interval.
         private readonly List<double> _scanIntervals = new List<double>();
         private long _lastDepthCaptured;
         private double _scanSeconds = double.NaN;
@@ -208,10 +209,16 @@ namespace NOMAD.MissionPlanner
             {
                 _scanIntervals.Add((captured - _lastDepthCaptured) / (double)Stopwatch.Frequency);
                 if (_scanIntervals.Count > 5) { _scanIntervals.RemoveAt(0); }
-                _scanSeconds = _scanIntervals.OrderBy(value => value).ElementAt(_scanIntervals.Count / 2);
+                _scanSeconds = ScanSeconds(_scanIntervals);
             }
             _lastDepthCaptured = captured;
         }
+
+        internal const int MinimumScanIntervals = 3;
+
+        internal static double ScanSeconds(IReadOnlyList<double> intervals) =>
+            intervals.Count < MinimumScanIntervals ? double.NaN :
+            intervals.OrderBy(value => value).ElementAt(intervals.Count / 2);
 
         // True when a cell that the last scan confirmed is nearer than the point last sent in its bearing bin.
         private bool NewObstacleNearer(AircraftFix aircraft)

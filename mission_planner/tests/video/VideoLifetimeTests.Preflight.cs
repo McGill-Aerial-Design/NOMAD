@@ -52,6 +52,12 @@ internal static partial class VideoLifetimeTests
             (FollowPreflight.MaximumDepthScanSeconds + .01, PreflightState.Fail), (.65, PreflightState.Fail),
             (null, PreflightState.Unknown), (double.NaN, PreflightState.Unknown) })
         { ExpectPreflight(input => input.DepthScanSeconds = seconds, "Depth scan rate", state); }
+        // Start-up intervals do not read as a slow computer: no rate before 3 intervals, then the median.
+        Check(double.IsNaN(EmbeddedVideoPlayer.ScanSeconds(new[] { 1.37 })) &&
+            double.IsNaN(EmbeddedVideoPlayer.ScanSeconds(new[] { 1.37, .033 })) &&
+            EmbeddedVideoPlayer.ScanSeconds(new[] { 1.37, .033, .033 }) == .033 &&
+            EmbeddedVideoPlayer.ScanSeconds(new[] { .65, .66, .64, .65, .67 }) == .65,
+            "The depth scan rate counted start-up intervals or lost a steady slow rate");
         Check(PreflightRow(new FollowPreflightInput { DepthOn = false, DepthScanSeconds = 9 }, "Depth") != null &&
             FollowPreflight.Check(new FollowPreflightInput { DepthOn = false, DepthScanSeconds = 9 })
             .All(row => row.Name != "Depth scan rate"), "Depth off must not add a scan rate row");

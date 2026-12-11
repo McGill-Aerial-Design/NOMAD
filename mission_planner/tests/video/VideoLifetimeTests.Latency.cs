@@ -225,6 +225,10 @@ internal static partial class VideoLifetimeTests
                         " ms; fly follow: " + player.TrackingStatus);
                     return;
                 }
+                // The scan rate needs 3 intervals: the first ones after Depth starts include worker start-up.
+                PumpUntil(() => GetField<double>(player, "_scanSeconds") <= FollowPreflight.MaximumDepthScanSeconds, 10,
+                    () => "a measured depth scan rate that fly follow accepts: " +
+                        GetField<double>(player, "_scanSeconds") + " s");
                 typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
                 Check(follow.Active, "Fly follow did not start: " + follow.Status + "; " + player.TrackingStatus);
                 PumpUntil(() =>

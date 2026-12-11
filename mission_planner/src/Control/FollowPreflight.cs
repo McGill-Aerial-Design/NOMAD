@@ -118,15 +118,15 @@ namespace NOMAD.MissionPlanner
                 " s or less";
             if (!seconds.HasValue || double.IsNaN(seconds.Value))
             {
-                return new PreflightItem("Depth scan rate", "no depth frames yet", required, PreflightState.Unknown,
-                    "Wait for Depth to give a depth scan.");
+                return new PreflightItem("Depth scan rate", "not measured yet", required, PreflightState.Unknown,
+                    "Wait for Depth to give a few depth scans.");
             }
             string every = seconds.Value.ToString("0.00", CultureInfo.InvariantCulture);
             return new PreflightItem("Depth scan rate", "every " + every + " s", required,
                 seconds.Value <= MaximumDepthScanSeconds ? PreflightState.Pass : PreflightState.Fail,
                 "Fly follow needs a depth scan every " + MaximumDepthScanSeconds.ToString("0.00",
-                CultureInfo.InvariantCulture) + " s or less. Depth scans every " + every + " s: CPU depth is too " +
-                "slow. Use a computer with an NVIDIA GPU.");
+                CultureInfo.InvariantCulture) + " s or less. Depth scans every " + every + " s. Wait if Depth " +
+                "has just started. CPU depth is too slow: use a computer with an NVIDIA GPU.");
         }
 
         private static PreflightItem Flag(string name, bool pass, string yes, string no, string required, string fix) =>
