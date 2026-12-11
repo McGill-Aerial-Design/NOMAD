@@ -745,7 +745,8 @@ The video shows the plan. The blue band on the ground is the path, 2 m wide.
 A solid red column is a mapped obstacle within 3 m of the path. A dashed amber column is another mapped obstacle.
 The range is the nearer of the ground-ray range and the depth range at the centre of the tracked box.
 The **Fly follow** tooltip shows both. A hold or a stop also shows its reason in the status bar.
-While fly follow is on, a badge at the top right of the video shows its state:
+While fly follow is on, a badge at the top centre of the video shows its state.
+It is not in a corner, because propellers often show there. The badge shows:
 **FOLLOWING**, **PREDICTING** or **HOLDING:** and the reason. The **Stop fly follow** button is blue.
 The aircraft holds its altitude and turns to face the target. Bearing changes under 5° are ignored.
 The turn rate is 70% of **Settings → Video → Tracking rate**, and 30°/s at most.

@@ -189,6 +189,8 @@ internal static partial class VideoLifetimeTests
             Run("selection keeps the target until a valid release", SelectionKeepsTargetUntilRelease);
             Run("tracking box comes from the displayed frame's own region", TrackingBoxMatchesDisplayedFrame);
             Run("overlay labels stay inside the image on a plate", OverlayLabelsStayInsideImage);
+            Run("overlay set on sky and forest frames in 16:9 and 4:3 controls", OverlaySetRender);
+            Run("overlay paint cost with a full obstacle memory", OverlayPaintCost);
             Run("depth tint only for a depth frame of the shown image; snapshot result stays", DepthTintMatchesShownFrame);
             Run("continuous payload sliders send calibrated PWM and preserve Safe", ContinuousPayloadSlider);
             Run("servo gimbal calibration and video profiles stay isolated", ServoGimbalConfiguration);

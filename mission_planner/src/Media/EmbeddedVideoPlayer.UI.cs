@@ -88,7 +88,8 @@ namespace NOMAD.MissionPlanner
             PaintFollowBadge(surface, graphics);
         }
 
-        // Fly follow state at the top right of the image, from the controller's own status. Text, not only colour.
+        // Fly follow state at the top centre of the image, from the controller's own status. Text, not only colour.
+        // Not in a top corner: propellers and legs usually show there (the airframe mask).
         private void PaintFollowBadge(VideoSurface surface, Media.DrawingContext graphics)
         {
             var frame = _displayFrame;
@@ -96,7 +97,7 @@ namespace NOMAD.MissionPlanner
             string badge = FollowBadge(_flightFollow.Status);
             var area = VideoGeometry.ImageRectangle(frame.Size, surface.Viewport);
             DrawLabel(surface, graphics, badge, badge == "FOLLOWING" ? WpfTheme.Info : WpfTheme.Warning,
-                area.Right - 8, area.Top + 8, 1, 0, area);
+                area.X + area.Width / 2, area.Top + 8, .5, 0, area);
         }
 
         internal static string FollowBadge(string status) =>
