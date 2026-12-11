@@ -110,6 +110,25 @@
                     ToolTip="Stop marking and keep the saved mask." />
             </WrapPanel>
         </StackPanel>
+        <!-- Shown while geo snapshots are open. -->
+        <StackPanel x:Name="GeoBar" Visibility="Collapsed">
+            <TextBlock x:Name="GeoHint" TextWrapping="Wrap" Foreground="{x:Static local:WpfTheme.Info}" Margin="0,0,0,6"
+                       AutomationProperties.Name="Geo snapshot status" />
+            <WrapPanel>
+            <Button x:Name="GeoFreezeButton" Content="Freeze (Space)" AutomationProperties.Name="Freeze geo snapshot"
+                    ToolTip="Keep the displayed frame and its camera pose. Live video goes on behind it." />
+            <Button x:Name="GeoLiveButton" Content="Live" AutomationProperties.Name="Show live video"
+                    ToolTip="Show the live video again. The snapshots and marks stay." />
+            <TextBlock Text="Target height (m)" VerticalAlignment="Center" Margin="4,0,6,6"
+                       Foreground="{x:Static local:WpfTheme.SecondaryText}" />
+            <TextBox x:Name="GeoTargetHeight" Text="0" Width="48" Margin="0,0,4,6" AutomationProperties.Name="Target height"
+                     ToolTip="Height of the clicked surface above the ground, for the next frozen frame. 0 is the ground." />
+            <Button x:Name="GeoExportButton" Content="Save" AutomationProperties.Name="Save geo snapshots"
+                    ToolTip="Write the pose, marks and groups of each snapshot as JSON beside its PNG." />
+            <Button x:Name="GeoCloseButton" Content="Close" AutomationProperties.Name="Close geo snapshots"
+                    ToolTip="Save unsaved snapshots, then remove the snapshots, marks and map pins." />
+            </WrapPanel>
+        </StackPanel>
 
         <Popup x:Name="OptionsRow" PlacementTarget="{Binding ElementName=MoreButton}" Placement="Bottom"
                StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
@@ -152,6 +171,8 @@
                                 ToolTip="Save the displayed frame to the Desktop." />
                         <Button x:Name="SaveButton" Content="Save observation" AutomationProperties.Name="Save observation"
                                 ToolTip="Save the current image and observation details." />
+                        <Button x:Name="GeoSnapshotsButton" Content="Geo snapshots" AutomationProperties.Name="Geo snapshots"
+                                ToolTip="Freeze frames with their camera pose, mark objects on them and see their groups on the frame and the Flight Data map." />
                         <Button x:Name="HistoryButton" Content="History" AutomationProperties.Name="Tracking history"
                                 ToolTip="Review the last 32 selection and tracking transitions." />
                     </WrapPanel>

@@ -58,6 +58,8 @@ namespace NOMAD.MissionPlanner
         internal void RenderVideo(VideoSurface surface, Media.DrawingContext graphics)
         {
             graphics.DrawRectangle(Media.Brushes.Black, null, new System.Windows.Rect(surface.RenderSize));
+            // A frozen geo snapshot replaces the live picture; fly follow and go-to state still show on it.
+            if (PaintGeoSnapshot(surface, graphics)) { PaintFollowBadge(surface, graphics); return; }
             var frame = _displayFrame;
             if (frame == null || _frameBitmap == null)
             {
@@ -86,6 +88,7 @@ namespace NOMAD.MissionPlanner
                 graphics.DrawLine(pen, At(centerX, centerY + gap), At(centerX, centerY + arm));
             }
             PaintFollowBadge(surface, graphics);
+            PaintGeoHover(surface, graphics);
         }
 
         // Fly follow state at the top centre of the image, from the controller's own status. Text, not only colour.
@@ -245,6 +248,7 @@ namespace NOMAD.MissionPlanner
 
         private void OnFullscreenKey(object sender, System.Windows.Input.KeyEventArgs args)
         {
+            if (GeoKey(args)) { return; }
             if (_fullscreenForm != null && args.Key == System.Windows.Input.Key.Escape)
             { args.Handled = true; ToggleFullscreen(); }
         }

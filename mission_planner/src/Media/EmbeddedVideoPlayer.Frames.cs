@@ -87,6 +87,7 @@ namespace NOMAD.MissionPlanner
                 _lblStatus.Text = "Video stale; waiting for frames";
                 _lblStatus.Foreground = WpfTheme.Warning;
             }
+            CheckGeoBinding();
             var sample = _session.TakeTrackingSample();
             if (sample != null) { UpdateVisionSample(sample); }
             UpdateDepthAndFollow(sample);

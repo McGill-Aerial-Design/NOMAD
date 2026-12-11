@@ -52,6 +52,8 @@ namespace NOMAD.MissionPlanner
         // A press never retires the current target: only a valid release selection replaces it.
         internal void SelectionDown(VideoSurface surface, MouseButton button, Point position, int clicks)
         {
+            // A click on a frozen geo snapshot marks or unmarks; it never selects or goes fullscreen.
+            if (GeoMouse(surface, button, position)) { return; }
             if (button == MouseButton.Left && clicks == 2)
             {
                 // A double-click is fullscreen only: drop the drag and the pending click of its first press.

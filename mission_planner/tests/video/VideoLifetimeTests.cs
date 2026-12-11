@@ -94,6 +94,8 @@ internal static partial class VideoLifetimeTests
             Run("geo groups: fewest 10 m circles, connected groups and boundary warnings", GeoClusterRules);
             Run("geo groups match every partition of small random sets", GeoClusterBruteForce);
             Run("geo groups of 40 points within 50 ms and large linked parts", GeoClusterLargeAndTimed);
+            Run("geo snapshot marks, linked ghosts, frame distances, map pins and hover", GeoSnapshotMarksAndGhosts);
+            Run("geo snapshots in a live player: freeze, marks, Space, save and clear on change", GeoSnapshotsInPlayer);
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
             Run("depth far trunks at low and high altitude", DepthFarTrunks);
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);

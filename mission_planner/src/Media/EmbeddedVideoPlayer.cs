@@ -97,6 +97,7 @@ namespace NOMAD.MissionPlanner
             GimbalController.ManualInput -= OnManualGimbalInput;
             OutputController.ConnectionChanged -= OnAircraftChanged;
             _session.ResultPublished = null;
+            ClearGeo(null);
             try
             {
                 _session.Dispose();
