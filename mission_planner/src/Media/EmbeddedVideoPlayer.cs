@@ -134,6 +134,7 @@ namespace NOMAD.MissionPlanner
         public void Dispose()
         {
             if (IsDisposed) { return; }
+            ReleaseGoTo();
             IsDisposed = true;
             PresentationSource.RemoveSourceChangedHandler(this, OnSourceChanged);
             if (_host != null) { _host.VisibleChanged -= OnHostVisibleChanged; _host = null; }

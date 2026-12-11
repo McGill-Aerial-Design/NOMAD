@@ -35,6 +35,7 @@ namespace NOMAD.MissionPlanner
         {
             _flightFollow = new TargetFollowController(_aircraft) { Map = _map };
             InitializePreflight();
+            InitializeGoTo();
             VideoControls.MapButton.Click += (sender, args) => ShowMap();
             VideoControls.StandoffSelector.SelectedIndex = 1;
             VideoControls.StandoffSelector.SelectionChanged += (sender, args) =>
@@ -47,7 +48,8 @@ namespace NOMAD.MissionPlanner
             };
             VideoControls.FlyFollowButton.Click += (sender, args) =>
             {
-                if (_flightFollow.Active) { StopFlyFollow("operator stop"); }
+                if (_goTo.Active) { StopGoTo("operator stop"); }
+                else if (_flightFollow.Active) { StopFlyFollow("operator stop"); }
                 else { StartFlyFollow(); }
                 UpdateVisionStatus();
             };
@@ -73,8 +75,10 @@ namespace NOMAD.MissionPlanner
 
         private void StartFlyFollow()
         {
-            string refusal = FollowPreflight.Refusal(FlyFollowPreflight()) ?? _flightFollow.Start();
+            string refusal = (_goTo.Active ? OneCommand : null) ?? FollowPreflight.Refusal(FlyFollowPreflight()) ??
+                _flightFollow.Start();
             if (refusal != null) { SetTrackingStatus(refusal); return; }
+            _goToLast = false;
             _lastFollowSampleTicks = Stopwatch.GetTimestamp();
             lock (_visionGate) { _flyFollowRevision = _regionRevision; RecordTrackingEvent("fly-follow-started"); }
         }
@@ -86,6 +90,7 @@ namespace NOMAD.MissionPlanner
             var depth = _session.TakeDepthSample();
             bool nearer = depth != null && ApplyDepth(depth);
             SendObstaclesWhenDue(depth, nearer);
+            UpdateGoTo();
             if (!_flightFollow.Active) { return; }
             long revision;
             lock (_visionGate) { revision = _regionRevision; }
@@ -322,6 +327,8 @@ namespace NOMAD.MissionPlanner
             "and send them to ArduPilot proximity.";
         private const string FlyFollowHelp = "Fly the aircraft to keep the standoff from the gimbal-tracked ground " +
             "target. Arm and select GUIDED in Mission Planner first; any mode change or loss stops it.";
+        private const string GoToHelp = "NOMAD flies the aircraft to the map point around mapped obstacles in the " +
+            "camera view. Click to stop with a zero-velocity hold; any mode change in Mission Planner stops it.";
 
         // Live depth and follow detail goes to the button captions, colours and tooltips. Only a warning or a
         // stop reason returns here, for the one-line status bar; null when there is nothing to warn about.
@@ -355,17 +362,20 @@ namespace NOMAD.MissionPlanner
             System.Windows.Controls.ToolTipService.SetShowOnDisabled(VideoControls.DepthMapButton, true);
             VideoControls.DepthMapCaption.Text = _showDepthMap ? "Hide depth overlay" : "Depth overlay";
             AutomationProperties.SetName(VideoControls.DepthMapButton, VideoControls.DepthMapCaption.Text);
-            bool following = _flightFollow?.Active == true;
-            string follow = _flightFollow?.Status;
-            VideoControls.FlyFollowCaption.Text = following ? "Stop fly follow" : "Fly follow";
+            bool goingTo = _goTo?.Active == true, following = _flightFollow?.Active == true || goingTo;
+            string follow = _goToLast ? _goTo?.Status : _flightFollow?.Status;
+            VideoControls.FlyFollowCaption.Text = goingTo ? "Stop fly to here" : following ? "Stop fly follow" : "Fly follow";
             VideoControls.FlyFollowButton.Foreground = following ? WpfTheme.Info : WpfTheme.Text;
-            VideoControls.FlyFollowButton.ToolTip = following ? FlyFollowText(follow) + "\n\n" + FlyFollowHelp : FlyFollowTip();
+            VideoControls.FlyFollowButton.ToolTip = goingTo ? GoToBadge(follow) + "\n\n" + GoToHelp :
+                following ? FlyFollowText(follow) + "\n\n" + FlyFollowHelp : FlyFollowTip();
             AutomationProperties.SetName(VideoControls.FlyFollowButton, VideoControls.FlyFollowCaption.Text);
             // A failed depth model and every follow hold or stop are warnings; normal following is not.
             if (!depthOn && depth != null && depth.StartsWith("Depth off", StringComparison.Ordinal)) { return depth; }
             if (follow != _shownFollowStatus) { _shownFollowStatus = follow; _followStatusTicks = Stopwatch.GetTimestamp(); }
             bool recent = (Stopwatch.GetTimestamp() - _followStatusTicks) / (double)Stopwatch.Frequency < 10;
-            if (follow == null || follow == "Follow off" || (following && follow.StartsWith("Following:", StringComparison.Ordinal)) ||
+            bool progress = follow != null && (follow.StartsWith("Following:", StringComparison.Ordinal) ||
+                follow.StartsWith("GO TO: ", StringComparison.Ordinal));
+            if (follow == null || follow == "Follow off" || follow == "GO TO off" || (following && progress) ||
                 (!following && !recent)) { return null; }
             return FlyFollowText(follow);
         }

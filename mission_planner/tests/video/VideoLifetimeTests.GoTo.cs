@@ -276,4 +276,35 @@ internal static partial class VideoLifetimeTests
         Check(EmbeddedVideoPlayer.ShowPreflight(controls, FollowPreflight.Check(input)) == "Ready" &&
             controls.PreflightMark.Text == "✓", "A warning alone must not block the card");
     }
+
+    // The map menu reaches the live player with controls; its refusal is the first go-to preflight fix, a refused
+    // start leaves the button on Fly follow, and the badge drops the hold note. A closed player is no longer reached.
+    private static void PlannedGoToInPlayer()
+    {
+        var pipeline = new FakeVideoPipeline();
+        EmbeddedVideoPlayer reached;
+        using (var form = new System.Windows.Forms.Form { ShowInTaskbar = false,
+            StartPosition = System.Windows.Forms.FormStartPosition.Manual, Location = new System.Drawing.Point(-2000, -2000),
+            ClientSize = new System.Drawing.Size(900, 600) })
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "GoTo", Url = "udp://@:5600" },
+            true, System.Threading.CancellationToken.None, () => pipeline,
+            createTracker: (token, mode) => new FakeVisualTracker()))
+        {
+            form.Controls.Add(WpfUi.Host(player)); form.Show(); System.Windows.Forms.Application.DoEvents();
+            reached = EmbeddedVideoPlayer.GoToHost;
+            Check(reached == player, "The map menu does not reach the player with controls");
+            string refusal = player.GoToRefusal();
+            Check(refusal == "Fly to here needs Depth on, so ArduPilot can avoid obstacles.",
+                "The go-to refusal is not the first failing item: " + refusal);
+            Check(player.StartGoTo(45.001, 0) != null && player.GoToSummary(45.001, 0) == null,
+                "A blocked go-to started or showed a summary without an aircraft");
+            Tick(player);
+            Check(player.VideoControls.FlyFollowCaption.Text == "Fly follow", "A refused go-to changed the button: " +
+                player.VideoControls.FlyFollowCaption.Text);
+        }
+        Check(EmbeddedVideoPlayer.GoToHost == null && reached.GoToRefusal() == "open the NOMAD Video page first.",
+            "A closed player is still reached by the map menu");
+        Check(EmbeddedVideoPlayer.GoToBadge("GO TO HOLDING: no fresh obstacle scan (x); zero-velocity setpoint sent") ==
+            "GO TO HOLDING: no fresh obstacle scan (x)", "The badge keeps the hold note");
+    }
 }

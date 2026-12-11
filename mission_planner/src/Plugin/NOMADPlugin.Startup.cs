@@ -21,6 +21,8 @@ namespace NOMAD.MissionPlanner
 
         private void RemoveFlightDataMenuItems()
         {
+            if (Host?.FDMenuMap != null) { Host.FDMenuMap.Opening -= UpdateGoToItem; }
+            _goToItem = null;
             foreach (var item in _flightDataMenuItems)
             {
                 item.Owner?.Items.Remove(item);
@@ -77,13 +79,56 @@ namespace NOMAD.MissionPlanner
 
                 var linkStatusItem = new ToolStripMenuItem("NOMAD Link Status");
                 linkStatusItem.Click += (s, e) => ShowLinkHealthPanel();
-                _flightDataMenuItems = new[] { openMainItem, openPopOutItem, settingsItem, linkStatusItem };
+                _goToItem = new ToolStripMenuItem(GoToText);
+                _goToItem.Click += (s, e) => ConfirmGoTo();
+                _flightDataMenuItems = new[] { openMainItem, openPopOutItem, settingsItem, linkStatusItem, _goToItem };
                 Host.FDMenuMap.Items.AddRange(_flightDataMenuItems);
+                Host.FDMenuMap.Opening += UpdateGoToItem;
             }
             catch (Exception ex)
             {
                 Log.Error($"Could not add FlightData menu — {ex.Message}");
             }
+        }
+
+        // NOMAD fly to here: a separate NOMAD command beside Mission Planner's own "Fly To Here", which it does not
+        // change. Enabled only when its preflight passes; the item text says why it is blocked.
+        private const string GoToText = "NOMAD: fly to here through obstacles";
+        private ToolStripMenuItem _goToItem;
+
+        private void UpdateGoToItem(object sender, System.ComponentModel.CancelEventArgs args)
+        {
+            if (_goToItem == null) { return; }
+            var player = EmbeddedVideoPlayer.GoToHost;
+            string refusal = player == null ? "open the NOMAD Video page first." :
+                player.Dispatcher.Invoke(() => player.GoToRefusal());
+            _goToItem.Enabled = refusal == null;
+            _goToItem.Text = refusal == null ? GoToText : GoToText + " (blocked: " +
+                (refusal.Length > 60 ? refusal.Substring(0, 57) + "..." : refusal) + ")";
+            _goToItem.ToolTipText = refusal ?? "NOMAD flies the aircraft here around mapped obstacles, after a confirmation.";
+        }
+
+        // One confirmation with distance and bearing before the aircraft moves.
+        private void ConfirmGoTo()
+        {
+            var player = EmbeddedVideoPlayer.GoToHost;
+            var point = Host.FDMenuMapPosition;
+            string summary = player?.Dispatcher.Invoke(() => player.GoToSummary(point.Lat, point.Lng));
+            if (summary == null)
+            {
+                MessageBox.Show(Host.MainForm, "Fly to here needs the NOMAD Video page and a fresh aircraft position.",
+                    "NOMAD: fly to here");
+                return;
+            }
+            var answer = MessageBox.Show(Host.MainForm, "NOMAD flies the aircraft " + summary + " to this point, " +
+                "around mapped obstacles in the camera view.\n\nIt yaws in place first when the point is outside the " +
+                "camera view. It holds within " + PlannedGoToLaw.ArrivalMeters.ToString("0") + " m of the point. " +
+                "Unmapped obstacles are not avoided.\n\nStop it with \"Stop fly to here\" on the Video page, or " +
+                "change the flight mode in Mission Planner.\n\nStart?", "NOMAD: fly to here", MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (answer != DialogResult.Yes) { return; }
+            string refusal = player.Dispatcher.Invoke(() => player.StartGoTo(point.Lat, point.Lng));
+            if (refusal != null) { MessageBox.Show(Host.MainForm, refusal, "NOMAD: fly to here not started"); }
         }
 
         /// <summary>Add the NOMAD top-level menu to the Mission Planner menu bar.</summary>

@@ -116,6 +116,7 @@ internal static partial class VideoLifetimeTests
             Run("fly to here start, yaw first, motion, pole, arrival and one command at a time", PlannedGoToFlight);
             Run("fly to here stop, pilot mode change, fault and missing map frame", PlannedGoToEnds);
             Run("fly to here preflight: shared items, go-to items, AVOID_MARGIN warning", PlannedGoToPreflight);
+            Run("fly to here in a live player: map menu host, refusal, button and badge", PlannedGoToInPlayer);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
             Run("obstacle columns fade with the age of their cell", ObstacleColumnsFadeByAge);
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);
