@@ -322,6 +322,9 @@ internal static partial class VideoLifetimeTests
                 {
                     var sample = session.TakeTrackingSample();
                     if (sample != null) { lastTracking = sample; }
+                    // A Lost selection (for example "Selection expired") never becomes Found: report it at once.
+                    Check(sample?.Region?.State != VisualTrackingState.Lost,
+                        "The native tracking selection was lost: " + sample?.Region?.Status);
                     return sample?.Region?.Found == true;
                 }, "independent native tracking sample");
                 // Throughput and fault recovery retain their normal-pool budget after constrained startup is proven.
@@ -448,7 +451,9 @@ internal static partial class VideoLifetimeTests
                         stage == "read" ? "fixture:hang-read" : stage == "dispose" ? "fixture:hang-dispose" : "fixture";
                     long priorWorker = MediaWorkerHost.WorkerEpoch;
                     session.Start(pipeline);
-                    WaitMedia(() => MediaWorkerHost.WorkerEpoch > priorWorker, "fresh held-operation worker for " + stage, 120000);
+                    WaitMedia(() => MediaWorkerHost.WorkerEpoch > priorWorker, "fresh held-operation worker for " + stage +
+                        " after epoch " + priorWorker, 120000);
+                    var heldWorker = CurrentMediaWorker();
                     if (stage == "initialize" || stage == "track")
                     {
                         WaitMedia(() => session.TrackerReady, "tracker before held " + stage);
@@ -470,6 +475,9 @@ internal static partial class VideoLifetimeTests
                     Check(!session.Completion.IsCompleted, "Held " + stage + " falsely reported completed cleanup");
                     Wait(session.Completion, "held " + stage + " process cleanup");
                     Check(session.State == VideoState.Stopped, "Held " + stage + " did not finish retirement");
+                    // The next stage waits for a fresh worker: a held worker must be retired here, not found later.
+                    Check(heldWorker.IsFailed && heldWorker.WaitForExit(2000), "Held " + stage +
+                        " finished cleanup but its worker epoch " + heldWorker.Epoch + " still runs");
                 }
                 Console.WriteLine("  PASS: held " + stage + " retired without a UI wait");
             }
