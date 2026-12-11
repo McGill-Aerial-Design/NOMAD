@@ -138,6 +138,46 @@ internal static partial class VideoLifetimeTests
         Check(milliseconds < 15, "Obstacle integration took " + milliseconds.ToString("F1") + " ms per scan");
     }
 
+    // A long flight fills the memory: confirmed cells stay until seen through. When it is full, a new obstacle near the
+    // aircraft must still confirm; the farthest cells make room.
+    private static void ObstacleMemoryFull()
+    {
+        var map = new ObstacleMemory();
+        var epoch = new object();
+        double time = 0;
+        int heading = 0;
+        // Scans that turn 90 degrees in 0.2 s add hits and never clear a cell, so each patch stays.
+        bool Scan(IList<double[]> points)
+        {
+            heading = (heading + 90) % 360; time += .2;
+            return map.Integrate(MapCamera(epoch, heading), PointScan(points), time);
+        }
+        // Patches of 32 x 24 cells (north, east), 100 to 424 m north of the aircraft at HOME, each confirmed by 3 scans:
+        // more cells than the memory holds.
+        int patches = (ObstacleMemory.MaximumCells + 767) / 768;
+        var all = new List<double[]>();
+        for (int patch = 0; patch < patches; patch++)
+        {
+            var points = new List<double[]>();
+            for (int cell = 0; cell < 768; cell++)
+            { points.Add(new[] { 100.5 + patch / 12 * 30 + cell / 32, -399.5 + patch % 12 * 40 + cell % 32, 0 }); }
+            for (int scan = 0; scan < 3; scan++) { Scan(points); }
+            all.AddRange(points);
+        }
+        for (int scan = 0; scan < 3; scan++) { Check(Scan(PoleScene()), "A pole scan was refused"); }
+        var near = map.Near(0, 0, 10, 40, 3, time);
+        Check(near.Count == 1 && near[0][0] > 19 && near[0][0] < 22,
+            "A full memory dropped a new obstacle 20 m ahead: " + near.Count + " near cells");
+        // Each cell holds one point, so it reports that point exactly (map cells are east, north).
+        var kept = new HashSet<(double, double)>(map.Mapped(time).Select(cell => (cell[1], cell[0])));
+        double Range(double[] point) => Math.Sqrt(point[0] * point[0] + point[1] * point[1]);
+        var nearest = all.OrderBy(Range).First();
+        var farthest = all.OrderBy(Range).Last();
+        Check(kept.Count <= ObstacleMemory.MaximumCells && kept.Contains((nearest[0], nearest[1])) &&
+            !kept.Contains((farthest[0], farthest[1])), "A full memory must drop the farthest cells and keep the " +
+            "nearest: " + kept.Count + " cells");
+    }
+
     // Flat ground stays flat: every tile is drawn at the autopilot's ground height, whatever the depth noise.
     private static void GroundGridAndView()
     {

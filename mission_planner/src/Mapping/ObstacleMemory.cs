@@ -13,8 +13,9 @@ namespace NOMAD.MissionPlanner
     // a cell is an obstacle only when 3 different scans within 2 s hit it or a cell next to it. Monocular depth
     // noise rarely repeats in one place; a real obstacle does. A confirmed obstacle is kept for 10 s after it was
     // last confirmed, so ArduPilot still brakes for it just after it leaves the camera view, and a false one goes
-    // soon. The map view and PLY keep every confirmed cell until 3 scans in a row see through it, Clear or a new
-    // epoch. Poses come from the autopilot and gimbal (with RTK, to centimetres); there is no visual SLAM.
+    // soon. The map view and PLY keep every confirmed cell until 3 scans in a row see through it, Clear, a new
+    // epoch or a full memory (MaximumCells; the farthest cells go first). Poses come from the autopilot and gimbal
+    // (with RTK, to centimetres); there is no visual SLAM.
     internal sealed class ObstacleMemory
     {
         internal const double CellMeters = 1, ConfirmSeconds = 2, MemorySeconds = 10;
@@ -25,7 +26,7 @@ namespace NOMAD.MissionPlanner
         // a misplaced ray must not erase a real obstacle.
         internal const double ClearTurnDegreesPerSecond = 15;
         private const double Radians = Math.PI / 180;
-        private const int MaximumCells = 100000;
+        internal const int MaximumCells = 100000;
 
         private sealed class Cell
         {
@@ -93,6 +94,7 @@ namespace NOMAD.MissionPlanner
             _lastHeading = heading; _lastSeconds = nowSeconds;
             if (Math.Abs(east) > 900 || Math.Abs(north) > 900) { return false; }
             if (turning) { TurningScans++; }
+            if (_cells.Count + scan.Hits.Length > MaximumCells) { MakeRoom(east, north, nowSeconds, scan.Hits.Length); }
             int number = ++Scans;
             var touched = new HashSet<long>();
             for (int index = 0; index < scan.Hits.Length; index++)
@@ -101,11 +103,7 @@ namespace NOMAD.MissionPlanner
                 double cellEast = east + scan.East[index], cellNorth = north + scan.North[index];
                 double cellUp = up - scan.Down[index];
                 long key = Key(cellEast, cellNorth);
-                if (!_cells.TryGetValue(key, out var cell))
-                {
-                    if (_cells.Count >= MaximumCells) { continue; }
-                    cell = new Cell(); _cells.Add(key, cell);
-                }
+                if (!_cells.TryGetValue(key, out var cell)) { cell = new Cell(); _cells.Add(key, cell); }
                 cell.Up = Math.Max(cell.Up, cellUp);
                 cell.SumEast += cellEast; cell.SumNorth += cellNorth; cell.Points++; cell.Misses = 0;
                 cell.Ground = camera.GroundHeightAboveHomeMeters;
@@ -161,6 +159,24 @@ namespace NOMAD.MissionPlanner
                 if (++_cells[key].Misses >= ClearScans) { _cells.Remove(key); }
             }
         }
+
+        // Room for a scan of count hits in a full memory: first unconfirmed hits that did not confirm in time, then the
+        // farthest tenth of the cells from the aircraft. A new obstacle near the aircraft matters more than an old one
+        // far away; ArduPilot gets cells within DepthObstacles.MaximumRangeMeters only.
+        // ponytail: sorts every cell when full (tens of ms, about once per 10,000 new cells); keep a distance index if
+        // that shows in the frame time.
+        private void MakeRoom(double east, double north, double now, int count)
+        {
+            Forget(now);
+            int excess = _cells.Count + count - MaximumCells;
+            if (excess <= 0) { return; }
+            var far = _cells.OrderByDescending(pair => Squared(pair.Value.SumEast / pair.Value.Points - east,
+                    pair.Value.SumNorth / pair.Value.Points - north))
+                .Take(Math.Max(excess, MaximumCells / 10)).Select(pair => pair.Key).ToList();
+            foreach (long key in far) { _cells.Remove(key); }
+        }
+
+        private static double Squared(double east, double north) => east * east + north * north;
 
         // Unconfirmed hits that did not confirm in time; confirmed cells stay for the map.
         private void Forget(double now)

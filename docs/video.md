@@ -567,6 +567,8 @@ The obstacle memory holds what ArduPilot gets:
 - ArduPilot gets a confirmed cell for 10 s after its last confirmation.
   ArduPilot then still brakes for an obstacle just after it leaves the camera view, and a false one goes soon.
 - The map keeps every other confirmed cell until **Clear**. Cells older than 10 s show in grey.
+- The memory holds 100,000 cells at most. When it is full, NOMAD first forgets hits that did not confirm.
+  Then it removes the tenth of the cells farthest from the aircraft, so a new near obstacle always gets a cell.
 - Scans taken while the view turns faster than 15°/s add hits, so the camera is not blind in a turn.
   They do not remove cells: a small pose error moves far points, and a misplaced ray must not erase an obstacle.
 - A new HOME, autopilot reboot or connection starts a new memory.

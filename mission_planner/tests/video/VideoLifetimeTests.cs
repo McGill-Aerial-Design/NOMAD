@@ -79,6 +79,7 @@ internal static partial class VideoLifetimeTests
             Run("airframe mask body frame, propellers in nose-down flight and scan", AirframeMaskGeometry);
             Run("airframe mask pointing sectors", AirframeSectors);
             Run("obstacle memory confirmation, expiry, points, PLY and integration time", ObstacleMemoryConfirmation);
+            Run("full obstacle memory drops the farthest cells, not a new near obstacle", ObstacleMemoryFull);
             Run("obstacle points: nearest first, heading, range and level in the body frame", MapPoints);
             Run("ground grid stays flat and bounded; map directions and columns", GroundGridAndView);
             Run("path planner around mapped obstacles and depth range", MapSteering);
