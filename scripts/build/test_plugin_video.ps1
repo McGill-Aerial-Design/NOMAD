@@ -3,7 +3,7 @@
 #
 # Runs the video lifetime against an isolated off-screen STA WinForms host.
 # Build the plugin first with `pixi run build-plugin-only`.
-param([string]$CaptureProbeRuntime = '', [string]$Filter = '')
+param([string]$CaptureProbeRuntime = '', [string]$Filter = '', [string]$Exact = '', [switch]$KeepGoing)
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot '..\..')
@@ -41,7 +41,11 @@ $references += Get-WpfTestReferences
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item -LiteralPath $plugin -Destination $outDir -Force
 # The harness resolves dependencies using the supplied reference directory.
-if ($CaptureProbeRuntime) { & $exe $mpDir --capture-probe $CaptureProbeRuntime }
-elseif ($Filter) { & $exe $mpDir --filter $Filter }
-else { & $exe $mpDir }
+# -KeepGoing runs every case after a failure; the default skips the cases after the first failure.
+$caseArgs = @()
+if ($KeepGoing) { $caseArgs += '--keep-going' }
+if ($CaptureProbeRuntime) { $caseArgs += @('--capture-probe', $CaptureProbeRuntime) }
+elseif ($Exact) { $caseArgs += @('--exact', $Exact) }
+elseif ($Filter) { $caseArgs += @('--filter', $Filter) }
+& $exe $mpDir @caseArgs
 exit $LASTEXITCODE
