@@ -359,6 +359,8 @@ A smaller model input or more threads makes CPU depth faster, but costs accuracy
 | 336, 8 | 111 / 124 ms | 0.923 | 40.9 ms |
 
 The CPU tracker alone had a p95 of 26.2 ms. Its budget is 33 ms (30 updates a second).
+Two more passes (CPU load 31–52%) gave the same order. The median depth p50 of the 3 passes was 601 ms at 518 wide
+with 2 threads, and the tracker p95 was 34.6 ms.
 After a scale fit, 5% of the depth cells of a 392-wide input differ from the 518-wide cells by 20% of the depth
 range or more (one test image). No real-scene test shows that this error is safe.
 Thus CPU depth stays at 518 wide with 2 threads.
