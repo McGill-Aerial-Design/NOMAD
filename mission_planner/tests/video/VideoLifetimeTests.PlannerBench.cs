@@ -218,7 +218,7 @@ internal static partial class VideoLifetimeTests
         var map = new ObstacleMemory();
         var epoch = new object();
         var error = depthError ? new Random(trees.Count) : null;
-        var pending = new Queue<(double Due, GroundCameraEstimate Camera, DepthObstacleScan Scan)>();
+        var pending = new Queue<(double Due, double Captured, GroundCameraEstimate Camera, DepthObstacleScan Scan)>();
         BenchLatLon(BenchTargetNorth, 0, out double targetLatitude, out double targetLongitude);
         double north = 0, east = 0, vn = 0, ve = 0, cn = 0, ce = 0, nextCommand = 0, nextScan = 0, time = 0;
         double halfView = BenchView / 2 - 5, lastCommand = double.NaN;
@@ -232,12 +232,13 @@ internal static partial class VideoLifetimeTests
                 nextScan += BenchScan;
                 var camera = new GroundCameraEstimate(epoch, latitude, longitude, 110, 100, -10, 0, heading, 1, "bench",
                     0, MapHomeLatitude, MapHomeLongitude);
-                pending.Enqueue((time + latency, camera, BenchScanFrom(trees, north, east, heading, error)));
+                pending.Enqueue((time + latency, time, camera, BenchScanFrom(trees, north, east, heading, error)));
             }
             while (pending.Count > 0 && pending.Peek().Due <= time)
             {
                 var due = pending.Dequeue();
-                map.Integrate(due.Camera, due.Scan, time);
+                // As the plugin: the map takes the capture time.
+                map.Integrate(due.Camera, due.Scan, due.Captured);
                 // As TargetFollowController.Replan: a newly confirmed obstacle commands at once, in the next slot.
                 replan |= map.NewlyConfirmed.Count > 0;
             }

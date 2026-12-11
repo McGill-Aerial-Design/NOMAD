@@ -197,7 +197,8 @@ namespace NOMAD.MissionPlanner
         internal double MaximumSpeed { get; set; } = 5;
         internal double Gain { get; set; } = .5;
         internal string Status { get; private set; } = "Follow off";
-        // Stopwatch time of the last obstacle scan sent to ArduPilot; without a fresh one NOMAD only holds.
+        // Stopwatch capture time of the frame of the last obstacle scan in the memory; without a fresh one NOMAD only
+        // holds.
         internal long ObstacleTicks { get; set; }
         // Why the latest depth frame gave no obstacle scan; null after a good scan.
         internal string ObstacleGap { get; set; }

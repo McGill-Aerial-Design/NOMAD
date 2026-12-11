@@ -89,7 +89,8 @@ namespace NOMAD.MissionPlanner
             return GroundProjection.Finite(east) && GroundProjection.Finite(north) && GroundProjection.Finite(up);
         }
 
-        // Adds the obstacle hits of one scan taken from camera. Returns false when it was skipped.
+        // Adds the obstacle hits of one scan taken from camera; nowSeconds is the frame's capture time. Returns false
+        // when it was skipped.
         internal bool Integrate(GroundCameraEstimate camera, DepthObstacleScan scan, double nowSeconds)
         {
             _fresh.Clear();

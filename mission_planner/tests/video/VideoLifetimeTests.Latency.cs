@@ -254,9 +254,10 @@ internal static partial class VideoLifetimeTests
                         () => "a frame without the pole");
                 }
                 Check(follow.Active && player.IsTracking, "Fly follow or tracking ended: " + follow.Status);
-                probe.Stop(); camera.Stop();
                 long finished = Stopwatch.GetTimestamp();
-                string report = LatencyReport(steps, camera, probe, measured, clock.Elapsed) +
+                CaptureTimeGates(player, follow, lastDepth, PumpUntil);
+                probe.Stop(); camera.Stop();
+                string report = LatencyReport(steps, camera, probe, measured, finished, clock.Elapsed) +
                     WireRates(setpoints.Select(value => value.Ticks), obstacles, measured, finished) +
                     "Obstacle memory: " + map.Scans + " scans since the last Clear, " + map.TurningScans + " turning\n";
                 Console.Write(report);
@@ -265,6 +266,35 @@ internal static partial class VideoLifetimeTests
             }
         }
         finally { probe?.Stop(); camera.Stop(); }
+    }
+
+    // Depth, map and follow ages count from capture: receipt less the profile's camera delay. With 250 ms, the scan
+    // time is 250 ms before receipt; with 600 ms, every depth frame is older than 0.5 s, and fly follow holds.
+    private static void CaptureTimeGates(EmbeddedVideoPlayer player, TargetFollowController follow, FieldInfo lastDepth,
+        Action<Func<bool>, double, Func<string>> pumpUntil)
+    {
+        var input = GetField<VideoInputProfile>(player, "_input");
+        VideoDepthSample Applied() => (VideoDepthSample)lastDepth.GetValue(player);
+        try
+        {
+            input.CameraDelayEstimateMs = 250;
+            var before = Applied();
+            pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a depth frame with a 250 ms camera delay");
+            before = Applied();
+            pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a second depth frame");
+            long expected = Applied().ReceivedTicks - Stopwatch.Frequency / 4;
+            Check(GetField<string>(player, "_depthRefusal") == null && Math.Abs(follow.ObstacleTicks - expected) <= 1,
+                "The scan time must be the receipt less the 250 ms camera delay: off by " +
+                (follow.ObstacleTicks - expected) + " ticks; " + GetField<string>(player, "_depthRefusal"));
+            input.CameraDelayEstimateMs = 600;
+            before = Applied();
+            pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a depth frame with a 600 ms camera delay");
+            Check(GetField<string>(player, "_depthRefusal") == "depth frame is stale",
+                "A frame captured more than 0.5 s ago was scanned: " + GetField<string>(player, "_depthRefusal"));
+            pumpUntil(() => follow.Status.StartsWith("Follow holding: no fresh obstacle scan (depth frame is stale)",
+                StringComparison.Ordinal), 2, () => "fly follow to hold without a fresh scan: " + follow.Status);
+        }
+        finally { input.CameraDelayEstimateMs = 0; }
     }
 
     // BGRA pixels whose cells average exactly to grey = 20 + (disparity - 0.1) * 2000, an affine map that the scan
@@ -437,7 +467,7 @@ internal static partial class VideoLifetimeTests
     }
 
     private static string LatencyReport(List<LatencyStep> steps, SyntheticCamera camera, LatencyProbe probe,
-        long measured, TimeSpan elapsed)
+        long measured, long finished, TimeSpan elapsed)
     {
         double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
         double Since(long start, long ticks) => ticks == 0 ? double.NaN : Ms(ticks - start);
@@ -482,7 +512,8 @@ internal static partial class VideoLifetimeTests
         Line("confirmed -> changed setpoint on the wire", steps.Select(s => Since(Confirmed(s), s.SetpointWire)));
 
         text.AppendLine("Per depth sample after follow started (ms):");
-        var hops = probe.Applied.Where(pair => pair.Key >= measured && camera.Pulled.ContainsKey(pair.Key))
+        var hops = probe.Applied.Where(pair => pair.Key >= measured && pair.Key <= finished &&
+                camera.Pulled.ContainsKey(pair.Key))
             .Select(pair => (Pull: pair.Key, Enqueued: camera.Pulled[pair.Key].Enqueued, Applied: pair.Value,
                 Ready: probe.Ready.TryGetValue(pair.Key, out long ready) ? ready : 0)).ToList();
         Line("enqueue -> pull (appsink wait)", hops.Select(h => Ms(h.Pull - h.Enqueued)));
@@ -494,9 +525,9 @@ internal static partial class VideoLifetimeTests
         text.AppendLine("  samples whose publication the probe missed: " + hops.Count(h => h.Ready == 0) + " of " +
             hops.Count + "; applied per second: " + (hops.Count / Math.Max(1e-9, Ms(hops.Select(h => h.Applied)
             .DefaultIfEmpty(measured).Max() - measured) / 1000)).ToString("F1"));
-        var ticks = probe.UiTicks.Where(tick => tick >= measured).ToList();
+        var ticks = probe.UiTicks.Where(tick => tick >= measured && tick <= finished).ToList();
         Line("UI timer tick gap (33 ms interval)", ticks.Skip(1).Select((tick, index) => Ms(tick - ticks[index])));
-        var frames = camera.Enqueued.Where(tick => tick >= measured).ToList();
+        var frames = camera.Enqueued.Where(tick => tick >= measured && tick <= finished).ToList();
         Line("camera frame period (" + LatencyFps + " Hz target)", frames.Skip(1).Select((tick, index) => Ms(tick - frames[index])));
         text.AppendLine("  camera frames replaced before a pull (whole run): " + camera.Dropped);
 

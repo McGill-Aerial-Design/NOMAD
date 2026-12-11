@@ -109,9 +109,17 @@ namespace NOMAD.MissionPlanner
             var box = sample.Region?.Bounds;
             var contact = box.HasValue ? new System.Drawing.PointF(box.Value.X + box.Value.Width / 2,
                 Math.Min(box.Value.Bottom, sample.ImageSize.Height)) : sample.Region?.AimPoint;
-            UpdateFollow(verified, sample.AgeSeconds, sample.ImageSize, contact, camera,
+            UpdateFollow(verified, CaptureAge(sample.ReceivedTicks), sample.ImageSize, contact, camera,
                 DepthRangeAt(box, sample.ImageSize));
         }
+
+        // Capture time of a frame: its receipt less the profile's camera delay, as well as NOMAD knows it. The depth,
+        // map and follow gates measure ages from it. Gimbal tracking keeps receipt times.
+        private long CaptureTicks(long receivedTicks) =>
+            receivedTicks - (long)(_input.CameraDelayEstimateMs / 1000.0 * Stopwatch.Frequency);
+
+        private double CaptureAge(long receivedTicks) =>
+            (Stopwatch.GetTimestamp() - CaptureTicks(receivedTicks)) / (double)Stopwatch.Frequency;
 
         // A fault in the follow update (planner, map, follow law) stops fly follow with one hold and says so. Video,
         // gimbal tracking, depth and the OBSTACLE_DISTANCE_3D output that ArduPilot avoidance uses go on.
@@ -142,7 +150,8 @@ namespace NOMAD.MissionPlanner
             _session.MarkAirframe = learning;
             var airframe = camera == null || learning ? null : AirframeCells(depth.ImageSize, motion, camera,
                 out airframeGap);
-            string frameGap = depth.Generation != _session.Generation || depth.AgeSeconds > .5 ? "depth frame is stale" :
+            string frameGap = depth.Generation != _session.Generation || CaptureAge(depth.ReceivedTicks) > .5 ?
+                "depth frame is stale" :
                 motion == null || !motion.IsCurrent ? "no current aircraft link for this frame" : null;
             // Learning reads the airframe model, not metric depth: it needs no ground in view, GPS or HOME.
             if (learning)
@@ -159,8 +168,9 @@ namespace NOMAD.MissionPlanner
                     airframe);
             }
             _lastScan = scan;
-            long now = Stopwatch.GetTimestamp();
-            double seconds = now / (double)Stopwatch.Frequency;
+            // Map cells and the scan age carry the capture time, not the time this UI pass applied the frame.
+            long captured = CaptureTicks(depth.ReceivedTicks);
+            double seconds = captured / (double)Stopwatch.Frequency;
             // ArduPilot gets confirmed obstacles only: a single scan never reaches it, so a depth blunder (sky,
             // glare, a mis-scaled patch) does not brake the aircraft. Sectors without one are unknown, not clear, and
             // the message keeps ArduPilot proximity healthy, so the aircraft can arm on the ground, where depth
@@ -169,11 +179,11 @@ namespace NOMAD.MissionPlanner
             bool nearer = false;
             if (scan != null)
             {
-                _lastScanTicks = now;
+                _lastScanTicks = captured;
                 if (_map.Integrate(camera, scan, seconds))
                 {
                     _ground.Integrate(camera, scan);
-                    _flightFollow.ObstacleTicks = now;
+                    _flightFollow.ObstacleTicks = captured;
                     confirmed = _map.NewlyConfirmed.Count > 0;
                     nearer = NewObstacleNearer(motion.Aircraft);
                 }
@@ -219,7 +229,7 @@ namespace NOMAD.MissionPlanner
             long ticks = Stopwatch.GetTimestamp();
             var depth = _lastDepth;
             if (!_session.DepthEnabled || depth == null || depth.Generation != _session.Generation ||
-                depth.AgeSeconds > DepthAliveSeconds ||
+                CaptureAge(depth.ReceivedTicks) > DepthAliveSeconds ||
                 (!now && (ticks - _lastObstacleSendTicks) / (double)Stopwatch.Frequency < ObstacleSendSeconds)) { return; }
             var motion = applied != null ? applied.Motion :
                 _displayedVideoFrame?.Fresh == true ? _displayedVideoFrame.Motion : null;
@@ -237,7 +247,8 @@ namespace NOMAD.MissionPlanner
                 DepthObstacles.MaximumRangeMeters);
         }
 
-        // Horizontal depth range at the centre of the tracked box, from the latest fresh scan of the same frame size.
+        // Horizontal depth range at the centre of the tracked box, from the latest scan of the same frame size captured
+        // in the last 0.5 s.
         private double? DepthRangeAt(RectangleF? box, System.Drawing.Size image)
         {
             var scan = _lastScan;
