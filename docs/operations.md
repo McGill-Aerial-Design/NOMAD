@@ -150,6 +150,29 @@ Add named camera inputs in **Settings → Video**, then choose the active input 
 Dashboard or Video. The [video guide](video.md) covers receiver buffering, selection,
 gimbal calibration, local detection, observations and replacement model profiles.
 
+### NOMAD fly to here
+
+NOMAD flies the aircraft to a map point around mapped obstacles. Use it only in GUIDED.
+
+1. Open the NOMAD **Video** page.
+2. Click **Depth** to turn on obstacle depth.
+3. Make sure that gimbal tracking is off.
+4. In Mission Planner, arm the aircraft and select GUIDED at a safe altitude.
+5. Right-click the point on the Mission Planner map.
+6. Click **NOMAD: fly to here through obstacles**.
+7. Read the distance and bearing in the confirmation. Click **Yes** to start.
+
+If the menu item shows "blocked", it also shows the first failed check. Correct it and try again.
+To stop, click **Stop fly to here** on the **Video** page, or change the flight mode in Mission Planner.
+
+Limits:
+
+- There is no flight test on the actual aircraft. SITL results are in the [video guide](video.md#nomad-fly-to-here).
+- NOMAD avoids only obstacles that Depth has mapped. It does not avoid wires or moving obstacles.
+- NOMAD plans only inside the camera view. The aircraft turns first when the point is outside the view.
+- ArduPilot `AVOID_MARGIN` above 1.5 m can stop the aircraft before narrow gaps. The preflight shows a warning.
+- ArduPilot failsafes stay active. NOMAD does not change ArduPilot parameters.
+
 ## ELRS and LTE links
 
 Enable the profile's plugin router only when needed. Configure its physical links

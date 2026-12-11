@@ -933,6 +933,86 @@ through a 3 m to 4 m gap and stops it before a trunk on its line. `AVOID_ACCEL_M
 With `AVOID_MARGIN` 4 or more, ArduPilot stops fly follow before forest gaps. With 2 or less, NOMAD's planner and its stop rule are the only protection from a
 trunk ahead. Flight tests on the actual aircraft must qualify the result.
 
+### NOMAD fly to here
+
+NOMAD fly to here flies the aircraft to a point on the Mission Planner map.
+It uses the fly follow planner and stop rule, so the path goes around mapped obstacles.
+It is a NOMAD command. It does not replace Mission Planner's own **Fly To Here**.
+For the operator steps, see [Operations](operations.md#nomad-fly-to-here).
+
+Start checks (the fly follow checks, with these changes):
+
+| Check | Requirement |
+|---|---|
+| Gimbal tracking (fly to here) | Off. Tracking steers the camera away from the course. |
+| **Depth** | On. |
+| Obstacle scan (fly to here) | A scan in the last 1 s. Fly where Depth sees the ground ahead. |
+| Aircraft link, vehicle, armed, flight mode | ArduCopter, armed, GUIDED. |
+| `PRX1_TYPE`, `AVOID_ENABLE`, `GUID_TIMEOUT` | As for fly follow. |
+| `AVOID_MARGIN` (fly to here) | A warning only, above 1.5 m. See below. |
+| Goal | 2 m to 300 m from the aircraft, and not within 1 m of a mapped obstacle point. |
+
+Fly follow and fly to here do not run at the same time. NOMAD refuses the second command.
+NOMAD sends GUIDED velocity setpoints at up to 10 Hz, at the fly follow speed limit (5 m/s).
+The speed is 0.5 times the distance to the goal, up to that limit.
+When the goal is outside the camera view, the aircraft first turns in place at the limited yaw rate.
+It moves only when the goal is inside the camera view less 5° on each side.
+In flight, the aircraft heading follows the planned course, so the camera looks where the aircraft goes.
+The planner, the stop rule, the holds and the `GUID_TIMEOUT` rollout are the same as for fly follow.
+Within 2 m of the goal, NOMAD sends one zero-velocity setpoint, and fly to here ends.
+These events also end it: **Stop fly to here**, a mode change, disarm, a link change, gimbal tracking, a closed
+**Video** page and a fault in its update.
+The status says "zero-velocity setpoint sent" only when NOMAD sent one.
+The badge at the top right shows the state, for example "GO TO: 43 m" or "GO TO HOLDING:" and the reason.
+The video shows the planned path and a "GO TO goal" label at the goal.
+
+`AVOID_MARGIN`: ArduPilot simple avoidance stops a velocity setpoint at this distance from each obstacle point.
+This occurs before the planner's 1 m clearance. NOMAD does not write this parameter.
+Above 1.5 m, the preflight shows a warning: "ArduPilot stops M m from obstacles: forest gaps up to 2M m wide can
+hold." The fly follow table above shows the measured gaps.
+The map item tooltip and the confirmation also show this warning.
+
+ArduCopter 4.7.3 SITL (2026-12-11) flew fly to here on the forest corridors of
+`follow_avoidance_sitl.py` (seeds 1 to 10, 0.35 m vehicle radius, `GUID_TIMEOUT` 0.5 s).
+`follow_planner_sitl.py --driver` ran `GotoDriver`: the fly to here law, `PathPlanner` and the stop rule, with a
+synthetic camera (90°, 4 Hz, exact depth, 0.3 s late). It did not run the controller, the preflight or the
+MAVLink sender. The view limit and the yaw rate limit are copies of the fly follow ones.
+In the first rows, ArduPilot received no obstacle points, as in the earlier planner rows.
+"Path" is the path length over the shortest path with 1 m clearance. Values are median / worst.
+
+| Corridor | Case | Reached | Runs with a collision | Nearest trunk | Time | Path | Stops |
+|---|---|---|---|---|---|---|---|
+| forest | 3 m/s | 10/10 | 0 | 1.15 / 0.91 m | 30 / 39 s | 1.05 / 1.15 | 0 / 1 |
+| forest | 5 m/s | 10/10 | 0 | 1.12 / 0.83 m | 24 / 32 s | 1.06 / 1.18 | 0 / 2 |
+| forest | goal behind, 3 m/s | 10/10 | 0 | 1.10 / 0.98 m | 50 / 62 s | 1.05 / 1.21 | 0 / 3 |
+| forest-walled | 3 m/s | 10/10 | 0 | 1.20 / 0.94 m | 30 / 33 s | 1.04 / 1.11 | 0 / 1 |
+| forest-walled | 5 m/s | 10/10 | 0 | 1.12 / 0.87 m | 24 / 25 s | 1.06 / 1.10 | 0 / 1 |
+| forest-walled | goal behind, 3 m/s | 10/10 | 0 | 1.15 / 0.79 m | 50 / 53 s | 1.04 / 1.11 | 0 / 0 |
+| forest-open | 3 m/s | 10/10 | 0 | 1.07 / 0.79 m | 73 / 77 s | 1.03 / 1.04 | 0 / 1 |
+| forest-open | 5 m/s | 10/10 | 0 | 1.13 / 0.97 m | 46 / 49 s | 1.02 / 1.04 | 0 / 0 |
+
+"Goal behind": the copter first faced south. The time includes the turn in place (about 20 s at 7°/s).
+On the same corridors, BendyRuler "Fly to here" (`OA_TYPE` 1) collided in all 20 forest-walled runs
+(path 2.00 / 3.95) and took a path of 1.43 in the forest.
+
+`AVOID_MARGIN` with ArduPilot avoidance active: `--plugin-points` sent ArduPilot the camera-view points 0.3 s late,
+at 3 m/s.
+
+| `AVOID_MARGIN` | forest: reached, runs with a collision | forest-walled: reached, runs with a collision |
+|---|---|---|
+| 1 m | 10/10, 0 (stops 3 / 12) | 10/10, 2 (stops 4.5 / 6) |
+| 2 m | 6/10, 6 | 0/10, 7 |
+| 2 m, `AVOID_BACKUP_SPD` 0 | Not run | 0/10, 0 |
+| 5 m | 2/10, 0 | 0/10, 0 |
+
+At 2 m and 5 m, ArduPilot held the aircraft at gaps. At 2 m, the aircraft also hit trunks.
+With `AVOID_BACKUP_SPD` 0 (no move back from obstacles), no run collided. Thus the move back is the probable cause.
+NOMAD does not read `AVOID_BACKUP_SPD`.
+
+Limits: there is no flight test on the actual aircraft. NOMAD avoids mapped obstacle points only.
+It plans only inside the camera view. Space that the camera has not seen is unknown, not clear.
+A goal behind an unseen obstacle can make the aircraft hold.
+
 ## Media failure and recovery
 
 A decoder or native vision crash/hang retires automatic tracking and affects all
