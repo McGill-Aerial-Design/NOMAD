@@ -71,10 +71,7 @@ namespace NOMAD.MissionPlanner
 
         private void StartFlyFollow()
         {
-            string refusal = !IsTracking ? "Fly follow needs active gimbal tracking of a verified target." :
-                !_input.TrackingCalibrated ? "Fly follow needs a calibrated camera." :
-                !_session.DepthEnabled ? "Fly follow needs Depth on, so ArduPilot can avoid obstacles." :
-                _flightFollow.Start();
+            string refusal = FollowPreflight.Refusal(FlyFollowPreflight()) ?? _flightFollow.Start();
             if (refusal != null) { SetTrackingStatus(refusal); return; }
             _lastFollowSampleTicks = Stopwatch.GetTimestamp();
             lock (_visionGate) { _flyFollowRevision = _regionRevision; RecordTrackingEvent("fly-follow-started"); }

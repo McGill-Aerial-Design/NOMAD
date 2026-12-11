@@ -214,7 +214,7 @@ namespace NOMAD.MissionPlanner
         {
             var target = OutputController.CaptureTarget(_config);
             if (target == null || !target.IsCurrent) { return "Follow needs a writable aircraft connection."; }
-            string refusal = Refusal(target) ?? AvoidanceRefusal(target) ?? GuidedTimeoutRefusal(target);
+            string refusal = FollowPreflight.Refusal(Preflight(target));
             if (refusal != null) { return refusal; }
             _target = target; _velocity.Reset(); _holding = false; _yaw = null;
             lock (_sentGate) { _sent.Clear(); }
@@ -449,26 +449,34 @@ namespace NOMAD.MissionPlanner
 
         // ArduPilot must use NOMAD's obstacle data: proximity from MAVLink, and avoidance that includes proximity.
         // Then its simple avoidance also acts in Loiter and on GUIDED velocity, without NOMAD commands.
-        internal static string AvoidanceRefusal(OutputController.NativeTarget target)
-        {
-            if (target == null || !target.IsCurrent) { return "Avoidance needs a current aircraft connection."; }
-            var parameters = target.Connection.MAV?.param;
-            if (parameters == null || !parameters.ContainsKey("PRX1_TYPE") || !parameters.ContainsKey("AVOID_ENABLE"))
-            { return "Avoidance needs the aircraft parameters; refresh them in Mission Planner."; }
-            if (parameters["PRX1_TYPE"].Value != 2) { return "Avoidance needs PRX1_TYPE = 2 (proximity from MAVLink)."; }
-            if (((int)parameters["AVOID_ENABLE"].Value & 2) == 0)
-            { return "Avoidance needs AVOID_ENABLE to include proximity (bit 1, value 2)."; }
-            return null;
-        }
+        internal static string AvoidanceRefusal(OutputController.NativeTarget target) => FollowPreflight.Refusal(
+            Preflight(target).Where(item => item.Name == "PRX1_TYPE" || item.Name == "AVOID_ENABLE"));
 
-        // The stop rule needs GUID_TIMEOUT: how long ArduCopter flies a setpoint when no other comes.
-        internal static string GuidedTimeoutRefusal(OutputController.NativeTarget target)
+        // The fly follow preflight from this aircraft's heartbeat and parameters (read-only), plus the video states
+        // when given. The stop rule needs GUID_TIMEOUT: how long ArduCopter flies a setpoint when no other comes.
+        internal static List<PreflightItem> Preflight(OutputController.NativeTarget target, bool? tracking = null,
+            bool? calibrated = null, bool? depthOn = null)
         {
-            var parameters = target?.Connection.MAV?.param;
-            if (parameters == null || !parameters.ContainsKey("GUID_TIMEOUT"))
-            { return "Fly follow needs GUID_TIMEOUT; refresh the aircraft parameters in Mission Planner."; }
-            double seconds = parameters["GUID_TIMEOUT"].Value;
-            return seconds > 0 && seconds <= 30 ? null : "Fly follow needs GUID_TIMEOUT from 0.1 s to 30 s.";
+            var input = new FollowPreflightInput
+            {
+                Tracking = tracking, Calibrated = calibrated, DepthOn = depthOn,
+                Connected = target != null && target.IsCurrent,
+            };
+            if (!input.Connected) { return FollowPreflight.Check(input); }
+            var heartbeat = Fresh(target, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, 3.5);
+            if (heartbeat != null)
+            {
+                var value = heartbeat.ToStructure<MAVLink.mavlink_heartbeat_t>();
+                input.ArduCopter = value.autopilot == (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA && IsCopter(value.type);
+                input.Armed = (value.base_mode & (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0;
+                input.Mode = value.custom_mode;
+            }
+            var parameters = target.Connection.MAV?.param;
+            double? Read(string name) =>
+                parameters != null && parameters.ContainsKey(name) ? parameters[name].Value : (double?)null;
+            input.ProximityType = Read("PRX1_TYPE"); input.AvoidEnable = Read("AVOID_ENABLE");
+            input.GuidedTimeout = Read("GUID_TIMEOUT");
+            return FollowPreflight.Check(input);
         }
 
         private static bool IsCopter(byte type) =>

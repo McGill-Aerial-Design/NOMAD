@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
+namespace NOMAD.MissionPlanner
+{
+    internal enum PreflightState { Pass, Fail, Unknown }
+
+    // One fly follow precondition. Fix is the refusal text when this is the first item that does not pass.
+    internal sealed class PreflightItem
+    {
+        internal PreflightItem(string name, string current, string required, PreflightState state, string fix)
+        { Name = name; Current = current; Required = required; State = state; Fix = fix; }
+        internal string Name { get; }
+        internal string Current { get; }
+        internal string Required { get; }
+        internal PreflightState State { get; }
+        internal string Fix { get; }
+    }
+
+    // What the fly follow checks read, as plain values. A null heartbeat field means no fresh heartbeat; a null
+    // parameter means Mission Planner has not received it. A null video state is not checked (the follow
+    // controller cannot see it; the video player checks it first).
+    internal sealed class FollowPreflightInput
+    {
+        internal bool? Tracking { get; set; }
+        internal bool? Calibrated { get; set; }
+        internal bool? DepthOn { get; set; }
+        internal bool Connected { get; set; }
+        internal bool? ArduCopter { get; set; }
+        internal bool? Armed { get; set; }
+        internal uint? Mode { get; set; }
+        internal double? ProximityType { get; set; }
+        internal double? AvoidEnable { get; set; }
+        internal double? GuidedTimeout { get; set; }
+    }
+
+    // The fly follow start checks, in refusal order. NOMAD never writes an ArduPilot parameter: a fix names the
+    // value to set in the Mission Planner parameter page.
+    internal static class FollowPreflight
+    {
+        internal const uint CopterGuided = 4;
+        internal const double MinimumGuidedTimeout = .1, MaximumGuidedTimeout = 30;
+
+        internal static List<PreflightItem> Check(FollowPreflightInput input)
+        {
+            var items = new List<PreflightItem>();
+            if (input.Tracking.HasValue)
+            {
+                items.Add(Flag("Gimbal tracking", input.Tracking.Value, "verified", "off", "verified target",
+                    "Fly follow needs active gimbal tracking of a verified target."));
+            }
+            if (input.Calibrated.HasValue)
+            {
+                items.Add(Flag("Camera calibration", input.Calibrated.Value, "calibrated", "not calibrated",
+                    "calibrated", "Fly follow needs a calibrated camera."));
+            }
+            if (input.DepthOn.HasValue)
+            {
+                items.Add(Flag("Depth", input.DepthOn.Value, "on", "off", "on",
+                    "Fly follow needs Depth on, so ArduPilot can avoid obstacles."));
+            }
+            bool heartbeat = input.Connected && input.ArduCopter.HasValue;
+            items.Add(new PreflightItem("Aircraft link", !input.Connected ? "no writable connection" :
+                heartbeat ? "fresh heartbeat" : "no fresh heartbeat", "fresh heartbeat",
+                heartbeat ? PreflightState.Pass : PreflightState.Fail, !input.Connected ?
+                "Follow needs a writable aircraft connection." : "no fresh heartbeat."));
+            string wait = input.Connected ? "Wait for a fresh heartbeat." : "Connect the aircraft in Mission Planner.";
+            items.Add(Heartbeat("Vehicle", input.ArduCopter, input.ArduCopter == true ? "ArduCopter" : "other",
+                "ArduCopter", "follow supports ArduCopter only.", wait));
+            items.Add(Heartbeat("Armed", input.Armed, input.Armed == true ? "armed" : "disarmed", "armed",
+                "arm the aircraft in Mission Planner first.", wait));
+            items.Add(Heartbeat("Flight mode", input.Mode.HasValue ? input.Mode == CopterGuided : (bool?)null,
+                input.Mode == CopterGuided ? "GUIDED" : "mode " + input.Mode, "GUIDED",
+                "select GUIDED in Mission Planner first.", wait));
+            string unknown = input.Connected ? " not received. Refresh the aircraft parameters in Mission Planner." :
+                " not received. Connect the aircraft in Mission Planner.";
+            items.Add(Parameter("PRX1_TYPE", input.ProximityType, value => value == 2, "2 (MAVLink)",
+                "Avoidance needs PRX1_TYPE = 2 (proximity from MAVLink). Set it in the Mission Planner " +
+                "parameter page.", unknown));
+            items.Add(Parameter("AVOID_ENABLE", input.AvoidEnable, value => ((int)value & 2) != 0,
+                "includes bit 1 (2)", "Avoidance needs AVOID_ENABLE to include proximity (bit 1, value 2). Set it " +
+                "in the Mission Planner parameter page.", unknown));
+            items.Add(Parameter("GUID_TIMEOUT", input.GuidedTimeout,
+                value => value >= MinimumGuidedTimeout && value <= MaximumGuidedTimeout, "0.1 s to 30 s (0.5 s)",
+                "Fly follow needs GUID_TIMEOUT from 0.1 s to 30 s. Set 0.5 in the Mission Planner parameter page.",
+                unknown));
+            return items;
+        }
+
+        // The fix of the first item that does not pass; null when all pass.
+        internal static string Refusal(IEnumerable<PreflightItem> items) =>
+            items.FirstOrDefault(item => item.State != PreflightState.Pass)?.Fix;
+
+        private static PreflightItem Flag(string name, bool pass, string yes, string no, string required, string fix) =>
+            new PreflightItem(name, pass ? yes : no, required, pass ? PreflightState.Pass : PreflightState.Fail, fix);
+
+        private static PreflightItem Heartbeat(string name, bool? pass, string current, string required, string fix,
+            string wait) =>
+            new PreflightItem(name, pass.HasValue ? current : "no heartbeat", required, !pass.HasValue ?
+                PreflightState.Unknown : pass.Value ? PreflightState.Pass : PreflightState.Fail,
+                pass.HasValue ? fix : wait);
+
+        private static PreflightItem Parameter(string name, double? value, System.Func<double, bool> pass,
+            string required, string fix, string unknown)
+        {
+            if (!value.HasValue)
+            { return new PreflightItem(name, "not received", required, PreflightState.Unknown, name + unknown); }
+            bool good = !double.IsNaN(value.Value) && pass(value.Value);
+            return new PreflightItem(name, value.Value.ToString("0.###", CultureInfo.InvariantCulture), required,
+                good ? PreflightState.Pass : PreflightState.Fail, fix);
+        }
+    }
+}

@@ -81,6 +81,7 @@ internal static partial class VideoLifetimeTests
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);
             Run("fly follow holds while the obstacle memory has no frame for the aircraft", FollowHoldsWithoutMapFrame);
             Run("fly follow send queue stays bounded and newest-first on a slow link", FollowSendQueueBounded);
+            Run("fly follow preflight items, GUID_TIMEOUT bounds and first-failure refusal", FollowPreflightItems);
             Run("airframe mask body frame, propellers in nose-down flight and scan", AirframeMaskGeometry);
             Run("airframe mask pointing sectors", AirframeSectors);
             Run("obstacle memory confirmation, expiry, points, PLY and integration time", ObstacleMemoryConfirmation);
