@@ -80,11 +80,10 @@ namespace NOMAD.MissionPlanner
             if (target == null || !target.IsCurrent) { return "Follow needs a writable aircraft connection."; }
             string refusal = FollowPreflight.Refusal(Preflight(target));
             if (refusal != null) { return refusal; }
-            _target = target; _velocity.Reset(); _holding = false; _yaw = null;
-            lock (_sentGate) { _sent.Clear(); }
-            _velocityMilliseconds = 0; _accelerationNorth = _accelerationEast = 0; _seenTicks = 0;
+            _target = target; _velocity.Reset(); _holding = false; _yaw = null; _seenTicks = 0;
+            ResetOutput();
             _guidedTimeout = Math.Max(PathPlanner.CommandSeconds, target.Connection.MAV.param["GUID_TIMEOUT"].Value);
-            _lastSeen = Stopwatch.GetTimestamp(); _lastSend = 0;
+            _lastSeen = Stopwatch.GetTimestamp();
             Status = "Following";
             return null;
         }
@@ -225,15 +224,7 @@ namespace NOMAD.MissionPlanner
             GeoMath.Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
                 out double goalNorth, out double goalEast);
             double along = Math.Max(0, range - StandoffMeters) / Math.Max(range, 1e-6);
-            Accelerate(velocityNorth, velocityEast, velocityMilliseconds);
-            List<double[]> written;
-            lock (_sentGate)
-            {
-                written = _sent.Select(sent => new[] { Math.Max(0, Seconds(now - sent.Ticks)), sent.North, sent.East })
-                    .ToList();
-            }
-            var motion = new AircraftMotion(velocityNorth, velocityEast, _accelerationNorth, _accelerationEast, written,
-                _guidedTimeout, positionAge);
+            var motion = Motion(now, velocityNorth, velocityEast, velocityMilliseconds, positionAge, _guidedTimeout);
             // Only a moving command that the planner stopped is an obstacle hold.
             bool moving = north * north + east * east >= .0025;
             bool planned = PathPlanner.Plan(north, east, goalNorth * along, goalEast * along, motion, near,
@@ -291,7 +282,28 @@ namespace NOMAD.MissionPlanner
             }).Select(message => (Func<bool>)(() => Write(target, message))).ToArray());
         }
 
-        // One GUIDED velocity setpoint (m/s, north and east; vertical held), with a yaw target or keeping the heading.
+        // Forgets the setpoints and velocity reports of an earlier command (fly follow or fly to here).
+        internal void ResetOutput()
+        {
+            lock (_sentGate) { _sent.Clear(); }
+            _velocityMilliseconds = 0; _accelerationNorth = _accelerationEast = 0; _lastSend = 0;
+        }
+
+        // The stop rule's motion: this velocity report, its acceleration and the setpoints written in the delay.
+        internal AircraftMotion Motion(long now, double velocityNorth, double velocityEast, uint milliseconds,
+            double positionAge, double guidedTimeout)
+        {
+            Accelerate(velocityNorth, velocityEast, milliseconds);
+            List<double[]> written;
+            lock (_sentGate)
+            {
+                written = _sent.Select(sent => new[] { Math.Max(0, Seconds(now - sent.Ticks)), sent.North, sent.East })
+                    .ToList();
+            }
+            return new AircraftMotion(velocityNorth, velocityEast, _accelerationNorth, _accelerationEast, written,
+                guidedTimeout, positionAge);
+        }
+
         // A new report up to 1 s after the last one gives the acceleration; an older one starts again from 0.
         private void Accelerate(double velocityNorth, double velocityEast, uint milliseconds)
         {
@@ -303,7 +315,8 @@ namespace NOMAD.MissionPlanner
             _velocityNorth = velocityNorth; _velocityEast = velocityEast; _velocityMilliseconds = milliseconds;
         }
 
-        private void Send(OutputController.NativeTarget target, double north, double east, double? yawDegrees)
+        // One GUIDED velocity setpoint (m/s, north and east; vertical held), with a yaw target or keeping the heading.
+        internal void Send(OutputController.NativeTarget target, double north, double east, double? yawDegrees)
         {
             _lastSend = Stopwatch.GetTimestamp();
             var message = new MAVLink.mavlink_set_position_target_local_ned_t
@@ -349,14 +362,14 @@ namespace NOMAD.MissionPlanner
 
         // The fly follow preflight from this aircraft's heartbeat and parameters (read-only), plus the video states
         // when given. The stop rule needs GUID_TIMEOUT: how long ArduCopter flies a setpoint when no other comes.
+        // goTo: the fly to here video states, in place of the fly follow ones.
         internal static List<PreflightItem> Preflight(OutputController.NativeTarget target, bool? tracking = null,
-            bool? calibrated = null, bool? depthOn = null, double? depthScanSeconds = null)
+            bool? calibrated = null, bool? depthOn = null, double? depthScanSeconds = null,
+            FollowPreflightInput goTo = null)
         {
-            var input = new FollowPreflightInput
-            {
-                Tracking = tracking, Calibrated = calibrated, DepthOn = depthOn, DepthScanSeconds = depthScanSeconds,
-                Connected = target != null && target.IsCurrent,
-            };
+            var input = goTo ?? new FollowPreflightInput
+            { Tracking = tracking, Calibrated = calibrated, DepthOn = depthOn, DepthScanSeconds = depthScanSeconds };
+            input.Connected = target != null && target.IsCurrent;
             if (!input.Connected) { return FollowPreflight.Check(input); }
             var heartbeat = Fresh(target, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, 3.5);
             if (heartbeat != null)
@@ -370,7 +383,7 @@ namespace NOMAD.MissionPlanner
             double? Read(string name) =>
                 parameters != null && parameters.ContainsKey(name) ? parameters[name].Value : (double?)null;
             input.ProximityType = Read("PRX1_TYPE"); input.AvoidEnable = Read("AVOID_ENABLE");
-            input.GuidedTimeout = Read("GUID_TIMEOUT");
+            input.GuidedTimeout = Read("GUID_TIMEOUT"); input.AvoidMargin = Read("AVOID_MARGIN");
             return FollowPreflight.Check(input);
         }
 
@@ -381,7 +394,7 @@ namespace NOMAD.MissionPlanner
             type == (byte)MAVLink.MAV_TYPE.DODECAROTOR;
 
         // Position, ground velocity (north, east m/s) and its boot time from the latest fresh GLOBAL_POSITION_INT.
-        private static bool TryAircraft(OutputController.NativeTarget target, out double latitude, out double longitude,
+        internal static bool TryAircraft(OutputController.NativeTarget target, out double latitude, out double longitude,
             out double velocityNorth, out double velocityEast, out uint milliseconds, out double ageSeconds)
         {
             latitude = longitude = velocityNorth = velocityEast = ageSeconds = 0; milliseconds = 0;
@@ -398,7 +411,7 @@ namespace NOMAD.MissionPlanner
         }
 
         // Aircraft heading in degrees from a fresh ATTITUDE; null without one (then the first yaw faces the target).
-        private static double? Heading(OutputController.NativeTarget target)
+        internal static double? Heading(OutputController.NativeTarget target)
         {
             var packet = Fresh(target, MAVLink.MAVLINK_MSG_ID.ATTITUDE, 1);
             if (packet == null) { return null; }

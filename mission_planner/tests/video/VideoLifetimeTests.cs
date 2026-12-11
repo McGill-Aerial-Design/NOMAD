@@ -113,6 +113,9 @@ internal static partial class VideoLifetimeTests
             Run("path planner reuses its grid buffers", PathPlannerAllocation);
             Run("fly to here law: goal, refusals, yaw first, speed, arrival and course", PlannedGoToLawCases);
             Run("fly to here law never throws or commands a non-finite velocity", PlannedGoToLawRobustness);
+            Run("fly to here start, yaw first, motion, pole, arrival and one command at a time", PlannedGoToFlight);
+            Run("fly to here stop, pilot mode change, fault and missing map frame", PlannedGoToEnds);
+            Run("fly to here preflight: shared items, go-to items, AVOID_MARGIN warning", PlannedGoToPreflight);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
             Run("obstacle columns fade with the age of their cell", ObstacleColumnsFadeByAge);
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);

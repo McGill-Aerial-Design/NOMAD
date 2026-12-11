@@ -9,7 +9,7 @@ namespace NOMAD.MissionPlanner
     // Pure "NOMAD fly to here" law: the velocity toward a fixed goal before PathPlanner.Plan and its stop rule.
     // The planner sees only what the camera saw, so the aircraft first yaws in place until the goal is inside the
     // camera view, then flies at gain * range, capped at the speed limit (the fly follow limits). It depends only on
-    // GroundProjection and PathPlanner, so the Linux SITL driver (tests/goto) can compile it.
+    // GeoMath and PathPlanner, so the Linux SITL driver (tests/goto) can compile it.
     internal static class PlannedGoToLaw
     {
         // Inside the planner's goal tolerance a blocked straight line has no path; the go-to ends there.
@@ -30,7 +30,7 @@ namespace NOMAD.MissionPlanner
             if (!Finite(aircraftLatitude, aircraftLongitude, goalLatitude, goalLongitude) ||
                 Math.Abs(aircraftLatitude) > 85 || Math.Abs(goalLatitude) > 85 ||
                 Math.Abs(aircraftLongitude) > 180 || Math.Abs(goalLongitude) > 180) { return false; }
-            GroundProjection.Offset(aircraftLatitude, aircraftLongitude, goalLatitude, goalLongitude, out north,
+            GeoMath.Offset(aircraftLatitude, aircraftLongitude, goalLatitude, goalLongitude, out north,
                 out east);
             return Finite(north, east);
         }
@@ -80,7 +80,7 @@ namespace NOMAD.MissionPlanner
             if (range > MaximumGoalMeters) { return GoToPhase.Invalid; }
             if (range <= ArrivalMeters) { return GoToPhase.Arrived; }
             bearingDegrees = Math.Atan2(goalEast, goalNorth) / Radians;
-            if (Math.Abs(GroundProjection.Wrap(bearingDegrees - cameraHeadingDegrees)) > halfViewDegrees)
+            if (Math.Abs(GeoMath.Wrap(bearingDegrees - cameraHeadingDegrees)) > halfViewDegrees)
             { return GoToPhase.Yaw; }
             double speed = Math.Min(maximumSpeed, gain * range);
             north = speed * goalNorth / range; east = speed * goalEast / range;
@@ -92,18 +92,18 @@ namespace NOMAD.MissionPlanner
         internal static double Course(double plannedNorth, double plannedEast, double goalBearingDegrees)
         {
             if (!Finite(plannedNorth, plannedEast) || plannedNorth * plannedNorth + plannedEast * plannedEast < .09)
-            { return GroundProjection.Wrap(goalBearingDegrees); }
+            { return GeoMath.Wrap(goalBearingDegrees); }
             return Math.Atan2(plannedEast, plannedNorth) / Radians;
         }
 
         // The aircraft yaw that turns the camera onto the course. aircraftMinusCamera: the aircraft heading less the
         // camera heading, both of the same frame (a gimbal yaw offset stays where it is).
         internal static double AircraftYaw(double courseDegrees, double aircraftMinusCameraDegrees) =>
-            GroundProjection.Wrap(courseDegrees + aircraftMinusCameraDegrees);
+            GeoMath.Wrap(courseDegrees + aircraftMinusCameraDegrees);
 
         private static bool Finite(params double[] values)
         {
-            foreach (double value in values) { if (!GroundProjection.Finite(value)) { return false; } }
+            foreach (double value in values) { if (!GeoMath.Finite(value)) { return false; } }
             return true;
         }
     }
