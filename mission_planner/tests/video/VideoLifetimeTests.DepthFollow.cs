@@ -455,6 +455,112 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // Fly follow started on the peer aircraft 50 m above HOME at 45 N with a map frame, so commands go out. The camera
+    // looks north and 45 degrees down. setpoints gets every SET_POSITION_TARGET_LOCAL_NED that reaches the link.
+    private static TargetFollowController StartedFollow(TrackingPeer peer, object epoch,
+        System.Collections.Concurrent.ConcurrentQueue<MAVLink.mavlink_set_position_target_local_ned_t> setpoints)
+    {
+        foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .5) })
+        { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32, null); }
+        peer.Observer = (packet, ticks) =>
+        {
+            if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_LOCAL_NED)
+            { setpoints.Enqueue(packet.ToStructure<MAVLink.mavlink_set_position_target_local_ned_t>()); }
+        };
+        var map = new ObstacleMemory();
+        Check(map.Integrate(FollowCamera(epoch, Stopwatch.GetTimestamp()), PointScan(new System.Collections.Generic.List<double[]>()), 1),
+            "The map did not take its first scan");
+        var follow = new TargetFollowController(peer.Config) { Map = map };
+        string refusal = follow.Start();
+        Check(refusal == null, "Fly follow did not start: " + refusal);
+        peer.MotionPosition(45, 0, 150, 100); peer.Pump(100);
+        return follow;
+    }
+
+    private static GroundCameraEstimate FollowCamera(object epoch, long ticks) =>
+        new GroundCameraEstimate(epoch, 45, 0, 150, 100, -45, 0, 0, ticks, "test", 0, 45, 0);
+
+    private static readonly VideoInputProfile FollowLens =
+        new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
+
+    // The ground contact pixel of a target metres north of the camera (bisection on the image row).
+    private static PointF ContactNorth(GroundCameraEstimate camera, double metres)
+    {
+        double near = 479, far = 0;
+        for (int step = 0; step < 40; step++)
+        {
+            double row = (near + far) / 2;
+            bool hit = GroundProjection.TryCreateAnchor(FollowLens, new Size(640, 480), new PointF(320, (float)row),
+                camera, 0, out var anchor);
+            if (hit && TargetFollowLaw.Range(45, 0, anchor.Latitude, anchor.Longitude) < metres) { near = row; }
+            else { far = row; }
+        }
+        return new PointF(320, (float)((near + far) / 2));
+    }
+
+    // A tracker that jumps to another object is not followed; a fast but possible target is. A jump that persists ends
+    // in the lost-target stop. The first anchor after a new Start (a new selection) is always taken.
+    private static void FollowRejectsTargetJump()
+    {
+        using (var peer = new TrackingPeer())
+        {
+            var setpoints = new System.Collections.Concurrent.ConcurrentQueue<MAVLink.mavlink_set_position_target_local_ned_t>();
+            var epoch = new object();
+            var follow = StartedFollow(peer, epoch, setpoints);
+            var image = new Size(640, 480);
+            // 10 m/s north from 30 m, one frame each 0.1 s of capture time.
+            long start = Stopwatch.GetTimestamp(), tenth = Stopwatch.Frequency / 10;
+            for (int frame = 0; frame < 20; frame++)
+            {
+                var camera = FollowCamera(epoch, start + frame * tenth);
+                follow.ObstacleTicks = Stopwatch.GetTimestamp();
+                follow.Update(true, 0, FollowLens, image, ContactNorth(camera, 30 + frame), camera);
+                Check(!follow.Status.Contains("jumped"), "A 10 m/s target was refused at frame " + frame + ": " +
+                    follow.Status);
+            }
+            Check(follow.Active && follow.Status.StartsWith("Following"), "A 10 m/s target was not followed: " +
+                follow.Status);
+            follow.Stop("new selection");
+
+            // A new selection: the first anchor is taken wherever it is. The target stands still 20 m north for 1 s.
+            follow = StartedFollow(peer, epoch, setpoints);
+            follow.StandoffMeters = 15;
+            for (int frame = 0; frame < 10; frame++)
+            {
+                peer.MotionPosition(45, 0, 150, 100);
+                var camera = FollowCamera(epoch, Stopwatch.GetTimestamp());
+                follow.ObstacleTicks = Stopwatch.GetTimestamp();
+                follow.Update(true, 0, FollowLens, image, ContactNorth(camera, 20), camera);
+                peer.Pump(100);
+            }
+            Check(follow.Active && follow.Status.StartsWith("Following"), "A still target was not followed: " +
+                follow.Status);
+            // The tracker jumps to an object 120 m north and stays on it.
+            peer.Pump(100);
+            int before = setpoints.Count;
+            var clock = Stopwatch.StartNew();
+            string firstStatus = null;
+            while (follow.Active && clock.ElapsedMilliseconds < 5000)
+            {
+                peer.MotionPosition(45, 0, 150, 100);
+                var camera = FollowCamera(epoch, Stopwatch.GetTimestamp());
+                follow.ObstacleTicks = Stopwatch.GetTimestamp();
+                follow.Update(true, 0, FollowLens, image, ContactNorth(camera, 120), camera);
+                firstStatus = firstStatus ?? follow.Status;
+                peer.Pump(100);
+            }
+            Check(firstStatus.Contains("target position jumped 100 m: not followed"),
+                "A 100 m jump was not reported as refused: " + firstStatus);
+            var after = setpoints.Skip(before).ToList();
+            Check(after.All(value => Math.Sqrt(value.vx * value.vx + value.vy * value.vy) < .5),
+                "The aircraft was sent toward the jumped target: " +
+                string.Join("; ", after.Select(value => value.vx.ToString("0.0") + " N " + value.vy.ToString("0.0") + " E")));
+            Check(!follow.Active && follow.Status.StartsWith("Follow stopped: target lost for 3 s"),
+                "A persistent jump did not end in the lost stop after " + clock.ElapsedMilliseconds + " ms: " +
+                follow.Status);
+        }
+    }
+
     // A slow link (200 ms a message) under 5 s of setpoints at 10 Hz and 5-point obstacle batches at 5 Hz, then a
     // hold. The queue stays bounded; a setpoint waits for one message at most; no setpoint goes out after a newer one;
     // the hold goes out last; and a setpoint counts as sent only after its write, never when it was replaced.

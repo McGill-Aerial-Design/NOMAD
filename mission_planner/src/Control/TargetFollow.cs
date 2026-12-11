@@ -175,12 +175,18 @@ namespace NOMAD.MissionPlanner
         private const double SendPeriod = .1, LostSeconds = 3, MaximumSampleAge = .5;
         private const double MaximumPositionAge = 1, MaximumObstacleAge = 1, ViewMarginDegrees = 5;
         private const ushort SetpointMask = 1 | 2 | 4 | 64 | 128 | 256 | 2048; // velocity + yaw only
+        // A running deer reaches about 14 m/s, and fly follow flies at 15 m/s at most (TargetFollowLaw.TryVelocity).
+        // A new anchor farther from the predicted position than this speed allows, plus the larger of 3 m and 20% of
+        // the range (projection noise), is another object: that sample is not a measurement.
+        private const double MaximumTargetSpeed = 15, JumpNoiseMeters = 3, JumpNoiseShare = .2;
         private readonly NOMADConfig _config;
         private readonly TargetVelocityEstimate _velocity = new TargetVelocityEstimate();
         private OutputController.NativeTarget _target;
         private long _lastSend, _lastSeen;
         // Last measured target position, the start point of a prediction.
         private double _seenLatitude, _seenLongitude;
+        // Capture time of that position; 0 until the first anchor after Start, which is always taken.
+        private long _seenTicks;
         private bool _holding;
         private double? _yaw;
         // Setpoints written to the link (Stopwatch ticks of the write, north, east): the aircraft still flies them for
@@ -218,7 +224,7 @@ namespace NOMAD.MissionPlanner
             if (refusal != null) { return refusal; }
             _target = target; _velocity.Reset(); _holding = false; _yaw = null;
             lock (_sentGate) { _sent.Clear(); }
-            _velocityMilliseconds = 0; _accelerationNorth = _accelerationEast = 0;
+            _velocityMilliseconds = 0; _accelerationNorth = _accelerationEast = 0; _seenTicks = 0;
             _guidedTimeout = Math.Max(PathPlanner.CommandSeconds, target.Connection.MAV.param["GUID_TIMEOUT"].Value);
             _lastSeen = Stopwatch.GetTimestamp(); _lastSend = 0;
             Status = "Following";
@@ -265,6 +271,8 @@ namespace NOMAD.MissionPlanner
                 fresh = GroundProjection.TryCreateAnchor(calibration, image, contact.Value, camera,
                     camera.GroundHeightAboveHomeMeters, out anchor);
             }
+            string jumped = fresh && anchor != null ? Jump(camera, anchor) : null;
+            if (jumped != null) { fresh = false; }
             if (!fresh || anchor == null)
             {
                 double missing = Seconds(now - _lastSeen);
@@ -276,7 +284,8 @@ namespace NOMAD.MissionPlanner
                     if (Seconds(now - _lastSend) >= SendPeriod)
                     {
                         Command(target, now, calibration, camera, predictedLatitude, predictedLongitude, null,
-                            "Following prediction: target hidden " + missing.ToString("0.0") + " of " +
+                            "Following prediction: " + (jumped == null ? "" : jumped + "; ") + "target hidden " +
+                            missing.ToString("0.0") + " of " +
                             TargetFollowLaw.PredictSeconds.ToString("0") + " s, predicted target ");
                     }
                     return;
@@ -287,13 +296,29 @@ namespace NOMAD.MissionPlanner
                 // keeps a velocity for GUID_TIMEOUT. A frame or two without a target ends before the hold acts.
                 if (!_holding)
                 { Send(target, 0, 0, null); _holding = true; Status = "Follow holding: target not measured."; }
+                if (jumped != null) { Status = "Follow holding: " + jumped + "."; }
                 return;
             }
             _lastSeen = now; _holding = false;
-            _seenLatitude = anchor.Latitude; _seenLongitude = anchor.Longitude;
+            _seenLatitude = anchor.Latitude; _seenLongitude = anchor.Longitude; _seenTicks = camera.CaptureTicks;
             _velocity.Update(anchor.Latitude, anchor.Longitude, camera.CaptureTicks);
             if (Seconds(now - _lastSend) < SendPeriod) { return; }
             Command(target, now, calibration, camera, anchor.Latitude, anchor.Longitude, depthRange, "Following: target ");
+        }
+
+        // Why a new anchor is too far from the predicted target position to be the same target; null when it is
+        // plausible or it is the first anchor after Start.
+        private string Jump(GroundCameraEstimate camera, GroundAreaAnchor anchor)
+        {
+            if (_seenTicks == 0) { return null; }
+            double elapsed = Math.Max(0, Seconds(camera.CaptureTicks - _seenTicks));
+            GroundProjection.Offset(_seenLatitude, _seenLongitude, anchor.Latitude, anchor.Longitude, out double north,
+                out double east);
+            north -= _velocity.North * elapsed; east -= _velocity.East * elapsed;
+            double jump = Math.Sqrt(north * north + east * east);
+            double range = TargetFollowLaw.Range(camera.Latitude, camera.Longitude, _seenLatitude, _seenLongitude);
+            double allowed = MaximumTargetSpeed * elapsed + Math.Max(JumpNoiseMeters, JumpNoiseShare * range);
+            return jump <= allowed ? null : "target position jumped " + jump.ToString("0") + " m: not followed";
         }
 
         // One velocity setpoint toward a measured or predicted target, inside the camera view and around mapped
