@@ -175,7 +175,7 @@ namespace NOMAD.MissionPlanner
             out double roll, out double heading)
         {
             pitch = pose.Pitch; roll = pose.Roll;
-            heading = GroundProjection.Wrap(pose.Yaw + (pose.EarthYaw ? 0 : aircraftHeading));
+            heading = GeoMath.Wrap(pose.Yaw + (pose.EarthYaw ? 0 : aircraftHeading));
             if (!pose.BodyTilt) { return true; }
             var body = BodyAt(ticks, aircraftHeading);
             if (body == null) { return false; }
@@ -272,7 +272,7 @@ namespace NOMAD.MissionPlanner
                 !TryHeading(ticks, out double frameHeading) || !TryPose(ticks, out var pose))
             { return null; }
             double cameraHeading = pose.Yaw + (pose.EarthYaw ? 0 : frameHeading);
-            return new VideoHeadingEstimate((float)GroundProjection.Wrap(currentHeading - cameraHeading),
+            return new VideoHeadingEstimate((float)GeoMath.Wrap(currentHeading - cameraHeading),
                 pose.Source, frameReceivedTicks);
         }
 
@@ -356,11 +356,11 @@ namespace NOMAD.MissionPlanner
         {
             if (!_mav.param.ContainsKey("MNT1_TYPE")) { return 0; }
             double first = _mav.param["MNT1_TYPE"].Value;
-            if (!GroundProjection.Finite(first) || first < 0 || first != Math.Truncate(first)) { return 0; }
+            if (!GeoMath.Finite(first) || first < 0 || first != Math.Truncate(first)) { return 0; }
             if (first > 0) { return 1; }
             if (!_mav.param.ContainsKey("MNT2_TYPE")) { return 0; }
             double second = _mav.param["MNT2_TYPE"].Value;
-            return GroundProjection.Finite(second) && second > 0 && second == Math.Truncate(second) ? (byte)2 : (byte)0;
+            return GeoMath.Finite(second) && second > 0 && second == Math.Truncate(second) ? (byte)2 : (byte)0;
         }
 
         private void CaptureSubmittedPose()
@@ -390,7 +390,7 @@ namespace NOMAD.MissionPlanner
                 reported.q == null || reported.q.Length != 4) { return false; }
             double norm = 0;
             foreach (float value in reported.q)
-            { if (!GroundProjection.Finite(value)) { return false; } norm += value * value; }
+            { if (!GeoMath.Finite(value)) { return false; } norm += value * value; }
             if (norm < .95 || norm > 1.05) { return false; }
             double scale = Math.Sqrt(norm), w = reported.q[0] / scale, x = reported.q[1] / scale;
             double y = reported.q[2] / scale, z = reported.q[3] / scale;
@@ -407,7 +407,7 @@ namespace NOMAD.MissionPlanner
             {
                 roll -= Math.Sign(roll) * 180;
                 pitch = (pitch < 0 ? -180 : 180) - pitch;
-                yaw = GroundProjection.Wrap(yaw + 180);
+                yaw = GeoMath.Wrap(yaw + 180);
             }
             earth = frameFlags == 64 || (frameFlags == 0 && (reported.flags & 16) != 0);
             return true;
@@ -420,8 +420,8 @@ namespace NOMAD.MissionPlanner
             var first = _attitudes[before]; var second = _attitudes[after];
             if (before != after)
             {
-                heading = GroundProjection.Wrap(first.Value.yaw * 180 / Math.PI + fraction *
-                    GroundProjection.Wrap((second.Value.yaw - first.Value.yaw) * 180 / Math.PI));
+                heading = GeoMath.Wrap(first.Value.yaw * 180 / Math.PI + fraction *
+                    GeoMath.Wrap((second.Value.yaw - first.Value.yaw) * 180 / Math.PI));
                 return true;
             }
             if (!VideoTrackingAngles.TryPredictHeading(first.Value.yaw, first.Value.roll, first.Value.pitch,
@@ -440,8 +440,8 @@ namespace NOMAD.MissionPlanner
             { return TryPredictPosition(first, Seconds(ticks - _positions[before].Ticks), out latitude, out longitude,
                 out altitude); }
             latitude = (first.lat + fraction * ((double)second.lat - first.lat)) / 1e7;
-            longitude = GroundProjection.Wrap(first.lon / 1e7 + fraction *
-                GroundProjection.Wrap((second.lon - (double)first.lon) / 1e7));
+            longitude = GeoMath.Wrap(first.lon / 1e7 + fraction *
+                GeoMath.Wrap((second.lon - (double)first.lon) / 1e7));
             altitude = (first.alt + fraction * ((double)second.alt - first.alt)) / 1000;
             return true;
         }
@@ -451,12 +451,12 @@ namespace NOMAD.MissionPlanner
         {
             latitude = longitude = altitude = 0;
             double northSpeed = position.vx / 100.0, eastSpeed = position.vy / 100.0, downSpeed = position.vz / 100.0;
-            if (!GroundProjection.Finite(age) || age < 0 || age >= PositionGapSeconds ||
+            if (!GeoMath.Finite(age) || age < 0 || age >= PositionGapSeconds ||
                 Math.Abs((double)position.lat) > 850000000 || Math.Abs((double)position.lon) > 1800000000 ||
                 Math.Sqrt(northSpeed * northSpeed + eastSpeed * eastSpeed) > 100 || Math.Abs(downSpeed) > 50)
             { return false; }
             latitude = position.lat / 1e7 + northSpeed * age / 6378137 * 180 / Math.PI;
-            longitude = GroundProjection.Wrap(position.lon / 1e7 + eastSpeed * age /
+            longitude = GeoMath.Wrap(position.lon / 1e7 + eastSpeed * age /
                 (6378137 * Math.Cos(position.lat / 1e7 * Math.PI / 180)) * 180 / Math.PI);
             altitude = position.alt / 1000.0 - downSpeed * age;
             return Math.Abs(latitude) <= 85;
@@ -530,7 +530,7 @@ namespace NOMAD.MissionPlanner
         }
 
         private static string Checked(double height, string source) =>
-            GroundProjection.Finite(height) && Math.Abs(height) <= 10000 ? null
+            GeoMath.Finite(height) && Math.Abs(height) <= 10000 ? null
                 : "ground height from " + source + " is invalid";
 
         private bool TryPose(long ticks, out PoseSample pose)

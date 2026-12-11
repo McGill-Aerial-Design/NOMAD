@@ -133,7 +133,7 @@ namespace NOMAD.MissionPlanner
         // The sectors whose centre is within degrees of this camera pointing.
         private static IEnumerable<int> SectorsWithin(double degrees, double pointing) =>
             Enumerable.Range(0, Sectors).Where(sector =>
-                Math.Abs(GroundProjection.Wrap(pointing - sector * SectorDegrees)) < degrees);
+                Math.Abs(GeoMath.Wrap(pointing - sector * SectorDegrees)) < degrees);
 
         private void PaintSector(double azimuth, double elevation, bool add, int sector)
         {

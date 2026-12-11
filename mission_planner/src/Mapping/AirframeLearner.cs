@@ -36,7 +36,7 @@ namespace NOMAD.MissionPlanner
         internal int Pass(double heading)
         {
             if (_firstHeading == null) { _firstHeading = heading; }
-            double turn = Math.Abs(GroundProjection.Wrap(heading - _firstHeading.Value));
+            double turn = Math.Abs(GeoMath.Wrap(heading - _firstHeading.Value));
             return turn <= SameHeadingDegrees ? 0 : turn >= TurnDegrees ? 1 : -1;
         }
 

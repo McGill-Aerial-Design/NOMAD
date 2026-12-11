@@ -22,7 +22,7 @@ namespace NOMAD.MissionPlanner
                 standoffMeters, maximumSpeed, gain) || Math.Abs(aircraftLatitude) > 85 || Math.Abs(targetLatitude) > 85 ||
                 standoffMeters < 5 || standoffMeters > 300 || maximumSpeed <= 0 || maximumSpeed > 15 ||
                 gain <= 0 || gain > 2) { return false; }
-            GroundProjection.Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
+            GeoMath.Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
                 out double dn, out double de);
             double range = Math.Sqrt(dn * dn + de * de);
             if (range < .5 || range > 1000) { return false; }
@@ -49,12 +49,12 @@ namespace NOMAD.MissionPlanner
         internal static double NextYaw(double? previousDegrees, double bearingDegrees, double seconds,
             double rateDegrees = YawRateDegrees)
         {
-            if (!previousDegrees.HasValue || !GroundProjection.Finite(previousDegrees.Value))
-            { return GroundProjection.Wrap(bearingDegrees); }
-            double error = GroundProjection.Wrap(bearingDegrees - previousDegrees.Value);
+            if (!previousDegrees.HasValue || !GeoMath.Finite(previousDegrees.Value))
+            { return GeoMath.Wrap(bearingDegrees); }
+            double error = GeoMath.Wrap(bearingDegrees - previousDegrees.Value);
             if (Math.Abs(error) <= YawDeadbandDegrees) { return previousDegrees.Value; }
             double step = rateDegrees * Math.Max(0, Math.Min(.5, seconds));
-            return GroundProjection.Wrap(previousDegrees.Value + Math.Max(-step, Math.Min(step, error)));
+            return GeoMath.Wrap(previousDegrees.Value + Math.Max(-step, Math.Min(step, error)));
         }
 
         // The camera has seen only what is in front of it: never move backwards or outside its view.
@@ -78,7 +78,7 @@ namespace NOMAD.MissionPlanner
         internal static void AtRange(double fromLatitude, double fromLongitude, double toLatitude, double toLongitude,
             double rangeMeters, out double latitude, out double longitude)
         {
-            GroundProjection.Offset(fromLatitude, fromLongitude, toLatitude, toLongitude, out double north,
+            GeoMath.Offset(fromLatitude, fromLongitude, toLatitude, toLongitude, out double north,
                 out double east);
             double scale = rangeMeters / Math.Max(1e-6, Math.Sqrt(north * north + east * east));
             latitude = fromLatitude + north * scale / (Radians * EarthRadiusMeters);
@@ -106,14 +106,14 @@ namespace NOMAD.MissionPlanner
 
         internal static double Range(double fromLatitude, double fromLongitude, double toLatitude, double toLongitude)
         {
-            GroundProjection.Offset(fromLatitude, fromLongitude, toLatitude, toLongitude, out double north,
+            GeoMath.Offset(fromLatitude, fromLongitude, toLatitude, toLongitude, out double north,
                 out double east);
             return Math.Sqrt(north * north + east * east);
         }
 
         private static bool Finite(params double[] values)
         {
-            foreach (double value in values) { if (!GroundProjection.Finite(value)) { return false; } }
+            foreach (double value in values) { if (!GeoMath.Finite(value)) { return false; } }
             return true;
         }
     }
@@ -134,7 +134,7 @@ namespace NOMAD.MissionPlanner
         internal void Update(double latitude, double longitude, long ticks)
         {
             if (_positions.Count == 0) { _latitude = latitude; _longitude = longitude; }
-            GroundProjection.Offset(_latitude, _longitude, latitude, longitude, out double north, out double east);
+            GeoMath.Offset(_latitude, _longitude, latitude, longitude, out double north, out double east);
             if (_positions.Count > 0)
             {
                 var last = _positions[_positions.Count - 1];
@@ -330,7 +330,7 @@ namespace NOMAD.MissionPlanner
         {
             if (_seenTicks == 0) { return null; }
             double elapsed = Math.Max(0, Seconds(camera.CaptureTicks - _seenTicks));
-            GroundProjection.Offset(_seenLatitude, _seenLongitude, anchor.Latitude, anchor.Longitude, out double north,
+            GeoMath.Offset(_seenLatitude, _seenLongitude, anchor.Latitude, anchor.Longitude, out double north,
                 out double east);
             north -= _velocity.North * elapsed; east -= _velocity.East * elapsed;
             double jump = Math.Sqrt(north * north + east * east);
@@ -350,7 +350,7 @@ namespace NOMAD.MissionPlanner
             { Send(target, 0, 0, null); _holding = true; Status = "Follow holding: no fresh aircraft position."; return; }
             double groundRange = TargetFollowLaw.Range(aircraftLatitude, aircraftLongitude, latitude, longitude);
             double targetLatitude = latitude, targetLongitude = longitude, range = groundRange;
-            if (depthRange.HasValue && GroundProjection.Finite(depthRange.Value) && depthRange.Value >= 1 &&
+            if (depthRange.HasValue && GeoMath.Finite(depthRange.Value) && depthRange.Value >= 1 &&
                 depthRange.Value < groundRange)
             {
                 range = depthRange.Value;
@@ -379,7 +379,7 @@ namespace NOMAD.MissionPlanner
             var near = Map.Near(mapEast, mapNorth, mapUp, PathPlanner.RadiusMeters + PathPlanner.ComfortMeters,
                 DepthObstacles.BelowClearanceMeters, Seconds(now));
             // The path leads to the standoff point on the line of sight to the target.
-            GroundProjection.Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
+            GeoMath.Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
                 out double goalNorth, out double goalEast);
             double along = Math.Max(0, range - StandoffMeters) / Math.Max(range, 1e-6);
             Accelerate(velocityNorth, velocityEast, velocityMilliseconds);

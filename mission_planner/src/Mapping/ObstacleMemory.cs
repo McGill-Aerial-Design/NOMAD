@@ -76,7 +76,7 @@ namespace NOMAD.MissionPlanner
         {
             east = north = up = 0;
             if (_epoch == null || !ReferenceEquals(epoch, _epoch)) { return false; }
-            GroundProjection.Offset(_homeLatitude, _homeLongitude, latitude, longitude, out north, out east);
+            GeoMath.Offset(_homeLatitude, _homeLongitude, latitude, longitude, out north, out east);
             up = altitudeAboveHome;
             return true;
         }
@@ -85,12 +85,12 @@ namespace NOMAD.MissionPlanner
         internal static bool TryLocal(GroundCameraEstimate camera, out double east, out double north, out double up)
         {
             east = north = up = 0;
-            if (camera == null || !GroundProjection.Finite(camera.HomeLatitude) ||
-                !GroundProjection.Finite(camera.HomeLongitude)) { return false; }
-            GroundProjection.Offset(camera.HomeLatitude, camera.HomeLongitude, camera.Latitude, camera.Longitude,
+            if (camera == null || !GeoMath.Finite(camera.HomeLatitude) ||
+                !GeoMath.Finite(camera.HomeLongitude)) { return false; }
+            GeoMath.Offset(camera.HomeLatitude, camera.HomeLongitude, camera.Latitude, camera.Longitude,
                 out north, out east);
             up = camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters;
-            return GroundProjection.Finite(east) && GroundProjection.Finite(north) && GroundProjection.Finite(up);
+            return GeoMath.Finite(east) && GeoMath.Finite(north) && GeoMath.Finite(up);
         }
 
         // Adds the obstacle hits of one scan taken from camera; nowSeconds is the frame's capture time. Returns false
@@ -107,8 +107,8 @@ namespace NOMAD.MissionPlanner
                 _epoch = camera.Epoch; _homeLatitude = camera.HomeLatitude; _homeLongitude = camera.HomeLongitude;
             }
             double elapsed = nowSeconds - _lastSeconds, heading = camera.HeadingDegrees;
-            bool turning = GroundProjection.Finite(_lastHeading) && elapsed > 0 && elapsed < 1 &&
-                Math.Abs(GroundProjection.Wrap(heading - _lastHeading)) / elapsed > ClearTurnDegreesPerSecond;
+            bool turning = GeoMath.Finite(_lastHeading) && elapsed > 0 && elapsed < 1 &&
+                Math.Abs(GeoMath.Wrap(heading - _lastHeading)) / elapsed > ClearTurnDegreesPerSecond;
             _lastHeading = heading; _lastSeconds = nowSeconds;
             if (Math.Abs(east) > 900 || Math.Abs(north) > 900) { return false; }
             if (turning) { TurningScans++; }
@@ -173,8 +173,8 @@ namespace NOMAD.MissionPlanner
             for (int index = 0; index < scan.Hits.Length; index++)
             {
                 double pointNorth = scan.North[index], pointEast = scan.East[index], pointDown = scan.Down[index];
-                if (!GroundProjection.Finite(pointNorth) || !GroundProjection.Finite(pointEast) ||
-                    !GroundProjection.Finite(pointDown)) { continue; }
+                if (!GeoMath.Finite(pointNorth) || !GeoMath.Finite(pointEast) ||
+                    !GeoMath.Finite(pointDown)) { continue; }
                 double horizontal = Math.Sqrt(pointNorth * pointNorth + pointEast * pointEast);
                 for (double step = RayStepMeters; step < horizontal - CellMeters; step += RayStepMeters)
                 {

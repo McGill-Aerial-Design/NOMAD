@@ -21,8 +21,10 @@ $csc = Find-RoslynCompiler
 # The core set, relative to mission_planner/src. Add a file only when it compiles here.
 $core = @(
     'Control/GimbalCommand.cs',
+    'Control/PathPlanner.cs',
     'Control/TerminationGesture.cs',
     'Input/GimbalInputState.cs',
+    'Mapping/GeoMath.cs',
     'Media/VideoStreamAddress.cs',
     'Notifications/AltitudeCallout.cs',
     'Plugin/MissionPlannerVersion.cs',

@@ -22,7 +22,7 @@ namespace NOMAD.MissionPlanner
         internal void Integrate(GroundCameraEstimate camera, DepthObstacleScan scan)
         {
             if (scan?.Ground == null || !ObstacleMemory.TryLocal(camera, out double east, out double north, out _) ||
-                !GroundProjection.Finite(camera.GroundHeightAboveHomeMeters)) { return; }
+                !GeoMath.Finite(camera.GroundHeightAboveHomeMeters)) { return; }
             if (!ReferenceEquals(_epoch, camera.Epoch)) { Clear(); _epoch = camera.Epoch; }
             double height = camera.GroundHeightAboveHomeMeters;
             for (int index = 0; index < scan.Ground.Length; index++)

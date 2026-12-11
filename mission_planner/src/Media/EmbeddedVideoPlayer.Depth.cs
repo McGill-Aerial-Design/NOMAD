@@ -259,7 +259,7 @@ namespace NOMAD.MissionPlanner
                 (int)((box.Value.Y + box.Value.Height / 2) / image.Height * MediaWorkerDepth.Rows)));
             int index = row * MediaWorkerDepth.Columns + column;
             double range = Math.Sqrt(scan.North[index] * scan.North[index] + scan.East[index] * scan.East[index]);
-            return GroundProjection.Finite(range) ? range : (double?)null;
+            return GeoMath.Finite(range) ? range : (double?)null;
         }
 
         private void ShowMap()
@@ -366,13 +366,13 @@ namespace NOMAD.MissionPlanner
                 depth.ImageSize != frame.Image.Size) { return; }
             float low = float.MaxValue, high = float.MinValue;
             foreach (float value in depth.Grid)
-            { if (GroundProjection.Finite(value)) { low = Math.Min(low, value); high = Math.Max(high, value); } }
+            { if (GeoMath.Finite(value)) { low = Math.Min(low, value); high = Math.Max(high, value); } }
             if (!(high > low)) { return; }
             var cells = new int[depth.Grid.Length];
             for (int index = 0; index < depth.Grid.Length; index++)
             {
                 float value = depth.Grid[index];
-                cells[index] = GroundProjection.Finite(value) ? HeatColor((value - low) / (high - low)).ToArgb() : 0;
+                cells[index] = GeoMath.Finite(value) ? HeatColor((value - low) / (high - low)).ToArgb() : 0;
             }
             DrawCells(graphics, cells, MediaWorkerDepth.Columns, MediaWorkerDepth.Rows,
                 VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport), Media.BitmapScalingMode.Linear);

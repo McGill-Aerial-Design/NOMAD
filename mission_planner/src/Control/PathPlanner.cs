@@ -364,7 +364,7 @@ namespace NOMAD.MissionPlanner
                 if (travelled > speed * speed / (2 * TurnAcceleration) + MinimumLookaheadMeters) { break; }
                 double a = Math.Atan2(path[index][1] - path[index - 1][1], path[index][0] - path[index - 1][0]);
                 double b = Math.Atan2(path[index + 1][1] - path[index][1], path[index + 1][0] - path[index][0]);
-                double half = Math.Sin(Math.Abs(GroundProjection.Wrap((b - a) / Radians)) * Radians / 2);
+                double half = Math.Sin(Math.Abs(GeoMath.Wrap((b - a) / Radians)) * Radians / 2);
                 if (half < 1e-3) { continue; }
                 double corner = Math.Max(TurnAcceleration * LookaheadSeconds / (2 * half),
                     Math.Sqrt(TurnAcceleration * MinimumLookaheadMeters / (2 * half)));
@@ -373,7 +373,7 @@ namespace NOMAD.MissionPlanner
             return Math.Max(1, limit);
         }
 
-        private static bool Finite(params double[] values) => values.All(GroundProjection.Finite);
+        private static bool Finite(params double[] values) => values.All(GeoMath.Finite);
 
         private static double Length(double[] a, double[] b)
         {

@@ -59,14 +59,14 @@ namespace NOMAD.MissionPlanner
         {
             scan = null;
             if (grid == null || columns < 4 || rows < 4 || grid.Length != columns * rows || image.Width < 1 ||
-                image.Height < 1 || camera == null || !GroundProjection.Finite(aircraftHeadingDegrees))
+                image.Height < 1 || camera == null || !GeoMath.Finite(aircraftHeadingDegrees))
             { return "invalid depth input"; }
             if (airframe != null && airframe.Length != grid.Length) { return "invalid airframe mask grid"; }
             if (calibration == null || calibration.HorizontalFovDeg < 5 || calibration.HorizontalFovDeg > 170 ||
                 Math.Abs(calibration.PitchSign) != 1 || Math.Abs(calibration.YawSign) != 1)
             { return "camera field of view or signs are invalid (Settings → Video)"; }
             double height = camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters - camera.GroundHeightAboveHomeMeters;
-            if (!GroundProjection.Finite(height) || height < 2 || height > 1000)
+            if (!GeoMath.Finite(height) || height < 2 || height > 1000)
             { return "height above ground is " + height.ToString("0.0") + " m; needs 2 to 1000 m"; }
             double focal = image.Width / (2 * Math.Tan(calibration.HorizontalFovDeg * Radians / 2));
             int count = columns * rows;
@@ -83,7 +83,7 @@ namespace NOMAD.MissionPlanner
                 // Forward depth of the flat ground along this ray (the ray has unit optical-axis component).
                 groundDepth[index] = down[index] / length > Math.Sin(5 * Radians) ? height / down[index] : double.PositiveInfinity;
                 float value = grid[index];
-                if (groundDepth[index] <= GroundRangeMeters && GroundProjection.Finite(value) && value > 0 &&
+                if (groundDepth[index] <= GroundRangeMeters && GeoMath.Finite(value) && value > 0 &&
                     airframe?[index] != true) { samples.Add(index); }
             }
             if (!TryFit(grid, groundDepth, samples, out double scale, out double shift, out int used))
@@ -97,7 +97,7 @@ namespace NOMAD.MissionPlanner
             for (int index = 0; index < count; index++)
             {
                 double disparity = grid[index] - shift;
-                if (!GroundProjection.Finite(grid[index]) || disparity <= 0 || airframe?[index] == true) { continue; }
+                if (!GeoMath.Finite(grid[index]) || disparity <= 0 || airframe?[index] == true) { continue; }
                 // Near or above the horizon there is no ground to compare with: a cell there must read nearer than
                 // the far ground of this frame, or it is sky (unknown, no point).
                 bool open = double.IsPositiveInfinity(groundDepth[index]);
@@ -170,7 +170,7 @@ namespace NOMAD.MissionPlanner
             int open = 0, above = 0;
             for (int index = 0; index < grid.Length; index++)
             {
-                if (!double.IsPositiveInfinity(groundDepth[index]) || !GroundProjection.Finite(grid[index])) { continue; }
+                if (!double.IsPositiveInfinity(groundDepth[index]) || !GeoMath.Finite(grid[index])) { continue; }
                 open++;
                 if (grid[index] >= median) { above++; }
             }
@@ -196,7 +196,7 @@ namespace NOMAD.MissionPlanner
                 if (Math.Abs(denominator) < 1e-12) { return false; }
                 scale = (n * sxy - sx * sy) / denominator;
                 shift = (sy - scale * sx) / n;
-                if (!GroundProjection.Finite(scale) || !GroundProjection.Finite(shift) || scale <= 0) { return false; }
+                if (!GeoMath.Finite(scale) || !GeoMath.Finite(shift) || scale <= 0) { return false; }
                 double s = scale, b = shift;
                 var residuals = current.Select(index => Math.Abs(grid[index] - (s / depth[index] + b))).OrderBy(r => r).ToArray();
                 double limit = Math.Max(3 * residuals[residuals.Length / 2], 1e-6);
