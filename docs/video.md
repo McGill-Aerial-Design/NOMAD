@@ -633,6 +633,10 @@ NOMAD sends ArduPilot no `OBSTACLE_DISTANCE_3D` then. A hold inside these comman
 NOMAD sends a zero-velocity setpoint for the hold. ArduCopter keeps it, and after `GUID_TIMEOUT` it stops and holds.
 Some holds end the command after 3 s (no target, no fresh obstacle scan). Others last until the cause clears or the
 operator stops: inside the standoff, no path in the camera view, or no clear turn.
+At the start, NOMAD stops the points and then waits 2.5 s after the last point before the first setpoint.
+It sends nothing in this time: no zero-velocity setpoint either. The status and the badge show
+"waiting N s for ArduPilot to clear NOMAD's points". This occurs at each start, also right after a stop.
+A stop in this time ends the command with its one zero-velocity setpoint, as any stop does.
 When the command stops for any reason, NOMAD sends the remembered points on the next video frame.
 ArduPilot avoidance then brakes for whatever follows: LOITER, a pilot mode or a Mission Planner command.
 NOMAD does not send "clear" data. ArduPilot gets true points or no points.
@@ -665,16 +669,23 @@ ArduCopter 4.7.3 SITL (2026-12-11, `PRX1_TYPE` 2, `AVOID_ENABLE` 7, `AVOID_MARGI
 | Points stop in flight | Proximity health (`SYS_STATUS`) false after 0.41 s to 0.48 s. No `STATUSTEXT`, no mode change, no failsafe |
 | Points stop while avoidance holds a 3 m/s setpoint, no move back (`AVOID_BACKUP_SPD` 0) | The aircraft started to move 1.5 s after the last point and passed 0.3 m/s at 1.8 s |
 | The same, with the default move back from the pole (`AVOID_BACKUP_SPD` 0.75) | The move back at 0.8 m/s went on for 1.8 s after the last point. The aircraft moved forward 2.4 s after it |
-| Start 2.5 m from the pole with its points in ArduPilot, 3 m/s north-east | The aircraft moved after 0.70 s and reached 2.7 m/s after 3.1 s (1.8 s without the move back). Nearest pole surface 1.73 m |
+| Start 2.5 m from the pole with its points in ArduPilot, 3 m/s north-east, no wait | The aircraft moved after 0.70 s and reached 2.7 m/s after 3.1 s (1.8 s without the move back). Nearest pole surface 1.73 m |
+| The same with the 2.5 s wait (5 runs) | No move back. The aircraft moved 0.70 s after the first setpoint and reached 2.7 m/s after 1.71 s. Nearest pole surface 1.59 m |
+| Start right after NOMAD's stop hold (a zero-velocity setpoint), no wait (5 runs) | The aircraft moved back 1.41 m before the start and 1.67 m after the first setpoint |
+| The same with the 2.5 s wait (5 runs) | The move back of 1.66 m occurred in the wait. 0.03 m more after the first setpoint |
+| The 2.5 s wait with zero-velocity setpoints in it (3 runs) | The setpoints caused a move back of 1.03 m in the wait |
 | Land and disarm without points | `PreArm: PRX1: No Data`. Arming failed with `Arm: PRX1: No Data` until a batch came; the empty batch then armed |
 | Stop at 12 m from the pole, points again at once, LOITER with the stick forward | Proximity healthy 0.16 s after the first batch. The aircraft stopped 3.5 m before the pole surface |
 | The same with points all the time (reference) | Stopped 3.1 m before the pole surface |
 | The pilot selects LOITER, points again 1 s later (next heartbeat) | Stopped 2.6 m before the pole surface |
 
 Thus ArduPilot acts on the last points for about 1.5 s after they stop.
-Near an obstacle at the start of fly follow or fly to here, ArduPilot can slow the first setpoints for that time.
-Inside `AVOID_MARGIN`, it can also move the aircraft back from the obstacle at `AVOID_BACKUP_SPD` for up to 1.8 s.
+Inside `AVOID_MARGIN`, it also moves the aircraft back from an obstacle at `AVOID_BACKUP_SPD` for up to 1.8 s.
+It does this only against a velocity setpoint, also a zero one. It does not do it in a GUIDED position hold.
 The stop rule does not model this move back, and the camera has not seen the space behind the aircraft.
+The 2.5 s wait at the start keeps this move back out of NOMAD's command. It covers the 1.8 s with 0.7 s of margin.
+After a NOMAD stop hold, ArduPilot can still move the aircraft back in the wait. That is ArduPilot avoidance on
+NOMAD's stop hold, before NOMAD commands motion.
 NOMAD sends again after a pilot mode change only when Mission Planner gets the next heartbeat, often 1 s later.
 With `PRX1_TYPE` 2, the aircraft cannot arm without NOMAD's data. NOMAD sends it while it does not command, so
 arming is as before: turn on **Depth** before you arm.
@@ -825,7 +836,8 @@ The range is the nearer of the ground-ray range and the depth range at the centr
 The **Fly follow** tooltip shows both. A hold or a stop also shows its reason in the status bar.
 While fly follow is on, a badge at the top centre of the video shows its state.
 It is not in a corner, because propellers often show there. The badge shows:
-**FOLLOWING**, **PREDICTING** or **HOLDING:** and the reason. The **Stop fly follow** button is blue.
+**STARTING:** and the wait, **FOLLOWING**, **PREDICTING** or **HOLDING:** and the reason.
+The **Stop fly follow** button is blue.
 A second line under the badge shows "NOMAD planner avoids; no points to ArduPilot".
 The aircraft holds its altitude and turns to face the target. Bearing changes under 5° are ignored.
 The turn rate is 70% of **Settings → Video → Tracking rate**, and 30°/s at most.
@@ -1044,7 +1056,8 @@ Within 2 m of the goal, NOMAD sends one zero-velocity setpoint, and fly to here 
 These events also end it: **Stop fly to here**, a mode change, disarm, a link change, gimbal tracking, a closed
 **Video** page and a fault in its update.
 The status says "zero-velocity setpoint sent" only when NOMAD sent one.
-The badge at the top centre shows the state, for example "GO TO: 43 m" or "GO TO HOLDING:" and the reason.
+The badge at the top centre shows the state, for example "GO TO: starting, waiting 2.1 s for ArduPilot to clear
+NOMAD's points", "GO TO: 43 m" or "GO TO HOLDING:" and the reason.
 A second line shows "NOMAD planner avoids; no points to ArduPilot".
 The video shows the planned path and a "GO TO goal" label at the goal.
 
@@ -1070,6 +1083,8 @@ It got no points while the go-to flew.
 | forest-walled | plugin feed, 5 m/s | 10/10 | 0 | 1.07 / 0.84 m | 23 / 26 s | 1.05 / 1.08 | 0 / 1 |
 | forest-open | plugin feed, 3 m/s | 10/10 | 0 | 1.16 / 0.89 m | 73 / 76 s | 1.04 / 1.05 | 0 / 1 |
 | forest-open | plugin feed, 5 m/s | 10/10 | 0 | 1.22 / 0.93 m | 45 / 48 s | 1.02 / 1.04 | 0 / 0 |
+| forest | plugin feed and the 2.5 s start wait, 3 m/s | 10/10 | 0 | 1.15 / 0.75 m | 33 / 40 s | 1.07 / 1.16 | 0 / 3 |
+| forest-walled | plugin feed and the 2.5 s start wait, 3 m/s | 9/10 | 0 | 1.14 / 0.97 m | 30 / 33 s | 1.04 / 1.08 | 0 / 1 |
 | forest | clear, same VM and day, 3 m/s | 10/10 | 0 | 1.17 / 0.79 m | 30 / 37 s | 1.05 / 1.13 | 0 / 1 |
 | forest | clear, same VM and day, 5 m/s | 10/10 | 0 | 1.09 / 0.65 m | 24 / 32 s | 1.14 / 1.21 | 0.5 / 3 |
 | forest | plugin feed, `AVOID_BACKUP_SPD` 0, 3 m/s | 10/10 | 0 | 1.20 / 0.78 m | 30 / 39 s | 1.04 / 1.15 | 0 / 2 |
@@ -1087,6 +1102,9 @@ It got no points while the go-to flew.
 On the same corridors, BendyRuler "Fly to here" (`OA_TYPE` 1) collided in all 20 forest-walled runs
 (path 2.00 / 3.95) and took a path of 1.43 in the forest. Those runs sent ArduPilot the obstacle points with
 `AVOID_MARGIN` 5, as the plugin did before. The plugin feed rows are the present behaviour.
+In the start wait rows, the time includes the 2.5 s wait. Forest-walled seed 1 did not reach the goal:
+the planner found no path after 54 m and held until the 150 s limit, 1.26 m from the nearest trunk.
+Seed 1 then reached the goal in 3 more runs with the wait and in 2 runs without it, so this is run-to-run spread.
 The plugin feed rows match the clear rows within run-to-run spread. On the same VM and day, clear sectors gave a
 worst nearest trunk of 0.65 m at 5 m/s and up to 3 stops. Thus the lower worst values are not from the feed.
 

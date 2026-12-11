@@ -173,6 +173,8 @@ Limits:
 - During NOMAD fly to here and fly follow, NOMAD's planner is the only obstacle avoidance.
   NOMAD sends ArduPilot no obstacle points then, so ArduPilot does not brake for them.
   The badge on the video shows "NOMAD planner avoids; no points to ArduPilot".
+- At each start, the aircraft waits 2.5 s before it moves. In this time, ArduPilot stops acting on the points.
+  The badge shows the wait.
 - When NOMAD stops, it sends the points again at once. ArduPilot avoidance then brakes in LOITER and for
   Mission Planner commands. This needs `PRX1_TYPE` = 2 and `AVOID_ENABLE` bit 1. The preflight shows a warning
   when they are not set.
