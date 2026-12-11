@@ -193,11 +193,13 @@ internal static class SimulationControlTests
         internal bool Connected, Foreign;
         internal int Opens, Closes;
         internal TaskCompletionSource<bool> Hold;
+        internal Action Dispatched;
         public bool CanStart(out string reason) { reason = "foreign connection"; return !Foreign; }
         public bool IsConnected => Connected;
         public async Task ConnectAsync(SimulationEndpoint endpoint, string directory, CancellationToken cancellation)
         {
             Opens++;
+            Dispatched?.Invoke();
             if (Foreign) { throw new InvalidOperationException("foreign connection"); }
             if (Hold != null) { await Hold.Task.ConfigureAwait(false); }
             Connected = true;
@@ -288,10 +290,29 @@ internal static class SimulationControlTests
             var starting = session.StartAsync(options, scenario);
             await Until(() => native.Opens == 1, "Native handshake did not start").ConfigureAwait(false);
             var stopping = session.StopAsync();
-            Check(!stopping.IsCompleted && session.Status.Phase == "Stopping", "A dispatched native helper was falsely canceled");
+            // The launcher exits in milliseconds; a Stop that skips the held helper completes inside this wait.
+            await Task.WhenAny(stopping, Task.Delay(300)).ConfigureAwait(false);
+            string phase = session.Status.Phase;
+            Check(!stopping.IsCompleted && phase == "Stopping", "A dispatched native helper was falsely canceled: phase " +
+                phase + ", stop task " + stopping.Status);
             native.Hold.SetResult(true);
             await Task.WhenAll(starting, stopping).ConfigureAwait(false);
             Check(!native.Connected && session.Status.Phase == "Stopped", "Late native success reconnected after Stop");
+        }
+        // The stub stops the session inside the native dispatch, before the start thread publishes Connecting.
+        native = new NativeStub { Hold = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously) };
+        using (var session = new SimulationSession(native, (a, b, c) => Task.FromResult(Child("wait", b, c))))
+        {
+            Task stopping = null; var phases = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            session.Changed += () => phases.Enqueue(session.Status.Phase);
+            native.Dispatched = () => stopping = session.StopAsync();
+            var starting = session.StartAsync(options, scenario);
+            await Until(() => stopping != null, "Native handshake did not start").ConfigureAwait(false);
+            native.Hold.SetResult(true);
+            await Task.WhenAll(starting, stopping).ConfigureAwait(false);
+            var afterStop = phases.SkipWhile(phase => phase != "Stopping").ToList();
+            Check(afterStop.Count > 0 && afterStop.All(phase => phase == "Stopping" || phase == "Stopped") &&
+                session.Status.Phase == "Stopped", "A phase replaced Stopping after Stop: " + string.Join(", ", phases));
         }
         options.AutoConnect = false;
         native = new NativeStub { Hold = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously) };
