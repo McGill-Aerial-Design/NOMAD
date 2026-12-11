@@ -20,6 +20,12 @@ namespace NOMAD.MissionPlanner
         // An obstacle reads at most 60% of the ground depth behind it; ground reads within 25% of it.
         private const double ObstacleFraction = .6, GroundTolerance = .25, GroundRangeMeters = 300;
         private const int MinimumGroundCells = 24;
+        // MonocularDepth.Pool keeps this quantile of each cell's disparity: the near part of a ground cell.
+        private const double PooledShare = .9;
+        // A cell above the horizon that reads farther than the far ground counts only if it stands out from the sky of
+        // its row by this share of the way to the far ground. A row needs this many sky cells to compare with.
+        private const double StandOutShare = .5;
+        private const int MinimumSkyCells = 8;
 
         internal static bool TryScan(float[] grid, int columns, int rows, Size image, VideoInputProfile calibration,
             GroundCameraEstimate camera, double aircraftHeadingDegrees, out DepthObstacleScan scan) =>
@@ -43,6 +49,10 @@ namespace NOMAD.MissionPlanner
             { return "height above ground is " + height.ToString("0.0") + " m; needs 2 to 1000 m"; }
             double focal = image.Width / (2 * Math.Tan(calibration.HorizontalFovDeg * Radians / 2));
             int count = columns * rows;
+            // debt: above about 130 deg HFOV below about 2.5 m, pooled passes 1/40 m and every object point reads
+            // nearer than 40 m; revisit when a profile flies that low with that lens; then pool at the cell centre.
+            double pooled = PooledInverseDepth(camera, (double)image.Width / columns / focal,
+                (double)image.Height / rows / focal) / height;
             var north = new double[count]; var east = new double[count]; var down = new double[count];
             var groundDepth = new double[count];
             var samples = new List<int>();
@@ -61,7 +71,8 @@ namespace NOMAD.MissionPlanner
             }
             if (!TryFit(grid, groundDepth, samples, out double scale, out double shift, out int used))
             { return "too little level ground in view to scale depth (" + samples.Count + " cells); tilt the camera down"; }
-            double skyGate = FarGround(grid, samples, groundDepth, scale, shift);
+            double skyGate = FarGround(grid, samples, groundDepth, scale, shift, airframe);
+            var rowGates = RowGates(grid, columns, rows, down, airframe, skyGate, scale / MaximumRangeMeters + shift);
             var distances = Enumerable.Repeat(DepthObstacleScan.NoObstacle, DepthObstacleScan.Sectors).ToArray();
             var pointNorth = Enumerable.Repeat(double.NaN, count).ToArray();
             var pointEast = (double[])pointNorth.Clone(); var pointDown = (double[])pointNorth.Clone();
@@ -72,13 +83,17 @@ namespace NOMAD.MissionPlanner
                 double disparity = grid[index] - shift;
                 if (!GeoMath.Finite(grid[index]) || disparity <= 0 || airframe?[index] == true) { continue; }
                 // Near or above the horizon there is no ground to compare with: a cell there must read nearer than
-                // the far ground of this frame, or it is sky (unknown, no point).
+                // the far ground of this frame or stand out from the sky beside it, or it is sky (unknown, no point).
                 bool open = double.IsPositiveInfinity(groundDepth[index]);
-                if (open && grid[index] < skyGate) { continue; }
+                if (open && grid[index] < (down[index] < 0 ? rowGates[index / columns] : skyGate)) { continue; }
                 double depth = scale / disparity;
-                pointNorth[index] = north[index] * depth; pointEast[index] = east[index] * depth;
-                pointDown[index] = down[index] * depth;
                 ground[index] = !open && Math.Abs(depth / groundDepth[index] - 1) <= GroundTolerance;
+                // The fit pairs the near part of each ground cell with the cell centre, so its depth is right for
+                // ground at the centre. An object reads the same all over its cell: its point undoes that offset.
+                // The obstacle rules below keep the fitted depth, which is never nearer.
+                double range = ground[index] ? depth : 1 / (1 / depth + pooled);
+                pointNorth[index] = north[index] * range; pointEast[index] = east[index] * range;
+                pointDown[index] = down[index] * range;
                 // Ground (or a ray whose ground lies nearer than its depth) is not an obstacle.
                 if (!(depth < ObstacleFraction * groundDepth[index])) { continue; }
                 double vertical = down[index] * depth;
@@ -114,6 +129,42 @@ namespace NOMAD.MissionPlanner
             return null;
         }
 
+        // Inverse depth by which the pooled reading of a ground cell is nearer than its centre, for a camera 1 m above
+        // the ground. Inverse ground depth is linear in the image, so it is the same for all cells. Left in the range of
+        // an object, it makes a trunk 30 m away read 6 m too far at 4 m height.
+        private static double PooledInverseDepth(GroundCameraEstimate camera, double cellWidth, double cellHeight)
+        {
+            GroundProjection.Rotate(camera, 0, cellWidth, 0, out _, out _, out double across);
+            GroundProjection.Rotate(camera, 0, 0, cellHeight, out _, out _, out double along);
+            double wide = Math.Max(Math.Abs(across), Math.Abs(along)), narrow = Math.Min(Math.Abs(across), Math.Abs(along));
+            double rest = 1 - PooledShare;
+            // Quantile of the sum of two uniform ranges (the cell's two sides), from its centre.
+            return narrow <= 2 * rest * wide ? (.5 - rest) * wide : (wide + narrow) / 2 - Math.Sqrt(2 * rest * wide * narrow);
+        }
+
+        // Sky gate per grid row, for cells above the horizon. A thin trunk past the far ground in view reads below the
+        // frame's gate but clearly above the sky beside it. A row gate is lower than the frame gate only where most of
+        // the row reads far (sky); it stops at the maximum range. A row full of trees keeps the frame gate.
+        private static double[] RowGates(float[] grid, int columns, int rows, double[] down, bool[] airframe,
+            double skyGate, double rangeGate)
+        {
+            var gates = Enumerable.Repeat(skyGate, rows).ToArray();
+            var sky = new List<float>(columns);
+            for (int row = 0; row < rows; row++)
+            {
+                sky.Clear();
+                for (int index = row * columns; index < (row + 1) * columns; index++)
+                { if (down[index] < 0 && airframe?[index] != true && GeoMath.Finite(grid[index])) { sky.Add(grid[index]); } }
+                if (sky.Count < MinimumSkyCells) { continue; }
+                sky.Sort();
+                double middle = sky[sky.Count / 2];
+                // A fit that puts the sky itself within the maximum range is wrong past the ground: do not extend it.
+                if (middle >= rangeGate) { continue; }
+                gates[row] = Math.Min(skyGate, Math.Max(rangeGate, middle + StandOutShare * (skyGate - middle)));
+            }
+            return gates;
+        }
+
         // Disparity a cell near or above the horizon must reach to count: the far ground of this frame (the 10th
         // percentile of the ground cells, up to 300 m away). The model puts the sky farther than any ground, but the
         // ground fit's shift can turn the sky's small disparity into tens of metres. An obstacle within 40 m reads
@@ -124,7 +175,7 @@ namespace NOMAD.MissionPlanner
         // lower the gate. The gate never goes past ground in view: a fit carried beyond it let sky noise through as
         // obstacles at 40 m in tests.
         private static double FarGround(float[] grid, List<int> samples, double[] groundDepth, double scale,
-            double shift)
+            double shift, bool[] airframe)
         {
             var values = samples.Select(index => grid[index]).OrderBy(value => value).ToList();
             double gate = values[values.Count / 10];
@@ -143,7 +194,8 @@ namespace NOMAD.MissionPlanner
             int open = 0, above = 0;
             for (int index = 0; index < grid.Length; index++)
             {
-                if (!double.IsPositiveInfinity(groundDepth[index]) || !GeoMath.Finite(grid[index])) { continue; }
+                if (!double.IsPositiveInfinity(groundDepth[index]) || !GeoMath.Finite(grid[index]) ||
+                    airframe?[index] == true) { continue; }
                 open++;
                 if (grid[index] >= median) { above++; }
             }

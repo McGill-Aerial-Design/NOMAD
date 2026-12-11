@@ -9,7 +9,8 @@ internal static partial class VideoLifetimeTests
 {
     private const int DepthColumns = 32, DepthRows = 24;
 
-    // Synthetic disparity = 2 / depth + 0.1 for the flat ground the pose predicts; rays above the horizon are far.
+    // Synthetic disparity = 2 / depth + 0.1 for the flat ground the pose predicts; rays above the horizon are far. The
+    // worker keeps the near part of each cell (MonocularDepth.Pool, 90th percentile): 0.4 cells below its centre here.
     private static float[] GroundDisparity(VideoInputProfile calibration, Size image, GroundCameraEstimate camera)
     {
         double height = camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters - camera.GroundHeightAboveHomeMeters;
@@ -22,7 +23,9 @@ internal static partial class VideoLifetimeTests
             GroundProjection.Rotate(camera, 1, (x - image.Width / 2.0) / focal, (y - image.Height / 2.0) / focal,
                 out double north, out double east, out double down);
             double length = Math.Sqrt(north * north + east * east + down * down);
-            grid[index] = down / length > Math.Sin(5 * Math.PI / 180) ? (float)(2 * down / height + .1) : .1f;
+            GroundProjection.Rotate(camera, 1, (x - image.Width / 2.0) / focal,
+                (y + .4 * image.Height / DepthRows - image.Height / 2.0) / focal, out _, out _, out double near);
+            grid[index] = down / length > Math.Sin(5 * Math.PI / 180) ? (float)(2 * near / height + .1) : .1f;
         }
         return grid;
     }

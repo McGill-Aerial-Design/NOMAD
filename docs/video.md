@@ -385,6 +385,11 @@ It fits the relative depth to that plane on a 32 x 24 grid, then examines each c
   The ground 32 m to 50 m away counts only if it reads as ground and nearer than most cells near or above the horizon.
   At low height, the camera sees little far ground. Thus an obstacle farther than all ground in view is unknown.
   For example, at 4 m height with the camera 20° down, the farthest ground in view is about 30 m away.
+- Above the horizon, a row with 8 or more sky cells uses its own limit. A cell must stand out from the sky of
+  its row by half of the way to the far ground. Thus a thin trunk past the far ground can count.
+  The row limit is never farther than 40 m.
+- The grid keeps the near part of each cell, but the ground depth is at the cell centre.
+  NOMAD moves each obstacle point nearer by that difference. Ground and obstacle decisions do not change.
 - A candidate is an obstacle only when a neighbour cell is a candidate too. One cell alone is depth noise.
 - Only points from 3 m below to 10 m above the aircraft, and 1 m to 40 m away horizontally, count.
   Ground-level objects, such as the tracked target, are below the aircraft and do not count.
