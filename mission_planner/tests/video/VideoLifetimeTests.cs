@@ -170,6 +170,7 @@ internal static partial class VideoLifetimeTests
             Run("pending tracker initialization waits for a fresh result without control admission", PendingRegionInitialization);
             Run("tracking samples stay independent of newer plain display frames", TrackingSampleDisplayIndependence);
             Run("selection keeps the target until a valid release", SelectionKeepsTargetUntilRelease);
+            Run("tracking box comes from the displayed frame's own region", TrackingBoxMatchesDisplayedFrame);
             Run("continuous payload sliders send calibrated PWM and preserve Safe", ContinuousPayloadSlider);
             Run("servo gimbal calibration and video profiles stay isolated", ServoGimbalConfiguration);
             Run("video servo gimbal tracking yields to a shared payload slider", ServoGimbalTracking);

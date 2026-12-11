@@ -125,6 +125,9 @@ namespace NOMAD.MissionPlanner
                 sample.ImageSize == frame.Image.Size && result?.Revision == _regionRevision && result.Found &&
                 _session.IsRegionCurrent(_regionRevision);
             if (!verified) { return null; }
+            // The latest sample only gates; a displayed frame waits, so draw its own result for this selection.
+            var own = frame.Region;
+            if (own != null && own.Revision == result.Revision && own.Found) { result = own; }
             aim = result.AimPoint;
             return result.Bounds;
         }

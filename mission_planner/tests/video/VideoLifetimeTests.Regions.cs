@@ -150,6 +150,57 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // A newer tracking sample gates the box; its geometry comes from the displayed frame's own result.
+    private static void TrackingBoxMatchesDisplayedFrame()
+    {
+        using (var peer = new TrackingPeer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), Size = new Size(800, 600) })
+        {
+            var pipeline = new FakeVideoPipeline();
+            var profile = new VideoInputProfile { Name = "Box frame", Url = "udp://@:5600", TrackingCalibrated = true };
+            using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
+                peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
+            {
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
+                Wait(pipeline.ReadEntered, "box frame source");
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Box frame selection failed");
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                var shown = player.DisplayedVideoFrame;
+                Check(player.RegionReady && shown.Region != null, "Box frame: no verified region");
+                var size = shown.Image.Size;
+                VideoRegionResult At(RectangleF bounds) => new VideoRegionResult(shown.Region.Revision,
+                    VisualTrackingMode.Object, new VisualTrackingResult(VisualTrackingState.Verified, "Box", bounds,
+                        new PointF(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2)));
+                var session = GetField<VideoSession>(player, "_session");
+                session.PublishVideoFrame(shown.Generation, new VideoFrame(SolidVideoImage(Color.Black),
+                    Array.Empty<VideoDetection>(), shown.Sequence + 100, shown.Generation, Stopwatch.GetTimestamp(),
+                    DateTime.UtcNow, "", At(new RectangleF(5, 5, 20, 20))));
+                Tick(player);
+                SetField(player, "_latestTrackingSample", new VideoTrackingSample(size, shown.Sequence + 101,
+                    shown.Generation, Stopwatch.GetTimestamp(), DateTime.UtcNow, At(new RectangleF(70, 50, 20, 20))));
+                using (var bitmap = RenderVideo(player, "PaintOverlays", new Size(100, 80)))
+                {
+                    bool Yellow(int x0, int y0, int x1, int y1)
+                    {
+                        for (int y = y0; y < y1; y++)
+                        for (int x = x0; x < x1; x++)
+                        {
+                            var color = bitmap.GetPixel(x, y);
+                            if (color.R > 200 && color.G > 200 && color.B < 80) { return true; }
+                        }
+                        return false;
+                    }
+                    Check(Yellow(0, 0, 30, 30) && !Yellow(65, 45, 100, 80), "The tracking box was not drawn from " +
+                        "the displayed frame's own region: frame at left " + Yellow(0, 0, 30, 30) + ", newer sample " +
+                        "at right " + Yellow(65, 45, 100, 80));
+                }
+                player.StopStream();
+            }
+        }
+    }
+
     private static void CheckTrackingOutlineVisibility(EmbeddedVideoPlayer player, bool expected)
     {
         foreach (var size in new[] { new Size(100, 80), new Size(320, 240) })
