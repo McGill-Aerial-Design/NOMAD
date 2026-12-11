@@ -316,8 +316,13 @@ Obstacle depth estimates obstacle distances from the same camera. It uses a buil
 The plugin includes Depth Anything V2 Small (fp16 ONNX, Apache-2.0, 50 MB). No download is necessary.
 The media child extracts the model to the plugin data folder and loads it only if its SHA-256 matches.
 With an NVIDIA GPU, the model runs through DirectML. Other computers use the CPU.
-On an RTX 3060 Laptop GPU, fp16 takes 13 ms per frame (24 ms with preprocessing) at 1280x720.
-The same laptop's CPU takes about 0.4 s per frame. NOMAD estimates depth at most 5 times per second.
+On an RTX 3060 Laptop GPU, fp16 takes 13 ms per frame (26 ms with preprocessing) at 1280x720.
+At 1920x1080, a frame takes 26 ms with the transfer to the media child.
+NOMAD estimates depth at most 30 times per second. With this GPU, depth then runs on each frame of a 30 FPS camera.
+With the GPU Object tracker, the limit is 5 times per second. Both models use the GPU, and more depth slowed the tracker.
+While NOMAD learns the airframe, the limit is also 5 times per second.
+The same laptop's CPU takes about 0.6 s per frame. A depth frame older than 0.5 s gives no scan.
+Thus a computer without an NVIDIA GPU makes no obstacle scans.
 
 ### How depth becomes obstacle distance
 
@@ -334,14 +339,18 @@ It fits the relative depth to that plane on a 32 x 24 grid, then examines each c
   Ground-level objects, such as the tracked target, are below the aircraft and do not count.
 
 One scan does not go to ArduPilot. NOMAD keeps the obstacles in an obstacle memory (see [3D map](#3d-map)).
-An obstacle is confirmed when 3 scans within 2 s see it in the same 1 m cell or the cell next to it.
+An obstacle is confirmed when 3 of the last 10 scans see it in the same 1 m cell or the cell next to it.
+The 3 scans must be within 2 s, and the first and the last must be 0.1 s or more apart.
+Frames that are 33 ms apart show the same depth error, so 3 adjacent frames are not enough.
 NOMAD sends only confirmed obstacles through the selected MP connection, as one batch of `OBSTACLE_DISTANCE_3D`
 points in the body frame. A batch holds the nearest obstacle cell in each 5° bearing, at its own bearing.
 ArduPilot turns each point with the full aircraft attitude, and BendyRuler measures its margin in 3D.
 NOMAD therefore gives each point the height that puts it level with the aircraft at the frame time.
 In Gazebo with SITL ArduPilot and the aircraft held 15° nose down, every object that ArduPilot stored was within
 0.01 m of the aircraft height. Points without this height would be 1.5–5 m low at the 6–20 m trunk ranges.
-A batch can be 72 messages of 40 bytes, 5 or more times each second (up to 15 kB/s).
+NOMAD sends a batch every 0.2 s. A scan can confirm a new obstacle that is nearer than the last point sent at its
+bearing. Then a batch goes at once, but not sooner than 0.1 s after the last such batch.
+A batch can be 72 messages of 40 bytes, up to 10 times each second (up to 29 kB/s).
 Use a network link to the aircraft, not a 57600 baud telemetry radio.
 The **Depth** tooltip shows the nearest confirmed obstacle and its bearing from the nose.
 The scale fit needs fresh aircraft position, HOME, attitude, a gimbal pose and visible level ground.
@@ -370,7 +379,10 @@ Limits:
 - When the gimbal points down at a target, few obstacles at flight altitude are visible.
 - Video delay makes every distance late. ArduPilot discards proximity data after 0.5 s.
 - Sloped ground, water, glass, thin wires and sky reflections give wrong distances.
-- Confirmation delays a new obstacle by 3 depth frames, about 0.6 s at 5 frames per second.
+- Confirmation delays a new obstacle by 0.1 s or more. At 30 frames per second, the fourth or fifth frame confirms it.
+  In the video gate (fixture depth model, 30 FPS), the first point reached the MAVLink connection 110–145 ms after the
+  first frame that showed the obstacle. The real depth model adds about 22 ms.
+  Camera, link and video decoding delay come before this.
 - In the rendered simulation, the scale fit puts level ground within -3% to +8% of its true distance.
   Upright objects read from 20% too near (a trunk at 6 m) to 15% too far (trunks at 18 m to 28 m).
   The depth model causes this error, so a better fit cannot remove it. Real camera frames are not measured.
@@ -561,8 +573,10 @@ Poses come from the autopilot and the gimbal; there is no visual SLAM. With RTK,
 The obstacle memory holds what ArduPilot gets:
 
 - Cells are 1 m wide. A cell holds the mean position of its hits and the highest obstacle point.
-- A cell is confirmed when 3 scans within 2 s hit it or a cell next to it.
-- The map follows what the camera sees now. When 3 scans in a row see through a cell to something farther,
+- A cell is confirmed when 3 of the last 10 scans hit it or a cell next to it. The 3 scans must be within 2 s, and
+  the first and the last must be 0.1 s or more apart.
+- The map follows what the camera sees now. When 3 scans in a row, 0.1 s or more apart, see through a cell to
+  something farther,
   and do not hit it, NOMAD removes the cell. A person or deer that moves away leaves no old obstacle.
 - ArduPilot gets a confirmed cell for 10 s after its last confirmation.
   ArduPilot then still brakes for an obstacle just after it leaves the camera view, and a false one goes soon.
@@ -574,7 +588,7 @@ The obstacle memory holds what ArduPilot gets:
 - A new HOME, autopilot reboot or connection starts a new memory.
 
 ArduPilot marks proximity unhealthy when no data comes for 0.5 s, and one depth frame can take longer.
-Between depth frames, NOMAD sends the confirmed obstacles again every 0.2 s at the current pose.
+NOMAD sends the confirmed obstacles every 0.2 s at the current pose, also between depth frames.
 It stops when the depth model gives no frame for 2 s, so ArduPilot then sees the data stop.
 
 The ground grid is for viewing only:
@@ -657,7 +671,9 @@ The velocity closes the standoff error at 0.5 m/s per metre and adds the measure
 
 Fly follow supports ArduCopter only. It needs active gimbal tracking, a calibrated camera and fresh telemetry.
 It also needs **Depth** on, `PRX1_TYPE` = 2, `AVOID_ENABLE` with bit 1 (proximity) set and `GUID_TIMEOUT`.
-NOMAD sends motion only while the last obstacle scan is less than 1 s old.
+NOMAD sends motion only while the frame of the last obstacle scan is less than 1 s old. NOMAD counts the age from
+the capture time: the receipt time less the **Camera delay** of the video profile. The same applies to the 0.5 s age
+limit of a depth frame and of a tracking sample for fly follow.
 On a slow link, NOMAD sends only the newest setpoint and the newest obstacle batch.
 A newer one replaces one that waits. A setpoint waits for one message at most.
 The gimbal pose is the reported attitude (`GIMBAL_DEVICE_ATTITUDE_STATUS`) if the gimbal sends one.

@@ -77,6 +77,9 @@ open a camera or real aircraft. The parent pixel pool is bounded to 512 MiB allo
 and 128 MiB idle; frame dimensions retain the existing 16,384/64M-pixel ceilings.
 
 The vision gate runs the embedded depth model on a fixture frame. It checks pooling, a finite grid and the CPU time.
+The video case `obstacle pipeline latency` measures each stage from a camera frame to the MAVLink connection.
+It fails when the p95 is more than about 1.5 times the measured value. Set `NOMAD_LATENCY_REPORT` to a file to keep
+the report. Set `NOMAD_DEPTH_LOAD=1` to report the tracker update time while the real depth model runs at 0–30 Hz.
 `-DepthOnly` runs only the depth cases.
 
 `python scripts/simulation/follow_avoidance_sitl.py --sitl "<Mission Planner>/sitl"` runs Mission Planner's

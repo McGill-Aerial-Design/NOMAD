@@ -16,11 +16,13 @@ using System.Windows.Forms;
 using NOMAD.MissionPlanner;
 
 // Obstacle pipeline latency: a 30 Hz synthetic camera, depth in the real media worker (fixture model: mean cell
-// brightness), the real UI timer, obstacle memory, fly follow and planner, and the MAVLink wire. Each step paints a
-// pole into flat ground. The case checks only that each step reaches the wire; the timings are a report.
+// brightness), the real UI, obstacle memory, fly follow and planner, and the MAVLink wire. Each step paints a pole into
+// flat ground. The case checks that each step reaches the wire within a p95 limit; the report has the stages, the
+// floor of each and the terms that this case cannot see.
 internal static partial class VideoLifetimeTests
 {
     private const int LatencySteps = 20, LatencyWidth = 640, LatencyHeight = 480;
+    private const double LatencyPointLimitMs = 300, LatencySetpointLimitMs = 550;
     // NOMAD_LATENCY_FPS sets the synthetic camera rate (default 30) to check UI load at 60 and 120 FPS.
     private static readonly int LatencyFps =
         int.TryParse(Environment.GetEnvironmentVariable("NOMAD_LATENCY_FPS"), out int fps) && fps > 0 ? fps : 30;
@@ -266,6 +268,15 @@ internal static partial class VideoLifetimeTests
                 Console.Write(report);
                 string path = Environment.GetEnvironmentVariable("NOMAD_LATENCY_REPORT");
                 if (!string.IsNullOrEmpty(path)) { File.WriteAllText(path, report); }
+                // About 2 times the p95 measured on an idle machine on 2026-12-11 (point 143-145 ms, setpoint 267-268 ms;
+                // before the changes 611-672 ms and 700-738 ms): CI runners and loaded machines are slower.
+                var point = steps.Select(s => (s.ObstacleWire - s.Start) * 1000.0 / Stopwatch.Frequency).ToList();
+                var command = steps.Select(s => (s.SetpointWire - s.Start) * 1000.0 / Stopwatch.Frequency).ToList();
+                Check(Percentile(point, .95) <= LatencyPointLimitMs && Percentile(command, .95) <= LatencySetpointLimitMs,
+                    "Obstacle pipeline latency regressed: p95 to the obstacle point " +
+                    Percentile(point, .95).ToString("F1") + " ms (limit " + LatencyPointLimitMs + "), to the changed " +
+                    "setpoint " + Percentile(command, .95).ToString("F1") + " ms (limit " + LatencySetpointLimitMs +
+                    "). The report above has the stages.");
             }
         }
         finally { probe?.Stop(); camera.Stop(); }
@@ -534,7 +545,7 @@ internal static partial class VideoLifetimeTests
             Since(s.Start, FirstPole(probe.Ready, s.Start))));
         Line("first pole depth result applied on UI (_lastDepth)", steps.Select(s =>
             Since(s.Start, FirstPole(probe.Applied, s.Start))));
-        Line("obstacle confirmed in the map (3rd scan applied)", steps.Select(s => Since(s.Start, Confirmed(s))));
+        Line("obstacle confirmed in the map (confirming scan)", steps.Select(s => Since(s.Start, Confirmed(s))));
         Line("confirmed -> obstacle point on the wire", steps.Select(s => Since(Confirmed(s), s.ObstacleWire)));
         Line("confirmed -> changed setpoint on the wire", steps.Select(s => Since(Confirmed(s), s.SetpointWire)));
 
@@ -557,6 +568,16 @@ internal static partial class VideoLifetimeTests
         var frames = camera.Enqueued.Where(tick => tick >= measured && tick <= finished).ToList();
         Line("camera frame period (" + LatencyFps + " Hz target)", frames.Skip(1).Select((tick, index) => Ms(tick - frames[index])));
         text.AppendLine("  camera frames replaced before a pull (whole run): " + camera.Dropped);
+        text.Append(FloorTable(
+            frames.Skip(1).Select((tick, index) => Ms(tick - frames[index])).ToList(),
+            hops.Select(h => Ms(h.Pull - h.Enqueued)).ToList(),
+            hops.Where(h => h.Ready != 0).Select(h => Ms(h.Ready - h.Pull)).ToList(),
+            hops.Where(h => h.Ready != 0).Select(h => Ms(h.Applied - h.Ready)).ToList(),
+            steps.Select(s => Since(Confirmed(s), s.ObstacleWire)).ToList(),
+            steps.Select(s => Since(Confirmed(s), s.SetpointWire)).ToList(),
+            steps.Select(s => Since(s.Start, s.ObstacleWire)).ToList(),
+            steps.Select(s => Since(s.Start, s.SetpointWire)).ToList(),
+            steps.Select(s => Since(s.Start, FirstPole(probe.Applied, s.Start))).ToList()));
 
         text.AppendLine("Data age at send (wire minus enqueue of the depth frame that confirmed the obstacle, ms):");
         // The batch comes from the confirming UI tick when its time is 0-15 ms after that tick's send time (map
@@ -585,6 +606,52 @@ internal static partial class VideoLifetimeTests
         return text.ToString();
     }
 
+    // The floor of the step response: each term is this run's p50, or the confirmation rule on this run's frame period.
+    // The gap to the measured response is frame quantization and scheduling.
+    private static string FloorTable(List<double> period, List<double> pull, List<double> lane, List<double> apply,
+        List<double> pointWire, List<double> setpointWire, List<double> point, List<double> setpoint,
+        List<double> single)
+    {
+        double P50(List<double> values) => Percentile(values, .5);
+        double frame = P50(period);
+        double span = Math.Max((ObstacleMemory.ConfirmScans - 1) * frame, ObstacleMemory.MinimumSpanSeconds * 1000);
+        double common = span + P50(pull) + P50(lane) + P50(apply);
+        var text = new StringBuilder("Floor of the step response (each term this run's p50, ms):\n");
+        void Row(string name, double value, string note = "") =>
+            text.AppendLine("  " + name.PadRight(52) + value.ToString("F1").PadLeft(7) + note);
+        Row("confirmation: " + ObstacleMemory.ConfirmScans + " scans, first to last >= " +
+            (ObstacleMemory.MinimumSpanSeconds * 1000).ToString("F0") + " ms", span,
+            "  (frame period " + frame.ToString("F1") + " ms)");
+        Row("enqueue -> pull", P50(pull));
+        Row("pull -> published (lane, IPC, fixture model)", P50(lane));
+        Row("published -> applied on UI", P50(apply));
+        Row("confirmed -> obstacle point on the wire", P50(pointWire));
+        Row("sum of floors, obstacle point", common + P50(pointWire), "  measured step response p50 " +
+            P50(point).ToString("F1") + ", p95 " + Percentile(point, .95).ToString("F1"));
+        Row("confirmed -> changed setpoint on the wire", P50(setpointWire));
+        Row("sum of floors, changed setpoint", common + P50(setpointWire), "  measured step response p50 " +
+            P50(setpoint).ToString("F1") + ", p95 " + Percentile(setpoint, .95).ToString("F1"));
+        text.AppendLine("  The gap is frame quantization: frames " + frame.ToString("F1") + " ms apart put the confirming " +
+            "frame at the span or one frame later, by jitter.");
+        text.AppendLine("Not seen by this case (measured elsewhere, ms):");
+        Row("before t0: wait for the next frame (half a period)", frame / 2, "  (this run)");
+        text.AppendLine("  camera exposure, encoding, link, decoding: the profile's CameraDelayEstimateMs; not measured");
+        Row("real depth model per scan in place of the fixture", 26.2, "  DirectML, 1920x1080 with IPC, p50; p95 " +
+            "29.2 (\"native tracking latency under depth load\", 2026-12-11, RTX 3060 Laptop GPU)");
+        Row("CPU depth model per scan", 616, "  1280x720 (vision gate, 2026-12-11): over the 0.5 s stale gate, so " +
+            "no CPU scan reaches the map");
+        text.AppendLine("  ArduPilot's response to the point or the setpoint: not measured");
+        Row("one unconfirmed scan (first pole result applied)", P50(single), "  p95 " +
+            Percentile(single, .95).ToString("F1") + "; not used: it needs a measured false-hit rate");
+        return text.ToString();
+    }
+
+    private static double Percentile(List<double> values, double share)
+    {
+        var sorted = values.Where(value => !double.IsNaN(value)).OrderBy(value => value).ToList();
+        return sorted.Count == 0 ? double.NaN : sorted[Math.Max(0, (int)Math.Ceiling(sorted.Count * share) - 1)];
+    }
+
     // Message rates on the wire after follow started: mean, and the most in any 1 s window.
     private static string WireRates(IEnumerable<long> setpoints, List<(long Ticks, uint Batch, int Bytes)> obstacles,
         long from, long to)
@@ -605,10 +672,10 @@ internal static partial class VideoLifetimeTests
 
     private static string Stats(IEnumerable<double> values)
     {
-        var sorted = values.Where(value => !double.IsNaN(value)).OrderBy(value => value).ToList();
+        var sorted = values.Where(value => !double.IsNaN(value)).ToList();
         if (sorted.Count == 0) { return "no samples"; }
-        double At(double share) => sorted[Math.Max(0, (int)Math.Ceiling(sorted.Count * share) - 1)];
-        return "p50 " + At(.5).ToString("F1").PadLeft(7) + "  p95 " + At(.95).ToString("F1").PadLeft(7) + "  max " +
-            sorted.Last().ToString("F1").PadLeft(7) + "  (n=" + sorted.Count + ")";
+        return "p50 " + Percentile(sorted, .5).ToString("F1").PadLeft(7) + "  p95 " +
+            Percentile(sorted, .95).ToString("F1").PadLeft(7) + "  max " + sorted.Max().ToString("F1").PadLeft(7) +
+            "  (n=" + sorted.Count + ")";
     }
 }
