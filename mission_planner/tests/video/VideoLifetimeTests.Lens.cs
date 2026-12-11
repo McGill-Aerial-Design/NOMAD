@@ -322,4 +322,66 @@ internal static partial class VideoLifetimeTests
             DeleteFixtureDirectory(directory);
         }
     }
+
+    // Settings: a stored 160 deg pinhole profile warns; a preset and an import save the lens; a refused or
+    // cancelled import keeps the lens; a lens change clears the calibration confirmation.
+    private static void LensSettings()
+    {
+        var config = VideoConfig();
+        config.SelectedVideoInput.HorizontalFovDeg = 160;
+        config.SelectedVideoInput.TrackingCalibrated = true;
+        var profiles = new NOMADProfiles(config);
+        string file = Path.Combine(Path.GetTempPath(), "NOMAD-lens-" + Guid.NewGuid().ToString("N") + ".json");
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        try
+        {
+            using (var form = new NOMADSettingsForm(profiles))
+            {
+                Action save = () => typeof(NOMADSettingsForm).GetMethod("SaveVideoInput", flags).Invoke(form, null);
+                var lens = GetField<System.Windows.Controls.ComboBox>(form, "_cmbLens");
+                var warning = GetField<System.Windows.Controls.TextBlock>(form, "_lblLensWarning");
+                var fov = GetField<WpfNumberBox>(form, "_numVisionFov");
+                var calibrated = GetField<System.Windows.Controls.CheckBox>(form, "_chkTrackingCalibrated");
+                Check(lens.SelectedItem.ToString() == "Pinhole (rectilinear)" && calibrated.IsChecked == true &&
+                    warning.Visibility == System.Windows.Visibility.Visible && warning.Text.Contains("fisheye"),
+                    "A stored 160 deg pinhole profile loaded without a fisheye warning: " + warning.Text);
+                lens.SelectedIndex = 2;
+                Check(lens.SelectedItem.ToString().Contains("Avatar V2") && calibrated.IsChecked != true &&
+                    warning.Text.Contains("120"), "A lens preset kept the calibration or did not warn above 120 deg");
+                try { save(); Check(false, "A fisheye lens saved at 160 deg"); }
+                catch (TargetInvocationException error)
+                    when (error.InnerException is Newtonsoft.Json.JsonSerializationException) { }
+                fov.Value = 100;
+                Check(warning.Visibility == System.Windows.Visibility.Collapsed, "The warning stayed at 100 deg");
+                save();
+                var saved = form.Config.SelectedVideoInput;
+                Check(saved.LensModel == "Fisheye" && saved.Lens.Same(AvatarV2) && saved.HorizontalFovDeg == 100 &&
+                    form.Config.Clone().SelectedVideoInput.Lens.Same(AvatarV2), "The Avatar V2 preset did not save");
+
+                var custom = new FisheyeLens(1920, 1080, 900.25, 901.5, 950.125, 530.5, 0.01, 0.02, -0.03, 0.01);
+                File.WriteAllText(file, GyroflowJson(custom));
+                SetField(form, "_chooseLensFile", new Func<string>(() => file));
+                lens.SelectedIndex = lens.Items.Count - 1;
+                Check(lens.SelectedItem.ToString() == "Imported fisheye lens (1920x1080)" &&
+                    GetField<FisheyeLens>(form, "_lens").Same(custom), "The Gyroflow import did not select its lens");
+                var json = JObject.Parse(GyroflowJson(AvatarV2)); json["distortion_model"] = "poly3";
+                File.WriteAllText(file, json.ToString());
+                lens.SelectedIndex = lens.Items.Count - 1;
+                Check(lens.SelectedItem.ToString() == "Imported fisheye lens (1920x1080)" &&
+                    GetField<FisheyeLens>(form, "_lens").Same(custom) && warning.Text.Contains("not imported"),
+                    "A refused import changed the lens or did not say why");
+                SetField(form, "_chooseLensFile", new Func<string>(() => null));
+                lens.SelectedIndex = lens.Items.Count - 1;
+                Check(GetField<FisheyeLens>(form, "_lens").Same(custom), "A cancelled import changed the lens");
+                save();
+                Check(form.Config.SelectedVideoInput.Lens.Same(custom), "The imported lens did not save");
+                lens.SelectedIndex = 0;
+                save();
+                saved = form.Config.SelectedVideoInput;
+                Check(saved.LensModel == "Pinhole" && saved.LensFx == 0 && saved.Lens == null,
+                    "Pinhole kept the fisheye values");
+            }
+        }
+        finally { File.Delete(file); }
+    }
 }

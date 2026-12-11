@@ -88,6 +88,7 @@ internal static partial class VideoLifetimeTests
             Run("tracking ray geometry and calibrated image directions", TrackingRayGeometry);
             Run("fisheye rectification puts known rays at their pinhole pixels", LensRectificationGeometry);
             Run("fisheye lens limits, aspect, wire text and Gyroflow import", LensProfileLimits);
+            Run("fisheye lens settings: presets, import, warning and calibration reset", LensSettings);
             Run("servo visual feedback centers a delayed PWM plant through motion and turns", ServoTrackingResponse);
             Run("servo position feedback settles faster than the previous angular-rate integrator", ServoTrackingStepResponse);
             Run("servo feedback bounds acceleration, travel, windup and reset", ServoTrackingLimitsAndReset);
