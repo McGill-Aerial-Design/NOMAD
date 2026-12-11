@@ -760,9 +760,11 @@ internal static partial class VideoLifetimeTests
         // The aircraft turns no faster than the gimbal can counter it (default tracking rate 10 degrees per second).
         var slowGimbal = new VideoInputProfile { TrackingMaxRateDegSec = 10 };
         var fastGimbal = new VideoInputProfile { TrackingMaxRateDegSec = 60 };
-        Check(same(TargetFollowLaw.YawRate(slowGimbal), 7) && same(TargetFollowLaw.YawRate(fastGimbal), 30),
+        Check(same(TargetFollowLaw.YawRate(slowGimbal.TrackingMaxRateDegSec), 7) &&
+            same(TargetFollowLaw.YawRate(fastGimbal.TrackingMaxRateDegSec), 30),
             "Follow yaw rate must be 70% of the gimbal tracking rate, at most 30 degrees per second");
-        Check(same(TargetFollowLaw.NextYaw(10, 90, .1, TargetFollowLaw.YawRate(slowGimbal)), 10.7),
+        Check(same(TargetFollowLaw.NextYaw(10, 90, .1, TargetFollowLaw.YawRate(slowGimbal.TrackingMaxRateDegSec)),
+            10.7),
             "Yaw must turn at the gimbal-limited rate");
 
 
