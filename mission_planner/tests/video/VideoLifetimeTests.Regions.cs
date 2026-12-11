@@ -220,6 +220,15 @@ internal static partial class VideoLifetimeTests
                 Wait(pipeline.ReadEntered, "depth tint source");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 var frame = player.DisplayedVideoFrame;
+                // With Depth off and no selection: the overlay button is off, and Track says what blocks it.
+                var track = GetField<System.Windows.Controls.Button>(player, "_trackButton");
+                Check(!player.VideoControls.DepthMapButton.IsEnabled && !track.IsEnabled &&
+                    (track.ToolTip as string ?? "").StartsWith("Click or drag on the video"),
+                    "Disabled controls do not state why: depth overlay enabled " +
+                    player.VideoControls.DepthMapButton.IsEnabled + ", Track tooltip " + track.ToolTip);
+                using (var first = new NOMADForm())
+                using (var second = new NOMADForm())
+                { Check(ReferenceEquals(first.Font, second.Font), "Each NOMAD form made its own font"); }
                 var grid = new float[MediaWorkerDepth.Columns * MediaWorkerDepth.Rows];
                 for (int index = 0; index < grid.Length; index++) { grid[index] = index; }
                 SetField(player, "_showDepthMap", true);

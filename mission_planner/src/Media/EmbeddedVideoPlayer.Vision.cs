@@ -517,8 +517,13 @@ namespace NOMAD.MissionPlanner
             _trackButton.IsEnabled = IsTracking || (_input.TrackingCalibrated && RegionReady &&
                 _latestTrackingSample?.Fresh == true &&
                 _session.IsRegionCurrent(_regionRevision));
+            // A disabled button says what blocks it.
             _trackButton.ToolTip = IsTracking ? "Stop automatic gimbal tracking." :
-                "Follow the verified selection with the gimbal.";
+                _trackButton.IsEnabled ? "Follow the verified selection with the gimbal." :
+                !_input.TrackingCalibrated ? "Calibrate this input in Settings → Video before tracking." :
+                !SelectedRegion.HasValue ? "Click or drag on the video to select a target first." :
+                "Wait until the selected target is verified.";
+            System.Windows.Controls.ToolTipService.SetShowOnDisabled(_trackButton, true);
             _clearAreaButton.IsEnabled = SelectedRegion.HasValue;
         }
 

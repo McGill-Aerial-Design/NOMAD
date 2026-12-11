@@ -315,6 +315,10 @@ namespace NOMAD.MissionPlanner
             }
             VideoControls.DepthButton.ToolTip = depth == null ? DepthHelp : depth + "\n\n" + DepthHelp;
             AutomationProperties.SetName(VideoControls.DepthButton, VideoControls.DepthCaption.Text);
+            // The overlay has nothing to show without Depth: off and disabled; its tooltip says to turn on Depth.
+            if (!depthOn) { _showDepthMap = false; }
+            VideoControls.DepthMapButton.IsEnabled = depthOn;
+            System.Windows.Controls.ToolTipService.SetShowOnDisabled(VideoControls.DepthMapButton, true);
             VideoControls.DepthMapCaption.Text = _showDepthMap ? "Hide depth overlay" : "Depth overlay";
             AutomationProperties.SetName(VideoControls.DepthMapButton, VideoControls.DepthMapCaption.Text);
             bool following = _flightFollow?.Active == true;
