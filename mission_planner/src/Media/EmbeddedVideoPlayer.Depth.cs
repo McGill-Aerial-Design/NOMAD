@@ -163,7 +163,7 @@ namespace NOMAD.MissionPlanner
         private void SendObstacles(VideoMotionSnapshot motion, double seconds, long now)
         {
             _lastSent = Remembered(motion?.Aircraft, motion?.Body, seconds) ?? new List<float[]>();
-            TargetFollowController.SendObstacles(OutputController.CaptureTarget(_aircraft), _lastSent, motion?.Body);
+            _flightFollow.SendObstacles(OutputController.CaptureTarget(_aircraft), _lastSent, motion?.Body);
             _lastObstacleSendTicks = now;
         }
 

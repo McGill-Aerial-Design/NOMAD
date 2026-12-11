@@ -90,7 +90,7 @@ internal static partial class VideoLifetimeTests
                 var map = GetField<ObstacleMemory>(player, "_map");
                 var follow = GetField<TargetFollowController>(player, "_flightFollow");
                 var lastDepth = typeof(EmbeddedVideoPlayer).GetField("_lastDepth", Private);
-                probe = new LatencyProbe(player, session);
+                probe = new LatencyProbe(player, session, follow);
 
                 long lastPose = 0, clearTicks = 0, lastObstacleTicks = 0;
                 bool lastObstacleZero = false;
@@ -342,30 +342,28 @@ internal static partial class VideoLifetimeTests
     }
 
     // Watches product fields from its own thread every 0.1 ms (Thread.Yield, no 15.6 ms sleep quantum): when a depth
-    // result is published and applied, each UI timer tick, and the fly follow send chain.
+    // result is published and applied, each UI timer tick, and the fly follow send queue.
     private sealed class LatencyProbe
     {
-        private static readonly FieldInfo Sends = typeof(TargetFollowController).GetField("_sends",
-            BindingFlags.Static | BindingFlags.NonPublic);
+        private readonly TargetFollowController _follow;
         private readonly EmbeddedVideoPlayer _player;
         private readonly VideoSession _session;
         private readonly FieldInfo _ready = typeof(VideoSession).GetField("_pendingDepth", Private);
         private readonly FieldInfo _applied = typeof(EmbeddedVideoPlayer).GetField("_lastDepth", Private);
         private readonly FieldInfo _tick = typeof(EmbeddedVideoPlayer).GetField("_lastFrameTickTicks", Private);
         private readonly Thread _thread;
-        private FieldInfo _antecedent;
         private volatile bool _stopping;
         // Frame pull time -> first time seen.
         internal readonly ConcurrentDictionary<long, long> Ready = new ConcurrentDictionary<long, long>();
         internal readonly ConcurrentDictionary<long, long> Applied = new ConcurrentDictionary<long, long>();
         // Probe thread only; read after Stop.
         internal readonly List<long> UiTicks = new List<long>();
-        internal int MostSends = -1;
+        internal int MostSends;
         internal long Polls, BusyPolls;
 
-        internal LatencyProbe(EmbeddedVideoPlayer player, VideoSession session)
+        internal LatencyProbe(EmbeddedVideoPlayer player, VideoSession session, TargetFollowController follow)
         {
-            _player = player; _session = session;
+            _player = player; _session = session; _follow = follow;
             _thread = new Thread(Run) { IsBackground = true, Name = "Latency probe" };
             _thread.Start();
         }
@@ -386,27 +384,11 @@ internal static partial class VideoLifetimeTests
                 if (applied != null && !ReferenceEquals(applied, lastApplied))
                 { lastApplied = applied; Applied.TryAdd(applied.ReceivedTicks, now); }
                 if (tick != lastTick) { lastTick = tick; UiTicks.Add(tick); }
-                int sends = PendingSends();
+                int sends = _follow.PendingSends;
                 MostSends = Math.Max(MostSends, sends);
                 Polls++;
                 if (sends > 0) { BusyPolls++; }
             }
-        }
-
-        // Posts queued or running on TargetFollowController's send chain: an unfinished continuation keeps its
-        // antecedent (Task internals, m_antecedent) until it starts. -1 when that field is not there.
-        private int PendingSends()
-        {
-            var task = (Task)Sends.GetValue(null);
-            int count = 0;
-            while (task != null && !task.IsCompleted && count < 100000)
-            {
-                count++;
-                _antecedent = _antecedent ?? task.GetType().GetField("m_antecedent", Private);
-                if (_antecedent == null) { return -1; }
-                task = _antecedent.GetValue(task) as Task;
-            }
-            return count;
         }
 
         internal void Stop()
@@ -437,7 +419,7 @@ internal static partial class VideoLifetimeTests
         var text = new StringBuilder();
         void Line(string name, IEnumerable<double> values) => text.AppendLine("  " + name.PadRight(52) + Stats(values));
 
-        text.AppendLine("NOMAD obstacle pipeline latency (before)");
+        text.AppendLine("NOMAD obstacle pipeline latency");
         text.AppendLine("Date: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm") + "; logical processors: " +
             Environment.ProcessorCount + "; steps: " + steps.Count + "; case time: " +
             elapsed.TotalSeconds.ToString("F1") + " s");
@@ -487,9 +469,8 @@ internal static partial class VideoLifetimeTests
         Line("changed setpoint (tracking frame is newer)", exact.Select(s => Ms(s.SetpointWire - ConfirmFrame(s))));
         text.AppendLine("  attributed to the confirming tick (batch 0-15 ms after its send): " + exact.Count +
             " of " + steps.Count + "; others are left out, not guessed");
-        text.AppendLine("Send chain (TargetFollowController.Post, read from Task internals every 0.1 ms):");
-        text.AppendLine(probe.MostSends < 0 ? "  not observable: the continuation has no m_antecedent field" :
-            "  most posts queued or running: " + probe.MostSends + "; polls with a post pending: " +
+        text.AppendLine("Send queue (TargetFollowController.PendingSends, read every 0.1 ms):");
+        text.AppendLine("  most posts queued or running: " + probe.MostSends + "; polls with a post pending: " +
             (100.0 * probe.BusyPolls / Math.Max(1, probe.Polls)).ToString("F1") + "%");
         text.AppendLine("Follow status at the first changed setpoint: " + steps.FirstOrDefault()?.Status);
         text.AppendLine();

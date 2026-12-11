@@ -622,9 +622,9 @@ If the straight line is clear, NOMAD does not change the command.
 Otherwise the aircraft flies toward the path point 1 s ahead and slows before turns.
 Then NOMAD applies the stop rule. It sends a command only if the aircraft can still stop after it without
 coming nearer than 1 m to a mapped obstacle point. The rollout starts from the reported velocity and acceleration,
-at the time of the position report. It replays the setpoints that ArduCopter has not yet applied. Then it flies
-this command for `GUID_TIMEOUT`, because ArduCopter keeps a setpoint that long if NOMAD or the link stops. Then
-it stops. It uses four responses and the segments between them:
+at the time of the position report. It replays the setpoints that NOMAD wrote to the link and that ArduCopter has
+not yet applied. Then it flies this command for `GUID_TIMEOUT`, because ArduCopter keeps a setpoint that long if
+NOMAD or the link stops. Then it stops. It uses four responses and the segments between them:
 
 | Response | Delay | Time constant | Acceleration | Jerk | Stop from 3 m/s | Stop from 5 m/s |
 |---|---|---|---|---|---|---|
@@ -658,6 +658,8 @@ The velocity closes the standoff error at 0.5 m/s per metre and adds the measure
 Fly follow supports ArduCopter only. It needs active gimbal tracking, a calibrated camera and fresh telemetry.
 It also needs **Depth** on, `PRX1_TYPE` = 2, `AVOID_ENABLE` with bit 1 (proximity) set and `GUID_TIMEOUT`.
 NOMAD sends motion only while the last obstacle scan is less than 1 s old.
+On a slow link, NOMAD sends only the newest setpoint and the newest obstacle batch.
+A newer one replaces one that waits. A setpoint waits for one message at most.
 The gimbal pose is the reported attitude (`GIMBAL_DEVICE_ATTITUDE_STATUS`) if the gimbal sends one.
 If not, NOMAD uses the requested angles.
 It uses a demand only after the gimbal can be there.

@@ -437,6 +437,54 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // A slow link (200 ms a message) under 5 s of setpoints at 10 Hz and 5-point obstacle batches at 5 Hz, then a
+    // hold. The queue stays bounded; a setpoint waits for one message at most; no setpoint goes out after a newer one;
+    // the hold goes out last; and a setpoint counts as sent only after its write, never when it was replaced.
+    private static void FollowSendQueueBounded()
+    {
+        var sender = new LatestSender();
+        var wire = new System.Collections.Concurrent.ConcurrentQueue<(bool Setpoint, int Sequence, long Start, long End)>();
+        var sentAt = new System.Collections.Concurrent.ConcurrentDictionary<int, long>();
+        var posted = new System.Collections.Concurrent.ConcurrentDictionary<int, long>();
+        Func<bool> Message(bool setpoint, int sequence) => () =>
+        {
+            long start = Stopwatch.GetTimestamp();
+            System.Threading.Thread.Sleep(200);
+            wire.Enqueue((setpoint, sequence, start, Stopwatch.GetTimestamp()));
+            return true;
+        };
+        void Post(int sequence)
+        {
+            posted[sequence] = Stopwatch.GetTimestamp();
+            sender.Setpoint(Message(true, sequence), ticks => sentAt[sequence] = ticks);
+        }
+        int most = 0, last = 0;
+        var clock = Stopwatch.StartNew();
+        for (long batches = 0; clock.ElapsedMilliseconds < 5000; System.Threading.Thread.Sleep(100))
+        {
+            Post(++last);
+            if (clock.ElapsedMilliseconds >= batches * 200)
+            { sender.Batch(Enumerable.Range(0, 5).Select(point => Message(false, point)).ToArray()); batches++; }
+            most = Math.Max(most, sender.Pending);
+        }
+        Check(most <= 3, "The send queue grew to " + most + " posts on a slow link");
+        int hold = ++last;
+        Post(hold);
+        Check(System.Threading.SpinWait.SpinUntil(() => sentAt.ContainsKey(hold), 2000),
+            "The final hold did not go out within 2 s");
+        var setpoints = wire.Where(message => message.Setpoint).ToList();
+        double Ms(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+        Check(setpoints.Last().Sequence == hold, "The last setpoint on the wire was not the hold");
+        Check(setpoints.Zip(setpoints.Skip(1), (a, b) => a.Sequence < b.Sequence).All(newer => newer),
+            "A stale setpoint went out after a newer one: " + string.Join(",", setpoints.Select(m => m.Sequence)));
+        Check(setpoints.All(m => sentAt.TryGetValue(m.Sequence, out long at) && at >= m.End) &&
+            sentAt.Count == setpoints.Count, "A setpoint counted as sent before its write or when it was replaced");
+        double wait = setpoints.Max(m => Ms(m.Start - posted[m.Sequence]));
+        Check(wait < 350, "A setpoint waited " + wait.ToString("0") + " ms, more than the one message in flight");
+        Console.WriteLine("  Slow link: " + last + " setpoints posted, " + setpoints.Count + " sent, most " + most +
+            " posts queued or running, longest setpoint wait " + wait.ToString("0") + " ms");
+    }
+
     private static void TargetFollowGeometry()
     {
         double north100 = 45 + 100 / 6378137.0 * 180 / Math.PI;

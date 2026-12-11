@@ -183,8 +183,10 @@ namespace NOMAD.MissionPlanner
         private double _seenLatitude, _seenLongitude;
         private bool _holding;
         private double? _yaw;
-        // Setpoints sent (Stopwatch ticks, north, east): the aircraft still flies them for its delay.
+        // Setpoints written to the link (Stopwatch ticks of the write, north, east): the aircraft still flies them for
+        // its delay. A setpoint replaced before its write never enters. The sender thread adds; lock _sentGate.
         private readonly List<(long Ticks, double North, double East)> _sent = new List<(long, double, double)>();
+        private readonly object _sentGate = new object();
         // Acceleration from the change of GLOBAL_POSITION_INT velocity between two reports (0 at the start).
         private double _velocityNorth, _velocityEast, _accelerationNorth, _accelerationEast;
         private uint _velocityMilliseconds;
@@ -214,7 +216,8 @@ namespace NOMAD.MissionPlanner
             string refusal = Refusal(target) ?? AvoidanceRefusal(target) ?? GuidedTimeoutRefusal(target);
             if (refusal != null) { return refusal; }
             _target = target; _velocity.Reset(); _holding = false; _yaw = null;
-            _sent.Clear(); _velocityMilliseconds = 0; _accelerationNorth = _accelerationEast = 0;
+            lock (_sentGate) { _sent.Clear(); }
+            _velocityMilliseconds = 0; _accelerationNorth = _accelerationEast = 0;
             _guidedTimeout = Math.Max(PathPlanner.CommandSeconds, target.Connection.MAV.param["GUID_TIMEOUT"].Value);
             _lastSeen = Stopwatch.GetTimestamp(); _lastSend = 0;
             Status = "Following";
@@ -335,8 +338,13 @@ namespace NOMAD.MissionPlanner
                 out double goalNorth, out double goalEast);
             double along = Math.Max(0, range - StandoffMeters) / Math.Max(range, 1e-6);
             Accelerate(velocityNorth, velocityEast, velocityMilliseconds);
-            var motion = new AircraftMotion(velocityNorth, velocityEast, _accelerationNorth, _accelerationEast,
-                _sent.Select(sent => new[] { Seconds(now - sent.Ticks), sent.North, sent.East }).ToList(),
+            List<double[]> written;
+            lock (_sentGate)
+            {
+                written = _sent.Select(sent => new[] { Math.Max(0, Seconds(now - sent.Ticks)), sent.North, sent.East })
+                    .ToList();
+            }
+            var motion = new AircraftMotion(velocityNorth, velocityEast, _accelerationNorth, _accelerationEast, written,
                 _guidedTimeout, positionAge);
             bool planned = PathPlanner.Plan(north, east, goalNorth * along, goalEast * along, motion, near,
                 camera.HeadingDegrees, halfView, out north, out east, out var path);
@@ -354,49 +362,37 @@ namespace NOMAD.MissionPlanner
                 " m/s" + (range < StandoffMeters ? " (closer than standoff; no backward flight)" : "") + steering;
         }
 
-        // Obstacle points and setpoints go to ArduPilot (proximity expires after 0.5 s). MP writes can block on the link; one ordered chain keeps them off the UI thread and never reorders
-        // a hold behind an older velocity. A failed write is logged; the guided timeout covers lost setpoints.
-        private static readonly object SendGate = new object();
-        private static System.Threading.Tasks.Task _sends = System.Threading.Tasks.Task.CompletedTask;
+        // Obstacle points and setpoints go to ArduPilot (proximity expires after 0.5 s) through one LatestSender.
+        // Posts queued or running there, for the latency report.
+        internal int PendingSends => _output.Pending;
+        private readonly LatestSender _output = new LatestSender();
 
-        private static void Post(OutputController.NativeTarget target, params object[] messages)
+        // False when the target is no longer current and nothing was written.
+        private static bool Write(OutputController.NativeTarget target, object message)
         {
-            lock (SendGate)
-            {
-                _sends = _sends.ContinueWith(_ =>
-                {
-                    try
-                    {
-                        foreach (var message in messages)
-                        {
-                            if (!target.IsCurrent) { return; }
-                            target.Connection.sendPacket(message, target.System, target.Component);
-                        }
-                    }
-                    catch (Exception error) { Log.Error("Fly follow send failed: " + error.GetType().Name); }
-                }, System.Threading.Tasks.TaskScheduler.Default);
-            }
+            if (!target.IsCurrent) { return false; }
+            target.Connection.sendPacket(message, target.System, target.Component);
+            return true;
         }
 
         // Level (forward, right) obstacle points as one OBSTACLE_DISTANCE_3D batch in body FRD at the aircraft's
         // height. The batch shares time_boot_ms: ArduPilot rebuilds its proximity boundary when the next batch
         // arrives. No points is one zero point, which ArduPilot discards but still counts as data, so proximity stays
         // healthy and the aircraft can arm.
-        internal static void SendObstacles(OutputController.NativeTarget target, List<float[]> points,
-            BodyAttitude attitude)
+        internal void SendObstacles(OutputController.NativeTarget target, List<float[]> points, BodyAttitude attitude)
         {
             if (target == null || !target.IsCurrent || points == null || (points.Count > 0 && attitude == null))
             { return; }
             uint batch = (uint)(Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency);
             var body = points.Count == 0 ? new List<float[]> { new float[3] } :
                 points.Select(point => ObstacleMemory.Body(point, attitude)).ToList();
-            Post(target, body.Select(point => (object)new MAVLink.mavlink_obstacle_distance_3d_t
+            _output.Batch(body.Select(point => new MAVLink.mavlink_obstacle_distance_3d_t
             {
                 time_boot_ms = batch, x = point[0], y = point[1], z = point[2],
                 min_distance = (float)DepthObstacles.MinimumRangeMeters,
                 max_distance = (float)DepthObstacles.MaximumRangeMeters, obstacle_id = ushort.MaxValue,
                 sensor_type = (byte)MAVLink.MAV_DISTANCE_SENSOR.UNKNOWN, frame = (byte)MAVLink.MAV_FRAME.BODY_FRD,
-            }).ToArray());
+            }).Select(message => (Func<bool>)(() => Write(target, message))).ToArray());
         }
 
         // One GUIDED velocity setpoint (m/s, north and east; vertical held), with a yaw target or keeping the heading.
@@ -414,10 +410,6 @@ namespace NOMAD.MissionPlanner
         private void Send(OutputController.NativeTarget target, double north, double east, double? yawDegrees)
         {
             _lastSend = Stopwatch.GetTimestamp();
-            _sent.Add((_lastSend, north, east));
-            // Keep the newest setpoint older than the delay plus the oldest position report, and all after it.
-            double delay = PathPlanner.Slowest.DelaySeconds + MaximumPositionAge;
-            while (_sent.Count > 1 && Seconds(_lastSend - _sent[1].Ticks) >= delay) { _sent.RemoveAt(0); }
             var message = new MAVLink.mavlink_set_position_target_local_ned_t
             {
                 target_system = target.System, target_component = target.Component,
@@ -426,7 +418,19 @@ namespace NOMAD.MissionPlanner
                 // A hold without a yaw ignores yaw too, so the aircraft keeps its heading.
                 type_mask = (ushort)(SetpointMask | (yawDegrees.HasValue ? 0 : 1024)),
             };
-            Post(target, message);
+            _output.Setpoint(() => Write(target, message), ticks => Sent(ticks, north, east));
+        }
+
+        // A setpoint that reached the link (sender thread). Keeps the newest one older than the delay plus the oldest
+        // position report, and all after it.
+        private void Sent(long ticks, double north, double east)
+        {
+            double delay = PathPlanner.Slowest.DelaySeconds + MaximumPositionAge;
+            lock (_sentGate)
+            {
+                _sent.Add((ticks, north, east));
+                while (_sent.Count > 1 && Seconds(ticks - _sent[1].Ticks) >= delay) { _sent.RemoveAt(0); }
+            }
         }
 
         // Null when the aircraft is an armed ArduCopter in GUIDED with a fresh heartbeat.
@@ -500,5 +504,72 @@ namespace NOMAD.MissionPlanner
         }
 
         private static double Seconds(long ticks) => ticks / (double)Stopwatch.Frequency;
+    }
+
+    // Fly follow output off the UI thread: Mission Planner writes can block on a slow link. Latest wins: at most one
+    // setpoint and one obstacle batch wait, and a newer one replaces an unsent older one. One drain writes them. A
+    // waiting setpoint goes before the next message of a batch, so it waits for the one message being written at most,
+    // and a hold (the newest setpoint) never waits behind an older velocity. A batch in progress finishes; ArduPilot
+    // rebuilds its boundary from each batch. Each send returns false when it wrote nothing (target not current).
+    internal sealed class LatestSender
+    {
+        private readonly object _gate = new object();
+        private Func<bool> _setpoint;
+        private Action<long> _setpointSent;
+        private Func<bool>[] _batch;
+        private bool _draining;
+
+        // Posts waiting plus the drain, if it is writing: at most 3.
+        internal int Pending
+        {
+            get { lock (_gate) { return (_setpoint == null ? 0 : 1) + (_batch == null ? 0 : 1) + (_draining ? 1 : 0); } }
+        }
+
+        // sent gets the Stopwatch time after the write; it never runs for a setpoint that was replaced or not written.
+        internal void Setpoint(Func<bool> send, Action<long> sent)
+        { lock (_gate) { _setpoint = send; _setpointSent = sent; Drain(); } }
+
+        internal void Batch(Func<bool>[] sends) { lock (_gate) { _batch = sends; Drain(); } }
+
+        private void Drain()
+        {
+            if (_draining) { return; }
+            _draining = true;
+            System.Threading.Tasks.Task.Run(() => Write());
+        }
+
+        private void Write()
+        {
+            Func<bool>[] batch = null;
+            int next = 0;
+            while (true)
+            {
+                Func<bool> send;
+                Action<long> sent = null;
+                bool setpoint;
+                lock (_gate)
+                {
+                    setpoint = _setpoint != null;
+                    if (setpoint) { send = _setpoint; sent = _setpointSent; _setpoint = null; _setpointSent = null; }
+                    else
+                    {
+                        if (batch == null || next >= batch.Length) { batch = _batch; _batch = null; next = 0; }
+                        if (batch == null || batch.Length == 0) { _draining = false; return; }
+                        send = batch[next++];
+                    }
+                }
+                // A batch stops at its first unwritten or failed message, so a failing link logs once per batch.
+                try
+                {
+                    if (send()) { sent?.Invoke(Stopwatch.GetTimestamp()); }
+                    else if (!setpoint) { next = batch.Length; }
+                }
+                catch (Exception error)
+                {
+                    Log.Error("Fly follow send failed: " + error.GetType().Name);
+                    if (!setpoint) { next = batch.Length; }
+                }
+            }
+        }
     }
 }
