@@ -47,6 +47,10 @@ namespace NOMAD.MissionPlanner
         private static readonly VelocityResponse[] Envelope = { Fastest, Fast, Slow, Slowest };
         private const double ComfortWeight = 2, Radians = Math.PI / 180, RolloutStep = .01;
         private const int Half = (int)(RadiusMeters / CellMeters), Size = 2 * Half + 1;
+        // Grid buffers, cleared and reused: each double grid is 117 kB, above the 85 kB large object heap threshold,
+        // and a blocked line runs the search at 10 Hz. One set per thread, so concurrent callers never share one.
+        [ThreadStatic] private static double[] _distance, _cost;
+        [ThreadStatic] private static int[] _parent;
 
         // north, east: the follow law's velocity after the view limit. goalNorth, goalEast: where it leads, metres
         // from the aircraft. motion: the aircraft's present velocity and acceleration and the previous setpoint,
@@ -219,7 +223,7 @@ namespace NOMAD.MissionPlanner
         // Distance from each grid cell to the nearest obstacle point, up to ComfortMeters (else infinity).
         private static double[] Distances(IList<double[]> near)
         {
-            var distance = new double[Size * Size];
+            var distance = _distance ?? (_distance = new double[Size * Size]);
             for (int index = 0; index < distance.Length; index++) { distance[index] = double.PositiveInfinity; }
             int reach = (int)Math.Ceiling(ComfortMeters / CellMeters);
             foreach (var point in near ?? Array.Empty<double[]>())
@@ -249,8 +253,8 @@ namespace NOMAD.MissionPlanner
             double viewCos = Math.Cos(Math.Min(180, halfView) * Radians);
             bool inside = InGrid(goalNorth, goalEast);
             int start = Half * Size + Half;
-            var cost = new double[Size * Size];
-            var parent = new int[Size * Size];
+            var cost = _cost ?? (_cost = new double[Size * Size]);
+            var parent = _parent ?? (_parent = new int[Size * Size]);
             for (int index = 0; index < cost.Length; index++) { cost[index] = double.PositiveInfinity; }
             var open = new MinHeap(Size * 8);
             cost[start] = 0; open.Push(Distance(start, goalNorth, goalEast), start);

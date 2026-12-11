@@ -360,6 +360,30 @@ internal static partial class VideoLifetimeTests
             clock.ElapsedMilliseconds + " ms");
     }
 
+    // A blocked straight line runs the grid search, up to 10 times a second inside Mission Planner. Its 121 x 121
+    // grids are 117 kB each, above the 85 kB large object heap threshold: they must be reused, not allocated per plan.
+    private static void PathPlannerAllocation()
+    {
+        const int Plans = 3000;
+        var pole = new List<double[]> { new[] { 8.0, 0.0 } };
+        var motion = Steady(0, 0);
+        Check(PathPlanner.Plan(3, 0, 20, 0, motion, pole, 0, 40, out _, out _, out var path) && path.Count > 2,
+            "The allocation fixture must run the grid search");
+        AppDomain.MonitoringIsEnabled = true;
+        GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+        long bytes = AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;
+        int full = GC.CollectionCount(2);
+        var clock = Stopwatch.StartNew();
+        for (int index = 0; index < Plans; index++) { PathPlanner.Plan(3, 0, 20, 0, motion, pole, 0, 40, out _, out _, out _); }
+        double perPlan = (AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize - bytes) / (double)Plans;
+        full = GC.CollectionCount(2) - full;
+        Console.WriteLine("  Planner allocation: " + (perPlan / 1024).ToString("F1") + " kB per blocked plan, " + full +
+            " gen 2 collections in " + Plans + " plans, " + (clock.Elapsed.TotalMilliseconds / Plans).ToString("F2") +
+            " ms per plan");
+        Check(perPlan < 117128, "A blocked plan allocated " + (perPlan / 1024).ToString("F1") +
+            " kB, at least one grid array");
+    }
+
     private static void MapSteering()
     {
         // ArduCopter SITL stopped from 3 m/s in 3.1 m and from 5 m/s in 7.1 m (GUIDED velocity steps, 2026-12-10).
