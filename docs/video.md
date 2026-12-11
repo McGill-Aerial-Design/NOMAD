@@ -620,6 +620,27 @@ The map does not unlock backward or sideways flight. Its accuracy on real camera
 2. In Mission Planner, arm the aircraft and select GUIDED at a safe altitude.
 3. Choose a standoff (15, 30, 60 or 100 m) and click **Fly follow**.
 
+#### Fly follow preflight
+
+The mark to the right of **Fly follow** shows the preflight state before you start:
+
+| Mark | Meaning |
+|---|---|
+| ✓ (green) | All checks pass. |
+| ✗ (red) | One or more checks fail. |
+| ? (grey) | No check fails, but NOMAD has not received a value. |
+
+Click the mark to open the **Fly follow preflight** card. It shows each check in this order:
+gimbal tracking, camera calibration, **Depth**, aircraft link, vehicle (ArduCopter), armed, flight mode (GUIDED),
+`PRX1_TYPE` (2), `AVOID_ENABLE` (bit 1, value 2) and `GUID_TIMEOUT` (0.1 s to 30 s; set 0.5 s).
+Each row shows the current value and the required value. A row that does not pass shows its fix.
+"Not received" means that Mission Planner does not have the parameter yet. Refresh the parameters.
+The **Fly follow** tooltip shows "Ready" or "Blocked:" and the first fix.
+When you click **Fly follow** and a check fails, NOMAD shows this first fix and does not start.
+NOMAD does not write ArduPilot parameters. Set them in the Mission Planner parameter page.
+The card updates every 0.5 s. It does not check the altitude, the depth scan or the measured target.
+Fly follow holds or stops for these conditions after it starts (see below).
+
 NOMAD projects the bottom centre of the tracked box onto the ground with the camera pose and altitude.
 This point is where the target touches the ground. The box centre is higher, so its ray lands behind the target.
 It sends GUIDED velocity setpoints at up to 10 Hz, at 5 m/s at most.

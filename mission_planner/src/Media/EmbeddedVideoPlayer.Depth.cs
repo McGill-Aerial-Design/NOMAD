@@ -34,6 +34,7 @@ namespace NOMAD.MissionPlanner
         private void InitializeDepth()
         {
             _flightFollow = new TargetFollowController(_aircraft) { Map = _map };
+            InitializePreflight();
             VideoControls.MapButton.Click += (sender, args) => ShowMap();
             VideoControls.StandoffSelector.SelectedIndex = 1;
             VideoControls.StandoffSelector.SelectionChanged += (sender, args) =>
@@ -319,7 +320,7 @@ namespace NOMAD.MissionPlanner
             string follow = _flightFollow?.Status;
             VideoControls.FlyFollowCaption.Text = following ? "Stop fly follow" : "Fly follow";
             VideoControls.FlyFollowButton.Foreground = following ? WpfTheme.Accent : WpfTheme.Text;
-            VideoControls.FlyFollowButton.ToolTip = following ? follow + "\n\n" + FlyFollowHelp : FlyFollowHelp;
+            VideoControls.FlyFollowButton.ToolTip = following ? follow + "\n\n" + FlyFollowHelp : FlyFollowTip();
             AutomationProperties.SetName(VideoControls.FlyFollowButton, VideoControls.FlyFollowCaption.Text);
             // A failed depth model and every follow hold or stop are warnings; normal following is not.
             if (!depthOn && depth != null && depth.StartsWith("Depth off", StringComparison.Ordinal)) { return depth; }

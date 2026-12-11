@@ -78,6 +78,11 @@
                     <TextBlock x:Name="FlyFollowCaption" Text="Fly follow" HorizontalAlignment="Center" />
                 </Grid>
             </Button>
+            <!-- Fly follow preflight: the mark shows the state; the flyout lists every start check. -->
+            <Button x:Name="PreflightButton" Style="{StaticResource Icon}" AutomationProperties.Name="Fly follow preflight"
+                    ToolTip="Fly follow preflight: every start check, its value and its fix.">
+                <TextBlock x:Name="PreflightMark" Text="?" FontFamily="Segoe UI" FontWeight="Bold" />
+            </Button>
             <Button x:Name="MapButton" Style="{StaticResource Icon}" Content="&#xE909;" AutomationProperties.Name="3D map"
                     ToolTip="3D map: obstacles seen by Depth, the live aircraft and its camera view." />
             <Button x:Name="FullscreenButton" Style="{StaticResource Icon}" Content="&#xE740;" AutomationProperties.Name="Full screen"
@@ -150,6 +155,21 @@
                         <Button x:Name="HistoryButton" Content="History" AutomationProperties.Name="Tracking history"
                                 ToolTip="Review the last 32 selection and tracking transitions." />
                     </WrapPanel>
+                </StackPanel>
+            </Border>
+        </Popup>
+        <!-- Opens under Fly follow, at the top of the video, so the video centre stays clear. -->
+        <Popup x:Name="PreflightFlyout" PlacementTarget="{Binding ElementName=FlyFollowButton}" Placement="Bottom"
+               StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+            <Border x:Name="PreflightCard" Style="{StaticResource NomadCard}" Padding="10,6,10,8" MaxWidth="560">
+                <StackPanel>
+                    <TextBlock Text="Fly follow preflight" Style="{StaticResource SheetHeading}" />
+                    <Grid x:Name="PreflightRows" AutomationProperties.Name="Fly follow preflight items">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                    </Grid>
                 </StackPanel>
             </Border>
         </Popup>

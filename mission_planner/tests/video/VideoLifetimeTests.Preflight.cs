@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
-using System.Collections.Generic;
+using System.Drawing;
 using System.Linq;
 using NOMAD.MissionPlanner;
 
@@ -89,6 +89,86 @@ internal static partial class VideoLifetimeTests
             Check(!follow.Active && refusal == FollowPreflight.Refusal(TargetFollowController.Preflight(target)) &&
                 refusal.StartsWith("Fly follow needs GUID_TIMEOUT from 0.1 s to 30 s.", StringComparison.Ordinal),
                 "GUID_TIMEOUT 0.05 s must refuse with the first failing item: " + refusal);
+        }
+    }
+
+    // The preflight card in three states: all pass, one fail, parameters not received. Each row shows a mark that is
+    // a symbol, not only a colour; a row that does not pass shows its fix. NOMAD_PREFLIGHT_PNG names a folder for
+    // the rendered cards.
+    private static void FollowPreflightCard()
+    {
+        var notReceived = ReadyPreflight();
+        notReceived.ProximityType = notReceived.AvoidEnable = notReceived.GuidedTimeout = null;
+        var oneFail = ReadyPreflight();
+        oneFail.Mode = 5;
+        foreach (var (name, input, summary, mark) in new[]
+        {
+            ("all-pass", ReadyPreflight(), "Ready", "\u2713"),
+            ("one-fail", oneFail, "Blocked: select GUIDED in Mission Planner first.", "\u2717"),
+            ("not-received", notReceived,
+                "Blocked: PRX1_TYPE not received. Refresh the aircraft parameters in Mission Planner.", "?"),
+        })
+        {
+            var controls = new VideoToolbarView();
+            var items = FollowPreflight.Check(input);
+            string shown = EmbeddedVideoPlayer.ShowPreflight(controls, items);
+            Check(shown == summary && controls.PreflightMark.Text == mark, name + ": summary " + shown + ", mark " +
+                controls.PreflightMark.Text);
+            var cells = controls.PreflightRows.Children.OfType<System.Windows.Controls.TextBlock>().ToList();
+            int failing = items.Count(item => item.State != PreflightState.Pass);
+            Check(cells.Count == items.Count * 4 + failing, name + ": " + cells.Count + " cells for " + items.Count +
+                " items and " + failing + " fixes");
+            foreach (var item in items)
+            {
+                var row = cells.First(cell => cell.Text == item.Name);
+                var marked = cells.First(cell => System.Windows.Controls.Grid.GetRow(cell) ==
+                    System.Windows.Controls.Grid.GetRow(row) && System.Windows.Controls.Grid.GetColumn(cell) == 0);
+                string expected = item.State == PreflightState.Pass ? "\u2713" :
+                    item.State == PreflightState.Fail ? "\u2717" : "?";
+                Check(marked.Text == expected, name + ": " + item.Name + " mark " + marked.Text);
+                Check(cells.Any(cell => cell.Text == item.Fix) == (item.State != PreflightState.Pass),
+                    name + ": " + item.Name + " fix shown only when it does not pass");
+            }
+            var card = controls.PreflightCard;
+            card.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+            card.Arrange(new System.Windows.Rect(card.DesiredSize));
+            Check(card.DesiredSize.Height > items.Count * 12 && card.DesiredSize.Width <= 562,
+                name + ": card size " + card.DesiredSize);
+            string folder = Environment.GetEnvironmentVariable("NOMAD_PREFLIGHT_PNG");
+            if (string.IsNullOrEmpty(folder)) { continue; }
+            var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(card.ActualWidth),
+                (int)Math.Ceiling(card.ActualHeight), 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+            bitmap.Render(card);
+            var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+            System.IO.Directory.CreateDirectory(folder);
+            using (var file = System.IO.File.Create(System.IO.Path.Combine(folder, "preflight-" + name + ".png")))
+            { encoder.Save(file); }
+        }
+    }
+
+    // In a live player without an aircraft, the Fly follow tooltip names the first fix, the mark is a cross and the
+    // mark opens the card.
+    private static void FollowPreflightInPlayer()
+    {
+        var pipeline = new FakeVideoPipeline();
+        using (var form = new System.Windows.Forms.Form { ShowInTaskbar = false,
+            StartPosition = System.Windows.Forms.FormStartPosition.Manual, Location = new Point(-2000, -2000),
+            ClientSize = new Size(900, 600) })
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Preflight", Url = "udp://@:5600" },
+            true, System.Threading.CancellationToken.None, () => pipeline,
+            createTracker: (token, mode) => new FakeVisualTracker()))
+        {
+            form.Controls.Add(WpfUi.Host(player)); form.Show(); System.Windows.Forms.Application.DoEvents();
+            var controls = player.VideoControls;
+            string expected = "Blocked: Fly follow needs active gimbal tracking of a verified target.";
+            WaitUi(() => { Tick(player); return (controls.FlyFollowButton.ToolTip as string)?.StartsWith(expected,
+                StringComparison.Ordinal) == true; }, "the Fly follow tooltip names the first preflight fix");
+            Check(controls.PreflightMark.Text == "\u2717" && controls.PreflightRows.Children.Count > 0,
+                "The preflight mark or card is empty: " + controls.PreflightMark.Text);
+            ClickVideoButton(controls.PreflightButton);
+            Check(controls.PreflightFlyout.IsOpen, "The preflight mark did not open the card");
+            controls.PreflightFlyout.IsOpen = false;
         }
     }
 }
