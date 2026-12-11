@@ -17,16 +17,19 @@ namespace NOMAD.MissionPlanner
     // (34,220 p^3). Frames 33 ms apart are not independent (glare or a mis-scaled patch lasts some frames), so the
     // hits must span 0.1 s; at 5 Hz, 3 scans always span 0.4 s. A confirmed obstacle is kept for 10 s after it was
     // last confirmed, so ArduPilot still brakes for it just after it leaves the camera view, and a false one goes
-    // soon. The map view and PLY keep every confirmed cell until 3 scans in a row, 0.1 s or more apart, see through
+    // soon. The map view and PLY keep every confirmed cell until 3 scans in a row, 0.4 s or more apart, see through
     // it, Clear, a new epoch or a full memory (MaximumCells; the farthest cells go first). Poses come from the
     // autopilot and gimbal (with RTK, to centimetres); there is no visual SLAM.
     internal sealed class ObstacleMemory
     {
         internal const double CellMeters = 1, ConfirmSeconds = 2, MemorySeconds = 10;
         internal const int ConfirmScans = 3, ClearScans = 3, ConfirmWindowScans = 10;
-        // The first and last of the confirming (or clearing) scans must be this far apart: consecutive frames share
-        // their errors.
+        // The first and last of the confirming scans must be this far apart: consecutive frames share their errors.
         internal const double MinimumSpanSeconds = .1;
+        // The first and last of the clearing scans must be this far apart. A quick confirmation is the latency gain; a
+        // quick removal is not wanted. At 5 Hz, 3 scans spanned 0.4 s; with a 0.1 s span at 30 Hz, see-through scans
+        // erased real trunks within 5 m 81 to 87 times per 30-seed fly follow bench row (0 to 5 at 4 Hz).
+        internal const double ClearSpanSeconds = .4;
         private const double RayStepMeters = .5;
         // While the view turns fast, a small timing error moves a 30 m point a metre or more. Such a scan still adds
         // hits (3 scans must agree to confirm, so the camera is never blind in a turn), but it never clears a cell:
@@ -186,7 +189,7 @@ namespace NOMAD.MissionPlanner
             {
                 var cell = _cells[key];
                 if (++cell.Misses == 1) { cell.FirstMiss = now; }
-                if (cell.Misses >= ClearScans && now - cell.FirstMiss >= MinimumSpanSeconds) { _cells.Remove(key); }
+                if (cell.Misses >= ClearScans && now - cell.FirstMiss >= ClearSpanSeconds) { _cells.Remove(key); }
             }
         }
 

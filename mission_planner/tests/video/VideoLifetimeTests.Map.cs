@@ -145,7 +145,8 @@ internal static partial class VideoLifetimeTests
     }
 
     // Depth can scan at the camera rate. Frames 33 ms apart share their errors: a blunder in 3 frames (67 ms) must not
-    // confirm, and 3 frames that see through a real obstacle must not remove it. Both need 0.1 s from first to last.
+    // confirm (it needs 0.1 s from first to last), and frames that see through a real obstacle must not remove it
+    // before 0.4 s (ObstacleMemory.ClearSpanSeconds).
     // Random single-scan noise must confirm no more often per scan at 30 Hz than at 5 Hz.
     private static void ObstacleMemoryScanRate(object epoch)
     {
@@ -157,10 +158,10 @@ internal static partial class VideoLifetimeTests
         burst.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 3 * Frame);
         Check(burst.Obstacles(1).Count == 1, "Four frames 0.1 s apart did not confirm the pole");
         var ground = PoleScene().Where(point => point[2] > 5).ToList();
-        for (int scan = 4; scan < 7; scan++) { burst.Integrate(MapCamera(epoch, 0), PointScan(ground), scan * Frame); }
-        Check(burst.Mapped(1).Count == 1, "Three frames 67 ms apart that saw through the pole removed it");
-        burst.Integrate(MapCamera(epoch, 0), PointScan(ground), 7 * Frame);
-        Check(burst.Mapped(1).Count == 0, "Frames 0.1 s apart that saw through the pole did not remove it");
+        for (int scan = 4; scan < 16; scan++) { burst.Integrate(MapCamera(epoch, 0), PointScan(ground), scan * Frame); }
+        Check(burst.Mapped(1).Count == 1, "Twelve frames 0.37 s apart that saw through the pole removed it");
+        burst.Integrate(MapCamera(epoch, 0), PointScan(ground), 16 * Frame);
+        Check(burst.Mapped(1).Count == 0, "Frames 0.4 s apart that saw through the pole did not remove it");
 
         // 30 places 20 m away, 4 m or more apart (no common neighbour cells), each hit by a scan's noise with
         // probability 0.06, independently. The same hits replay at 5 Hz and 30 Hz.

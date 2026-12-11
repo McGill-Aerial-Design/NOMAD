@@ -605,9 +605,11 @@ The obstacle memory holds what ArduPilot gets:
 - Cells are 1 m wide. A cell holds the mean position of its hits and the highest obstacle point.
 - A cell is confirmed when 3 of the last 10 scans hit it or a cell next to it. The 3 scans must be within 2 s, and
   the first and the last must be 0.1 s or more apart.
-- The map follows what the camera sees now. When 3 scans in a row, 0.1 s or more apart, see through a cell to
+- The map follows what the camera sees now. When 3 scans in a row, 0.4 s or more apart, see through a cell to
   something farther,
   and do not hit it, NOMAD removes the cell. A person or deer that moves away leaves no old obstacle.
+  Confirmation needs only 0.1 s, but removal needs 0.4 s, as at 5 Hz. With 0.1 s at 30 Hz, the planner
+  benchmark lost real trunks near the aircraft much more often (see [Path planner benchmark](#path-planner-benchmark)).
 - ArduPilot gets a confirmed cell for 10 s after its last confirmation.
   ArduPilot then still brakes for an obstacle just after it leaves the camera view, and a false one goes soon.
 - The map keeps every other confirmed cell until **Clear**. Cells older than 10 s show in grey.
@@ -802,6 +804,11 @@ corridors together (2026-12-11). Each rate uses the same seeds. The bench time s
 | 10 Hz, 0.27 s | 179 | 0 | 0.68 m | 72 | 10 | −0.17 m |
 | 15 Hz, 0.27 s | 170 | 0 | 0.73 m | 72 | 7 | 0.18 m |
 | 30 Hz, 0.27 s | 177 | 0 | 0.63 m | 72 | 8 | −0.02 m |
+| 30 Hz, 0.27 s, removal after 0.4 s | 179 | 0 | 0.65 m | 75 | 7 | 0.05 m |
+
+The first four rows remove a seen-through cell after 0.1 s. The last row uses the present rule.
+In the envelope, the bench lost a trunk within 5 m 497 times at 30 Hz with 0.1 s, 35 times with 0.4 s and
+14 times at 4 Hz.
 
 "In envelope" is the middle, fast and slow aircraft, 30 seeds each. The slower aircraft uses 40 seeds.
 The mean time to the target is 21.7 s to 21.9 s in the envelope and 33.8 s to 35.4 s for the slower aircraft.
