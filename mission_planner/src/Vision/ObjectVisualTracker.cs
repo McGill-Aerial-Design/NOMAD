@@ -19,6 +19,7 @@ namespace NOMAD.MissionPlanner
         private int _maximumImageDimension = 640;
         internal System.Drawing.Size ProcessingImageSize { get; private set; }
         private bool _disposed;
+        private readonly ImageShiftCheck _shiftCheck = new ImageShiftCheck();
 
         internal ObjectVisualTracker() { Cv2.SetNumThreads(2); }
 
@@ -48,6 +49,7 @@ namespace NOMAD.MissionPlanner
                 {
                     token.ThrowIfCancellationRequested();
                     InitializeObject(image, box, smallSelection, token);
+                    _shiftCheck.Reset(image);
                     token.ThrowIfCancellationRequested();
                     _imageSize = frame.Size;
                     ProcessingImageSize = new System.Drawing.Size(image.Width, image.Height);
@@ -71,9 +73,11 @@ namespace NOMAD.MissionPlanner
                 {
                     token.ThrowIfCancellationRequested();
                     var shift = context.CameraShift;
-                    shift = new PointF(shift.X * image.Width / frame.Width, shift.Y * image.Height / frame.Height);
+                    shift = _shiftCheck.Check(image, TargetBox(), new PointF(shift.X * image.Width / frame.Width,
+                        shift.Y * image.Height / frame.Height));
                     var result = FollowVerifiedObject(image, token, context.Discontinuous, shift);
                     if (_templateTracker != null) { LastObjectDiagnostic = _templateTracker.Diagnostic; }
+                    if (_shiftCheck.Diagnostic != null) { LastObjectDiagnostic += "; " + _shiftCheck.Diagnostic; }
                     token.ThrowIfCancellationRequested();
                     if (!result.Found) { return result; }
                     var box = result.Bounds.Value;
@@ -97,6 +101,12 @@ namespace NOMAD.MissionPlanner
             if (!_templateAccepted && !_templateTracker.HasCandidate && _appearance != null)
             { _templateTracker.Dispose(); _templateTracker = null; return FollowObject(image, token); }
             return learned;
+        }
+
+        private Rect TargetBox()
+        {
+            var box = _templateTracker?.SearchBounds ?? _lastObjectBounds;
+            return new Rect((int)box.X, (int)box.Y, (int)Math.Ceiling(box.Width), (int)Math.Ceiling(box.Height));
         }
 
         private static bool HasTexture(Mat image, OpenCvSharp.Rect box)
@@ -138,7 +148,7 @@ namespace NOMAD.MissionPlanner
         {
             _templateTracker?.Dispose(); _templateTracker = null; _templateAccepted = false;
             ClearForeground();
-            _maximumImageDimension = 640; ProcessingImageSize = System.Drawing.Size.Empty;
+            _maximumImageDimension = 640; ProcessingImageSize = System.Drawing.Size.Empty; _shiftCheck.Dispose();
         }
 
         private void ClearForeground()

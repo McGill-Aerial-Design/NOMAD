@@ -28,8 +28,6 @@ namespace NOMAD.MissionPlanner
         private int _side, _left, _top, _missed, _confirmations;
         private bool _initialized, _recovering, _disposed;
         private RectangleF _last;
-        // Known camera rotation since _last was measured: it moves only the crop centre and the position gate.
-        private PointF _cameraShift;
         private double _lastArea;
         internal string LastDiagnostic { get; private set; }
         internal string Provider => _core.Provider;
@@ -63,7 +61,6 @@ namespace NOMAD.MissionPlanner
             { throw new ArgumentException("Cannot separate the selected object; drag a tighter outline around it."); }
             _core.Commit(prediction);
             _last = found; _lastArea = area; _missed = 0; _confirmations = 0; _recovering = false;
-            _cameraShift = PointF.Empty;
             Centre(found.X + found.Width / 2, found.Y + found.Height / 2);
             _initialized = true;
         }
@@ -77,15 +74,6 @@ namespace NOMAD.MissionPlanner
             if (frame.Size != _imageSize)
             { _initialized = false; return Result(VisualTrackingState.Lost, "Image size changed; select the object again"); }
             if (context.Discontinuous) { _recovering = true; _confirmations = 0; }
-            var shift = context.CameraShift;
-            if (!shift.IsEmpty)
-            {
-                _cameraShift = new PointF(_cameraShift.X + shift.X, _cameraShift.Y + shift.Y);
-                Centre(_last.X + _last.Width / 2 + _cameraShift.X, _last.Y + _last.Height / 2 + _cameraShift.Y);
-                // The shift only centres the search: a turn larger than the position gate needs 3 new matches.
-                if (Math.Sqrt(_cameraShift.X * _cameraShift.X + _cameraShift.Y * _cameraShift.Y) >
-                    Math.Max(_last.Width, _last.Height)) { _recovering = true; _confirmations = 0; }
-            }
             if (_missed > MaximumMissedFrames)
             { return Result(VisualTrackingState.Searching, "Object lost too long to re-identify; select it again"); }
             var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -108,13 +96,13 @@ namespace NOMAD.MissionPlanner
             if (_recovering && ++_confirmations < ConfirmationFrames)
             {
                 // Follow the candidate without learning it or steering until confirmation completes.
-                _last = found; _lastArea = area; _missed = 0; _cameraShift = PointF.Empty;
+                _last = found; _lastArea = area; _missed = 0;
                 Centre(found.X + found.Width / 2, found.Y + found.Height / 2);
                 return Result(VisualTrackingState.Searching, "Confirming object (" + _confirmations + "/3)");
             }
             _core.Commit(prediction);
             _recovering = false; _confirmations = 0; _missed = 0;
-            _last = found; _lastArea = area; _cameraShift = PointF.Empty;
+            _last = found; _lastArea = area;
             Centre(found.X + found.Width / 2, found.Y + found.Height / 2);
             var aim = new PointF(found.X + found.Width / 2, found.Y + found.Height / 2);
             LastDiagnostic += "; admitted; commit ms=" + _core.StageMilliseconds[3].ToString("F0");
@@ -131,8 +119,8 @@ namespace NOMAD.MissionPlanner
             double limit = Math.Pow(GrowthPerFrame, gap);
             if (area > _lastArea * limit || area < _lastArea / limit) { return "size jump"; }
             double size = Math.Max(_last.Width, _last.Height);
-            double dx = found.X + found.Width / 2 - (_last.X + _last.Width / 2 + _cameraShift.X);
-            double dy = found.Y + found.Height / 2 - (_last.Y + _last.Height / 2 + _cameraShift.Y);
+            double dx = found.X + found.Width / 2 - (_last.X + _last.Width / 2);
+            double dy = found.Y + found.Height / 2 - (_last.Y + _last.Height / 2);
             if (Math.Sqrt(dx * dx + dy * dy) > size * gap) { return "position jump"; }
             return null;
         }

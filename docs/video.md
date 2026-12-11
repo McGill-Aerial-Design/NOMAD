@@ -173,11 +173,13 @@ image velocity and the camera turn. It stays open for 15 frames after the last v
 A completely unseen side or full occlusion may need reselection.
 
 **Camera turn.** A calibrated input with a reported camera pose gives the camera turn between two frames.
-Each Object tracker moves its search by the image shift of that turn.
+The CPU Object tracker also measures the background motion between the same two frames, without the target.
+It uses the image shift of the turn only when the two agree. Then it moves its search by that shift.
 The shift moves only the search. The gates and the appearance checks do not change.
-A turn larger than the gate needs three new matches. Without a pose, the search does not change.
+A turn larger than the gate needs three new matches.
+Without a pose, with a wrong pose, or without background texture, the search does not change.
 There is no pose while the gimbal can still move to a commanded angle.
-A wrong pose can move the search onto an identical copy of the target. Three matches then accept the copy.
+The GPU Object tracker does not use the camera turn.
 
 **Settings -> Video -> Object tracker** selects GPU Object tracking for that input;
 restart the video view for the setting to take effect. The tested model/runtime and

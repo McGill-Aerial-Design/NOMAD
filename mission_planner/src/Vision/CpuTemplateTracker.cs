@@ -32,6 +32,7 @@ namespace NOMAD.MissionPlanner
         private Mat _appearance;
         internal string Diagnostic { get; private set; }
         internal bool HasCandidate => _verified || _confirmation.HasValue;
+        internal RectangleF SearchBounds => _confirmation ?? _bounds;
 
         internal CpuTemplateTracker(string model, Mat image, Rect selection, CancellationToken token)
         {
