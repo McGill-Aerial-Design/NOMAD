@@ -52,17 +52,20 @@ internal static partial class VideoLifetimeTests
 
     // Open sky with noise, optionally behind a 15 m treeline wall across the whole image. Curved reads disparity as
     // (1 / depth)^1.5, as the sky case in DepthObstacleGeometry: the linear fit then puts the sky within tens of metres.
-    private static int SkyCase(double height, double pitch, bool curved, double treeline)
+    // Returns hit cells, then 3D points on open rays (within 5 degrees of the horizon or above) and their farthest range.
+    private static string SkyCase(double height, double pitch, bool curved, double treeline, out int hits)
     {
         var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
         var image = new Size(640, 480);
         var camera = new GroundCameraEstimate(new object(), 45, 0, 100 + height, 100, pitch, 0, 90, 1, "test");
         var grid = GroundDisparity(calibration, image, camera);
         var random = new Random(11);
+        var open = new bool[grid.Length];
         for (int index = 0; index < grid.Length; index++)
         {
             GroundProjection.Rotate(camera, 1, ((index % DepthColumns + .5) * image.Width / DepthColumns - 320) / 320.0,
-                ((index / DepthColumns + .5) * image.Height / DepthRows - 240) / 320.0, out _, out double east, out double down);
+                ((index / DepthColumns + .5) * image.Height / DepthRows - 240) / 320.0, out double north, out double east, out double down);
+            open[index] = down / Math.Sqrt(north * north + east * east + down * down) <= Math.Sin(5 * Math.PI / 180);
             double depth = treeline / east, z = down * depth;
             if (treeline > 0 && east > 0 && z <= height && z >= height - 15 && 2 / depth + .1 > grid[index])
             { grid[index] = (float)(2 / depth + .1); }
@@ -70,27 +73,35 @@ internal static partial class VideoLifetimeTests
             else if (curved) { grid[index] = (float)(.1 + 2 * Math.Pow((grid[index] - .1) / 2, 1.5)); }
         }
         string reason = DepthObstacles.Scan(grid, DepthColumns, DepthRows, image, calibration, camera, 90, out var scan);
-        return reason == null ? scan.Hits.Count(cell => cell) : -1;
+        hits = reason == null ? scan.Hits.Count(cell => cell) : -1;
+        if (reason != null) { return "refused"; }
+        var ranges = Enumerable.Range(0, grid.Length).Where(index => open[index] && !double.IsNaN(scan.North[index]))
+            .Select(index => Math.Sqrt(scan.North[index] * scan.North[index] + scan.East[index] * scan.East[index])).ToList();
+        return hits + "/" + ranges.Count + "/" + (ranges.Count == 0 ? 0 : ranges.Max()).ToString("0");
     }
 
     private static void DepthFarTrunks()
     {
         var sky = new StringBuilder();
-        foreach (double height in new[] { 4.0, 10.0 })
+        var skyHits = new StringBuilder();
+        foreach (double height in new[] { 4.0, 10.0, 30.0, 50.0 })
         {
             foreach (double pitch in new[] { 0.0, -20.0 })
             {
                 foreach (bool curved in new[] { false, true })
                 {
                     foreach (double treeline in new[] { 0.0, 80.0 })
-                    { sky.Append(SkyCase(height, pitch, curved, treeline)).Append(' '); }
+                    {
+                        sky.Append(SkyCase(height, pitch, curved, treeline, out int skyHit)).Append(' ');
+                        skyHits.Append(skyHit).Append(' ');
+                    }
                 }
             }
         }
-        Console.WriteLine("constructed-grid sky/treeline hit cells (h4 level, h4 pitched, h10 level, h10 pitched; " +
-            "linear sky, linear treeline 80 m, curved sky, curved treeline): " + sky);
-        const string expectedSky = "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ";
-        Check(sky.ToString() == expectedSky, "Sky or far treeline hits changed: " + sky);
+        Console.WriteLine("constructed-grid sky/treeline hits/open points/farthest open point m (h 4, 10, 30, 50 m; " +
+            "each level, pitched -20; each linear sky, linear treeline 80 m, curved sky, curved treeline): " + sky);
+        Check(skyHits.ToString().Split(' ').All(value => value == "" || value == "0"),
+            "Sky or a far treeline gave hits: " + sky);
 
         var table = new StringBuilder("constructed-grid trunk, 1 cell wide, 12 m tall, 90 deg HFOV, 640x480\n");
         var hits = new StringBuilder();
