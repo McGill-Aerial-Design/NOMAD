@@ -285,6 +285,17 @@ internal static partial class VideoLifetimeTests
                 Check(shift.HasValue && shift.Value.X < -.08 * focal && shift.Value.X > -.2 * focal &&
                     !player.DisplayedVideoFrame.Region.GroundSearchHint.HasValue,
                     "A right camera turn did not shift the search left, or the shift became a ground hint: " + shift);
+                // The same right turn made by the gimbal pan, once the servo demand has had time to arrive.
+                var pan = GimbalController.RequestTrackingTargetAsync(-45, 10, OutputController.Generation,
+                    GimbalController.ManualRevision, () => true);
+                peer.Until(() => pan.IsCompleted, "pan pose"); Check(pan.Result.Submitted, "No pan pose");
+                peer.Pump(600);
+                for (int frame = 0; frame < 10 && (frame < 1 || !visual.LastContext.SearchHint.HasValue ||
+                    Math.Abs(visual.LastContext.SearchHint.Value.X) < 1); frame++)
+                { peer.Attitude((float)(10 * Math.PI / 180)); peer.Pump(20); PlayerVisionFrame(player, pipeline, Color.Black); }
+                shift = visual.LastContext.SearchHint;
+                Check(shift.HasValue && shift.Value.X < -.08 * focal && shift.Value.X > -.2 * focal,
+                    "A right gimbal pan did not shift the search left: " + shift);
             }
         }
     }
