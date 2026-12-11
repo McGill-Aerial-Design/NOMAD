@@ -25,6 +25,8 @@ internal static partial class VideoLifetimeTests
         private readonly object _gate = new object();
         private readonly Func<MAVLinkInterface> _previousConnection;
         private volatile bool _stopping;
+        // Where the worker is, for the diagnostic when it does not stop.
+        private volatile string _workerState = "not started";
         private Exception _failure;
         private int _mountTargets;
         private readonly List<(int Channel, int Pwm)> _servoTargets = new List<(int Channel, int Pwm)>();
@@ -142,8 +144,10 @@ internal static partial class VideoLifetimeTests
             {
                 try
                 {
+                    _workerState = "reading a packet";
                     var packet = parser.ReadPacket(_server.GetStream());
                     if (packet == null) { continue; }
+                    _workerState = "handling message " + packet.msgid;
                     Observer?.Invoke(packet, Stopwatch.GetTimestamp());
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.MOUNT_CONTROL)
                     { Interlocked.Increment(ref _mountTargets); }
@@ -178,8 +182,9 @@ internal static partial class VideoLifetimeTests
                 catch (IOException) { }
                 catch (ObjectDisposedException) { }
                 catch (SocketException) { }
-                catch (Exception error) { _failure = error; return; }
+                catch (Exception error) { _failure = error; _workerState = "failed: " + error.GetType().Name; return; }
             }
+            _workerState = "stopped";
         }
 
         private void Send(MAVLink.MAVLINK_MSG_ID id, object payload, byte system = 201)
@@ -194,9 +199,13 @@ internal static partial class VideoLifetimeTests
         public void Dispose()
         {
             _stopping = true;
+            Observer = null;
             _server.Close();
             Connection.Close();
-            Check(_worker.Join(2000), "Synthetic tracking peer failed to stop");
+            // The packet reader can wait 2 s on a quiet stream before it sees the closed socket, so 2 s here was a
+            // race on a slow runner. This is fixture teardown, not a product deadline.
+            Check(_worker.Join(10000), "Synthetic tracking peer failed to stop in 10 s: worker was " + _workerState +
+                ", thread state " + _worker.ThreadState);
             _listener.Stop();
             OutputController.Shutdown();
             OutputController.CurrentConnection = _previousConnection;
