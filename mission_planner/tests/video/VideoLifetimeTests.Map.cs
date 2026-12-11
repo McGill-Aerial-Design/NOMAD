@@ -226,20 +226,140 @@ internal static partial class VideoLifetimeTests
         Check(nose[2] < -5, "Pitched nose down, an obstacle level ahead must sit above the body axis, was " + nose[2]);
     }
 
+    // The fly follow overlay over a 640 x 480 frame from HOME, 10 m up, pitched 10 degrees down: a pole 20 m north is
+    // mapped and the route bends 3 m east past it. The ribbon must lie below the horizon, the pole must stand as a red
+    // column (it bounds the route) at its bearing, and a route from another epoch must draw nothing.
+    private static void PlannedPathOverlay()
+    {
+        var epoch = new object();
+        var map = new ObstacleMemory();
+        for (int scan = 0; scan < 3; scan++) { map.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 100 + scan * .2); }
+        var route = new FollowRoute(epoch, 0, 0, new List<double[]> { new[] { 0.0, 0.0 }, new[] { 12.0, 3.0 },
+            new[] { 30.0, 3.0 } }, 0);
+        var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
+        var image = new System.Drawing.Size(640, 480);
+        byte[] pixels = null;
+        bool drawn = false, foreign = true;
+        var thread = new System.Threading.Thread(() =>
+        {
+            var visual = new System.Windows.Media.DrawingVisual();
+            using (var graphics = visual.RenderOpen())
+            {
+                drawn = EmbeddedVideoPlayer.DrawRoute(graphics, route, map, 100.5, MapCamera(epoch, 0), calibration,
+                    image, new System.Drawing.RectangleF(0, 0, 640, 480));
+                foreign = EmbeddedVideoPlayer.DrawRoute(graphics, new FollowRoute(new object(), 0, 0, null, 0), map,
+                    100.5, MapCamera(epoch, 0), calibration, image, new System.Drawing.RectangleF(0, 0, 640, 480));
+            }
+            var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(640, 480, 96, 96,
+                System.Windows.Media.PixelFormats.Pbgra32);
+            bitmap.Render(visual);
+            pixels = new byte[640 * 480 * 4];
+            bitmap.CopyPixels(pixels, 640 * 4, 0);
+            var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+            using (var file = File.Create(Path.Combine(Path.GetTempPath(), "nomad-route-overlay.png"))) { png.Save(file); }
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        Check(thread.Join(TimeSpan.FromSeconds(10)), "The overlay render did not finish within 10 s");
+        Check(drawn && !foreign, "The route must draw in its own epoch and nothing in another");
+        // Horizon: 10 degrees above the image centre; focal length 320 px for a 90-degree view.
+        int horizon = (int)(240 - 320 * Math.Tan(10 * Math.PI / 180));
+        int ribbonAbove = 0, ribbonBelow = 0, redAtPole = 0;
+        for (int y = 0; y < 480; y++)
+        {
+            for (int x = 0; x < 640; x++)
+            {
+                int at = (y * 640 + x) * 4;
+                byte blue = pixels[at], green = pixels[at + 1], red = pixels[at + 2];
+                if (blue > 60 && green > 50 && red < 30) { if (y < horizon) { ribbonAbove++; } else { ribbonBelow++; } }
+                if (red > 150 && green < 120 && blue < 120 && Math.Abs(x - 323) <= 6) { redAtPole++; }
+            }
+        }
+        Check(ribbonBelow > 2000 && ribbonAbove == 0, "The route ribbon must lie on the ground below the horizon, was " +
+            ribbonBelow + " below and " + ribbonAbove + " above");
+        Check(redAtPole > 30, "The pole bounding the route must stand as a red column at its bearing, was " + redAtPole);
+    }
+
+    private static double SegmentDistance(double[] a, double[] b, double[] point)
+    {
+        double dn = b[0] - a[0], de = b[1] - a[1], squared = dn * dn + de * de;
+        double t = squared > 0 ? Math.Max(0, Math.Min(1, ((point[0] - a[0]) * dn + (point[1] - a[1]) * de) / squared)) : 0;
+        return Math.Sqrt(Math.Pow(point[0] - a[0] - t * dn, 2) + Math.Pow(point[1] - a[1] - t * de, 2));
+    }
+
     private static string Describe(List<float[]> points) =>
         string.Join("; ", points.Select(p => string.Join(",", p.Select(v => v.ToString("0.###")))));
 
+    // Steady flight at (north, east): the setpoints sent in the last second were that velocity.
+    private static AircraftMotion Steady(double north, double east) => new AircraftMotion(north, east, 0, 0,
+        new List<double[]> { new[] { 1.0, north, east }, new[] { .1, north, east } }, PathPlanner.CommandSeconds, 0);
+
+    // The nearest trunk distance ahead (0.1 m steps) at which a 3 m/s command still leaves a stop.
+    private static double Room(AircraftMotion motion)
+    {
+        double meters = 1;
+        while (meters < 40 && !PathPlanner.CanStop(new List<double[]> { new[] { meters, 0.0 } }, motion, 3, 0)) { meters += .1; }
+        return meters;
+    }
+
     private static void MapSteering()
     {
+        // ArduCopter SITL stopped from 3 m/s in 3.1 m and from 5 m/s in 7.1 m (GUIDED velocity steps, 2026-12-10).
+        // The planner's own response must never stop shorter, delay included.
+        foreach (var (speed, measured) in new[] { (3.0, 3.1), (5.0, 7.06) })
+        {
+            double stop = speed * PathPlanner.Slow.DelaySeconds + PathPlanner.Slow.StopMeters(speed);
+            Check(stop >= measured, "The planner must not assume a shorter stop than SITL from " + speed + " m/s: " +
+                stop.ToString("0.00") + " m against " + measured + " m");
+            Console.WriteLine("planner stop from " + speed + " m/s: " + stop.ToString("0.00") + " m (SITL " + measured + " m)");
+        }
         var pole = new List<double[]> { new[] { 8.0, 0.0 } };
-        Check(TargetFollowLaw.Steer(3, 0, new List<double[]>(), 0, 40, out double n, out double e, out double turn) &&
-            n == 3 && e == 0 && turn == 0, "An empty map must not change the command");
-        Check(TargetFollowLaw.Steer(3, 0, pole, 0, 40, out n, out e, out turn) && Math.Abs(turn) >= 20 &&
-            Math.Abs(Math.Sqrt(n * n + e * e) - 3) < 1e-9, "A pole 8 m ahead must be steered around at the same speed");
-        Check(!TargetFollowLaw.Steer(3, 0, pole, 0, 10, out n, out e, out _) && n == 0 && e == 0,
-            "With a narrow view and the pole ahead, steering must hold rather than leave the view");
-        Check(TargetFollowLaw.Steer(3, 0, new List<double[]> { new[] { -5.0, 0.0 }, new[] { 30.0, 0.0 } }, 0, 40,
-            out _, out _, out turn) && turn == 0, "Obstacles behind or beyond the lookahead must not steer");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), new List<double[]>(), 0, 40, out double n, out double e, out var path) &&
+            n == 3 && e == 0 && path.Count == 2, "An empty map must not change the command");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), pole, 0, 40, out n, out e, out path) && path.Count > 2 &&
+            Math.Abs(e) > .1 && n > 0, "A pole 8 m ahead must be planned around, was " + n + ", " + e);
+        Check(path.Zip(path.Skip(1), (a, b) => SegmentDistance(a, b, pole[0])).Min() >= PathPlanner.ClearanceMeters - 1e-9,
+            "The planned path must keep the clearance from the pole");
+        Check(!PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), pole, 0, 2, out n, out e, out path) && n == 0 && e == 0 &&
+            path == null, "With a narrow view and the pole ahead, the planner must hold rather than leave the view");
+        var wall = Enumerable.Range(-30, 61).Select(east => new[] { 10.0, east * .5 }).ToList();
+        Check(!PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), wall, 0, 40, out n, out e, out _) && n == 0 && e == 0,
+            "A wall across the whole view must hold");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), new List<double[]> { new[] { -5.0, 0.0 }, new[] { 30.0, 0.0 } }, 0,
+            40, out n, out e, out _) && n == 3 && e == 0, "Obstacles behind or beyond the goal must not steer");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady( 5, 0), new List<double[]> { new[] { 4.0, 1.5 } }, 0, 40, out n, out e, out _) &&
+            n == 3 && e == 0, "Momentum that passes an obstacle with clearance must keep the command");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 5), new List<double[]> { new[] { 0.0, 3.0 } }, 0, 40, out n, out e, out _) &&
+            n * n + e * e < 9, "Sliding east at 5 m/s toward an obstacle 3 m east, the north command must slow, was " +
+            n + ", " + e);
+        Check(!PathPlanner.Plan(3, 0, double.NaN, 0, Steady( 0, 0), pole, 0, 40, out n, out e, out path) && n == 0 && e == 0 &&
+            path == null, "A non-finite goal must hold");
+        Check(!PathPlanner.Plan(3, 0, 20, 0, Steady( 0, double.PositiveInfinity), pole, 0, 40, out n, out e, out _) && n == 0 &&
+            e == 0, "A non-finite velocity must hold");
+        Check(!PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), new List<double[]> { new[] { double.NaN, 0.0 } }, 0, 40, out n, out e,
+            out _) && n == 0 && e == 0, "A non-finite obstacle point must hold");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), new List<double[]> { new[] { 0.0, .5 } }, 0, 40, out n, out e, out _) &&
+            n * n + e * e > .01 && e <= 0, "An aircraft already too near an obstacle must still move away from it");
+        Check(PathPlanner.Plan(3, 0, 20, 0, Steady(0, 0), new List<double[]> { new[] { .5, 0.0 } }, 0, 40, out n, out e,
+            out _) && n < -.1 && Math.Abs(e) < .05, "The move out of clearance must lead straight away from the point");
+        Check(!PathPlanner.Plan(3, 0, 20, 0, new AircraftMotion(0, 0, 0, 0, null, PathPlanner.CommandSeconds, 0), pole, 0, 40, out n, out e, out _) &&
+            n == 0 && e == 0, "Missing sent setpoints must hold");
+        Check(!PathPlanner.Plan(3, 0, 20, 0, new AircraftMotion(0, 0, 0, 0, new List<double[]> { new[] { double.NaN, 1, 0 } }, PathPlanner.CommandSeconds, 0),
+            pole, 0, 40, out n, out e, out _) && n == 0 && e == 0, "A non-finite sent setpoint must hold");
+        // At 3 m/s, queued 5 m/s setpoints (not yet flown by ArduCopter) need more room ahead than steady 3 m/s ones.
+        var queued = new AircraftMotion(3, 0, 0, 0, new List<double[]> { new[] { .5, 5.0, 0 }, new[] { .3, 5.0, 0 },
+            new[] { .1, 5.0, 0 } }, PathPlanner.CommandSeconds, 0);
+        double steadyRoom = Room(Steady(3, 0)), queuedRoom = Room(queued);
+        Check(queuedRoom >= steadyRoom + .2, "Queued 5 m/s setpoints must need more room: " + queuedRoom + " m against " +
+            steadyRoom + " m");
+        // GUID_TIMEOUT 3 s: ArduCopter may fly the command 3 s if NOMAD stops, so it needs far more room.
+        var held = new AircraftMotion(3, 0, 0, 0, new List<double[]> { new[] { 1.0, 3.0, 0 }, new[] { .1, 3.0, 0 } }, 3, 0);
+        Check(Room(held) >= steadyRoom + 8, "A 3 s guided timeout must need 9 m more room at 3 m/s");
+        // A report 0.5 s old: the aircraft has moved on since, so it needs more room.
+        var old = new AircraftMotion(3, 0, 0, 0, new List<double[]> { new[] { 1.0, 3.0, 0 }, new[] { .1, 3.0, 0 } },
+            PathPlanner.CommandSeconds, .5);
+        Check(Room(old) >= steadyRoom + 1.3, "A 0.5 s old report must need 1.5 m more room at 3 m/s");
         TargetFollowLaw.AtRange(45, 0, 45 + 100 / 6378137.0 * 180 / Math.PI, 0, 25, out double latitude, out double longitude);
         Check(Math.Abs(TargetFollowLaw.Range(45, 0, latitude, longitude) - 25) < 1e-6 && longitude == 0,
             "The depth range must move the target along the line of sight");

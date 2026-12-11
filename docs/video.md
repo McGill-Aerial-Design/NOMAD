@@ -609,10 +609,41 @@ This point is where the target touches the ground. The box centre is higher, so 
 It sends GUIDED velocity setpoints at up to 10 Hz, at 5 m/s at most.
 The **Fly follow** tooltip shows the target range, the standoff and the commanded speed.
 NOMAD moves the aircraft only forward, inside the camera view less 5° on each side.
+The one exception is the move away from a point seen late, described below.
 The camera has not seen the space behind or beside the aircraft. A backward command becomes a hold.
 When the target is closer than the standoff, the aircraft holds and keeps facing it.
-If a confirmed obstacle is in the next 15 m of the path, NOMAD turns the command 10° to 60° to pass it with 3.5 m clearance.
-It uses only directions inside the camera view. If no direction is clear, the aircraft holds.
+With each setpoint, NOMAD plans a path to the standoff point around the confirmed obstacles within 30 m.
+The path keeps 1 m from each obstacle point and prefers the middle of a gap.
+The aircraft itself can pass nearer (0.47 m from a trunk surface in the benchmark below).
+The path stays inside the camera view. If no such path exists, the aircraft holds.
+If the straight line is clear, NOMAD does not change the command.
+Otherwise the aircraft flies toward the path point 1 s ahead and slows before turns.
+Then NOMAD applies the stop rule. It sends a command only if the aircraft can still stop after it without
+coming nearer than 1 m to a mapped obstacle point. The rollout starts from the reported velocity and acceleration,
+at the time of the position report. It replays the setpoints that ArduCopter has not yet applied. Then it flies
+this command for `GUID_TIMEOUT`, because ArduCopter keeps a setpoint that long if NOMAD or the link stops. Then
+it stops. It uses four responses and the segments between them:
+
+| Response | Delay | Time constant | Acceleration | Jerk | Stop from 3 m/s | Stop from 5 m/s |
+|---|---|---|---|---|---|---|
+| Fastest (margin) | 0 s | 0.2 s | 6 m/s² | 9 m/s³ | 1.6 m | 3.6 m |
+| Fast (SITL bound) | 0.04 s | 0.28 s | 4.6 m/s² | 6.6 m/s³ | 2.1 m | 4.6 m |
+| ArduCopter 4.6 SITL, measured | — | — | — | — | 3.1 m | 7.1 m |
+| Slow (SITL bound) | 0.28 s | 0.48 s | 2.7 m/s² | 5.6 m/s³ | 3.5 m | 7.5 m |
+| Slowest (margin) | 0.4 s | 0.6 s | 2.2 m/s² | 4 m/s³ | 4.4 m | 9.4 m |
+
+Fast and Slow come from 140 SITL stops after random setpoints at 10 Hz (turns of up to 120°, brakes, full speed).
+Each logged stop stayed within 0.36 m of the segments between the responses. In the run held out of the fit,
+it was 0.34 m. Fastest and Slowest are margins for a real aircraft that differs from SITL.
+Fly follow needs the `GUID_TIMEOUT` parameter. A short timeout lets the aircraft fly faster near trunks:
+
+1. Set `GUID_TIMEOUT` to 0.5 (the ArduCopter default is 3).
+2. Refresh the parameters in Mission Planner before you click **Fly follow**.
+
+If no command of 1, 3/4, 1/2 or 1/4 of the speed passes, the aircraft stops.
+Inside 1 m of a point seen late, the aircraft first moves straight away from it at 1 m/s.
+The video shows the plan. The blue band on the ground is the path, 2 m wide.
+A red column is a mapped obstacle within 3 m of the path. An amber column is another mapped obstacle.
 The range is the nearer of the ground-ray range and the depth range at the centre of the tracked box.
 The **Fly follow** tooltip shows both. A hold or a stop also shows its reason in the status bar.
 The aircraft holds its altitude and turns to face the target. Bearing changes under 5° are ignored.
@@ -623,7 +654,7 @@ At the default tracking rate of 10°/s, the aircraft turns at 7°/s.
 The velocity closes the standoff error at 0.5 m/s per metre and adds the measured target speed.
 
 Fly follow supports ArduCopter only. It needs active gimbal tracking, a calibrated camera and fresh telemetry.
-It also needs **Depth** on, `PRX1_TYPE` = 2 and `AVOID_ENABLE` with bit 1 (proximity) set.
+It also needs **Depth** on, `PRX1_TYPE` = 2, `AVOID_ENABLE` with bit 1 (proximity) set and `GUID_TIMEOUT`.
 NOMAD sends motion only while the last obstacle scan is less than 1 s old.
 The gimbal pose is the reported attitude (`GIMBAL_DEVICE_ATTITUDE_STATUS`) if the gimbal sends one.
 If not, NOMAD uses the requested angles.
@@ -633,18 +664,116 @@ See [How depth becomes obstacle distance](#how-depth-becomes-obstacle-distance).
 | Event | Response |
 |---|---|
 | Moving target (1 m/s or more) unverified or hidden, for up to 4 s and 25 m, with a current sample | Follows the predicted position: last position plus last velocity. All other checks stay. The status bar shows "Following prediction" |
-| Slow target unverified, sample older than 0.5 s or projection invalid, for up to 1 s | No new setpoint; ArduPilot keeps the last velocity |
-| Same, for more than 1 s, or a prediction stopped by its 25 m limit | One zero-velocity hold, then no setpoints |
+| Slow target unverified, sample older than 0.5 s, projection invalid, or a prediction stopped by its 25 m limit | One zero-velocity hold at once, then no setpoints. ArduCopter acts on a setpoint about 0.5 s later, so the next fresh command replaces a short hold |
 | No obstacle scan for 1 s (Depth off, no level ground or no pose) | Zero-velocity hold; stops after 3 s without a target measurement |
 | No measured target for 3 s (4 s when following a prediction) | Fly follow stops after one zero-velocity hold |
 | **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED |
 | Gimbal tracking paused (target searching) | The gimbal holds. Fly follow predicts or holds as above, and resumes on the same verified target |
 | Pilot changes mode or disarms (seen at the next heartbeat), or the connection or aircraft changes | Fly follow stops and sends nothing |
-| No setpoint for 3 s (link loss) | ArduPilot's guided timeout stops the aircraft (SITL: under 0.3 m/s when checked 5 s after the last setpoint) |
+| No setpoint for 3 s (link loss) | ArduPilot's guided timeout stops the aircraft. In SITL at 5 m/s it flew 21.9 m before it stopped (`GUID_TIMEOUT` 3 s) |
 
 The pilot can take control at any time with an RC mode change. The ground position is an estimate.
 It assumes flat ground at the ground-prediction height and the camera delay in the profile.
 The physical standoff, avoidance and timeout response need flight tests on the actual aircraft.
+
+#### Path planner benchmark
+
+`pixi run test-plugin-video -Filter "path planner"` runs the planner cases and a closed-loop benchmark.
+The benchmark flies fly follow through seeded trunk corridors, 30 m wide, to a target 90 m north.
+A trunk always blocks the straight line. Trunks are at least 3 m apart.
+In the walled case, walls close both sides and the start.
+A synthetic camera (90° view, 4 Hz, 40 m) feeds the obstacle memory 0.3 s or 0.5 s late.
+Depth is exact, or it has the error that Gazebo tier 2 measured on trunks:
+−20% at 6 m to +15% at 28 m, plus 5% noise.
+The real obstacle memory, follow law, planner and stop rule command the aircraft.
+A collision is a pass nearer than 0.35 m to a trunk.
+The oracle is the shortest path on the true trunks with 1 m clearance. No planner can fly a shorter path.
+
+The benchmark first checks the stop rule alone. Obstacle points are fixed and the aircraft is one of the
+planner's own responses. After each setpoint, a stop must still be possible. The deepest break is 0.017 m.
+
+The model aircraft use the responses of the stop rule, a middle one, and two outside the envelope:
+"faster" (no delay, 0.15 s, 7.5 m/s², 12 m/s³) and "slower" (0.5 s, 0.7 s, 1.8 m/s², 3.2 m/s³).
+`GUID_TIMEOUT` is 0.5 s unless the table says 3 s. Results for 10 seeds, open and walled corridors together
+(20 runs a row, 2026-12-10):
+
+| Aircraft | Depth, delay | Reached | Collisions | Nearest trunk | Mean time |
+|---|---|---|---|---|---|
+| Middle | Exact, 0.3 s | 20 | 0 | 0.84 m | 21.3 s |
+| Middle | Exact, 0.5 s | 19 | 0 | 0.50 m | 21.3 s |
+| Middle | Error, 0.3 s | 20 | 0 | 0.97 m | 25.9 s |
+| Fast, Slow | Exact, 0.3 s | 40 | 0 | 0.80 m | 21.4 s |
+| Fastest, Slowest | Exact, 0.3 s | 38 | 0 | 0.72 m | 22.1 s |
+| Middle, `GUID_TIMEOUT` 3 s | Exact, 0.3 s | 20 | 0 | 0.74 m | 30.0 s |
+| Faster, slower (outside) | Exact, 0.3 s | 40 | 0 | 0.47 m | 26.4 s |
+| Stall: NOMAD sends nothing after 4 s to 16 s | Exact, 0.3 s | — | 0 of 60 | 0.80 m | — |
+
+The 3 runs that did not reach hold in front of a trunk that closes the camera view. That is safe.
+The path is 1.03 to 1.11 times the straight line. The oracle path is 1.012 times.
+A plan takes 2 ms to 4 ms on average and 14 ms at most (4 responses, 0.01 s steps). A setpoint lasts 100 ms.
+
+Progress on the same model aircraft (in-envelope runs, 2026-12-10):
+
+| Version | Collisions | Reached |
+|---|---|---|
+| Earlier rollout (velocity change at 1.5 m/s² for 2 s) | 28 of 100 | 94 of 100 |
+| Stop rule, two responses from step tests, setpoint for 0.1 s | 0 of 100 | 92 of 100 |
+| Stop rule, four SITL-fitted responses, setpoint for `GUID_TIMEOUT` | 0 of 160 | 157 of 160 |
+
+Before the path planner, the earlier steering reached 0 of 60 targets (it held after 2 m), and 12 of 60 at 1 m
+clearance with 16 collisions (aircraft that changed velocity at 2.5 m/s²).
+
+#### Path planner on ArduCopter SITL
+
+`scripts/simulation/follow_planner_sitl.py` flies the same corridors with ArduCopter 4.6 SITL as the aircraft.
+The C# benchmark runs the obstacle memory, follow law, planner and stop rule. The script sends each setpoint to
+SITL as a GUIDED velocity, keeps real time and returns the newest position. ArduPilot gets clear proximity data,
+so only NOMAD avoids the trunks.
+
+1. Build the test harness: `pixi run test-plugin-video -Filter "path planner on ArduCopter SITL"`.
+2. Run `python scripts/simulation/follow_planner_sitl.py --sitl "%USERPROFILE%/Documents/Mission Planner/sitl"`.
+3. Add `--walled`, `--hold 3` (`GUID_TIMEOUT`) or `--stall 3` (NOMAD stops sending) for the other cases.
+
+Results for seeds 1 to 10 (2026-12-10). A stall run stops NOMAD at 3 s + 1.3 s × seed:
+
+| Case | Runs | Reached | Collisions | Nearest trunk | Mean time |
+|---|---|---|---|---|---|
+| Open corridor, `GUID_TIMEOUT` 0.5 s | 10 | 10 | 0 | 1.04 m | 21.3 s |
+| Walled corridor, `GUID_TIMEOUT` 0.5 s | 10 | 10 | 0 | 0.95 m | 22.0 s |
+| Open corridor, `GUID_TIMEOUT` 3 s | 10 | 10 | 0 | 0.73 m | 29.8 s |
+| Stall, `GUID_TIMEOUT` 0.5 s | 10 | — | 0 | 0.94 m | — |
+| Stall, `GUID_TIMEOUT` 3 s | 10 | — | 0 | 0.88 m | — |
+
+The SITL envelope fit (`Fast`, `Slow` alone) gave 20 of 20, 0 collisions and 0.94 m in the same corridors.
+The earlier two-response envelope gave 20 of 20, 0 collisions and 0.89 m.
+
+A run-time check of the response was tested and is not used. Over 0.5 s, the velocity of ArduCopter SITL left the
+envelope by up to 0.9 m/s. Aircraft far outside the envelope left it by less. Thus the check could not tell them
+apart. The margins (Fastest, Slowest) protect against a different aircraft in its place.
+
+Limits: the benchmark and SITL do not model wind, pose error, sloped ground, thin wires, moving obstacles or
+space outside the camera view. The stop rule checks only mapped obstacle points. Flight tests on the actual
+aircraft must qualify the result.
+ArduPilot simple avoidance (`AVOID_MARGIN`, 5 m in `scenarios/follow-avoidance.parm`) still acts on each command.
+ArduCopter SITL (2026-12-10, `AVOID_BEHAVE` 1, `AVOID_ACCEL_MAX` 1.5) measured this with a straight GUIDED
+velocity setpoint north for 25 s. Trunks (0.3 m radius) are 25 m north: two with a 3 m or 4 m gap on the line,
+or one on the line. NOMAD-shaped `OBSTACLE_DISTANCE_3D` points give the same result as 5° sectors.
+Each cell shows whether the aircraft went through the gap or stopped, and the nearest trunk surface:
+
+| `AVOID_MARGIN` | 3 m gap, 3 m/s | 4 m gap, 3 m/s | 3 m gap, 5 m/s | 4 m gap, 5 m/s | Trunk ahead, 3 m/s | Trunk ahead, 5 m/s |
+|---|---|---|---|---|---|---|
+| 1 m | Through, 1.45 m | Through, 1.96 m | Through, 1.37 m | Through, 1.88 m | Hit | Hit |
+| 1.5 m | Through, 1.45 m | Through, 1.95 m | Through, 1.36 m | Through, 1.87 m | Hit | Hit |
+| 2 m | Stopped | Stopped | Through, 1.35 m | Through, 1.88 m | Hit | Hit |
+| 3 m | Stopped | Stopped | Stopped | Stopped | Stopped, 0.70 m | Hit |
+| 4 m | Stopped | Stopped | Stopped | Stopped | Stopped, 1.80 m | Stopped, 0.74 m |
+| 5 m | Stopped (3.4 m gap) | Not run | Not run | Not run | Stopped, 2.88 m | Not run |
+
+ArduPilot stops about 2.3 m (3 m/s) to 3.3 m (5 m/s) past its margin. Thus no margin both lets the aircraft
+through a 3 m to 4 m gap and stops it before a trunk on its line. `AVOID_ACCEL_MAX` 0.5 or 0.75 and
+`AVOID_BEHAVE` 0 (slide) did not change this at `AVOID_MARGIN` 1 or 1.5: the trunk ahead was hit each time.
+With `AVOID_MARGIN` 4 or more, ArduPilot stops fly follow before forest gaps. With 2 or less, NOMAD's planner and its stop rule are the only protection from a
+trunk ahead. Flight tests on the actual aircraft must qualify the result.
 
 ## Media failure and recovery
 

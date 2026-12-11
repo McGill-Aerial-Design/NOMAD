@@ -71,6 +71,7 @@ namespace NOMAD.MissionPlanner
         private void PaintOverlays(VideoSurface surface, Media.DrawingContext graphics)
         {
             PaintDepthMap(surface, graphics);
+            PaintPlannedPath(surface, graphics);
             PaintAirframe(surface, graphics);
             PaintDetections(surface, graphics);
             PaintMotionEstimates(surface, graphics);

@@ -77,7 +77,10 @@ internal static partial class VideoLifetimeTests
             Run("obstacle memory confirmation, expiry, points, PLY and integration time", ObstacleMemoryConfirmation);
             Run("obstacle points: nearest first, heading, range and level in the body frame", MapPoints);
             Run("ground grid stays flat and bounded; map directions and columns", GroundGridAndView);
-            Run("steering around mapped obstacles and depth range", MapSteering);
+            Run("path planner around mapped obstacles and depth range", MapSteering);
+            Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
+            Run("path planner forest benchmark", PathPlannerBenchmark);
+            Run("path planner on ArduCopter SITL", PathPlannerSitl);
             Run("heading ring cardinal directions and native yaw frames", HeadingReportedFrames);
             Run("gimbal demand holds only after the gimbal can reach it", DemandFollowerTiming);
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);

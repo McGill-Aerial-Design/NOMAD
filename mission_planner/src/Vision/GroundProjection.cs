@@ -91,6 +91,15 @@ namespace NOMAD.MissionPlanner
             double down = camera.AltitudeMslMeters - anchor.AltitudeMslMeters;
             if (Math.Sqrt(north * north + east * east) > MaximumRangeMeters || Math.Abs(down) > MaximumRangeMeters)
             { return false; }
+            return TryProject(calibration, image, camera, north, east, down, out pixel);
+        }
+
+        // Image pixel of a point north, east and down metres from the camera; false behind or beside the camera.
+        internal static bool TryProject(VideoInputProfile calibration, Size image, GroundCameraEstimate camera,
+            double north, double east, double down, out PointF pixel)
+        {
+            pixel = PointF.Empty;
+            if (!Valid(calibration, image, camera)) { return false; }
             Rotate(camera, 1, 0, 0, out double fn, out double fe, out double fd);
             Rotate(camera, 0, 1, 0, out double rn, out double re, out double rd);
             Rotate(camera, 0, 0, 1, out double dn, out double de, out double dd);
