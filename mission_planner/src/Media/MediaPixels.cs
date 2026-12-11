@@ -113,6 +113,9 @@ namespace NOMAD.MissionPlanner
             image.Dispose(); return result.Image();
         }
 
+        // A pooled frame whose pixels the caller writes, for example the media worker's lens rectification.
+        internal static Bitmap Blank(int width, int height) => new Pixels(width, height, 0).Image();
+
         internal static Bitmap CopyMappedFrame(Size size, VideoBufferMap map)
         {
             int bytes = MediaWire.PixelBytes(size.Width, size.Height);

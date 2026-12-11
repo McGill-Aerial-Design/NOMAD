@@ -479,12 +479,14 @@ internal static partial class VideoLifetimeTests
                 }
                 Console.WriteLine("  PASS: held " + stage + " retired without a UI wait");
             }
-            foreach (int rate in new[] { 30, 60, 120 })
+            // The rectified cases send 1920x1080 frames through the Avatar V2 lens map in the worker.
+            foreach (var (rate, rectified) in new[] { (30, false), (60, false), (120, false), (60, true), (120, true) })
             {
                 using (var session = new VideoSession(MediaWorkerPipeline.Create))
                 {
                     session.ConfigureDetection(true, "fixture:hang");
-                    session.Start(rate == 30 ? "fixture" : "fixture:" + rate);
+                    string pipeline = rate == 30 ? "fixture" : "fixture:" + rate;
+                    session.Start(rectified ? FisheyeLens.Attach(pipeline, AvatarV2, 100) : pipeline);
                     WaitMedia(() => session.State == VideoState.Streaming, "alignment source at " + rate);
                     var clock = Stopwatch.StartNew();
                     var gaps = new FrameGapMeter();
@@ -498,6 +500,8 @@ internal static partial class VideoLifetimeTests
                             {
                                 Check(frame.Sequence > previous && frame.Detections.Count == 0,
                                     "Late analysis rewound or annotated an already emitted frame");
+                                Check(!rectified || (frame.Image.Width == 1920 && frame.Image.Height == 1080),
+                                    "The rectified case did not deliver 1920x1080 frames");
                                 previous = frame.Sequence;
                             }
                         }
@@ -507,7 +511,8 @@ internal static partial class VideoLifetimeTests
                     Check(frames >= 8 && maximumGap <= 250,
                         "Alignment window starved plain output at " + rate + ": frames=" + frames + ", gap=" + maximumGap);
                     session.Stop(); Wait(session.Completion, "alignment source cleanup");
-                    Console.WriteLine("  PASS: " + rate + " FPS input, frames=" + frames + ", maximum gap=" + maximumGap + " ms");
+                    Console.WriteLine("  PASS: " + rate + " FPS input" + (rectified ? ", 1920x1080 rectified" : "") +
+                        ", frames=" + frames + ", maximum gap=" + maximumGap + " ms");
                 }
             }
         }

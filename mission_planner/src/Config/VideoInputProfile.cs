@@ -26,7 +26,20 @@ namespace NOMAD.MissionPlanner
         public string ObjectTracker { get; set; } = "CPU";
         public bool GroundPredictionEnabled { get; set; }
         public int CameraDelayEstimateMs { get; set; }
+        // Pinhole: the camera's horizontal FOV. Fisheye: the horizontal FOV of the rectified pinhole image.
         public int HorizontalFovDeg { get; set; } = 90;
+        // "Pinhole" (default) or "Fisheye": an OpenCV fisheye calibration (FisheyeLens) at LensWidth x LensHeight.
+        public string LensModel { get; set; } = "Pinhole";
+        public int LensWidth { get; set; }
+        public int LensHeight { get; set; }
+        public double LensFx { get; set; }
+        public double LensFy { get; set; }
+        public double LensCx { get; set; }
+        public double LensCy { get; set; }
+        public double LensK1 { get; set; }
+        public double LensK2 { get; set; }
+        public double LensK3 { get; set; }
+        public double LensK4 { get; set; }
         public int PitchMinDeg { get; set; } = -90;
         public int PitchMaxDeg { get; set; } = 90;
         public int YawMinDeg { get; set; } = -90;
@@ -37,6 +50,18 @@ namespace NOMAD.MissionPlanner
         // Directions where this camera sees its own aircraft (AirframeMask text); painted on the Video page.
         public string AirframeMask { get; set; } = "";
         public List<ServoGimbalAxis> ServoGimbalAxes { get; set; } = new List<ServoGimbalAxis>();
+
+        // Null for a pinhole lens. Pinhole profiles ignore the other lens fields.
+        internal FisheyeLens Lens => LensModel != "Fisheye" ? null : new FisheyeLens(LensWidth, LensHeight,
+            LensFx, LensFy, LensCx, LensCy, LensK1, LensK2, LensK3, LensK4);
+
+        internal void SetLens(FisheyeLens lens)
+        {
+            LensModel = lens == null ? "Pinhole" : "Fisheye";
+            LensWidth = lens?.Width ?? 0; LensHeight = lens?.Height ?? 0;
+            LensFx = lens?.Fx ?? 0; LensFy = lens?.Fy ?? 0; LensCx = lens?.Cx ?? 0; LensCy = lens?.Cy ?? 0;
+            LensK1 = lens?.K1 ?? 0; LensK2 = lens?.K2 ?? 0; LensK3 = lens?.K3 ?? 0; LensK4 = lens?.K4 ?? 0;
+        }
 
         internal VideoInputProfile Copy()
         {
@@ -77,6 +102,11 @@ namespace NOMAD.MissionPlanner
                 (PitchSign != -1 && PitchSign != 1) || (YawSign != -1 && YawSign != 1) ||
                 TrackingMaxRateDegSec < 1 || TrackingMaxRateDegSec > 60)
             { throw new JsonSerializationException("Review vision FOV, pitch/yaw limits, signs and rate (1..60 deg/s)."); }
+            // Pinhole keeps the 5..170 limits: stored profiles above 120 must still load. Settings warns instead.
+            if (LensModel != "Pinhole" && LensModel != "Fisheye")
+            { throw new JsonSerializationException("The lens model must be Pinhole or Fisheye."); }
+            string lensProblem = Lens?.Problem(HorizontalFovDeg, LensWidth, LensHeight);
+            if (lensProblem != null) { throw new JsonSerializationException(lensProblem); }
             try
             {
                 if (SourceType == "Camera") { VideoCaptureDevice.QuotedPath(CaptureDevicePath); return; }

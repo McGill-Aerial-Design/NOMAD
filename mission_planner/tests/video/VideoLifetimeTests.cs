@@ -54,6 +54,7 @@ internal static partial class VideoLifetimeTests
             Run("native worker start that fails after launch stops the launched child", MediaWorkerFailedStart);
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
+            Run("fisheye lens change fences frames of the old map", LensChangeFencesOldFrames);
             // Uses the fixture worker; later cases start the production worker again.
             Run("obstacle pipeline latency", () => ObstaclePipelineLatency(false));
             Run("fly follow fault stops fly follow only; video, depth and obstacle output go on",
@@ -85,6 +86,8 @@ internal static partial class VideoLifetimeTests
             Run("video toggles fit enabled labels at enlarged fonts", VideoToggleButtonSizing);
             Run("disabled buttons remain readable and inactive in the dark theme", DisabledButtonsKeepContrast);
             Run("tracking ray geometry and calibrated image directions", TrackingRayGeometry);
+            Run("fisheye rectification puts known rays at their pinhole pixels", LensRectificationGeometry);
+            Run("fisheye lens limits, aspect, wire text and Gyroflow import", LensProfileLimits);
             Run("servo visual feedback centers a delayed PWM plant through motion and turns", ServoTrackingResponse);
             Run("servo position feedback settles faster than the previous angular-rate integrator", ServoTrackingStepResponse);
             Run("servo feedback bounds acceleration, travel, windup and reset", ServoTrackingLimitsAndReset);
