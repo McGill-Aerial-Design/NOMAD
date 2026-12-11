@@ -10,16 +10,23 @@ namespace NOMAD.MissionPlanner
 {
     // Confirmed obstacles from the depth scans, in ENU metres from HOME (up = height above HOME), on a 1 m
     // horizontal grid. This is what ArduPilot proximity and fly-follow steering use, so it is conservative:
-    // a cell is an obstacle only when 3 different scans within 2 s hit it or a cell next to it. Monocular depth
-    // noise rarely repeats in one place; a real obstacle does. A confirmed obstacle is kept for 10 s after it was
+    // a cell is an obstacle only when 3 different scans of the last 10, within 2 s and at least 0.1 s apart from
+    // first to last, hit it or a cell next to it. Monocular depth noise rarely repeats in one place; a real obstacle
+    // does. If a scan's noise hits a place with probability p, independent of other scans, 3 of 10 scans confirm it
+    // with about 120 p^3, at any scan rate. A window in seconds would grow with the rate: 2 s at 30 Hz holds 60 scans
+    // (34,220 p^3). Frames 33 ms apart are not independent (glare or a mis-scaled patch lasts some frames), so the
+    // hits must span 0.1 s; at 5 Hz, 3 scans always span 0.4 s. A confirmed obstacle is kept for 10 s after it was
     // last confirmed, so ArduPilot still brakes for it just after it leaves the camera view, and a false one goes
-    // soon. The map view and PLY keep every confirmed cell until 3 scans in a row see through it, Clear, a new
-    // epoch or a full memory (MaximumCells; the farthest cells go first). Poses come from the autopilot and gimbal
-    // (with RTK, to centimetres); there is no visual SLAM.
+    // soon. The map view and PLY keep every confirmed cell until 3 scans in a row, 0.1 s or more apart, see through
+    // it, Clear, a new epoch or a full memory (MaximumCells; the farthest cells go first). Poses come from the
+    // autopilot and gimbal (with RTK, to centimetres); there is no visual SLAM.
     internal sealed class ObstacleMemory
     {
         internal const double CellMeters = 1, ConfirmSeconds = 2, MemorySeconds = 10;
-        internal const int ConfirmScans = 3, ClearScans = 3;
+        internal const int ConfirmScans = 3, ClearScans = 3, ConfirmWindowScans = 10;
+        // The first and last of the confirming (or clearing) scans must be this far apart: consecutive frames share
+        // their errors.
+        internal const double MinimumSpanSeconds = .1;
         private const double RayStepMeters = .5;
         // While the view turns fast, a small timing error moves a 30 m point a metre or more. Such a scan still adds
         // hits (3 scans must agree to confirm, so the camera is never blind in a turn), but it never clears a cell:
@@ -36,8 +43,9 @@ namespace NOMAD.MissionPlanner
             // Sum of every hit point, so the cell reports where its hits are, not its centre.
             internal double SumEast, SumNorth;
             internal int Points;
-            // Scans since the last hit whose rays passed through this cell to something farther.
+            // Scans since the last hit whose rays passed through this cell to something farther, and the first one's time.
             internal int Misses;
+            internal double FirstMiss;
             internal double Confirmed = double.NegativeInfinity;
         }
 
@@ -110,32 +118,39 @@ namespace NOMAD.MissionPlanner
                 if (touched.Add(key)) { cell.Hits.Add((number, nowSeconds)); }
                 if (cell.Hits.Count > ConfirmScans * 2) { cell.Hits.RemoveAt(0); }
             }
-            foreach (long key in touched) { Confirm(key, nowSeconds); }
-            if (!turning) { ClearSeenThrough(scan, east, north, up, touched); }
+            foreach (long key in touched) { Confirm(key, number, nowSeconds); }
+            if (!turning) { ClearSeenThrough(scan, east, north, up, touched, nowSeconds); }
             if (number % 50 == 0) { Forget(nowSeconds); }
             return true;
         }
 
-        // Distinct recent scans that hit this cell or its 8 neighbours.
-        private void Confirm(long key, double now)
+        // Distinct recent scans that hit this cell or its 8 neighbours: enough of them, and far enough apart in time.
+        private void Confirm(long key, int number, double now)
         {
             var scans = new HashSet<int>();
+            double first = double.PositiveInfinity, last = double.NegativeInfinity;
             Unpack(key, out long x, out long y);
             for (long dx = -1; dx <= 1; dx++)
             {
                 for (long dy = -1; dy <= 1; dy++)
                 {
                     if (!_cells.TryGetValue(Pack(x + dx, y + dy), out var near)) { continue; }
-                    foreach (var hit in near.Hits) { if (now - hit.Seconds <= ConfirmSeconds) { scans.Add(hit.Scan); } }
+                    foreach (var hit in near.Hits)
+                    {
+                        if (now - hit.Seconds > ConfirmSeconds || number - hit.Scan >= ConfirmWindowScans) { continue; }
+                        scans.Add(hit.Scan);
+                        first = Math.Min(first, hit.Seconds); last = Math.Max(last, hit.Seconds);
+                    }
                 }
             }
-            if (scans.Count >= ConfirmScans) { _cells[key].Confirmed = now; }
+            if (scans.Count >= ConfirmScans && last - first >= MinimumSpanSeconds) { _cells[key].Confirmed = now; }
         }
 
         // The map follows what the camera sees now: a cell that ClearScans scans in a row see through (a ray passes
         // it, between its ground and top, to a point farther away) and do not hit is gone, like a deer that walked
         // off. Rays stop 1 m before their point, so the surface they end on is never cleared by its own ray.
-        private void ClearSeenThrough(DepthObstacleScan scan, double east, double north, double up, HashSet<long> hit)
+        private void ClearSeenThrough(DepthObstacleScan scan, double east, double north, double up, HashSet<long> hit,
+            double now)
         {
             if (_cells.Count == 0) { return; }
             var passed = new HashSet<long>();
@@ -156,7 +171,9 @@ namespace NOMAD.MissionPlanner
             }
             foreach (long key in passed)
             {
-                if (++_cells[key].Misses >= ClearScans) { _cells.Remove(key); }
+                var cell = _cells[key];
+                if (++cell.Misses == 1) { cell.FirstMiss = now; }
+                if (cell.Misses >= ClearScans && now - cell.FirstMiss >= MinimumSpanSeconds) { _cells.Remove(key); }
             }
         }
 

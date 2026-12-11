@@ -136,6 +136,63 @@ internal static partial class VideoLifetimeTests
         double milliseconds = watch.Elapsed.TotalMilliseconds / 10;
         Console.WriteLine("  Obstacle memory: " + milliseconds.ToString("F1") + " ms per 768-cell scan");
         Check(milliseconds < 15, "Obstacle integration took " + milliseconds.ToString("F1") + " ms per scan");
+        ObstacleMemoryScanRate(epoch);
+    }
+
+    // Depth can scan at the camera rate. Frames 33 ms apart share their errors: a blunder in 3 frames (67 ms) must not
+    // confirm, and 3 frames that see through a real obstacle must not remove it. Both need 0.1 s from first to last.
+    // Random single-scan noise must confirm no more often per scan at 30 Hz than at 5 Hz.
+    private static void ObstacleMemoryScanRate(object epoch)
+    {
+        // Frames 34 ms apart: 3 span 68 ms, 4 span 102 ms (a 33.3 ms frame lands on 0.1 s and confirms by jitter).
+        const double Frame = .034;
+        var burst = new ObstacleMemory();
+        for (int scan = 0; scan < 3; scan++) { burst.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), scan * Frame); }
+        Check(burst.Obstacles(1).Count == 0, "Three frames 67 ms apart confirmed an obstacle");
+        burst.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 3 * Frame);
+        Check(burst.Obstacles(1).Count == 1, "Four frames 0.1 s apart did not confirm the pole");
+        var ground = PoleScene().Where(point => point[2] > 5).ToList();
+        for (int scan = 4; scan < 7; scan++) { burst.Integrate(MapCamera(epoch, 0), PointScan(ground), scan * Frame); }
+        Check(burst.Mapped(1).Count == 1, "Three frames 67 ms apart that saw through the pole removed it");
+        burst.Integrate(MapCamera(epoch, 0), PointScan(ground), 7 * Frame);
+        Check(burst.Mapped(1).Count == 0, "Frames 0.1 s apart that saw through the pole did not remove it");
+
+        // 30 places 20 m away, 4 m or more apart (no common neighbour cells), each hit by a scan's noise with
+        // probability 0.06, independently. The same hits replay at 5 Hz and 30 Hz.
+        const int Places = 30, Scans = 60, Trials = 40;
+        var places = Enumerable.Range(0, Places).Select(index => new[] {
+            Math.Floor(20 * Math.Cos(index * 2 * Math.PI / Places)) + .5,
+            Math.Floor(20 * Math.Sin(index * 2 * Math.PI / Places)) + .5, 0.0 }).ToList();
+        var random = new Random(20261211);
+        int memory5 = 0, memory30 = 0, window5 = 0, window30 = 0;
+        for (int trial = 0; trial < Trials; trial++)
+        {
+            var hits = Enumerable.Range(0, Scans).Select(scan => places.Where(place => random.NextDouble() < .06)
+                .ToList()).ToList();
+            foreach (double rate in new[] { 5.0, 30 })
+            {
+                var map = new ObstacleMemory();
+                for (int scan = 0; scan < Scans; scan++)
+                { map.Integrate(MapCamera(epoch, 0), PointScan(hits[scan]), 1000 + scan / rate); }
+                // Before the scan-count window and the span: 3 scans within 2 s (a count here).
+                int window = places.Count(place =>
+                {
+                    var times = hits.Select((points, scan) => (points, scan)).Where(pair => pair.points.Contains(place))
+                        .Select(pair => pair.scan / rate).ToList();
+                    return times.Any(time => times.Count(other => other <= time && time - other <= 2) >= 3);
+                });
+                if (rate == 5) { memory5 += map.Mapped(2000).Count; window5 += window; }
+                else { memory30 += map.Mapped(2000).Count; window30 += window; }
+            }
+        }
+        int total = Places * Trials;
+        Console.WriteLine("  Scan-rate noise, places confirmed of " + total + " in " + Scans + " scans: 5 Hz " + memory5 +
+            " (3 scans in 2 s: " + window5 + "), 30 Hz " + memory30 + " (3 scans in 2 s: " + window30 + ")");
+        Check(window30 > 2 * window5, "The noise case must confirm more at 30 Hz with a 2 s window: " + window30 + " of " +
+            total + " against " + window5);
+        Check(memory5 <= window5 && memory30 <= memory5 * 1.15,
+            "Random single-scan noise confirmed more often per scan at 30 Hz: " + memory30 + " against " + memory5 +
+            " at 5 Hz, of " + total);
     }
 
     // A long flight fills the memory: confirmed cells stay until seen through. When it is full, a new obstacle near the
