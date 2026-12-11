@@ -48,11 +48,20 @@ Partial files divide one owner; they are not separate services or new extension 
 ## Core boundary
 
 The core set is the plugin logic that has no host, UI or platform dependency.
+The core set has 15 files and 1,616 lines, about 6% of the plugin C# source.
 These files are in the core set:
 
+- `Control/FollowPreflight.cs`
 - `Control/GimbalCommand.cs`
+- `Control/PathPlanner.cs`: the path planner and the stop rule.
+- `Control/TargetFollowLaw.cs`: the follow law and the target velocity estimate.
 - `Control/TerminationGesture.cs`
 - `Input/GimbalInputState.cs`
+- `Mapping/DepthObstacleScan.cs`: the depth scan result as plain arrays.
+- `Mapping/FramePose.cs`: `GroundCameraEstimate` and `BodyAttitude`.
+- `Mapping/GeoMath.cs`: `Wrap`, `Offset` and `Finite`.
+- `Mapping/GroundGrid.cs`
+- `Mapping/ObstacleMemory.cs`
 - `Media/VideoStreamAddress.cs`
 - `Notifications/AltitudeCallout.cs`
 - `Plugin/MissionPlannerVersion.cs`
@@ -68,20 +77,19 @@ These files are next. Each item names the blocker.
 
 | File | Blocker |
 |---|---|
-| `Control/PathPlanner.cs` | Uses `GroundProjection.Finite` and `Wrap`. `GroundProjection` uses `PointF` and `VideoInputProfile`. |
-| `Mapping/ObstacleMemory.cs`, `Mapping/GroundGrid.cs` | Use `DepthObstacleScan` and `GroundProjection`. `DepthObstacles` uses `Size` and `VideoInputProfile`. |
-| `Mapping/ObstacleMemory.cs` | Also uses `BodyAttitude` from `AirframeMask.cs`, which uses `AirframeView` and `VideoInputProfile`. |
+| `Vision/GroundProjection.cs` | Its signatures use `Size`, `PointF` and `VideoInputProfile`. 28 calls use them. |
+| `Vision/DepthObstacles.cs` | `Scan` takes `Size` and `VideoInputProfile`. It uses only the image size, field of view and signs. 27 calls use it. |
+| `Mapping/AirframeMask.cs` | `Cells` and `DepthCells` take `AirframeView`, which uses `Size` and `VideoInputProfile`. |
 | `Config/VideoInputProfile.cs`, `Config/ServoGimbalAxis.cs` | Validation throws Newtonsoft `JsonSerializationException`. |
 | `Geofence/FenceCoordinates.cs` | Its signatures use GMap `PointLatLng`. |
 | `Geofence/FenceParameters.cs`, `Control/TargetFollow.cs` | Use MAVLink types. |
 | `Control/PayloadController.cs` | The release confirmation is in `Confirmed`. The class uses `NOMADConfig` and `OutputController`, which use MAVLink. |
-| `Control/FollowPreflight.cs` | Candidate. Add it to the gate list when it is on the branch. |
 
 The target is a separate library that the plugin and other hosts reference.
 Move the core set into that library when the list is stable.
 
-debt: the core set is 7 files and the plugin compiles it; revisit when PathPlanner and ObstacleMemory pass the gate;
-then move the core set into a .NET Standard 2.0 library that the plugin references.
+debt: the core set is 15 files and the plugin compiles it; revisit when GroundProjection and DepthObstacles pass
+the gate; then move the core set into a .NET Standard 2.0 library that the plugin references.
 
 ## Read aircraft telemetry
 
