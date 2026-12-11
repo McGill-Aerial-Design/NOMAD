@@ -17,8 +17,19 @@ param([string]$LinuxWorkspace = '~/nomad-simulation', [switch]$Rendered, [switch
     [ValidateSet('orbit','flyby','direct','approach')][string]$ObjectMotion='orbit',
     [ValidateSet(5,15)][int]$ObjectAltitude=5, [ValidateSet(5,10)][int]$ObjectSpeed=5,
     [ValidateSet('Static','Moving','Occlusion','Lookalike')][string]$TargetCase='Static',
-    [ValidateRange(100,50000)][int]$EncoderKbps=800, [switch]$CpuOnly)
+    [ValidateRange(100,50000)][int]$EncoderKbps=800, [switch]$CpuOnly, [switch]$Fisheye)
 $ErrorActionPreference = 'Stop'
+$fisheyeSpec = $null
+if ($Fisheye) { $fisheyeSpec = 'walksnail' }
+elseif ($env:NOMAD_SIMULATION_FISHEYE) {
+    $rawFisheye = $env:NOMAD_SIMULATION_FISHEYE.Trim()
+    if ($rawFisheye -match '["\r\n]') { throw 'Invalid NOMAD_SIMULATION_FISHEYE value.' }
+    $lowerFisheye = $rawFisheye.ToLowerInvariant()
+    if ($lowerFisheye -notin @('', '0', 'false', 'off', 'no', 'pinhole')) {
+        $fisheyeSpec = if ($lowerFisheye -in @('1', 'true', 'on', 'yes', 'walksnail')) { 'walksnail' } else { $rawFisheye }
+    }
+}
+if ($fisheyeSpec -and !$Rendered) { throw 'Fisheye requires rendered Gazebo.' }
 if ($Obstacles -and ($VideoCase -ne 'Airframe' -or $Scene -ne 'natural')) {
     throw 'Obstacles needs -VideoCase Airframe and -Scene natural.'
 }
@@ -80,6 +91,14 @@ try {
     }
     if ($Visible) { $start.Arguments += ' --visible' }
     if ($CpuOnly) { $start.Arguments += ' --cpu-only' }
+    if ($fisheyeSpec) {
+        $linuxFisheye = $fisheyeSpec
+        if ($fisheyeSpec -ne 'walksnail' -and (Test-Path -LiteralPath $fisheyeSpec -PathType Leaf)) {
+            $linuxFisheye = & wsl -d Ubuntu-24.04 --exec wslpath -a $fisheyeSpec
+            if ($LASTEXITCODE -ne 0) { throw 'Fisheye lens profile path is not reachable through WSL.' }
+        }
+        $start.Arguments += ' --fisheye "' + $linuxFisheye + '"'
+    }
     if ($VideoCase -eq 'Occlusion') { $start.Arguments += ' --occlusion' }
     if ($VideoCase -eq 'Airframe') {
         $pose = @($AirframePose -split '[ ,]+' | Where-Object { $_ } |
@@ -191,6 +210,7 @@ try {
     $result.simulator_cleanup = $linuxResult -and $linuxResult.owned_process_exited -and
         @($linuxResult.cleanup_errors).Count -eq 0
     if ($Rendered -and !$linuxResult.renderer_exited) { $result.simulator_cleanup = $false }
+    if ($Rendered -and $fisheyeSpec -and !$linuxResult.fisheye_bridge_exited) { $result.simulator_cleanup = $false }
     if ($Rendered -and $Visible -and !$linuxResult.gui_exited) { $result.simulator_cleanup = $false }
     if ($LastLetter -and !$linuxResult.last_letter_exited) { $result.simulator_cleanup = $false }
     if (!$result.simulator_cleanup -or !$result.simulator_passed) { $result.passed = $false }
