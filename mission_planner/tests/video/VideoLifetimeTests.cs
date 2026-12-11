@@ -78,6 +78,7 @@ internal static partial class VideoLifetimeTests
             Run("servo feedback bounds acceleration, travel, windup and reset", ServoTrackingLimitsAndReset);
             Run("ground anchor geometry, dateline, mirrored rays and invalidation", GroundProjectionGeometry);
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
+            Run("depth far trunks at low and high altitude", DepthFarTrunks);
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);
             Run("target velocity estimate of a noisy walker and a still target", TargetVelocityWalker);
             Run("fly follow holds while the obstacle memory has no frame for the aircraft", FollowHoldsWithoutMapFrame);
