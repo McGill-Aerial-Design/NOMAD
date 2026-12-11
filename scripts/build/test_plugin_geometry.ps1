@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Validate coordinates and stage native Fence rows without MP startup, files or a live connection.
+# Also check the read-only Flight Data map pins on a detached GMap control.
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 . (Join-Path $PSScriptRoot 'windows_build_tools.ps1')
@@ -18,7 +19,9 @@ $references += '/r:' + (Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies
 & $csc /nologo /nowarn:0436 /target:exe /langversion:latest "/out:$exe" @references `
     (Join-Path $repoRoot 'mission_planner/src/Geofence/FenceCoordinates.cs') `
     (Join-Path $repoRoot 'mission_planner/src/Geofence/NativeFenceDraft.cs') `
-    (Join-Path $repoRoot 'mission_planner/tests/geometry/NativeFenceDraftTests.cs')
+    (Join-Path $repoRoot 'mission_planner/src/Mapping/FlightDataPins.cs') `
+    (Join-Path $repoRoot 'mission_planner/tests/geometry/NativeFenceDraftTests.cs') `
+    (Join-Path $repoRoot 'mission_planner/tests/geometry/FlightDataPinsTests.cs')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $exe $mpDir
 exit $LASTEXITCODE
