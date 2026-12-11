@@ -303,6 +303,63 @@ internal static partial class VideoLifetimeTests
         return meters;
     }
 
+    // Random inputs from a fixed seed: goals near and far, outside the grid or inside an obstacle, aircraft inside the
+    // clearance, empty and dense maps, missing and non-finite values. Plan must never throw, never return a
+    // non-finite command or path point, and hold whenever it refuses.
+    private static void PathPlannerRobustness()
+    {
+        var random = new Random(20261210);
+        double[] special = { double.NaN, double.PositiveInfinity, double.NegativeInfinity, 0, 1e-12, 1e300, -1e300 };
+        double Value(double range) => random.Next(25) == 0 ? special[random.Next(special.Length)] :
+            (random.NextDouble() * 2 - 1) * range;
+        bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+        int planned = 0, moving = 0;
+        var clock = Stopwatch.StartNew();
+        for (int index = 0; index < 4000; index++)
+        {
+            double goalRange = new[] { 0, 2.5, 25, 80 }[random.Next(4)];
+            double goalNorth = Value(goalRange), goalEast = Value(goalRange);
+            var near = random.Next(30) == 0 ? null : new List<double[]>();
+            int count = new[] { 0, 1, 5, 40, 250 }[random.Next(5)];
+            for (int point = 0; near != null && point < count; point++)
+            {
+                // Around the goal, inside the aircraft's clearance, or anywhere within reach.
+                int place = random.Next(3);
+                near.Add(place == 0 ? new[] { goalNorth + Value(1.5), goalEast + Value(1.5) } :
+                    place == 1 ? new[] { Value(1.2), Value(1.2) } : new[] { Value(35), Value(35) });
+            }
+            var sent = new List<double[]>();
+            for (int setpoint = random.Next(4); setpoint > 0; setpoint--)
+            { sent.Add(new[] { random.NextDouble() * 1.5, Value(6), Value(6) }); }
+            var motion = new AircraftMotion(Value(6), Value(6), Value(5), Value(5), random.Next(40) == 0 ? null : sent,
+                random.Next(10) == 0 ? Value(40) : .1 + random.NextDouble() * 3,
+                random.Next(10) == 0 ? Value(2) : random.NextDouble() * .5);
+            double north = Value(5), east = Value(5), heading = Value(400), halfView = Value(90);
+            string Input() => "input " + index + ": command " + north + ", " + east + "; goal " + goalNorth + ", " +
+                goalEast + "; view " + heading + " +/- " + halfView + "; " + (near?.Count.ToString() ?? "null") +
+                " points; velocity " + motion.VelocityNorth + ", " + motion.VelocityEast + "; hold " +
+                motion.HoldSeconds + " s";
+            bool ok;
+            double plannedNorth, plannedEast;
+            List<double[]> path;
+            try
+            {
+                ok = PathPlanner.Plan(north, east, goalNorth, goalEast, motion, near, heading, halfView,
+                    out plannedNorth, out plannedEast, out path);
+            }
+            catch (Exception error) { throw new InvalidOperationException("Plan threw on " + Input(), error); }
+            Check(Finite(plannedNorth) && Finite(plannedEast) &&
+                (path == null || path.All(point => point.Length == 2 && Finite(point[0]) && Finite(point[1]))),
+                "Plan returned a non-finite command or path on " + Input());
+            Check(ok || (plannedNorth == 0 && plannedEast == 0 && path == null), "A refused plan did not hold on " +
+                Input());
+            if (ok) { planned++; }
+            if (plannedNorth * plannedNorth + plannedEast * plannedEast > .0025) { moving++; }
+        }
+        Console.WriteLine("  Planner robustness: 4000 inputs, " + planned + " planned, " + moving + " moving, " +
+            clock.ElapsedMilliseconds + " ms");
+    }
+
     private static void MapSteering()
     {
         // ArduCopter SITL stopped from 3 m/s in 3.1 m and from 5 m/s in 7.1 m (GUIDED velocity steps, 2026-12-10).
@@ -323,6 +380,9 @@ internal static partial class VideoLifetimeTests
             "The planned path must keep the clearance from the pole");
         Check(!PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), pole, 0, 2, out n, out e, out path) && n == 0 && e == 0 &&
             path == null, "With a narrow view and the pole ahead, the planner must hold rather than leave the view");
+        // Within GoalToleranceMeters of a goal whose straight line is blocked, no path leaves the aircraft: hold.
+        Check(!PathPlanner.Plan(1, 0, 1.5, 0, Steady(0, 0), new List<double[]> { new[] { 1.5, .8 } }, 0, 40, out n,
+            out e, out path) && n == 0 && e == 0 && path == null, "A blocked goal 1.5 m away must hold");
         var wall = Enumerable.Range(-30, 61).Select(east => new[] { 10.0, east * .5 }).ToList();
         Check(!PathPlanner.Plan(3, 0, 20, 0, Steady( 0, 0), wall, 0, 40, out n, out e, out _) && n == 0 && e == 0,
             "A wall across the whole view must hold");

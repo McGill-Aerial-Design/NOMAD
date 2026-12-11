@@ -82,6 +82,7 @@ internal static partial class VideoLifetimeTests
             Run("obstacle points: nearest first, heading, range and level in the body frame", MapPoints);
             Run("ground grid stays flat and bounded; map directions and columns", GroundGridAndView);
             Run("path planner around mapped obstacles and depth range", MapSteering);
+            Run("path planner never throws or returns a non-finite command on random inputs", PathPlannerRobustness);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
             Run("path planner forest benchmark", PathPlannerBenchmark);
             Run("path planner on ArduCopter SITL", PathPlannerSitl);

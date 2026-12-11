@@ -51,8 +51,8 @@ namespace NOMAD.MissionPlanner
         // north, east: the follow law's velocity after the view limit. goalNorth, goalEast: where it leads, metres
         // from the aircraft. motion: the aircraft's present velocity and acceleration and the previous setpoint,
         // which it still follows for its delay. near: obstacle points as
-        // (north, east) metres from the aircraft. Returns false (and a hold) when no path leaves the aircraft or an
-        // input is not finite.
+        // (north, east) metres from the aircraft. Returns false (and a hold) when no path leaves the aircraft (also
+        // when it is within GoalToleranceMeters of a goal that it cannot see) or an input is not finite.
         // path: (north, east) metres from the aircraft, first point (0, 0).
         internal static bool Plan(double north, double east, double goalNorth, double goalEast, AircraftMotion motion,
             IList<double[]> near, double cameraHeadingDegrees, double halfViewDegrees, out double plannedNorth,
@@ -80,7 +80,8 @@ namespace NOMAD.MissionPlanner
             {
                 var cells = Search(Distances(near), goalNorth, goalEast, motion.VelocityNorth, motion.VelocityEast,
                     cameraHeadingDegrees, halfViewDegrees);
-                if (cells == null) { plannedNorth = plannedEast = 0; path = null; return false; }
+                // One cell: the aircraft is already within GoalToleranceMeters and cannot see the goal; it holds.
+                if (cells == null || cells.Count < 2) { plannedNorth = plannedEast = 0; path = null; return false; }
                 path = Smooth(near, cells);
                 if (!InGrid(goalNorth, goalEast)) { path.Add(new[] { goalNorth, goalEast }); }
                 Pursue(near, path, Math.Min(speed, TurnSpeed(path, speed)), out plannedNorth, out plannedEast);
