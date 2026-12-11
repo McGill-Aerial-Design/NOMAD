@@ -40,10 +40,9 @@ flowchart LR
   Adapter --> Check[Independent competition-cylinder checks]
 ```
 
-First resolve [Q04](prd.md#unresolved-organizer-questions): protocol/authentication,
-altitude datum, cylinder dimensions, timestamps, velocity/accuracy, boundary equality,
-freshness and outage response. Native traffic settings alone do not establish the
-competition's per-contact exclusion zones.
+Build to the published server contract ([Q04](prd.md#unresolved-organizer-questions),
+aeac.mylonics.com) and rehearse on an official test site. Native traffic settings
+alone do not establish the competition's per-contact keep-away bounds.
 
 A future adapter should reject malformed/out-of-order data, suppress own-aircraft
 reports, maintain unique identifiers and preserve reported versus estimated values.
