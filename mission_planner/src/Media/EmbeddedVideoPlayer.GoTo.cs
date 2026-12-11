@@ -41,7 +41,7 @@ namespace NOMAD.MissionPlanner
 
         // The go-to preflight warnings (AVOID_MARGIN) for the confirmation, one per line; empty when none.
         internal string GoToWarnings() => _goTo == null ? "" : string.Join("\n", _goTo.Preflight(IsTracking,
-            _session.DepthEnabled).Where(item => item.State == PreflightState.Warn).Select(item => item.Fix));
+            _session.DepthEnabled, ScanSecondsNow()).Where(item => item.State == PreflightState.Warn).Select(item => item.Fix));
 
         // Distance and bearing from the aircraft for the confirmation; null without a fresh aircraft position.
         internal string GoToSummary(double latitude, double longitude)

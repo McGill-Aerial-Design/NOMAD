@@ -17,12 +17,18 @@ using NOMAD.MissionPlanner;
 
 // Obstacle pipeline latency: a 30 Hz synthetic camera, depth in the real media worker (fixture model: mean cell
 // brightness), the real UI, obstacle memory, fly follow and planner, and the MAVLink wire. Each step paints a pole into
-// flat ground. The case checks that each step reaches the wire within a p95 limit; the report has the stages, the
-// floor of each and the terms that this case cannot see.
+// flat ground. With fly follow off, the step ends at the first OBSTACLE_DISTANCE_3D point at the pole (the path that
+// protects manual flight); with fly follow on, at the first changed setpoint, and no obstacle message may reach the
+// wire. The case checks both p95 limits and that the points go out again at once when fly follow or fly to here
+// stops; the report has the stages, the floor of each and the terms that this case cannot see.
 internal static partial class VideoLifetimeTests
 {
     private const int LatencySteps = 20, LatencyWidth = 640, LatencyHeight = 480;
     private const double LatencyPointLimitMs = 300, LatencySetpointLimitMs = 550;
+    // A batch in a write when the planner starts can still decode after it; the next is never written.
+    private const double LatencyWithheldGraceMs = 50;
+    // One depth scan: the points must go out again within this after NOMAD's planner stops commanding.
+    private const double LatencyResumeLimitMs = 250;
     // NOMAD_LATENCY_FPS sets the synthetic camera rate (default 30) to check UI load at 60 and 120 FPS.
     private static readonly int LatencyFps =
         int.TryParse(Environment.GetEnvironmentVariable("NOMAD_LATENCY_FPS"), out int fps) && fps > 0 ? fps : 30;
@@ -192,6 +198,55 @@ internal static partial class VideoLifetimeTests
                 Check(session.DepthStatus == "Depth: fixture", "Depth did not run in the fixture worker: " +
                     session.DepthStatus);
 
+                var steps = new List<LatencyStep>();
+                var random = new Random(20261210);
+                // One step response per pass: known state (no pole in the frames or the depth lane, an empty map, the
+                // follow setpoint back when following), then the pole, until its point or changed setpoint is sent.
+                void Steps(bool following)
+                {
+                    for (int index = 0; index < LatencySteps; index++)
+                    {
+                        if (index > 0)
+                        {
+                            long removed = Interlocked.Read(ref camera.FirstClearTicks);
+                            PumpUntil(() => probe.Applied.Keys.Count(key => camera.Pulled.TryGetValue(key,
+                                out var frame) && frame.Enqueued >= removed) >= 2, 3,
+                                () => "two depth samples without the pole");
+                        }
+                        map.Clear(); clearTicks = Stopwatch.GetTimestamp();
+                        PumpUntil(() => (following ? SetpointsSteady(3, clearTicks) :
+                            lastObstacleZero && lastObstacleTicks > clearTicks) &&
+                            map.Obstacles(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency).Count == 0, 5,
+                            () => "a settled state: empty obstacle batch " + lastObstacleZero + ", setpoint " +
+                                LastSetpoint());
+                        // Random phase against the 200 ms depth gate and the 33 ms UI timer.
+                        long phase = Stopwatch.GetTimestamp() + random.Next(400) * Stopwatch.Frequency / 1000;
+                        PumpUntil(() => Stopwatch.GetTimestamp() >= phase, 1, () => "the step phase");
+                        Interlocked.Exchange(ref camera.FirstPoleTicks, 0); camera.Pole = true;
+                        PumpUntil(() => Interlocked.Read(ref camera.FirstPoleTicks) != 0, 1, () => "the first pole frame");
+                        step = new LatencyStep { Start = Interlocked.Read(ref camera.FirstPoleTicks) };
+                        PumpUntil(() => following ? step.SetpointWire != 0 : step.ObstacleWire != 0, 5, () => "step " +
+                            index + (following ? ": setpoint changed " + (step.SetpointWire != 0) + " (" +
+                            LastSetpoint() + "); " + follow.Status : ": obstacle point sent " + (step.ObstacleWire != 0)) +
+                            "; " + GetField<string>(player, "_depthRefusal"));
+                        steps.Add(step); step = null;
+                        Interlocked.Exchange(ref camera.FirstClearTicks, 0); camera.Pole = false;
+                        PumpUntil(() => Interlocked.Read(ref camera.FirstClearTicks) != 0, 1,
+                            () => "a frame without the pole");
+                    }
+                }
+                // Obstacle messages decoded after the planner started (less the grace), and the first one after it
+                // stopped, in ms from the stop.
+                int Withheld(long started, long stopped) => obstacles.Count(message => message.Ticks > started +
+                    LatencyWithheldGraceMs / 1000 * Stopwatch.Frequency && message.Ticks <= stopped);
+                double Resumed(long stopped)
+                {
+                    PumpUntil(() => lastObstacleTicks > stopped, LatencyResumeLimitMs / 1000 * 4,
+                        () => "an obstacle batch after the stop");
+                    return (obstacles.First(message => message.Ticks > stopped).Ticks - stopped) * 1000.0 /
+                        Stopwatch.Frequency;
+                }
+
                 var box = new RectangleF(300, 220, 40, 40);
                 PumpUntil(() => player.SelectRegion(box), 5, () => "a selection: " + player.TrackingStatus);
                 PumpUntil(() => player.StartTracking(), 5, () => "gimbal tracking: " + player.TrackingStatus);
@@ -229,7 +284,9 @@ internal static partial class VideoLifetimeTests
                 PumpUntil(() => GetField<double>(player, "_scanSeconds") <= FollowPreflight.MaximumDepthScanSeconds, 10,
                     () => "a measured depth scan rate that fly follow accepts: " +
                         GetField<double>(player, "_scanSeconds") + " s");
+                if (!fault) { Steps(false); }
                 typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
+                long followStarted = Stopwatch.GetTimestamp();
                 Check(follow.Active, "Fly follow did not start: " + follow.Status + "; " + player.TrackingStatus);
                 PumpUntil(() =>
                 {
@@ -249,6 +306,11 @@ internal static partial class VideoLifetimeTests
                     long faulted = Stopwatch.GetTimestamp();
                     PumpUntil(() => !follow.Active, 3, () => "fly follow to stop after the fault: " + follow.Status);
                     long stopped = Stopwatch.GetTimestamp();
+                    Check(Withheld(followStarted, stopped) == 0, "Obstacle messages reached the wire during fly " +
+                        "follow: " + Withheld(followStarted, stopped));
+                    double resumed = Resumed(stopped);
+                    Check(resumed <= LatencyResumeLimitMs, "The points did not go out again within one scan after " +
+                        "the fault: " + resumed.ToString("F0") + " ms");
                     var shown = player.DisplayedVideoFrame;
                     PumpUntil(() => lastObstacleTicks > stopped && probe.Applied.Values.Any(applied => applied > stopped) &&
                         !ReferenceEquals(player.DisplayedVideoFrame, shown), 3, () => "video, depth and obstacle " +
@@ -264,46 +326,36 @@ internal static partial class VideoLifetimeTests
                     return;
                 }
 
-                var steps = new List<LatencyStep>();
-                var random = new Random(20261210);
-                for (int index = 0; index < LatencySteps; index++)
-                {
-                    // Known state: no pole in the frames or the depth lane, an empty map, the follow setpoint back.
-                    if (index > 0)
-                    {
-                        long removed = Interlocked.Read(ref camera.FirstClearTicks);
-                        PumpUntil(() => probe.Applied.Keys.Count(key => camera.Pulled.TryGetValue(key, out var frame) &&
-                            frame.Enqueued >= removed) >= 2, 3, () => "two depth samples without the pole");
-                    }
-                    map.Clear(); clearTicks = Stopwatch.GetTimestamp();
-                    PumpUntil(() => lastObstacleZero && lastObstacleTicks > clearTicks &&
-                        SetpointsSteady(3, clearTicks) &&
-                        map.Obstacles(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency).Count == 0, 5,
-                        () => "a settled state: empty obstacle batch " + lastObstacleZero + ", setpoint " +
-                            LastSetpoint() + "; " + follow.Status + "; " + GetField<string>(player, "_depthRefusal"));
-                    // Random phase against the 200 ms depth gate and the 33 ms UI timer.
-                    long phase = Stopwatch.GetTimestamp() + random.Next(400) * Stopwatch.Frequency / 1000;
-                    PumpUntil(() => Stopwatch.GetTimestamp() >= phase, 1, () => "the step phase");
-                    Interlocked.Exchange(ref camera.FirstPoleTicks, 0); camera.Pole = true;
-                    PumpUntil(() => Interlocked.Read(ref camera.FirstPoleTicks) != 0, 1, () => "the first pole frame");
-                    step = new LatencyStep { Start = Interlocked.Read(ref camera.FirstPoleTicks) };
-                    PumpUntil(() => step.ObstacleWire != 0 && step.SetpointWire != 0, 5, () => "step " + index +
-                        ": obstacle point sent " + (step.ObstacleWire != 0) + ", setpoint changed " +
-                        (step.SetpointWire != 0) + " (" + LastSetpoint() + "); " + follow.Status + "; " +
-                        GetField<string>(player, "_depthRefusal"));
-                    steps.Add(step); step = null;
-                    Interlocked.Exchange(ref camera.FirstClearTicks, 0); camera.Pole = false;
-                    PumpUntil(() => Interlocked.Read(ref camera.FirstClearTicks) != 0, 1,
-                        () => "a frame without the pole");
-                }
+                Steps(true);
                 Check(follow.Active && player.IsTracking, "Fly follow or tracking ended: " + follow.Status);
                 long finished = Stopwatch.GetTimestamp();
                 CaptureTimeGates(player, follow, lastDepth, PumpUntil);
+                // Operator stop: one batch of the remembered points within one scan; none reached the wire before.
+                typeof(EmbeddedVideoPlayer).GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" });
+                long followStopped = Stopwatch.GetTimestamp();
+                int duringFollow = Withheld(followStarted, followStopped);
+                double followResume = Resumed(followStopped);
+                // Fly to here 30 m north: no points while it flies or holds, one batch at once after its stop.
+                player.StopTracking();
+                PumpUntil(() => player.GoToRefusal() == null, 3, () => "fly to here ready: " + player.GoToRefusal());
+                string goTo = player.StartGoTo(45 + 30 / 111132.0, 0);
+                Check(goTo == null, "Fly to here did not start: " + goTo);
+                long goToStarted = Stopwatch.GetTimestamp();
+                PumpUntil(() => Stopwatch.GetTimestamp() - goToStarted > Stopwatch.Frequency, 2, () => "1 s of go-to");
+                var goToController = GetField<PlannedGoToController>(player, "_goTo");
+                Check(goToController.Active, "Fly to here ended early: " + goToController.Status);
+                typeof(EmbeddedVideoPlayer).GetMethod("StopGoTo", Private).Invoke(player, new object[] { "test" });
+                long goToStopped = Stopwatch.GetTimestamp();
+                int duringGoTo = Withheld(goToStarted, goToStopped);
+                double goToResume = Resumed(goToStopped);
                 var transfer = Task.Run(PixelRoundTrips);
                 PumpUntil(() => transfer.IsCompleted, 30, () => "the pixel round trips");
                 probe.Stop(); camera.Stop();
                 string report = LatencyReport(steps, camera, probe, measured, finished, clock.Elapsed) +
                     WireRates(setpoints.Select(value => value.Ticks), obstacles, measured, finished) +
+                    "Planner authority: obstacle messages during fly follow " + duringFollow + ", during fly to here " +
+                    duringGoTo + "; first batch after the stop " + followResume.ToString("F1") + " ms (fly follow), " +
+                    goToResume.ToString("F1") + " ms (fly to here); limit " + LatencyResumeLimitMs + " ms\n" +
                     "Obstacle memory: " + map.Scans + " scans since the last Clear, " + map.TurningScans + " turning\n" +
                     transfer.GetAwaiter().GetResult();
                 Console.Write(report);
@@ -318,6 +370,11 @@ internal static partial class VideoLifetimeTests
                     Percentile(point, .95).ToString("F1") + " ms (limit " + LatencyPointLimitMs + "), to the changed " +
                     "setpoint " + Percentile(command, .95).ToString("F1") + " ms (limit " + LatencySetpointLimitMs +
                     "). The report above has the stages.");
+                Check(duringFollow == 0 && duringGoTo == 0, "Obstacle messages reached the wire while NOMAD's planner " +
+                    "commanded: " + duringFollow + " during fly follow, " + duringGoTo + " during fly to here");
+                Check(followResume <= LatencyResumeLimitMs && goToResume <= LatencyResumeLimitMs, "The points did not " +
+                    "go out again within one scan: " + followResume.ToString("F0") + " ms after fly follow, " +
+                    goToResume.ToString("F0") + " ms after fly to here");
             }
         }
         finally { probe?.Stop(); camera.Stop(); }
@@ -572,7 +629,8 @@ internal static partial class VideoLifetimeTests
         long ConfirmFrame(LatencyStep s) => s.ConfirmSample != null &&
             camera.Pulled.TryGetValue(s.ConfirmSample.ReceivedTicks, out var frame) ? frame.Enqueued : 0;
         // Batch time_boot_ms minus the confirming tick's send time (both Stopwatch milliseconds of this process).
-        int BatchOffset(LatencyStep s) => (int)(s.ObstacleBatch - (uint)(s.ConfirmSend * 1000 / Stopwatch.Frequency));
+        double BatchOffset(LatencyStep s) => s.ObstacleWire == 0 ? double.NaN :
+            (int)(s.ObstacleBatch - (uint)(s.ConfirmSend * 1000 / Stopwatch.Frequency));
         var text = new StringBuilder();
         void Line(string name, IEnumerable<double> values) => text.AppendLine("  " + name.PadRight(52) + Stats(values));
 
@@ -588,8 +646,8 @@ internal static partial class VideoLifetimeTests
             "Windows timer resolution.");
         text.AppendLine();
         text.AppendLine("Step response from t0 (ms):");
-        Line("t0 -> first OBSTACLE_DISTANCE_3D point at the pole", steps.Select(s => Since(s.Start, s.ObstacleWire)));
-        Line("t0 -> first changed SET_POSITION_TARGET_LOCAL_NED", steps.Select(s => Since(s.Start, s.SetpointWire)));
+        Line("t0 -> first OBSTACLE_DISTANCE_3D point (fly follow off)", steps.Select(s => Since(s.Start, s.ObstacleWire)));
+        Line("t0 -> first changed setpoint (fly follow on)", steps.Select(s => Since(s.Start, s.SetpointWire)));
         text.AppendLine("Step stages from t0 (ms):");
         Line("first pole frame pulled", steps.Select(s => Since(s.Start, FirstPole(pulls, s.Start))));
         Line("first pole depth result published (_pendingDepth)", steps.Select(s =>
@@ -635,13 +693,15 @@ internal static partial class VideoLifetimeTests
         // integration runs between them); any other tick sends 30 ms or more away.
         var exact = steps.Where(s => ConfirmFrame(s) != 0 && BatchOffset(s) >= 0 && BatchOffset(s) <= 15).ToList();
         Line("obstacle point", exact.Select(s => Ms(s.ObstacleWire - ConfirmFrame(s))));
-        Line("changed setpoint (tracking frame is newer)", exact.Select(s => Ms(s.SetpointWire - ConfirmFrame(s))));
-        text.AppendLine("  attributed to the confirming tick (batch 0-15 ms after its send): " + exact.Count +
-            " of " + steps.Count + "; others are left out, not guessed");
+        text.AppendLine("  attributed to the confirming tick (batch 0-15 ms after its send): " + exact.Count + " of " +
+            steps.Count(s => s.ObstacleWire != 0) + "; others are left out, not guessed");
+        Line("changed setpoint (tracking frame is newer)", steps.Where(s => s.SetpointWire != 0 && ConfirmFrame(s) != 0)
+            .Select(s => Ms(s.SetpointWire - ConfirmFrame(s))));
         text.AppendLine("Send queue (TargetFollowController.PendingSends, read every 0.1 ms):");
         text.AppendLine("  most posts queued or running: " + probe.MostSends + "; polls with a post pending: " +
             (100.0 * probe.BusyPolls / Math.Max(1, probe.Polls)).ToString("F1") + "%");
-        text.AppendLine("Follow status at the first changed setpoint: " + steps.FirstOrDefault()?.Status);
+        text.AppendLine("Follow status at the first changed setpoint: " +
+            steps.FirstOrDefault(s => s.Status != null)?.Status);
         text.AppendLine();
         text.AppendLine("step,obstacle_ms,setpoint_ms,pulled_ms,published_ms,applied_ms,confirmed_ms," +
             "confirm_frame_ms,batch_offset_ms");

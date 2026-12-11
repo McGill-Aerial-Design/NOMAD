@@ -23,8 +23,9 @@ namespace NOMAD.MissionPlanner
     }
 
     // NOMAD-owned target follow for ArduCopter. The operator arms and selects GUIDED in Mission Planner;
-    // NOMAD only streams velocity setpoints while every interlock holds. ArduPilot's simple avoidance acts on
-    // those setpoints with the proximity data sent below, and its guided timeout stops the aircraft if they cease.
+    // NOMAD only streams velocity setpoints while every interlock holds. NOMAD's planner and stop rule avoid mapped
+    // obstacles; ArduPilot gets no NOMAD obstacle points meanwhile, and its guided timeout stops the aircraft if the
+    // setpoints cease.
     internal sealed class TargetFollowController
     {
         private const uint CopterGuided = 4;
@@ -249,7 +250,7 @@ namespace NOMAD.MissionPlanner
                 " m/s" + (range < StandoffMeters ? " (closer than standoff; no backward flight)" : "") + steering;
         }
 
-        // Obstacle points and setpoints go to ArduPilot (proximity expires after 0.5 s) through one LatestSender.
+        // Obstacle points and setpoints go to ArduPilot through one LatestSender.
         // Posts queued or running there, for the latency report.
         internal int PendingSends => _output.Pending;
         private readonly LatestSender _output = new LatestSender();
@@ -265,8 +266,9 @@ namespace NOMAD.MissionPlanner
         // Level (forward, right) obstacle points as one OBSTACLE_DISTANCE_3D batch in body FRD at the aircraft's
         // height. The batch shares time_boot_ms: ArduPilot rebuilds its proximity boundary when the next batch
         // arrives. No points is one zero point, which ArduPilot discards but still counts as data, so proximity stays
-        // healthy and the aircraft can arm.
-        internal void SendObstacles(OutputController.NativeTarget target, List<float[]> points, BodyAttitude attitude)
+        // healthy and the aircraft can arm. withheld (any thread): while true, the batch writes nothing more.
+        internal void SendObstacles(OutputController.NativeTarget target, List<float[]> points, BodyAttitude attitude,
+            Func<bool> withheld)
         {
             if (target == null || !target.IsCurrent || points == null || (points.Count > 0 && attitude == null))
             { return; }
@@ -279,7 +281,7 @@ namespace NOMAD.MissionPlanner
                 min_distance = (float)DepthObstacles.MinimumRangeMeters,
                 max_distance = (float)DepthObstacles.MaximumRangeMeters, obstacle_id = ushort.MaxValue,
                 sensor_type = (byte)MAVLink.MAV_DISTANCE_SENSOR.UNKNOWN, frame = (byte)MAVLink.MAV_FRAME.BODY_FRD,
-            }).Select(message => (Func<bool>)(() => Write(target, message))).ToArray());
+            }).Select(message => (Func<bool>)(() => !withheld() && Write(target, message))).ToArray());
         }
 
         // Forgets the setpoints and velocity reports of an earlier command (fly follow or fly to here).
