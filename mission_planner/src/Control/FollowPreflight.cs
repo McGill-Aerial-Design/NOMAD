@@ -27,6 +27,8 @@ namespace NOMAD.MissionPlanner
         internal bool? Tracking { get; set; }
         internal bool? Calibrated { get; set; }
         internal bool? DepthOn { get; set; }
+        // Measured seconds between depth frames; null before two frames. Read only while DepthOn is true.
+        internal double? DepthScanSeconds { get; set; }
         internal bool Connected { get; set; }
         internal bool? ArduCopter { get; set; }
         internal bool? Armed { get; set; }
@@ -42,6 +44,9 @@ namespace NOMAD.MissionPlanner
     {
         internal const uint CopterGuided = 4;
         internal const double MinimumGuidedTimeout = .1, MaximumGuidedTimeout = 30;
+        // The slowest depth that the planner bench passes for in-envelope aircraft (docs/video.md). CPU depth (one
+        // frame every 0.6-0.7 s) fails this; the GPU modes scan every 0.03-0.2 s.
+        internal const double MaximumDepthScanSeconds = .25;
 
         internal static List<PreflightItem> Check(FollowPreflightInput input)
         {
@@ -61,6 +66,7 @@ namespace NOMAD.MissionPlanner
                 items.Add(Flag("Depth", input.DepthOn.Value, "on", "off", "on",
                     "Fly follow needs Depth on, so ArduPilot can avoid obstacles."));
             }
+            if (input.DepthOn == true) { items.Add(DepthScan(input.DepthScanSeconds)); }
             bool heartbeat = input.Connected && input.ArduCopter.HasValue;
             items.Add(new PreflightItem("Aircraft link", !input.Connected ? "no writable connection" :
                 heartbeat ? "fresh heartbeat" : "no fresh heartbeat", "fresh heartbeat",
@@ -92,6 +98,23 @@ namespace NOMAD.MissionPlanner
         // The fix of the first item that does not pass; null when all pass.
         internal static string Refusal(IEnumerable<PreflightItem> items) =>
             items.FirstOrDefault(item => item.State != PreflightState.Pass)?.Fix;
+
+        private static PreflightItem DepthScan(double? seconds)
+        {
+            string required = "every " + MaximumDepthScanSeconds.ToString("0.00", CultureInfo.InvariantCulture) +
+                " s or less";
+            if (!seconds.HasValue || double.IsNaN(seconds.Value))
+            {
+                return new PreflightItem("Depth scan rate", "no depth frames yet", required, PreflightState.Unknown,
+                    "Wait for Depth to give a depth scan.");
+            }
+            string every = seconds.Value.ToString("0.00", CultureInfo.InvariantCulture);
+            return new PreflightItem("Depth scan rate", "every " + every + " s", required,
+                seconds.Value <= MaximumDepthScanSeconds ? PreflightState.Pass : PreflightState.Fail,
+                "Fly follow needs a depth scan every " + MaximumDepthScanSeconds.ToString("0.00",
+                CultureInfo.InvariantCulture) + " s or less. Depth scans every " + every + " s: CPU depth is too " +
+                "slow. Use a computer with an NVIDIA GPU.");
+        }
 
         private static PreflightItem Flag(string name, bool pass, string yes, string no, string required, string fix) =>
             new PreflightItem(name, pass ? yes : no, required, pass ? PreflightState.Pass : PreflightState.Fail, fix);

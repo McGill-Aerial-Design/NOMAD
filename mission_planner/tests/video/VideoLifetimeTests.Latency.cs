@@ -37,16 +37,20 @@ internal static partial class VideoLifetimeTests
     }
 
     // fault: instead of the latency steps, break the fly follow update and check what goes on.
-    private static void ObstaclePipelineLatency(bool fault)
+    // depthMs: each fixture depth frame takes this long in the worker, as the CPU model does (0.6-0.7 s).
+    private static void ObstaclePipelineLatency(bool fault, int depthMs = 0)
     {
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-latency-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         // An earlier case can leave a production worker running; depth must run in the fixture worker.
         MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the latency fixture");
         MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
-        try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(fault); }
+        // The worker reads its environment when it starts.
+        Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", depthMs > 0 ? depthMs.ToString() : null);
+        try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(fault, depthMs); }
         finally
         {
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
             try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "latency fixture worker exit"); }
             finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
             MediaWorkerHost.RequestStart();
@@ -54,7 +58,7 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    private static void MeasureObstacleLatency(bool fault)
+    private static void MeasureObstacleLatency(bool fault, int depthMs)
     {
         var clock = Stopwatch.StartNew();
         var size = new Size(LatencyWidth, LatencyHeight);
@@ -100,6 +104,7 @@ internal static partial class VideoLifetimeTests
 
                 long lastPose = 0, clearTicks = 0, lastObstacleTicks = 0;
                 bool lastObstacleZero = false;
+                int emptyAfterPole = 0;
                 var setpoints = new List<(long Ticks, float North, float East)>();
                 var obstacles = new List<(long Ticks, uint Batch, int Bytes)>();
                 (float North, float East) baseline = (float.NaN, float.NaN);
@@ -128,6 +133,7 @@ internal static partial class VideoLifetimeTests
                         if (message.Obstacle)
                         {
                             lastObstacleTicks = message.Ticks; lastObstacleZero = message.X == 0 && message.Y == 0;
+                            if (lastObstacleZero && step != null && step.ObstacleWire != 0) { emptyAfterPole++; }
                             obstacles.Add((message.Ticks, message.Batch, message.Bytes));
                             bool pole = message.X > 10 && message.X < 30 && Math.Abs(message.Y) < 3;
                             if (step != null && step.ObstacleWire == 0 && pole && message.Ticks > step.Start)
@@ -180,7 +186,8 @@ internal static partial class VideoLifetimeTests
                 // Depth runs only in the media child; this in-process camera stands in for its pipeline.
                 session.GetType().GetField("_isolated", Private).SetValue(session, true);
                 typeof(EmbeddedVideoPlayer).GetMethod("EnableDepth", Private).Invoke(player, new object[] { true });
-                PumpUntil(() => GetField<DepthObstacleScan>(player, "_lastScan") != null, 60, () => "a depth scan: " +
+                PumpUntil(() => GetField<DepthObstacleScan>(player, "_lastScan") != null, depthMs > 0 ? 15 : 60,
+                    () => "a depth scan: " +
                     session.DepthStatus + "; " + GetField<string>(player, "_depthRefusal"));
                 Check(session.DepthStatus == "Depth: fixture", "Depth did not run in the fixture worker: " +
                     session.DepthStatus);
@@ -188,6 +195,31 @@ internal static partial class VideoLifetimeTests
                 var box = new RectangleF(300, 220, 40, 40);
                 PumpUntil(() => player.SelectRegion(box), 5, () => "a selection: " + player.TrackingStatus);
                 PumpUntil(() => player.StartTracking(), 5, () => "gimbal tracking: " + player.TrackingStatus);
+                if (depthMs > 0)
+                {
+                    // Slow (CPU) depth: each scan reaches the obstacle memory and ArduPilot, the status says how often
+                    // NOMAD scans, and fly follow refuses to start at that rate.
+                    // The median of 5 intervals: the first frame after loading can be seconds older.
+                    PumpUntil(() => GetField<double>(player, "_scanSeconds") < 2, 8, () => "a scan interval: " +
+                        GetField<double>(player, "_scanSeconds") + " s");
+                    double interval = GetField<double>(player, "_scanSeconds");
+                    Check(interval >= depthMs / 1000.0 - .05, "The scan interval is too short: " + interval + " s");
+                    step = new LatencyStep { Start = Stopwatch.GetTimestamp() };
+                    camera.Pole = true;
+                    PumpUntil(() => step.ObstacleWire != 0, 10, () => "a confirmed pole point on the wire at " + depthMs +
+                        " ms a depth frame; " + GetField<string>(player, "_depthRefusal"));
+                    long confirmed = step.ObstacleWire;
+                    PumpUntil(() => Stopwatch.GetTimestamp() - confirmed > 2 * Stopwatch.Frequency, 3, () => "2 s");
+                    Check(emptyAfterPole == 0, emptyAfterPole + " empty obstacle batches followed the confirmed pole: a " +
+                        "late depth frame must not send its stale pose as no pose");
+                    typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
+                    Check(!follow.Active && player.TrackingStatus.Contains("depth scan"),
+                        "Fly follow started on slow depth: " + follow.Status + "; " + player.TrackingStatus);
+                    Console.WriteLine("  slow depth: one scan every " + interval.ToString("F2") + " s; pole on the " +
+                        "wire after " + ((confirmed - step.Start) * 1000.0 / Stopwatch.Frequency).ToString("F0") +
+                        " ms; fly follow: " + player.TrackingStatus);
+                    return;
+                }
                 typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
                 Check(follow.Active, "Fly follow did not start: " + follow.Status + "; " + player.TrackingStatus);
                 PumpUntil(() =>
@@ -307,7 +339,8 @@ internal static partial class VideoLifetimeTests
     }
 
     // Depth, map and follow ages count from capture: receipt less the profile's camera delay. With 250 ms, the scan
-    // time is 250 ms before receipt; with 600 ms, every depth frame is older than 0.5 s, and fly follow holds.
+    // time is 250 ms before receipt; with 600 ms, a frame still scans; with 2100 ms, every depth frame is older than
+    // 2 s, and fly follow holds.
     private static void CaptureTimeGates(EmbeddedVideoPlayer player, TargetFollowController follow, FieldInfo lastDepth,
         Action<Func<bool>, double, Func<string>> pumpUntil)
     {
@@ -324,11 +357,20 @@ internal static partial class VideoLifetimeTests
             Check(GetField<string>(player, "_depthRefusal") == null && Math.Abs(follow.ObstacleTicks - expected) <= 1,
                 "The scan time must be the receipt less the 250 ms camera delay: off by " +
                 (follow.ObstacleTicks - expected) + " ticks; " + GetField<string>(player, "_depthRefusal"));
+            // A frame captured 0.6 s ago still scans with its own pose (CPU depth frames are that old).
             input.CameraDelayEstimateMs = 600;
             before = Applied();
             pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a depth frame with a 600 ms camera delay");
+            before = Applied();
+            pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a second 600 ms depth frame");
+            Check(GetField<string>(player, "_depthRefusal") == null,
+                "A frame captured 0.6 s ago was not scanned: " + GetField<string>(player, "_depthRefusal"));
+            // Older than DepthAliveSeconds (2 s): no scan, and fly follow holds.
+            input.CameraDelayEstimateMs = 2100;
+            before = Applied();
+            pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a depth frame with a 2100 ms camera delay");
             Check(GetField<string>(player, "_depthRefusal") == "depth frame is stale",
-                "A frame captured more than 0.5 s ago was scanned: " + GetField<string>(player, "_depthRefusal"));
+                "A frame captured more than 2 s ago was scanned: " + GetField<string>(player, "_depthRefusal"));
             pumpUntil(() => follow.Status.StartsWith("Follow holding: no fresh obstacle scan (depth frame is stale)",
                 StringComparison.Ordinal), 2, () => "fly follow to hold without a fresh scan: " + follow.Status);
         }
@@ -638,8 +680,8 @@ internal static partial class VideoLifetimeTests
         text.AppendLine("  camera exposure, encoding, link, decoding: the profile's CameraDelayEstimateMs; not measured");
         Row("real depth model per scan in place of the fixture", 26.2, "  DirectML, 1920x1080 with IPC, p50; p95 " +
             "29.2 (\"native tracking latency under depth load\", 2026-12-11, RTX 3060 Laptop GPU)");
-        Row("CPU depth model per scan", 616, "  1280x720 (vision gate, 2026-12-11): over the 0.5 s stale gate, so " +
-            "no CPU scan reaches the map");
+        Row("CPU depth model per scan", 616, "  1280x720 (vision gate, 2026-12-11): CPU scans reach the map, but " +
+            "fly follow refuses that rate (case \"slow depth:\")");
         text.AppendLine("  ArduPilot's response to the point or the setpoint: not measured");
         Row("one unconfirmed scan (first pole result applied)", P50(single), "  p95 " +
             Percentile(single, .95).ToString("F1") + "; not used: it needs a measured false-hit rate");

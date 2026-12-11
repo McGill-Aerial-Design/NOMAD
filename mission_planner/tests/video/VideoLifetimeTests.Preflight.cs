@@ -8,7 +8,8 @@ internal static partial class VideoLifetimeTests
 {
     private static FollowPreflightInput ReadyPreflight() => new FollowPreflightInput
     {
-        Tracking = true, Calibrated = true, DepthOn = true, Connected = true, ArduCopter = true, Armed = true,
+        Tracking = true, Calibrated = true, DepthOn = true, DepthScanSeconds = .1, Connected = true, ArduCopter = true,
+        Armed = true,
         Mode = FollowPreflight.CopterGuided, ProximityType = 2, AvoidEnable = 3, GuidedTimeout = .5,
     };
 
@@ -40,12 +41,20 @@ internal static partial class VideoLifetimeTests
     private static void FollowPreflightItems()
     {
         var ready = FollowPreflight.Check(ReadyPreflight());
-        Check(ready.Count == 10 && ready.All(row => row.State == PreflightState.Pass) &&
-            FollowPreflight.Refusal(ready) == null, "A ready aircraft must pass all ten items: " +
+        Check(ready.Count == 11 && ready.All(row => row.State == PreflightState.Pass) &&
+            FollowPreflight.Refusal(ready) == null, "A ready aircraft must pass all eleven items: " +
             string.Join("; ", ready.Select(row => row.Name + " " + row.State)));
         ExpectPreflight(input => input.Tracking = false, "Gimbal tracking", PreflightState.Fail);
         ExpectPreflight(input => input.Calibrated = false, "Camera calibration", PreflightState.Fail);
         ExpectPreflight(input => input.DepthOn = false, "Depth", PreflightState.Fail);
+        // CPU depth (one frame every 0.65 s) is refused; the slowest benched rate passes; no rate yet waits.
+        foreach (var (seconds, state) in new[] { ((double?)FollowPreflight.MaximumDepthScanSeconds, PreflightState.Pass),
+            (FollowPreflight.MaximumDepthScanSeconds + .01, PreflightState.Fail), (.65, PreflightState.Fail),
+            (null, PreflightState.Unknown), (double.NaN, PreflightState.Unknown) })
+        { ExpectPreflight(input => input.DepthScanSeconds = seconds, "Depth scan rate", state); }
+        Check(PreflightRow(new FollowPreflightInput { DepthOn = false, DepthScanSeconds = 9 }, "Depth") != null &&
+            FollowPreflight.Check(new FollowPreflightInput { DepthOn = false, DepthScanSeconds = 9 })
+            .All(row => row.Name != "Depth scan rate"), "Depth off must not add a scan rate row");
         ExpectPreflight(input => input.Connected = false, "Aircraft link", PreflightState.Fail);
         ExpectPreflight(input => input.ArduCopter = null, "Aircraft link", PreflightState.Fail);
         foreach (string name in new[] { "Vehicle", "Armed", "Flight mode" })

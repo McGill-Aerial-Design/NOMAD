@@ -58,6 +58,8 @@ internal static partial class VideoLifetimeTests
             Run("obstacle pipeline latency", () => ObstaclePipelineLatency(false));
             Run("fly follow fault stops fly follow only; video, depth and obstacle output go on",
                 () => ObstaclePipelineLatency(true));
+            Run("slow depth: CPU-rate scans reach the map and ArduPilot; fly follow refuses",
+                () => ObstaclePipelineLatency(false, 650));
             Run("native RTSP discovery preserves normal OPTIONS", () => NativeRtspDiscovery(false));
             Run("native RTSP discovery tolerates receivers that reset OPTIONS", () => NativeRtspDiscovery(true));
             Run("native media transport and opt-in isolated GPU pipeline", NativeMediaTransport);
@@ -113,6 +115,7 @@ internal static partial class VideoLifetimeTests
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);
             Run("path planner forest benchmark", PathPlannerBenchmark);
             Run("path planner on ArduCopter SITL", PathPlannerSitl);
+            Run("path planner at slow depth scan rates (report)", PathPlannerAtSlowDepth);
             Run("heading ring cardinal directions and native yaw frames", HeadingReportedFrames);
             Run("servo mount pose stays continuous through nadir", ServoPoseThroughNadir);
             Run("gimbal demand holds only after the gimbal can reach it", DemandFollowerTiming);

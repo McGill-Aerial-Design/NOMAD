@@ -350,11 +350,11 @@ namespace NOMAD.MissionPlanner
         // The fly follow preflight from this aircraft's heartbeat and parameters (read-only), plus the video states
         // when given. The stop rule needs GUID_TIMEOUT: how long ArduCopter flies a setpoint when no other comes.
         internal static List<PreflightItem> Preflight(OutputController.NativeTarget target, bool? tracking = null,
-            bool? calibrated = null, bool? depthOn = null)
+            bool? calibrated = null, bool? depthOn = null, double? depthScanSeconds = null)
         {
             var input = new FollowPreflightInput
             {
-                Tracking = tracking, Calibrated = calibrated, DepthOn = depthOn,
+                Tracking = tracking, Calibrated = calibrated, DepthOn = depthOn, DepthScanSeconds = depthScanSeconds,
                 Connected = target != null && target.IsCurrent,
             };
             if (!input.Connected) { return FollowPreflight.Check(input); }

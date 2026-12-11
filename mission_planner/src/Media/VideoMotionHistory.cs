@@ -25,7 +25,8 @@ namespace NOMAD.MissionPlanner
 
     internal sealed class VideoMotionSnapshot
     {
-        private readonly Func<bool> _isCurrent;
+        // Same link and aircraft, and the frame received less than the given seconds ago.
+        private readonly Func<double, bool> _isCurrent;
         // Camera pose at the frame time, for placing anything in the world: the reported gimbal attitude when
         // available, else the latest submitted request. A demand (servo report or request) counts only once the
         // gimbal has had time to reach it; null while it may still be moving.
@@ -43,8 +44,10 @@ namespace NOMAD.MissionPlanner
         // Aircraft position and heading at the frame time; null without HOME, position or ATTITUDE.
         internal AircraftFix Aircraft { get; }
         internal object Epoch { get; }
-        internal bool IsCurrent => _isCurrent?.Invoke() == true;
-        internal VideoMotionSnapshot(object epoch, VideoHeadingEstimate heading, Func<bool> isCurrent,
+        internal bool IsCurrent => IsCurrentWithin(.5);
+        // The pose stays that of the frame time; a depth frame applied late keeps it (see ApplyDepth).
+        internal bool IsCurrentWithin(double seconds) => _isCurrent?.Invoke(seconds) == true;
+        internal VideoMotionSnapshot(object epoch, VideoHeadingEstimate heading, Func<double, bool> isCurrent,
             GroundCameraEstimate camera = null, string cameraGap = null, BodyAttitude body = null,
             GroundCameraEstimate orientation = null, AircraftFix aircraft = null, bool armed = false)
         {
@@ -141,10 +144,10 @@ namespace NOMAD.MissionPlanner
             string gap = camera == null ? _gap : null;
             var epoch = _epoch; var target = _target; var mav = _mav;
             return new VideoMotionSnapshot(epoch, GetHeading(frameReceivedTicks, delayMilliseconds),
-                () => ReferenceEquals(epoch, _epoch) && target?.IsCurrent == true &&
+                seconds => ReferenceEquals(epoch, _epoch) && target?.IsCurrent == true &&
                     ReferenceEquals(target.Connection.MAV, mav) &&
                     Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) >= 0 &&
-                    Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) < .5, camera, gap,
+                    Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) < seconds, camera, gap,
                 Body(frameReceivedTicks, delayMilliseconds), Orientation(frameReceivedTicks, delayMilliseconds),
                 Aircraft(frameReceivedTicks, delayMilliseconds), _armed);
         }

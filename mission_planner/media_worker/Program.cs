@@ -177,7 +177,7 @@ namespace NOMAD.MissionPlanner
             private AirframeSegmenter _airframe;
             private bool _gpu, _fixtureDetector, _fixtureTracker, _fixtureDepth;
             private string _fixtureModel, _kind;
-            private int _fixturePeriod = 33;
+            private int _fixturePeriod = 33, _fixtureDepthMs;
             internal string LastOperation;
             private Bitmap _pending;
             private long _ticks;
@@ -306,7 +306,12 @@ namespace NOMAD.MissionPlanner
                         break;
                     case "depth":
                         Begin(120000);
-                        if (_fixture) { _fixtureDepth = true; reply.Text = "fixture"; break; }
+                        if (_fixture)
+                        {
+                            // NOMAD_FIXTURE_DEPTH_MS: each fixture estimate takes this long, as the CPU model does.
+                            int.TryParse(Environment.GetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS"), out _fixtureDepthMs);
+                            _fixtureDepth = true; reply.Text = "fixture"; break;
+                        }
                         _depth = MonocularDepth.Create(new Size(request.Width, request.Height), token);
                         reply.Text = _depth.Identity;
                         break;
@@ -324,6 +329,7 @@ namespace NOMAD.MissionPlanner
                                 bool airframe = request.Operation == "estimate-airframe";
                                 if (airframe && _airframe == null) { _airframe = AirframeSegmenter.Create(token); }
                                 Begin(2000);
+                                if (_fixtureDepth && _fixtureDepthMs > 0) { Thread.Sleep(_fixtureDepthMs); }
                                 reply.Depth = _fixtureDepth ? FixtureDepth(depthFrame) :
                                     _depth.Estimate(depthFrame, token);
                                 if (airframe)

@@ -16,7 +16,8 @@ namespace NOMAD.MissionPlanner
         private long _preflightTicks;
 
         private List<PreflightItem> FlyFollowPreflight() => TargetFollowController.Preflight(
-            OutputController.CaptureTarget(_aircraft), IsTracking, _input.TrackingCalibrated, _session.DepthEnabled);
+            OutputController.CaptureTarget(_aircraft), IsTracking, _input.TrackingCalibrated, _session.DepthEnabled,
+            double.IsNaN(_scanSeconds) ? (double?)null : _scanSeconds);
 
         private void InitializePreflight()
         {
