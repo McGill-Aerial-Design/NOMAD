@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -110,7 +113,7 @@ internal static partial class VideoLifetimeTests
                 try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "pool fixture worker exit"); }
                 finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
                 MediaWorkerHost.RequestStart();
-                Directory.Delete(directory, true);
+                DeleteFixtureDirectory(directory);
             }
         }
     }
@@ -174,7 +177,7 @@ internal static partial class VideoLifetimeTests
             try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "suspension fixture worker exit"); }
             finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
             MediaWorkerHost.RequestStart();
-            Directory.Delete(directory, true);
+            DeleteFixtureDirectory(directory);
         }
     }
 
@@ -208,7 +211,7 @@ internal static partial class VideoLifetimeTests
                 MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null;
             }
             MediaWorkerHost.RequestStart();
-            Directory.Delete(directory, true);
+            DeleteFixtureDirectory(directory);
         }
     }
 
@@ -360,7 +363,7 @@ internal static partial class VideoLifetimeTests
             MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "owned media process exit");
             MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null;
             MediaWorkerHost.RequestStart();
-            Directory.Delete(directory, true);
+            DeleteFixtureDirectory(directory);
         }
     }
 
@@ -445,10 +448,119 @@ internal static partial class VideoLifetimeTests
         {
             MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "held fixture worker exit");
             MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; MediaWorkerHost.RequestStart();
-            Directory.Delete(directory, true);
+            DeleteFixtureDirectory(directory);
         }
     }
 
+
+    // A live media worker started from the fixture directory is a product leak: it fails at once, with no retry.
+    // Any other holder of a file (a virus scanner on a CI runner) gets up to 5 s, then the error names the files left.
+    private static void DeleteFixtureDirectory(string directory)
+    {
+        var live = LiveWorkersUnder(directory);
+        Check(live.Count == 0, "A media worker still runs from the fixture directory " + directory + ": process " +
+            string.Join(", ", live));
+        var clock = Stopwatch.StartNew();
+        while (true)
+        {
+            try { Directory.Delete(directory, true); return; }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                if (clock.ElapsedMilliseconds < 5000) { Thread.Sleep(100); continue; }
+                var left = Directory.Exists(directory) ? Directory.GetFiles(directory, "*", SearchOption.AllDirectories)
+                    .Select(file => file.Substring(directory.Length).TrimStart('\\')) : Enumerable.Empty<string>();
+                throw new InvalidOperationException("The fixture directory stayed held for 5 s; files left: " +
+                    string.Join(", ", left) + ". " + error.Message, error);
+            }
+        }
+    }
+
+    // Process ids of running NOMADMediaWorker processes whose executable lies under directory (long paths compared).
+    private static List<int> LiveWorkersUnder(string directory)
+    {
+        string root = LongPath(directory).TrimEnd('\\') + "\\";
+        var live = new List<int>();
+        foreach (var process in Process.GetProcessesByName("NOMADMediaWorker"))
+        {
+            using (process)
+            {
+                IntPtr handle = OpenProcess(0x1000, false, process.Id); // PROCESS_QUERY_LIMITED_INFORMATION
+                if (handle == IntPtr.Zero) { continue; }
+                try
+                {
+                    var image = new StringBuilder(1024);
+                    int size = image.Capacity;
+                    if (GetExitCodeProcess(handle, out uint code) && code == 259 && // STILL_ACTIVE
+                        QueryFullProcessImageName(handle, 0, image, ref size) &&
+                        LongPath(image.ToString()).StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                    { live.Add(process.Id); }
+                }
+                finally { CloseHandle(handle); }
+            }
+        }
+        return live;
+    }
+
+    // A CI runner's temporary folder is an 8.3 short path (RUNNER~1); the image path of a process may not be.
+    private static string LongPath(string path)
+    {
+        var full = new StringBuilder(1024);
+        return GetLongPathName(Path.GetFullPath(path), full, full.Capacity) > 0 ? full.ToString() : Path.GetFullPath(path);
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(int access, bool inherit, int id);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern int GetLongPathName(string path, StringBuilder full, int size);
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    // The delete helper itself: it waits for a file that another program holds without delete sharing, and it
+    // fails at once, without a retry, while a worker from the directory still runs.
+    private static void FixtureDirectoryCleanup()
+    {
+        string held = Path.Combine(Path.GetTempPath(), "NOMAD-media-held-file-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(held);
+        string file = Path.Combine(held, "NOMADMediaWorker.exe");
+        File.WriteAllBytes(file, new byte[16]);
+        var holder = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var release = Task.Delay(1000).ContinueWith(_ => holder.Dispose());
+        var clock = Stopwatch.StartNew();
+        try { DeleteFixtureDirectory(held); }
+        finally { Wait(release, "held file release"); }
+        Check(clock.ElapsedMilliseconds >= 900 && !Directory.Exists(held),
+            "The delete did not wait for a held file: " + clock.ElapsedMilliseconds + " ms");
+
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-tripwire-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+        try
+        {
+            MediaWorkerHost.RequestStart();
+            using (var detector = new MediaWorkerDetector("fixture:ok", CancellationToken.None))
+            {
+                string message = null;
+                clock.Restart();
+                try { DeleteFixtureDirectory(directory); }
+                catch (InvalidOperationException error) { message = error.Message; }
+                Check(message != null && message.StartsWith("A media worker still runs") &&
+                    message.Contains(CurrentMediaWorker().Id.ToString()) && clock.ElapsedMilliseconds < 1000 &&
+                    Directory.Exists(directory), "A live worker did not fail the delete at once: " + message +
+                    " after " + clock.ElapsedMilliseconds + " ms");
+            }
+        }
+        finally
+        {
+            try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "tripwire fixture worker exit"); }
+            finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
 
     private static void WaitMedia(Func<bool> ready, string diagnostic, int milliseconds = 7000)
     {

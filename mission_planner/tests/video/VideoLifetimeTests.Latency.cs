@@ -44,7 +44,7 @@ internal static partial class VideoLifetimeTests
             try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "latency fixture worker exit"); }
             finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
             MediaWorkerHost.RequestStart();
-            Directory.Delete(directory, true);
+            DeleteFixtureDirectory(directory);
         }
     }
 

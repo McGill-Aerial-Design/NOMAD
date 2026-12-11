@@ -40,6 +40,7 @@ internal static partial class VideoLifetimeTests
             Run("native worker startup and heartbeat survive an exhausted parent pool", MediaWorkerPoolStarvation);
             Run("native worker outlives a 3 s parent suspension", MediaWorkerSuspendedParent);
             Run("native worker shutdown retires process handles without a subsequent open", MediaWorkerShutdownHandles);
+            Run("fixture directory delete fails on a live worker and waits for a held file", FixtureDirectoryCleanup);
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
             // Uses the fixture worker; later cases start the production worker again.
