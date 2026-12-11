@@ -29,7 +29,8 @@ namespace NOMAD.MissionPlanner
         private PointF _appearanceAnchor;
         private double[] _lastColour;
         // _cameraShift: known camera rotation since _objectCentre was measured; it moves only the search prior.
-        private PointF _objectCentre, _objectMotion, _cameraShift;
+        // _objectVelocity: image motion per frame between the last two remembered views, camera turn removed.
+        private PointF _objectCentre, _objectMotion, _cameraShift, _objectVelocity;
         private bool _hasObjectCentre;
         internal int LearnedViews { get; private set; }
         internal string LastObjectDiagnostic { get; private set; }
@@ -257,7 +258,7 @@ namespace NOMAD.MissionPlanner
                 }
             }
             _following = true;
-            _objectMotion = PointF.Empty;
+            _objectMotion = PointF.Empty; _objectVelocity = PointF.Empty;
             _recoveryMatches = 0; _recoveryBounds = null;
             return GeometryResult(candidate.Value);
         }
@@ -270,8 +271,10 @@ namespace NOMAD.MissionPlanner
             if (_frames - _rememberedFrame > MaximumNearbyFrames)
             { LastObjectDiagnostic = "Nearby search expired; global identity required"; return null; }
             int size = Math.Max(8, Math.Max(_lastObjectBounds.Width, _lastObjectBounds.Height));
-            var window = new Rect((int)(_objectCentre.X + _cameraShift.X) - 3 * size,
-                (int)(_objectCentre.Y + _cameraShift.Y) - 3 * size, 6 * size, 6 * size);
+            // A target behind an occluder keeps walking: search where its last velocity and the camera turn put it.
+            int hidden = _frames - _rememberedFrame;
+            var window = new Rect((int)(_objectCentre.X + _cameraShift.X + _objectVelocity.X * hidden) - 3 * size,
+                (int)(_objectCentre.Y + _cameraShift.Y + _objectVelocity.Y * hidden) - 3 * size, 6 * size, 6 * size);
             window = Rect.Intersect(window, new Rect(0, 0, image.Width, image.Height));
             if (window.Width < size || window.Height < size) { return null; }
             var objectSize = new OpenCvSharp.Size(_lastObjectBounds.Width, _lastObjectBounds.Height);
@@ -421,6 +424,8 @@ namespace NOMAD.MissionPlanner
         {
             _objectMotion = _hasObjectCentre ? new PointF(target.Centre.X - _objectCentre.X - _cameraShift.X,
                 target.Centre.Y - _objectCentre.Y - _cameraShift.Y) : PointF.Empty;
+            int span = Math.Max(1, _frames - _rememberedFrame);
+            _objectVelocity = new PointF(_objectMotion.X / span, _objectMotion.Y / span);
             _cameraShift = PointF.Empty; _objectCentre = target.Centre; _hasObjectCentre = true; _rememberedFrame = _frames;
             _lastObjectBounds = target.Bounds; _lastObjectArea = target.Area;
             _objectAngle = target.AngleDegrees; _lastColour = target.ColourMean;

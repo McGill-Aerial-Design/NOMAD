@@ -148,6 +148,7 @@ namespace NOMAD.MissionPlanner
             _originalView?.Dispose(); _originalView = null; _workingView?.Dispose(); _workingView = null;
             _previousView?.Dispose(); _previousView = null; _proposer?.Dispose(); _proposer = null;
             _hasObjectCentre = false; _objectMotion = PointF.Empty; _cameraShift = PointF.Empty;
+            _objectVelocity = PointF.Empty;
         }
 
         public void Dispose()

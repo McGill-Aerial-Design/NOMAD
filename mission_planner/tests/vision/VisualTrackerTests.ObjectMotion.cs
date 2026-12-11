@@ -43,6 +43,49 @@ internal static partial class VisualTrackerTests
         WholeObjectCentre();
         UniformWholeObjectCentre();
         SmallTurningObject();
+        SmallObjectWalksBehindTrunk(true);
+        SmallObjectWalksBehindTrunk(false);
+    }
+
+    // The small animal speeds up to 16 px/frame and walks behind a fixed 125 px trunk. It comes out about 170 px
+    // from its last seen place, outside the nearby window around that place, and stops. It must be found again
+    // only on its own position; if it stops behind the trunk, no target is the only correct answer.
+    private static void SmallObjectWalksBehindTrunk(bool reappears)
+    {
+        Func<int, float> centre = frame =>
+        {
+            float x = 960;
+            for (int step = 1; step <= Math.Min(frame, reappears ? 21 : 15); step++) { x += Math.Min(16, 4 * step); }
+            return x;
+        };
+        using (var field = SmallObjectField())
+        using (var first = SmallObjectFrame(field, 960, 44))
+        using (var tracker = new ObjectVisualTracker())
+        {
+            tracker.Initialize(first, new RectangleF(922, 502, 76, 76), CancellationToken.None);
+            int found = 0, wrong = 0, late = 0, firstFound = 0;
+            for (int frame = 1; frame <= 30; frame++)
+            using (var image = SmallObjectFrame(field, centre(frame), 44))
+            {
+                using (var graphics = Graphics.FromImage(image))
+                { graphics.FillRectangle(Brushes.DarkSlateGray, 1120, 0, 125, 1080); }
+                var result = tracker.Update(image, CancellationToken.None);
+                if (!result.Found) { continue; }
+                if (frame >= 14) { late++; }
+                var truth = SmallObjectBounds(centre(frame), 44);
+                if (PointDistance(result.AimPoint.Value,
+                    new PointF(truth.X + truth.Width / 2, truth.Y + truth.Height / 2)) <= 8)
+                { found++; if (frame > 21 && firstFound == 0) { firstFound = frame; } }
+                else { wrong++; }
+            }
+            Console.WriteLine("Small Object behind a trunk (" + (reappears ? "comes out" : "stays hidden") + "): " +
+                found + " verified on the target, wrong=" + wrong + ", first after the trunk at frame " + firstFound +
+                "; " + tracker.LastObjectDiagnostic);
+            Check(wrong == 0 && found >= 8 && (reappears || late == 0),
+                "A target hidden behind a trunk was lost before it or verified where it is not");
+            Check(!reappears || (firstFound > 0 && firstFound <= 26),
+                "A target that came out from behind a trunk was not found where its motion put it");
+        }
     }
 
     // A distant animal-sized blob turns from side-on to head-on while moving. At this size the 48x48 comparison

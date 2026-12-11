@@ -168,7 +168,8 @@ image, which costs CPU but cannot recover detail absent from the camera.
 Recovery needs three consistent matches. The CPU tracker can search globally
 using retained appearance/features, but uniform colour alone is insufficient.
 Its short local recovery window can still accept an indistinguishable nearby decoy;
-this case is unqualified. Overlapping lookalikes can also produce merged model bounds.
+this case is unqualified. For a small object, this window moves with the last measured
+image velocity and the camera turn. It stays open for 15 frames after the last verified view. Overlapping lookalikes can also produce merged model bounds.
 A completely unseen side or full occlusion may need reselection.
 
 **Camera turn.** A calibrated input with a reported camera pose gives the camera turn between two frames.
