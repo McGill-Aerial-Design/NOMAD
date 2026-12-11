@@ -13,6 +13,7 @@ namespace NOMAD.MissionPlanner
         private Size _dragViewport, _dragImageSize;
         private long _dragGeneration;
         private VideoSurface _clickSurface;
+        private long _flyFollowHintUntil;
         private Point _clickPosition;
         private System.Windows.Threading.DispatcherTimer _clickTimer;
         private const string FlyFollowSelectionHint = "Stop fly follow to select a new target.";
@@ -63,7 +64,7 @@ namespace NOMAD.MissionPlanner
             var frame = _displayedVideoFrame;
             if (!_showControls || button != MouseButton.Left || frame?.Fresh != true ||
                 !VideoGeometry.TryImagePoint(position, frame.Image.Size, surface.Viewport, out _)) { return; }
-            if (_flightFollow?.Active == true) { SetTrackingStatus(FlyFollowSelectionHint); return; }
+            if (_flightFollow?.Active == true) { ShowFlyFollowSelectionHint(); return; }
             _clickTimer?.Stop();
             _dragSurface = surface; _dragStart = position; _dragEnd = position;
             _dragViewport = surface.Viewport; _dragImageSize = frame.Image.Size; _dragGeneration = frame.Generation;
@@ -105,10 +106,18 @@ namespace NOMAD.MissionPlanner
             surface.InvalidateVisual();
         }
 
+        // Feedback only, not the tracking status: UpdateVisionStatus drops it once fly follow stops.
+        private void ShowFlyFollowSelectionHint()
+        {
+            lock (_visionGate) { _trackingFeedback = FlyFollowSelectionHint; }
+            _flyFollowHintUntil = System.Diagnostics.Stopwatch.GetTimestamp() + 3 * System.Diagnostics.Stopwatch.Frequency;
+            UpdateVisionStatus();
+        }
+
         // The image and view of the press are still shown, and fly follow did not start meanwhile.
         private bool SelectionStillValid(VideoSurface surface)
         {
-            if (_flightFollow?.Active == true) { SetTrackingStatus(FlyFollowSelectionHint); return false; }
+            if (_flightFollow?.Active == true) { ShowFlyFollowSelectionHint(); return false; }
             var frame = _displayedVideoFrame;
             return _showControls && _dragSurface == null && frame?.Fresh == true && frame.Generation == _dragGeneration &&
                 frame.Image.Size == _dragImageSize && surface.Viewport == _dragViewport;

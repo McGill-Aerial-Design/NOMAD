@@ -493,6 +493,9 @@ namespace NOMAD.MissionPlanner
             if (SelectedRegion.HasValue && RegionReady && _latestTrackingSample?.Fresh != true)
             { DisarmTracking("Video stale"); }
             string error = _session.TrackerError ?? _session.VisionError;
+            // The fly follow selection hint shows for 3 s at most, and never after fly follow stops.
+            if (_trackingFeedback == FlyFollowSelectionHint && (_flightFollow?.Active != true ||
+                Stopwatch.GetTimestamp() > _flyFollowHintUntil)) { _trackingFeedback = null; }
             _lblVisionStatus.Text = _trackingFeedback ?? (IsTracking ? TrackingStatus.Replace(" selected region", "") :
                 _session.TrackerLoading ? "Loading tracker" : error != null ? error : WaitingForRegionInitialization ? "Selecting target" :
                 SelectedRegion.HasValue && !RegionReady ? _trackingMode + " searching" :

@@ -116,12 +116,16 @@ internal static partial class VideoLifetimeTests
                 Check(follow.Active && player.SelectedRegion.HasValue,
                     "A press during fly follow stopped it or cleared the target: " + player.TrackingStatus);
                 player.SelectionUp(surface, left, new Point(60, 60));
-                Check(follow.Active && Revision() == first && player.TrackingStatus.Contains("Stop fly follow"),
-                    "A drag during fly follow changed the target or gave no hint: " + player.TrackingStatus);
-                Check(ReferenceEquals(GetField<System.Windows.Controls.TextBlock>(player, "_lblVisionStatus").Foreground,
-                    WpfTheme.Warning) && ReferenceEquals(player.VideoControls.FlyFollowButton.Foreground, WpfTheme.Info),
+                var visionStatus = GetField<System.Windows.Controls.TextBlock>(player, "_lblVisionStatus");
+                Check(follow.Active && Revision() == first && visionStatus.Text.Contains("Stop fly follow"),
+                    "A drag during fly follow changed the target or gave no hint: " + visionStatus.Text);
+                Check(ReferenceEquals(visionStatus.Foreground, WpfTheme.Warning) &&
+                    ReferenceEquals(player.VideoControls.FlyFollowButton.Foreground, WpfTheme.Info),
                     "The hint is not in the warning colour or fly follow is not in the active colour");
                 follow.Stop("test");
+                Tick(player);
+                Check(!visionStatus.Text.Contains("Stop fly follow"), "The fly follow hint stayed after fly follow " +
+                    "stopped: " + visionStatus.Text);
 
                 void WaitDoubleClickTime()
                 {
