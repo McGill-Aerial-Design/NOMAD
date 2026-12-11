@@ -171,12 +171,14 @@ def check_params(link, params: dict) -> None:
             raise RuntimeError(f"parameter {name} is {reply.param_value if reply else 'unknown'}, not {value}")
 
 
-def takeoff(link) -> None:
+def takeoff(link, feed=None) -> None:
+    """Arm in GUIDED and climb to 10 m; feed(link) sends the proximity data, else clear sectors."""
+    feed = feed or (lambda link: obstacles(link, 0, False))
     deadline = time.monotonic() + 120
     position(link, 90)  # the EKF origin exists once local position streams
     link.set_mode("GUIDED")
     while time.monotonic() < deadline:
-        obstacles(link, 0, False)
+        feed(link)
         link.arducopter_arm()
         if link.recv_match(type="HEARTBEAT", blocking=True, timeout=1) and link.motors_armed():
             break
@@ -186,7 +188,7 @@ def takeoff(link) -> None:
         link.target_system, link.target_component, mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, 0, 10
     )
     while time.monotonic() < deadline:
-        obstacles(link, 0, False)
+        feed(link)
         if -position(link).z > 9.5:
             return
     raise RuntimeError("takeoff did not reach 9.5 m")

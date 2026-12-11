@@ -20,6 +20,9 @@ The driver flies PlannedGoToLaw (NOMAD fly to here): CMD carries a yaw and STATE
 driver's camera follows. --face DEG yaws the copter in place first (180: the goal starts behind it).
 --plugin-points sends ArduPilot the plugin-rule points of the camera view, 0.3 s late (PluginFeed), so its simple
 avoidance acts; --param NAME=VALUE (for example AVOID_MARGIN=2) sets ArduPilot parameters. --variant names the rows.
+--withhold is the plugin's feed: the empty batch (one zero point) on the ground and in the climb, 2 s of plugin-rule
+points in the hover before the go-to, then no proximity message while the go-to flies. With --driver, --stall stops
+forwarding the driver's setpoints at that time; the run ends GUID_TIMEOUT + 6 s later.
 """
 
 import argparse
@@ -95,6 +98,7 @@ def fly(
     face: float = None,
     plugin_points: bool = False,
     variant: str = "nomad",
+    withhold: bool = False,
 ) -> str:
     h.INSTANCE = instance  # each run is its own process, so the module global is its own
     work = Path(tempfile.mkdtemp(prefix="nomad-planner-"))
@@ -104,7 +108,7 @@ def fly(
     try:
         link = h.connect()
         h.check_params(link, params)
-        h.takeoff(link)
+        h.takeoff(link, empty if withhold else None)
         link.mav.command_long_send(link.target_system, link.target_component, 511, 0, 32, 20000, 0, 0, 0, 0, 0)
         if face is not None:
             turn(link, face)
@@ -121,7 +125,9 @@ def fly(
         if driver:
             trees, goal, fence = h.corridor(case, seed, corridor_dir)
             track = Track(trees + fence)
-            feed = h.PluginFeed(trees + fence, 90, 4) if plugin_points else None
+            feed = h.PluginFeed(trees + fence, 90, 4) if plugin_points or withhold else None
+            if withhold:
+                prefeed(link, feed, origin)
             command = shlex.split(driver) + [str(corridor_dir / f"{case}-seed{seed}.json"), repr(hold), repr(speed)]
         started = time.monotonic()
         harness = subprocess.Popen(
@@ -135,7 +141,7 @@ def fly(
         tick, result = time.monotonic(), None
         for line in harness.stdout:
             words = line.split()
-            if line.startswith("SITL> CMD"):
+            if line.startswith("SITL> CMD") and not stalled(stall, started, driver):
                 h.velocity(link, float(words[2]), float(words[3]), float(words[4]) if len(words) > 4 else 0.0)
             elif line.startswith("SITL> STEP"):
                 tick += STEP
@@ -143,7 +149,11 @@ def fly(
                 p = newest(link)
                 attitude = link.messages.get("ATTITUDE")
                 yaw = attitude.yaw if attitude else 0.0
-                if feed and attitude:
+                if driver and stall is not None and time.monotonic() - started > stall + hold + 6:
+                    break
+                if withhold:
+                    pass  # NOMAD's planner commands: no proximity message (EmbeddedVideoPlayer.Depth.cs)
+                elif feed and attitude:
                     send_points(link, feed, pending, p.x - origin.x, p.y - origin.y, attitude)
                 else:
                     h.obstacles(link, 0, False)
@@ -162,7 +172,8 @@ def fly(
             clearance = max(track.clearance, h.VEHICLE_RADIUS)
             oracle = h.oracle_length(track.trees, (0.0, 0.0), (goal, 0.0), clearance) if reached else None
             record = {"scenario": case, "seed": seed, "feed": "nomad-planner", "variant": variant, "speed": speed}
-            record |= {"params": params, "face": face, "plugin_points": plugin_points}
+            record |= {"params": params, "face": face, "plugin_points": plugin_points, "withhold": withhold}
+            record |= {"stall_s": stall}
             record |= {"hold_s": hold, "reached": reached, "seconds": time.monotonic() - started}
             record |= {"clearance_m": track.clearance, "collisions": track.collisions, "path_m": track.length}
             record |= {"oracle_m": oracle, "path_over_oracle": track.length / oracle if oracle else None}
@@ -200,6 +211,28 @@ def turn(link, degrees: float) -> None:
     raise RuntimeError(f"copter did not hold heading {degrees} deg")
 
 
+def stalled(stall: float, started: float, driver: str) -> bool:
+    """True once a driver run passed its --stall time: NOMAD or its link stopped."""
+    return bool(driver) and stall is not None and time.monotonic() - started > stall
+
+
+def empty(link) -> None:
+    """The plugin's batch without a confirmed obstacle: one zero OBSTACLE_DISTANCE_3D point (TargetFollow.cs)."""
+    batch = int(time.monotonic() * 1000) % 2**32 + 1
+    link.mav.obstacle_distance_3d_send(batch, 4, h.mavutil.mavlink.MAV_FRAME_BODY_FRD, 65535, 0, 0, 0, 1.0, 40.0)
+
+
+def prefeed(link, feed, origin) -> None:
+    """2 s of plugin-rule points every 0.2 s in the hover before the go-to: NOMAD does not command yet."""
+    pending, end = [], time.monotonic() + 2
+    while time.monotonic() < end:
+        p = newest(link)
+        attitude = link.messages.get("ATTITUDE")
+        if attitude:
+            send_points(link, feed, pending, p.x - origin.x, p.y - origin.y, attitude)
+        time.sleep(0.2)
+
+
 def send_points(link, feed, pending: list, north: float, east: float, attitude) -> None:
     """The plugin-rule points of the camera view as one OBSTACLE_DISTANCE_3D batch, 0.3 s late (forest_goto)."""
     now = time.monotonic()
@@ -233,6 +266,7 @@ def main() -> int:
     parser.add_argument("--face", type=float, help="yaw in place to this heading before the go-to (degrees)")
     parser.add_argument("--plugin-points", action="store_true", help="send ArduPilot the plugin-rule points")
     parser.add_argument("--variant", default="nomad", help="variant name in --results")
+    parser.add_argument("--withhold", action="store_true", help="the plugin's feed: no points while the go-to flies")
     args = parser.parse_args()
     params = {name: float(value) for name, value in (item.split("=", 1) for item in args.param)}
     first, last = (int(value) for value in args.seeds.split("-"))
@@ -258,6 +292,7 @@ def main() -> int:
                 args.face,
                 args.plugin_points,
                 args.variant,
+                args.withhold,
             )
             for index, seed in enumerate(seeds)
         ]
