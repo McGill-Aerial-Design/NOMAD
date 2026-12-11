@@ -79,7 +79,7 @@ intended; correction delivery and degraded fixes require acceptance.
   Evaluate tracker placement and box-placement strategies against actual scoring.
 - Define clock alignment and CSV provenance once Q07 is resolved. Keep attempts
   separate and never replay uncertain placement/sample actions after reconnect.
-- Treat Task 2 battery swaps and autonomous sample credit as conditional on Q03/Q06.
+- Task 2 battery swaps (CONOPS v1.1 F Q14) and operator-initiated autonomous sampling (F Q1) are permitted.
 - Evaluate ground-controller termination input and alternate LTE pilot authority
   separately from payload HID. Define takeover and explicit handback before implementation.
 

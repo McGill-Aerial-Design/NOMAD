@@ -37,7 +37,7 @@ def test_requirements_have_source_status_owner_and_evidence():
         assert re.search(r"\bG(?:[0-8]|-M)\b", cells[7]), f"Missing evidence gate: {requirement}"
         pages = re.findall(r"p(\d+)(?:-(\d+))?", cells[1])
         for first, last in pages:
-            assert 1 <= int(first) <= int(last or first) <= 36, f"Invalid source page: {requirement}"
+            assert 1 <= int(first) <= int(last or first) <= 40, f"Invalid source page: {requirement}"
 
 
 def test_canonical_requirement_references_resolve():

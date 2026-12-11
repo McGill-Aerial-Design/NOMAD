@@ -42,10 +42,11 @@ Check whether sampling/return geometry conflicts with the offset before flight.
 Box placement is a permitted tracking strategy but earns no attachment points.
 
 Manual/semi-autonomous operation is eligible. Autonomous takeoff/landing and sample
-bonuses need their own evidence; operator-authorized sampling cannot claim the
-autonomous collection bonus until Q06 is resolved. D05 is the team's choice of
-autonomy targets. Task 2 battery swaps remain conditional on Q03: land/disarm,
-make payload safe, retain attempt records and require explicit reauthorization.
+bonuses need their own evidence. CONOPS v1.1 F Q1 resolves Q06: the pilot may
+locate, land or hover manually, then go hands-off and initiate the sampling
+sequence; any manual correction after sample contact voids the bonus. D05 is the
+team's choice of autonomy targets. CONOPS v1.1 F Q14 permits Task 2 battery swaps:
+land/disarm, make payload safe, retain attempt records and require explicit reauthorization.
 Never replay an uncertain physical action or combine forfeited attempts' scores.
 
 ## C2 and termination policy
@@ -69,18 +70,18 @@ The safety lead must approve aircraft/phase-specific behavior, including Q02.
 
 ## Unresolved organizer questions
 
-Q01 is resolved by project direction; Q02-Q09 remain questions to prepare for the organizers, not resolved specifications. Competition/safety leads own obtaining written answers and versioning them.
+Q01 is resolved by project direction and Q06 by CONOPS v1.1 Appendix F; the other questions remain open, not resolved specifications. Competition/safety leads own obtaining written answers and versioning them.
 
 | ID | Missing or conflicting information | Consequence / required resolution |
 |---|---|---|
-| Q01 (native fence setup direction, 2026-10-21) | Appendix C labels remain inconsistent as a source note; no separate official soft polygon is needed for our design | NOMAD stages the published C1 polygon in native Mission Planner Fence mode for operator review and native Write/Read. It does not upload/enable the fence or define a second polygon. Aircraft containment, failsafes and termination require approved configuration and separate qualification. |
+| Q01 (native fence setup direction, 2026-10-21) | v1.1 Appendix C gives one unlabelled C1 polygon (coordinates unchanged); section 4.2 still names a hard boundary. No separate official soft polygon is needed for our design | NOMAD stages the published C1 polygon in native Mission Planner Fence mode for operator review and native Write/Read. It does not upload/enable the fence or define a second polygon. Aircraft containment, failsafes and termination require approved configuration and separate qualification. |
 | Q02 | Fixed-wing full-surface direction/magnitude and QuadPlane transition termination semantics are unspecified; lost-mechanism rapid response has no independent numeric definition | Safety lead obtains aircraft-specific acceptance and proves all flight phases without disabling failsafes |
-| Q03 | Maximum 15 kg versus under 15 kg; Task 2 swaps not expressly permitted | Keep strict under 15 kg; plan Task 2 single-battery until ruling; validate swaps only as conditional recovery |
+| Q03 | Maximum 15 kg versus under 15 kg (v1.1 F Q15: weigh in the heaviest configuration). Task 2 swaps are permitted by v1.1 F Q14 | Keep strict under 15 kg in the heaviest configuration; validate Task 2 swaps as a procedure |
 | Q04 | Server protocol/paths/token lifecycle, field keys/nulls, timestamp units/clock rules, mode precedence, accuracy interpretation, startup armed/GPS validity, latency penalty, outage/retry/events and Task 2 applicability unresolved | Version and test official contract; do not invent JSON, endpoint paths, disarmed rate or failover permission |
 | Q05 | 10 m cluster radius does not define overlapping clusters or centre construction | Confirm scoring oracle before selecting clustering algorithm; retain operator review |
-| Q06 | Whether pre-sequence operator authorization preserves autonomous sample credit is unspecified | Keep explicit authorization baseline; no autonomy-credit claim until accepted; no new flight behavior in this pass |
-| Q07 | Tracker clock alignment/CSV name and destination, exact 5/15 m score boundary, shortened trajectory scoring, and dung 75% measurement method unspecified | Confirm deliverable/measurement conventions; use private ground truth and conservative design margins |
-| Q08 | Insurance details and fees TBC; incorrect FRR cross-references; event-certificate versus AEAC SFOC signature wording | Obtain final administrative package, applicable regulatory review and judge approval before flight |
+| Q06 (resolved by v1.1 F Q1) | Operator-initiated sampling sequence after a manual land/hover earns autonomous credit; manipulation from first sample contact must be hands-off | Keep explicit authorization baseline; claim autonomy credit only with an intervention log from first contact |
+| Q07 | Tracker clock alignment/CSV name and destination, exact 5/15 m score boundary, shortened trajectory scoring, and dung 75% measurement method unspecified (v1.1 F Q7 and Q20 settle one-time CSV upload and cylinder shape only) | Confirm deliverable/measurement conventions; use private ground truth and conservative design margins |
+| Q08 | Insurance details TBD (fees confirmed in v1.1); incorrect FRR cross-references (unchanged in v1.1); event-certificate versus AEAC SFOC signature wording | Obtain final administrative package, applicable regulatory review and judge approval before flight |
 | Q09 | Speed ranking interpolation/ties/one-finisher cases and actual flight-window length not fully fixed | Keep configurable scoring/rehearsal oracle; no fixed 30-minute endurance assumption |
 
 Q04 also includes traffic altitude datum, vertical keepaway half-height versus
