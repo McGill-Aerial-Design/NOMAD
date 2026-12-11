@@ -400,6 +400,24 @@ internal static partial class VideoLifetimeTests
         still.YawMinDeg = 0; still.YawMaxDeg = 0;
         Check(AirframeLearner.SweepTargets(still, new Size(640, 480)).All(target => target.Yaw == 0),
             "A fixed-yaw gimbal must only tilt");
+
+        // Operator defaults (pitch and yaw limits +-90, HFOV 90) and the Gazebo fixture (pitch -85..45, yaw +-160,
+        // HFOV 115): the sweep starts at the tilt nearest level, goes out, and never goes past 85 deg.
+        foreach (var (lens, tilts, yaws) in new[]
+        {
+            (new VideoInputProfile(), new[] { -17f, -51f, -85f, 17f, 51f, 85f }, 9),
+            (new VideoInputProfile { HorizontalFovDeg = 115, PitchMinDeg = -85, PitchMaxDeg = 45, YawMinDeg = -160,
+                YawMaxDeg = 160 }, new[] { 1.67f, 45f, -41.67f, -85f }, 15),
+        })
+        {
+            var targets = AirframeLearner.SweepTargets(lens, new Size(1920, 1080));
+            var rows = targets.Select(target => target.Pitch).Distinct().ToArray();
+            Check(targets.Count == tilts.Length * yaws && rows.Length == tilts.Length &&
+                rows.Zip(tilts, (row, tilt) => Math.Abs(row - tilt) < .01).All(same => same) &&
+                targets[0].Yaw == lens.YawMinDeg && targets[yaws].Yaw == lens.YawMaxDeg,
+                "Sweep order for HFOV " + lens.HorizontalFovDeg + ": " + targets.Count + " views, tilts " +
+                string.Join(", ", rows.Select(row => row.ToString("0.00"))));
+        }
     }
 
     // Fly follow with a fresh obstacle scan time but an obstacle memory with no frame for this HOME and link (no scan

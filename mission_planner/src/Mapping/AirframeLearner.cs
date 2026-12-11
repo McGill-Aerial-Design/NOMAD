@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 
 namespace NOMAD.MissionPlanner
 {
@@ -81,13 +82,22 @@ namespace NOMAD.MissionPlanner
             return mask;
         }
 
+        // Sweep tilts stay this far from straight down or up: there yaw only turns the image and the pose is singular.
+        internal const double MaxSweepTiltDegrees = 85;
+
         // Sweep targets (pitch up positive, yaw from the nose) for this lens. Steps are at most two thirds of the
-        // field of view, so each direction is in view of a hold. The yaws include the centre of each mask sector. One
-        // tilt at a time, back and forth.
+        // field of view, so each direction is in view of a hold. The yaws include the centre of each mask sector: each
+        // yaw fills other pointing sectors, also at the steepest tilt. One tilt at a time, back and forth. The tilts
+        // start at the one nearest level and go out to one limit, then to the other limit.
         internal static List<(float Pitch, float Yaw)> SweepTargets(VideoInputProfile camera, Size image)
         {
-            var tilts = Stops(Math.Min(0, camera.PitchMinDeg), Math.Max(0, camera.PitchMaxDeg),
+            var stops = Stops(Math.Max(-MaxSweepTiltDegrees, Math.Min(0, camera.PitchMinDeg)),
+                Math.Min(MaxSweepTiltDegrees, Math.Max(0, camera.PitchMaxDeg)),
                 AirframeView.VerticalFovDegrees(image, camera) * 2 / 3);
+            var down = stops.Where(tilt => tilt <= 0).OrderByDescending(tilt => tilt);
+            var up = stops.Where(tilt => tilt > 0).OrderBy(tilt => tilt);
+            bool downFirst = stops.OrderBy(Math.Abs).First() <= 0;
+            var tilts = (downFirst ? down.Concat(up) : up.Concat(down)).ToList();
             var yaws = YawStops(camera.YawMinDeg, camera.YawMaxDeg, camera.HorizontalFovDeg * 2 / 3.0);
             var targets = new List<(float, float)>();
             foreach (float tilt in tilts)

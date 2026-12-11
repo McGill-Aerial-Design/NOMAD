@@ -422,7 +422,9 @@ HOME or metric depth.
 2. Click **More** → **Mark airframe** → **Learn automatically**.
    NOMAD stops tracking and sweeps the gimbal across its **Pitch limits** and yaw limits.
    It calculates the sweep steps from the camera field of view. A narrow lens needs more steps.
-   It holds at each step until 6 depth frames vote.
+   The sweep starts at the tilt nearest level and goes out to one pitch limit, then to the other.
+   It stays 85° or less from level: straight down or up, a yaw step only turns the image.
+   It holds at each step until 6 depth frames vote. The hint shows the view number, the tilt and the yaw.
    The gimbal moves at **Tracking rate** in the video settings. Set that rate at or below the real gimbal speed:
    a higher rate gives a faster sweep.
 3. After the first sweep, the gimbal goes back to its start angle. Turn the aircraft about 90° by hand.

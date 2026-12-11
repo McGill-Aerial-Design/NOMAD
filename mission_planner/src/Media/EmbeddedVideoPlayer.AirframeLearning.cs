@@ -93,7 +93,8 @@ namespace NOMAD.MissionPlanner
                 for (int index = 0; index < targets.Count && stop == null; index++)
                 {
                     var target = targets[index];
-                    _learnView = "view " + (index + 1) + " of " + targets.Count;
+                    _learnView = "view " + (index + 1) + " of " + targets.Count + ", tilt " +
+                        target.Pitch.ToString("0") + "°, yaw " + target.Yaw.ToString("0") + "°";
                     ShowLearning("gimbal moving");
                     while (stop == null && (pitch != target.Pitch || yaw != target.Yaw))
                     {
@@ -182,9 +183,9 @@ namespace NOMAD.MissionPlanner
         {
             _learnGap = gap;
             if (_learner == null || _learnTurnWait) { return; }
-            VideoControls.AirframeHint.Text = LearningHint + "\nHeading " + (_learnPass + 1) + " of 2, " + _learnView +
-                ". Airframe directions found: " + _learner.Found(_learnPass) +
-                (gap == null ? "" : "  · waiting: " + gap);
+            VideoControls.AirframeHint.Text = "Learning airframe: " + _learnView + " (heading " + (_learnPass + 1) +
+                " of 2). Airframe directions found: " + _learner.Found(_learnPass) +
+                (gap == null ? "" : "  · waiting: " + gap) + "\n" + LearningHint;
         }
     }
 }
