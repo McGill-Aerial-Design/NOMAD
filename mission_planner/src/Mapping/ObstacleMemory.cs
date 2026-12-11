@@ -176,7 +176,9 @@ namespace NOMAD.MissionPlanner
                 if (!GeoMath.Finite(pointNorth) || !GeoMath.Finite(pointEast) ||
                     !GeoMath.Finite(pointDown)) { continue; }
                 double horizontal = Math.Sqrt(pointNorth * pointNorth + pointEast * pointEast);
-                for (double step = RayStepMeters; step < horizontal - CellMeters; step += RayStepMeters)
+                // A far point can be kilometres away; no cell is, and the steps run on the UI thread.
+                double end = Math.Min(horizontal - CellMeters, 1000);
+                for (double step = RayStepMeters; step < end; step += RayStepMeters)
                 {
                     double fraction = step / horizontal;
                     long key = Key(east + pointEast * fraction, north + pointNorth * fraction);

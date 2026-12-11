@@ -107,13 +107,13 @@ internal static partial class VideoLifetimeTests
         }
         Console.WriteLine("constructed-grid sky/treeline hits/open points/farthest open point m (h 4, 10, 30, 50 m; " +
             "each level, pitched -20; each linear sky, linear treeline 80 m, curved sky, curved treeline): " + sky);
-        // Pinned on the code before the far-ground band (8aa7ea9): the gate change must not add sky hits or points.
-        string expectedSky = "0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 " +
-            "far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/232/2944 0/0/0 0/0/0 far-sky 0/232/77 0/0/0 0/0/0 " +
-            "far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky refused 0/161/172 0/0/0 " +
-            "far-sky 0/113/7140 0/0/0 0/0/0 far-sky 0/0/0 0/116/185 0/0/0 far-sky refused 0/0/0 0/0/0 " +
-            "far-sky 0/0/0 0/309/286 0/309/290 far-sky 0/309/286 0/0/0 0/0/0 far-sky 0/0/0 0/160/260 " +
-            "0/160/269 far-sky 0/160/274 ";
+        // Pinned on the code with the pooled ground fit: no sky hits, and no more open points than before it.
+        string expectedSky = "0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 " +
+            "0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/232/69 0/0/0 0/0/0 " +
+            "far-sky 0/0/0 0/0/0 0/0/0 far-sky 0/0/0 0/0/0 0/0/0 far-sky refused 0/113/163 0/0/0 " +
+            "far-sky 0/50/1509 0/0/0 0/0/0 far-sky 0/0/0 0/96/171 0/0/0 far-sky refused 0/0/0 0/0/0 " +
+            "far-sky 0/0/0 0/289/261 0/289/264 far-sky 0/289/261 0/0/0 0/0/0 far-sky 0/0/0 0/143/239 " +
+            "0/143/244 far-sky 0/143/251 ";
         Check(sky.ToString() == expectedSky && skyHits.ToString().Split(' ').All(value => value == "" || value == "0" ||
             value == "-1"), "Sky or a far treeline changed: " + sky);
 
@@ -141,10 +141,70 @@ internal static partial class VideoLifetimeTests
         }
         Console.WriteLine(table);
         // h4 level, h4 pitched, h10 level, h10 pitched; each 20, 30, 45 m; then 2, 4, 8 trunks and a wall at 30 m.
-        // Eight trunks or a wall at 30 m cover the 32-50 m ground, so the gate keeps the nearer 10th percentile.
-        // Pitched 20 degrees down at 4 m, the farthest ground in view is 30 m: a 30 m trunk there reads as far as
-        // that ground and stays unknown, because nothing nearer than the sky separates it from sky noise.
-        const string expected = "HH-H--HH-HH-HH--";
+        // A wall at 30 m covers the 32-50 m ground, so the gate keeps the nearer 10th percentile, and no sky shows
+        // beside it. Eight trunks do the same to the ground, but each stands out from the sky between them.
+        // Pitched 20 degrees down at 4 m, the farthest ground in view is 30 m: the trunk there stands out from the sky.
+        // The two trunks at the image edges are 39 m away: the range limit uses the fitted depth, which reads past 40 m.
+        const string expected = "HH-HH-HH-HH--HH-";
         Check(hits.ToString() == expected, "Far trunk hits changed: " + hits + ", expected " + expected + "\n" + table);
+
+        // The range of a trunk ahead from a pooled full-resolution image: it must allow for the pooling. Pitch, roll and
+        // distance; pitched 30 degrees down, a 30 m trunk shows only where the ground behind it is too near to compare.
+        foreach (var pose in new[] { new[] { 0.0, 0, 30 }, new[] { 0.0, 30, 30 }, new[] { 0.0, 60, 30 },
+            new[] { -15.0, 0, 30 }, new[] { -15.0, 30, 30 }, new[] { -30.0, 0, 20 } })
+        {
+            double pitch = pose[0], roll = pose[1], distance = pose[2];
+            var scan = PooledScan(4, pitch, roll, distance);
+            Check(Math.Abs(scan.NearestMeters - distance) < .5, "A trunk " + distance + " m ahead (pitch " + pitch +
+                ", roll " + roll + ") read " + scan.NearestMeters.ToString("0.0") + " m");
+        }
+        // Flat ground under a rolled camera: each image row near the horizon holds sky and ground.
+        foreach (double height in new[] { 2.5, 3.0, 4.0 })
+        {
+            foreach (double roll in new[] { 0.0, 10.0, 30.0 })
+            {
+                var scan = PooledScan(height, 0, roll, double.PositiveInfinity);
+                Check(!scan.Hits.Any(cell => cell), "Flat ground at " + height + " m and roll " + roll +
+                    " read as an obstacle at " + scan.NearestMeters.ToString("0.0") + " m");
+            }
+        }
+        // Propellers across most of the image are masked: they must not hide the trunk between them.
+        var airframe = new bool[DepthColumns * DepthRows];
+        for (int index = 0; index < airframe.Length; index++)
+        { airframe[index] = index / DepthColumns < 12 && (index % DepthColumns < 10 || index % DepthColumns > 21); }
+        Check(Math.Abs(PooledScan(4, -15, 0, 28, airframe).NearestMeters - 28) < .5,
+            "A masked airframe beside a trunk 28 m ahead must not hide it");
+    }
+
+    // A trunk 1.8 m wide and 12 m tall straight ahead over flat ground, each cell pooled as MonocularDepth.Pool does.
+    private static DepthObstacleScan PooledScan(double height, double pitch, double roll, double distance,
+        bool[] airframe = null)
+    {
+        const int Samples = 16;
+        var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
+        var image = new Size(640, 360);
+        var camera = new GroundCameraEstimate(new object(), 45, 0, 100 + height, 100, pitch, roll, 90, 1, "test");
+        var grid = new float[DepthColumns * DepthRows];
+        for (int index = 0; index < grid.Length; index++)
+        {
+            var cell = new List<float>();
+            for (int sample = 0; sample < Samples * Samples; sample++)
+            {
+                double x = (index % DepthColumns + (sample % Samples + .5) / Samples) * image.Width / DepthColumns;
+                double y = (index / DepthColumns + (sample / Samples + .5) / Samples) * image.Height / DepthRows;
+                GroundProjection.Rotate(camera, 1, (x - 320) / 320, (y - 180) / 320, out double north, out double east,
+                    out double down);
+                double inverse = Math.Max(0, down / height), along = distance / east;
+                if (east > 0 && Math.Abs(north * along) < .9 && down * along <= height && down * along >= height - 12)
+                { inverse = 1 / along; }
+                cell.Add((float)(2 * inverse + .1));
+            }
+            cell.Sort();
+            grid[index] = airframe?[index] == true ? 4 : cell[(int)(cell.Count * .9)];
+        }
+        string reason = DepthObstacles.Scan(grid, DepthColumns, DepthRows, image, calibration, camera, 90, out var scan,
+            airframe);
+        Check(reason == null, "Pooled scene was refused: " + reason);
+        return scan;
     }
 }
