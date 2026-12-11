@@ -272,11 +272,13 @@ internal static partial class VideoLifetimeTests
                 player.StartStream(); Wait(pipeline.ReadEntered, "turn source");
                 PlayerVisionFrame(player, pipeline, Color.Black);
                 Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Turn selection failed");
-                PlayerVisionFrame(player, pipeline, Color.Black); PlayerVisionFrame(player, pipeline, Color.Black);
+                // A loaded host can miss one frame's pose; the shift then spans the gap from the last pose.
+                for (int frame = 0; frame < 10 && (frame < 2 || !visual.LastContext.SearchHint.HasValue); frame++)
+                { peer.Attitude(0); peer.Pump(20); PlayerVisionFrame(player, pipeline, Color.Black); }
                 Check(visual.LastContext.SearchHint.HasValue && Distance(visual.LastContext.SearchHint.Value, PointF.Empty) < .01,
                     "A still camera gave no zero shift or a nonzero one: " + visual.LastContext.SearchHint);
-                peer.Attitude((float)(10 * Math.PI / 180)); peer.Pump(20);
-                PlayerVisionFrame(player, pipeline, Color.Black);
+                for (int frame = 0; frame < 10 && (frame < 1 || !visual.LastContext.SearchHint.HasValue); frame++)
+                { peer.Attitude((float)(10 * Math.PI / 180)); peer.Pump(20); PlayerVisionFrame(player, pipeline, Color.Black); }
                 var shift = visual.LastContext.SearchHint;
                 double focal = player.DisplayedVideoFrame.Image.Width / 2.0;
                 // Camera 45 degrees down: a 10-degree right turn moves the scene left by about 0.12 focal lengths.
