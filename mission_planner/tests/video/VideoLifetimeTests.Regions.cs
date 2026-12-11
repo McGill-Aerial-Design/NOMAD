@@ -281,7 +281,8 @@ internal static partial class VideoLifetimeTests
         }
         foreach (var (status, badge) in new[] { ("Following", "FOLLOWING"), ("Following: target 30 m", "FOLLOWING"),
             ("Following prediction: target hidden 1.0 of 4 s", "PREDICTING"),
-            ("Follow holding: target not measured.", "HOLDING: target not measured") })
+            ("Follow holding: target not measured.", "HOLDING: target not measured"),
+            ("Holding position, yaw only: target is 12 m away, inside the 30 m standoff.", "HOLDING: inside standoff") })
         {
             Check(EmbeddedVideoPlayer.FollowBadge(status) == badge, "Fly follow badge for '" + status + "' is " +
                 EmbeddedVideoPlayer.FollowBadge(status));

@@ -102,7 +102,8 @@ namespace NOMAD.MissionPlanner
         internal static string FollowBadge(string status) =>
             status.StartsWith("Following prediction", StringComparison.Ordinal) ? "PREDICTING" :
             status.StartsWith("Follow holding: ", StringComparison.Ordinal) ?
-                "HOLDING: " + status.Substring("Follow holding: ".Length).TrimEnd('.') : "FOLLOWING";
+                "HOLDING: " + status.Substring("Follow holding: ".Length).TrimEnd('.') :
+            status.StartsWith("Holding position", StringComparison.Ordinal) ? "HOLDING: inside standoff" : "FOLLOWING";
 
         // Copies the frame into the displayed bitmap. The frame stays the owned image for snapshots and observations.
         private void ShowPixels(Bitmap image)
