@@ -78,18 +78,18 @@ internal static partial class VideoLifetimeTests
                 form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
                 Wait(pipeline.ReadEntered, "detection follow source");
                 player.EnableDetection(true);
-                FrameUntil(player, pipeline, () => player.DisplayedVideoFrame?.Detections.Count == 1, "first detection");
+                FrameUntil(peer, player, pipeline, () => player.DisplayedVideoFrame?.Detections.Count == 1, "first detection");
                 var frame = player.DisplayedVideoFrame;
                 var viewport = new Size(frame.Image.Width, frame.Image.Height);
                 Check(player.SelectTargetAt(new Point(viewport.Width / 2, viewport.Height / 2), viewport),
                     "Clicking a detection box did not select it");
-                FrameUntil(player, pipeline, () => player.IsTracking, "click-to-follow tracking");
+                FrameUntil(peer, player, pipeline, () => player.IsTracking, "click-to-follow tracking");
                 player.StopTracking();
                 Check(!player.IsTracking && !player.AutoFollow, "Stop left the gimbal or auto follow active");
 
                 ClickVideoButton(player.VideoControls.ClearButton);
                 player.SetAutoFollow(true);
-                FrameUntil(player, pipeline, () => player.IsTracking, "automatic follow of the detection");
+                FrameUntil(peer, player, pipeline, () => player.IsTracking, "automatic follow of the detection");
                 Check(player.AutoFollow && player.VideoControls.AutoFollowCaption.Text == "Auto follow on",
                     "Auto follow state is not shown");
                 player.StopTracking();
@@ -101,9 +101,12 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    private static void FrameUntil(EmbeddedVideoPlayer player, FakeVideoPipeline pipeline, Func<bool> done, string what)
+    private static void FrameUntil(TrackingPeer peer, EmbeddedVideoPlayer player, FakeVideoPipeline pipeline,
+        Func<bool> done, string what)
     {
-        for (int index = 0; index < 60 && !done(); index++) { PlayerVisionFrame(player, pipeline, Color.Red); }
+        // Tracking starts only on attitude under 0.5 s old: the peer streams it while frames go, so a loaded host
+        // that takes longer for 60 frames still has current telemetry.
+        for (int index = 0; index < 60 && !done(); index++) { peer.Pump(5); PlayerVisionFrame(player, pipeline, Color.Red); }
         Check(done(), "Timed out waiting for " + what + ": " + player.TrackingStatus);
     }
 }
