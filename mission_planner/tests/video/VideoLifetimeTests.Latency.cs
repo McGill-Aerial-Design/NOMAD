@@ -200,10 +200,15 @@ internal static partial class VideoLifetimeTests
                     // Slow (CPU) depth: each scan reaches the obstacle memory and ArduPilot, the status says how often
                     // NOMAD scans, and fly follow refuses to start at that rate.
                     // The median of 5 intervals: the first frame after loading can be seconds older.
-                    PumpUntil(() => GetField<double>(player, "_scanSeconds") < 2, 8, () => "a scan interval: " +
+                    PumpUntil(() => GetField<double>(player, "_scanSeconds") < 1, 10, () => "a scan interval under 1 s: " +
                         GetField<double>(player, "_scanSeconds") + " s");
                     double interval = GetField<double>(player, "_scanSeconds");
                     Check(interval >= depthMs / 1000.0 - .05, "The scan interval is too short: " + interval + " s");
+                    // Frames more than 1 s apart cannot get 3 scans within 2 s: the tooltip must say so.
+                    string rate = EmbeddedVideoPlayer.ScanRateText(session.DepthStatus, interval);
+                    Check(rate == "Depth: fixture: one depth frame every " + interval.ToString("0.00") + " s." &&
+                        EmbeddedVideoPlayer.ScanRateText("Depth: x (CPU)", 1.01).Contains("Too slow to confirm"),
+                        "The Depth tooltip must show the provider, the frame interval and a confirmation limit: " + rate);
                     step = new LatencyStep { Start = Stopwatch.GetTimestamp() };
                     camera.Pole = true;
                     PumpUntil(() => step.ObstacleWire != 0, 10, () => "a confirmed pole point on the wire at " + depthMs +
