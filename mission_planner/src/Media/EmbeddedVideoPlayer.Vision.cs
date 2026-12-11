@@ -539,9 +539,8 @@ namespace NOMAD.MissionPlanner
                 var display = new RectangleF(area.X + bounds.X * scale, area.Y + bounds.Y * scale,
                     bounds.Width * scale, bounds.Height * scale);
                 graphics.DrawRectangle(null, DetectionPen, ToRect(display));
-                var text = OverlayText(surface, detection.Label + " " + detection.Confidence.ToString("0.00"),
-                    Media.Brushes.LimeGreen);
-                graphics.DrawText(text, new System.Windows.Point(display.X, Math.Max(area.Y, display.Y - text.Height)));
+                DrawLabel(surface, graphics, detection.Label + " " + detection.Confidence.ToString("0.00"),
+                    Media.Brushes.LimeGreen, display.X, display.Y, 0, 1, area);
             }
             PaintSelectedRegion(surface, graphics, area, scale, tracked, aim, confirmed);
         }

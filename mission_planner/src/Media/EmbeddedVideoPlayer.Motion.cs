@@ -66,9 +66,7 @@ namespace NOMAD.MissionPlanner
             }
             diamond.Freeze();
             graphics.DrawGeometry(null, HintPen, diamond);
-            var text = OverlayText(surface, "Estimated area hint", WpfTheme.Warning);
-            graphics.DrawText(text, new System.Windows.Point(Math.Min(area.Right - 120, Math.Max(area.Left, x + 10)),
-                Math.Max(area.Top, y - text.Height)));
+            DrawLabel(surface, graphics, "Estimated area hint", WpfTheme.Warning, x + 10, y, 0, 1, area);
         }
     }
 }

@@ -149,7 +149,7 @@ namespace NOMAD.MissionPlanner
                 var point = aim.Value;
                 graphics.DrawEllipse(null, RegionPen, At(area.X + point.X * scale, area.Y + point.Y * scale), 3, 3);
             }
-            if (!dragging && confirmed != null) { PaintConfirmation(surface, graphics, display, confirmed); }
+            if (!dragging && confirmed != null) { PaintConfirmation(surface, graphics, display, confirmed, area); }
         }
     }
 }

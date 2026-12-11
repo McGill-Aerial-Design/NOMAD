@@ -32,8 +32,8 @@ namespace NOMAD.MissionPlanner
             var area = VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport);
             if (!DrawRoute(graphics, route, _map, now / (double)Stopwatch.Frequency, camera, _input, frame.Image.Size,
                 area) || route.EastNorth.Count > 0) { return; }
-            var text = OverlayText(surface, "Fly follow: no path inside the camera view; holding", WpfTheme.Error);
-            graphics.DrawText(text, new WpfPoint(area.X + (area.Width - text.Width) / 2, area.Y + 8));
+            DrawLabel(surface, graphics, "Fly follow: no path inside the camera view; holding", WpfTheme.Error,
+                area.X + area.Width / 2, area.Y + 8, .5, 0, area);
         }
 
         // Draws the route and the map's obstacle columns over the image rectangle area, projected with camera.

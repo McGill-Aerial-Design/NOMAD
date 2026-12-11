@@ -246,6 +246,25 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // Overlay labels sit on a plate inside the image area, also for an anchor at the area's top or right edge.
+    private static void OverlayLabelsStayInsideImage()
+    {
+        var area = new RectangleF(40, 20, 200, 150);
+        var draw = typeof(EmbeddedVideoPlayer).GetMethod("DrawLabel",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        var visual = new System.Windows.Media.DrawingVisual();
+        using (var graphics = visual.RenderOpen())
+        {
+            foreach (var (x, y) in new[] { (area.Left, area.Top), (area.Right, area.Top + 40), (area.Left - 30, 0f) })
+            {
+                var plate = (System.Windows.Rect)draw.Invoke(null, new object[] { new VideoSurface(null), graphics,
+                    "person 0.91 · tracked", System.Windows.Media.Brushes.Yellow, (double)x, (double)y, 0.0, 1.0, area });
+                Check(plate.Top >= area.Top && plate.Left >= area.Left && plate.Right <= area.Right &&
+                    plate.Bottom <= area.Bottom && plate.Width > 20, "An overlay label left the image area: " + plate);
+            }
+        }
+    }
+
     private static void CheckTrackingOutlineVisibility(EmbeddedVideoPlayer player, bool expected)
     {
         foreach (var size in new[] { new Size(100, 80), new Size(320, 240) })

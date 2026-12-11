@@ -135,6 +135,24 @@ namespace NOMAD.MissionPlanner
                 new Media.Typeface(NOMADTheme.FONT_FAMILY), NOMADTheme.SIZE_BODY * 96.0 / 72, brush,
                 Media.VisualTreeHelper.GetDpi(surface).PixelsPerDip);
 
+        private static readonly Media.Brush LabelPlate = Frozen(Media.Color.FromArgb(153, 0, 0, 0));
+
+        // All overlay text: on a 60 % black plate (theme corner radius 3), kept inside area. (x, y) is the anchor;
+        // alignX and alignY place it: 0 = plate left/top at the anchor, .5 = centred, 1 = right/bottom.
+        private static System.Windows.Rect DrawLabel(VideoSurface surface, Media.DrawingContext graphics, string text,
+            Media.Brush brush, double x, double y, double alignX, double alignY, RectangleF area)
+        {
+            const double Pad = 3;
+            var formatted = OverlayText(surface, text, brush);
+            double width = formatted.Width + 2 * Pad, height = formatted.Height + 2 * Pad;
+            x = Math.Max(area.Left, Math.Min(area.Right - width, x - alignX * width));
+            y = Math.Max(area.Top, Math.Min(area.Bottom - height, y - alignY * height));
+            var plate = new System.Windows.Rect(x, y, width, height);
+            graphics.DrawRoundedRectangle(LabelPlate, null, plate, 3, 3);
+            graphics.DrawText(formatted, new WpfPoint(x + Pad, y + Pad));
+            return plate;
+        }
+
         // A small grid of ARGB cells stretched over the image rectangle.
         private static void DrawCells(Media.DrawingContext graphics, int[] argb, int columns, int rows,
             RectangleF area, Media.BitmapScalingMode scaling)
