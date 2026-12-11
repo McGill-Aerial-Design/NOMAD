@@ -726,7 +726,7 @@ See [How depth becomes obstacle distance](#how-depth-becomes-obstacle-distance).
 | No obstacle scan for 1 s (Depth off, no level ground or no pose) | Zero-velocity hold; stops after 3 s without a target measurement |
 | The obstacle memory has no scan for this HOME and link (new HOME, reboot, new link or **Clear**) | Zero-velocity hold until the next scan. The planner and the stop rule need that scan |
 | No measured target for 3 s (4 s when following a prediction) | Fly follow stops after one zero-velocity hold |
-| **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED |
+| **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED on the same link. The status shows "zero-velocity setpoint sent" or "no command sent" |
 | A software fault in the fly follow update | Fly follow stops after one zero-velocity hold. The status bar and the log show the fault. Video, gimbal tracking, depth and the obstacle data to ArduPilot continue |
 | Gimbal tracking paused (target searching) | The gimbal holds. Fly follow predicts or holds as above, and resumes on the same verified target |
 | Pilot changes mode or disarms (seen at the next heartbeat), or the connection or aircraft changes | Fly follow stops and sends nothing |

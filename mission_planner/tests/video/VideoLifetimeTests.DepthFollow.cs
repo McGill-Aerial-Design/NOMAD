@@ -652,6 +652,31 @@ internal static partial class VideoLifetimeTests
             Check(speed == 0 || worst <= 1.5, "A 1.2 m/s walker was not predicted through 3 s within 1.5 m: " +
                 Worst(worst));
             Check(predicted == 0, "A still target was predicted to move in " + predicted + " frames");
+    // Stop says it sent a zero-velocity setpoint only when it did: never after the pilot took the aircraft back.
+    private static void FollowStopStatesWhatWasSent()
+    {
+        using (var peer = new TrackingPeer())
+        {
+            foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .5) })
+            { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32, null); }
+            int setpoints = 0;
+            peer.Observer = (packet, ticks) =>
+            {
+                if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_LOCAL_NED)
+                { System.Threading.Interlocked.Increment(ref setpoints); }
+            };
+            var follow = new TargetFollowController(peer.Config);
+            Check(follow.Start() == null, "Fly follow did not start: " + follow.Status);
+            Check(follow.Stop("Fly follow stopped: test") && follow.Status.EndsWith("zero-velocity setpoint sent."),
+                "A stop with GUIDED and armed did not report its hold: " + follow.Status);
+            peer.Until(() => System.Threading.Volatile.Read(ref setpoints) == 1, "the stop's zero-velocity setpoint");
+
+            Check(follow.Start() == null, "Fly follow did not restart: " + follow.Status);
+            peer.Heartbeat(4, armed: false); peer.Pump(200);
+            Check(!follow.Stop("Fly follow stopped: test") && follow.Status.EndsWith("no command sent."),
+                "A stop after disarm claimed a hold: " + follow.Status);
+            peer.Pump(300);
+            Check(System.Threading.Volatile.Read(ref setpoints) == 1, "A stop after disarm sent a setpoint: " + setpoints);
         }
     }
 

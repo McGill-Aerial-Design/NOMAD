@@ -247,12 +247,14 @@ namespace NOMAD.MissionPlanner
             return null;
         }
 
-        // Stop always sends one zero-velocity hold while the aircraft is still ours to command.
-        internal void Stop(string reason)
+        // Stop sends one zero-velocity hold only while the aircraft is still ours to command; returns whether it sent.
+        internal bool Stop(string reason)
         {
             var target = _target; _target = null; _velocity.Reset();
-            if (target != null && target.IsCurrent && Refusal(target) == null) { Send(target, 0, 0, null); }
-            Status = reason;
+            bool send = target != null && target.IsCurrent && Refusal(target) == null;
+            if (send) { Send(target, 0, 0, null); }
+            Status = reason + (send ? "; zero-velocity setpoint sent." : "; no command sent.");
+            return send;
         }
 
         // Called with each fresh tracking result. contact is the target's ground contact pixel (bottom centre of
@@ -273,7 +275,7 @@ namespace NOMAD.MissionPlanner
             {
                 string why = ObstacleGap ?? "no depth frame";
                 if (Seconds(now - _lastSeen) > LostSeconds)
-                { Stop("Follow stopped: no obstacle scan for 3 s (" + why + "); holding."); return; }
+                { Stop("Follow stopped: no obstacle scan for 3 s (" + why + ")"); return; }
                 if (!_holding) { Send(target, 0, 0, null); _holding = true; }
                 Status = "Follow holding: no fresh obstacle scan (" + why + ").";
                 return;
@@ -307,7 +309,7 @@ namespace NOMAD.MissionPlanner
                     return;
                 }
                 if (missing > LostSeconds)
-                { Stop("Follow stopped: target lost for " + missing.ToString("0") + " s; holding."); return; }
+                { Stop("Follow stopped: target lost for " + missing.ToString("0") + " s"); return; }
                 // Hold at once: PathPlanner's stop rule assumes a new setpoint within CommandSeconds, and ArduCopter
                 // keeps a velocity for GUID_TIMEOUT. A frame or two without a target ends before the hold acts.
                 if (!_holding)

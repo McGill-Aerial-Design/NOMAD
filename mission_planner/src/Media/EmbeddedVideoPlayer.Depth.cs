@@ -57,7 +57,7 @@ namespace NOMAD.MissionPlanner
         private void StopFlyFollow(string reason)
         {
             if (_flightFollow?.Active != true) { return; }
-            _flightFollow.Stop("Fly follow stopped: " + reason + "; holding.");
+            _flightFollow.Stop("Fly follow stopped: " + reason);
             lock (_visionGate) { RecordTrackingEvent("fly-follow-stopped"); }
         }
 
@@ -126,7 +126,7 @@ namespace NOMAD.MissionPlanner
             {
                 Log.Error("Fly follow stopped after a fault in its update: " + error);
                 _flightFollow.Stop("Fly follow stopped: fault in the follow update (" + error.GetType().Name +
-                    "); holding. See the log.");
+                    "; see the log)");
             }
         }
 
