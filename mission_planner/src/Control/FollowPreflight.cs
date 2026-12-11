@@ -143,8 +143,8 @@ namespace NOMAD.MissionPlanner
             string current = margin.Value.ToString("0.#", CultureInfo.InvariantCulture);
             if (margin.Value <= GapMargin) { return new PreflightItem(name, current, required, PreflightState.Pass, ""); }
             return new PreflightItem(name, current, required, PreflightState.Warn, "ArduPilot stops " + current +
-                " m from obstacles: forest gaps narrower than " + (2 * margin.Value).ToString("0.#",
-                CultureInfo.InvariantCulture) + " m will hold. NOMAD does not change it.");
+                " m from obstacles: forest gaps up to " + (2 * margin.Value).ToString("0.#",
+                CultureInfo.InvariantCulture) + " m wide can hold. NOMAD does not change it.");
         }
 
         // The fix of the first item that does not pass; null when all pass. A warning never refuses.

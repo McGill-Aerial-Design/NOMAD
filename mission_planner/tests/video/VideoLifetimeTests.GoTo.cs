@@ -270,7 +270,7 @@ internal static partial class VideoLifetimeTests
         }
         input.AvoidMargin = 5;
         Check(FollowPreflight.Check(input).Single(item => item.State == PreflightState.Warn).Fix ==
-            "ArduPilot stops 5 m from obstacles: forest gaps narrower than 10 m will hold. NOMAD does not change it.",
+            "ArduPilot stops 5 m from obstacles: forest gaps up to 10 m wide can hold. NOMAD does not change it.",
             "The AVOID_MARGIN warning must state its consequence");
         var controls = new VideoToolbarView();
         Check(EmbeddedVideoPlayer.ShowPreflight(controls, FollowPreflight.Check(input)) == "Ready" &&
@@ -301,6 +301,8 @@ internal static partial class VideoLifetimeTests
             Tick(player);
             Check(player.VideoControls.FlyFollowCaption.Text == "Fly follow", "A refused go-to changed the button: " +
                 player.VideoControls.FlyFollowCaption.Text);
+            Check(player.GoToWarnings().StartsWith("AVOID_MARGIN not received", StringComparison.Ordinal),
+                "The confirmation does not get the AVOID_MARGIN warning: " + player.GoToWarnings());
         }
         Check(EmbeddedVideoPlayer.GoToHost == null && reached.GoToRefusal() == "open the NOMAD Video page first.",
             "A closed player is still reached by the map menu");

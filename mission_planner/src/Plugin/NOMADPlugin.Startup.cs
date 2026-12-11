@@ -100,20 +100,43 @@ namespace NOMAD.MissionPlanner
         {
             if (_goToItem == null) { return; }
             var player = EmbeddedVideoPlayer.GoToHost;
-            string refusal = player == null ? "open the NOMAD Video page first." :
-                player.Dispatcher.Invoke(() => player.GoToRefusal());
+            string refusal;
+            try
+            {
+                refusal = player == null ? "open the NOMAD Video page first." :
+                    player.Dispatcher.Invoke(() => player.GoToRefusal());
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Fly to here preflight failed: " + ex);
+                refusal = "preflight failed (" + ex.GetType().Name + "; see the log).";
+            }
             _goToItem.Enabled = refusal == null;
             _goToItem.Text = refusal == null ? GoToText : GoToText + " (blocked: " +
                 (refusal.Length > 60 ? refusal.Substring(0, 57) + "..." : refusal) + ")";
-            _goToItem.ToolTipText = refusal ?? "NOMAD flies the aircraft here around mapped obstacles, after a confirmation.";
+            string warnings = refusal == null && player != null ? player.Dispatcher.Invoke(() => player.GoToWarnings()) : "";
+            _goToItem.ToolTipText = refusal ?? "NOMAD flies the aircraft here around mapped obstacles, after a " +
+                "confirmation." + (warnings.Length > 0 ? "\n" + warnings : "");
         }
 
         // One confirmation with distance and bearing before the aircraft moves.
         private void ConfirmGoTo()
         {
+            try { ConfirmAndStartGoTo(); }
+            catch (Exception ex)
+            {
+                Log.Error("Fly to here start failed: " + ex);
+                MessageBox.Show(Host.MainForm, "Fly to here did not start: " + ex.GetType().Name + ". See the log.",
+                    "NOMAD: fly to here not started");
+            }
+        }
+
+        private void ConfirmAndStartGoTo()
+        {
             var player = EmbeddedVideoPlayer.GoToHost;
             var point = Host.FDMenuMapPosition;
             string summary = player?.Dispatcher.Invoke(() => player.GoToSummary(point.Lat, point.Lng));
+            string warnings = player?.Dispatcher.Invoke(() => player.GoToWarnings()) ?? "";
             if (summary == null)
             {
                 MessageBox.Show(Host.MainForm, "Fly to here needs the NOMAD Video page and a fresh aircraft position.",
@@ -124,7 +147,8 @@ namespace NOMAD.MissionPlanner
                 "around mapped obstacles in the camera view.\n\nIt yaws in place first when the point is outside the " +
                 "camera view. It holds within " + PlannedGoToLaw.ArrivalMeters.ToString("0") + " m of the point. " +
                 "Unmapped obstacles are not avoided.\n\nStop it with \"Stop fly to here\" on the Video page, or " +
-                "change the flight mode in Mission Planner.\n\nStart?", "NOMAD: fly to here", MessageBoxButtons.YesNo,
+                "change the flight mode in Mission Planner." + (warnings.Length > 0 ? "\n\nWarning: " + warnings : "") +
+                "\n\nStart?", "NOMAD: fly to here", MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
             if (answer != DialogResult.Yes) { return; }
             string refusal = player.Dispatcher.Invoke(() => player.StartGoTo(point.Lat, point.Lng));

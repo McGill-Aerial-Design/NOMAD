@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Linq;
 using System.Drawing;
 using Media = System.Windows.Media;
 
@@ -38,6 +39,10 @@ namespace NOMAD.MissionPlanner
                 (GoToCamera(out _, out _) == null ? "Fly to here needs a current camera pose." : null);
         }
 
+        // The go-to preflight warnings (AVOID_MARGIN) for the confirmation, one per line; empty when none.
+        internal string GoToWarnings() => _goTo == null ? "" : string.Join("\n", _goTo.Preflight(IsTracking,
+            _session.DepthEnabled).Where(item => item.State == PreflightState.Warn).Select(item => item.Fix));
+
         // Distance and bearing from the aircraft for the confirmation; null without a fresh aircraft position.
         internal string GoToSummary(double latitude, double longitude)
         {
@@ -54,7 +59,7 @@ namespace NOMAD.MissionPlanner
         {
             ValidateUiThread();
             if (_goTo == null) { return "open the NOMAD Video page first."; }
-            if (_goTo.Active) { _goTo.Stop("GO TO stopped: replaced by a new go-to"); }
+            if (_goTo.Active) { _goTo.Stop("GO TO stopped: a new go-to was requested"); }
             string refusal = _goTo.Start(latitude, longitude, GoToCamera(out _, out _), IsTracking,
                 _session.DepthEnabled, ScanSecondsNow());
             if (refusal == null) { _goToLast = true; }
