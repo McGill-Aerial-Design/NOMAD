@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Automation;
 using Media = System.Windows.Media;
 
@@ -21,7 +22,7 @@ namespace NOMAD.MissionPlanner
         private bool _showDepthMap;
         private long _lastFollowSampleTicks, _flyFollowRevision, _lastScanTicks, _lastObstacleSendTicks;
         // ArduPilot marks MAVLink proximity unhealthy after 0.5 s without data; a depth pass can take longer.
-        private const double ObstacleResendSeconds = .2, DepthAliveSeconds = 2;
+        private const double ObstacleSendSeconds = .2, DepthAliveSeconds = 2;
         private readonly ObstacleMemory _map = new ObstacleMemory();
         private readonly GroundGrid _ground = new GroundGrid();
         private MapViewer _mapViewer;
@@ -80,8 +81,8 @@ namespace NOMAD.MissionPlanner
         {
             if (!_showControls || _flightFollow == null) { return; }
             var depth = _session.TakeDepthSample();
-            if (depth != null) { ApplyDepth(depth); }
-            else { ResendRemembered(); }
+            bool nearer = depth != null && ApplyDepth(depth);
+            SendObstaclesWhenDue(depth, nearer);
             if (!_flightFollow.Active) { return; }
             long revision;
             lock (_visionGate) { revision = _regionRevision; }
@@ -119,7 +120,8 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        private void ApplyDepth(VideoDepthSample depth)
+        // Returns true when the scan confirmed an obstacle nearer than the point last sent in its bearing bin.
+        private bool ApplyDepth(VideoDepthSample depth)
         {
             _lastDepth = depth;
             var motion = depth.Motion;
@@ -155,6 +157,7 @@ namespace NOMAD.MissionPlanner
             // the message keeps ArduPilot proximity healthy, so the aircraft can arm on the ground, where depth
             // cannot scale.
             // Fly follow moves only while scans reach the memory. Scans taken while the view turns still do.
+            bool nearer = false;
             if (scan != null)
             {
                 _lastScanTicks = now;
@@ -162,6 +165,7 @@ namespace NOMAD.MissionPlanner
                 {
                     _ground.Integrate(camera, scan);
                     _flightFollow.ObstacleTicks = now;
+                    nearer = NewObstacleNearer(motion.Aircraft);
                 }
                 else
                 {
@@ -169,7 +173,22 @@ namespace NOMAD.MissionPlanner
                 }
             }
             _flightFollow.ObstacleGap = _depthRefusal;
-            SendObstacles(motion?.IsCurrent == true ? motion : null, seconds, now);
+            return nearer;
+        }
+
+        // True when a cell that the last scan confirmed is nearer than the point last sent in its bearing bin.
+        private bool NewObstacleNearer(AircraftFix aircraft)
+        {
+            var fresh = _map.NewlyConfirmed;
+            if (fresh.Count == 0 || !_map.TryLocal(aircraft.Epoch, aircraft.Latitude, aircraft.Longitude,
+                aircraft.AltitudeAboveHomeMeters, out double east, out double north, out double up)) { return false; }
+            var relative = fresh.Where(cell => cell[2] >= up - DepthObstacles.BelowClearanceMeters)
+                .Select(cell => new[] { cell[1] - north, cell[0] - east }).ToList();
+            var sent = new Dictionary<int, double>();
+            foreach (var point in _lastSent ?? new List<float[]>()) { sent[ObstacleMemory.Bin(point)] = ObstacleMemory.Range(point); }
+            return ObstacleMemory.Points(relative, aircraft.HeadingDegrees, DepthObstacles.MinimumRangeMeters,
+                DepthObstacles.MaximumRangeMeters).Any(point => !sent.TryGetValue(ObstacleMemory.Bin(point),
+                out double range) || ObstacleMemory.Range(point) < range);
         }
 
         // Without the aircraft position, heading or attitude no obstacle can be placed: the batch is empty, as before
@@ -181,18 +200,20 @@ namespace NOMAD.MissionPlanner
             _lastObstacleSendTicks = now;
         }
 
-        // Between depth frames: remembered obstacles at the current pose, every 0.2 s, so ArduPilot proximity stays
-        // healthy. Only while the depth lane works; when it stops, ArduPilot sees the data stop too.
-        private void ResendRemembered()
+        // Confirmed obstacles go to ArduPilot every 0.2 s, at any depth rate, so proximity stays healthy and the link
+        // load stays bounded. A scan that confirms an obstacle nearer than the point last sent in its bearing bin sends
+        // at once. Only while the depth lane works; when it stops, ArduPilot sees the data stop too. The pose is the
+        // depth frame's when one was just applied, else the frame on screen.
+        private void SendObstaclesWhenDue(VideoDepthSample applied, bool now)
         {
-            long now = Stopwatch.GetTimestamp();
+            long ticks = Stopwatch.GetTimestamp();
             var depth = _lastDepth;
             if (!_session.DepthEnabled || depth == null || depth.Generation != _session.Generation ||
                 depth.AgeSeconds > DepthAliveSeconds ||
-                (now - _lastObstacleSendTicks) / (double)Stopwatch.Frequency < ObstacleResendSeconds) { return; }
-            var frame = _displayedVideoFrame;
-            SendObstacles(frame?.Fresh == true && frame.Motion?.IsCurrent == true ? frame.Motion : null,
-                now / (double)Stopwatch.Frequency, now);
+                (!now && (ticks - _lastObstacleSendTicks) / (double)Stopwatch.Frequency < ObstacleSendSeconds)) { return; }
+            var motion = applied != null ? applied.Motion :
+                _displayedVideoFrame?.Fresh == true ? _displayedVideoFrame.Motion : null;
+            SendObstacles(motion?.IsCurrent == true ? motion : null, ticks / (double)Stopwatch.Frequency, ticks);
         }
 
         // Level points of confirmed obstacles around the aircraft; null without its position, heading or attitude.

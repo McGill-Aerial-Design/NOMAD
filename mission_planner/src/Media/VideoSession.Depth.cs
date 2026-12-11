@@ -33,6 +33,14 @@ namespace NOMAD.MissionPlanner
         private string _depthStatus;
         private long _depthRevision;
         private VideoDepthSample _pendingDepth;
+        // Depth frames offered per second. Measured 2026-12-11 (video case "native tracking latency under depth load",
+        // RTX 3060 Laptop GPU, 1920x1080, 3 runs): with the CPU Object tracker, depth at 30 Hz kept the tracker update
+        // p95 within 5% of the p95 without depth. DirectML depth took 33-58 ms a frame with IPC, so the lane paced
+        // itself to 23-30 Hz. The GPU tracker shares the GPU through the worker's GpuGate: its p95 rose up to 10% at
+        // 5 Hz, and 5-224% at 10-30 Hz. With it, depth stays at SlowDepthHz, as before.
+        internal const int DepthOfferHz = 30;
+        // The GPU Object tracker, and airframe learning: it votes 6 depth frames a hold, which span 1.2 s at 5 Hz.
+        internal const int SlowDepthHz = 5;
 
         // Run the airframe model on each depth frame. Only learning the airframe mask needs it.
         internal bool MarkAirframe { get => _markAirframe; set => _markAirframe = value; }

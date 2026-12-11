@@ -52,6 +52,7 @@ internal static partial class VideoLifetimeTests
             Run("native RTSP discovery tolerates receivers that reset OPTIONS", () => NativeRtspDiscovery(true));
             Run("native media transport and opt-in isolated GPU pipeline", NativeMediaTransport);
             Run("native CPU tracking latency includes the media worker handoff", NativeCpuTrackingLatency);
+            Run("native tracking latency under depth load (report)", TrackingUnderDepthLoad);
             Run("local capture inputs share playback and exact device ownership", LocalCaptureInputs);
             Run("local capture profile validation and configuration round trip", LocalCaptureProfiles);
             Run("passive capture picker, missing device and draft isolation", LocalCaptureSettings);

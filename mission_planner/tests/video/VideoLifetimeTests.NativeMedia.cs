@@ -55,6 +55,87 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // Report only, opt-in (NOMAD_DEPTH_LOAD=1; about 1 minute): Object tracker update time in the production worker,
+    // with IPC, at 30 updates a second while the real depth model runs on the same 1920x1080 view at 0, 5, 10, 15 and
+    // 30 Hz (back to back when it is slower). The CPU tracker always; the GPU tracker with NOMAD_TEST_TAM_MODEL.
+    private static void TrackingUnderDepthLoad()
+    {
+        if (Environment.GetEnvironmentVariable("NOMAD_DEPTH_LOAD") != "1")
+        { Console.WriteLine("tracking under depth load: unavailable (set NOMAD_DEPTH_LOAD=1)"); return; }
+        MediaWorkerHost.RequestStart();
+        var cohorts = new List<bool> { false };
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NOMAD_TEST_TAM_MODEL"))) { cohorts.Add(true); }
+        else { Console.WriteLine("  GPU tracker: unavailable (NOMAD_TEST_TAM_MODEL not set)"); }
+        var selection = new RectangleF(200, 150, 144, 144);
+        var selected = new RectangleF(selection.X * 3, selection.Y * 3, selection.Width * 3, selection.Height * 3);
+        using (var texture = AreaSurfaceImage())
+        using (var low = new Bitmap(640, 360))
+        using (var view = new Bitmap(1920, 1080))
+        {
+            using (var graphics = Graphics.FromImage(low))
+            {
+                graphics.Clear(Color.FromArgb(40, 40, 40));
+                graphics.DrawImage(texture, selection, new RectangleF(0, 0, 144, 144), GraphicsUnit.Pixel);
+            }
+            using (var graphics = Graphics.FromImage(view)) { graphics.DrawImage(low, 0, 0, view.Width, view.Height); }
+            // Each call locks its own bitmap.
+            using (var depthView = new Bitmap(view))
+            using (var depth = new MediaWorkerDepth(view.Size, CancellationToken.None))
+            foreach (bool gpu in cohorts)
+            using (var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Object, gpu))
+            {
+                Console.WriteLine("  " + depth.Identity + "; tracker " + tracker.Provider);
+                tracker.Initialize(view, selected, CancellationToken.None);
+                foreach (int rate in new[] { 0, 5, 10, 15, 30 })
+                {
+                    var estimates = new List<double>();
+                    int stop = 0;
+                    var load = rate == 0 ? Task.CompletedTask : Task.Run(() =>
+                    {
+                        long next = Stopwatch.GetTimestamp();
+                        while (Volatile.Read(ref stop) == 0)
+                        {
+                            WaitUntil(next);
+                            next = Math.Max(next + Stopwatch.Frequency / rate, Stopwatch.GetTimestamp());
+                            var clock = Stopwatch.StartNew();
+                            depth.Estimate(depthView, false, CancellationToken.None, out _);
+                            lock (estimates) { estimates.Add(clock.Elapsed.TotalMilliseconds); }
+                        }
+                    });
+                    var updates = new List<double>();
+                    int found = 0;
+                    long frame = Stopwatch.GetTimestamp(), started = frame;
+                    for (int index = 0; index < 98; index++)
+                    {
+                        WaitUntil(frame);
+                        frame += Stopwatch.Frequency / 30;
+                        var clock = Stopwatch.StartNew();
+                        var result = tracker.Update(view, CancellationToken.None);
+                        if (index < 8) { continue; }
+                        updates.Add(clock.Elapsed.TotalMilliseconds);
+                        if (result.Found) { found++; }
+                    }
+                    double seconds = (Stopwatch.GetTimestamp() - started) / (double)Stopwatch.Frequency;
+                    Volatile.Write(ref stop, 1);
+                    Wait(load, "depth load at " + rate + " Hz");
+                    Console.WriteLine("  " + (gpu ? "GPU" : "CPU") + " tracker, depth " + rate.ToString().PadLeft(2) +
+                        " Hz: update " + Stats(updates) + ", found " + found + "/90; depth " + Stats(estimates) + ", " +
+                        (estimates.Count / seconds).ToString("F1") + " per s");
+                }
+            }
+        }
+    }
+
+    private static void WaitUntil(long ticks)
+    {
+        while (true)
+        {
+            long wait = ticks - Stopwatch.GetTimestamp();
+            if (wait <= 0) { return; }
+            if (wait > Stopwatch.Frequency / 50) { Thread.Sleep(1); } else { Thread.Yield(); }
+        }
+    }
+
     private static void NativeRtspDiscovery(bool skipOptions)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);

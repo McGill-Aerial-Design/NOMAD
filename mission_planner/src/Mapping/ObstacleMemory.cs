@@ -53,6 +53,10 @@ namespace NOMAD.MissionPlanner
         private object _epoch;
         private double _homeLatitude, _homeLongitude, _lastHeading = double.NaN, _lastSeconds;
         internal int Scans { get; private set; }
+        // Cells that the last scan confirmed and that were not confirmed (within MemorySeconds) before it:
+        // (mean hit east, north, top).
+        internal IReadOnlyList<double[]> NewlyConfirmed => _fresh;
+        private readonly List<double[]> _fresh = new List<double[]>();
         // Scans taken while the view turned faster than ClearTurnDegreesPerSecond: hits only, no clearing.
         internal int TurningScans { get; private set; }
         internal void Clear()
@@ -88,6 +92,7 @@ namespace NOMAD.MissionPlanner
         // Adds the obstacle hits of one scan taken from camera. Returns false when it was skipped.
         internal bool Integrate(GroundCameraEstimate camera, DepthObstacleScan scan, double nowSeconds)
         {
+            _fresh.Clear();
             if (camera == null || scan?.Hits == null || !TryLocal(camera, out double east, out double north,
                 out double up)) { return false; }
             // A new HOME, reboot or link gives a new epoch: the old cells are in another frame.
@@ -143,7 +148,11 @@ namespace NOMAD.MissionPlanner
                     }
                 }
             }
-            if (scans.Count >= ConfirmScans && last - first >= MinimumSpanSeconds) { _cells[key].Confirmed = now; }
+            if (scans.Count < ConfirmScans || last - first < MinimumSpanSeconds) { return; }
+            var cell = _cells[key];
+            if (now - cell.Confirmed > MemorySeconds)
+            { _fresh.Add(new[] { cell.SumEast / cell.Points, cell.SumNorth / cell.Points, cell.Up }); }
+            cell.Confirmed = now;
         }
 
         // The map follows what the camera sees now: a cell that ClearScans scans in a row see through (a ray passes
@@ -253,15 +262,21 @@ namespace NOMAD.MissionPlanner
                 if (horizontal > maximum) { continue; }
                 double bearing = Math.Atan2(cell[1], cell[0]) - aircraftHeadingDegrees * Radians;
                 double range = Math.Max(minimum, horizontal);
-                int bin = (int)Math.Round(((bearing / Radians % 360) + 360) % 360 / DepthObstacleScan.SectorDegrees) %
-                    DepthObstacleScan.Sectors;
+                int bin = Bin(bearing);
                 if (nearest.TryGetValue(bin, out var kept) && Range(kept) <= range) { continue; }
                 nearest[bin] = new[] { (float)(range * Math.Cos(bearing)), (float)(range * Math.Sin(bearing)) };
             }
             return nearest.Values.OrderBy(Range).ToList();
         }
 
-        private static double Range(float[] point) => Math.Sqrt(point[0] * point[0] + point[1] * point[1]);
+        internal static double Range(float[] point) => Math.Sqrt(point[0] * point[0] + point[1] * point[1]);
+
+        // The 5-degree bearing bin of a bearing from the nose (radians), or of a level (forward, right) point.
+        private static int Bin(double bearing) =>
+            (int)Math.Round(((bearing / Radians % 360) + 360) % 360 / DepthObstacleScan.SectorDegrees) %
+            DepthObstacleScan.Sectors;
+
+        internal static int Bin(float[] level) => Bin(Math.Atan2(level[1], level[0]));
 
         // A level (forward, right) point as body FRD (forward, right, down) metres at the aircraft's height.
         // ArduPilot rotates each point by the full attitude and BendyRuler measures margins in 3D, so a point sent
