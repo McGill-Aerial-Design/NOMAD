@@ -198,20 +198,33 @@ def arm(rec, feed) -> bool:
 
 
 def case_start(rec, args) -> dict:
+    """--prior zero: a zero-velocity setpoint first (a re-start after NOMAD's stop hold). --quiet S: S seconds with
+    nothing (or zero setpoints with --quiet-zero) after the points stop and before the first motion setpoint."""
     p = rec.pump(0.5)
     origin = (p.x, p.y)
     pole = (3.0, 0.0)
+    if args.prior == "zero":
+        h.velocity(rec.link, 0, 0)
     before = stream(rec, 3, points=True, pole=pole, origin=origin)
     start = rec.now()
+    quiet = stream(rec, args.quiet, (0, 0) if args.quiet_zero else None, origin=origin) if args.quiet else []
+    moved = rec.now()
     flight = stream(rec, 6, (3 / math.sqrt(2), 3 / math.sqrt(2)), pole=pole, origin=origin)
-    along = [(t - start, (vn + ve) / math.sqrt(2)) for t, n, e, vn, ve in flight]
+    along = [(t - moved, (vn + ve) / math.sqrt(2)) for t, n, e, vn, ve in flight]
     stream(rec, 3, (0, 0), origin=origin)
+    at_start = before[-1][1]
     return {
+        "prior": args.prior,
+        "quiet_s": args.quiet,
+        "quiet_zero": args.quiet_zero,
         "drift_before_start_m": math.hypot(before[-1][1], before[-1][2]),
+        "back_before_start_m": max(0.0, -min(n for _, n, _, _, _ in before)),
+        "back_in_quiet_m": max([0.0] + [at_start - n for _, n, _, _, _ in quiet]),
+        "back_after_motion_m": max([0.0] + [at_start - n for _, n, _, _, _ in flight]),
         "nearest_before_m": surface(before, pole),
-        "first_move_s": next((t for t, v in along if v > 0.3), None),
-        "full_speed_s": next((t for t, v in along if v > 2.7), None),
-        "nearest_in_flight_m": surface(flight, pole),
+        "first_move_after_motion_s": next((t for t, v in along if v > 0.3), None),
+        "full_speed_after_motion_s": next((t for t, v in along if v > 2.7), None),
+        "nearest_in_flight_m": surface(quiet + flight, pole),
         "proximity_unhealthy_after_s": rec.health_after(start, False),
     }
 
@@ -260,6 +273,9 @@ def main() -> int:
     parser.add_argument("--speed", type=float, default=3.0)
     parser.add_argument("--instance", type=int, default=40)
     parser.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
+    parser.add_argument("--prior", choices=["hold", "zero"], default="hold", help="start: state before the points")
+    parser.add_argument("--quiet", type=float, default=0.0, help="start: seconds without motion after the points")
+    parser.add_argument("--quiet-zero", action="store_true", help="start: zero setpoints during --quiet")
     args = parser.parse_args()
     h.INSTANCE = args.instance
     params = {"GUID_TIMEOUT": args.hold, **{k: float(v) for k, v in (item.split("=", 1) for item in args.param)}}

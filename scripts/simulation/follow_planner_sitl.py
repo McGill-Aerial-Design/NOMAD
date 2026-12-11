@@ -21,7 +21,8 @@ driver's camera follows. --face DEG yaws the copter in place first (180: the goa
 --plugin-points sends ArduPilot the plugin-rule points of the camera view, 0.3 s late (PluginFeed), so its simple
 avoidance acts; --param NAME=VALUE (for example AVOID_MARGIN=2) sets ArduPilot parameters. --variant names the rows.
 --withhold is the plugin's feed: the empty batch (one zero point) on the ground and in the climb, 2 s of plugin-rule
-points in the hover before the go-to, then no proximity message while the go-to flies. With --driver, --stall stops
+points in the hover before the go-to, then no proximity message while the go-to flies. --quiet S waits S s with
+no message before the first setpoint (the plugin's quiet start). With --driver, --stall stops
 forwarding the driver's setpoints at that time; the run ends GUID_TIMEOUT + 6 s later.
 """
 
@@ -99,6 +100,7 @@ def fly(
     plugin_points: bool = False,
     variant: str = "nomad",
     withhold: bool = False,
+    quiet: float = 0.0,
 ) -> str:
     h.INSTANCE = instance  # each run is its own process, so the module global is its own
     work = Path(tempfile.mkdtemp(prefix="nomad-planner-"))
@@ -128,6 +130,7 @@ def fly(
             feed = h.PluginFeed(trees + fence, 90, 4) if plugin_points or withhold else None
             if withhold:
                 prefeed(link, feed, origin)
+                time.sleep(quiet)  # the plugin's quiet start: no message until ArduPilot drops the points
             command = shlex.split(driver) + [str(corridor_dir / f"{case}-seed{seed}.json"), repr(hold), repr(speed)]
         started = time.monotonic()
         harness = subprocess.Popen(
@@ -173,7 +176,7 @@ def fly(
             oracle = h.oracle_length(track.trees, (0.0, 0.0), (goal, 0.0), clearance) if reached else None
             record = {"scenario": case, "seed": seed, "feed": "nomad-planner", "variant": variant, "speed": speed}
             record |= {"params": params, "face": face, "plugin_points": plugin_points, "withhold": withhold}
-            record |= {"stall_s": stall}
+            record |= {"stall_s": stall, "quiet_s": quiet}
             record |= {"hold_s": hold, "reached": reached, "seconds": time.monotonic() - started}
             record |= {"clearance_m": track.clearance, "collisions": track.collisions, "path_m": track.length}
             record |= {"oracle_m": oracle, "path_over_oracle": track.length / oracle if oracle else None}
@@ -267,6 +270,7 @@ def main() -> int:
     parser.add_argument("--plugin-points", action="store_true", help="send ArduPilot the plugin-rule points")
     parser.add_argument("--variant", default="nomad", help="variant name in --results")
     parser.add_argument("--withhold", action="store_true", help="the plugin's feed: no points while the go-to flies")
+    parser.add_argument("--quiet", type=float, default=0.0, help="with --withhold: seconds before the first setpoint")
     args = parser.parse_args()
     params = {name: float(value) for name, value in (item.split("=", 1) for item in args.param)}
     first, last = (int(value) for value in args.seeds.split("-"))
@@ -293,6 +297,7 @@ def main() -> int:
                 args.plugin_points,
                 args.variant,
                 args.withhold,
+                args.quiet,
             )
             for index, seed in enumerate(seeds)
         ]
