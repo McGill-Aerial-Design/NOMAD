@@ -468,7 +468,9 @@ internal static partial class VideoLifetimeTests
                 Console.WriteLine(row + (failed.Length > 0 ? "  failed: " + failed : ""));
                 // Inside the response envelope (Fast to Slow), no run may come nearer than BenchMinimumClearance to a
                 // trunk, and at most two runs in ten may hold in front of a blocked view. Aircraft outside the
-                // envelope (faster, slower) are a report only: the stop rule does not assume them.
+                // envelope (faster, slower) are a report only: the stop rule does not assume them. With 40 seeds
+                // (2026-12-11) the slower aircraft hits trunks in 5 of 80 runs at 4 Hz, 8 at 30 Hz (4 with a 0.3 s
+                // delay), 7 to 10 at 10, 15 and 20 Hz; seeds 1 to 10 at 4 Hz happen to have none. Do not assert it.
                 bool inside = aircraft != SlowerAircraft && aircraft != FasterAircraft;
                 Check(seeds != 10 || !inside || runs.Sum(r => r.Collisions) == 0 && reached.Count >= 8 &&
                     runs.Min(r => r.Clearance) >= BenchMinimumClearance,

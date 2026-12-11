@@ -792,6 +792,25 @@ The 3 runs that did not reach hold in front of a trunk that closes the camera vi
 The path is 1.03 to 1.11 times the straight line. The oracle path is 1.012 times.
 A plan takes 2 ms to 4 ms on average and 14 ms at most (4 responses, 0.01 s steps). A setpoint lasts 100 ms.
 
+The 10-seed result for the slower aircraft is not a safe result. With 40 seeds, it hits trunks at all
+depth scan rates. The stop rule does not include this aircraft. Results for exact depth, open and walled
+corridors together (2026-12-11). Each rate uses the same seeds. The bench time step is 0.05 s:
+
+| Depth scan, delay | In envelope: reached of 180 | Collisions | Nearest trunk | Slower: reached of 80 | Collisions | Nearest trunk |
+|---|---|---|---|---|---|---|
+| 4 Hz, 0.3 s | 177 | 0 | 0.69 m | 69 | 5 | −0.28 m |
+| 10 Hz, 0.27 s | 179 | 0 | 0.68 m | 72 | 10 | −0.17 m |
+| 15 Hz, 0.27 s | 170 | 0 | 0.73 m | 72 | 7 | 0.18 m |
+| 30 Hz, 0.27 s | 177 | 0 | 0.63 m | 72 | 8 | −0.02 m |
+
+"In envelope" is the middle, fast and slow aircraft, 30 seeds each. The slower aircraft uses 40 seeds.
+The mean time to the target is 21.7 s to 21.9 s in the envelope and 33.8 s to 35.4 s for the slower aircraft.
+At 15 Hz, the slow aircraft reached 50 of 60.
+Seed by seed, 30 Hz gives the slower aircraft more clearance than 4 Hz on 47 of 80 runs (mean change −0.007 m).
+At 30 Hz with a 0.3 s delay, the slower aircraft has 4 collisions. A small change in the model changes the count.
+Every trunk that the slower aircraft hit was first in the obstacle memory 3.8 s or more before the contact.
+Thus, the cause is the response of the aircraft, not a late obstacle.
+
 Progress on the same model aircraft (in-envelope runs, 2026-12-10):
 
 | Version | Collisions | Reached |
