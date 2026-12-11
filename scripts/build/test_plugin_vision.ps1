@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 param([string]$FixtureImage = (Join-Path $PSScriptRoot '../../mission_planner/tests/vision/vehicle.png'),
-    [string]$TrackingFrames = '', [string]$TrackingGroundTruth = '', [switch]$BenchmarkTracking, [switch]$DepthOnly)
+    [string]$TrackingFrames = '', [string]$TrackingGroundTruth = '', [switch]$BenchmarkTracking, [switch]$DepthOnly,
+    [switch]$BenchmarkCpuDepth)
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 & (Join-Path $PSScriptRoot 'prepare_vision.ps1')
@@ -85,11 +86,12 @@ try {
     Copy-Item -LiteralPath (Join-Path $repoRoot 'mission_planner/tests/vision/vehicle.png') `
         -Destination (Join-Path $outDir 'depth-fixture.png') -Force
     if ($DepthOnly) { & $exe '--depth' }
+    elseif ($BenchmarkCpuDepth) { & $exe '--cpu-depth-benchmark' }
     elseif ($BenchmarkTracking) { & $exe '--tracking-benchmark' }
     elseif ($FixtureImage) { & $exe ([IO.Path]::GetFullPath($FixtureImage)) } else { & $exe }
     $result = $LASTEXITCODE
     # Native modules are process-wide, so Mission Planner's GDAL C runtime case runs in its own process.
-    if ($result -eq 0 -and -not $BenchmarkTracking) { & $exe '--gdal-c-runtime'; $result = $LASTEXITCODE }
+    if ($result -eq 0 -and -not $BenchmarkTracking -and -not $BenchmarkCpuDepth) { & $exe '--gdal-c-runtime'; $result = $LASTEXITCODE }
 } finally {
     $env:NOMAD_VISION_TEST_DATA = $previousData
     $env:NOMAD_VISION_TRACKING_FRAMES = $previousFrames

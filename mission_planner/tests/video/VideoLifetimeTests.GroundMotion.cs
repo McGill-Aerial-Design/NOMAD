@@ -24,7 +24,7 @@ internal static partial class VideoLifetimeTests
         Check(GroundProjection.TryProjectAnchor(calibration, image, anchor, camera, out var pixel) &&
             Distance(pixel, new PointF(320, 240)) < .001, "Stationary anchor projection failed");
         double longitudeShift = 100 / (6378137.0 * Math.Cos(45 * Math.PI / 180)) * 180 / Math.PI;
-        var eastCamera = new GroundCameraEstimate(epoch, 45, GroundProjection.Wrap(camera.Longitude + longitudeShift),
+        var eastCamera = new GroundCameraEstimate(epoch, 45, GeoMath.Wrap(camera.Longitude + longitudeShift),
             200, 100, -45, 0, 0, 2, "test");
         Check(GroundProjection.TryProjectAnchor(calibration, image, anchor, eastCamera, out pixel) &&
             Math.Abs(pixel.X - (320 - 320 / Math.Sqrt(2))) < .01 && Math.Abs(pixel.Y - 240) < .01,
@@ -54,7 +54,7 @@ internal static partial class VideoLifetimeTests
         var behind = new GroundCameraEstimate(epoch, 45, 179.9999, 200, 100, 45, 0, 180, 7, "test");
         Check(!GroundProjection.TryProjectAnchor(calibration, image, anchor, behind, out _),
             "An anchor behind the camera projected into the image");
-        var offscreen = new GroundAreaAnchor(epoch, expectedLatitude, GroundProjection.Wrap(camera.Longitude +
+        var offscreen = new GroundAreaAnchor(epoch, expectedLatitude, GeoMath.Wrap(camera.Longitude +
             3 * longitudeShift), 100);
         Check(GroundProjection.TryProjectAnchor(calibration, image, offscreen, camera, out pixel) && pixel.X > image.Width,
             "Finite offscreen prediction was discarded");

@@ -77,6 +77,18 @@ CPU inference. `-Filter <case substring>` runs a focused video case. Fixtures ne
 open a camera or real aircraft. The parent pixel pool is bounded to 512 MiB allocated
 and 128 MiB idle; frame dimensions retain the existing 16,384/64M-pixel ceilings.
 
+The video gate writes `PASS: <case>` or `FAIL: <case>` for each case. It ends with
+one summary line: passed, failed and skipped counts, and the primary failure.
+By default, the first failure skips all later cases. CI uses this default.
+`-KeepGoing` runs all cases after a failure. The exit code is still 1.
+In this mode, a later failure can come from the state of the primary failure.
+Examine the primary failure first. `-Exact <case name>` runs one case.
+
+Each video case must pass alone. A case sets up the workers, selections and
+frames that it needs. It does not use the state of an earlier case.
+`scripts/build/test_plugin_video_alone.ps1` runs each case alone and lists the
+cases that fail. Build the harness with `test-plugin-video` first.
+
 The vision gate runs the embedded depth model on a fixture frame. It checks pooling, a finite grid and the CPU time.
 The video case `obstacle pipeline latency` measures each stage from a camera frame to the MAVLink connection.
 It fails when the p95 is more than about 1.5 times the measured value. Set `NOMAD_LATENCY_REPORT` to a file to keep

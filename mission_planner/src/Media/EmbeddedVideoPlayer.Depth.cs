@@ -66,6 +66,7 @@ namespace NOMAD.MissionPlanner
             ValidateUiThread();
             _session.ConfigureDepth(enabled);
             _lastScan = null; _lastDepth = null; _depthRefusal = null; _lastSent = null; _nearerWaits = false;
+            _scanIntervals.Clear(); _lastDepthCaptured = 0; _scanSeconds = double.NaN;
             lock (_visionGate) { RecordTrackingEvent(enabled ? "depth-enabled" : "depth-disabled"); }
             UpdateVisionStatus();
         }
@@ -134,8 +135,14 @@ namespace NOMAD.MissionPlanner
         private bool ApplyDepth(VideoDepthSample depth)
         {
             _lastDepth = depth;
+            long captured = CaptureTicks(depth.ReceivedTicks);
+            MeasureScanInterval(captured);
+            // A depth frame carries the pose of its own capture time, so a late (CPU) frame still places its points
+            // right. It is applied while its link and aircraft are current and it is at most DepthAliveSeconds old,
+            // the age at which the obstacle output stops. Fly follow has its own 1 s obstacle age limit.
             var motion = depth.Motion;
-            var camera = motion?.IsCurrent == true ? motion.Camera : null;
+            bool linked = motion?.IsCurrentWithin(DepthAliveSeconds) == true;
+            var camera = linked ? motion.Camera : null;
             DepthObstacleScan scan = null;
             string airframeGap = null;
             // While learning, the scan stays unmasked: it votes, and the obstacle memory does not take it.
@@ -143,9 +150,9 @@ namespace NOMAD.MissionPlanner
             _session.MarkAirframe = learning;
             var airframe = camera == null || learning ? null : AirframeCells(depth.ImageSize, motion, camera,
                 out airframeGap);
-            string frameGap = depth.Generation != _session.Generation || CaptureAge(depth.ReceivedTicks) > .5 ?
-                "depth frame is stale" :
-                motion == null || !motion.IsCurrent ? "no current aircraft link for this frame" : null;
+            string frameGap = depth.Generation != _session.Generation ||
+                CaptureAge(depth.ReceivedTicks) > DepthAliveSeconds ? "depth frame is stale" :
+                !linked ? "no current aircraft link for this frame" : null;
             // Learning reads the airframe model, not metric depth: it needs no ground in view, GPS or HOME.
             if (learning)
             {
@@ -162,7 +169,6 @@ namespace NOMAD.MissionPlanner
             }
             _lastScan = scan;
             // Map cells and the scan age carry the capture time, not the time this UI pass applied the frame.
-            long captured = CaptureTicks(depth.ReceivedTicks);
             double seconds = captured / (double)Stopwatch.Frequency;
             // ArduPilot gets confirmed obstacles only: a single scan never reaches it, so a depth blunder (sky,
             // glare, a mis-scaled patch) does not brake the aircraft. Sectors without one are unknown, not clear, and
@@ -187,6 +193,32 @@ namespace NOMAD.MissionPlanner
             _flightFollow.ObstacleGap = _depthRefusal;
             return nearer;
         }
+
+        // Seconds between depth frames: the median of the last 5 capture intervals; NaN until there are 3. The first
+        // intervals after Depth starts include worker and model start-up (1.4 s seen on a GPU machine), and one of
+        // them must not read as a slow computer. A frame over DepthAliveSeconds old starts no interval.
+        private readonly List<double> _scanIntervals = new List<double>();
+        private long _lastDepthCaptured;
+        private double _scanSeconds = double.NaN;
+
+        private void MeasureScanInterval(long captured)
+        {
+            if ((Stopwatch.GetTimestamp() - captured) / (double)Stopwatch.Frequency > DepthAliveSeconds)
+            { _lastDepthCaptured = 0; return; }
+            if (_lastDepthCaptured != 0 && captured > _lastDepthCaptured)
+            {
+                _scanIntervals.Add((captured - _lastDepthCaptured) / (double)Stopwatch.Frequency);
+                if (_scanIntervals.Count > 5) { _scanIntervals.RemoveAt(0); }
+                _scanSeconds = ScanSeconds(_scanIntervals);
+            }
+            _lastDepthCaptured = captured;
+        }
+
+        internal const int MinimumScanIntervals = 3;
+
+        internal static double ScanSeconds(IReadOnlyList<double> intervals) =>
+            intervals.Count < MinimumScanIntervals ? double.NaN :
+            intervals.OrderBy(value => value).ElementAt(intervals.Count / 2);
 
         // True when a cell that the last scan confirmed is nearer than the point last sent in its bearing bin.
         private bool NewObstacleNearer(AircraftFix aircraft)
@@ -215,8 +247,9 @@ namespace NOMAD.MissionPlanner
         // Confirmed obstacles go to ArduPilot every 0.2 s, at any depth rate, so proximity stays healthy and the link
         // load stays bounded. A scan that confirms an obstacle nearer than the point last sent in its bearing bin sends
         // at once, or NearerSendSeconds after the last such send. Only while the depth lane works; when it stops,
-        // ArduPilot sees the data stop too. The pose is the depth frame's when one was just applied, else the frame on
-        // screen.
+        // ArduPilot sees the data stop too. The pose is the depth frame's when one was just applied and is current
+        // (under 0.5 s), else the frame on screen: a CPU depth frame is older, and the points must be around the
+        // aircraft as it is now.
         private void SendObstaclesWhenDue(VideoDepthSample applied, bool nearer)
         {
             long ticks = Stopwatch.GetTimestamp();
@@ -230,7 +263,7 @@ namespace NOMAD.MissionPlanner
             if (urgent) { _lastNearerSendTicks = ticks; }
             // Every batch carries the newest map, so it also sends a nearer obstacle that waits.
             _nearerWaits = false;
-            var motion = applied != null ? applied.Motion :
+            var motion = applied?.Motion?.IsCurrent == true ? applied.Motion :
                 _displayedVideoFrame?.Fresh == true ? _displayedVideoFrame.Motion : null;
             SendObstacles(motion?.IsCurrent == true ? motion : null, ticks / (double)Stopwatch.Frequency, ticks);
         }
@@ -259,7 +292,7 @@ namespace NOMAD.MissionPlanner
                 (int)((box.Value.Y + box.Value.Height / 2) / image.Height * MediaWorkerDepth.Rows)));
             int index = row * MediaWorkerDepth.Columns + column;
             double range = Math.Sqrt(scan.North[index] * scan.North[index] + scan.East[index] * scan.East[index]);
-            return GroundProjection.Finite(range) ? range : (double?)null;
+            return GeoMath.Finite(range) ? range : (double?)null;
         }
 
         private void ShowMap()
@@ -298,6 +331,7 @@ namespace NOMAD.MissionPlanner
             string depth = !depthOn ? _session.DepthStatus :
                 _lastScan == null ? "No obstacle scan: " + (_depthRefusal ?? "waiting for the first depth frame") :
                 ConfirmedStatus(_lastSent);
+            if (depthOn) { depth += "\n" + ScanRateText(_session.DepthStatus, _scanSeconds); }
             if (scanning && _lastScan.AirframeCells > 0)
             { depth += "\nAirframe mask: " + _lastScan.AirframeCells + " depth cells ignored (blind there)."; }
             else if (scanning && !ActiveAirframe().IsEmpty)
@@ -336,6 +370,17 @@ namespace NOMAD.MissionPlanner
             return FlyFollowText(follow);
         }
 
+        // The provider ("Depth: <model> (CPU)") and the measured depth frame interval. Confirmation needs ConfirmScans
+        // scans within ConfirmSeconds, so frames more than 1 s apart confirm no obstacle.
+        internal static string ScanRateText(string provider, double seconds)
+        {
+            string text = (provider ?? "Depth") + (double.IsNaN(seconds) ? ": waiting for two depth frames." :
+                ": one depth frame every " + seconds.ToString("0.00") + " s.");
+            double slowest = ObstacleMemory.ConfirmSeconds / (ObstacleMemory.ConfirmScans - 1);
+            return seconds > slowest ? text + " Too slow to confirm obstacles: " + ObstacleMemory.ConfirmScans +
+                " scans must see one within " + ObstacleMemory.ConfirmSeconds + " s." : text;
+        }
+
         // The controller says "Follow stopped/holding/off"; the operator sees one name for the mode: "Fly follow".
         internal static string FlyFollowText(string status) => status != null &&
             status.StartsWith("Follow ", StringComparison.Ordinal) ? "Fly f" + status.Substring(1) : status;
@@ -364,18 +409,30 @@ namespace NOMAD.MissionPlanner
             if (!_showDepthMap || depth == null || frame == null || depth.Generation != _session.Generation ||
                 Math.Abs(depth.ReceivedTicks - frame.ReceivedTicks) > DepthTintSeconds * Stopwatch.Frequency ||
                 depth.ImageSize != frame.Image.Size) { return; }
+            // One tint per depth sample: a sample's grid never changes after it is published.
+            if (!ReferenceEquals(depth, _tintDepth)) { _tintDepth = depth; _tint = DepthTint(depth.Grid); }
+            if (_tint == null) { return; }
+            DrawCells(graphics, _tint, VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport),
+                Media.BitmapScalingMode.Linear);
+        }
+
+        private VideoDepthSample _tintDepth;
+        private Media.ImageSource _tint;
+
+        // Null when the grid has no depth range.
+        private static Media.ImageSource DepthTint(float[] grid)
+        {
             float low = float.MaxValue, high = float.MinValue;
-            foreach (float value in depth.Grid)
-            { if (GroundProjection.Finite(value)) { low = Math.Min(low, value); high = Math.Max(high, value); } }
-            if (!(high > low)) { return; }
-            var cells = new int[depth.Grid.Length];
-            for (int index = 0; index < depth.Grid.Length; index++)
+            foreach (float value in grid)
+            { if (GeoMath.Finite(value)) { low = Math.Min(low, value); high = Math.Max(high, value); } }
+            if (!(high > low)) { return null; }
+            var cells = new int[grid.Length];
+            for (int index = 0; index < grid.Length; index++)
             {
-                float value = depth.Grid[index];
-                cells[index] = GroundProjection.Finite(value) ? HeatColor((value - low) / (high - low)).ToArgb() : 0;
+                float value = grid[index];
+                cells[index] = GeoMath.Finite(value) ? HeatColor((value - low) / (high - low)).ToArgb() : 0;
             }
-            DrawCells(graphics, cells, MediaWorkerDepth.Columns, MediaWorkerDepth.Rows,
-                VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport), Media.BitmapScalingMode.Linear);
+            return CellImage(cells, MediaWorkerDepth.Columns, MediaWorkerDepth.Rows);
         }
 
         // 0 = far (blue) through green and yellow to 1 = near (red), semi-transparent.

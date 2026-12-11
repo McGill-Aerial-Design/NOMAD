@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The NOMAD Authors
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
@@ -30,11 +31,20 @@ internal static partial class VideoLifetimeTests
                 return File.Exists(path) ? Assembly.LoadFrom(path) : null;
             };
             ConfigureVideoTestStorage();
-            if (args.Length == 3 && args[1] == "--filter") { _filter = args[2]; }
-            if (args.Length == 3 && args[1] == "--capture-probe")
+            string probe = null;
+            for (int index = 1; index < args.Length; index++)
             {
-                Run("native capture pipeline stays NULL and preserves exact UTF-8 device identity", () => CaptureNativeNull(args[2]));
-                return 0;
+                if (args[index] == "--keep-going") { _keepGoing = true; }
+                else if (args[index] == "--list") { _list = true; }
+                else if (args[index] == "--filter" && index + 1 < args.Length) { _filter = args[++index]; }
+                else if (args[index] == "--exact" && index + 1 < args.Length) { _exact.Add(args[++index]); }
+                else if (args[index] == "--capture-probe" && index + 1 < args.Length) { probe = args[++index]; }
+                else { throw new ArgumentException("Unknown video test argument: " + args[index]); }
+            }
+            if (probe != null)
+            {
+                Run("native capture pipeline stays NULL and preserves exact UTF-8 device identity", () => CaptureNativeNull(probe));
+                return Summarize();
             }
             Run("shared video leaves a bounded thread pool available", VideoThreadPoolAvailability);
             Run("native worker startup and heartbeat survive an exhausted parent pool", MediaWorkerPoolStarvation);
@@ -48,6 +58,8 @@ internal static partial class VideoLifetimeTests
             Run("obstacle pipeline latency", () => ObstaclePipelineLatency(false));
             Run("fly follow fault stops fly follow only; video, depth and obstacle output go on",
                 () => ObstaclePipelineLatency(true));
+            Run("slow depth: CPU-rate scans reach the map and ArduPilot; fly follow refuses",
+                () => ObstaclePipelineLatency(false, 650));
             Run("native RTSP discovery preserves normal OPTIONS", () => NativeRtspDiscovery(false));
             Run("native RTSP discovery tolerates receivers that reset OPTIONS", () => NativeRtspDiscovery(true));
             Run("native media transport and opt-in isolated GPU pipeline", NativeMediaTransport);
@@ -100,9 +112,11 @@ internal static partial class VideoLifetimeTests
             Run("path planner never throws or returns a non-finite command on random inputs", PathPlannerRobustness);
             Run("path planner reuses its grid buffers", PathPlannerAllocation);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
+            Run("obstacle columns fade with the age of their cell", ObstacleColumnsFadeByAge);
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);
             Run("path planner forest benchmark", PathPlannerBenchmark);
             Run("path planner on ArduCopter SITL", PathPlannerSitl);
+            Run("path planner at slow depth scan rates (report)", PathPlannerAtSlowDepth);
             Run("heading ring cardinal directions and native yaw frames", HeadingReportedFrames);
             Run("servo mount pose stays continuous through nadir", ServoPoseThroughNadir);
             Run("gimbal demand holds only after the gimbal can reach it", DemandFollowerTiming);
@@ -176,6 +190,8 @@ internal static partial class VideoLifetimeTests
             Run("selection keeps the target until a valid release", SelectionKeepsTargetUntilRelease);
             Run("tracking box comes from the displayed frame's own region", TrackingBoxMatchesDisplayedFrame);
             Run("overlay labels stay inside the image on a plate", OverlayLabelsStayInsideImage);
+            Run("overlay set on sky and forest frames in 16:9 and 4:3 controls", OverlaySetRender);
+            Run("overlay paint cost with a full obstacle memory", OverlayPaintCost);
             Run("depth tint only for a depth frame of the shown image; snapshot result stays", DepthTintMatchesShownFrame);
             Run("continuous payload sliders send calibrated PWM and preserve Safe", ContinuousPayloadSlider);
             Run("servo gimbal calibration and video profiles stay isolated", ServoGimbalConfiguration);
@@ -183,7 +199,7 @@ internal static partial class VideoLifetimeTests
             Run("servo tracking streams fresh native positions without ACK stalls and resets after loss", ServoGimbalStreaming);
             Run("zoom selection, manual override and observation ownership", VisionSelectionAndObservation);
             Run("natural EOF retires selection and calibration validates", VisionEndAndCalibration);
-            return 0;
+            return Summarize();
         }
         catch (Exception ex)
         {
@@ -229,12 +245,44 @@ internal static partial class VideoLifetimeTests
     }
 
     private static string _filter;
+    private static readonly List<string> _exact = new List<string>();
+    private static bool _keepGoing, _list;
+    private static int _passed, _skipped;
+    private static readonly List<string> _failed = new List<string>();
 
+    // Default: the first failure skips every later case. --keep-going runs them all; a later failure can be a
+    // cascade from state that the first failed case left, so the first one is marked as the primary failure.
     private static void Run(string name, Action test)
     {
-        if (_filter != null && name.IndexOf(_filter, StringComparison.OrdinalIgnoreCase) < 0) { return; }
-        test();
-        Console.WriteLine("PASS: " + name);
+        if (_list) { Console.WriteLine(name); return; }
+        if ((_filter != null && name.IndexOf(_filter, StringComparison.OrdinalIgnoreCase) < 0) ||
+            (_exact.Count > 0 && !_exact.Contains(name))) { return; }
+        if (_failed.Count > 0 && !_keepGoing) { _skipped++; return; }
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try { test(); }
+        catch (Exception error)
+        {
+            string role = _failed.Count == 0 ? "primary" : "after primary failure";
+            _failed.Add(name);
+            Console.Out.Flush();
+            Console.Error.WriteLine("FAIL: " + name + " (" + role + ", after " + clock.ElapsedMilliseconds + " ms)");
+            Console.Error.WriteLine(error);
+            Console.Error.Flush();
+            return;
+        }
+        _passed++;
+        Console.WriteLine("PASS: " + name + " (" + clock.ElapsedMilliseconds + " ms)");
+    }
+
+    private static int Summarize()
+    {
+        if (_list) { return 0; }
+        Console.WriteLine("Video cases: passed " + _passed + ", failed " + _failed.Count + ", skipped " + _skipped +
+            (_failed.Count == 0 ? "" : "; primary failure: " + _failed[0]));
+        for (int index = 1; index < _failed.Count; index++) { Console.WriteLine("  also failed: " + _failed[index]); }
+        if (_passed + _failed.Count == 0)
+        { Console.Error.WriteLine("FAIL: no video case matched the filter"); return 1; }
+        return _failed.Count == 0 ? 0 : 1;
     }
 
     internal static void Check(bool condition, string message)

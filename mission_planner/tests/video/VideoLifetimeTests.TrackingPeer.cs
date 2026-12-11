@@ -140,10 +140,17 @@ internal static partial class VideoLifetimeTests
         private void Respond()
         {
             var parser = new MAVLink.MavlinkParse();
+            var socket = _server.Client;
             while (!_stopping)
             {
                 try
                 {
+                    // The reader owns its stop: it waits at most 20 ms at a time and enters the parser only when
+                    // bytes have arrived. It is never inside a blocking receive on a quiet socket when Dispose
+                    // closes it, so it does not depend on the close to interrupt that receive.
+                    _workerState = "waiting for data";
+                    if (!socket.Poll(20000, SelectMode.SelectRead)) { continue; }
+                    if (socket.Available == 0) { _workerState = "closed by Mission Planner"; return; }
                     _workerState = "reading a packet";
                     var packet = parser.ReadPacket(_server.GetStream());
                     if (packet == null) { continue; }
@@ -202,16 +209,9 @@ internal static partial class VideoLifetimeTests
             Observer = null;
             _server.Close();
             Connection.Close();
-            // On the GitHub runner the reader stayed in ReadPacket for more than 10 s after its socket closed, in the
-            // obstacle latency case only (2 of 2 runs); it never did so on a developer machine. The reader is fixture
-            // code on a fixture socket, so a late stop is reported, not failed.
-            // debt: a warning hides a fixture reader that outlives Dispose; revisit when the reader's stop is
-            // root-caused on the runner; then make the reader own its stop and restore the hard check.
-            if (!_worker.Join(10000))
-            {
-                Console.WriteLine("  TEST FIXTURE WARNING: the synthetic tracking peer reader did not stop in 10 s: " +
-                    "it was " + _workerState + ", thread state " + _worker.ThreadState);
-            }
+            // The worker checks _stopping at least every 20 ms; 2 s leaves room for a loaded host.
+            Check(_worker.Join(2000), "Synthetic tracking peer failed to stop in 2 s: worker was " + _workerState +
+                ", thread state " + _worker.ThreadState);
             _listener.Stop();
             OutputController.Shutdown();
             OutputController.CurrentConnection = _previousConnection;

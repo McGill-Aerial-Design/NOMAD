@@ -36,7 +36,9 @@ namespace NOMAD.MissionPlanner
         private WpfTextBlock _lblVisionStatus;
         private WpfButton _detectButton, _trackButton;
         private bool _tracking;
-        private string _trackingStatus = "Click or drag to select a target";
+        // The one selection prompt: tracking status, status bar and the disabled Start tracking tooltip.
+        private const string SelectionPrompt = "Click or drag on the video to select a target";
+        private string _trackingStatus = SelectionPrompt;
         private string _trackingFeedback;
         private long _trackingRevision, _trackingManualRevision, _latestSequence, _latestReceivedTicks;
         private VideoTrackingSample _latestTrackingSample;
@@ -500,7 +502,7 @@ namespace NOMAD.MissionPlanner
                 _session.TrackerLoading ? "Loading tracker" : error != null ? error : WaitingForRegionInitialization ? "Selecting target" :
                 SelectedRegion.HasValue && !RegionReady ? _trackingMode + " searching" :
                 !_input.TrackingCalibrated ? "Gimbal tracking needs calibration: Settings → Video" :
-                RegionReady ? "Target selected · Start tracking to move the gimbal" : "Click or drag on the video to select a target");
+                RegionReady ? "Target selected · Start tracking to move the gimbal" : SelectionPrompt);
             string detail = TrackingStatus + (error == null ? "" : " | " + error) +
                 MotionEstimateDetail() +
                 (!_input.TrackingCalibrated ? " | Calibration: Settings → Video" : "");
@@ -524,7 +526,7 @@ namespace NOMAD.MissionPlanner
             _trackButton.ToolTip = IsTracking ? "Stop automatic gimbal tracking." :
                 _trackButton.IsEnabled ? "Follow the verified selection with the gimbal." :
                 !_input.TrackingCalibrated ? "Calibrate this input in Settings → Video before tracking." :
-                !SelectedRegion.HasValue ? "Click or drag on the video to select a target first." :
+                !SelectedRegion.HasValue ? SelectionPrompt + " first." :
                 "Wait until the selected target is verified.";
             System.Windows.Controls.ToolTipService.SetShowOnDisabled(_trackButton, true);
             _clearAreaButton.IsEnabled = SelectedRegion.HasValue;

@@ -37,6 +37,7 @@ internal static partial class VideoLifetimeTests
                 peer.Config, createTracker: (token, mode) => new WrongHintVisualTracker(token, mode)))
             {
                 form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream(); Wait(pipeline.ReadEntered, "real Area source");
+                WaitTrackerReady(player);
                 PlayerSurfaceFrame(player, pipeline, surface);
                 Check(player.SelectRegion(new RectangleF(280, 170, 180, 140)), "Native Area selection failed");
                 var initialization = Stopwatch.StartNew();
@@ -47,8 +48,15 @@ internal static partial class VideoLifetimeTests
                         player.DisplayedVideoFrame.Region?.State + ", " + player.TrackingStatus);
                 }
                 peer.Heartbeat(4); peer.Attitude(0); peer.Pump(30);
+                // Arming needs a verified sample under 0.5 s old. The real tracker runs at below-normal priority, so
+                // on a loaded host the last sample of the loop above can already be stale: show frames until one is fresh.
+                var arming = Stopwatch.StartNew();
+                while (!(player.RegionReady && LatestSampleAge(player) < .5) && arming.Elapsed < TimeSpan.FromSeconds(5))
+                { peer.Pump(20); PlayerSurfaceFrame(player, pipeline, surface); }
+                double sampleAge = LatestSampleAge(player);
                 Check(player.RegionReady && player.SubmittedTrackingCommands == 0 && player.StartTracking(),
-                    "Native Area fixture failed to verify and explicitly arm: " + player.TrackingStatus);
+                    "Native Area fixture failed to verify and explicitly arm: " + player.TrackingStatus + "; ready=" +
+                    player.RegionReady + ", sample age=" + sampleAge + " s, commands=" + player.SubmittedTrackingCommands);
                 int commands = player.SubmittedTrackingCommands;
                 for (int index = 0; index < 8; index++)
                 {
@@ -63,6 +71,24 @@ internal static partial class VideoLifetimeTests
             }
         }
     }
+
+    // A real tracker runs in the production media worker. Run alone, the case starts that worker cold, which
+    // can take up to the 120 s cold preparation deadline; a selection made before the tracker is ready is refused.
+    private static void WaitTrackerReady(EmbeddedVideoPlayer player)
+    {
+        var session = GetField<VideoSession>(player, "_session");
+        var clock = Stopwatch.StartNew();
+        while (!session.TrackerReady && session.TrackerError == null && clock.Elapsed < TimeSpan.FromSeconds(120))
+        { Tick(player); Thread.Sleep(5); }
+        if (!session.TrackerReady)
+        {
+            throw new InvalidOperationException("The real tracker was not ready after " + clock.ElapsedMilliseconds +
+                " ms: " + session.TrackerError + "; worker " + MediaWorkerHost.DiagnosticStatus);
+        }
+    }
+
+    private static double LatestSampleAge(EmbeddedVideoPlayer player) =>
+        GetField<VideoTrackingSample>(player, "_latestTrackingSample")?.AgeSeconds ?? double.PositiveInfinity;
 
     private static Bitmap AreaSurfaceImage()
     {
@@ -125,11 +151,14 @@ internal static partial class VideoLifetimeTests
                 double toggleWidth = toggle.ActualWidth;
                 Check(WpfTree(player.VideoControls).OfType<System.Windows.Controls.Button>().Count(item => item.Name == "TrackButton") == 1,
                     "Tracking controls did not collapse to one toggle");
+                // Tracking disarms on attitude older than 0.5 s. A cold first player can take that long since the
+                // peer's last attitude, so the peer streams attitude from here on instead of the test sleeping.
+                peer.Pump(20);
                 ClickVideoButton(toggle);
                 Check(player.IsTracking && player.VideoControls.TrackCaption.Text == "Stop tracking" && toggle.ActualWidth == toggleWidth,
                     "Verified Area toggle did not start without resizing");
                 int commands = player.SubmittedTrackingCommands;
-                Thread.Sleep(110); PlayerVisionFrame(player, pipeline, Color.Blue); peer.Pump(20);
+                peer.Pump(110); PlayerVisionFrame(player, pipeline, Color.Blue); peer.Pump(20);
                 Check(player.SubmittedTrackingCommands == commands,
                     "Bounding-box center overrode the independently supplied canonical point");
                 SetField(player, "_trackingUnappliedYawChange", 20f);
@@ -140,7 +169,12 @@ internal static partial class VideoLifetimeTests
                 Tick(player);
                 Check(player.IsTracking && !player.RegionReady && player.SelectedRegion.HasValue &&
                     GetField<float>(player, "_trackingUnappliedYawChange") == 0 && visual.Disposals == 0,
-                    "Searching dropped the reference/intent or retained heading debt");
+                    "Searching dropped the reference/intent or retained heading debt: tracking=" + player.IsTracking +
+                    ", ready=" + player.RegionReady + ", selected=" + player.SelectedRegion.HasValue + ", debt=" +
+                    GetField<float>(player, "_trackingUnappliedYawChange") + ", disposals=" + visual.Disposals +
+                    ", status=" + player.TrackingStatus + ", sample age=" + LatestSampleAge(player) + " s, events=" +
+                    string.Join("; ", GetField<System.Collections.Generic.Queue<TrackingTransition>>(player, "_trackingEvents")
+                        .Select(item => item.Transition + ":" + item.Reason)));
                 peer.Attitude((float)(60 * Math.PI / 180)); peer.Pump(30);
                 foreach (var state in new[] { VisualTrackingState.Outside, VisualTrackingState.Searching })
                 { visual.State = state; PlayerVisionFrame(player, pipeline, Color.Blue); }
@@ -321,9 +355,11 @@ internal static partial class VideoLifetimeTests
             {
                 form.Controls.Add(WpfUi.Host(player)); form.Show();
                 player.StartStream(); Wait(pipeline.ReadEntered, "ground-frame source");
+                // Motion samples must be near the frame time; a cold first player can outlast the samples sent above.
+                peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
                 PlayerVisionFrame(player, pipeline, Color.Black);
                 Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Ground-frame selection failed");
-                PlayerVisionFrame(player, pipeline, Color.Black);
+                peer.Pump(20); PlayerVisionFrame(player, pipeline, Color.Black);
                 var verified = player.DisplayedVideoFrame;
                 Check(verified.Motion?.IsCurrent == true && verified.Motion.Camera != null &&
                     GroundProjection.TryCreateAnchor(profile, verified.Image.Size, verified.Region.AimPoint.Value,
@@ -344,6 +380,8 @@ internal static partial class VideoLifetimeTests
                     !player.RegionReady && player.SubmittedTrackingCommands == 0,
                     "Ground hint used another frame's pose or became visual/control authority");
                 CheckSearchingObservation(player);
+                // A cold first save can take longer than the 0.5 s motion freshness; the checks below need a current frame.
+                peer.Pump(20); PlayerVisionFrame(player, pipeline, Color.Black);
                 CheckGroundHintVisibility(player, true);
                 long revision = GetField<long>(player, "_regionRevision");
                 try

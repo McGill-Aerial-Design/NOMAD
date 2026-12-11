@@ -338,8 +338,34 @@ At 1920x1080, a frame takes 26 ms with the transfer to the media child.
 NOMAD estimates depth at most 30 times per second. With this GPU, depth then runs on each frame of a 30 FPS camera.
 With the GPU Object tracker, the limit is 5 times per second. Both models use the GPU, and more depth slowed the tracker.
 While NOMAD learns the airframe, the limit is also 5 times per second.
-The same laptop's CPU takes about 0.6 s per frame. A depth frame older than 0.5 s gives no scan.
-Thus a computer without an NVIDIA GPU makes no obstacle scans.
+The same laptop's CPU takes about 0.6 s per frame. A depth frame up to 2 s old still gives a scan.
+The scan uses the aircraft and gimbal pose of its own capture time, so its points go to the correct place.
+The **Depth** tooltip shows the model, CPU or DirectML, and the measured time between depth frames.
+With frames more than 1 s apart, no obstacle can get 3 scans within 2 s. The tooltip then says so.
+CPU depth gives the map and the ArduPilot obstacle data, but later. In the video gate with a fixture model that takes
+0.65 s a frame, the first obstacle point reached the MAVLink connection 2.7 s to 2.9 s after the obstacle showed
+(4 runs).
+A smaller model input or more threads makes CPU depth faster, but costs accuracy or CPU tracker time (measured
+2026-12-11, 1280x720, 9 runs each, one pass, other programs loaded the CPU 56–67%):
+
+| Input width, threads | Depth p50 / max | Grid agreement with 518 wide (r) | CPU tracker update p95 |
+|---|---|---|---|
+| 518, 2 (used) | 574 / 631 ms | 1.000 | 32.9 ms |
+| 392, 2 | 310 / 333 ms | 0.953 | 32.0 ms |
+| 336, 2 | 225 / 240 ms | 0.923 | 30.5 ms |
+| 518, 4 | 398 / 450 ms | 1.000 | 46.1 ms |
+| 392, 4 | 194 / 218 ms | 0.953 | 30.8 ms |
+| 518, 8 | 273 / 354 ms | 1.000 | 41.2 ms |
+| 336, 8 | 111 / 124 ms | 0.923 | 40.9 ms |
+
+The CPU tracker alone had a p95 of 26.2 ms. Its budget is 33 ms (30 updates a second).
+Two more passes (CPU load 31–52%) gave the same order. The median depth p50 of the 3 passes was 601 ms at 518 wide
+with 2 threads, and the tracker p95 was 34.6 ms.
+After a scale fit, 5% of the depth cells of a 392-wide input differ from the 518-wide cells by 20% of the depth
+range or more (one test image). No real-scene test shows that this error is safe.
+Thus CPU depth stays at 518 wide with 2 threads.
+`pixi run test-plugin-vision -BenchmarkCpuDepth` repeats this measurement.
+Fly follow does not start on CPU depth (see [Fly follow preflight](#fly-follow-preflight)).
 
 **More** → **Depth overlay** shows relative depth as a tint. Red is nearest in view and blue is farthest.
 The colours are scaled again for each depth frame, so they do not show a distance in metres.
@@ -663,14 +689,17 @@ The mark to the right of **Fly follow** shows the preflight state before you sta
 | ? (grey) | No check fails, but NOMAD has not received a value. |
 
 Click the mark to open the **Fly follow preflight** card. It shows each check in this order:
-gimbal tracking, camera calibration, **Depth**, aircraft link, vehicle (ArduCopter), armed, flight mode (GUIDED),
+gimbal tracking, camera calibration, **Depth**, depth scan rate (one depth frame every 0.25 s or less),
+aircraft link, vehicle (ArduCopter), armed, flight mode (GUIDED),
 `PRX1_TYPE` (2), `AVOID_ENABLE` (bit 1, value 2) and `GUID_TIMEOUT` (0.1 s to 30 s; set 0.5 s).
-Each row shows the current value and the required value. A row that does not pass shows its fix.
+Each row shows the current value (**Now**) and the required value (**Needs**). A row that does not pass shows its fix.
+The flight mode shows the ArduCopter mode name, for example LOITER.
+The card is never taller than half the video. If the rows do not fit, scroll the card.
 "Not received" means that Mission Planner does not have the parameter yet. Refresh the parameters.
 The **Fly follow** tooltip shows "Ready" or "Blocked:" and the first fix.
 When you click **Fly follow** and a check fails, NOMAD shows this first fix and does not start.
 NOMAD does not write ArduPilot parameters. Set them in the Mission Planner parameter page.
-The card updates every 0.5 s. It does not check the altitude, the depth scan or the measured target.
+The card updates every 0.5 s. It does not check the altitude, the obstacle scan or the measured target.
 Fly follow holds or stops for these conditions after it starts (see below).
 
 NOMAD projects the bottom centre of the tracked box onto the ground with the camera pose and altitude.
@@ -714,9 +743,11 @@ If no command of 1, 3/4, 1/2 or 1/4 of the speed passes, the aircraft stops.
 Inside 1 m of a point seen late, the aircraft first moves straight away from it at 1 m/s.
 The video shows the plan. The blue band on the ground is the path, 2 m wide.
 A solid red column is a mapped obstacle within 3 m of the path. A dashed amber column is another mapped obstacle.
+A column fades as its cell gets older: full colour when the camera saw it now, about 35 % after 10 s.
 The range is the nearer of the ground-ray range and the depth range at the centre of the tracked box.
 The **Fly follow** tooltip shows both. A hold or a stop also shows its reason in the status bar.
-While fly follow is on, a badge at the top right of the video shows its state:
+While fly follow is on, a badge at the top centre of the video shows its state.
+It is not in a corner, because propellers often show there. The badge shows:
 **FOLLOWING**, **PREDICTING** or **HOLDING:** and the reason. The **Stop fly follow** button is blue.
 The aircraft holds its altitude and turns to face the target. Bearing changes under 5° are ignored.
 The turn rate is 70% of **Settings → Video → Tracking rate**, and 30°/s at most.
@@ -729,10 +760,11 @@ NOMAD measures the target speed as the slope of its ground positions over the la
 It uses no target speed for the first 1.8 s after it finds the target.
 
 Fly follow supports ArduCopter only. It needs active gimbal tracking, a calibrated camera and fresh telemetry.
-It also needs **Depth** on, `PRX1_TYPE` = 2, `AVOID_ENABLE` with bit 1 (proximity) set and `GUID_TIMEOUT`.
+It also needs **Depth** on with one depth frame every 0.25 s or less (an NVIDIA GPU; CPU depth is too slow),
+`PRX1_TYPE` = 2, `AVOID_ENABLE` with bit 1 (proximity) set and `GUID_TIMEOUT`.
 NOMAD sends motion only while the frame of the last obstacle scan is less than 1 s old. NOMAD counts the age from
-the capture time: the receipt time less the **Camera delay** of the video profile. The same applies to the 0.5 s age
-limit of a depth frame and of a tracking sample for fly follow.
+the capture time: the receipt time less the **Camera delay** of the video profile. The same applies to the 2 s age
+limit of a depth frame and the 0.5 s age limit of a tracking sample for fly follow.
 On a slow link, NOMAD sends only the newest setpoint and the newest obstacle batch.
 A newer one replaces one that waits. A setpoint waits for one message at most.
 The gimbal pose is the reported attitude (`GIMBAL_DEVICE_ATTITUDE_STATUS`) if the gimbal sends one.
@@ -817,6 +849,26 @@ Seed by seed, 30 Hz gives the slower aircraft more clearance than 4 Hz on 47 of 
 At 30 Hz with a 0.3 s delay, the slower aircraft has 4 collisions. A small change in the model changes the count.
 Every trunk that the slower aircraft hit was first in the obstacle memory 3.8 s or more before the contact.
 Thus, the cause is the response of the aircraft, not a late obstacle.
+
+CPU depth gives one depth frame every 0.6 s to 0.7 s, about 0.7 s late. The case
+"path planner at slow depth scan rates" (set `NOMAD_PLANNER_CPU=1`) flies the in-envelope aircraft at slower rates.
+It uses 30 seeds, open and walled corridors (180 runs a row, exact depth, 2026-12-11).
+The bench has no 1 s obstacle age hold, so it shows the effect of the scan rate alone:
+
+| Depth scan, delay | Speed | Reached of 180 | Collisions | Nearest trunk | Runs nearer than 1 m | Mean time |
+|---|---|---|---|---|---|---|
+| 2.5 Hz (0.4 s), 0.5 s | 5 m/s | 178 | 6 | 0.08 m | 92 | 22.4 s |
+| 1.5 Hz (0.65 s), 0.7 s | 5 m/s | 175 | 59 | −0.32 m | 145 | 22.7 s |
+| 1.5 Hz (0.65 s), 0.9 s | 5 m/s | 170 | 67 | −0.31 m | 146 | 23.2 s |
+| 1.5 Hz (0.65 s), 0.7 s | 3 m/s | 172 | 2 | 0.03 m | 71 | 29.6 s |
+| 1.5 Hz (0.65 s), 0.7 s | 2 m/s | 177 | 0 | 0.68 m | 68 | 41.9 s |
+
+At the default 5 m/s, 0.25 s (4 Hz, the tables above) is the slowest rate with 0 collisions. At 0.4 s, 6 runs hit.
+Thus fly follow needs one depth frame every 0.25 s or less. The preflight refuses a slower rate.
+At CPU rate, 2 m/s gave 0 collisions with 0.68 m clearance, near the 4 Hz result (0.69 m). NOMAD does not use it:
+- No tested speed keeps 1 m from the trunks at CPU rate.
+- At CPU rate the obstacle scan becomes about 1.35 s old before the next one. The 1 s age limit then holds the
+  aircraft between scans, and the bench does not model this hold.
 
 Progress on the same model aircraft (in-envelope runs, 2026-12-10):
 

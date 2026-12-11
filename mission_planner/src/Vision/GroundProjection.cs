@@ -1,43 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Drawing;
+using static NOMAD.MissionPlanner.GeoMath;
 
 namespace NOMAD.MissionPlanner
 {
     // These are camera estimates and search hints, never evidence that a target was visually found.
-    internal sealed class GroundCameraEstimate
-    {
-        internal object Epoch { get; }
-        internal double Latitude { get; }
-        internal double Longitude { get; }
-        internal double AltitudeMslMeters { get; }
-        internal double HomeAltitudeMslMeters { get; }
-        internal double PitchDegrees { get; }
-        internal double RollDegrees { get; }
-        internal double HeadingDegrees { get; }
-        internal long CaptureTicks { get; }
-        internal string Source { get; }
-        // Ground below the aircraft relative to HOME, and where it came from (GroundSource).
-        internal double GroundHeightAboveHomeMeters { get; }
-        internal string GroundSource { get; }
-        // HOME position; NaN when unknown. The 3D map uses HOME as its origin.
-        internal double HomeLatitude { get; }
-        internal double HomeLongitude { get; }
-
-        internal GroundCameraEstimate(object epoch, double latitude, double longitude, double altitudeMsl,
-            double homeAltitudeMsl, double pitch, double roll, double heading, long captureTicks, string source,
-            double groundHeightAboveHome = 0, double homeLatitude = double.NaN, double homeLongitude = double.NaN,
-            string groundSource = null)
-        {
-            GroundSource = groundSource;
-            HomeLatitude = homeLatitude; HomeLongitude = homeLongitude;
-            Epoch = epoch; Latitude = latitude; Longitude = longitude; AltitudeMslMeters = altitudeMsl;
-            HomeAltitudeMslMeters = homeAltitudeMsl; PitchDegrees = pitch; RollDegrees = roll;
-            HeadingDegrees = heading; CaptureTicks = captureTicks; Source = source;
-            GroundHeightAboveHomeMeters = groundHeightAboveHome;
-        }
-    }
-
     internal sealed class GroundAreaAnchor
     {
         internal object Epoch { get; }
@@ -162,18 +130,6 @@ namespace NOMAD.MissionPlanner
             north = Math.Cos(yaw) * horizontal - Math.Sin(yaw) * rolledRight;
             east = Math.Sin(yaw) * horizontal + Math.Cos(yaw) * rolledRight;
         }
-
-        internal static double Wrap(double degrees) => Math.Atan2(Math.Sin(degrees * Radians),
-            Math.Cos(degrees * Radians)) / Radians;
-        // Flat-earth north and east metres from one point to another, scaled at the first latitude.
-        internal static void Offset(double fromLatitude, double fromLongitude, double toLatitude, double toLongitude,
-            out double north, out double east)
-        {
-            north = (toLatitude - fromLatitude) * Radians * EarthRadiusMeters;
-            east = Wrap(toLongitude - fromLongitude) * Radians * EarthRadiusMeters * Math.Cos(fromLatitude * Radians);
-        }
-
-        internal static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
     }
 
     internal sealed class VideoHeadingEstimate

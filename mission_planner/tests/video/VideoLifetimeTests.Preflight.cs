@@ -8,7 +8,8 @@ internal static partial class VideoLifetimeTests
 {
     private static FollowPreflightInput ReadyPreflight() => new FollowPreflightInput
     {
-        Tracking = true, Calibrated = true, DepthOn = true, Connected = true, ArduCopter = true, Armed = true,
+        Tracking = true, Calibrated = true, DepthOn = true, DepthScanSeconds = .1, Connected = true, ArduCopter = true,
+        Armed = true,
         Mode = FollowPreflight.CopterGuided, ProximityType = 2, AvoidEnable = 3, GuidedTimeout = .5,
     };
 
@@ -40,12 +41,26 @@ internal static partial class VideoLifetimeTests
     private static void FollowPreflightItems()
     {
         var ready = FollowPreflight.Check(ReadyPreflight());
-        Check(ready.Count == 10 && ready.All(row => row.State == PreflightState.Pass) &&
-            FollowPreflight.Refusal(ready) == null, "A ready aircraft must pass all ten items: " +
+        Check(ready.Count == 11 && ready.All(row => row.State == PreflightState.Pass) &&
+            FollowPreflight.Refusal(ready) == null, "A ready aircraft must pass all eleven items: " +
             string.Join("; ", ready.Select(row => row.Name + " " + row.State)));
         ExpectPreflight(input => input.Tracking = false, "Gimbal tracking", PreflightState.Fail);
         ExpectPreflight(input => input.Calibrated = false, "Camera calibration", PreflightState.Fail);
         ExpectPreflight(input => input.DepthOn = false, "Depth", PreflightState.Fail);
+        // CPU depth (one frame every 0.65 s) is refused; the slowest benched rate passes; no rate yet waits.
+        foreach (var (seconds, state) in new[] { ((double?)FollowPreflight.MaximumDepthScanSeconds, PreflightState.Pass),
+            (FollowPreflight.MaximumDepthScanSeconds + .01, PreflightState.Fail), (.65, PreflightState.Fail),
+            (null, PreflightState.Unknown), (double.NaN, PreflightState.Unknown) })
+        { ExpectPreflight(input => input.DepthScanSeconds = seconds, "Depth scan rate", state); }
+        // Start-up intervals do not read as a slow computer: no rate before 3 intervals, then the median.
+        Check(double.IsNaN(EmbeddedVideoPlayer.ScanSeconds(new[] { 1.37 })) &&
+            double.IsNaN(EmbeddedVideoPlayer.ScanSeconds(new[] { 1.37, .033 })) &&
+            EmbeddedVideoPlayer.ScanSeconds(new[] { 1.37, .033, .033 }) == .033 &&
+            EmbeddedVideoPlayer.ScanSeconds(new[] { .65, .66, .64, .65, .67 }) == .65,
+            "The depth scan rate counted start-up intervals or lost a steady slow rate");
+        Check(PreflightRow(new FollowPreflightInput { DepthOn = false, DepthScanSeconds = 9 }, "Depth") != null &&
+            FollowPreflight.Check(new FollowPreflightInput { DepthOn = false, DepthScanSeconds = 9 })
+            .All(row => row.Name != "Depth scan rate"), "Depth off must not add a scan rate row");
         ExpectPreflight(input => input.Connected = false, "Aircraft link", PreflightState.Fail);
         ExpectPreflight(input => input.ArduCopter = null, "Aircraft link", PreflightState.Fail);
         foreach (string name in new[] { "Vehicle", "Armed", "Flight mode" })
@@ -72,8 +87,10 @@ internal static partial class VideoLifetimeTests
         Check(missing.Current == "not received" && missing.Fix.Contains("Refresh the aircraft parameters"),
             "A parameter not received must ask for a refresh: " + missing.Current + "; " + missing.Fix);
         var mode = PreflightRow(new FollowPreflightInput { Connected = true, ArduCopter = true, Mode = 5 }, "Flight mode");
-        Check(mode.Current == "mode 5" && mode.Fix == "select GUIDED in Mission Planner first.",
-            "The mode row must show the mode and keep the refusal: " + mode.Current + "; " + mode.Fix);
+        Check(mode.Current == "LOITER" && mode.Fix == "Select GUIDED in Mission Planner." &&
+            FollowPreflight.ModeName(4) == "GUIDED" && FollowPreflight.ModeName(999) == "mode 999",
+            "The mode row must show the Mission Planner mode name, the number only as a fallback: " + mode.Current +
+            "; " + mode.Fix);
 
         // The follow controller refuses with the first failing item of the aircraft it reads.
         using (var peer = new TrackingPeer())
@@ -104,7 +121,7 @@ internal static partial class VideoLifetimeTests
         foreach (var (name, input, summary, mark) in new[]
         {
             ("all-pass", ReadyPreflight(), "Ready", "\u2713"),
-            ("one-fail", oneFail, "Blocked: select GUIDED in Mission Planner first.", "\u2717"),
+            ("one-fail", oneFail, "Blocked: Select GUIDED in Mission Planner.", "\u2717"),
             ("not-received", notReceived,
                 "Blocked: PRX1_TYPE not received. Refresh the aircraft parameters in Mission Planner.", "?"),
         })
@@ -116,7 +133,7 @@ internal static partial class VideoLifetimeTests
                 controls.PreflightMark.Text);
             var cells = controls.PreflightRows.Children.OfType<System.Windows.Controls.TextBlock>().ToList();
             int failing = items.Count(item => item.State != PreflightState.Pass);
-            Check(cells.Count == items.Count * 4 + failing, name + ": " + cells.Count + " cells for " + items.Count +
+            Check(cells.Count == 3 + items.Count * 4 + failing, name + ": " + cells.Count + " cells for " + items.Count +
                 " items and " + failing + " fixes");
             foreach (var item in items)
             {
@@ -145,6 +162,18 @@ internal static partial class VideoLifetimeTests
             using (var file = System.IO.File.Create(System.IO.Path.Combine(folder, "preflight-" + name + ".png")))
             { encoder.Save(file); }
         }
+        // On a 300 px high video the tallest card stays inside the top half and its rows scroll.
+        var small = new VideoToolbarView();
+        EmbeddedVideoPlayer.ShowPreflight(small, FollowPreflight.Check(notReceived));
+        small.PreflightCard.MaxHeight = EmbeddedVideoPlayer.PreflightCardHeight(300);
+        var scroll = (System.Windows.Controls.ScrollViewer)small.PreflightRows.Parent;
+        scroll.ApplyTemplate();
+        small.PreflightCard.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        small.PreflightCard.Arrange(new System.Windows.Rect(small.PreflightCard.DesiredSize));
+        small.PreflightCard.UpdateLayout();
+        Check(small.PreflightCard.ActualHeight <= 142 && scroll.ExtentHeight > scroll.ViewportHeight,
+            "A capped card must stay 142 px high and scroll: card " + small.PreflightCard.ActualHeight + ", rows " +
+            scroll.ExtentHeight + " in " + scroll.ViewportHeight);
     }
 
     // In a live player without an aircraft, the Fly follow tooltip names the first fix, the mark is a cross and the

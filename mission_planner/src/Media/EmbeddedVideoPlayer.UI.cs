@@ -88,7 +88,8 @@ namespace NOMAD.MissionPlanner
             PaintFollowBadge(surface, graphics);
         }
 
-        // Fly follow state at the top right of the image, from the controller's own status. Text, not only colour.
+        // Fly follow state at the top centre of the image, from the controller's own status. Text, not only colour.
+        // Not in a top corner: propellers and legs usually show there (the airframe mask).
         private void PaintFollowBadge(VideoSurface surface, Media.DrawingContext graphics)
         {
             var frame = _displayFrame;
@@ -96,7 +97,7 @@ namespace NOMAD.MissionPlanner
             string badge = FollowBadge(_flightFollow.Status);
             var area = VideoGeometry.ImageRectangle(frame.Size, surface.Viewport);
             DrawLabel(surface, graphics, badge, badge == "FOLLOWING" ? WpfTheme.Info : WpfTheme.Warning,
-                area.Right - 8, area.Top + 8, 1, 0, area);
+                area.X + area.Width / 2, area.Top + 8, .5, 0, area);
         }
 
         internal static string FollowBadge(string status) =>
@@ -171,12 +172,19 @@ namespace NOMAD.MissionPlanner
             return plate;
         }
 
-        // A small grid of ARGB cells stretched over the image rectangle.
-        private static void DrawCells(Media.DrawingContext graphics, int[] argb, int columns, int rows,
-            RectangleF area, Media.BitmapScalingMode scaling)
+        // A small grid of ARGB cells as a frozen image, to keep across repaints.
+        private static Media.ImageSource CellImage(int[] argb, int columns, int rows)
         {
             var cells = Media.Imaging.BitmapSource.Create(columns, rows, 96, 96, Media.PixelFormats.Bgra32, null,
                 argb, columns * 4);
+            cells.Freeze();
+            return cells;
+        }
+
+        // A cell image stretched over the image rectangle.
+        private static void DrawCells(Media.DrawingContext graphics, Media.ImageSource cells, RectangleF area,
+            Media.BitmapScalingMode scaling)
+        {
             var group = new Media.DrawingGroup();
             Media.RenderOptions.SetBitmapScalingMode(group, scaling);
             group.Children.Add(new Media.ImageDrawing(cells, ToRect(area)));

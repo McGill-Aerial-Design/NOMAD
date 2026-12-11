@@ -576,7 +576,7 @@ internal static partial class VideoLifetimeTests
             follow.Update(true, 0, FollowLens, new Size(640, 480), ContactNorth(camera, 40), camera);
             peer.Until(() => setpoints.Any(value => (value.type_mask & 1024) == 0), "a yaw setpoint");
             double yaw = setpoints.First(value => (value.type_mask & 1024) == 0).yaw * 180 / Math.PI;
-            double turn = GroundProjection.Wrap(yaw + 60);
+            double turn = GeoMath.Wrap(yaw + 60);
             Check(turn > 0 && turn <= 3.5 + 1e-3, "The first yaw turned " + turn.ToString("0.0") +
                 " degrees from the aircraft heading; the limit is 3.5 (" + follow.Status + ")");
             follow.Stop("test end");
@@ -751,7 +751,7 @@ internal static partial class VideoLifetimeTests
             !TargetFollowLaw.TryVelocity(45, 0, 45 + 2000 / 6378137.0 * 180 / Math.PI, 0, 0, 0, 30, 5, .5,
                 out _, out _, out _), "Invalid standoff, non-finite input, excessive speed or far target accepted");
 
-        Func<double, double, bool> same = (a, b) => Math.Abs(GroundProjection.Wrap(a - b)) < 1e-6;
+        Func<double, double, bool> same = (a, b) => Math.Abs(GeoMath.Wrap(a - b)) < 1e-6;
         Check(same(TargetFollowLaw.NextYaw(null, 370, .1), 10), "First yaw must face the target");
         Check(TargetFollowLaw.NextYaw(10, 14, .1) == 10, "A change inside the 5 degree deadband must hold the yaw");
         Check(same(TargetFollowLaw.NextYaw(10, 90, .1), 13), "Yaw must turn at 30 degrees per second");
@@ -760,9 +760,11 @@ internal static partial class VideoLifetimeTests
         // The aircraft turns no faster than the gimbal can counter it (default tracking rate 10 degrees per second).
         var slowGimbal = new VideoInputProfile { TrackingMaxRateDegSec = 10 };
         var fastGimbal = new VideoInputProfile { TrackingMaxRateDegSec = 60 };
-        Check(same(TargetFollowLaw.YawRate(slowGimbal), 7) && same(TargetFollowLaw.YawRate(fastGimbal), 30),
+        Check(same(TargetFollowLaw.YawRate(slowGimbal.TrackingMaxRateDegSec), 7) &&
+            same(TargetFollowLaw.YawRate(fastGimbal.TrackingMaxRateDegSec), 30),
             "Follow yaw rate must be 70% of the gimbal tracking rate, at most 30 degrees per second");
-        Check(same(TargetFollowLaw.NextYaw(10, 90, .1, TargetFollowLaw.YawRate(slowGimbal)), 10.7),
+        Check(same(TargetFollowLaw.NextYaw(10, 90, .1, TargetFollowLaw.YawRate(slowGimbal.TrackingMaxRateDegSec)),
+            10.7),
             "Yaw must turn at the gimbal-limited rate");
 
 

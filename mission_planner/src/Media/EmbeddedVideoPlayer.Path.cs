@@ -58,21 +58,26 @@ namespace NOMAD.MissionPlanner
                 return At(area.X + pixel.X * area.Width / image.Width, area.Y + pixel.Y * area.Height / image.Height);
             }
             graphics.PushClip(new Media.RectangleGeometry(ToRect(area)));
-            foreach (var cell in map.Obstacles(seconds))
+            foreach (var cell in map.ObstaclesWithAge(east, north, PathPlanner.RadiusMeters, seconds))
             {
-                double dx = cell[0] - east, dy = cell[1] - north;
-                if (Math.Sqrt(dx * dx + dy * dy) > PathPlanner.RadiusMeters) { continue; }
                 var bottom = Pixel(cell[0], cell[1], cell[3]);
                 var top = Pixel(cell[0], cell[1], cell[2]);
                 if (bottom == null || top == null) { continue; }
                 bool bounds = RouteDistance(route.EastNorth, cell[0], cell[1]) <= PathPlanner.ComfortMeters;
+                // An older cell fades, so a column seen just now stands out from one seen seconds ago.
+                graphics.PushOpacity(ColumnOpacity(cell[4]));
                 graphics.DrawLine(ColumnHalo, bottom.Value, top.Value);
                 graphics.DrawLine(bounds ? ColumnNear : ColumnFar, bottom.Value, top.Value);
+                graphics.Pop();
             }
             PaintRibbon(graphics, Ribbon(route.EastNorth, camera.GroundHeightAboveHomeMeters, Pixel));
             graphics.Pop();
             return true;
         }
+
+        // Column opacity for a cell of this age: full at 0 s, 35 % at the obstacle memory limit.
+        private static double ColumnOpacity(double ageSeconds) =>
+            1 - .65 * Math.Max(0, Math.Min(1, ageSeconds / ObstacleMemory.MemorySeconds));
 
         // One outline per run of path samples that project into the image: left edge forward, then right edge back.
         // A sample that does not project ends the run, so no outline bridges a part of the path out of view.

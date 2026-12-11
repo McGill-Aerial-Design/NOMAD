@@ -161,13 +161,27 @@ namespace NOMAD.MissionPlanner
             if (mask == null || mask.IsEmpty || frame?.Fresh != true) { return; }
             var view = DisplayedView(frame);
             if (view == null) { return; }
-            const int Columns = 96, Rows = 72;
-            var hidden = mask.Cells(Columns, Rows, view);
-            var cells = new int[hidden.Length];
-            int magenta = Color.FromArgb(110, NOMADTheme.OVERLAY_AIRFRAME).ToArgb();
-            for (int index = 0; index < hidden.Length; index++) { cells[index] = hidden[index] ? magenta : 0; }
-            DrawCells(graphics, cells, Columns, Rows, VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport),
+            // The saved mask's image is kept per (mask, frame, lens): a saved mask is never changed in place (new
+            // profile text decodes a new mask) and a frame's pose is fixed. The draft changes while marking: no cache.
+            if (_airframeDraft != null || !ReferenceEquals(mask, _imageMask) || !ReferenceEquals(frame, _imageFrame) ||
+                !ReferenceEquals(_input, _imageLens))
+            {
+                const int Columns = 96, Rows = 72;
+                var hidden = mask.Cells(Columns, Rows, view);
+                var cells = new int[hidden.Length];
+                int magenta = Color.FromArgb(110, NOMADTheme.OVERLAY_AIRFRAME).ToArgb();
+                for (int index = 0; index < hidden.Length; index++) { cells[index] = hidden[index] ? magenta : 0; }
+                _airframeImage = CellImage(cells, Columns, Rows);
+                bool saved = _airframeDraft == null;
+                _imageMask = saved ? mask : null; _imageFrame = saved ? frame : null; _imageLens = saved ? _input : null;
+            }
+            DrawCells(graphics, _airframeImage, VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport),
                 Media.BitmapScalingMode.NearestNeighbor);
         }
+
+        private AirframeMask _imageMask;
+        private VideoFrame _imageFrame;
+        private VideoInputProfile _imageLens;
+        private Media.ImageSource _airframeImage;
     }
 }

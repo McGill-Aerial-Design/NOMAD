@@ -209,7 +209,8 @@ internal static partial class VideoLifetimeTests
     // scan: seconds between depth scans. Below BenchStep, a step takes more than one scan, all from its one pose and
     // time.
     internal static BenchRun FlyFollowBench(List<double[]> trees, double latency, bool depthError = false,
-        IBenchAircraft aircraft = null, double stallSeconds = double.PositiveInfinity, double scan = BenchScan)
+        IBenchAircraft aircraft = null, double stallSeconds = double.PositiveInfinity, double scan = BenchScan,
+        double speed = BenchSpeed)
     {
         aircraft = aircraft ?? new ModelAircraft(MiddleAircraft, BenchHold);
         var sent = new List<(double Seconds, double North, double East)> { (double.NegativeInfinity, 0, 0) };
@@ -254,7 +255,7 @@ internal static partial class VideoLifetimeTests
                 if (Math.Sqrt(Math.Pow(BenchTargetNorth - north, 2) + east * east) <= BenchStandoff + 2)
                 { run.Reached = true; break; }
                 Check(TargetFollowLaw.TryVelocity(latitude, longitude, targetLatitude, targetLongitude, 0, 0,
-                    BenchStandoff, BenchSpeed, .5, out cn, out ce, out _), "Bench follow geometry was refused");
+                    BenchStandoff, speed, .5, out cn, out ce, out _), "Bench follow geometry was refused");
                 TargetFollowLaw.LimitToView(cn, ce, heading, halfView, out cn, out ce);
                 long started = Stopwatch.GetTimestamp();
                 var near = map.Near(east, north, 10, PathPlanner.RadiusMeters + PathPlanner.ComfortMeters,
@@ -387,6 +388,38 @@ internal static partial class VideoLifetimeTests
         Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
             "SITL> RESULT reached {0} collisions {1} clearance {2:0.00} seconds {3:0.0} breaks {4}/{5}",
             run.Reached ? 1 : 0, run.Collisions, run.Clearance, run.Seconds, run.SeenLate, run.ModelBreaks));
+    }
+
+    // Report only, opt-in (NOMAD_PLANNER_CPU=1): in-envelope aircraft (fast, middle, slow; open and walled; 30 seeds
+    // or NOMAD_PLANNER_SEEDS) at depth scan periods, latencies and follow speeds. CPU depth scans every 0.6-0.7 s.
+    // The bench has no 1 s obstacle-age hold of TargetFollowController: it shows what the scan rate alone does.
+    private static void PathPlannerAtSlowDepth()
+    {
+        if (Environment.GetEnvironmentVariable("NOMAD_PLANNER_CPU") != "1")
+        { Console.WriteLine("path planner at slow depth: unavailable (set NOMAD_PLANNER_CPU=1)"); return; }
+        int seeds = int.TryParse(Environment.GetEnvironmentVariable("NOMAD_PLANNER_SEEDS"), out int count) ? count : 30;
+        Console.WriteLine("scan_s lat_s speed runs reach collide minClear under1m time_s");
+        foreach (var (scan, latency, speed) in new[] { (.4, .5, 5.0), (.65, .7, 5), (.65, .9, 5), (.65, .7, 3),
+            (.65, .7, 2) })
+        {
+            var runs = new List<BenchRun>();
+            for (int seed = 1; seed <= seeds; seed++)
+            {
+                foreach (bool walled in new[] { false, true })
+                {
+                    foreach (var aircraft in new[] { PathPlanner.Fast, MiddleAircraft, PathPlanner.Slow })
+                    {
+                        runs.Add(FlyFollowBench(BenchForest(seed, walled), latency, false,
+                            new ModelAircraft(aircraft, BenchHold), scan: scan, speed: speed));
+                    }
+                }
+            }
+            var reached = runs.Where(r => r.Reached).ToList();
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "{0,6:0.000} {1,5:0.00} {2,5:0.0} {3,4} {4,5} {5,7} {6,8:0.00} {7,7} {8,6:0.0}", scan, latency, speed,
+                runs.Count, reached.Count, runs.Sum(r => r.Collisions), runs.Min(r => r.Clearance),
+                runs.Count(r => r.Clearance < 1), reached.Count > 0 ? reached.Average(r => r.Seconds) : double.NaN));
+        }
     }
 
     private static void PathPlannerBenchmark()

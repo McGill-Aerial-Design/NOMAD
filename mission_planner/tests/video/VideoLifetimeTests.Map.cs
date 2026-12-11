@@ -384,6 +384,46 @@ internal static partial class VideoLifetimeTests
         Check(redAtPole > 30, "The pole bounding the route must stand as a red column at its bearing, was " + redAtPole);
     }
 
+    // An obstacle column fades with the age of its cell: full red when just confirmed, about 35 % at the memory limit.
+    private static void ObstacleColumnsFadeByAge()
+    {
+        var epoch = new object();
+        var map = new ObstacleMemory();
+        for (int scan = 0; scan < 3; scan++) { map.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 100 + scan * .2); }
+        var route = new FollowRoute(epoch, 0, 0, new List<double[]> { new[] { 0.0, 0.0 }, new[] { 12.0, 3.0 },
+            new[] { 30.0, 3.0 } }, 0);
+        var calibration = new VideoInputProfile { TrackingCalibrated = true, HorizontalFovDeg = 90 };
+        int brightest(double seconds)
+        {
+            int red = 0;
+            var thread = new System.Threading.Thread(() =>
+            {
+                var visual = new System.Windows.Media.DrawingVisual();
+                using (var graphics = visual.RenderOpen())
+                {
+                    EmbeddedVideoPlayer.DrawRoute(graphics, route, map, seconds, MapCamera(epoch, 0), calibration,
+                        new System.Drawing.Size(640, 480), new System.Drawing.RectangleF(0, 0, 640, 480));
+                }
+                var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(640, 480, 96, 96,
+                    System.Windows.Media.PixelFormats.Pbgra32);
+                bitmap.Render(visual);
+                var pixels = new byte[640 * 480 * 4];
+                bitmap.CopyPixels(pixels, 640 * 4, 0);
+                // Above the horizon, where only the column is drawn; premultiplied red is the column's opacity.
+                for (int y = 20; y < 150; y++)
+                for (int x = 316; x <= 330; x++) { red = Math.Max(red, pixels[(y * 640 + x) * 4 + 2]); }
+            });
+            thread.SetApartmentState(System.Threading.ApartmentState.STA);
+            thread.Start();
+            Check(thread.Join(TimeSpan.FromSeconds(10)), "The fade render did not finish within 10 s");
+            return red;
+        }
+        int now = brightest(100.5), old = brightest(100.3 + ObstacleMemory.MemorySeconds);
+        Check(now > 200 && old > 60 && old < 110, "A column must fade from full red to about 35 %: just confirmed " +
+            now + ", at the memory limit " + old);
+        Check(brightest(100.5 + ObstacleMemory.MemorySeconds) == 0, "A column past the memory limit must not be drawn");
+    }
+
     // A path that leaves the view and comes back draws two ribbon parts, never one outline across the gap.
     private static void RouteRibbonSplitsAtGaps()
     {

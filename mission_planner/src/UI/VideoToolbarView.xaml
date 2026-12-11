@@ -162,15 +162,18 @@
         <Popup x:Name="PreflightFlyout" PlacementTarget="{Binding ElementName=FlyFollowButton}" Placement="Bottom"
                StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
             <Border x:Name="PreflightCard" Style="{StaticResource NomadCard}" Padding="10,6,10,8" MaxWidth="560">
-                <StackPanel>
-                    <TextBlock Text="Fly follow preflight" Style="{StaticResource SheetHeading}" />
-                    <Grid x:Name="PreflightRows" AutomationProperties.Name="Fly follow preflight items">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                    </Grid>
-                </StackPanel>
+                <!-- The player caps the card height to the video; the rows then scroll under the heading. -->
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="Fly follow preflight" Style="{StaticResource SheetHeading}" />
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <Grid x:Name="PreflightRows" AutomationProperties.Name="Fly follow preflight items">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                        </Grid>
+                    </ScrollViewer>
+                </DockPanel>
             </Border>
         </Popup>
     </StackPanel>
