@@ -106,6 +106,13 @@ Set the trunk distance with `--trunk-m`.
 The `forest` case flies a GUIDED target through a seeded trunk corridor (`--seeds`). It sends true sectors,
 or the camera view with `--camera`. `--latency-ms` delays the sectors.
 `--points` sends levelled `OBSTACLE_DISTANCE_3D` points, as the plugin does, in place of sectors.
+`--plugin-points` sends points with the plugin rule: the nearest confirmed point in each 5-degree bin.
+With `--camera`, these points come only from the camera view, and the memory keeps them for 10 s.
+The forest cases also report the path length over the shortest path with the same clearance.
+They also count stops and course reversals.
+`--corridor-dir <folder>` reads each corridor from a JSON file in that folder.
+If the file is missing, the script writes it. Other tools can then fly the same corridor.
+`--results <file>` adds each forest result to the file as one JSON line.
 `forest-open` adds 60 m of open ground and flies at `WP_SPD` 10 with the `OA_SPD_NEAR` limit. It needs the
 NOMAD-built SITL, because Mission Planner's SITL does not have that parameter.
 `forest-walled` puts walls beside the corridor and behind the start. BendyRuler does not pass it yet.
