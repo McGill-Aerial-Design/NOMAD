@@ -343,7 +343,7 @@ The scan uses the aircraft and gimbal pose of its own capture time, so its point
 The **Depth** tooltip shows the model, CPU or DirectML, and the measured time between depth frames.
 With frames more than 1 s apart, no obstacle can get 3 scans within 2 s. The tooltip then says so.
 CPU depth gives the map and the ArduPilot obstacle data, but later. In the video gate with a fixture model that takes
-0.65 s a frame, the first obstacle point reached the MAVLink connection 2.7 s after the obstacle showed.
+0.65 s a frame, the first obstacle point reached the MAVLink connection 2.7 s to 2.9 s after the obstacle showed (4 runs).
 A smaller model input or more threads makes CPU depth faster, but costs accuracy or CPU tracker time (measured
 2026-12-11, 1280x720, 9 runs each, other programs loaded the CPU 35–65%):
 
