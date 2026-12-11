@@ -390,14 +390,13 @@ namespace NOMAD.MissionPlanner
             if (!TryAircraftHeading(target, mav, out float heading)) { return; }
             lock (_visionGate)
             {
-                long now = Stopwatch.GetTimestamp();
                 double dt = (sample.ReceivedTicks - _lastStepTicks) / (double)Stopwatch.Frequency;
                 headingChange = VideoTrackingAngles.HeadingChangeDegrees(_trackingAircraftHeading, heading) +
                     _trackingUnappliedYawChange;
                 float step = _input.TrackingMaxRateDegSec * (float)Math.Min(dt, .2);
                 compensation = GimbalCommand.Clamp(headingChange, -step, step);
                 if (!_tracking || _trackingPaused || !_selectedAimPoint.HasValue || !_regionReady ||
-                    now + Stopwatch.Frequency / 100 < _nextRequestTicks) { return; }
+                    sample.ReceivedTicks + Stopwatch.Frequency / 100 < _nextRequestTicks) { return; }
                 // Propose a value copy: busy/retired requests must not advance PID state.
                 servoController = _servoTrackingController;
                 stepTicks = _lastStepTicks;
@@ -424,8 +423,11 @@ namespace NOMAD.MissionPlanner
                 {
                     if (stepTicks != _lastStepTicks) { return; }
                     _lastRequestTicks = Stopwatch.GetTimestamp();
-                    // Keep a 30 Hz schedule with 10 ms jitter allowance; never accumulate overdue sends.
-                    _nextRequestTicks = Math.Max(_lastRequestTicks, _nextRequestTicks) + Stopwatch.Frequency / 30;
+                    // A 30 Hz schedule on frame receipt, not on UI pickup, which lands on 15.6 ms timer steps. A frame
+                    // 10 ms early or late keeps the schedule, so jitter does not drop fresh 30 FPS frames; a longer gap
+                    // restarts it, so overdue sends never accumulate.
+                    _nextRequestTicks = Math.Max(_nextRequestTicks, sample.ReceivedTicks - Stopwatch.Frequency / 100) +
+                        Stopwatch.Frequency / 30;
                 }
                 var result = await GimbalController.RequestTrackingTargetAsync(pitch, yaw, generation, manual,
                     () => TrackingInputCurrent(revision, sample.Sequence,
