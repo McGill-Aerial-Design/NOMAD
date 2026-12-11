@@ -72,7 +72,7 @@ namespace NOMAD.MissionPlanner
                 !_session.DepthEnabled ? "Fly follow needs Depth on, so ArduPilot can avoid obstacles." :
                 _flightFollow.Start();
             if (refusal != null) { SetTrackingStatus(refusal); return; }
-            _lastFollowSampleTicks = Stopwatch.GetTimestamp();
+            _lastFollowSampleTicks = Stopwatch.GetTimestamp(); _followSample = null;
             lock (_visionGate) { _flyFollowRevision = _regionRevision; RecordTrackingEvent("fly-follow-started"); }
         }
 
@@ -81,7 +81,7 @@ namespace NOMAD.MissionPlanner
         {
             if (!_showControls || _flightFollow == null) { return; }
             var depth = _session.TakeDepthSample();
-            bool nearer = depth != null && ApplyDepth(depth);
+            bool confirmed = false, nearer = depth != null && ApplyDepth(depth, out confirmed);
             SendObstaclesWhenDue(depth, nearer);
             if (!_flightFollow.Active) { return; }
             long revision;
@@ -89,21 +89,28 @@ namespace NOMAD.MissionPlanner
             // A new selection (Clear, reselect or Auto follow's next detection) never inherits fly follow.
             if (revision != _flyFollowRevision) { StopFlyFollow("target selection changed"); return; }
             long now = Stopwatch.GetTimestamp();
-            if (sample != null)
-            {
-                _lastFollowSampleTicks = now;
-                var camera = sample.Motion?.IsCurrent == true ? sample.Motion.Camera : null;
-                bool verified = IsTracking && sample.Region?.State == VisualTrackingState.Verified && sample.Region.Found;
-                var box = sample.Region?.Bounds;
-                var contact = box.HasValue ? new System.Drawing.PointF(box.Value.X + box.Value.Width / 2,
-                    Math.Min(box.Value.Bottom, sample.ImageSize.Height)) : sample.Region?.AimPoint;
-                UpdateFollow(verified, sample.AgeSeconds, sample.ImageSize, contact, camera,
-                    DepthRangeAt(box, sample.ImageSize));
-            }
+            if (confirmed) { _flightFollow.Replan(); }
+            if (sample != null) { _lastFollowSampleTicks = now; _followSample = sample; FollowSample(sample); }
+            // A newly confirmed obstacle: plan again at once from the latest tracking sample, within its age limit.
+            else if (confirmed && _followSample != null) { FollowSample(_followSample); }
             // No sample at all: let the controller hold and time out rather than keep the last setpoint alive.
             else if ((now - _lastFollowSampleTicks) / (double)Stopwatch.Frequency > .3)
             { UpdateFollow(false, double.NaN, System.Drawing.Size.Empty, null, null, null); }
             if (!_flightFollow.Active) { lock (_visionGate) { RecordTrackingEvent("fly-follow-stopped"); } }
+        }
+
+        // The latest tracking sample that fly follow used.
+        private VideoTrackingSample _followSample;
+
+        private void FollowSample(VideoTrackingSample sample)
+        {
+            var camera = sample.Motion?.IsCurrent == true ? sample.Motion.Camera : null;
+            bool verified = IsTracking && sample.Region?.State == VisualTrackingState.Verified && sample.Region.Found;
+            var box = sample.Region?.Bounds;
+            var contact = box.HasValue ? new System.Drawing.PointF(box.Value.X + box.Value.Width / 2,
+                Math.Min(box.Value.Bottom, sample.ImageSize.Height)) : sample.Region?.AimPoint;
+            UpdateFollow(verified, sample.AgeSeconds, sample.ImageSize, contact, camera,
+                DepthRangeAt(box, sample.ImageSize));
         }
 
         // A fault in the follow update (planner, map, follow law) stops fly follow with one hold and says so. Video,
@@ -121,8 +128,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // Returns true when the scan confirmed an obstacle nearer than the point last sent in its bearing bin.
-        private bool ApplyDepth(VideoDepthSample depth)
+        // confirmed: the scan confirmed an obstacle that was not confirmed before.
+        private bool ApplyDepth(VideoDepthSample depth, out bool confirmed)
         {
+            confirmed = false;
             _lastDepth = depth;
             var motion = depth.Motion;
             var camera = motion?.IsCurrent == true ? motion.Camera : null;
@@ -165,6 +174,7 @@ namespace NOMAD.MissionPlanner
                 {
                     _ground.Integrate(camera, scan);
                     _flightFollow.ObstacleTicks = now;
+                    confirmed = _map.NewlyConfirmed.Count > 0;
                     nearer = NewObstacleNearer(motion.Aircraft);
                 }
                 else

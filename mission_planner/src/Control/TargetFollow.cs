@@ -181,7 +181,7 @@ namespace NOMAD.MissionPlanner
         private long _lastSend, _lastSeen;
         // Last measured target position, the start point of a prediction.
         private double _seenLatitude, _seenLongitude;
-        private bool _holding;
+        private bool _holding, _replan;
         private double? _yaw;
         // Setpoints written to the link (Stopwatch ticks of the write, north, east): the aircraft still flies them for
         // its delay. A setpoint replaced before its write never enters. The sender thread adds; lock _sentGate.
@@ -215,7 +215,7 @@ namespace NOMAD.MissionPlanner
             if (target == null || !target.IsCurrent) { return "Follow needs a writable aircraft connection."; }
             string refusal = Refusal(target) ?? AvoidanceRefusal(target) ?? GuidedTimeoutRefusal(target);
             if (refusal != null) { return refusal; }
-            _target = target; _velocity.Reset(); _holding = false; _yaw = null;
+            _target = target; _velocity.Reset(); _holding = false; _replan = false; _yaw = null;
             lock (_sentGate) { _sent.Clear(); }
             _velocityMilliseconds = 0; _accelerationNorth = _accelerationEast = 0;
             _guidedTimeout = Math.Max(PathPlanner.CommandSeconds, target.Connection.MAV.param["GUID_TIMEOUT"].Value);
@@ -272,12 +272,9 @@ namespace NOMAD.MissionPlanner
                 if (current && TargetFollowLaw.Predict(_seenLatitude, _seenLongitude, _velocity.North,
                     _velocity.East, missing, out double predictedLatitude, out double predictedLongitude))
                 {
-                    if (Seconds(now - _lastSend) >= SendPeriod)
-                    {
-                        Command(target, now, calibration, camera, predictedLatitude, predictedLongitude, null,
-                            "Following prediction: target hidden " + missing.ToString("0.0") + " of " +
-                            TargetFollowLaw.PredictSeconds.ToString("0") + " s, predicted target ");
-                    }
+                    CommandWhenDue(now, () => Command(target, now, calibration, camera, predictedLatitude,
+                        predictedLongitude, null, "Following prediction: target hidden " + missing.ToString("0.0") +
+                        " of " + TargetFollowLaw.PredictSeconds.ToString("0") + " s, predicted target "));
                     return;
                 }
                 if (missing > LostSeconds)
@@ -291,8 +288,22 @@ namespace NOMAD.MissionPlanner
             _lastSeen = now; _holding = false;
             _seenLatitude = anchor.Latitude; _seenLongitude = anchor.Longitude;
             _velocity.Update(anchor.Latitude, anchor.Longitude, camera.CaptureTicks);
-            if (Seconds(now - _lastSend) < SendPeriod) { return; }
-            Command(target, now, calibration, camera, anchor.Latitude, anchor.Longitude, depthRange, "Following: target ");
+            CommandWhenDue(now, () => Command(target, now, calibration, camera, anchor.Latitude, anchor.Longitude,
+                depthRange, "Following: target "));
+        }
+
+        // A scan confirmed a new obstacle: the next update plans and commands at once, before SendPeriod ends.
+        internal void Replan() { _replan = true; }
+
+        // One command SendPeriod after the last send, or at once after Replan. An early command takes the next send
+        // slot, so commands stay at most one per SendPeriod over time.
+        private void CommandWhenDue(long now, Action command)
+        {
+            long slot = _lastSend + (long)(SendPeriod * Stopwatch.Frequency);
+            if (now < slot && !_replan) { return; }
+            _replan = false;
+            command();
+            if (now < slot) { _lastSend = Math.Max(_lastSend, slot); }
         }
 
         // One velocity setpoint toward a measured or predicted target, inside the camera view and around mapped

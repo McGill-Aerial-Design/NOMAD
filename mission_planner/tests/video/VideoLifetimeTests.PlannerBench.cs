@@ -221,8 +221,8 @@ internal static partial class VideoLifetimeTests
         var pending = new Queue<(double Due, GroundCameraEstimate Camera, DepthObstacleScan Scan)>();
         BenchLatLon(BenchTargetNorth, 0, out double targetLatitude, out double targetLongitude);
         double north = 0, east = 0, vn = 0, ve = 0, cn = 0, ce = 0, nextCommand = 0, nextScan = 0, time = 0;
-        double halfView = BenchView / 2 - 5;
-        bool inside = false;
+        double halfView = BenchView / 2 - 5, lastCommand = double.NaN;
+        bool inside = false, replan = false;
         for (; time < BenchTimeout; time += BenchStep)
         {
             double heading = Math.Atan2(-east, BenchTargetNorth - north) * Degrees; // the gimbal holds the target
@@ -238,6 +238,8 @@ internal static partial class VideoLifetimeTests
             {
                 var due = pending.Dequeue();
                 map.Integrate(due.Camera, due.Scan, time);
+                // As TargetFollowController.Replan: a newly confirmed obstacle commands at once, in the next slot.
+                replan |= map.NewlyConfirmed.Count > 0;
             }
             double[] setpoint = null;
             if (time >= stallSeconds)
@@ -245,8 +247,9 @@ internal static partial class VideoLifetimeTests
                 if (double.IsNaN(stalled)) { stalled = time; }
                 if (time - stalled > aircraft.HoldSeconds + 1 && vn * vn + ve * ve < .01) { break; }
             }
-            else if (time >= nextCommand)
+            else if (time >= nextCommand || replan)
             {
+                replan = false;
                 nextCommand += BenchCommand;
                 if (Math.Sqrt(Math.Pow(BenchTargetNorth - north, 2) + east * east) <= BenchStandoff + 2)
                 { run.Reached = true; break; }
@@ -259,7 +262,9 @@ internal static partial class VideoLifetimeTests
                 double gn = BenchTargetNorth - north, ge = -east, range = Math.Sqrt(gn * gn + ge * ge);
                 double along = Math.Max(0, range - BenchStandoff) / range;
                 // The controller differences reported velocity; it does not see the aircraft's acceleration.
-                var motion = new AircraftMotion(vn, ve, (vn - seenNorth) / BenchCommand, (ve - seenEast) / BenchCommand,
+                double since = double.IsNaN(lastCommand) ? BenchCommand : time - lastCommand;
+                lastCommand = time;
+                var motion = new AircraftMotion(vn, ve, (vn - seenNorth) / since, (ve - seenEast) / since,
                     sent.Where(command => time - command.Seconds < 1).Select(command =>
                         new[] { time - command.Seconds, command.North, command.East }).ToList(),
                     aircraft.HoldSeconds, 0);
