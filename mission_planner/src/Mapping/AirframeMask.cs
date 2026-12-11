@@ -7,16 +7,6 @@ using System.Linq;
 
 namespace NOMAD.MissionPlanner
 {
-    // Aircraft roll, pitch and yaw (degrees, ArduPilot ATTITUDE) at the time of one video frame.
-    internal sealed class BodyAttitude
-    {
-        internal double RollDegrees { get; }
-        internal double PitchDegrees { get; }
-        internal double YawDegrees { get; }
-        internal BodyAttitude(double roll, double pitch, double yaw)
-        { RollDegrees = roll; PitchDegrees = pitch; YawDegrees = yaw; }
-    }
-
     // Directions, fixed to the aircraft body, in which this camera sees the aircraft itself (propellers, legs).
     // Depth there measures the airframe, not the world: those cells are unknown, never an obstacle and never clear.
     // The operator paints it on the video, or NOMAD learns it in flight, once per camera profile.
