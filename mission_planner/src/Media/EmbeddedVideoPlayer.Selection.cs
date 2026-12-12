@@ -52,6 +52,8 @@ namespace NOMAD.MissionPlanner
         // A press never retires the current target: only a valid release selection replaces it.
         internal void SelectionDown(VideoSurface surface, MouseButton button, Point position, int clicks)
         {
+            // A click on a frozen geo snapshot marks or unmarks; it never selects or goes fullscreen.
+            if (GeoMouse(surface, button, position)) { return; }
             if (button == MouseButton.Left && clicks == 2)
             {
                 // A double-click is fullscreen only: drop the drag and the pending click of its first press.
@@ -61,6 +63,8 @@ namespace NOMAD.MissionPlanner
                 return;
             }
             if (AirframeMouse(surface, button, position, true, false)) { return; }
+            // A click on a live marker selects its object, and drops the pending click of an earlier press.
+            if (GeoLiveMouse(surface, button, position)) { _clickTimer?.Stop(); _clickSurface = null; return; }
             var frame = _displayedVideoFrame;
             if (!_showControls || button != MouseButton.Left || frame?.Fresh != true ||
                 !VideoGeometry.TryImagePoint(position, frame.Image.Size, surface.Viewport, out _)) { return; }
@@ -119,8 +123,9 @@ namespace NOMAD.MissionPlanner
         {
             if (_flightFollow?.Active == true) { ShowFlyFollowSelectionHint(); return false; }
             var frame = _displayedVideoFrame;
-            return _showControls && _dragSurface == null && frame?.Fresh == true && frame.Generation == _dragGeneration &&
-                frame.Image.Size == _dragImageSize && surface.Viewport == _dragViewport;
+            // A frozen geo snapshot covers the live frame: a pending click or drag on it selects nothing.
+            return _showControls && _geoShown == null && _dragSurface == null && frame?.Fresh == true &&
+                frame.Generation == _dragGeneration && frame.Image.Size == _dragImageSize && surface.Viewport == _dragViewport;
         }
 
         // The latest fresh tracker result for the displayed frame and current selection, if verified.

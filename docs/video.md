@@ -290,6 +290,86 @@ Detector-assisted selection retains the original model label through model chang
 URLs are omitted. Aircraft position, search hints and submitted targets are not
 measured object position or physical mount feedback.
 
+### Geo snapshots
+
+Geo snapshots freeze a frame with its camera pose. Mark objects on the frozen frame to count and group them.
+NOMAD sends no command to the aircraft from this tool. To fly to a pin, use **Fly To Here** in the Mission Planner
+map menu.
+
+Before you start, calibrate the camera and measure the camera delay (see
+[Camera and mount calibration](#camera-and-mount-calibration)).
+
+1. Choose **⋯ → Geo snapshots**. A bar with the status and the controls opens.
+2. Hover above the objects. Read the hover label at the bottom of the video.
+3. In **Target height (m)**, enter the height of the clicked surface above the ground. Use 0 for the ground.
+4. Push Space or click **Freeze (Space)**. The live video continues behind the frozen frame.
+5. Left-click each object. Right-click a mark to remove it.
+6. Click **Live**. Fly to the next objects and freeze again.
+7. Click **Save** to write the JSON files.
+8. Click **Close** to save and remove all snapshots.
+
+The hover label shows the ground speed, the turn rate, the ground height source and the gimbal pose source.
+A steady hover is less than 0.8 m/s and 5°/s, with a measured ground height. You can freeze in a poor hover.
+NOMAD then marks the snapshot "not a steady hover" and records the problems.
+The speed and the turn rate come from the telemetry at the freeze, not at the frame time.
+NOMAD refuses a freeze without a calibrated camera or a current camera pose. It also refuses a freeze when the
+camera is less than 1 m above the target height.
+
+The frozen frame shows these items:
+
+- Marks: your clicks, with their object numbers.
+- Ghosts: objects that you marked in other frames, in amber, with a 2 m ring for the GNSS error between frames.
+  NOMAD shows only the ghosts inside the image. A click within 2 m of a ghost on the ground gives the new mark the
+  number of that object. A click elsewhere adds a new object.
+- Group circles: the smallest circle around each group. Green has no warning. Amber has a near-link warning.
+
+Objects 10 m apart or closer are in the same group, and the link chains through other objects.
+An object with no other object within 10 m is a group of one.
+
+The bar shows the group sizes. It shows a warning for each pair of objects 9–11 m apart, because a small position
+error can make or break that link. The warning says when the two objects come from different frames: their distance
+then includes the GNSS error of both frames.
+
+Each object takes its position from the frame where its mark is nearest the image centre.
+Distances between objects from the same frame have no GNSS position or heading error.
+Distances between objects from different frames include these errors.
+The ground height comes from the same sources as [ground prediction](#gps-and-altitude-search-prediction).
+HOME level is not a measurement, so the hover label shows it as a problem.
+A click on a raised surface with a target height of 0 reads too far from the point below the camera.
+For a 1 m surface at 25 m, the error is about 4%. A camera tilt adds error away from the image centre.
+
+At each freeze, NOMAD writes `snapshot_<n>.png` to a new folder in `NOMAD/geo-snapshots` under the host plugin
+data directory. **Save** writes `snapshot_<n>.json` beside it. The bar says "Saved" only after NOMAD writes the
+files. If the write fails, the bar shows the error and the snapshots stay unsaved. The JSON has the camera pose,
+the camera delay, the target height, the hover quality, the marks and the groups. These are camera estimates, not a
+measured survey.
+
+The snapshots belong to one video stream, aircraft, connection and profile. When one of them changes, NOMAD saves
+the unsaved snapshots and then removes them. Video stop, video failure, camera input changes and a HOME or
+autopilot restart do the same. When Mission Planner closes, NOMAD saves unsaved snapshots and waits up to 3 s for
+the files.
+
+The Mission Planner Flight Data map shows each object as a pin and each group as a circle. The pins are read
+only. NOMAD removes them when you close the snapshots or Mission Planner.
+
+#### Marks on live video
+
+When **Marks on video** is on, the live video shows each marked object as a 2 m ground ring with its number and
+label. NOMAD projects each object with the camera pose of the displayed frame, less the camera delay. This works at
+all gimbal pitch angles. Use it to find marked objects again on a later pass, so that you count each object one time.
+
+1. Click a marker ring or its centre on the live video. The bar shows the object number, a label box and **Done**.
+2. Enter a label of one line and 16 characters or fewer.
+3. Select **Done** when the object is complete. Done objects show green on the video and the map. Other objects
+   show amber.
+
+A click outside all marker rings selects a tracking target, as usual. You add new objects only on a frozen frame.
+NOMAD shows no markers when the frame is stale or has no camera pose, and the video says why.
+The labels and **Done** go into the snapshot JSON.
+
+The markers include the GNSS position, heading and camera delay errors, about 1–3 m. Near other objects, confirm
+each object by eye.
+
 ### Replace the detection model
 
 The bundled YOLOX Nano detector uses CPU inference and its 80 COCO classes, with

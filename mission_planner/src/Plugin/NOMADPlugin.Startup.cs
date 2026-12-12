@@ -155,6 +155,13 @@ namespace NOMAD.MissionPlanner
             if (refusal != null) { MessageBox.Show(Host.MainForm, refusal, "NOMAD: fly to here not started"); }
         }
 
+        // Read-only geo snapshot pins on the Flight Data map (FlightDataPins); the map exists once FlightData loads.
+        private void AttachFlightDataPins()
+        {
+            try { FlightDataPins.Attach(Host?.FDGMapControl); }
+            catch (Exception ex) { Log.Error($"Could not add the Flight Data map pins — {ex.Message}"); }
+        }
+
         /// <summary>Add the NOMAD top-level menu to the Mission Planner menu bar.</summary>
         private void AddMainMenuItems()
         {

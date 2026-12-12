@@ -31,7 +31,8 @@ internal static partial class VideoLifetimeTests
     private static void GroundHeightFromTelemetry()
     {
         const double tilted = 40 * Math.PI / 180;
-        var position = new MAVLink.mavlink_global_position_int_t { lat = 450000000, lon = 0, relative_alt = 50000 };
+        var position = new MAVLink.mavlink_global_position_int_t
+        { lat = 450000000, lon = 0, alt = 150000, relative_alt = 50000 };
         var down = new MAVLink.mavlink_distance_sensor_t { current_distance = 4500, min_distance = 20, max_distance = 5000 };
         var terrain = new MAVLink.mavlink_terrain_report_t { lat = 450000000, lon = 0, spacing = 100, terrain_height = 130 };
         string Ground(double roll, double? rangeAge, MAVLink.mavlink_distance_sensor_t? sensor, double? terrainAge,
@@ -40,6 +41,12 @@ internal static partial class VideoLifetimeTests
                 out height, out source);
         Check(Ground(0, .1, down, .1, terrain, out double height, out string source) == null && height == 5 &&
             source == "downward rangefinder", "A downward rangefinder must give the ground: " + height + " " + source);
+        // relative_alt may differ from altitude less HOME by up to 3 m. The projection uses altitude less HOME less
+        // ground, so the rangefinder ground must use that datum: the height above the ground is then the range.
+        var mismatched = position; mismatched.alt = 152000;
+        Check(VideoMotionHistory.GroundHeight(mismatched, 100, 0, 0, .1, down, null, null, out height, out _) == null &&
+            Math.Abs(152 - 100 - height - 45) < 1e-9, "A relative_alt mismatch went into the height above the ground: " +
+            (152 - 100 - height) + " m for a 45 m range");
         Check(Ground(tilted, .1, down, .1, terrain, out _, out _)?.Contains("tilts") == true,
             "A tilted rangefinder must refuse, not fall back to terrain");
         Check(Ground(0, .6, down, .1, terrain, out _, out _)?.StartsWith("no downward rangefinder") == true,
