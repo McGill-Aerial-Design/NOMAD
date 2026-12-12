@@ -349,8 +349,26 @@ the unsaved snapshots and then removes them. Video stop, video failure, camera i
 autopilot restart do the same. When Mission Planner closes, NOMAD saves unsaved snapshots and waits up to 3 s for
 the files.
 
-The Mission Planner Flight Data map shows each object as a blue pin and each group as a circle. The pins are read
+The Mission Planner Flight Data map shows each object as a pin and each group as a circle. The pins are read
 only. NOMAD removes them when you close the snapshots or Mission Planner.
+
+#### Marks on live video
+
+When **Marks on video** is on, the live video shows each marked object as a 2 m ground ring with its number and
+label. NOMAD projects each object with the camera pose of the displayed frame, less the camera delay. This works at
+all gimbal pitch angles. Use it to find marked objects again on a later pass, so that you count each object one time.
+
+1. Click a marker on the live video. The bar shows the object number, a label box and **Done**.
+2. Enter a label of 16 characters or fewer.
+3. Select **Done** when the object is complete. Done objects show green on the video and the map. Other objects
+   show amber.
+
+A click outside all marker rings selects a tracking target, as usual. You add new objects only on a frozen frame.
+NOMAD shows no markers when the frame is stale or has no camera pose, and the video says why.
+The labels and **Done** go into the snapshot JSON.
+
+The markers include the GNSS position, heading and camera delay errors, about 1–3 m. Near other objects, confirm
+each object by eye.
 
 ### Replace the detection model
 

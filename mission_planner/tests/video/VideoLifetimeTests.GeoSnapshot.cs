@@ -230,6 +230,54 @@ internal static partial class VideoLifetimeTests
             "A click 1 m from a ghost on the ground did not link to it");
     }
 
+    // Marked objects on a live frame from a moved, oblique pose; a click picks the nearest ring; labels and Done.
+    private static void GeoLiveMarkersAndPick()
+    {
+        var epoch = new object();
+        const double latitude = 45, longitude = -75;
+        var set = new GeoSnapshotSet();
+        var a = set.Add(GeoCamera(epoch, latitude, longitude, -90, 0, 0), GeoImage, 1, DateTime.UtcNow, 0, "",
+            new string[0]);
+        var objects = new[] { new LocalPoint(5, 4), new LocalPoint(8, 4) };
+        foreach (var item in objects)
+        { Check(set.Mark(a, GeoCalibration, GeoTruePixel(a.Camera, 0, 0, item.North, item.East)) == null, "Mark"); }
+
+        // The live camera is 40 m south and 3 m west, 30° down, heading 20° and rolled 2°.
+        GeoAt(latitude, longitude, -40, -3, out double liveLatitude, out double liveLongitude);
+        var live = GeoCamera(epoch, liveLatitude, liveLongitude, -30, 2, 20);
+        var markers = set.LiveMarkers(live, GeoImage, GeoCalibration);
+        Check(markers.Count == 2, "The live frame must show both objects: " + markers.Count);
+        PointF Live(double north, double east)
+        {
+            Check(GroundProjection.TryProject(GeoCalibration, GeoImage, live, north + 40, east + 3, 25, out var pixel),
+                "A test point is outside the live view");
+            return pixel;
+        }
+        for (int index = 0; index < 2; index++)
+        {
+            var truth = Live(objects[index].North, objects[index].East);
+            Check(markers[index].Number == index + 1 && Distance(markers[index].Pixel, truth) < .5 &&
+                markers[index].Ring.Length == 48, "Live marker " + (index + 1) + " is " +
+                Distance(markers[index].Pixel, truth) + " px from the object");
+        }
+        Check(GeoSnapshotSet.Pick(markers, live, GeoImage, GeoCalibration, Live(6, 4))?.Number == 1 &&
+            GeoSnapshotSet.Pick(markers, live, GeoImage, GeoCalibration, Live(7.2, 4))?.Number == 2 &&
+            GeoSnapshotSet.Pick(markers, live, GeoImage, GeoCalibration, Live(5, 7.5)) == null,
+            "A click did not pick the nearest ring, or picked an object 3.5 m away");
+        GeoAt(latitude, longitude, 200, 0, out double farLatitude, out double farLongitude);
+        var far = GeoCamera(epoch, farLatitude, farLongitude, -90, 0, 0);
+        Check(set.LiveMarkers(far, GeoImage, GeoCalibration).Count == 0, "Objects outside the live image were shown");
+
+        Check(set.SetLabel(1, "  doe  ") == null && set.Label(1) == "doe" && set.Name(1) == "#1 doe" &&
+            set.SetLabel(1, "abcdefghijklmnopq") != null && set.Label(1) == "doe" &&
+            set.SetLabel(1, "abcdefghijklmnop") == null && set.SetLabel(9, "x") != null,
+            "Labels must be trimmed, at most 16 characters and only for marked objects");
+        set.SetDone(2, true);
+        var pins = set.MapPins(set.Entities(), set.Groups(set.Entities()));
+        Check(set.Done(2) && !set.Done(1) && pins[1].Done && !pins[0].Done && pins[0].Label == "#1 abcdefghijklmnop",
+            "Done and labels do not reach the map pins");
+    }
+
     // A live player: freeze, mark by mouse and by call, Space, save, then a profile change clears and saves.
     private static void GeoSnapshotsInPlayer()
     {
@@ -347,6 +395,35 @@ internal static partial class VideoLifetimeTests
                     // A new mark after Save, then a profile change: the snapshots are saved and cleared.
                     player.ShowGeoLive();
                     Check(player.AddGeoMark(new PointF(50, 50)) == "Freeze a frame first.", "A live frame took a mark");
+                    // Marks on the live video: the pose is that of the frozen frames, so each marker is on its mark.
+                    peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
+                    PlayerVisionFrame(player, pipeline, Color.Black);
+                    var objects = player.GeoSnapshots.Entities();
+                    Check(player.GeoLiveGap == null && player.GeoLiveMarkers.Count == objects.Count,
+                        "The live video does not show every object: " + player.GeoLiveGap);
+                    var one = objects[0];
+                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left,
+                        View(one.Mark.Pixel.X, one.Mark.Pixel.Y), 1);
+                    Check(player.GeoSelected == one.Number && GetField<VideoSurface>(player, "_dragSurface") == null &&
+                        player.VideoControls.GeoObjectEditor.Visibility == System.Windows.Visibility.Visible,
+                        "A click on a live marker did not select its object");
+                    player.VideoControls.GeoLabel.Text = "  doe ";
+                    player.VideoControls.GeoDone.IsChecked = true;
+                    player.VideoControls.GeoLabel.Text = "abcdefghijklmnopq";
+                    Check(player.VideoControls.GeoHint.Text == "A label has at most 16 characters." &&
+                        player.GeoSnapshots.Label(one.Number) == "doe" && player.GeoSnapshots.Done(one.Number) &&
+                        player.GeoPins.Any(pin => pin.Label == "#" + one.Number + " doe" && pin.Done),
+                        "The label editor did not set the label and Done, or took a long label");
+                    player.VideoControls.GeoLabel.Text = "doe";
+                    // Outside every marker ring, a click starts target selection as before.
+                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(2, 2), 1);
+                    Check(GetField<VideoSurface>(player, "_dragSurface") != null,
+                        "A click outside the markers did not start target selection");
+                    player.SelectionUp(surface, System.Windows.Input.MouseButton.Left, View(2, 2));
+                    GetField<System.Windows.Threading.DispatcherTimer>(player, "_clickTimer").Stop();
+                    // A stale frame hides the markers and says why.
+                    WaitUi(() => { Tick(player); return player.GeoLiveMarkers.Count == 0; }, "markers on a stale frame");
+                    Check(player.GeoLiveGap == "the video frame is stale", "Stale markers: " + player.GeoLiveGap);
                     peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
                     PlayerVisionFrame(player, pipeline, Color.Black);
                     // A click on the live video, then a freeze before the click selects: nothing is selected.
@@ -363,6 +440,11 @@ internal static partial class VideoLifetimeTests
                         player.GeoPins.Count == 0 && player.TrackingStatus.Contains("profile changed"),
                         "A profile change did not clear the geo snapshots: " + player.TrackingStatus);
                     WaitUi(player.GeoWrites, "geo snapshot files after the clear");
+                    string ownFile = Path.Combine(folder, "snapshot_" + one.Snapshot.Number + ".json");
+                    var labelled = ((JArray)JObject.Parse(File.ReadAllText(ownFile))["Marks"])
+                        .Single(mark => (int)mark["Object"] == one.Number);
+                    Check((string)labelled["Label"] == "doe" && (bool)labelled["Done"],
+                        "The label and Done are not saved");
                     Check(File.Exists(Path.Combine(folder, "snapshot_3.json")) &&
                         ((JArray)JObject.Parse(File.ReadAllText(second))["Marks"]).Count == 1,
                         "The clear did not save the unsaved snapshots");

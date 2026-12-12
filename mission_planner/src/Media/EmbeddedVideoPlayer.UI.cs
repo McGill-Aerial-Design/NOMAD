@@ -74,6 +74,7 @@ namespace NOMAD.MissionPlanner
         {
             PaintDepthMap(surface, graphics);
             PaintPlannedPath(surface, graphics);
+            PaintGeoLive(surface, graphics);
             PaintAirframe(surface, graphics);
             PaintDetections(surface, graphics);
             PaintMotionEstimates(surface, graphics);

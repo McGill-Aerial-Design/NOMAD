@@ -9,7 +9,7 @@ using GMap.NET.WindowsForms.Markers;
 
 namespace NOMAD.MissionPlanner
 {
-    // A point (RadiusMeters 0) or a circle to show on the Flight Data map.
+    // A point (RadiusMeters 0) or a circle to show on the Flight Data map. A done point is green, others amber.
     internal sealed class MapPin
     {
         internal double Latitude { get; }
@@ -17,8 +17,13 @@ namespace NOMAD.MissionPlanner
         internal double RadiusMeters { get; }
         internal string Label { get; }
         internal bool Warned { get; }
-        internal MapPin(double latitude, double longitude, double radius, string label, bool warned = false)
-        { Latitude = latitude; Longitude = longitude; RadiusMeters = radius; Label = label; Warned = warned; }
+        internal bool Done { get; }
+        internal MapPin(double latitude, double longitude, double radius, string label, bool warned = false,
+            bool done = false)
+        {
+            Latitude = latitude; Longitude = longitude; RadiusMeters = radius; Label = label; Warned = warned;
+            Done = done;
+        }
     }
 
     // Read-only pins on Mission Planner's Flight Data map: one overlay, no click handlers and no commands. The operator
@@ -70,7 +75,8 @@ namespace NOMAD.MissionPlanner
                 var point = new PointLatLng(pin.Latitude, pin.Longitude);
                 if (pin.RadiusMeters <= 0)
                 {
-                    overlay.Markers.Add(new GMarkerGoogle(point, GMarkerGoogleType.blue_small)
+                    var type = pin.Done ? GMarkerGoogleType.green_small : GMarkerGoogleType.orange_small;
+                    overlay.Markers.Add(new GMarkerGoogle(point, type)
                     { IsHitTestVisible = false, ToolTipText = pin.Label, ToolTipMode = MarkerTooltipMode.Always });
                     continue;
                 }

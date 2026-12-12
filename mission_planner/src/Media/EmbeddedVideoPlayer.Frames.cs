@@ -90,6 +90,7 @@ namespace NOMAD.MissionPlanner
             }
             CheckGeoBinding();
             UpdateGeoHover();
+            UpdateGeoLive();
             var sample = _session.TakeTrackingSample();
             if (sample != null) { UpdateVisionSample(sample); }
             UpdateDepthAndFollow(sample);

@@ -128,6 +128,22 @@
             <Button x:Name="GeoCloseButton" Content="Close" AutomationProperties.Name="Close geo snapshots"
                     ToolTip="Save unsaved snapshots, then remove the snapshots, marks and map pins." />
             </WrapPanel>
+            <WrapPanel>
+            <CheckBox x:Name="GeoMarksOnVideo" Content="Marks on video" IsChecked="True" VerticalAlignment="Center"
+                      Margin="0,0,8,6" Foreground="{x:Static local:WpfTheme.SecondaryText}"
+                      AutomationProperties.Name="Marks on live video"
+                      ToolTip="Show each marked object on the live video. Click a marker to select the object." />
+            <StackPanel x:Name="GeoObjectEditor" Orientation="Horizontal" Visibility="Collapsed">
+                <TextBlock x:Name="GeoObjectName" VerticalAlignment="Center" Margin="0,0,6,6"
+                           Foreground="{x:Static local:WpfTheme.SecondaryText}" />
+                <TextBox x:Name="GeoLabel" Width="120" MaxLength="16" Margin="0,0,6,6"
+                         AutomationProperties.Name="Object label"
+                         ToolTip="A short label for the selected object, at most 16 characters." />
+                <CheckBox x:Name="GeoDone" Content="Done" VerticalAlignment="Center" Margin="0,0,0,6"
+                          Foreground="{x:Static local:WpfTheme.SecondaryText}" AutomationProperties.Name="Object done"
+                          ToolTip="Done objects show green on the video and the map; other objects show amber." />
+            </StackPanel>
+            </WrapPanel>
         </StackPanel>
 
         <Popup x:Name="OptionsRow" PlacementTarget="{Binding ElementName=MoreButton}" Placement="Bottom"

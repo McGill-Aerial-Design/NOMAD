@@ -95,6 +95,7 @@ internal static partial class VideoLifetimeTests
             Run("geo groups of random fields: linked inside, apart between, smallest circles", GeoClusterRandomFields);
             Run("geo snapshot marks, linked ghosts, frame distances, map pins and hover", GeoSnapshotMarksAndGhosts);
             Run("geo ghosts at their own height, inside the image, linked on the ground", GeoGhostsOnGround);
+            Run("geo marks on live video: oblique round trip, ring pick, labels and done", GeoLiveMarkersAndPick);
             Run("geo snapshots in a live player: freeze, marks, Space, save and clear on change", GeoSnapshotsInPlayer);
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
             Run("depth far trunks at low and high altitude", DepthFarTrunks);
