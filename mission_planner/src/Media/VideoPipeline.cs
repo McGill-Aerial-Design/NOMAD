@@ -45,10 +45,10 @@ namespace NOMAD.MissionPlanner
             bool camera = input.SourceType == "Camera";
             string leaky = camera || input.DropOldFrames ? "downstream" : "no";
             int queue = camera ? 1 : input.QueueMaxBuffers;
-            return source + "decodebin3 ! queue " +
+            return FisheyeLens.Attach(source + "decodebin3 ! queue " +
                 $"max-size-buffers={queue.ToString(CultureInfo.InvariantCulture)} " +
                 $"max-size-bytes=0 max-size-time=0 leaky={leaky} ! videoconvert ! " +
-                "video/x-raw,format=BGRA ! appsink name=outsink sync=false";
+                "video/x-raw,format=BGRA ! appsink name=outsink sync=false", input.Lens, input.HorizontalFovDeg);
         }
     }
 }

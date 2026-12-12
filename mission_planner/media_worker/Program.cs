@@ -78,8 +78,9 @@ namespace NOMAD.MissionPlanner
                 {
                     long closing = Interlocked.Read(ref resource.Closing);
                     if (closing != 0 && Seconds(now - closing) > 2) { Environment.Exit(72); }
+                    int budget = Volatile.Read(ref resource.Budget);
                     long active = Interlocked.Read(ref resource.Active);
-                    if (active != 0 && Seconds(now - active) * 1000 > Volatile.Read(ref resource.Budget))
+                    if (active != 0 && Seconds(now - active) * 1000 > budget)
                     { Environment.Exit(73); }
                 }
                 Thread.Sleep(50);
@@ -169,7 +170,7 @@ namespace NOMAD.MissionPlanner
             internal readonly long Id;
             internal readonly CancellationTokenSource Cancellation = new CancellationTokenSource();
             internal long Active, Closing;
-            internal int Budget;
+            internal int Budget = 2000;
             private IVideoPipeline _pipeline;
             private IVideoDetector _detector;
             private IVisualTracker _tracker;
@@ -178,6 +179,9 @@ namespace NOMAD.MissionPlanner
             private bool _gpu, _fixtureDetector, _fixtureTracker, _fixtureDepth;
             private string _fixtureModel, _kind;
             private int _fixturePeriod = 33, _fixtureDepthMs;
+            private FisheyeLens _lens;
+            private int _lensFovDeg;
+            private LensRectifier _rectifier;
             internal string LastOperation;
             private Bitmap _pending;
             private long _ticks;
@@ -186,7 +190,7 @@ namespace NOMAD.MissionPlanner
             internal string Kind => _kind;
             internal Resource(long id) { Id = id; }
             internal void Begin(int budget)
-            { Volatile.Write(ref Budget, budget); Interlocked.Exchange(ref Active, Stopwatch.GetTimestamp()); }
+            { Interlocked.Exchange(ref Active, Stopwatch.GetTimestamp()); Volatile.Write(ref Budget, budget); }
             internal void Cancel()
             {
                 if (Interlocked.CompareExchange(ref Closing, Stopwatch.GetTimestamp(), 0) != 0) { return; }
@@ -215,13 +219,14 @@ namespace NOMAD.MissionPlanner
                         if (!_fixture) { GStreamerNative.Configure(_gst); _pipeline = new GStreamerVideoPipeline(); }
                         break;
                     case "start":
+                        string pipeline = FisheyeLens.Detach(request.Text, out _lens, out _lensFovDeg);
                         if (_fixture)
                         {
-                            _fixtureModel = request.Text;
-                            _fixturePeriod = request.Text == "fixture:120" ? 8 : request.Text == "fixture:60" ? 16 : 33;
+                            _fixtureModel = pipeline;
+                            _fixturePeriod = pipeline == "fixture:120" ? 8 : pipeline == "fixture:60" ? 16 : 33;
                             if (_fixtureModel == "fixture:hang-start") { HoldFixture(); }
                         }
-                        else { _pipeline.Start(request.Text, token); }
+                        else { _pipeline.Start(pipeline, token); }
                         break;
                     case "read":
                         if (_pending != null) { throw new InvalidDataException(); }
@@ -229,10 +234,12 @@ namespace NOMAD.MissionPlanner
                         {
                             if (_fixtureModel == "fixture:hang-read") { HoldFixture(); }
                             Thread.Sleep(_fixturePeriod); token.ThrowIfCancellationRequested();
-                            _pending = new Bitmap(64, 48); _ticks = Stopwatch.GetTimestamp(); _utc = DateTime.UtcNow;
+                            _pending = _lens == null ? new Bitmap(64, 48) : FixtureLensFrame(_lens.Width, _lens.Height);
+                            _ticks = Stopwatch.GetTimestamp(); _utc = DateTime.UtcNow;
                         }
                         else { _pending = _pipeline.ReadFrame(token, out _ticks, out _utc); }
                         if (_pending == null) { reply.End = true; break; }
+                        if (_lens != null) { var fisheye = _pending; _pending = null; _pending = Rectified(fisheye); }
                         Deliver(request, reply);
                         break;
                     case "fetch":
@@ -352,6 +359,41 @@ namespace NOMAD.MissionPlanner
                         break;
                     default: throw new InvalidDataException("Unknown media operation.");
                 }
+            }
+
+            // Every consumer gets its pixels after this point, so all of them see the pinhole image. The map belongs
+            // to this resource, which one pipeline start owns: a lens change starts a new pipeline and a new map.
+            private Bitmap Rectified(Bitmap frame)
+            {
+                try
+                {
+                    if (_rectifier == null || _rectifier.Width != frame.Width || _rectifier.Height != frame.Height)
+                    {
+                        Begin(10000);
+                        _rectifier = new LensRectifier(_lens, _lensFovDeg, frame.Width, frame.Height);
+                        Begin(2000);
+                    }
+                    return _rectifier.Rectify(frame);
+                }
+                finally { MediaPixels.Dispose(frame); }
+            }
+
+            // Fixture only: a horizontal grey ramp (column x is grey 255 x / (width - 1)), so a test can tell which
+            // lens map made a rectified pixel.
+            private static Bitmap FixtureLensFrame(int width, int height)
+            {
+                var frame = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                var bits = frame.LockBits(new Rectangle(0, 0, width, height),
+                    System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                var row = new int[width];
+                for (int x = 0; x < width; x++)
+                {
+                    int grey = x * 255 / Math.Max(1, width - 1);
+                    row[x] = unchecked((int)0xFF000000) | grey << 16 | grey << 8 | grey;
+                }
+                for (int y = 0; y < height; y++) { Marshal.Copy(row, 0, bits.Scan0 + y * bits.Stride, width); }
+                frame.UnlockBits(bits);
+                return frame;
             }
 
             // Fixture only: each cell's mean brightness (0-1) on the depth model's grid, a cheap deterministic model.

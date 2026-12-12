@@ -63,6 +63,57 @@ and enable **Skip RTSP OPTIONS and keep-alives**. Leave it off for servers that
 require RTSP keep-alives. Existing inputs default to off.
 URLs may contain credentials: review exports before sharing.
 
+### Fisheye lenses
+
+NOMAD uses a pinhole (rectilinear) camera model for display, depth, airframe, detection, tracking and the delay check.
+FPV cameras such as the Walksnail Avatar have fisheye lenses. The "160°" on the box is the diagonal FOV of the fisheye.
+With the correct horizontal FOV (123° for the Avatar Pro), a pinhole model puts a point at a quarter of the image
+width approximately 13° off.
+
+To use a fisheye camera:
+
+1. In **Settings -> Video**, select the input.
+2. In **Lens**, select the camera, or click **Import** and choose a Gyroflow lens profile (.json).
+3. Look at **Horizontal FOV**. A lens selection or import sets it to the widest rectified view that stays inside
+   the fisheye image. You can enter a lower FOV.
+4. Save, then confirm **Camera and mount calibrated** again. A lens change clears it.
+5. If the airframe mask was made with an earlier lens, mark the airframe again.
+
+Profiles store the lens in `LensModel` (`Pinhole` or `Fisheye`), the calibration size `LensWidth` and `LensHeight`,
+and `LensFx`, `LensFy`, `LensCx`, `LensCy` and `LensK1` to `LensK4`. Pinhole profiles ignore the other lens fields.
+
+The media worker rectifies each frame one time, before all other video steps. Each step then gets a pinhole image
+with the entered FOV and the frame size of the camera. A lower FOV keeps more detail at the centre. A higher FOV
+keeps more of the edge. Settings refuses a FOV that puts a part of the rectified border outside the fisheye image,
+because depth reads a black area as an obstacle. The message gives the widest FOV that fits. A 16:9 Walksnail lens
+fits approximately 95° to 101°, because the lens centre is not at the image centre. Above 120°, a pinhole image
+stretches the edge too much, so Settings refuses a fisheye lens with a larger FOV. A pinhole lens above 120° gives a
+warning only, because stored profiles must still load.
+
+Depth obstacles are not qualified on a fisheye lens. In the simulator at the widest fitting FOV, the obstacle cells
+are in the correct position, but ArduPilot gets more false obstacle items than with a pinhole camera (516 of 929
+against 144 of 1025 in one run). Do not use a fisheye camera for obstacle avoidance until a flight test shows the
+false-item rate.
+
+The built-in lenses are 1920x1080 16:9 calibrations from [Gyroflow lens profiles](https://github.com/gyroflow/lens_profiles)
+(CC0): Walksnail Avatar Pro / HD Pro kit (Avatar Pro Wide calibration by Tom McCullough), Avatar V2 (Hermes) and
+Avatar Moonlight (Walksnail). NOMAD reads only Gyroflow profiles with the OpenCV fisheye model. It refuses a profile
+that folds back (is not monotonic) inside the output view.
+
+The calibration scales with the frame width. The aspect ratio of the frame must be in 1% of the calibration aspect
+ratio. If not, video stops with an error, for example a 4:3 HDMI mode with a 16:9 calibration. A lens change starts
+the video again with the new lens. No frame from the earlier lens gets to a view or a tracker after the change.
+Two inputs with one source and different lenses cannot play at the same time.
+
+For Walksnail goggles with HDMI out:
+
+- Set the goggle icons off and the canvas OSD off. HDMI out mirrors the OSD, so depth, airframe and tracking see it.
+- Goggles L have no HDMI out. Goggles X have no HDMI out in the 1080p high-frame-rate mode.
+- Do not use the goggle "zoom out" mode. It changes the image geometry, so the calibration does not apply.
+- Do a one-frame check after setup: straight edges, for example a door frame, must look straight in NOMAD's video.
+
+The NOMAD lens tests use synthetic frames only. They do not qualify the real HDMI chain.
+
 ## Vision and gimbal tracking
 
 ### Per-input gimbal outputs
@@ -223,7 +274,8 @@ changes can remain Searching. A retained reference does not establish current po
 
 Configure each camera before enabling tracking:
 
-- Use fixed zoom, rectilinear projection and square pixels; enter horizontal FOV.
+- Use fixed zoom and square pixels. For a rectilinear lens, enter its horizontal FOV.
+  For a fisheye lens, select the lens and the output FOV (see [Fisheye lenses](#fisheye-lenses)).
   The Gazebo simulation camera is 115° (2.0 rad). If a running simulation and the active video profile differ
   by more than 2°, the Simulation page and the Video page show a warning with the two values.
 - Enter actual pitch/yaw travel, correction directions and requested-angle rate

@@ -197,6 +197,11 @@ def score(run):
         stage["roll"].append(angle(right, nomad_right))
         if row.get("mask") is not None and truth.get("mask"):
             labels = cv2.imread(str(run / "frames" / truth["mask"]), cv2.IMREAD_GRAYSCALE)
+            if row.get("rectified_hfov_deg"):
+                # NOMAD's mask cells are in its rectified pinhole view, not in the fisheye frame.
+                from fisheye import rectify_labels
+
+                labels, _ = rectify_labels(labels, truth.get("lens", lens), math.radians(row["rectified_hfov_deg"]))
             fractions = cell_fractions(labels == label, row["mask_columns"], row["mask_rows"])
             hidden = np.array([bit == "1" for bit in row["mask"]])
             for key, value in mask_scores(hidden, fractions).items():

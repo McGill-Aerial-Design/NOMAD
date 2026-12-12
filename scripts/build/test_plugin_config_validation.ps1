@@ -261,6 +261,51 @@ try {
     if (!$rejected) { throw 'Aircraft profile bypassed nested video token validation.' }
     Write-Host 'Named video strict nested validation and limits passed.'
 
+    # A stored pinhole profile at the 160 deg box number loads unchanged. A fisheye lens saves and loads exactly.
+    $pinhole = Load-Config '{"VideoInputs":[{"Name":"FPV","Url":"udp://@:5600","HorizontalFovDeg":160}],"SelectedVideoInputName":"FPV"}'
+    if ($pinhole.SelectedVideoInput.LensModel -ne 'Pinhole' -or $pinhole.SelectedVideoInput.HorizontalFovDeg -ne 160) {
+        throw 'A stored pinhole profile changed its lens or HFOV.'
+    }
+    $fisheyeInput = '{"Name":"FPV","Url":"udp://@:5600","HorizontalFovDeg":99,"LensModel":"Fisheye",' +
+        '"LensWidth":1920,"LensHeight":1080,"LensFx":875.3796184509259,"LensFy":875.4906107984406,' +
+        '"LensCx":1008.826178978306,"LensCy":525.375777452286,"LensK1":0.019818197451961703,' +
+        '"LensK2":0.035909643954229624,"LensK3":-0.05088567446624148,"LensK4":0.02384011192840562}'
+    $fisheyeJson = '{"VideoInputs":[' + $fisheyeInput + '],"SelectedVideoInputName":"FPV"}'
+    $fisheye = Load-Config $fisheyeJson
+    $exported = Join-Path $temporary 'fisheye-export.json'
+    $fisheye.ExportToFile($exported)
+    $reloaded = $loadMethod.Invoke($null, [object[]]@([string]$exported))
+    foreach ($field in @('LensModel', 'LensWidth', 'LensHeight', 'LensFx', 'LensFy', 'LensCx', 'LensCy',
+        'LensK1', 'LensK2', 'LensK3', 'LensK4', 'HorizontalFovDeg')) {
+        if ($fisheye.SelectedVideoInput.$field -ne $reloaded.SelectedVideoInput.$field) {
+            throw "Fisheye lens field $field changed in a save and load."
+        }
+    }
+    if ($reloaded.SelectedVideoInput.LensK3 -ne -0.05088567446624148) { throw 'A fisheye lens value lost precision.' }
+    foreach ($change in @(
+        @('"HorizontalFovDeg":99', '"HorizontalFovDeg":121'),
+        @('"HorizontalFovDeg":99', '"HorizontalFovDeg":100'),
+        @('"LensModel":"Fisheye"', '"LensModel":"Equidistant"'),
+        @('"LensFx":875.3796184509259', '"LensFx":0'),
+        @('"LensCx":1008.826178978306', '"LensCx":1921'),
+        @('"LensK1":0.019818197451961703', '"LensK1":"0.02"'),
+        @('"LensK1":0.019818197451961703', '"LensK1":10.1'),
+        @('"LensK2":0.035909643954229624', '"LensK2":-0.5'),
+        @('"LensWidth":1920', '"LensWidth":1920.5'))) {
+        $rejected = $false
+        try { Load-Config $fisheyeJson.Replace($change[0], $change[1]) | Out-Null } catch { $rejected = $true }
+        if (!$rejected) { throw "An invalid fisheye lens was accepted: $($change[1])" }
+    }
+    foreach ($badPinhole in @(
+        '{"VideoInputs":[{"Name":"FPV","Url":"udp://@:5600","LensModel":"Pinhole","LensFx":NaN}],"SelectedVideoInputName":"FPV"}',
+        '{"VideoInputs":[{"Name":"FPV","Url":"udp://@:5600","LensModel":"Pinhole","LensCy":Infinity}],"SelectedVideoInputName":"FPV"}',
+        '{"VideoInputs":[{"Name":"FPV","Url":"udp://@:5600","LensModel":"Pinhole","LensK4":-Infinity}],"SelectedVideoInputName":"FPV"}')) {
+        $rejected = $false
+        try { Load-Config $badPinhole | Out-Null } catch { $rejected = $true }
+        if (!$rejected) { throw "A pinhole profile with non-finite lens values was accepted: $badPinhole" }
+    }
+    Write-Host 'Pinhole and fisheye lens profiles, round trip and limits passed.'
+
     $config = Load-Config '{"RouterLocalPort":14620}'
     if ($config.RouterLocalPort -ne 14620) { throw 'Saved Mission Planner router endpoint changed.' }
     foreach ($field in @('UnknownSetting', 'UnknownVideoSetting')) {

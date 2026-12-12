@@ -40,6 +40,35 @@ namespace NOMAD.MissionPlanner
         private int _cameraDelayMs;
         private Label _lblAirframe;
         private string _airframeMask = "";
+        private ComboBox _cmbLens;
+        private Button _btnLensImport;
+        private Label _lblLensWarning;
+        private FisheyeLens _lens;
+        private Func<string> _chooseLensFile;
+
+        private sealed class LensChoice
+        {
+            internal readonly string Name;
+            internal readonly FisheyeLens Lens;
+            internal LensChoice(string name, FisheyeLens lens) { Name = name; Lens = lens; }
+            public override string ToString() => Name;
+        }
+
+        private static readonly LensChoice PinholeLens = new LensChoice("Pinhole (rectilinear)", null);
+        // Gyroflow lens profiles (CC0, github.com/gyroflow/lens_profiles), Walksnail, 1920x1080 16:9.
+        // Avatar Pro / HD Pro kit uses the Avatar Pro Wide calibration (Tom McCullough, RMS 0.31 px).
+        private static readonly LensChoice[] LensPresets =
+        {
+            new LensChoice("Walksnail Avatar Pro / HD Pro kit (1080p 16:9)", new FisheyeLens(1920, 1080,
+                935.9367539308424, 935.6962803278292, 961.5211783272024, 566.326650505951,
+                -0.03963094507535905, 0.015524688666524612, -0.01608380518004136, 0.004559390864259919)),
+            new LensChoice("Walksnail Avatar V2 (1080p 16:9)", new FisheyeLens(1920, 1080,
+                875.3796184509259, 875.4906107984406, 1008.826178978306, 525.375777452286,
+                0.019818197451961703, 0.035909643954229624, -0.05088567446624148, 0.02384011192840562)),
+            new LensChoice("Walksnail Avatar Moonlight (1080p 16:9)", new FisheyeLens(1920, 1080,
+                872.2967993111895, 874.2766584407431, 959.8242507226264, 523.4737303697759,
+                -0.026340097207770967, -0.01795161195441085, 0.01785567701711816, -0.00737086196440748)),
+        };
 
         private TabPage CreateVideoTab()
         {
@@ -130,9 +159,24 @@ namespace NOMAD.MissionPlanner
             _chkTrackingCalibrated = Add(tab, new CheckBox { Content = "Camera and mount calibrated" });
             _chkTrackingCalibrated.ToolTip = "Confirm the camera's field of view, mount travel limits and pitch/yaw directions are calibrated " +
                 "before enabling automatic gimbal tracking.";
+            _cmbLens = Choice(340);
+            System.Windows.Automation.AutomationProperties.SetName(_cmbLens, "Camera lens");
+            _cmbLens.SelectionChanged += (sender, args) => LensSelectionChanged();
+            _cmbLens.ToolTip = "A fisheye lens is rectified once per frame to a pinhole image of the horizontal FOV " +
+                "below. All views, depth, detection and tracking use that image.";
+            _chooseLensFile = ChooseLensFile;
+            _btnLensImport = WpfUi.Action("Import", ImportLensClicked);
+            System.Windows.Automation.AutomationProperties.SetName(_btnLensImport, "Import Gyroflow lens profile");
+            _btnLensImport.ToolTip = "Import a Gyroflow lens profile (.json) with the OpenCV fisheye model.";
+            AddRow(tab, "Lens:", _cmbLens, _btnLensImport);
             AddRow(tab, "Horizontal FOV (deg):", _numVisionFov = Number(85, 5, 170, 90));
-            _numVisionFov.ToolTip = "Rectilinear camera with square pixels and fixed zoom. Vertical FOV is derived from the image aspect ratio. " +
+            _numVisionFov.ToolTip = "Pinhole: the camera's horizontal FOV. " +
+                "Fisheye: the FOV of the rectified image (5–120°). Square pixels and fixed zoom. " +
+                "Vertical FOV is derived from the image aspect ratio. " +
                 "Verify pitch/yaw signs and physical limits before enabling tracking.";
+            _numVisionFov.TextChanged += (sender, args) => UpdateLensWarning();
+            AddRow(tab, "", _lblLensWarning = WpfUi.Text(""));
+            _lblLensWarning.Foreground = WpfTheme.Warning;
             _numVisionPitchMin = Number(75, -90, 90, -90);
             _numVisionPitchMax = Number(75, -90, 90, 90);
             System.Windows.Automation.AutomationProperties.SetName(_numVisionPitchMin, "Minimum pitch in degrees");
@@ -204,6 +248,7 @@ namespace NOMAD.MissionPlanner
             _lblCameraDelay.Text = _cameraDelayMs == 0 ? "Not measured · Video page → More → Measure delay"
                 : _cameraDelayMs + " ms (measured on the Video page)";
             _numVisionFov.Value = input?.HorizontalFovDeg ?? 90;
+            LoadLensChoices(input?.Lens);
             _numVisionPitchMin.Value = input?.PitchMinDeg ?? -90;
             _numVisionPitchMax.Value = input?.PitchMaxDeg ?? 90;
             _numVisionYawMin.Value = input?.YawMinDeg ?? -90;
@@ -213,7 +258,7 @@ namespace NOMAD.MissionPlanner
             _cmbVisionYawSign.SelectedIndex = input?.YawSign == -1 ? 1 : 0;
             foreach (var control in new FrameworkElement[] { _txtVideoName, _txtVideoUrl, _cmbVideoTransport,
                 _numVideoLatency, _numVideoQueue, _chkVideoDrop, _chkRtspSkipOptions, _btnRemoveVideo, _cmbVisionModel,
-                _chkTrackingCalibrated, _numVisionFov, _numVisionPitchMin, _numVisionPitchMax,
+                _chkTrackingCalibrated, _cmbLens, _btnLensImport, _numVisionFov, _numVisionPitchMin, _numVisionPitchMax,
                 _numVisionYawMin, _numVisionYawMax, _numVisionRate, _cmbVisionPitchSign, _cmbVisionYawSign,
                 _btnVisionModelBrowse, _cmbTrackingMode, _cmbObjectTracker, _chkGroundPrediction })
             { control.IsEnabled = input != null; }
@@ -234,6 +279,103 @@ namespace NOMAD.MissionPlanner
             _cmbVideoDevice.IsEnabled = selected && camera;
             _btnVideoDevices.IsEnabled = selected && camera;
             _lblVideoDevices.Visibility = selected && camera ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // Presets copy their values into the profile. A saved lens shows its preset name when the values match.
+        private void LoadLensChoices(FisheyeLens lens)
+        {
+            bool loading = _loadingVideo;
+            _loadingVideo = true;
+            try
+            {
+                _lens = lens;
+                _cmbLens.Items.Clear();
+                _cmbLens.Items.Add(PinholeLens);
+                foreach (var preset in LensPresets) { _cmbLens.Items.Add(preset); }
+                var selected = lens == null ? PinholeLens : LensPresets.FirstOrDefault(preset => preset.Lens.Same(lens));
+                if (selected == null)
+                {
+                    selected = new LensChoice("Imported fisheye lens (" + lens.Width + "x" + lens.Height + ")", lens);
+                    _cmbLens.Items.Add(selected);
+                }
+                _cmbLens.SelectedItem = selected;
+            }
+            finally { _loadingVideo = loading; }
+            UpdateLensWarning();
+        }
+
+        private void LensSelectionChanged()
+        {
+            if (_loadingVideo || !(_cmbLens.SelectedItem is LensChoice choice)) { return; }
+            _lens = choice.Lens;
+            UseLargestLensFov();
+            UpdateLensWarning();
+            _chkTrackingCalibrated.IsChecked = false;
+        }
+
+        // A fisheye lens starts at the widest rectified view that stays inside its image.
+        private void UseLargestLensFov()
+        {
+            if (_lens == null) { return; }
+            _numVisionFov.Value = (int)Math.Floor(_lens.LargestFovDeg(_lens.Width, _lens.Height));
+        }
+
+        private void ImportLensClicked()
+        {
+            var imported = ImportLens(out string refusal);
+            if (imported == null)
+            {
+                if (refusal != null)
+                {
+                    _lblLensWarning.Text = refusal;
+                    _lblLensWarning.Visibility = Visibility.Visible;
+                }
+                else { UpdateLensWarning(); }
+                return;
+            }
+            LoadLensChoices(imported);
+            UseLargestLensFov();
+            UpdateLensWarning();
+            _chkTrackingCalibrated.IsChecked = false;
+        }
+
+        // Null when the operator cancels or the file is refused; refusal then says why (null on cancel).
+        private FisheyeLens ImportLens(out string refusal)
+        {
+            refusal = null;
+            string path = _chooseLensFile();
+            if (path == null) { return null; }
+            try
+            {
+                var lens = FisheyeLens.FromGyroflow(System.IO.File.ReadAllText(path));
+                string problem = lens.IntrinsicProblem();
+                if (problem == null) { return lens; }
+                refusal = "The lens profile was not imported. " + problem;
+                return null;
+            }
+            catch (Exception error) when (error is System.IO.IOException || error is UnauthorizedAccessException ||
+                error is FormatException || error is ArgumentException || error is NotSupportedException)
+            { refusal = "The lens profile was not imported. " + error.Message; return null; }
+        }
+
+        private string ChooseLensFile()
+        {
+            using (var dialog = new OpenFileDialog { Filter = "Gyroflow lens profile (*.json)|*.json",
+                CheckFileExists = true, Title = "Import Gyroflow lens profile" })
+            { return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null; }
+        }
+
+        private void UpdateLensWarning()
+        {
+            int fov = 0;
+            try { fov = (int)_numVisionFov.Value; }
+            catch (FormatException) { }
+            _lblLensWarning.Text = _lens != null
+                ? (_lens.Problem(fov, _lens.Width, _lens.Height) ?? "")
+                : fov <= FisheyeLens.MaximumFovDeg ? ""
+                : "A rectilinear lens above " + FisheyeLens.MaximumFovDeg + "° is not probable. An FPV camera sold as " +
+                  "150–170° is a fisheye lens: select its lens above.";
+            _lblLensWarning.Visibility = _lblLensWarning.Text == "" ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void LoadVideoDevices(VideoCaptureDevice[] devices, string selectedPath, bool refreshed)
@@ -323,6 +465,7 @@ namespace NOMAD.MissionPlanner
                 TrackingMaxRateDegSec = (int)_numVisionRate.Value,
                 ServoGimbalAxes = _editingGimbalAxes.Select(axis => axis.Copy()).ToList(),
             };
+            input.SetLens(_lens);
             input.Validate();
             if (Config.VideoInputs.Any(other => !ReferenceEquals(other, _editingVideoInput) &&
                 string.Equals(other.Name, input.Name, StringComparison.OrdinalIgnoreCase)))
