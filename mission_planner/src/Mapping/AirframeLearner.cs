@@ -84,16 +84,24 @@ namespace NOMAD.MissionPlanner
 
         // Sweep tilts stay this far from straight down or up: there yaw only turns the image and the pose is singular.
         internal const double MaxSweepTiltDegrees = 85;
+        // Largest step between sweep tilts. The lens is off the gimbal pitch axis, so a near part (the fuselage a few
+        // centimetres away) shows at another body direction at each tilt. In Gazebo (lens 2 cm off the axis) a camera
+        // about 20 degrees from the nearest hold left 28 of about 80 airframe depth cells visible; 5 degrees left
+        // none. In flight the nose goes down and a horizon-locked camera tilts up in the body, between the holds.
+        // debt: one mask for all tilts of a yaw sector, holds 15 degrees apart; revisit when a learned mask leaves
+        // airframe cells visible between holds; then add tilt sectors to the mask.
+        internal const double MaxTiltStepDegrees = 15;
 
         // Sweep targets (pitch up positive, yaw from the nose) for this lens. Steps are at most two thirds of the
-        // field of view, so each direction is in view of a hold. The yaws include the centre of each mask sector: each
-        // yaw fills other pointing sectors, also at the steepest tilt. One tilt at a time, back and forth. The tilts
-        // start at the one nearest level and go out to one limit, then to the other limit.
+        // field of view, so each direction is in view of a hold, and tilt steps are at most MaxTiltStepDegrees. The
+        // yaws include the centre of each mask sector: each yaw fills other pointing sectors, also at the steepest
+        // tilt. One tilt at a time, back and forth. The tilts start at the one nearest level and go out to one limit,
+        // then to the other limit.
         internal static List<(float Pitch, float Yaw)> SweepTargets(VideoInputProfile camera, Size image)
         {
             var stops = Stops(Math.Max(-MaxSweepTiltDegrees, Math.Min(0, camera.PitchMinDeg)),
                 Math.Min(MaxSweepTiltDegrees, Math.Max(0, camera.PitchMaxDeg)),
-                AirframeView.VerticalFovDegrees(image, camera) * 2 / 3);
+                Math.Min(MaxTiltStepDegrees, AirframeView.VerticalFovDegrees(image, camera) * 2 / 3));
             var down = stops.Where(tilt => tilt <= 0).OrderByDescending(tilt => tilt);
             var up = stops.Where(tilt => tilt > 0).OrderBy(tilt => tilt);
             bool downFirst = stops.OrderBy(Math.Abs).First() <= 0;
