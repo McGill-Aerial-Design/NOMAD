@@ -81,6 +81,10 @@ internal static partial class VideoLifetimeTests
             one.Warnings.Count == 0, "One point must be one group of radius 0");
         var many = GeoCluster.Analyze(Enumerable.Range(0, 65).Select(i => new LocalPoint(0, i * .5)).ToArray());
         Check(many.Connected.Count == 1 && many.Exact == null, "65 linked points must give one group, no diagnostic");
+        var thirteen = GeoCluster.Analyze(Line(Enumerable.Range(0, 13).Select(index => index * 1.0).ToArray()));
+        var twelve = GeoCluster.Analyze(Line(Enumerable.Range(0, 12).Select(index => index * 1.0).ToArray()));
+        Check(thirteen.Exact == null && twelve.Exact?.Count == 1,
+            "The diagnostic must stop above 12 points within 20 m of each other");
 
         Check(Throws(() => GeoCluster.Analyze(Line(double.NaN))), "A non-finite point was accepted");
         Check(Throws(() => GeoCluster.Analyze(Line(0), 0)), "A zero radius was accepted");
@@ -230,15 +234,19 @@ internal static partial class VideoLifetimeTests
         }
 
         GeoCluster.Analyze(Line(0, 5, 30));
-        foreach (double side in new[] { 60.0, 200 })
+        // Analyze runs on each click: 64 points in 60 x 60 m took 113 ms with the unbounded diagnostic.
+        foreach (var field in new[] { Tuple.Create(40, 60.0), Tuple.Create(40, 200.0), Tuple.Create(64, 60.0) })
         {
-            var points = Enumerable.Range(0, 40).Select(_ =>
+            double side = field.Item2;
+            var points = Enumerable.Range(0, field.Item1).Select(_ =>
                 new LocalPoint(random.NextDouble() * side, random.NextDouble() * side)).ToArray();
             var clock = Stopwatch.StartNew();
             var report = GeoCluster.Analyze(points);
             clock.Stop();
-            Check(clock.ElapsedMilliseconds < 50, "40 points in " + side + " m took " + clock.ElapsedMilliseconds + " ms");
-            CheckGroups(points, report.Exact, 10);
+            Check(clock.ElapsedMilliseconds < 50, field.Item1 + " points in " + side + " m took " +
+                clock.ElapsedMilliseconds + " ms");
+            var exact = report.Exact ?? GeoCluster.ExactDiskGroups(points);
+            CheckGroups(points, exact, 10);
             // The rule: a pair 10 m apart or closer is in one group, and each group is linked inside itself.
             var groupOf = new int[points.Length];
             for (int index = 0; index < report.Connected.Count; index++)
@@ -269,7 +277,7 @@ internal static partial class VideoLifetimeTests
             var apart = new List<LocalPoint>();
             foreach (var point in points)
             { if (apart.All(other => GeoCluster.Distance(point, other) > 20 + 1e-6)) { apart.Add(point); } }
-            Check(report.Exact.Count >= apart.Count, "40 points in " + side + " m: " + report.Exact.Count +
+            Check(exact.Count >= apart.Count, field.Item1 + " points in " + side + " m: " + exact.Count +
                 " groups is below the " + apart.Count + " points that are pairwise more than 20 m apart");
         }
     }

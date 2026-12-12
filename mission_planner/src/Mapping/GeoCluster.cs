@@ -34,7 +34,8 @@ namespace NOMAD.MissionPlanner
         internal double RadiusMeters { get; }
         // The groups: points linked by distances of at most the radius, directly or through other points.
         internal IReadOnlyList<GeoGroup> Connected { get; }
-        // Diagnostic only: the fewest groups that each fit in a radius circle; null above PartLimit linked points.
+        // Diagnostic only: the fewest groups that each fit in a radius circle; null when more than SubsetLimit
+        // points are linked within twice the radius.
         internal IReadOnlyList<GeoGroup> Exact { get; }
         // The diagnostic gives other groups than the connected rule (not only other sizes).
         internal bool RulesDiffer { get; }
@@ -61,6 +62,9 @@ namespace NOMAD.MissionPlanner
         // debt: subset search to 12 points, 64 points a part; revisit when the diagnostic must break ties in larger
         // parts; then add a radius bound to the large-part search.
         internal const int SubsetLimit = 12, PartLimit = 64;
+        // Analyze runs on each operator click, so its diagnostic uses only the bounded subset search.
+        // debt: no diagnostic when more than 12 points share a part (64 points in 60 x 60 m took 113 ms); revisit
+        // when the diagnostic is needed for denser groups; then run it off the UI thread.
 
         // frames: optional frame number of each point, so that a near pair from two frames says so (its distance
         // carries the GNSS position and heading error of both frames).
@@ -87,9 +91,8 @@ namespace NOMAD.MissionPlanner
                         " m of the " + Text(radius, "0.##") + " m link.");
                 }
             }
-            IReadOnlyList<GeoGroup> exact = null;
-            try { exact = ExactDiskGroups(points, radius); }
-            catch (ArgumentException) { }
+            bool bounded = Parts(points, 2 * radius + 2 * ToleranceMeters).All(part => part.Length <= SubsetLimit);
+            var exact = bounded ? ExactDiskGroups(points, radius) : null;
             var connectedSets = new HashSet<string>(connected.Select(item => string.Join(",", item.Members)));
             bool differ = exact != null && exact.Any(item => !connectedSets.Contains(string.Join(",", item.Members)));
             var flagged = connected.Select((item, index) =>
