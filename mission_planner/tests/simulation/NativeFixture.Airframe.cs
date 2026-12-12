@@ -411,7 +411,11 @@ namespace NOMAD.Simulation
             yaw = 0;
             string path = Path.Combine(run, "airframe-turn-ack.json");
             if (!File.Exists(path)) { return false; }
-            var ack = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+            string text;
+            // Gazebo replaces the file while it may be read (frequent with the tilt steps): read it again next tick.
+            try { text = File.ReadAllText(path); }
+            catch (IOException) { return false; }
+            var ack = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text);
             if (Convert.ToInt32(ack["sequence"]) != sequence) { return false; }
             yaw = Convert.ToDouble(ack["yaw_degrees"]);
             return true;
