@@ -37,6 +37,8 @@ nav:
       - Build and checks: development.md
       - Product scope and AEAC tasks: prd.md
       - CONOPS traceability: conops-requirements.md
+  - AEAC 2027:
+      - Task 1 survey: aeac2027.md
   - AEAC ideas:
       - Brainstorming: brainstorming.md
 validation:
