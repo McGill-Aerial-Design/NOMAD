@@ -48,7 +48,7 @@ Partial files divide one owner; they are not separate services or new extension 
 ## Core boundary
 
 The core set is the plugin logic that has no host, UI or platform dependency.
-The core set has 17 files and 2,171 lines, about 7% of the plugin C# source.
+The core set has 17 files and 2,174 lines, about 7% of the plugin C# source.
 These files are in the core set:
 
 - `Control/FollowPreflight.cs`
