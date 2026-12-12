@@ -378,12 +378,21 @@ namespace NOMAD.MissionPlanner
                 finally { MediaPixels.Dispose(frame); }
             }
 
-            // Fixture only: a white frame of the lens calibration size, so the rectified image shows the black
-            // area outside the fisheye image.
+            // Fixture only: a horizontal grey ramp (column x is grey 255 x / (width - 1)), so a test can tell which
+            // lens map made a rectified pixel.
             private static Bitmap FixtureLensFrame(int width, int height)
             {
                 var frame = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                using (var graphics = Graphics.FromImage(frame)) { graphics.Clear(Color.White); }
+                var bits = frame.LockBits(new Rectangle(0, 0, width, height),
+                    System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                var row = new int[width];
+                for (int x = 0; x < width; x++)
+                {
+                    int grey = x * 255 / Math.Max(1, width - 1);
+                    row[x] = unchecked((int)0xFF000000) | grey << 16 | grey << 8 | grey;
+                }
+                for (int y = 0; y < height; y++) { Marshal.Copy(row, 0, bits.Scan0 + y * bits.Stride, width); }
+                frame.UnlockBits(bits);
                 return frame;
             }
 

@@ -93,11 +93,9 @@ namespace NOMAD.Simulation
             }
         }
 
-        // Rectified pinhole HFOV for a fisheye run (world manifest camera.lens); pinhole runs keep their HFOV.
-        private const int RectifiedFovDeg = 100;
-
         // The manifest lens is at the stream size, with pixel centres at half-integer coordinates; NOMAD puts them on
-        // integer coordinates (OpenCV), so the centre moves by half a pixel.
+        // integer coordinates (OpenCV), so the centre moves by half a pixel. The rectified view is the widest that stays
+        // inside the fisheye image, as a lens preset sets it. Pinhole runs keep their HFOV.
         private static void ApplyManifestLens(VideoInputProfile profile,
             System.Collections.Generic.Dictionary<string, object> camera)
         {
@@ -105,9 +103,10 @@ namespace NOMAD.Simulation
             var lens = (System.Collections.Generic.Dictionary<string, object>)value;
             var k = ((System.Collections.IEnumerable)lens["k"]).Cast<object>().Select(Convert.ToDouble).ToArray();
             Func<string, double> number = name => Convert.ToDouble(lens[name]);
-            profile.SetLens(new FisheyeLens(Convert.ToInt32(lens["width"]), Convert.ToInt32(lens["height"]),
-                number("fx"), number("fy"), number("cx") - 0.5, number("cy") - 0.5, k[0], k[1], k[2], k[3]));
-            profile.HorizontalFovDeg = RectifiedFovDeg;
+            var fisheye = new FisheyeLens(Convert.ToInt32(lens["width"]), Convert.ToInt32(lens["height"]),
+                number("fx"), number("fy"), number("cx") - 0.5, number("cy") - 0.5, k[0], k[1], k[2], k[3]);
+            profile.SetLens(fisheye);
+            profile.HorizontalFovDeg = (int)Math.Floor(fisheye.LargestFovDeg(fisheye.Width, fisheye.Height));
             profile.Validate();
         }
 

@@ -38,7 +38,8 @@ internal static partial class VideoLifetimeTests
     // 0.5 px of where the consumers' pinhole model (VideoTrackingAngles) puts that ray.
     private static void LensRectificationGeometry()
     {
-        foreach (var (width, height, fov) in new[] { (1920, 1080, 100), (1280, 720, 120), (1920, 1080, 60) })
+        // The widest view that stays inside the Avatar V2 image is 99.95 deg.
+        foreach (var (width, height, fov) in new[] { (1920, 1080, 99), (1280, 720, 99), (1920, 1080, 60) })
         {
             const double Sigma = 1.5;
             const int Window = 18;
@@ -104,7 +105,7 @@ internal static partial class VideoLifetimeTests
     private static void LensRectificationTime()
     {
         var build = Stopwatch.StartNew();
-        var rectifier = new LensRectifier(AvatarV2, 100, 1920, 1080);
+        var rectifier = new LensRectifier(AvatarV2, 99, 1920, 1080);
         build.Stop();
         var times = new List<double>();
         using (var frame = new Bitmap(1920, 1080, PixelFormat.Format32bppArgb))
@@ -219,17 +220,42 @@ internal static partial class VideoLifetimeTests
             !FisheyeLens.IsPositiveFiniteSlope(double.NaN) &&
             FisheyeLens.IsPositiveFiniteSlope(1.0),
             "Non-finite slope was treated as monotonic");
-        Check(new FisheyeLens(1920, 1080, 900, 900, 960, 540, 10, 0, 0, 0).Problem(90, 1920, 1080) == null,
+        Check(new FisheyeLens(1920, 1080, 900, 900, 960, 540, 10, 0, 0, 0).IntrinsicProblem() == null,
             "Distortion boundary k = 10 was rejected");
         var input = new VideoInputProfile { Name = "Fisheye", Url = "rtsp://video.invalid/fisheye" };
         input.SetLens(folding);
         input.HorizontalFovDeg = 90;
         ExpectRefused(input.Validate, null, "A lens that folds back inside the view was accepted");
-        input.SetLens(AvatarV2);
+        // A centred equidistant lens of focal 500 covers a 120 deg rectified 16:9 view.
+        input.SetLens(new FisheyeLens(1920, 1080, 500, 500, 959.5, 539.5, 0, 0, 0, 0));
         input.HorizontalFovDeg = FisheyeLens.MaximumFovDeg;
         input.Validate();
         input.HorizontalFovDeg = FisheyeLens.MaximumFovDeg + 1;
         ExpectRefused(input.Validate, null, "A fisheye output HFOV above 120 deg was accepted");
+
+        // The rectified view must stay inside the fisheye image. The Walksnail HD Pro kit calibration (simulation
+        // camera, centre above the middle) covers only about 95 deg at 16:9; the message names that limit.
+        var walksnail = new FisheyeLens(1920, 1080, 935.3939323333592, 934.2672087818634, 955.5143236972532,
+            513.9245517321203, -0.03817311058820049, 0.02516179054103001, -0.036065386971740554, 0.014329048010418037);
+        double largest = walksnail.LargestFovDeg(1920, 1080);
+        string limit = (Math.Floor(largest * 2) / 2).ToString("0.#", CultureInfo.InvariantCulture);
+        string refusal = walksnail.Problem(100, 1920, 1080);
+        Check(largest > 94 && largest < 96 && refusal != null && refusal.Contains("Use " + limit + "° or less"),
+            "The Walksnail lens at 100 deg was not refused with its limit " + largest + ": " + refusal);
+        Check(walksnail.Problem((int)Math.Floor(largest), 1920, 1080) == null &&
+            walksnail.Problem((int)Math.Floor(largest) + 1, 1920, 1080) != null,
+            "The Walksnail lens limit " + largest + " was not the boundary of accepted views");
+        input.SetLens(walksnail);
+        input.HorizontalFovDeg = 100;
+        ExpectRefused(input.Validate, null, "A profile with a view outside the fisheye image was accepted");
+        input.HorizontalFovDeg = (int)Math.Floor(largest);
+        input.Validate();
+        Check(new FisheyeLens(1920, 1080, 800, 800, 959.5, 539.5, 0, 0, 0, 0).Problem(100, 1920, 1080) == null,
+            "A centred lens that covers the view was refused at 100 deg");
+        // Strong positive distortion pushes the output corners out first: edge centres stay inside (0.90 and 0.42
+        // of the half width and height), the corner reaches 1.06 of the half diagonal. The whole border is checked.
+        Check(new FisheyeLens(1920, 1080, 100, 100, 959.5, 539.5, 10, 10, 0, 0).Problem(90, 1920, 1080) != null,
+            "A rectified view whose corners leave the fisheye image was accepted");
         foreach (var bad in new[]
         {
             new FisheyeLens(1920, 1080, 0, 875, 1008, 525, 0, 0, 0, 0),
@@ -266,18 +292,18 @@ internal static partial class VideoLifetimeTests
         }
 
         // The worker gets exactly the profile's lens and HFOV, with bit-exact G17 round-trip and LastIndexOf.
-        input.SetLens(AvatarV2); input.HorizontalFovDeg = 100;
+        input.SetLens(AvatarV2); input.HorizontalFovDeg = 99;
         string pipeline = VideoPipeline.Build(input);
         string gstreamer = FisheyeLens.Detach(pipeline, out var lens, out int fov);
         var plain = input.Copy();
         plain.SetLens(null);
-        Check(gstreamer == VideoPipeline.Build(plain) && lens.Same(AvatarV2) && fov == 100,
+        Check(gstreamer == VideoPipeline.Build(plain) && lens.Same(AvatarV2) && fov == 99,
             "The pipeline text lost the lens, its HFOV or the receiver settings");
         const double LossyUnderR = 0.84551240822557006;
         var exactLens = new FisheyeLens(1920, 1080, 875.5, 875.5, 960.5, 540.5, LossyUnderR, 0, 0, 0);
-        string prefixed = FisheyeLens.Attach("prefix\nlens:earlier", exactLens, 100);
+        string prefixed = FisheyeLens.Attach("prefix\nlens:earlier", exactLens, 60);
         string detachedPrefix = FisheyeLens.Detach(prefixed, out var roundTripped, out int roundTrippedFov);
-        Check(detachedPrefix == "prefix\nlens:earlier" && roundTrippedFov == 100 && roundTripped.Same(exactLens),
+        Check(detachedPrefix == "prefix\nlens:earlier" && roundTrippedFov == 60 && roundTripped.Same(exactLens),
             "Attach/Detach lost precision (G17) or failed on an earlier marker");
         foreach (string malformed in new[]
         {
@@ -354,28 +380,31 @@ internal static partial class VideoLifetimeTests
     }
 
     // A lens change starts a new pipeline with a new map. After the change, no frame from the old map reaches a
-    // consumer. The fixture frame is white: the long focal of lens A puts the output corner outside the fisheye
-    // image (black); the Avatar V2 at 90 deg keeps it inside (white).
+    // consumer. The fixture frame is a grey ramp, so the grey at the left edge of the output tells the two maps
+    // apart: the long-focal lens at 60 deg reads source column 174 there, the Avatar V2 at 90 deg column 308.
     private static void LensChangeFencesOldFrames()
     {
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-lens-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
         var longFocal = new FisheyeLens(1920, 1080, 1500, 1500, 959.5, 539.5, 0, 0, 0, 0);
-        Func<Image, bool> blackCorner = image => ((Bitmap)image).GetPixel(0, 0).ToArgb() == Color.Black.ToArgb() &&
-            ((Bitmap)image).GetPixel(960, 540).ToArgb() == Color.White.ToArgb();
-        Func<Image, bool> whiteCorner = image => ((Bitmap)image).GetPixel(0, 0).ToArgb() == Color.White.ToArgb() &&
-            ((Bitmap)image).GetPixel(960, 540).ToArgb() == Color.White.ToArgb();
+        Func<FisheyeLens, int, Func<Image, bool>> madeBy = (lens, fov) =>
+        {
+            double focal = 1920 / (2 * Math.Tan(fov * Math.PI / 360));
+            FisheyePixel(lens, 1920, (0.5 - 960) / focal, (540.5 - 540) / focal, out double u, out double v);
+            return image => Math.Abs(((Bitmap)image).GetPixel(0, 540).R - u * 255 / 1919) <= 2;
+        };
+        Func<Image, bool> oldMap = madeBy(longFocal, 60), newMap = madeBy(AvatarV2, 90);
         try
         {
             MediaWorkerHost.RequestStart();
             using (var session = new VideoSession(MediaWorkerPipeline.Create))
             {
-                session.Start(FisheyeLens.Attach("fixture", longFocal, 120));
+                session.Start(FisheyeLens.Attach("fixture", longFocal, 60));
                 WaitMedia(() => session.State == VideoState.Streaming, "first lens stream", 120000);
                 using (var frame = NextVideoFrame(session))
                 {
-                    Check(frame.Image.Width == 1920 && frame.Image.Height == 1080 && blackCorner(frame.Image),
+                    Check(frame.Image.Width == 1920 && frame.Image.Height == 1080 && oldMap(frame.Image),
                         "The first lens did not rectify the 1920x1080 fixture frame");
                 }
                 long retired = session.Generation;
@@ -399,7 +428,7 @@ internal static partial class VideoLifetimeTests
                         if (frame != null)
                         {
                             frames++;
-                            Check(frame.Generation != retired && whiteCorner(frame.Image),
+                            Check(frame.Generation != retired && newMap(frame.Image) && !oldMap(frame.Image),
                                 "A frame rectified with the old lens map reached a consumer after the lens change");
                         }
                     }
@@ -453,17 +482,27 @@ internal static partial class VideoLifetimeTests
                     lens.SelectedIndex = index;
                 }
                 Check(pickerCalls == 0, "Browsing the lens combo opened the file picker");
+                // A preset starts at the widest view inside its image: 99.95 deg for the Avatar V2.
                 lens.SelectedIndex = 2;
                 Check(lens.SelectedItem.ToString().Contains("Avatar V2") && calibrated.IsChecked != true &&
-                    warning.Text.Contains("120"), "A lens preset kept the calibration or did not warn above 120 deg");
+                    fov.Value == 99 && warning.Visibility == System.Windows.Visibility.Collapsed,
+                    "A lens preset kept the calibration or did not start at 99 deg: " + fov.Value + " " + warning.Text);
+                fov.Value = 160;
+                Check(warning.Text.Contains("120"), "A fisheye lens did not warn above 120 deg: " + warning.Text);
                 try { save(); Check(false, "A fisheye lens saved at 160 deg"); }
                 catch (TargetInvocationException error)
                     when (error.InnerException is Newtonsoft.Json.JsonSerializationException) { }
                 fov.Value = 100;
-                Check(warning.Visibility == System.Windows.Visibility.Collapsed, "The warning stayed at 100 deg");
+                Check(warning.Text.Contains("Use 99.5° or less"), "The view outside the image did not warn: " +
+                    warning.Text);
+                try { save(); Check(false, "A fisheye view outside the image saved at 100 deg"); }
+                catch (TargetInvocationException error)
+                    when (error.InnerException is Newtonsoft.Json.JsonSerializationException) { }
+                fov.Value = 99;
+                Check(warning.Visibility == System.Windows.Visibility.Collapsed, "The warning stayed at 99 deg");
                 save();
                 var saved = form.Config.SelectedVideoInput;
-                Check(saved.LensModel == "Fisheye" && saved.Lens.Same(AvatarV2) && saved.HorizontalFovDeg == 100 &&
+                Check(saved.LensModel == "Fisheye" && saved.Lens.Same(AvatarV2) && saved.HorizontalFovDeg == 99 &&
                     form.Config.Clone().SelectedVideoInput.Lens.Same(AvatarV2), "The Avatar V2 preset did not save");
 
                 // Import works even with an empty FOV box, selects the lens like a preset, and UpdateLensWarning
@@ -473,10 +512,12 @@ internal static partial class VideoLifetimeTests
                 SetField(form, "_chooseLensFile", new Func<string>(() => file));
                 fov.Text = "";
                 clickImport();
+                int foldingFov = (int)Math.Floor(folding.LargestFovDeg(1920, 1080));
                 Check(lens.SelectedItem.ToString() == "Imported fisheye lens (1920x1080)" &&
-                    GetField<FisheyeLens>(form, "_lens").Same(folding) &&
-                    warning.Visibility == System.Windows.Visibility.Visible,
-                    "Importing with an empty FOV box failed or did not warn: " + warning.Text);
+                    GetField<FisheyeLens>(form, "_lens").Same(folding) && foldingFov > 60 && foldingFov < 90 &&
+                    fov.Value == foldingFov && warning.Visibility == System.Windows.Visibility.Collapsed,
+                    "Importing with an empty FOV box failed or did not start at the widest view: " + warning.Text);
+                fov.Text = "";
                 try { save(); Check(false, "Saved with an empty FOV box"); }
                 catch (TargetInvocationException error) when (error.InnerException is FormatException) { }
                 fov.Value = 90;

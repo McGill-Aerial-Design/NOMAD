@@ -486,7 +486,7 @@ internal static partial class VideoLifetimeTests
                 {
                     session.ConfigureDetection(true, "fixture:hang");
                     string pipeline = rate == 30 ? "fixture" : "fixture:" + rate;
-                    session.Start(rectified ? FisheyeLens.Attach(pipeline, AvatarV2, 100) : pipeline);
+                    session.Start(rectified ? FisheyeLens.Attach(pipeline, AvatarV2, 99) : pipeline);
                     WaitMedia(() => session.State == VideoState.Streaming, "alignment source at " + rate);
                     var clock = Stopwatch.StartNew();
                     var gaps = new FrameGapMeter();

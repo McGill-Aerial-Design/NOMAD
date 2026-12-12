@@ -308,8 +308,16 @@ namespace NOMAD.MissionPlanner
         {
             if (_loadingVideo || !(_cmbLens.SelectedItem is LensChoice choice)) { return; }
             _lens = choice.Lens;
+            UseLargestLensFov();
             UpdateLensWarning();
             _chkTrackingCalibrated.IsChecked = false;
+        }
+
+        // A fisheye lens starts at the widest rectified view that stays inside its image.
+        private void UseLargestLensFov()
+        {
+            if (_lens == null) { return; }
+            _numVisionFov.Value = (int)Math.Floor(_lens.LargestFovDeg(_lens.Width, _lens.Height));
         }
 
         private void ImportLensClicked()
@@ -326,6 +334,8 @@ namespace NOMAD.MissionPlanner
                 return;
             }
             LoadLensChoices(imported);
+            UseLargestLensFov();
+            UpdateLensWarning();
             _chkTrackingCalibrated.IsChecked = false;
         }
 

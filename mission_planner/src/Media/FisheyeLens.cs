@@ -73,7 +73,61 @@ namespace NOMAD.MissionPlanner
                 return "This lens profile folds back inside the output view. " +
                     "Use a lower horizontal FOV or a different lens.";
             }
+            if (!Covers(fovDeg, aspect))
+            {
+                double largest = Math.Floor(LargestFovDeg(aspect) * 2) / 2;
+                return largest < 5 ? "This lens does not cover a 5° view for this video size."
+                    : "At " + fovDeg + "° the rectified view goes outside the fisheye image. Use " +
+                        largest.ToString("0.#", CultureInfo.InvariantCulture) + "° or less for this lens.";
+            }
             return null;
+        }
+
+        // The largest horizontal FOV (5 to 120 degrees) whose rectified frame of this size stays inside the fisheye
+        // image and does not fold; 0 when 5 degrees does not fit. Validated at the tallest accepted frame, as Problem.
+        internal double LargestFovDeg(int width, int height) =>
+            LargestFovDeg(Math.Max(height / (double)width, Height / ((1 - AspectTolerance) * Width) * (1 + 1e-9)));
+
+        private double LargestFovDeg(double aspect)
+        {
+            Func<double, bool> fits = fov =>
+            {
+                double corner = Math.Atan(Math.Tan(fov * Math.PI / 360) * Math.Sqrt(1 + aspect * aspect));
+                return !Folds(corner * corner) && Covers(fov, aspect);
+            };
+            if (!fits(5)) { return 0; }
+            if (fits(MaximumFovDeg)) { return MaximumFovDeg; }
+            double low = 5, high = MaximumFovDeg;
+            for (int step = 0; step < 40; step++)
+            {
+                double mid = 0.5 * (low + high);
+                if (fits(mid)) { low = mid; } else { high = mid; }
+            }
+            return low;
+        }
+
+        // True when every output border pixel centre samples inside the fisheye image, as LensRectifier maps it,
+        // for a frame Width wide and aspect * Width high. 1024 points along each edge, corners included.
+        private bool Covers(double fovDeg, double aspect)
+        {
+            double width = Width, height = aspect * Width, focal = width / (2 * Math.Tan(fovDeg * Math.PI / 360));
+            const int Steps = 1024;
+            for (int step = 0; step <= Steps; step++)
+            {
+                double x = 0.5 + (width - 1) * step / Steps, y = 0.5 + (height - 1) * step / Steps;
+                if (!Inside(x, 0.5, width, height, focal) || !Inside(x, height - 0.5, width, height, focal) ||
+                    !Inside(0.5, y, width, height, focal) || !Inside(width - 0.5, y, width, height, focal))
+                { return false; }
+            }
+            return true;
+        }
+
+        private bool Inside(double x, double y, double width, double height, double focal)
+        {
+            double a = (x - width / 2) / focal, b = (y - height / 2) / focal, r = Math.Sqrt(a * a + b * b);
+            double radial = r < 1e-12 ? 1 : Distort(Math.Atan(r)) / r;
+            double u = Fx * radial * a + Cx, v = Fy * radial * b + Cy;
+            return u >= 0 && v >= 0 && u < width - 1 && v < height - 1;
         }
 
         private double Slope(double u) => 1 + u * (3 * K1 + u * (5 * K2 + u * (7 * K3 + u * 9 * K4)));

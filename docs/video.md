@@ -74,7 +74,8 @@ To use a fisheye camera:
 
 1. In **Settings -> Video**, select the input.
 2. In **Lens**, select the camera, or click **Import** and choose a Gyroflow lens profile (.json).
-3. In **Horizontal FOV**, enter the FOV of the rectified image: 5 to 120°.
+3. Look at **Horizontal FOV**. A lens selection or import sets it to the widest rectified view that stays inside
+   the fisheye image. You can enter a lower FOV.
 4. Save, then confirm **Camera and mount calibrated** again. A lens change clears it.
 5. If the airframe mask was made with an earlier lens, mark the airframe again.
 
@@ -83,9 +84,11 @@ and `LensFx`, `LensFy`, `LensCx`, `LensCy` and `LensK1` to `LensK4`. Pinhole pro
 
 The media worker rectifies each frame one time, before all other video steps. Each step then gets a pinhole image
 with the entered FOV and the frame size of the camera. A lower FOV keeps more detail at the centre. A higher FOV
-keeps more of the edge. Areas outside the fisheye image are black. Above 120°, a pinhole image stretches the edge
-too much, so Settings refuses a fisheye lens with a larger FOV. A pinhole lens above 120° gives a warning only,
-because stored profiles must still load.
+keeps more of the edge. Settings refuses a FOV that puts a part of the rectified border outside the fisheye image,
+because depth reads a black area as an obstacle. The message gives the widest FOV that fits. A 16:9 Walksnail lens
+fits approximately 95° to 101°, because the lens centre is not at the image centre. Above 120°, a pinhole image
+stretches the edge too much, so Settings refuses a fisheye lens with a larger FOV. A pinhole lens above 120° gives a
+warning only, because stored profiles must still load.
 
 The built-in lenses are 1920x1080 16:9 calibrations from [Gyroflow lens profiles](https://github.com/gyroflow/lens_profiles)
 (CC0): Walksnail Avatar Pro / HD Pro kit (Avatar Pro Wide calibration by Tom McCullough), Avatar V2 (Hermes) and

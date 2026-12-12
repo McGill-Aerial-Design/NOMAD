@@ -266,7 +266,7 @@ try {
     if ($pinhole.SelectedVideoInput.LensModel -ne 'Pinhole' -or $pinhole.SelectedVideoInput.HorizontalFovDeg -ne 160) {
         throw 'A stored pinhole profile changed its lens or HFOV.'
     }
-    $fisheyeInput = '{"Name":"FPV","Url":"udp://@:5600","HorizontalFovDeg":100,"LensModel":"Fisheye",' +
+    $fisheyeInput = '{"Name":"FPV","Url":"udp://@:5600","HorizontalFovDeg":99,"LensModel":"Fisheye",' +
         '"LensWidth":1920,"LensHeight":1080,"LensFx":875.3796184509259,"LensFy":875.4906107984406,' +
         '"LensCx":1008.826178978306,"LensCy":525.375777452286,"LensK1":0.019818197451961703,' +
         '"LensK2":0.035909643954229624,"LensK3":-0.05088567446624148,"LensK4":0.02384011192840562}'
@@ -283,7 +283,8 @@ try {
     }
     if ($reloaded.SelectedVideoInput.LensK3 -ne -0.05088567446624148) { throw 'A fisheye lens value lost precision.' }
     foreach ($change in @(
-        @('"HorizontalFovDeg":100', '"HorizontalFovDeg":121'),
+        @('"HorizontalFovDeg":99', '"HorizontalFovDeg":121'),
+        @('"HorizontalFovDeg":99', '"HorizontalFovDeg":100'),
         @('"LensModel":"Fisheye"', '"LensModel":"Equidistant"'),
         @('"LensFx":875.3796184509259', '"LensFx":0'),
         @('"LensCx":1008.826178978306', '"LensCx":1921'),
