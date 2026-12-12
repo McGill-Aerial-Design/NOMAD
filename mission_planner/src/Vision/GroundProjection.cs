@@ -24,6 +24,30 @@ namespace NOMAD.MissionPlanner
             GroundCameraEstimate camera, double planeHeightAboveHomeMeters, out GroundAreaAnchor anchor)
         {
             anchor = null;
+            return Intersect(calibration, image, pixel, camera, planeHeightAboveHomeMeters, out double north,
+                out double east) && TryAnchor(camera, north, east, planeHeightAboveHomeMeters, out anchor);
+        }
+
+        // Where the ray of a pixel meets a plane targetHeightMeters above the ground below the camera
+        // (GroundHeightAboveHomeMeters): metres north and east of the point below the camera, and its anchor.
+        // A target height of the clicked surface (not 0) removes the radial error of a click on a raised object.
+        internal static bool TryProjectLocal(VideoInputProfile calibration, Size image, PointF pixel,
+            GroundCameraEstimate camera, double targetHeightMeters, out double north, out double east,
+            out GroundAreaAnchor anchor)
+        {
+            north = east = 0; anchor = null;
+            if (camera == null || !Finite(targetHeightMeters) || Math.Abs(targetHeightMeters) > 100) { return false; }
+            double plane = camera.GroundHeightAboveHomeMeters + targetHeightMeters;
+            return Intersect(calibration, image, pixel, camera, plane, out north, out east) &&
+                TryAnchor(camera, north, east, plane, out anchor);
+        }
+
+        // Where the ray of a pixel meets a plane planeHeightAboveHomeMeters above HOME: metres north and east of the
+        // point below the camera. False for a ray less than 5° below the horizon or a point over 5 km away.
+        internal static bool Intersect(VideoInputProfile calibration, Size image, PointF pixel,
+            GroundCameraEstimate camera, double planeHeightAboveHomeMeters, out double north, out double east)
+        {
+            north = east = 0;
             if (!Valid(calibration, image, camera) || !Finite(pixel.X) || !Finite(pixel.Y) ||
                 pixel.X < 0 || pixel.Y < 0 || pixel.X > image.Width || pixel.Y > image.Height ||
                 !Finite(planeHeightAboveHomeMeters) || Math.Abs(planeHeightAboveHomeMeters) > 10000) { return false; }
@@ -32,12 +56,18 @@ namespace NOMAD.MissionPlanner
             double focal = image.Width / (2 * Math.Tan(calibration.HorizontalFovDeg * Radians / 2));
             double right = (pixel.X - image.Width / 2.0) / focal * calibration.YawSign;
             double down = (pixel.Y - image.Height / 2.0) / focal * calibration.PitchSign;
-            Rotate(camera, 1, right, down, out double north, out double east, out double vertical);
+            Rotate(camera, 1, right, down, out north, out east, out double vertical);
             double length = Math.Sqrt(north * north + east * east + vertical * vertical);
             if (vertical / length < Math.Sin(5 * Radians)) { return false; }
             double distance = height / vertical;
             north *= distance; east *= distance;
-            if (Math.Sqrt(north * north + east * east) > MaximumRangeMeters) { return false; }
+            return Math.Sqrt(north * north + east * east) <= MaximumRangeMeters;
+        }
+
+        private static bool TryAnchor(GroundCameraEstimate camera, double north, double east,
+            double planeHeightAboveHomeMeters, out GroundAreaAnchor anchor)
+        {
+            anchor = null;
             double latitude = camera.Latitude + north / EarthRadiusMeters / Radians;
             double longitude = Wrap(camera.Longitude + east /
                 (EarthRadiusMeters * Math.Cos(camera.Latitude * Radians)) / Radians);

@@ -100,9 +100,10 @@ namespace NOMAD.MissionPlanner
                 (Stopwatch.GetTimestamp() - closedTicks) / (double)Stopwatch.Frequency > .3;
             foreach (var action in new[] { VideoControls.MeasureDelayButton, VideoControls.MarkAirframeButton,
                 VideoControls.SaveButton, VideoControls.SnapshotButton, VideoControls.HistoryButton,
-                VideoControls.ManageModelsButton })
+                VideoControls.ManageModelsButton, VideoControls.GeoSnapshotsButton })
             { action.Click += (sender, args) => VisionOptions.IsOpen = false; }
             InitializeDepth();
+            InitializeGeo();
             UpdateVisionStatus();
         }
 

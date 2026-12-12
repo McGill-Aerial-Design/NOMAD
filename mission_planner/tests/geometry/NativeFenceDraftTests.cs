@@ -40,7 +40,12 @@ internal static class NativeFenceDraftTests
             string path = Path.Combine(args[0], name == "MissionPlanner" ? name + ".exe" : name + ".dll");
             return File.Exists(path) ? Assembly.LoadFrom(path) : null;
         };
-        try { Run(); Console.WriteLine($"PASS native fence coordinates/draft: {_checks} checks, zero outbound writes"); return 0; }
+        try
+        {
+            Run();
+            Console.WriteLine($"PASS native fence coordinates/draft and map pins: {_checks} checks, zero outbound writes");
+            return 0;
+        }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
     }
 
@@ -200,6 +205,7 @@ internal static class NativeFenceDraftTests
             Check(rejected && Values(planner) == original, "non-Fence draft is never silently switched or cleared");
         }
         Check(stream.Writes == 0, "every tested path emits zero transport writes");
+        FlightDataPinsTests.Run(Check);
     }
 
     private sealed class NoOutbound : ICommsSerial

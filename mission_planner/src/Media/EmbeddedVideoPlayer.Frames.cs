@@ -42,6 +42,7 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     RetireTracking("Video view failed; restart video before selecting again");
+                    ClearGeo("Geo snapshots cleared: the video failed.");
                     _session.Stop();
                     ClearVideoDisplayAndDisposeBuffers();
                     _lblStatus.Text = "Video unavailable; restart video";
@@ -87,6 +88,9 @@ namespace NOMAD.MissionPlanner
                 _lblStatus.Text = "Video stale; waiting for frames";
                 _lblStatus.Foreground = WpfTheme.Warning;
             }
+            CheckGeoBinding();
+            UpdateGeoHover();
+            UpdateGeoLive();
             var sample = _session.TakeTrackingSample();
             if (sample != null) { UpdateVisionSample(sample); }
             UpdateDepthAndFollow(sample);
@@ -97,6 +101,7 @@ namespace NOMAD.MissionPlanner
             {
                 _playbackRequested = false; ShowPlaybackButton();
                 RetireTracking("Video ended; select again after restarting");
+                ClearGeo("Geo snapshots cleared: the video stopped.");
                 ClearVideoDisplayAndDisposeBuffers();
                 _frameTimer.Stop();
                 _lblStatus.Text = _session.Error == null ? "Stopped" : $"Error: {_session.Error}";

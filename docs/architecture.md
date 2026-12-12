@@ -48,7 +48,7 @@ Partial files divide one owner; they are not separate services or new extension 
 ## Core boundary
 
 The core set is the plugin logic that has no host, UI or platform dependency.
-The core set has 16 files and 1,827 lines, about 6% of the plugin C# source.
+The core set has 17 files and 2,013 lines, about 7% of the plugin C# source.
 These files are in the core set:
 
 - `Control/FollowPreflight.cs`
@@ -60,6 +60,7 @@ These files are in the core set:
 - `Input/GimbalInputState.cs`
 - `Mapping/DepthObstacleScan.cs`: the depth scan result as plain arrays.
 - `Mapping/FramePose.cs`: `GroundCameraEstimate` and `BodyAttitude`.
+- `Mapping/GeoCluster.cs`: point groups linked within a distance and near-link warnings.
 - `Mapping/GeoMath.cs`: `Wrap`, `Offset` and `Finite`.
 - `Mapping/GroundGrid.cs`
 - `Mapping/ObstacleMemory.cs`
@@ -89,7 +90,7 @@ These files are next. Each item names the blocker.
 The target is a separate library that the plugin and other hosts reference.
 Move the core set into that library when the list is stable.
 
-debt: the core set is 15 files and the plugin compiles it; revisit when GroundProjection and DepthObstacles pass
+debt: the core set is 17 files and the plugin compiles it; revisit when GroundProjection and DepthObstacles pass
 the gate; then move the core set into a .NET Standard 2.0 library that the plugin references.
 
 ## Read aircraft telemetry

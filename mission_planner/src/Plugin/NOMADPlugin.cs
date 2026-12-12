@@ -178,6 +178,7 @@ namespace NOMAD.MissionPlanner
 
                 // Register NOMAD as a top-level screen (no quick tab - use pop-out instead)
                 RegisterNomadScreen();
+                AttachFlightDataPins();
 
                 // Auto-start HUD video if configured
                 if (_config.AutoStartHudVideo && !_hudVideoStarted)
@@ -261,6 +262,8 @@ namespace NOMAD.MissionPlanner
         {
             RemoveMainMenu();
             RemoveFlightDataMenuItems();
+            try { FlightDataPins.Detach(); }
+            catch (Exception error) { Log.Warn("Flight Data pin cleanup failed: " + error.Message); }
             _termination?.Dispose();
             _termination = null;
             NOMADMainScreen.SetTerminationController(null);

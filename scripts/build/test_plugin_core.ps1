@@ -29,6 +29,7 @@ $core = @(
     'Input/GimbalInputState.cs',
     'Mapping/DepthObstacleScan.cs',
     'Mapping/FramePose.cs',
+    'Mapping/GeoCluster.cs',
     'Mapping/GeoMath.cs',
     'Mapping/GroundGrid.cs',
     'Mapping/ObstacleMemory.cs',
