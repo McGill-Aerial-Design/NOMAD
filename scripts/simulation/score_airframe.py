@@ -300,10 +300,12 @@ def tilt_report(run, rows, label, stage, captures):
                 mask, nomad_camera, nomad_earth, nomad_body, hfov, width, height, row["mask_columns"], row["mask_rows"]
             )
             ports.append(float((port != hidden).mean()))
+            scores = mask_scores(hidden, fractions)
             sample.update(
                 refused=0,
                 pose_error=rotation_angle(camera, nomad_camera),
-                missed=mask_scores(hidden, fractions)["missed"],
+                missed=scores["missed"],
+                false_area=scores["false_area"],
                 visible=int((depth & ~nomad_depth).sum()),
             )
             if rate >= RATE_BINS[1]:
@@ -323,6 +325,7 @@ def tilt_report(run, rows, label, stage, captures):
             "refused": round(sum(s["refused"] for s in samples) / len(samples), 3),
             "pose_error_deg": percentiles([s["pose_error"] for s in kept]),
             "missed": percentiles([s["missed"] for s in kept]),
+            "false_area": percentiles([s["false_area"] for s in kept]),
             "visible_airframe_depth_cells": percentiles([s["visible"] for s in kept]),
             "frames_with_visible_airframe": round(sum(s["visible"] > 0 for s in kept) / len(kept), 3) if kept else None,
             "true_pose_visible_cells": percentiles([s["true_visible"] for s in samples]),
