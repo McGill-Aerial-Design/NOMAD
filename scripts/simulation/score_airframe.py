@@ -145,9 +145,13 @@ def percentiles(values):
     return {"n": len(values), "p50": pick(0.5), "p90": pick(0.9), "max": round(values[-1], 4)}
 
 
-# Tilt evaluation (NativeFixture TiltSteps): frames are binned by the true body rate and tilt. A depth cell with at
-# least DEPTH_SHARE airframe pixels reads as an obstacle when the mask leaves it visible (Depth keeps its near part).
+# Tilt evaluation (NativeFixture TiltSteps): frames are binned by the true body rate and tilt and by the camera pitch
+# in the body. A depth cell with at least DEPTH_SHARE airframe pixels can read as an obstacle when the mask leaves it
+# visible (Depth keeps its near part): "visible airframe depth cells" is that proxy for false obstacles.
 RATE_BINS, TILT_BINS, DEPTH_SHARE = (0, 2, 15, 45, 90, 1e9), (0, 5, 15, 25, 1e9), 0.1
+PITCH_BINS = tuple(range(-90, 91, 10))
+# Time shifts (ms) of the true pose against NOMAD's pose, for frames while the body turns.
+SHIFTS_MS = range(-100, 401, 20)
 FLU = np.diag((1.0, -1.0, -1.0))  # Gazebo x forward, y left, z up <-> forward, right, down (an involution)
 
 
@@ -249,36 +253,40 @@ def bin_label(value, edges):
     return None
 
 
-def tilt_report(run, rows, label):
-    """Per body-rate and tilt bin: refusals, NOMAD's camera-in-body error, mask misses and airframe depth cells left
-    visible, also for the same mask under the true pose. A best shift compares NOMAD's camera-in-body pose with the true
-    pose of later or earlier captures: positive means NOMAD's pose leads the image by that many captures."""
+def tilt_report(run, rows, label, stage):
+    """Per body-rate, tilt and camera-pitch bin: refusals (blind frames), NOMAD's camera-in-body error, mask misses and
+    airframe depth cells left visible, also for the same mask under the true pose. The shift compares NOMAD's
+    camera-in-body pose with the true pose that many ms later, for accepted frames while the body turns faster than
+    RATE_BINS[1]: its best value is how far NOMAD's pose leads the image."""
     learned = run / "airframe-learned.json"
     given = run / "airframe-given.json"
     source = given if given.exists() else learned
     if not source.exists():
         return None
     mask = decode_mask(json.loads(source.read_text())["mask"])
-    truths, frames = {}, []
-    for row in rows:
-        if row["stage"] != "tilt" or row.get("capture_sequence") is None or row.get("step", -1) < 0:
-            continue
-        path = run / "frames" / f"capture_{row['capture_sequence']:08d}.json"
-        if not path.exists():
-            continue
-        truth = json.loads(path.read_text())
-        truths[row["capture_sequence"]] = truth
-        frames.append((row, truth))
+    captures = {}
+    for path in (run / "frames").glob("capture_*.json"):
+        capture = json.loads(path.read_text())
+        if "body_quaternion" in capture:
+            captures[capture["sequence"]] = capture
+    order = sorted(captures)
+    times = np.array([captures[sequence]["capture_sim_ns"] / 1e9 for sequence in order])
     bins, ports, shifts = {}, [], {}
-    for row, truth in frames:
+    for row in rows:
+        if row["stage"] != stage or row.get("step", -1) < 0 or row.get("capture_sequence") not in captures:
+            continue
+        truth = captures[row["capture_sequence"]]
         camera, earth, body = true_view(truth)
         rate = body_rate(run, row["capture_sequence"], truth)
-        tilt = math.degrees(math.acos(max(-1.0, min(1.0, body[2, 2]))))
         if rate is None:
             continue
-        keys = [("rate", bin_label(rate, RATE_BINS)), ("tilt", bin_label(tilt, TILT_BINS))]
-        if row["pose"] is not None:
-            keys = [(kind + "@" + str(row["pose"]), value) for kind, value in keys] + keys
+        tilt = math.degrees(math.acos(max(-1.0, min(1.0, body[2, 2]))))
+        pitch = math.degrees(math.asin(max(-1.0, min(1.0, -camera[2, 0]))))
+        keys = [
+            ("rate", bin_label(rate, RATE_BINS)),
+            ("tilt", bin_label(tilt, TILT_BINS)),
+            ("camera_pitch", bin_label(pitch, PITCH_BINS)),
+        ]
         labels = cv2.imread(str(run / "frames" / truth["mask"]), cv2.IMREAD_GRAYSCALE) == label
         width, height, hfov = truth["width"], truth["height"], truth["hfov_radians"]
         depth = cell_fractions(labels, row["depth_columns"], row["depth_rows"]) >= DEPTH_SHARE
@@ -303,11 +311,13 @@ def tilt_report(run, rows, label):
                 missed=mask_scores(hidden, fractions)["missed"],
                 visible=int((depth & ~nomad_depth).sum()),
             )
-            if rate >= RATE_BINS[2]:
-                for offset in range(-6, 7):
-                    other = truths.get(row["capture_sequence"] + offset)
-                    if other is not None:
-                        shifts.setdefault(offset, []).append(rotation_angle(true_view(other)[0], nomad_camera))
+            if rate >= RATE_BINS[1]:
+                for shift in SHIFTS_MS:
+                    at = truth["capture_sim_ns"] / 1e9 + shift / 1000
+                    index = int(np.argmin(abs(times - at)))
+                    if abs(times[index] - at) < 0.02:
+                        other = true_view(captures[order[index]])[0]
+                        shifts.setdefault(shift, []).append(rotation_angle(other, nomad_camera))
         for key in keys:
             bins.setdefault(key, []).append(sample)
 
@@ -325,10 +335,13 @@ def tilt_report(run, rows, label):
         }
 
     report = {f"{kind}:{value}": summary(samples) for (kind, value), samples in sorted(bins.items())}
+    report["all"] = summary([sample for (kind, _), samples in bins.items() if kind == "rate" for sample in samples])
     report["port_mismatch"] = percentiles(ports)
     report["shift_pose_error_deg_p50"] = {
-        str(offset): round(float(np.median(values)), 3) for offset, values in sorted(shifts.items())
+        str(shift): round(float(np.median(values)), 3) for shift, values in sorted(shifts.items())
     }
+    delays = {row.get("camera_delay_ms") for row in rows if row["stage"] == stage}
+    report["camera_delay_ms"] = sorted(value for value in delays if value is not None)
     return report
 
 
@@ -418,9 +431,10 @@ def score(run):
                 for key in ("pointing", "roll", "pointing_moving", "iou", "iou_grid_bound", "missed", "false_area")
             },
         }
-    tilt = tilt_report(run, rows, label)
-    if tilt is not None:
-        report["tilt"] = tilt
+    for stage in ("tilt", "tilt-measured"):
+        tilt = tilt_report(run, rows, label, stage) if stage in stages else None
+        if tilt is not None:
+            report[stage] = tilt
     learned = run / "airframe-learned.json"
     if learned.exists():
         summary = json.loads(learned.read_text())

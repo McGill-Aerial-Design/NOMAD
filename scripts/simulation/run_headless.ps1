@@ -167,7 +167,7 @@ try {
     $nativeOutput = $fixture.StandardOutput.ReadToEndAsync()
     $nativeErrors = $fixture.StandardError.ReadToEndAsync()
     $nativeDeadline = if ($DurationSeconds) { ($DurationSeconds + 120) * 1000 } elseif ($Preview) {270000} `
-        elseif ($VideoCase -eq 'Object') {150000} elseif ($VideoCase -eq 'Airframe') {1200000} `
+        elseif ($VideoCase -eq 'Object') {150000} elseif ($AirframeTilt) {2100000} elseif ($VideoCase -eq 'Airframe') {1200000} `
         elseif ($Rendered) {90000} else {60000}
     $nativeDeadline = [Math]::Min($nativeDeadline, [Math]::Max(1, 2400000 - $wholeClock.ElapsedMilliseconds))
     if ($CpuOnly -and $Rendered) { $nativeDeadline = 600000 }
