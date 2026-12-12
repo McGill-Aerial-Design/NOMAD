@@ -588,7 +588,7 @@ Mark the airframe once for each camera profile:
 2. Click **More** → **Mark airframe**.
 3. Left-drag over the propellers and legs to add them. Right-drag to erase.
 4. Tilt the gimbal up until the propellers show, then paint again. A level camera can show none of the airframe.
-   Repeat at each angle that shows the airframe.
+   Repeat at each angle that shows the airframe, with 15° or less between two angles.
 5. Click **Save mask**. Click **Clear all** to remove the mask, or **Cancel** to keep the old mask.
 
 NOMAD keeps the mask as directions fixed to the aircraft body, so it holds at every aircraft attitude.
@@ -597,6 +597,25 @@ NOMAD therefore keeps one mask for each 22.5° sector of gimbal yaw, from the fr
 A stroke goes into all sectors within 27.5° of the current gimbal yaw. A sector that you did not paint has no mask.
 Each stroke covers 5° around the pointer, which also covers pose delays.
 A mask from an earlier version with 45° sectors is not valid. Mark the airframe again.
+
+The lens is also not on the gimbal's pitch axis. A near part, such as the fuselage a few centimetres above the
+camera, moves in the image when the gimbal tilts. One mask holds for all tilts of a sector, so it must include each
+tilt between the painted or learned angles. In flight, the nose goes down and the horizon-locked camera tilts up
+relative to the aircraft, to a tilt between them.
+
+The mask uses the gimbal and aircraft pose at the capture time of the frame.
+Measure the camera delay before you fly with a mask (**More** → **Measure delay**).
+Without it, NOMAD uses the receipt time, and the mask moves before the image when the aircraft tilts.
+A servo mount reports its demand, not its angle. While the demand moves faster than **Tracking rate**, NOMAD has no
+gimbal pose: Depth makes no scan and is blind until the gimbal can be at the demand.
+
+In Gazebo, the aircraft body tilted 15° to 30° at 10°/s to 120°/s with a servo gimbal. The camera was level,
+20° up, and 30° up to the right. With tilt steps 15° apart (not 43°), the airframe depth cells that the mask did not
+hide went from 12 to 1 in a median frame, and from 25 to 7 at the 90th percentile.
+The mask then hid 2.5% of the clear image in a median frame, not 1.1%. Learning took 835 s, not 392 s.
+Without a measured camera delay, the pose was 0.2 s to 0.3 s early: at 10°/s the camera direction was 2.5° wrong.
+With the measured delay, it was 0.5° wrong or less.
+While the body turned at 15°/s or more, NOMAD made no scan in 46% to 96% of the frames.
 
 #### Learn the airframe automatically
 
@@ -612,6 +631,7 @@ HOME or metric depth.
 2. Click **More** → **Mark airframe** → **Learn automatically**.
    NOMAD stops tracking and sweeps the gimbal across its **Pitch limits** and yaw limits.
    It calculates the sweep steps from the camera field of view. A narrow lens needs more steps.
+   Tilt steps are 15° or less, for the near parts of the aircraft (see [Airframe mask](#airframe-mask)).
    The sweep starts at the tilt nearest level and goes out to one pitch limit, then to the other.
    It stays 85° or less from level: straight down or up, a yaw step only turns the image.
    It holds at each step until 6 depth frames vote. The hint shows the view number, the tilt and the yaw.

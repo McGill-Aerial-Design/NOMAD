@@ -308,6 +308,7 @@ internal static partial class VideoLifetimeTests
 
         AirframeVotes();
         AirframeSweepCoverage();
+        AirframeParallax();
     }
 
     private static double[] Vector(double azimuth, double elevation)
@@ -405,12 +406,15 @@ internal static partial class VideoLifetimeTests
             "A fixed-yaw gimbal must only tilt");
 
         // Operator defaults (pitch and yaw limits +-90, HFOV 90) and the Gazebo fixture (pitch -85..45, yaw +-160,
-        // HFOV 115): the sweep starts at the tilt nearest level, goes out, and never goes past 85 deg.
+        // HFOV 115): the sweep starts at the tilt nearest level, goes out in steps of 15 deg or less, and never goes
+        // past 85 deg.
         foreach (var (lens, tilts, yaws) in new[]
         {
-            (new VideoInputProfile(), new[] { -17f, -51f, -85f, 17f, 51f, 85f }, 9),
+            (new VideoInputProfile(), new[] { 0f, -14.17f, -28.33f, -42.5f, -56.67f, -70.83f, -85f, 14.17f, 28.33f,
+                42.5f, 56.67f, 70.83f, 85f }, 9),
             (new VideoInputProfile { HorizontalFovDeg = 115, PitchMinDeg = -85, PitchMaxDeg = 45, YawMinDeg = -160,
-                YawMaxDeg = 160 }, new[] { 1.67f, 45f, -41.67f, -85f }, 15),
+                YawMaxDeg = 160 }, new[] { 1.67f, 16.11f, 30.56f, 45f, -12.78f, -27.22f, -41.67f, -56.11f, -70.56f,
+                -85f }, 15),
         })
         {
             var targets = AirframeLearner.SweepTargets(lens, new Size(1920, 1080));
@@ -421,6 +425,62 @@ internal static partial class VideoLifetimeTests
                 "Sweep order for HFOV " + lens.HorizontalFovDeg + ": " + targets.Count + " views, tilts " +
                 string.Join(", ", rows.Select(row => row.ToString("0.00"))));
         }
+    }
+
+    // The lens is off the gimbal pitch axis, as in Gazebo (2 cm behind it), so a near part of the airframe shows at
+    // another body direction at each tilt. Between two sweep holds it must stay hidden: in forward flight the nose goes
+    // down and the horizon-locked camera tilts up in the body, between the holds. The part is a 5 cm sphere 8 cm above
+    // and 3 cm ahead of the pitch axis (the fuselage underside); the model marks the 64 x 48 cells that see it.
+    private static void AirframeParallax()
+    {
+        const int Columns = 64, Rows = 48;
+        var image = new Size(640, 480);
+        var lens = new VideoInputProfile { HorizontalFovDeg = 90, PitchMinDeg = -85, PitchMaxDeg = 45 };
+        lens.YawMinDeg = 0; lens.YawMaxDeg = 0;
+        double halfWidth = Math.Tan(Math.PI / 4), halfHeight = halfWidth * image.Height / image.Width;
+        // Forward, right, down: true when the ray from the lens at this tilt through the image point hits the part.
+        Func<double, double, double, bool> seesPart = (pitch, x, y) =>
+        {
+            double p = pitch * Math.PI / 180, right = (2 * x - 1) * halfWidth, down = (2 * y - 1) * halfHeight;
+            var forward = new[] { Math.Cos(p), 0, -Math.Sin(p) };
+            var ray = new[] { forward[0] + down * Math.Sin(p), right, forward[2] + down * Math.Cos(p) };
+            double length = Math.Sqrt(ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]);
+            // From the part's centre to the lens, which is 2 cm behind the pitch axis.
+            var offset = new[] { -.02 * forward[0] - .03, 0, -.02 * forward[2] + .08 };
+            double along = (offset[0] * ray[0] + offset[1] * ray[1] + offset[2] * ray[2]) / length;
+            double square = offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2] - .05 * .05;
+            return along * along - square >= 0 && -along + Math.Sqrt(Math.Max(0, along * along - square)) > 0;
+        };
+        var learner = new AirframeLearner();
+        foreach (int pass in new[] { 0, 1 })
+        {
+            foreach (var target in AirframeLearner.SweepTargets(lens, image))
+            {
+                var shares = Enumerable.Range(0, Columns * Rows).Select(index => seesPart(target.Pitch,
+                    (index % Columns + .5) / Columns, (index / Columns + .5) / Rows) ? 1f : 0f).ToArray();
+                var view = ViewAt(image, lens, target.Pitch, 0);
+                for (int frame = 0; frame < AirframeLearner.HoldFrames; frame++)
+                { learner.Vote(view, shares, Columns, Rows, pass); }
+            }
+        }
+        var mask = learner.Proposal();
+        int worst = 0, worstPitch = 0;
+        for (int pitch = 3; pitch <= 45; pitch += 3)
+        {
+            var hidden = mask.DepthCells(DepthColumns, DepthRows, ViewAt(image, lens, pitch, 0));
+            int missed = 0;
+            for (int cell = 0; cell < hidden.Length; cell++)
+            {
+                // A depth cell shows the part when one of its ninths does (DepthCells).
+                bool part = Enumerable.Range(0, 9).Any(ninth => seesPart(pitch,
+                    (cell % DepthColumns + (ninth % 3 + .5) / 3) / DepthColumns,
+                    (cell / DepthColumns + (ninth / 3 + .5) / 3) / DepthRows));
+                if (part && !hidden[cell]) { missed++; }
+            }
+            if (missed > worst) { worst = missed; worstPitch = pitch; }
+        }
+        Check(worst <= 6, "A near airframe part must stay hidden between the sweep tilts; at tilt " + worstPitch +
+            " the mask leaves " + worst + " depth cells of it visible");
     }
 
     // Fly follow with a fresh obstacle scan time but an obstacle memory with no frame for this HOME and link (no scan

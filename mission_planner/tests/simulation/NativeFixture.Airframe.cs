@@ -37,7 +37,21 @@ namespace NOMAD.Simulation
         {
             (-10, 0), (-20, 0), (0, 0), (-10, 90), (-20, 90), (-10, -90), (-20, -90),
         };
-        private const double HoldSeconds = 10, LearningDeadlineSeconds = 900;
+        private const double HoldSeconds = 10, LearningDeadlineSeconds = 1500;
+        // Tilt evaluation (NOMAD_SIMULATION_AIRFRAME_TILT=1): after learning (or with airframe-given.json), the body
+        // tilts in steps at each gimbal pose, as in braking, turns and gusts: pitch (nose down positive) and roll
+        // (right side down positive) in degrees and the body rate in deg/s. Each step holds TiltHoldSeconds. Stage
+        // "tilt" keeps the profile's camera delay (0: not measured); then NOMAD measures the delay as the operator
+        // would (More > Measure delay) and stage "tilt-measured" repeats the steps. A level gimbal in forward flight is
+        // the documented case: the nose goes down and the camera tilts up in the body.
+        private static readonly (float Pitch, float Yaw)[] TiltPoses = { (0, 0), (20, 0), (30, 90) };
+        private static readonly (double Pitch, double Roll, double Rate)[] TiltSteps =
+        {
+            (15, 0, 10), (0, 0, 10), (20, 0, 30), (0, 0, 30), (-20, 0, 30), (0, 0, 30), (25, 0, 60), (0, 0, 60),
+            (30, 0, 120), (0, 0, 120), (0, 20, 30), (0, 0, 30), (0, -20, 60), (0, 0, 60), (0, 25, 120), (0, 0, 120),
+            (20, 20, 60), (0, 0, 60),
+        };
+        private const double TiltHoldSeconds = 2.5, TiltDeadlineSeconds = 600;
         // The aircraft turn between the two learning sweeps (Gazebo yaw, ENU), and how long each turn step may take.
         private const double TurnDegrees = 90, TurnSeconds = 20, SettleSeconds = 3;
 
@@ -48,7 +62,8 @@ namespace NOMAD.Simulation
             var camera = (Dictionary<string, object>)scene["camera"];
             int hfov = (int)Math.Round(Convert.ToDouble(camera["hfov_radians"]) * 180 / Math.PI);
             bool obstacles = scene.TryGetValue("obstacles", out object plan) && plan != null;
-            var poses = obstacles ? ObstaclePoses : ValidationPoses;
+            bool tilt = Environment.GetEnvironmentVariable("NOMAD_SIMULATION_AIRFRAME_TILT") == "1";
+            var poses = obstacles ? ObstaclePoses : tilt ? TiltPoses : ValidationPoses;
             StartRenderedMedia(run);
             // NOMAD itself asks the autopilot for 20 Hz gimbal attitude reports; the fixture does not.
             // MP loads the parameter list on connect; this fixture reads only the mount type NOMAD needs for reports.
@@ -137,7 +152,7 @@ namespace NOMAD.Simulation
                 object depth = null;
                 AirframeMask learned = null;
                 string givenPath = Path.Combine(run, "airframe-given.json");
-                string given = obstacles && File.Exists(givenPath) ? (string)json.Deserialize<Dictionary<string, object>>(
+                string given = (obstacles || tilt) && File.Exists(givenPath) ? (string)json.Deserialize<Dictionary<string, object>>(
                     File.ReadAllText(givenPath))["mask"] : null;
                 Exception failure = null;
                 Func<string, object> field = name => typeof(EmbeddedVideoPlayer)
@@ -146,6 +161,11 @@ namespace NOMAD.Simulation
                 double poseUntil = 0;
                 // Heading (ArduPilot, NED) before the turn; when the Gazebo turn was acknowledged, and its true yaw.
                 double headingBefore = double.NaN, turnAcknowledged = double.NaN, turnYaw = 0;
+                // Tilt evaluation: the current step (-1 while the gimbal moves to its pose), its request number and
+                // when it was acknowledged; the camera delay check in progress.
+                int tiltStep = -1, tiltRequest = 10;
+                double tiltAcknowledged = double.NaN, tiltRequested = 0;
+                System.Threading.Tasks.Task<int?> delayCheck = null;
                 // Each pose holds for its travel at the profile's gimbal rate, then for HoldSeconds.
                 Action<int> aim = index =>
                 {
@@ -164,7 +184,7 @@ namespace NOMAD.Simulation
                         var session = (VideoSession)field("_session");
                         string state = session.State + " " + session.Error + "; reads " + pipeline.Entered + "/" +
                             pipeline.Returned + "; packets " + bridge.Packets;
-                        Require(now - started < LearningDeadlineSeconds + 240,
+                        Require(now - started < LearningDeadlineSeconds + (tilt ? TiltDeadlineSeconds : 240),
                             "airframe_deadline_stage_" + stage + ": " + state);
                         Require(sequence != 0 || now - started < 90, "airframe_no_displayed_frame: " + state);
                         Require(bridge.Error == null, "rtp_bridge_failed: " + bridge.Error?.Message);
@@ -173,8 +193,9 @@ namespace NOMAD.Simulation
                         {
                             sequence = frame.Sequence;
                             records.WriteLine(json.Serialize(Record(frame, stage, pose, profile,
-                                stage == "validate" || stage == "neutral" ? learned : null,
-                                pipeline.CaptureFor(frame.ReceivedTicks))));
+                                stage == "validate" || stage == "neutral" || stage.StartsWith("tilt") ? learned : null,
+                                pipeline.CaptureFor(frame.ReceivedTicks), stage.StartsWith("tilt") ? tiltStep : -1,
+                                profile.CameraDelayEstimateMs)));
                         }
                         while (autopilot != null && received.TryDequeue(out object message))
                         { autopilot.WriteLine(json.Serialize(new { stage, pose, message })); }
@@ -206,7 +227,7 @@ namespace NOMAD.Simulation
                             {
                                 player.ApplyAirframe(given);
                                 learned = AirframeMask.Decode(given);
-                                next("validate"); aim(0);
+                                next(tilt ? "tilt" : "validate"); aim(0);
                                 return;
                             }
                             player.ToggleAirframeLearning();
@@ -227,7 +248,7 @@ namespace NOMAD.Simulation
                                         AirframeMask.Sectors).Select(learned.SectorCount).ToArray(),
                                     mask = learned.Encode(), learn_seconds = now - started }));
                                 // An operator would review the mask before Save; the obstacle score uses it as learned.
-                                if (obstacles) { player.ApplyAirframe(player.FinishAirframeMarking()); }
+                                if (obstacles || tilt) { player.ApplyAirframe(player.FinishAirframeMarking()); }
                                 // Validation (and the obstacle score) use the start heading of the world manifest.
                                 RequestTurn(run, 2, 0);
                                 turnAcknowledged = double.NaN;
@@ -260,10 +281,54 @@ namespace NOMAD.Simulation
                                 return;
                             }
                             if (now - turnAcknowledged < SettleSeconds) { return; }
-                            if (stage == "return") { next("validate"); aim(0); return; }
+                            if (stage == "return") { next(tilt ? "tilt" : "validate"); aim(0); return; }
                             player.ToggleAirframeLearning();
                             Require(!(bool)field("_learnTurnWait"), "continue_refused: " + Hint(player));
                             next("learn-turned");
+                        }
+                        else if (stage == "delay")
+                        {
+                            if (delayCheck == null)
+                            {
+                                if (now < poseUntil - HoldSeconds + SettleSeconds) { return; }
+                                delayCheck = player.MeasureCameraDelayAsync();
+                                return;
+                            }
+                            if (!delayCheck.IsCompleted) { return; }
+                            Require(delayCheck.Status == System.Threading.Tasks.TaskStatus.RanToCompletion &&
+                                delayCheck.Result.HasValue, "camera_delay_not_measured: " + Hint(player));
+                            player.ApplyCameraDelay(delayCheck.Result.Value);
+                            File.WriteAllText(Path.Combine(run, "camera-delay.json"), json.Serialize(new {
+                                camera_delay_ms = delayCheck.Result.Value, receiver_latency_ms = profile.LatencyMs }));
+                            next("tilt-measured"); aim(0);
+                        }
+                        else if (stage == "tilt" || stage == "tilt-measured")
+                        {
+                            if (tiltStep < 0)
+                            {
+                                if (now < poseUntil - HoldSeconds + SettleSeconds) { return; }
+                                tiltStep = 0;
+                                RequestTilt(run, ++tiltRequest, TiltSteps[0]);
+                                tiltAcknowledged = double.NaN; tiltRequested = now;
+                                return;
+                            }
+                            if (double.IsNaN(tiltAcknowledged))
+                            {
+                                Require(now - tiltRequested < 30, "tilt_step_not_acknowledged_" + tiltStep);
+                                if (TurnAcknowledged(run, tiltRequest, out _)) { tiltAcknowledged = now; }
+                                return;
+                            }
+                            if (now - tiltAcknowledged < TiltHoldSeconds) { return; }
+                            if (++tiltStep < TiltSteps.Length)
+                            {
+                                RequestTilt(run, ++tiltRequest, TiltSteps[tiltStep]);
+                                tiltAcknowledged = double.NaN; tiltRequested = now;
+                                return;
+                            }
+                            tiltStep = -1;
+                            if (pose + 1 < poses.Length) { aim(pose + 1); return; }
+                            if (stage == "tilt") { next("delay"); aim(0); return; }
+                            timer.Stop(); form.Close();
                         }
                         else if (stage == "validate")
                         {
@@ -323,11 +388,19 @@ namespace NOMAD.Simulation
             };
         }
 
-        private static void RequestTurn(string run, int sequence, double degrees)
+        private static void RequestTurn(string run, int sequence, double degrees) =>
+            RequestBody(run, sequence, degrees, 0, 0, 20);
+
+        // Tilt steps keep the start heading of the world manifest.
+        private static void RequestTilt(string run, int sequence, (double Pitch, double Roll, double Rate) step) =>
+            RequestBody(run, sequence, 0, step.Pitch, step.Roll, step.Rate);
+
+        private static void RequestBody(string run, int sequence, double yaw, double pitch, double roll, double rate)
         {
             string path = Path.Combine(run, "airframe-turn.request");
-            File.WriteAllText(path + ".tmp", Path.GetFileName(run) + " " + sequence + " " +
-                degrees.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            File.WriteAllText(path + ".tmp", Path.GetFileName(run) + " " + sequence + " " + string.Join(" ",
+                new[] { yaw, pitch, roll, rate }.Select(value =>
+                    value.ToString(System.Globalization.CultureInfo.InvariantCulture))));
             File.Delete(path);
             File.Move(path + ".tmp", path);
         }
@@ -338,7 +411,11 @@ namespace NOMAD.Simulation
             yaw = 0;
             string path = Path.Combine(run, "airframe-turn-ack.json");
             if (!File.Exists(path)) { return false; }
-            var ack = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+            string text;
+            // Gazebo replaces the file while it may be read (frequent with the tilt steps): read it again next tick.
+            try { text = File.ReadAllText(path); }
+            catch (IOException) { return false; }
+            var ack = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text);
             if (Convert.ToInt32(ack["sequence"]) != sequence) { return false; }
             yaw = Convert.ToDouble(ack["yaw_degrees"]);
             return true;
@@ -346,21 +423,20 @@ namespace NOMAD.Simulation
 
         private static string Hint(EmbeddedVideoPlayer player) => player.VideoControls.AirframeHint.Text;
 
-        // One displayed frame: its capture sequence (joins the oracle), NOMAD's pose and, when given, the mask cells.
+        // One displayed frame: its capture sequence (joins the oracle), NOMAD's pose and, when given, the mask cells
+        // and the depth cells that the mask hides (as Depth applies them).
         private static object Record(VideoFrame frame, string stage, int pose, VideoInputProfile profile,
-            AirframeMask mask, long? capture)
+            AirframeMask mask, long? capture, int step, int cameraDelayMs)
         {
             var motion = frame.Motion;
             var orientation = motion?.Orientation;
             var body = motion?.Body;
-            string cells = null;
+            string cells = null, depthCells = null;
             if (mask != null && orientation != null && body != null && !mask.IsEmpty)
             {
-                var hidden = mask.Cells(MaskColumns, MaskRows,
-                    new AirframeView(frame.Image.Size, profile, orientation, body));
-                var bits = new StringBuilder(hidden.Length);
-                foreach (bool cell in hidden) { bits.Append(cell ? '1' : '0'); }
-                cells = bits.ToString();
+                var view = new AirframeView(frame.Image.Size, profile, orientation, body);
+                cells = Bits(mask.Cells(MaskColumns, MaskRows, view));
+                depthCells = Bits(mask.DepthCells(MediaWorkerDepth.Columns, MediaWorkerDepth.Rows, view));
             }
             return new
             {
@@ -371,8 +447,16 @@ namespace NOMAD.Simulation
                     orientation.HeadingDegrees },
                 source = orientation?.Source, gap = motion?.CameraGap,
                 body = body == null ? null : new[] { body.RollDegrees, body.PitchDegrees, body.YawDegrees },
-                mask_columns = MaskColumns, mask_rows = MaskRows, mask = cells,
+                mask_columns = MaskColumns, mask_rows = MaskRows, mask = cells, step, camera_delay_ms = cameraDelayMs,
+                depth_columns = MediaWorkerDepth.Columns, depth_rows = MediaWorkerDepth.Rows, depth_mask = depthCells,
             };
+        }
+
+        private static string Bits(bool[] cells)
+        {
+            var bits = new StringBuilder(cells.Length);
+            foreach (bool cell in cells) { bits.Append(cell ? '1' : '0'); }
+            return bits.ToString();
         }
     }
 }
