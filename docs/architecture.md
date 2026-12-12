@@ -60,7 +60,7 @@ These files are in the core set:
 - `Input/GimbalInputState.cs`
 - `Mapping/DepthObstacleScan.cs`: the depth scan result as plain arrays.
 - `Mapping/FramePose.cs`: `GroundCameraEstimate` and `BodyAttitude`.
-- `Mapping/GeoCluster.cs`: point groups by radius (fewest circles and connected groups) and their warnings.
+- `Mapping/GeoCluster.cs`: point groups linked within a distance, near-link warnings and a circle diagnostic.
 - `Mapping/GeoMath.cs`: `Wrap`, `Offset` and `Finite`.
 - `Mapping/GroundGrid.cs`
 - `Mapping/ObstacleMemory.cs`

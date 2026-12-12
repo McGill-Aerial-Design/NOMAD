@@ -22,8 +22,7 @@ namespace NOMAD.MissionPlanner
         internal double North { get; }
         internal double East { get; }
         internal double RadiusMeters { get; }
-        // A warning names this group: its radius is near the limit, a near pair crosses it, or the other rule
-        // groups its points differently.
+        // A near-link warning names a point of this group: a small position error can join or split it.
         internal bool Warned { get; }
         internal GeoGroup(IReadOnlyList<int> members, double north, double east, double radius, bool warned = false)
         { Members = members; North = north; East = east; RadiusMeters = radius; Warned = warned; }
@@ -31,79 +30,71 @@ namespace NOMAD.MissionPlanner
 
     internal sealed class GeoClusterReport
     {
+        // The link distance of the groups (and the circle radius of the diagnostic).
         internal double RadiusMeters { get; }
-        internal IReadOnlyList<GeoGroup> Exact { get; }
+        // The groups: points linked by distances of at most the radius, directly or through other points.
         internal IReadOnlyList<GeoGroup> Connected { get; }
-        // The two rules give different groups (not only different sizes).
+        // Diagnostic only: the fewest groups that each fit in a radius circle; null above PartLimit linked points.
+        internal IReadOnlyList<GeoGroup> Exact { get; }
+        // The diagnostic gives other groups than the connected rule (not only other sizes).
         internal bool RulesDiffer { get; }
-        // Operator text, one line each; empty when no result is near a boundary.
+        // Operator text, one line each; empty when no pair is near the link distance.
         internal IReadOnlyList<string> Warnings { get; }
-        internal GeoClusterReport(double radius, IReadOnlyList<GeoGroup> exact, IReadOnlyList<GeoGroup> connected,
+        internal GeoClusterReport(double radius, IReadOnlyList<GeoGroup> connected, IReadOnlyList<GeoGroup> exact,
             bool rulesDiffer, IReadOnlyList<string> warnings)
-        { RadiusMeters = radius; Exact = exact; Connected = connected; RulesDiffer = rulesDiffer; Warnings = warnings; }
+        { RadiusMeters = radius; Connected = connected; Exact = exact; RulesDiffer = rulesDiffer; Warnings = warnings; }
     }
 
-    // Groups points on flat ground by a radius in two ways. Exact: the fewest groups whose minimum enclosing circle
-    // has at most the radius. Connected: points linked by distances of at most the radius. No host or UI types:
-    // this file is in the core set (test-plugin-core).
+    // Groups points on flat ground by a distance. The rule: points 10 m apart or closer share a group, and the link
+    // chains (connected groups); a point with no other point within 10 m is a group of one. A diagnostic also gives
+    // the fewest groups whose minimum enclosing circle fits the radius. No host or UI types: this file is in the core
+    // set (test-plugin-core).
     internal static class GeoCluster
     {
         internal const double DefaultRadiusMeters = 10, ToleranceMeters = 1e-6;
-        // A group radius this close to the limit, or a pair this close to twice the radius, is near a boundary.
-        internal const double NearLimitMeters = .5, NearPairMeters = 2;
-        // Points that can share a group (each pair within twice the radius, through other points) form one part.
-        // A part up to this size is solved over every subset: the fewest groups, then the least total radius, then
-        // the group of the lowest point with the lowest indices. A larger part is searched over the largest groups
-        // that a radius circle can hold: the fewest groups are exact, the radius tie-break is over that search only.
-        // debt: subset search to 12 points, 64 points a part; revisit when one part holds more than 12 points and
-        // its sizes are reported; then add a radius bound to the large-part search.
+        // A pair this close to the link distance is near a boundary: a projection error can make or break the link.
+        internal const double NearLinkMeters = 1;
+        // Exact diagnostic. Points that can share a circle (each pair within twice the radius, through other points)
+        // form one part. A part up to SubsetLimit points is solved over every subset: the fewest groups, then the
+        // least total radius, then the group of the lowest point with the lowest indices. A larger part is searched
+        // over the largest groups that one circle holds: the count is exact, the radius tie-break is not.
+        // debt: subset search to 12 points, 64 points a part; revisit when the diagnostic must break ties in larger
+        // parts; then add a radius bound to the large-part search.
         internal const int SubsetLimit = 12, PartLimit = 64;
 
+        // frames: optional frame number of each point, so that a near pair from two frames says so (its distance
+        // carries the GNSS position and heading error of both frames).
         internal static GeoClusterReport Analyze(IReadOnlyList<LocalPoint> points,
-            double radius = DefaultRadiusMeters)
+            double radius = DefaultRadiusMeters, IReadOnlyList<int> frames = null)
         {
-            var exact = ExactDiskGroups(points, radius);
             var connected = ConnectedGroups(points, radius);
-            var warnings = new List<string>();
-            var warned = new bool[exact.Count];
             var group = new int[points.Count];
-            for (int index = 0; index < exact.Count; index++)
-            {
-                foreach (int member in exact[index].Members) { group[member] = index; }
-                if (exact[index].Members.Count > 1 && exact[index].RadiusMeters > radius - NearLimitMeters)
-                {
-                    warned[index] = true;
-                    warnings.Add("Group " + (index + 1) + " radius " + Text(exact[index].RadiusMeters, "0.00") +
-                        " m is within " + Text(NearLimitMeters, "0.0") + " m of the " + Text(radius, "0.##") +
-                        " m limit.");
-                }
-            }
+            for (int index = 0; index < connected.Count; index++)
+            { foreach (int member in connected[index].Members) { group[member] = index; } }
+            var warnings = new List<string>();
+            var warned = new bool[connected.Count];
             for (int first = 0; first < points.Count; first++)
             {
                 for (int second = first + 1; second < points.Count; second++)
                 {
                     double distance = Distance(points[first], points[second]);
-                    if (group[first] == group[second] || Math.Abs(distance - 2 * radius) > NearPairMeters) { continue; }
+                    if (Math.Abs(distance - radius) > NearLinkMeters) { continue; }
                     warned[group[first]] = warned[group[second]] = true;
-                    warnings.Add("Points " + (first + 1) + " and " + (second + 1) + " are " + Text(distance, "0.0") +
-                        " m apart in different groups.");
+                    bool apart = frames != null && frames[first] != frames[second];
+                    warnings.Add("Points " + (first + 1) + " and " + (second + 1) + " are " + Text(distance, "0.00") +
+                        " m apart (" + (distance <= radius + ToleranceMeters ? "linked" : "not linked") +
+                        (apart ? ", from different frames" : "") + "): within " + Text(NearLinkMeters, "0") +
+                        " m of the " + Text(radius, "0.##") + " m link.");
                 }
             }
+            IReadOnlyList<GeoGroup> exact = null;
+            try { exact = ExactDiskGroups(points, radius); }
+            catch (ArgumentException) { }
             var connectedSets = new HashSet<string>(connected.Select(item => string.Join(",", item.Members)));
-            bool differ = false;
-            for (int index = 0; index < exact.Count; index++)
-            {
-                if (connectedSets.Contains(string.Join(",", exact[index].Members))) { continue; }
-                warned[index] = true; differ = true;
-            }
-            if (differ)
-            {
-                warnings.Add("The exact rule gives groups of " + Sizes(exact) + "; the connected rule gives " +
-                    Sizes(connected) + ".");
-            }
-            var flagged = exact.Select((item, index) =>
+            bool differ = exact != null && exact.Any(item => !connectedSets.Contains(string.Join(",", item.Members)));
+            var flagged = connected.Select((item, index) =>
                 new GeoGroup(item.Members, item.North, item.East, item.RadiusMeters, warned[index])).ToArray();
-            return new GeoClusterReport(radius, flagged, connected, differ, warnings);
+            return new GeoClusterReport(radius, flagged, exact, differ, warnings);
         }
 
         // The fewest groups whose minimum enclosing circle radius is at most radius (+ ToleranceMeters).
@@ -341,9 +332,6 @@ namespace NOMAD.MissionPlanner
                 Math.Abs(point.North) > 1e6 || Math.Abs(point.East) > 1e6))
             { throw new ArgumentException("Every point must be finite and within 1000 km."); }
         }
-
-        private static string Sizes(IReadOnlyList<GeoGroup> groups) => string.Join(", ",
-            groups.Select(group => group.Members.Count).OrderByDescending(size => size));
 
         private static string Text(double value, string format) => value.ToString(format, CultureInfo.InvariantCulture);
 

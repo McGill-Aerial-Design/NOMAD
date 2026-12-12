@@ -64,6 +64,7 @@ namespace NOMAD.MissionPlanner
     }
 
     // One marked object: its position from the frame where its mark is nearest the image centre.
+    // TODO(AEAC2027): the survey branch keeps per-object tag and note fields beside this, keyed by Number.
     internal sealed class GeoEntity
     {
         internal int Number { get; }
@@ -157,8 +158,10 @@ namespace NOMAD.MissionPlanner
                 }).ToArray();
         }
 
+        // The groups of the objects (GeoCluster: linked within 10 m). A near pair from two frames says so.
         internal GeoClusterReport Groups(IReadOnlyList<GeoEntity> entities) =>
-            GeoCluster.Analyze(entities.Select(entity => entity.Position).ToArray());
+            GeoCluster.Analyze(entities.Select(entity => entity.Position).ToArray(), GeoCluster.DefaultRadiusMeters,
+                entities.Select(entity => entity.Snapshot.Number).ToArray());
 
         // A group circle in the pixels of a snapshot.
         internal PointF[] GroupCircle(GeoSnapshot snapshot, VideoInputProfile calibration, GeoGroup group)
@@ -169,16 +172,16 @@ namespace NOMAD.MissionPlanner
             return Circle(snapshot, calibration, group.North - north, group.East - east, group.RadiusMeters);
         }
 
-        // A point for each object and a circle for each exact group, for the Flight Data map.
+        // A point for each object and a circle around each group of two or more, for the Flight Data map.
         internal IReadOnlyList<MapPin> MapPins(IReadOnlyList<GeoEntity> entities, GeoClusterReport report)
         {
             var pins = entities.Select(entity => new MapPin(entity.Mark.Latitude, entity.Mark.Longitude, 0,
                 "#" + entity.Number)).ToList();
             if (_snapshots.Count == 0) { return pins; }
             var origin = _snapshots[0].Camera;
-            for (int index = 0; index < report.Exact.Count; index++)
+            for (int index = 0; index < report.Connected.Count; index++)
             {
-                var group = report.Exact[index];
+                var group = report.Connected[index];
                 if (group.RadiusMeters <= 0) { continue; }
                 double latitude = origin.Latitude + group.North / EarthRadiusMeters / Radians;
                 double longitude = GeoMath.Wrap(origin.Longitude + group.East /

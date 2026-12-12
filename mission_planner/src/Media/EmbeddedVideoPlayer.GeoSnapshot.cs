@@ -136,6 +136,7 @@ namespace NOMAD.MissionPlanner
         }
 
         // Writes the JSON of every snapshot (its pose, marks and the groups); returns null, or why not.
+        // TODO(AEAC2027): the survey report reads these groups; it is not written here.
         internal string ExportGeo()
         {
             ValidateUiThread();
@@ -196,9 +197,9 @@ namespace NOMAD.MissionPlanner
                 var report = _geoReport;
                 text = (_geoShown == null ? "Live. " : "Frozen frame " + _geoShown.Number + " of " +
                     _geo.Snapshots.Count + ". ") + _geoEntities.Count + " objects" + (report == null ? "." :
-                    " in groups of " + string.Join(", ", report.Exact.Select(group => group.Members.Count)
+                    " in groups of " + string.Join(", ", report.Connected.Select(group => group.Members.Count)
                     .OrderByDescending(size => size)) + " (" + report.RadiusMeters.ToString("0.#",
-                    CultureInfo.InvariantCulture) + " m radius).");
+                    CultureInfo.InvariantCulture) + " m link).");
                 if (_geoShown != null && _geoShown.HoverIssues.Count > 0)
                 { text += " Not a steady hover: " + string.Join(", ", _geoShown.HoverIssues) + "."; }
                 if (report != null && report.Warnings.Count > 0) { text += " " + string.Join(" ", report.Warnings); }
@@ -298,8 +299,9 @@ namespace NOMAD.MissionPlanner
                 // Group centres are metres north and east of the camera of snapshot 1.
                 Groups = report == null ? null : new
                 {
-                    report.RadiusMeters, Exact = report.Exact.Select(Group).ToArray(),
-                    Connected = report.Connected.Select(Group).ToArray(), report.RulesDiffer, report.Warnings,
+                    LinkMeters = report.RadiusMeters, Groups = report.Connected.Select(Group).ToArray(),
+                    report.Warnings, DiagnosticFewestCircles = report.Exact?.Select(Group).ToArray(),
+                    DiagnosticDiffers = report.RulesDiffer,
                 },
                 Note = "Camera estimates from telemetry and operator clicks; not a measured survey.",
             };
@@ -358,9 +360,9 @@ namespace NOMAD.MissionPlanner
             System.Windows.Point At(PointF pixel) => new System.Windows.Point(area.X + pixel.X * scale,
                 area.Y + pixel.Y * scale);
             var report = _geoReport;
-            for (int index = 0; report != null && index < report.Exact.Count; index++)
+            for (int index = 0; report != null && index < report.Connected.Count; index++)
             {
-                var group = report.Exact[index];
+                var group = report.Connected[index];
                 if (group.RadiusMeters <= 0) { continue; }
                 var outline = _geo.GroupCircle(shown, _input, group);
                 if (outline.Length < 2) { continue; }

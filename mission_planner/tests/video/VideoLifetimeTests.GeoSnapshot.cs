@@ -161,7 +161,7 @@ internal static partial class VideoLifetimeTests
         var report = set.Groups(entities);
         var pins = set.MapPins(entities, report);
         Check(pins.Count(pin => pin.RadiusMeters == 0) == 6 &&
-            pins.Count(pin => pin.RadiusMeters > 0) == report.Exact.Count(group => group.RadiusMeters > 0) &&
+            pins.Count(pin => pin.RadiusMeters > 0) == report.Connected.Count(group => group.RadiusMeters > 0) &&
             pins[0].Label == "#1" && Math.Abs(pins[0].Latitude - entities[0].Mark.Latitude) < 1e-12,
             "The map pins do not match the objects and groups");
         Check(set.Unmark(b, b.Marks[1].Pixel) && set.Entities().Count == 5 && !set.Unmark(b, new PointF(5, 5)),
@@ -243,7 +243,7 @@ internal static partial class VideoLifetimeTests
                         }
                         Check(ring, "The frozen frame does not show mark 1");
                     }
-                    int circles = player.GeoReport.Exact.Count(group => group.RadiusMeters > 0);
+                    int circles = player.GeoReport.Connected.Count(group => group.RadiusMeters > 0);
                     Check(player.GeoPins.Count == 2 + circles, "The map pins do not follow the marks");
                     // Space freezes the next live frame; the first snapshot keeps its marks.
                     peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
@@ -263,7 +263,7 @@ internal static partial class VideoLifetimeTests
                     var json = JObject.Parse(File.ReadAllText(Path.Combine(folder, "snapshot_1.json")));
                     Check((int)json["Snapshot"] == 1 && ((JArray)json["Marks"]).Count == 2 &&
                         Math.Abs((double)json["Pose"]["LatitudeDeg"] - 45) < 1e-6 &&
-                        (string)json["Pose"]["GroundSource"] != null && json["Groups"]["Exact"] != null,
+                        (string)json["Pose"]["GroundSource"] != null && json["Groups"]["Groups"] != null,
                         "The snapshot JSON lacks its pose, marks or groups");
                     // A new mark after Save, then a profile change: the snapshots are saved and cleared.
                     player.ShowGeoLive();

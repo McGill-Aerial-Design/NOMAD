@@ -318,18 +318,14 @@ The frozen frame shows these items:
 - Marks: your clicks, with their object numbers.
 - Ghosts: objects that you marked in other frames, in amber, with a 2 m ring for the GNSS error between frames.
   A click on a ghost gives the new mark the number of that object. A click elsewhere adds a new object.
-- Group circles: the smallest circle around each group. Green has no warning. Amber has a warning.
+- Group circles: the smallest circle around each group. Green has no warning. Amber has a near-link warning.
 
-NOMAD groups the objects with two rules and a 10 m radius:
+Objects 10 m apart or closer are in the same group, and the link chains through other objects.
+An object with no other object within 10 m is a group of one.
 
-- Exact: the fewest groups that each fit in a 10 m radius circle. For equal counts, the least total radius.
-- Connected: objects that are 10 m or less apart, directly or through other objects.
-
-The bar shows the exact group sizes and these warnings:
-
-- A group radius is within 0.5 m of the limit.
-- Two objects are 18–22 m apart in different groups.
-- The two rules give different groups.
+The bar shows the group sizes. It shows a warning for each pair of objects 9–11 m apart, because a small position
+error can make or break that link. The warning says when the two objects come from different frames: their distance
+then includes the GNSS error of both frames.
 
 Each object takes its position from the frame where its mark is nearest the image centre.
 Distances between objects from the same frame have no GNSS position or heading error.
@@ -341,7 +337,8 @@ For a 1 m surface at 25 m, the error is about 4%. A camera tilt adds error away 
 
 At each freeze, NOMAD writes `snapshot_<n>.png` to a new folder in `NOMAD/geo-snapshots` under the host plugin
 data directory. **Save** writes `snapshot_<n>.json` beside it. The JSON has the camera pose, the target height,
-the hover quality, the marks and the groups. These are camera estimates, not a measured survey.
+the hover quality, the marks and the groups. It also has a diagnostic: the fewest groups that each fit in a 10 m
+radius circle. These are camera estimates, not a measured survey.
 
 The snapshots belong to one video stream, aircraft, connection and profile. When one of them changes, NOMAD saves
 the unsaved snapshots and then removes them. Video stop and camera input changes do the same.
