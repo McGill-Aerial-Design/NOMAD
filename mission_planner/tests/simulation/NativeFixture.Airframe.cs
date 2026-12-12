@@ -85,6 +85,8 @@ namespace NOMAD.Simulation
                 TrackingMode = "Area", TrackingCalibrated = true, HorizontalFovDeg = hfov,
                 PitchMinDeg = -85, PitchMaxDeg = 45, YawMinDeg = -160, YawMaxDeg = 160,
                 TrackingMaxRateDegSec = 20, DropOldFrames = true, QueueMaxBuffers = 1 };
+            ApplyManifestLens(profile, camera);
+            int? rectifiedFov = profile.Lens == null ? (int?)null : profile.HorizontalFovDeg;
             var pipeline = new PipelineProbe();
             var json = new JavaScriptSerializer();
             using (var form = new OwnedForm { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
@@ -159,7 +161,12 @@ namespace NOMAD.Simulation
                     try
                     {
                         double now = _clock.Elapsed.TotalSeconds, inStage = now - stageStarted;
-                        Require(now - started < LearningDeadlineSeconds + 240, "airframe_deadline_stage_" + stage);
+                        var session = (VideoSession)field("_session");
+                        string state = session.State + " " + session.Error + "; reads " + pipeline.Entered + "/" +
+                            pipeline.Returned + "; packets " + bridge.Packets;
+                        Require(now - started < LearningDeadlineSeconds + 240,
+                            "airframe_deadline_stage_" + stage + ": " + state);
+                        Require(sequence != 0 || now - started < 90, "airframe_no_displayed_frame: " + state);
                         Require(bridge.Error == null, "rtp_bridge_failed: " + bridge.Error?.Message);
                         var frame = player.DisplayedVideoFrame;
                         if (frame != null && frame.Sequence != sequence)
@@ -177,14 +184,13 @@ namespace NOMAD.Simulation
                             depth = latest;
                             scans.WriteLine(json.Serialize(ScanRecord(latest, (DepthObstacleScan)field("_lastScan"),
                                 (string)field("_depthRefusal"), (List<float[]>)field("_lastSent"), stage, pose,
-                                pipeline.CaptureFor(latest.ReceivedTicks))));
+                                pipeline.CaptureFor(latest.ReceivedTicks), rectifiedFov)));
                         }
                         if (stage == "start")
                         {
                             if (frame?.Fresh != true || frame.Motion?.Orientation == null || inStage < 3) { return; }
                             // Video stays in-process (PipelineProbe reads and erases the capture stamp); Depth runs in
                             // the real media worker, which the session allows only when it owns an isolated pipeline.
-                            var session = field("_session");
                             session.GetType().GetField("_isolated", BindingFlags.Instance | BindingFlags.NonPublic)
                                 .SetValue(session, true);
                             typeof(EmbeddedVideoPlayer).GetMethod("EnableDepth", BindingFlags.Instance |
@@ -284,7 +290,7 @@ namespace NOMAD.Simulation
         // One applied depth scan: its capture (joins the oracle), the refusal or per-cell hits with their horizontal
         // range, the scan's sectors and the remembered level (forward, right) points sent to ArduPilot.
         private static object ScanRecord(VideoDepthSample depth, DepthObstacleScan scan, string refusal, List<float[]> sent,
-            string stage, int pose, long? capture)
+            string stage, int pose, long? capture, int? rectifiedFov)
         {
             var motion = depth.Motion;
             var camera = motion?.IsCurrent == true ? motion.Camera : null;
@@ -304,6 +310,7 @@ namespace NOMAD.Simulation
                 stage, pose, capture_sequence = capture, age_seconds = Math.Round(depth.AgeSeconds, 3), refusal,
                 columns = MediaWorkerDepth.Columns, rows = MediaWorkerDepth.Rows,
                 width = depth.ImageSize.Width, height = depth.ImageSize.Height,
+                rectified_hfov_deg = rectifiedFov,
                 orientation = camera == null ? null : new[] { camera.PitchDegrees, camera.RollDegrees, camera.HeadingDegrees },
                 aircraft_heading = camera == null || motion.Heading == null ? (double?)null :
                     camera.HeadingDegrees + motion.Heading.RelativeDegrees,
@@ -359,6 +366,7 @@ namespace NOMAD.Simulation
             {
                 stage, pose, capture_sequence = capture, sequence = frame.Sequence, fresh = frame.Fresh,
                 width = frame.Image.Size.Width, height = frame.Image.Size.Height,
+                rectified_hfov_deg = profile.Lens == null ? (int?)null : profile.HorizontalFovDeg,
                 orientation = orientation == null ? null : new[] { orientation.PitchDegrees, orientation.RollDegrees,
                     orientation.HeadingDegrees },
                 source = orientation?.Source, gap = motion?.CameraGap,

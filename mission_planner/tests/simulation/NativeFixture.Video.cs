@@ -34,7 +34,14 @@ namespace NOMAD.Simulation
             private readonly System.Collections.Generic.Queue<long> _stampOrder = new System.Collections.Generic.Queue<long>();
             internal int Entered, Returned;
             internal long ReadStarted, ReadReturned;
-            public void Start(string value, CancellationToken token) => _pipeline.Start(value, token);
+            private FisheyeLens _lens;
+            private int _lensFovDeg;
+            private LensRectifier _rectifier;
+            // The product rectifies in the media worker. This probe must read the capture stamp in the fisheye
+            // frame first, so it keeps the lens, gives the worker the plain pipeline and rectifies here with the
+            // same LensRectifier. Every NOMAD consumer still gets the rectified image.
+            public void Start(string value, CancellationToken token) =>
+                _pipeline.Start(FisheyeLens.Detach(value, out _lens, out _lensFovDeg), token);
             public Bitmap ReadFrame(CancellationToken token, out long receivedTicks, out DateTime receivedUtc)
             {
                 Interlocked.Increment(ref Entered); Interlocked.Exchange(ref ReadStarted, System.Diagnostics.Stopwatch.GetTimestamp());
@@ -46,6 +53,20 @@ namespace NOMAD.Simulation
                     {
                         if (_stampOrder.Count == 512) { _stamps.Remove(_stampOrder.Dequeue()); }
                         _stamps[receivedTicks] = capture; _stampOrder.Enqueue(receivedTicks);
+                    }
+                    if (_lens != null)
+                    {
+                        if (_rectifier == null || _rectifier.Width != image.Width || _rectifier.Height != image.Height)
+                        { _rectifier = new LensRectifier(_lens, _lensFovDeg, image.Width, image.Height); }
+                        // The worker's rectified frame carries the receipt ticks; a Blank frame has none, so copy it.
+                        var fisheye = image;
+                        Bitmap rectified = null;
+                        try
+                        {
+                            rectified = _rectifier.Rectify(fisheye);
+                            image = MediaPixels.Own(new Bitmap(rectified), receivedTicks);
+                        }
+                        finally { MediaPixels.Dispose(rectified); MediaPixels.Dispose(fisheye); }
                     }
                 }
                 Interlocked.Increment(ref Returned); Interlocked.Exchange(ref ReadReturned, System.Diagnostics.Stopwatch.GetTimestamp());
@@ -70,6 +91,24 @@ namespace NOMAD.Simulation
                 return (value & 0xffff) == 0xa65c && ((value >> 40) & 0xffffff) == ((~(ulong)sequence) & 0xffffff)
                     ? sequence : (long?)null;
             }
+        }
+
+        // Rectified pinhole HFOV for a fisheye run (world manifest camera.lens); pinhole runs keep their HFOV.
+        private const int RectifiedFovDeg = 100;
+
+        // The manifest lens is at the stream size, with pixel centres at half-integer coordinates; NOMAD puts them on
+        // integer coordinates (OpenCV), so the centre moves by half a pixel.
+        private static void ApplyManifestLens(VideoInputProfile profile,
+            System.Collections.Generic.Dictionary<string, object> camera)
+        {
+            if (!camera.TryGetValue("lens", out object value) || value == null) { return; }
+            var lens = (System.Collections.Generic.Dictionary<string, object>)value;
+            var k = ((System.Collections.IEnumerable)lens["k"]).Cast<object>().Select(Convert.ToDouble).ToArray();
+            Func<string, double> number = name => Convert.ToDouble(lens[name]);
+            profile.SetLens(new FisheyeLens(Convert.ToInt32(lens["width"]), Convert.ToInt32(lens["height"]),
+                number("fx"), number("fy"), number("cx") - 0.5, number("cy") - 0.5, k[0], k[1], k[2], k[3]));
+            profile.HorizontalFovDeg = RectifiedFovDeg;
+            profile.Validate();
         }
 
         private sealed class ImageRecorder : IDisposable
@@ -149,6 +188,7 @@ namespace NOMAD.Simulation
                 TrackingMode = "Area", TrackingCalibrated = true, HorizontalFovDeg = hfov,
                 PitchMinDeg = -85, PitchMaxDeg = 30, YawMinDeg = -120, YawMaxDeg = 150,
                 TrackingMaxRateDegSec = 20, DropOldFrames = true, QueueMaxBuffers = 1 };
+            ApplyManifestLens(profile, camera);
             if (motion != null)
             {
                 profile.TrackingMode = "Object"; profile.TrackingMaxRateDegSec = 30;

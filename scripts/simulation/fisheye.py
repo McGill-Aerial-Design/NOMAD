@@ -217,6 +217,25 @@ def pixel_ray(u, v, lens, width=None, height=None):
     return (float(rays[0]), float(rays[1]), float(rays[2]))
 
 
+def rectify_labels(labels, lens, hfov_radians):
+    """Labels of the pinhole view that NOMAD rectifies a fisheye stream to (same size, hfov_radians, centre in the
+    middle), by nearest neighbour, and the mask of its pixels inside the fisheye image."""
+    height, width = labels.shape
+    active = _scaled_for_size(lens, width, height)
+    focal = width / (2.0 * math.tan(hfov_radians / 2.0))
+    u, v = np.meshgrid(np.arange(width, dtype=np.float64) + 0.5, np.arange(height, dtype=np.float64) + 0.5)
+    right, down = (u - width / 2.0) / focal, (v - height / 2.0) / focal
+    r = np.hypot(right, down)
+    safe = np.where(r > 1e-12, r, 1.0)
+    scale = np.where(r > 1e-12, _theta_d(np.arctan(r), active["k"]) / safe, 1.0)
+    col = np.floor(active["fx"] * scale * right + active["cx"]).astype(np.int64)
+    row = np.floor(active["fy"] * scale * down + active["cy"]).astype(np.int64)
+    inside = (col >= 0) & (row >= 0) & (col < width) & (row < height)
+    out = np.zeros_like(labels)
+    out[inside] = labels[row[inside], col[inside]]
+    return out, inside
+
+
 def rpy_to_matrix(roll, pitch, yaw):
     """SDF rotation matrix R = Rz(yaw) @ Ry(pitch) @ Rx(roll)."""
     cr, sr = math.cos(roll), math.sin(roll)
@@ -627,6 +646,15 @@ def self_check():
         error_px = math.hypot(col_obs - col_exp, row_obs - row_exp)
         assert error_px < 0.5, f"Warp pixel error {error_px:.3f} px >= 0.5 px for ray {ray}"
         assert int(warped_seg[int(round(row_exp)), int(round(col_exp))]) == label_id, (ray, label_id)
+
+    # 2b. NOMAD's rectified view: each pinhole pixel reads the fisheye pixel where project_ray puts its ray.
+    index = np.arange(lens["width"] * lens["height"], dtype=np.int64).reshape(lens["height"], lens["width"])
+    rectified, inside = rectify_labels(index, lens, math.radians(100))
+    focal = lens["width"] / (2 * math.tan(math.radians(50)))
+    for col, row in ((320, 180), (10, 20), (630, 350), (100, 300)):
+        ray = (1.0, -(col + 0.5 - lens["width"] / 2) / focal, -(row + 0.5 - lens["height"] / 2) / focal)
+        u_exp, v_exp = project_ray(ray, lens)
+        assert inside[row, col] and rectified[row, col] == int(v_exp) * lens["width"] + int(u_exp), (col, row)
 
     # 3. Pixels outside the rendered view must stay strictly black (0), never stretched.
     front_only = FisheyeRemapper(lens, 640, math.radians(90.0), faces=("front",))

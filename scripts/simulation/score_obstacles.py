@@ -161,8 +161,20 @@ def score(run):
         pose["scans"] += 1
         pose["age_seconds"].append(row["age_seconds"])
         labels = cv2.imread(str(run / "frames" / capture["mask"]), cv2.IMREAD_GRAYSCALE)
+        view = {**capture, "lens": capture.get("lens", lens)}
+        if row.get("rectified_hfov_deg"):
+            # NOMAD rectified the fisheye stream, so its cells are in that pinhole view: move the labels there.
+            # Pixels outside the fisheye image, and the stamp the probe covered in the fisheye frame, are ignored.
+            from fisheye import rectify_labels
+
+            hfov = math.radians(row["rectified_hfov_deg"])
+            labels = labels.copy()
+            labels[:STAMP_PX, :STAMP_PX] = plan["ignore_label"]
+            labels, inside = rectify_labels(labels, view["lens"], hfov)
+            labels[~inside] = plan["ignore_label"]
+            view = {**capture, "hfov_radians": hfov, "lens": None}
         classes, airframe_cells = classify(
-            labels, row, capture, items, airframe["label"], plan["ignore_label"], lens=capture.get("lens", lens)
+            labels, row, view, items, airframe["label"], plan["ignore_label"], lens=view["lens"]
         )
         wanted = {}
         for cell in classes:
