@@ -16,6 +16,7 @@ namespace NOMAD.MissionPlanner
     {
         private ComboBox _cmbAircraft, _cmbGimbalMountMode;
         private TextBox _txtAircraftName, _txtFlightController, _txtReceiver, _txtAircraftFirmware, _txtAirframe;
+        private TextBox _txtTeamName;
         private Button _btnRemoveAircraft;
         private bool _loadingAircraft;
 
@@ -37,6 +38,8 @@ namespace NOMAD.MissionPlanner
             AddRow(tab, "Receiver / RC link:", _txtReceiver = new TextBox { Width = 440 });
             AddRow(tab, "Firmware:", _txtAircraftFirmware = new TextBox { Width = 440 });
             AddRow(tab, "Airframe:", _txtAirframe = new TextBox { Width = 440 });
+            AddSection(tab, "AEAC 2027");
+            AddRow(tab, "Team name (Task 1 report):", _txtTeamName = new TextBox { Width = 440 });
             AddSection(tab, "Custom controls");
             _cmbGimbalMountMode = Choice(260, "Retract", "Neutral", "MAVLink targeting", "RC targeting");
             AddRow(tab, "Gimbal mode preset:", _cmbGimbalMountMode);
@@ -54,6 +57,7 @@ namespace NOMAD.MissionPlanner
             _txtReceiver.Text = Config.ReceiverType;
             _txtAircraftFirmware.Text = Config.AircraftFirmware;
             _txtAirframe.Text = Config.Airframe;
+            _txtTeamName.Text = Config.TeamName;
             _cmbGimbalMountMode.SelectedIndex = Config.GimbalMountMode;
             LoadPayloadList();
 
@@ -66,6 +70,7 @@ namespace NOMAD.MissionPlanner
             Config.ReceiverType = _txtReceiver.Text.Trim();
             Config.AircraftFirmware = _txtAircraftFirmware.Text.Trim();
             Config.Airframe = _txtAirframe.Text.Trim();
+            Config.TeamName = _txtTeamName.Text.Trim();
             Config.GimbalMountMode = _cmbGimbalMountMode.SelectedIndex;
         }
 

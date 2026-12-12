@@ -13,6 +13,8 @@ namespace NOMAD.MissionPlanner
         public string ReceiverType { get; set; } = "";
         public string AircraftFirmware { get; set; } = "";
         public string Airframe { get; set; } = "";
+        // AEAC 2027: the team name of the Task 1 report file, <team>_task1_survey.txt.
+        public string TeamName { get; set; } = "";
         public int GimbalMountMode { get; set; } = (int)MountMode.MavlinkTargeting;
 
         // Calibrated payload definitions belong to this saved aircraft.
@@ -21,7 +23,7 @@ namespace NOMAD.MissionPlanner
         private static void ValidateAircraftDocument(JObject document)
         {
             foreach (var name in new[] { nameof(AircraftName), nameof(FlightControllerModel),
-                nameof(ReceiverType), nameof(AircraftFirmware), nameof(Airframe) })
+                nameof(ReceiverType), nameof(AircraftFirmware), nameof(Airframe), nameof(TeamName) })
             {
                 var value = document[name];
                 if (value != null && value.Type != JTokenType.String && value.Type != JTokenType.Null)

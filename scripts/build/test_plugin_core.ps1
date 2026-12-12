@@ -36,6 +36,7 @@ $core = @(
     'Media/VideoStreamAddress.cs',
     'Notifications/AltitudeCallout.cs',
     'Plugin/MissionPlannerVersion.cs',
+    'Survey/Task1Survey.cs',
     'Telemetry/AltitudeUnits.cs'
 )
 $references = @('/r:System.dll', '/r:System.Core.dll', '/r:System.Numerics.dll')

@@ -17,6 +17,7 @@ namespace NOMAD.MissionPlanner
         private readonly NOMADConfig _config;
         private VideoInputPlayer _videoHost;
         private ActuatorControlPanel _actuatorPanel;
+        private Task1Panel _task1Panel;
 
         internal NOMADVideoView(NOMADConfig config, System.Threading.CancellationToken shutdown)
             : this(config, shutdown, MediaWorkerPipeline.Create) { }
@@ -65,6 +66,10 @@ namespace NOMAD.MissionPlanner
                 _split.Panel2.Controls.Add(errorHost);
             }
             _split.Panel2.Controls.Add(SidebarHeader());
+            _task1Panel = new Task1Panel(_config, () => _videoHost?.Player);
+            var task1Host = WpfUi.Host(_task1Panel.View);
+            task1Host.Dock = DockStyle.Top; task1Host.AutoSize = true; task1Host.BackColor = NOMADTheme.CARD_BG;
+            _split.Panel2.Controls.Add(task1Host);
 
             var tab = WpfUi.Action("◂ Payloads", () => ShowSidebar(true));
             tab.ToolTip = "Show payload controls.";
@@ -81,8 +86,6 @@ namespace NOMAD.MissionPlanner
             Controls.Add(tabHost);
             _split.HandleCreated += (sender, args) => _split.SplitterDistance =
                 Math.Max(_split.Panel1MinSize, _split.Width - SidebarWidth - _split.SplitterWidth);
-            // No payloads: the video gets the width; the side tab still opens the hint.
-            if (_config.ActuatorDefinitions == null || _config.ActuatorDefinitions.Count == 0) { ShowSidebar(false); }
         }
 
         private Control SidebarHeader()
@@ -117,7 +120,7 @@ namespace NOMAD.MissionPlanner
             _sidebarTab.Visible = !visible;
         }
 
-        public void UpdateData() { _videoHost?.RefreshInput(); }
+        public void UpdateData() { _videoHost?.RefreshInput(); _task1Panel?.Refresh(); }
         internal void StopTracking() => _videoHost?.Player?.StopTracking();
 
         protected override void Dispose(bool disposing)

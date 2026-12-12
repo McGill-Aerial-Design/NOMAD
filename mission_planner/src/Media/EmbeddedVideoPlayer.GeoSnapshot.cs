@@ -243,10 +243,11 @@ namespace NOMAD.MissionPlanner
         // Saves unsaved snapshots, then removes them all, their map pins and the frozen frame.
         private void ClearGeo(string reason)
         {
-            if (_geo.Snapshots.Count == 0) { return; }
+            if (GeoEmpty) { return; }
             bool save = _geoUnsaved;
             if (save) { ExportGeo(reason); }
             _geo = new GeoSnapshotSet();
+            ClearTask1();
             _geoShown = null; _geoPixels = null; _geoFolder = null; _geoUnsaved = false; _geoRevision++;
             _geoLive = Array.Empty<GeoGhost>(); _geoLiveCamera = null; _geoLiveGap = null;
             RefreshGeo();
@@ -259,7 +260,7 @@ namespace NOMAD.MissionPlanner
         // freeze. The epoch comes from the displayed frame while its pose is current.
         private void CheckGeoBinding()
         {
-            if (_geo.Snapshots.Count == 0) { return; }
+            if (GeoEmpty) { return; }
             var frame = _displayedVideoFrame;
             object epoch = frame?.Fresh == true && frame.Motion?.IsCurrent == true ? frame.Motion.Epoch : null;
             if (_geoVideoGeneration != _session.Generation)
@@ -277,7 +278,7 @@ namespace NOMAD.MissionPlanner
             _geoEntities = _geo.Entities();
             _geoReport = _geoEntities.Count == 0 ? null : _geo.Groups(_geoEntities);
             GeoPins = _geoReport == null ? Array.Empty<MapPin>() : _geo.MapPins(_geoEntities, _geoReport);
-            FlightDataPins.Show(GeoPins);
+            FlightDataPins.Show(GeoPins.Concat(Task1Pins()).ToArray());
             if (_geoSelected != 0 && _geoEntities.All(entity => entity.Number != _geoSelected))
             {
                 _geoSelected = 0;
