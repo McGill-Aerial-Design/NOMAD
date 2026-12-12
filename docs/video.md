@@ -90,6 +90,11 @@ fits approximately 95° to 101°, because the lens centre is not at the image ce
 stretches the edge too much, so Settings refuses a fisheye lens with a larger FOV. A pinhole lens above 120° gives a
 warning only, because stored profiles must still load.
 
+Depth obstacles are not qualified on a fisheye lens. In the simulator at the widest fitting FOV, the obstacle cells
+are in the correct position, but ArduPilot gets more false obstacle items than with a pinhole camera (516 of 929
+against 144 of 1025 in one run). Do not use a fisheye camera for obstacle avoidance until a flight test shows the
+false-item rate.
+
 The built-in lenses are 1920x1080 16:9 calibrations from [Gyroflow lens profiles](https://github.com/gyroflow/lens_profiles)
 (CC0): Walksnail Avatar Pro / HD Pro kit (Avatar Pro Wide calibration by Tom McCullough), Avatar V2 (Hermes) and
 Avatar Moonlight (Walksnail). NOMAD reads only Gyroflow profiles with the OpenCV fisheye model. It refuses a profile
