@@ -11,8 +11,10 @@ says, which no real gimbal does. Frames within one longest slew after such a sec
 """
 
 import argparse
+import base64
 import json
 import math
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -143,6 +145,193 @@ def percentiles(values):
     return {"n": len(values), "p50": pick(0.5), "p90": pick(0.9), "max": round(values[-1], 4)}
 
 
+# Tilt evaluation (NativeFixture TiltSteps): frames are binned by the true body rate and tilt. A depth cell with at
+# least DEPTH_SHARE airframe pixels reads as an obstacle when the mask leaves it visible (Depth keeps its near part).
+RATE_BINS, TILT_BINS, DEPTH_SHARE = (0, 2, 15, 45, 90, 1e9), (0, 5, 15, 25, 1e9), 0.1
+FLU = np.diag((1.0, -1.0, -1.0))  # Gazebo x forward, y left, z up <-> forward, right, down (an involution)
+
+
+def matrix(q):
+    """Rotation matrix of a (w, x, y, z) quaternion."""
+    w, x, y, z = q
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+            [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+            [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+        ]
+    )
+
+
+def ned_body(roll, pitch, yaw):
+    """Body (forward, right, down) to NED rotation of ArduPilot Z-Y-X angles in degrees."""
+    r, p, y = (math.radians(v) for v in (roll, pitch, yaw))
+    cr, sr, cp, sp, cy, sy = math.cos(r), math.sin(r), math.cos(p), math.sin(p), math.cos(y), math.sin(y)
+    return np.array(
+        [
+            [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+            [-sp, cp * sr, cp * cr],
+        ]
+    )
+
+
+def true_view(truth):
+    """Camera (forward, right, down) axes as columns, in body (forward, right, down) and in NED, from the oracle."""
+    enu_ned = np.array(((0.0, 1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0)))
+    earth = enu_ned @ matrix(truth["quaternion"]) @ FLU
+    return (
+        FLU @ matrix(truth["body_quaternion"]).T @ matrix(truth["quaternion"]) @ FLU,
+        earth,
+        (enu_ned @ matrix(truth["body_quaternion"]) @ FLU),
+    )
+
+
+def nomad_view(row):
+    """The same from NOMAD's recorded camera orientation and body attitude."""
+    forward, right = nomad_axes(*row["orientation"])
+    earth = np.column_stack((forward, right, np.cross(forward, right)))
+    body = ned_body(*row["body"])
+    return body.T @ earth, earth, body
+
+
+def decode_mask(text):
+    """AirframeMask.Decode: 16 sectors x 90 x 180 bits, deflated, least significant bit first."""
+    if not text.startswith("v3:"):
+        raise ValueError("Unknown airframe mask")
+    bits = np.unpackbits(np.frombuffer(zlib.decompress(base64.b64decode(text[3:]), -15), np.uint8), bitorder="little")
+    return bits[: 16 * 90 * 180].astype(bool).reshape(16, 90 * 180)
+
+
+def mask_cells(mask, camera, earth, body, hfov, width, height, columns, rows, split=1):
+    """AirframeMask.Cells (split 1) or DepthCells (split 3) for camera axes in body; earth and body give the sector."""
+    up = max(-1.0, min(1.0, -earth[2, 0]))
+    level = earth[:, 0] * math.sqrt(1 - up * up) + earth[:, 2] * up
+    level[2] = 0
+    pointing = body.T @ level
+    sector = round((math.degrees(math.atan2(pointing[1], pointing[0])) % 360) / 22.5) % 16
+    half_w = math.tan(hfov / 2)
+    half_h = half_w * height / width
+    x = ((np.arange(columns * split) + 0.5) / (columns * split) * 2 - 1) * half_w
+    y = ((np.arange(rows * split) + 0.5) / (rows * split) * 2 - 1) * half_h
+    right, down = np.meshgrid(x, y)
+    rays = np.stack((np.ones_like(right), right, down), -1) @ camera.T
+    azimuth = np.degrees(np.arctan2(rays[..., 1], rays[..., 0]))
+    elevation = np.degrees(np.arctan2(-rays[..., 2], np.hypot(rays[..., 0], rays[..., 1])))
+    column = np.floor(((azimuth + 180) % 360) / 2).astype(int) % 180
+    row = np.clip(np.floor((elevation + 90) / 2).astype(int), 0, 89)
+    hidden = mask[sector][row * 180 + column]
+    return hidden.reshape(rows, split, columns, split).any((1, 3)).reshape(-1)
+
+
+def rotation_angle(a, b):
+    return math.degrees(math.acos(max(-1.0, min(1.0, (np.trace(a.T @ b) - 1) / 2))))
+
+
+def body_rate(run, sequence, truth, step=2):
+    """True body rotation rate (deg/s) over the captures around this one."""
+    rates = []
+    for other in (sequence - step, sequence + step):
+        path = run / "frames" / f"capture_{other:08d}.json"
+        if path.exists():
+            capture = json.loads(path.read_text())
+            seconds = abs(truth["capture_sim_ns"] - capture["capture_sim_ns"]) / 1e9
+            if seconds > 0 and "body_quaternion" in capture:
+                angle = rotation_angle(matrix(truth["body_quaternion"]), matrix(capture["body_quaternion"]))
+                rates.append(angle / seconds)
+    return max(rates) if rates else None
+
+
+def bin_label(value, edges):
+    for low, high in zip(edges, edges[1:]):
+        if low <= value < high:
+            return f"{low:g}-{high:g}" if high < 1e9 else f"{low:g}+"
+    return None
+
+
+def tilt_report(run, rows, label):
+    """Per body-rate and tilt bin: refusals, NOMAD's camera-in-body error, mask misses and airframe depth cells left
+    visible, also for the same mask under the true pose. A best shift compares NOMAD's camera-in-body pose with the true
+    pose of later or earlier captures: positive means NOMAD's pose leads the image by that many captures."""
+    learned = run / "airframe-learned.json"
+    given = run / "airframe-given.json"
+    source = given if given.exists() else learned
+    if not source.exists():
+        return None
+    mask = decode_mask(json.loads(source.read_text())["mask"])
+    truths, frames = {}, []
+    for row in rows:
+        if row["stage"] != "tilt" or row.get("capture_sequence") is None or row.get("step", -1) < 0:
+            continue
+        path = run / "frames" / f"capture_{row['capture_sequence']:08d}.json"
+        if not path.exists():
+            continue
+        truth = json.loads(path.read_text())
+        truths[row["capture_sequence"]] = truth
+        frames.append((row, truth))
+    bins, ports, shifts = {}, [], {}
+    for row, truth in frames:
+        camera, earth, body = true_view(truth)
+        rate = body_rate(run, row["capture_sequence"], truth)
+        tilt = math.degrees(math.acos(max(-1.0, min(1.0, body[2, 2]))))
+        if rate is None:
+            continue
+        keys = [("rate", bin_label(rate, RATE_BINS)), ("tilt", bin_label(tilt, TILT_BINS))]
+        if row["pose"] is not None:
+            keys = [(kind + "@" + str(row["pose"]), value) for kind, value in keys] + keys
+        labels = cv2.imread(str(run / "frames" / truth["mask"]), cv2.IMREAD_GRAYSCALE) == label
+        width, height, hfov = truth["width"], truth["height"], truth["hfov_radians"]
+        depth = cell_fractions(labels, row["depth_columns"], row["depth_rows"]) >= DEPTH_SHARE
+        fractions = cell_fractions(labels, row["mask_columns"], row["mask_rows"])
+        true_depth = mask_cells(
+            mask, camera, earth, body, hfov, width, height, row["depth_columns"], row["depth_rows"], 3
+        )
+        sample = {"true_visible": int((depth & ~true_depth).sum()), "airframe_cells": int(depth.sum())}
+        if row["orientation"] is None or row.get("depth_mask") is None:
+            sample["refused"] = 1
+        else:
+            nomad_camera, nomad_earth, nomad_body = nomad_view(row)
+            hidden = np.array([bit == "1" for bit in row["mask"]])
+            nomad_depth = np.array([bit == "1" for bit in row["depth_mask"]])
+            port = mask_cells(
+                mask, nomad_camera, nomad_earth, nomad_body, hfov, width, height, row["mask_columns"], row["mask_rows"]
+            )
+            ports.append(float((port != hidden).mean()))
+            sample.update(
+                refused=0,
+                pose_error=rotation_angle(camera, nomad_camera),
+                missed=mask_scores(hidden, fractions)["missed"],
+                visible=int((depth & ~nomad_depth).sum()),
+            )
+            if rate >= RATE_BINS[2]:
+                for offset in range(-6, 7):
+                    other = truths.get(row["capture_sequence"] + offset)
+                    if other is not None:
+                        shifts.setdefault(offset, []).append(rotation_angle(true_view(other)[0], nomad_camera))
+        for key in keys:
+            bins.setdefault(key, []).append(sample)
+
+    def summary(samples):
+        kept = [s for s in samples if not s["refused"]]
+        return {
+            "frames": len(samples),
+            "refused": round(sum(s["refused"] for s in samples) / len(samples), 3),
+            "pose_error_deg": percentiles([s["pose_error"] for s in kept]),
+            "missed": percentiles([s["missed"] for s in kept]),
+            "visible_airframe_depth_cells": percentiles([s["visible"] for s in kept]),
+            "frames_with_visible_airframe": round(sum(s["visible"] > 0 for s in kept) / len(kept), 3) if kept else None,
+            "true_pose_visible_cells": percentiles([s["true_visible"] for s in samples]),
+            "airframe_depth_cells": percentiles([s["airframe_cells"] for s in samples]),
+        }
+
+    report = {f"{kind}:{value}": summary(samples) for (kind, value), samples in sorted(bins.items())}
+    report["port_mismatch"] = percentiles(ports)
+    report["shift_pose_error_deg_p50"] = {
+        str(offset): round(float(np.median(values)), 3) for offset, values in sorted(shifts.items())
+    }
+    return report
+
+
 def score(run):
     run = Path(run)
     manifest = json.loads((run / "world-manifest.json").read_text())
@@ -229,6 +418,9 @@ def score(run):
                 for key in ("pointing", "roll", "pointing_moving", "iou", "iou_grid_bound", "missed", "false_area")
             },
         }
+    tilt = tilt_report(run, rows, label)
+    if tilt is not None:
+        report["tilt"] = tilt
     learned = run / "airframe-learned.json"
     if learned.exists():
         summary = json.loads(learned.read_text())

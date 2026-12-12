@@ -259,11 +259,28 @@ def create(
             label(part, AIRFRAME_LABEL)
         test_system = iris.getroot().find(".//plugin[@name='NomadTestSystem']")
         ET.SubElement(test_system, "semantic").text = "true"
-        # The two-heading airframe learning turns the aircraft between its sweeps: the body may only yaw, and the
-        # test system holds or turns it on request (airframe-turn.request).
-        hold = iris.getroot().find("model/joint[@name='body_fixed_to_world']")
+        # The two-heading airframe learning turns the aircraft between its sweeps, and the tilt steps tilt it: yaw,
+        # pitch and roll joints in that order (ArduPilot's Z-Y-X), each held or turned by the test system on request
+        # (airframe-turn.request).
+        model = iris.getroot().find("model")
+        hold = model.find("joint[@name='body_fixed_to_world']")
         hold.set("type", "revolute")
+        hold.find("child").text = "tilt_yaw_link"
         ET.SubElement(ET.SubElement(hold, "axis"), "xyz").text = "0 0 1"
+        for link_name in ("tilt_yaw_link", "tilt_pitch_link"):
+            inertial = ET.SubElement(ET.SubElement(model, "link", name=link_name), "inertial")
+            ET.SubElement(inertial, "mass").text = "0.1"
+            inertia = ET.SubElement(inertial, "inertia")
+            for key in ("ixx", "iyy", "izz"):
+                ET.SubElement(inertia, key).text = "0.001"
+        for joint_name, parent, child, axis in (
+            ("airframe_pitch_joint", "tilt_yaw_link", "tilt_pitch_link", "0 1 0"),
+            ("airframe_roll_joint", "tilt_pitch_link", "iris_with_standoffs::base_link", "1 0 0"),
+        ):
+            joint = ET.SubElement(model, "joint", name=joint_name, type="revolute")
+            ET.SubElement(joint, "parent").text = parent
+            ET.SubElement(joint, "child").text = child
+            ET.SubElement(ET.SubElement(joint, "axis"), "xyz").text = axis
         ET.SubElement(test_system, "airframe_turn").text = "true"
         add_semantic_camera(camera.getroot())
         # The fixed aircraft needs no gimbal contacts; with them the camera pitched 45 degrees up jams against the
