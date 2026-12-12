@@ -348,7 +348,7 @@ def main():
                 if args.endurance_seconds
                 else 660
                 if args.cpu_only
-                # Airframe learning with the tilt steps (run_headless -AirframeTilt) takes up to 35 min.
+                # Airframe learning (15-degree tilt holds) and the tilt steps take up to 35 min.
                 else 2160
                 if args.airframe_pose
                 else 300

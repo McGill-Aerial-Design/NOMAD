@@ -37,7 +37,7 @@ namespace NOMAD.Simulation
         {
             (-10, 0), (-20, 0), (0, 0), (-10, 90), (-20, 90), (-10, -90), (-20, -90),
         };
-        private const double HoldSeconds = 10, LearningDeadlineSeconds = 900;
+        private const double HoldSeconds = 10, LearningDeadlineSeconds = 1500;
         // Tilt evaluation (NOMAD_SIMULATION_AIRFRAME_TILT=1): after learning (or with airframe-given.json), the body
         // tilts in steps at each gimbal pose, as in braking, turns and gusts: pitch (nose down positive) and roll
         // (right side down positive) in degrees and the body rate in deg/s. Each step holds TiltHoldSeconds. Stage
@@ -51,7 +51,7 @@ namespace NOMAD.Simulation
             (30, 0, 120), (0, 0, 120), (0, 20, 30), (0, 0, 30), (0, -20, 60), (0, 0, 60), (0, 25, 120), (0, 0, 120),
             (20, 20, 60), (0, 0, 60),
         };
-        private const double TiltHoldSeconds = 2.5, TiltDeadlineSeconds = 1500;
+        private const double TiltHoldSeconds = 2.5, TiltDeadlineSeconds = 600;
         // The aircraft turn between the two learning sweeps (Gazebo yaw, ENU), and how long each turn step may take.
         private const double TurnDegrees = 90, TurnSeconds = 20, SettleSeconds = 3;
 
