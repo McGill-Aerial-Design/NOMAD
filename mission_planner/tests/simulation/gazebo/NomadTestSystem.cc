@@ -88,9 +88,11 @@ class NomadTestSystem final : public gz::sim::System, public gz::sim::ISystemCon
     gz::sim::Model selectedDeer, otherDeer, objectOccluder;
     int64_t nextTargetUpdate{0};
     bool targetCovered{false};
-    // Airframe evaluation: the body's yaw joint to the world. It holds still, or turns to the requested yaw.
-    gz::sim::Joint bodyYaw;
-    double bodyYawTarget{0};
+    // Airframe evaluation: the body's yaw, pitch and roll joints to the world. They hold still, or turn to the
+    // requested angles at the requested rate.
+    std::array<gz::sim::Joint, 3> bodyJoints;
+    std::array<double, 3> bodyTarget{0, 0, 0};
+    double bodyRate{20 * M_PI / 180};
     int bodyYawSequence{0};
     bool bodyYawPending{false};
     int64_t bodyYawNextPoll{0};
@@ -172,31 +174,47 @@ class NomadTestSystem final : public gz::sim::System, public gz::sim::ISystemCon
         MoveTargets(t, ecm);
     }
 
-    // A request "<run> <sequence> <degrees>" (yaw from the start pose, ENU) turns the body at 20 deg/s. Once it holds
-    // the new yaw, airframe-turn-ack.json gives the sequence and the true joint yaw. With no request it holds still.
+    // A request "<run> <sequence> <yaw> [<pitch> <roll> <rate>]" (degrees from the start pose: yaw about up, ENU;
+    // pitch about the body left axis, nose down positive; roll about the body forward axis, right side down positive;
+    // rate in deg/s, default 20) turns the body. Once it holds the new angles, airframe-turn-ack.json gives the
+    // sequence and the true joint angles. With no request it holds still.
     void TurnAircraft(gz::sim::EntityComponentManager &ecm)
     {
-        if (bodyYaw.Entity() == gz::sim::kNullEntity) { return; }
-        const auto position = bodyYaw.Position(ecm);
-        const auto speed = bodyYaw.Velocity(ecm);
-        if (!position || position->empty() || !speed || speed->empty()) { bodyYaw.SetVelocity(ecm, {0}); return; }
-        const double actual = (*position)[0];
+        if (bodyJoints[0].Entity() == gz::sim::kNullEntity) { return; }
         if (now >= bodyYawNextPoll)
         {
             bodyYawNextPoll = now + 100000000;
             std::ifstream request(output / "airframe-turn.request");
-            std::string owner; int sequence{0}; double degrees{NAN};
-            if (request >> owner >> sequence >> degrees && owner == output.filename().string() &&
-                sequence > bodyYawSequence && std::isfinite(degrees) && std::abs(degrees) <= 180)
-            { bodyYawSequence = sequence; bodyYawTarget = degrees * M_PI / 180; bodyYawPending = true; }
+            std::string owner; int sequence{0}; double yaw{NAN}, pitch{0}, roll{0}, rate{20};
+            if (request >> owner >> sequence >> yaw) { request >> pitch >> roll >> rate; }
+            if (owner == output.filename().string() && sequence > bodyYawSequence && std::isfinite(yaw) &&
+                std::abs(yaw) <= 180 && std::isfinite(pitch) && std::abs(pitch) <= 45 && std::isfinite(roll) &&
+                std::abs(roll) <= 45 && std::isfinite(rate) && rate >= 1 && rate <= 360)
+            {
+                bodyYawSequence = sequence; bodyTarget = {yaw * M_PI / 180, pitch * M_PI / 180, roll * M_PI / 180};
+                bodyRate = rate * M_PI / 180; bodyYawPending = true;
+            }
         }
-        const double rate = 20 * M_PI / 180;
-        bodyYaw.SetVelocity(ecm, {std::clamp((bodyYawTarget - actual) / .25, -rate, rate)});
-        if (bodyYawPending && std::abs(bodyYawTarget - actual) < .2 * M_PI / 180 && std::abs((*speed)[0]) < .01)
+        bool held = true;
+        std::array<double, 3> actual{0, 0, 0};
+        for (size_t axis = 0; axis < 3; ++axis)
+        {
+            auto &joint = bodyJoints[axis];
+            const auto position = joint.Position(ecm);
+            const auto speed = joint.Velocity(ecm);
+            if (!position || position->empty() || !speed || speed->empty()) { joint.SetVelocity(ecm, {0}); return; }
+            actual[axis] = (*position)[0];
+            // The yaw turn keeps its slow approach; tilt steps reach their rate within a few degrees.
+            const double approach = axis == 0 ? .25 : .05;
+            joint.SetVelocity(ecm, {std::clamp((bodyTarget[axis] - actual[axis]) / approach, -bodyRate, bodyRate)});
+            held &= std::abs(bodyTarget[axis] - actual[axis]) < .2 * M_PI / 180 && std::abs((*speed)[0]) < .01;
+        }
+        if (bodyYawPending && held)
         {
             const auto path = output / "airframe-turn-ack.json";
             std::ofstream(path.string() + ".tmp") << "{\"sequence\":" << bodyYawSequence << ",\"yaw_degrees\":"
-                << actual * 180 / M_PI << ",\"sim_ns\":" << now << "}\n";
+                << actual[0] * 180 / M_PI << ",\"pitch_degrees\":" << actual[1] * 180 / M_PI << ",\"roll_degrees\":"
+                << actual[2] * 180 / M_PI << ",\"sim_ns\":" << now << "}\n";
             std::filesystem::rename(path.string() + ".tmp", path);
             bodyYawPending = false;
         }
@@ -454,10 +472,16 @@ public:
         semantic = sdf->HasElement("semantic") && sdf->Get<bool>("semantic");
         if (sdf->HasElement("airframe_turn") && sdf->Get<bool>("airframe_turn"))
         {
-            bodyYaw = gz::sim::Joint(Find("body_fixed_to_world", ecm, entity));
-            bodyYaw.EnablePositionCheck(ecm);
-            bodyYaw.EnableVelocityCheck(ecm);
-            bodyYaw.SetEffortLimits(ecm, {{-1000000, 1000000}});
+            const std::array<std::string, 3> names{"body_fixed_to_world", "airframe_pitch_joint", "airframe_roll_joint"};
+            for (size_t axis = 0; axis < 3; ++axis)
+            {
+                bodyJoints[axis] = gz::sim::Joint(Find(names[axis], ecm, entity));
+                bodyJoints[axis].EnablePositionCheck(ecm);
+                bodyJoints[axis].EnableVelocityCheck(ecm);
+                bodyJoints[axis].SetEffortLimits(ecm, {{-1000000, 1000000}});
+            }
+            // The oracle records the true body pose with each capture.
+            aircraftBody = gz::sim::Link(Find("iris_with_standoffs::base_link", ecm, entity));
         }
         if (semantic) { node.Subscribe("/nomad/oracle/semantic/labels_map", &NomadTestSystem::OnMask, this); }
         if (sdf->HasElement("object_motion"))
@@ -545,8 +569,8 @@ public:
         {
             std::lock_guard<std::mutex> lock(gate);
             Pose pose{ns, gz::sim::worldPose(camera, ecm)};
-            if (!objectMotion.empty())
-            { pose.body = gz::sim::worldPose(aircraftBody.Entity(), ecm); pose.motionElapsed = motionStart < 0 ? -1 : ns - motionStart; }
+            if (aircraftBody.Entity() != gz::sim::kNullEntity) { pose.body = gz::sim::worldPose(aircraftBody.Entity(), ecm); }
+            if (!objectMotion.empty()) { pose.motionElapsed = motionStart < 0 ? -1 : ns - motionStart; }
             if (selectedDeer.Entity() != gz::sim::kNullEntity)
             {
                 pose.selected = gz::sim::worldPose(selectedDeer.Entity(), ecm);

@@ -391,7 +391,7 @@ def standing_views(rng, args, mount, hfov):
 def sweep_targets(hfov, pitches, yaws):
     """AirframeLearner.SweepTargets (pitch up, yaw) for a lens of hfov radians and this image shape."""
     vertical = 2 * math.atan(math.tan(hfov / 2) * HEIGHT / WIDTH)
-    count = math.ceil((pitches[1] - pitches[0]) / math.degrees(vertical) * 1.5)
+    count = math.ceil((pitches[1] - pitches[0]) / min(math.degrees(vertical) / 1.5, 15))
     tilts = [pitches[0] + (pitches[1] - pitches[0]) * index / count for index in range(count + 1)]
     even = 22.5 / math.ceil(22.5 / math.degrees(hfov) * 1.5)
     first = math.ceil((yaws[0] + 5) / even)

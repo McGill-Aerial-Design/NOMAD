@@ -11,8 +11,10 @@ param([string]$LinuxWorkspace = '~/nomad-simulation', [switch]$Rendered, [switch
     [ValidateRange(20,120)][int]$HorizontalFov=90,
     # Obstacle evaluation (with Airframe and the natural scene): labelled trunks, scored by score_obstacles.py.
     [switch]$Obstacles,
-    # With Obstacles: apply the mask from this airframe-learned.json (an open-air run) instead of learning among trunks.
+    # With Obstacles or AirframeTilt: apply the mask from this airframe-learned.json instead of learning it again.
     [string]$AirframeMaskFrom='',
+    # Airframe evaluation: tilt the body in steps (pitch, roll, 10-120 deg/s) in place of the validation sweep.
+    [switch]$AirframeTilt,
     [ValidateSet(400,1000)][int]$PhysicsHz=1000,
     [ValidateSet('orbit','flyby','direct','approach')][string]$ObjectMotion='orbit',
     [ValidateSet(5,15)][int]$ObjectAltitude=5, [ValidateSet(5,10)][int]$ObjectSpeed=5,
@@ -33,8 +35,10 @@ if ($fisheyeSpec -and !$Rendered) { throw 'Fisheye requires rendered Gazebo.' }
 if ($Obstacles -and ($VideoCase -ne 'Airframe' -or $Scene -ne 'natural')) {
     throw 'Obstacles needs -VideoCase Airframe and -Scene natural.'
 }
-if ($AirframeMaskFrom -and (!$Obstacles -or !(Test-Path -LiteralPath $AirframeMaskFrom -PathType Leaf))) {
-    throw 'AirframeMaskFrom needs -Obstacles and an existing airframe-learned.json.'
+if ($AirframeTilt -and ($VideoCase -ne 'Airframe' -or $Obstacles)) { throw 'AirframeTilt needs -VideoCase Airframe.' }
+if ($AirframeMaskFrom -and (!($Obstacles -or $AirframeTilt) -or
+    !(Test-Path -LiteralPath $AirframeMaskFrom -PathType Leaf))) {
+    throw 'AirframeMaskFrom needs -Obstacles or -AirframeTilt and an existing airframe-learned.json.'
 }
 if ($Rendered -and $LastLetter) { throw 'Only one flight dynamics backend may own a run.' }
 if (!$Rendered -and $PhysicsHz -ne 1000) { throw 'A nondefault physics rate requires rendered Gazebo.' }
@@ -144,6 +148,7 @@ try {
     $native.EnvironmentVariables['NOMAD_SIMULATION_VISIBLE'] = $(if ($Visible) { '1' } else { '0' })
     $native.EnvironmentVariables['NOMAD_SIMULATION_PREVIEW'] = $(if ($Preview) { '1' } else { '0' })
     $native.EnvironmentVariables['NOMAD_SIMULATION_DURATION'] = $DurationSeconds.ToString()
+    $native.EnvironmentVariables['NOMAD_SIMULATION_AIRFRAME_TILT'] = $(if ($AirframeTilt) { '1' } else { '0' })
     if ($CpuOnly) { $native.EnvironmentVariables['NOMAD_SIMULATION_OBJECT_TRACKER'] = 'CPU' }
     if ($Rendered) {
         $prefix = Join-Path $run 'host/media/gstreamer/1.0/x86_64'
@@ -162,7 +167,7 @@ try {
     $nativeOutput = $fixture.StandardOutput.ReadToEndAsync()
     $nativeErrors = $fixture.StandardError.ReadToEndAsync()
     $nativeDeadline = if ($DurationSeconds) { ($DurationSeconds + 120) * 1000 } elseif ($Preview) {270000} `
-        elseif ($VideoCase -eq 'Object') {150000} elseif ($VideoCase -eq 'Airframe') {1200000} `
+        elseif ($VideoCase -eq 'Object') {150000} elseif ($VideoCase -eq 'Airframe') {2100000} `
         elseif ($Rendered) {90000} else {60000}
     $nativeDeadline = [Math]::Min($nativeDeadline, [Math]::Max(1, 2400000 - $wholeClock.ElapsedMilliseconds))
     if ($CpuOnly -and $Rendered) { $nativeDeadline = 600000 }
