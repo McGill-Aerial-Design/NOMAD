@@ -203,6 +203,15 @@ internal static partial class VideoLifetimeTests
             new string[0]);
         Check(set.Ghosts(c, GeoCalibration).Count == 0, "A ghost outside the image was shown");
 
+        // Frame F at the first camera, target height 5 m: a click on the ghost of object 1 links on the ghost's own
+        // plane (the click on the 5 m plane is 1 m from it, not 2 m).
+        var f = set.Add(GeoCamera(epoch, latitude, longitude, -90, 0, 0), GeoImage, 6, DateTime.UtcNow, 5, "",
+            new string[0]);
+        var ghostOne = set.Ghosts(f, GeoCalibration).Single(item => item.Number == 1);
+        Check(set.Mark(f, GeoCalibration, ghostOne.Pixel) == null && f.Marks.Single().Number == 1 && f.Marks[0].Linked,
+            "A click on a ghost from another target height did not link to it");
+        set.Unmark(f, ghostOne.Pixel);
+
         // Object 2 marked 20 m north at nadir; frame D looks at it from the origin at 35° down.
         GeoAt(latitude, longitude, 20, 0, out double northLatitude, out double northLongitude);
         var e = set.Add(GeoCamera(epoch, northLatitude, northLongitude, -90, 0, 0), GeoImage, 4, DateTime.UtcNow, 0, "",
@@ -245,7 +254,7 @@ internal static partial class VideoLifetimeTests
         // The live camera is 40 m south and 3 m west, 30° down, heading 20° and rolled 2°.
         GeoAt(latitude, longitude, -40, -3, out double liveLatitude, out double liveLongitude);
         var live = GeoCamera(epoch, liveLatitude, liveLongitude, -30, 2, 20);
-        var markers = set.LiveMarkers(live, GeoImage, GeoCalibration);
+        var markers = GeoSnapshotSet.LiveMarkers(set.Entities(), live, GeoImage, GeoCalibration);
         Check(markers.Count == 2, "The live frame must show both objects: " + markers.Count);
         PointF Live(double north, double east)
         {
@@ -266,12 +275,23 @@ internal static partial class VideoLifetimeTests
             "A click did not pick the nearest ring, or picked an object 3.5 m away");
         GeoAt(latitude, longitude, 200, 0, out double farLatitude, out double farLongitude);
         var far = GeoCamera(epoch, farLatitude, farLongitude, -90, 0, 0);
-        Check(set.LiveMarkers(far, GeoImage, GeoCalibration).Count == 0, "Objects outside the live image were shown");
+        Check(GeoSnapshotSet.LiveMarkers(set.Entities(), far, GeoImage, GeoCalibration).Count == 0,
+            "Objects outside the live image were shown");
+        // 400 m away the ray is 3.6° below the horizon: no ground point, so a click picks by its centre pixel.
+        GeoAt(latitude, longitude, -400, 4, out double distantLatitude, out double distantLongitude);
+        var distant = GeoCamera(epoch, distantLatitude, distantLongitude, -10, 0, 0);
+        var small = GeoSnapshotSet.LiveMarkers(set.Entities(), distant, GeoImage, GeoCalibration);
+        Check(small.Count == 2, "The distant objects are not in the view: " + small.Count);
+        var dot = small[0].Pixel;
+        Check(GeoSnapshotSet.Pick(small, distant, GeoImage, GeoCalibration, new PointF(dot.X - 3, dot.Y - 10)) != null &&
+            GeoSnapshotSet.Pick(small, distant, GeoImage, GeoCalibration, new PointF(dot.X, dot.Y - 40)) == null,
+            "A click on a far marker's centre did not pick it, or a click 40 px away did");
 
         Check(set.SetLabel(1, "  doe  ") == null && set.Label(1) == "doe" && set.Name(1) == "#1 doe" &&
             set.SetLabel(1, "abcdefghijklmnopq") != null && set.Label(1) == "doe" &&
-            set.SetLabel(1, "abcdefghijklmnop") == null && set.SetLabel(9, "x") != null,
-            "Labels must be trimmed, at most 16 characters and only for marked objects");
+            set.SetLabel(1, "abcdefghijklmnop") == null && set.SetLabel(9, "x") != null &&
+            set.SetLabel(1, "a\tb") != null && set.SetLabel(1, "a\nb") != null,
+            "Labels must be trimmed, one line, at most 16 characters and only for marked objects");
         set.SetDone(2, true);
         var pins = set.MapPins(set.Entities(), set.Groups(set.Entities()));
         Check(set.Done(2) && !set.Done(1) && pins[1].Done && !pins[0].Done && pins[0].Label == "#1 abcdefghijklmnop",
@@ -402,16 +422,49 @@ internal static partial class VideoLifetimeTests
                     Check(player.GeoLiveGap == null && player.GeoLiveMarkers.Count == objects.Count,
                         "The live video does not show every object: " + player.GeoLiveGap);
                     var one = objects[0];
+                    var other = objects[1];
+                    var clickTimer = new Func<System.Windows.Threading.DispatcherTimer>(() =>
+                        GetField<System.Windows.Threading.DispatcherTimer>(player, "_clickTimer"));
+                    // A click outside the markers arms a pending target click; a click on a marker drops it.
+                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(2, 2), 1);
+                    player.SelectionUp(surface, System.Windows.Input.MouseButton.Left, View(2, 2));
+                    Check(clickTimer()?.IsEnabled == true, "A click outside the markers did not wait as a target click");
                     player.SelectionDown(surface, System.Windows.Input.MouseButton.Left,
                         View(one.Mark.Pixel.X, one.Mark.Pixel.Y), 1);
                     Check(player.GeoSelected == one.Number && GetField<VideoSurface>(player, "_dragSurface") == null &&
+                        !clickTimer().IsEnabled &&
                         player.VideoControls.GeoObjectEditor.Visibility == System.Windows.Visibility.Visible,
-                        "A click on a live marker did not select its object");
+                        "A click on a live marker did not select its object or kept the pending target click");
+                    // With the keys in the label box, a click on a marker gives them back to the video (Space).
+                    // The editor row made the video shorter: map image points to the new view.
+                    player.UpdateLayout();
+                    area = VideoGeometry.ImageRectangle(player.DisplayedVideoFrame.Image.Size, surface.Viewport);
+                    player.VideoControls.GeoLabel.Focus();
+                    bool typing = player.VideoControls.GeoLabel.IsKeyboardFocused;
+                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left,
+                        View(one.Mark.Pixel.X, one.Mark.Pixel.Y), 1);
+                    Check(typing && surface.IsKeyboardFocused, "A click on a marker left the keys in the label box: " +
+                        "label " + typing + ", video " + surface.IsKeyboardFocused);
+                    // A double click is fullscreen, and airframe marking paints: neither selects a marker.
+                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left,
+                        View(other.Mark.Pixel.X, other.Mark.Pixel.Y), 2);
+                    WaitUi(() => GetField<Form>(player, "_fullscreenForm") != null, "fullscreen from a double click");
+                    player.ToggleFullscreen();
+                    player.UpdateLayout();
+                    area = VideoGeometry.ImageRectangle(player.DisplayedVideoFrame.Image.Size, surface.Viewport);
+                    player.BeginAirframeMarking();
+                    Check(player.MarkingAirframe, "Airframe marking did not start");
+                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left,
+                        View(other.Mark.Pixel.X, other.Mark.Pixel.Y), 1);
+                    player.SelectionUp(surface, System.Windows.Input.MouseButton.Left,
+                        View(other.Mark.Pixel.X, other.Mark.Pixel.Y));
+                    player.CancelAirframeMarking();
+                    Check(player.GeoSelected == one.Number, "A double click or an airframe stroke selected a marker");
+                    // The label and Done apply by themselves: a refused label does not block Done.
                     player.VideoControls.GeoLabel.Text = "  doe ";
-                    player.VideoControls.GeoDone.IsChecked = true;
                     player.VideoControls.GeoLabel.Text = "abcdefghijklmnopq";
-                    Check(player.VideoControls.GeoHint.Text == "A label has at most 16 characters." &&
-                        player.GeoSnapshots.Label(one.Number) == "doe" && player.GeoSnapshots.Done(one.Number) &&
+                    player.VideoControls.GeoDone.IsChecked = true;
+                    Check(player.GeoSnapshots.Label(one.Number) == "doe" && player.GeoSnapshots.Done(one.Number) &&
                         player.GeoPins.Any(pin => pin.Label == "#" + one.Number + " doe" && pin.Done),
                         "The label editor did not set the label and Done, or took a long label");
                     player.VideoControls.GeoLabel.Text = "doe";
@@ -429,7 +482,8 @@ internal static partial class VideoLifetimeTests
                     // A click on the live video, then a freeze before the click selects: nothing is selected.
                     player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(50, 40), 1);
                     player.SelectionUp(surface, System.Windows.Input.MouseButton.Left, View(50, 40));
-                    Check(player.FreezeGeoSnapshot() == null, "The third freeze failed");
+                    Check(player.FreezeGeoSnapshot() == null && !clickTimer().IsEnabled,
+                        "The third freeze failed or kept the pending target click");
                     typeof(EmbeddedVideoPlayer).GetMethod("SelectPendingClick", System.Reflection.BindingFlags.Instance |
                         System.Reflection.BindingFlags.NonPublic).Invoke(player, null);
                     Check(!player.SelectedRegion.HasValue && player.SubmittedTrackingCommands == 0,
@@ -457,13 +511,25 @@ internal static partial class VideoLifetimeTests
                     Check(command.Result.Submitted, "No pose after the profile change");
                     peer.Pump(3100); peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
                     PlayerVisionFrame(player, pipeline, Color.Black);
+                    // A drag started on the live video ends at the freeze.
+                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(2, 2), 1);
+                    Check(GetField<VideoSurface>(player, "_dragSurface") != null, "No drag started");
                     string before = player.FreezeGeoSnapshot();
-                    Check(before == null, "The freeze before the HOME change failed: " + before);
+                    Check(before == null && GetField<VideoSurface>(player, "_dragSurface") == null &&
+                        !surface.IsMouseCaptured, "The freeze before the HOME change failed or kept the drag: " +
+                        before);
+                    // The next frame after a HOME change clears the set on the UI timer, before any freeze.
                     peer.MotionPosition(45, 0, 200, 101); peer.Pump(20);
                     PlayerVisionFrame(player, pipeline, Color.Black);
-                    Check(player.FreezeGeoSnapshot() == null && player.GeoSnapshots.Snapshots.Count == 1 &&
-                        player.TrackingStatus.Contains("HOME"), "A HOME change did not start a new set: " +
-                        player.TrackingStatus + " / " + player.DisplayedVideoFrame.Motion?.CameraGap);
+                    Check(player.GeoSnapshots.Snapshots.Count == 0 && player.TrackingStatus.Contains("HOME"),
+                        "A HOME change did not clear the set: " + player.TrackingStatus);
+                    Check(player.FreezeGeoSnapshot() == null && player.GeoSnapshots.Snapshots.Count == 1,
+                        "The freeze after the HOME change failed: " + player.DisplayedVideoFrame.Motion?.CameraGap);
+                    WaitUi(player.GeoWrites, "the save of the cleared set");
+                    WaitUi(() => { Application.DoEvents(); return true; }, "UI messages");
+                    Check(player.VideoControls.GeoHint.Text.StartsWith("Frozen frame 1 of 1"),
+                        "The save of the cleared set replaced the hint of the new set: " +
+                        player.VideoControls.GeoHint.Text);
                     string homeFolder = player.GeoFolder;
 
                     // The stream ends by itself: the snapshots are saved and cleared.

@@ -42,7 +42,9 @@ namespace NOMAD.MissionPlanner
                 TryAnchor(camera, north, east, plane, out anchor);
         }
 
-        private static bool Intersect(VideoInputProfile calibration, Size image, PointF pixel,
+        // Where the ray of a pixel meets a plane planeHeightAboveHomeMeters above HOME: metres north and east of the
+        // point below the camera. False for a ray less than 5° below the horizon or a point over 5 km away.
+        internal static bool Intersect(VideoInputProfile calibration, Size image, PointF pixel,
             GroundCameraEstimate camera, double planeHeightAboveHomeMeters, out double north, out double east)
         {
             north = east = 0;

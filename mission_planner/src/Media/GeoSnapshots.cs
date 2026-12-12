@@ -123,10 +123,7 @@ namespace NOMAD.MissionPlanner
             if (!GroundProjection.TryProjectLocal(calibration, snapshot.Image, pixel, snapshot.Camera,
                 snapshot.TargetHeightMeters, out double north, out double east, out var anchor))
             { return "This point does not meet the ground plane. Click nearer the image centre."; }
-            double Ground(GeoGhost item) => Math.Sqrt((item.North - north) * (item.North - north) +
-                (item.East - east) * (item.East - east));
-            var ghost = Ghosts(snapshot, calibration).Where(item => Ground(item) <= RingMeters).OrderBy(Ground)
-                .FirstOrDefault();
+            var ghost = Pick(Ghosts(snapshot, calibration), snapshot.Camera, snapshot.Image, calibration, pixel, pick);
             int number = ghost?.Number ?? _nextNumber++;
             snapshot.Marks.Add(new GeoMark(number, pixel, north, east, anchor.Latitude, anchor.Longitude,
                 anchor.AltitudeMslMeters, ghost != null));
@@ -147,27 +144,31 @@ namespace NOMAD.MissionPlanner
             .Select(entity => Project(entity, snapshot.Camera, snapshot.Image, calibration))
             .Where(ghost => ghost != null).ToArray();
 
-        // Every object inside a live frame, projected with that frame's camera pose.
-        internal IReadOnlyList<GeoGhost> LiveMarkers(GroundCameraEstimate camera, Size image,
-            VideoInputProfile calibration) =>
-            Entities().Select(entity => Project(entity, camera, image, calibration)).Where(item => item != null)
+        // Each of the objects inside a live frame, projected with that frame's camera pose.
+        internal static IReadOnlyList<GeoGhost> LiveMarkers(IReadOnlyList<GeoEntity> entities,
+            GroundCameraEstimate camera, Size image, VideoInputProfile calibration) =>
+            entities.Select(entity => Project(entity, camera, image, calibration)).Where(item => item != null)
                 .ToArray();
 
-        // The marker whose ring holds a click on the ground (at the marker's own height), the nearest; else null.
+        // The marker that a click is on: within RingMeters on the ground at the marker's own height, or within pick
+        // image pixels of its centre (a far or shallow ring is too small to hit). The nearest of them, measured as a
+        // part of each limit; null when there is none.
         internal static GeoGhost Pick(IReadOnlyList<GeoGhost> markers, GroundCameraEstimate camera, Size image,
-            VideoInputProfile calibration, PointF pixel)
+            VideoInputProfile calibration, PointF pixel, float pick = PickPixels)
         {
             GeoGhost best = null;
-            double nearest = RingMeters;
+            double nearest = 1;
             foreach (var marker in markers)
             {
-                double target = camera.AltitudeMslMeters - marker.Down - camera.HomeAltitudeMslMeters -
-                    camera.GroundHeightAboveHomeMeters;
-                if (!GroundProjection.TryProjectLocal(calibration, image, pixel, camera, target, out double north,
-                    out double east, out _)) { continue; }
-                double distance = Math.Sqrt((north - marker.North) * (north - marker.North) +
-                    (east - marker.East) * (east - marker.East));
-                if (distance <= nearest) { nearest = distance; best = marker; }
+                double score = Distance(pixel, marker.Pixel) / pick;
+                double plane = camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters - marker.Down;
+                if (GroundProjection.Intersect(calibration, image, pixel, camera, plane, out double north,
+                    out double east))
+                {
+                    score = Math.Min(score, Math.Sqrt((north - marker.North) * (north - marker.North) +
+                        (east - marker.East) * (east - marker.East)) / RingMeters);
+                }
+                if (score <= nearest) { nearest = score; best = marker; }
             }
             return best;
         }
@@ -197,6 +198,7 @@ namespace NOMAD.MissionPlanner
         {
             string label = (text ?? "").Trim();
             if (label.Length > LabelLength) { return "A label has at most " + LabelLength + " characters."; }
+            if (label.Any(char.IsControl)) { return "A label is one line of text, without tabs."; }
             if (Entities().All(entity => entity.Number != number)) { return "Object " + number + " is not marked."; }
             if (label.Length == 0) { _labels.Remove(number); } else { _labels[number] = label; }
             return null;

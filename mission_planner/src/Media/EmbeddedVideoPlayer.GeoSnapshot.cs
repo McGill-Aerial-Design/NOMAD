@@ -69,9 +69,9 @@ namespace NOMAD.MissionPlanner
             VideoControls.GeoExportButton.Click += (sender, args) => ShowGeoResult(ExportGeo());
             VideoControls.GeoCloseButton.Click += (sender, args) => CloseGeo();
             VideoControls.GeoMarksOnVideo.Click += (sender, args) => { UpdateGeoLive(); _surface.InvalidateVisual(); };
-            VideoControls.GeoLabel.TextChanged += (sender, args) => EditGeoObject();
-            VideoControls.GeoDone.Checked += (sender, args) => EditGeoObject();
-            VideoControls.GeoDone.Unchecked += (sender, args) => EditGeoObject();
+            VideoControls.GeoLabel.TextChanged += (sender, args) => EditGeoObject(true);
+            VideoControls.GeoDone.Checked += (sender, args) => EditGeoObject(false);
+            VideoControls.GeoDone.Unchecked += (sender, args) => EditGeoObject(false);
         }
 
         // Opens the label editor for a marked object.
@@ -88,13 +88,15 @@ namespace NOMAD.MissionPlanner
             _surface.InvalidateVisual();
         }
 
-        // The operator changed the label or Done of the selected object.
-        private void EditGeoObject()
+        // The operator changed the label (label true) or Done of the selected object; each applies by itself.
+        private void EditGeoObject(bool label)
         {
             if (_geoEditing || _geoSelected == 0) { return; }
-            string refusal = _geo.SetLabel(_geoSelected, VideoControls.GeoLabel.Text);
+            CheckGeoBinding();
+            if (_geoSelected == 0) { return; }
+            if (!label) { _geo.SetDone(_geoSelected, VideoControls.GeoDone.IsChecked == true); }
+            string refusal = label ? _geo.SetLabel(_geoSelected, VideoControls.GeoLabel.Text) : null;
             if (refusal != null) { UpdateGeoHint(refusal); return; }
-            _geo.SetDone(_geoSelected, VideoControls.GeoDone.IsChecked == true);
             _geoUnsaved = true;
             RefreshGeo();
         }
@@ -139,6 +141,9 @@ namespace NOMAD.MissionPlanner
             // apart, more than the camera delay. Interpolate in VideoMotionHistory if the indicator must be exact.
             HoverMotion(out double speed, out double rate);
             string hover = GeoSnapshotSet.Hover(speed, rate, camera, null, out var issues);
+            // A click or drag started on the live video ends here: it must not select behind the frozen frame.
+            _clickTimer?.Stop(); _clickSurface = null;
+            if (_dragSurface != null) { _dragSurface.ReleaseMouseCapture(); _dragSurface = null; }
             if (_geo.Snapshots.Count == 0)
             {
                 _geoVideoGeneration = frame.Generation;
@@ -167,6 +172,7 @@ namespace NOMAD.MissionPlanner
         internal void ShowGeoLive()
         {
             _geoShown = null; _geoPixels = null;
+            UpdateGeoLive();
             UpdateGeoHint(null);
             _surface.InvalidateVisual();
         }
@@ -212,7 +218,8 @@ namespace NOMAD.MissionPlanner
             {
                 bool current = ReferenceEquals(set, _geo);
                 if (failure == null && current && revision == _geoRevision) { _geoUnsaved = false; }
-                if (!current && cleared == null) { return; }
+                // A new set owns the hint once the cleared set is replaced.
+                if (!current && (cleared == null || _geo.Snapshots.Count > 0)) { return; }
                 UpdateGeoHint((cleared == null ? "" : cleared + " ") + (failure == null ? "Saved in " + folder + "." :
                     "They could not be saved in " + folder + ": " + failure.Message));
             });
@@ -241,21 +248,26 @@ namespace NOMAD.MissionPlanner
             if (save) { ExportGeo(reason); }
             _geo = new GeoSnapshotSet();
             _geoShown = null; _geoPixels = null; _geoFolder = null; _geoUnsaved = false; _geoRevision++;
-            _geoLive = Array.Empty<GeoGhost>();
+            _geoLive = Array.Empty<GeoGhost>(); _geoLiveCamera = null; _geoLiveGap = null;
             RefreshGeo();
             if (reason == null) { return; }
             if (!save) { UpdateGeoHint(reason); }
             SetTrackingStatus(reason);
         }
 
-        // Snapshots belong to the video stream, aircraft and profile of the first freeze.
+        // Snapshots belong to the video stream, aircraft, profile and pose epoch (HOME, autopilot boot) of the first
+        // freeze. The epoch comes from the displayed frame while its pose is current.
         private void CheckGeoBinding()
         {
             if (_geo.Snapshots.Count == 0) { return; }
+            var frame = _displayedVideoFrame;
+            object epoch = frame?.Fresh == true && frame.Motion?.IsCurrent == true ? frame.Motion.Epoch : null;
             if (_geoVideoGeneration != _session.Generation)
             { ClearGeo("Geo snapshots cleared: the video stream changed."); }
             else if (_geoAircraftGeneration != OutputController.Generation)
             { ClearGeo("Geo snapshots cleared: the aircraft, connection or profile changed."); }
+            else if (epoch != null && !ReferenceEquals(epoch, _geoEpoch))
+            { ClearGeo("Geo snapshots cleared: HOME or the autopilot changed."); }
         }
 
         // After a change of marks or snapshots: groups, hint, map pins and the view.
@@ -422,22 +434,32 @@ namespace NOMAD.MissionPlanner
             finally { image.UnlockBits(bits); }
         }
 
-        // Mouse input on a frozen frame, or a left click on a live marker; true when it was used here (selection
-        // must ignore it). A click on the live video outside every marker ring goes on to target selection.
+        // A left click on a live marker selects its object; true when it was used here. A click outside every
+        // marker goes on to target selection. Only for the displayed frame whose pose made the markers.
+        private bool GeoLiveMouse(VideoSurface surface, MouseButton button, Point position)
+        {
+            if (_geoShown != null || button != MouseButton.Left) { return false; }
+            CheckGeoBinding();
+            var frame = _displayedVideoFrame;
+            var camera = _geoLiveCamera;
+            if (camera == null || _geoLive.Count == 0 || frame?.Fresh != true ||
+                !ReferenceEquals(frame.Motion?.Camera, camera) ||
+                !VideoGeometry.TryImagePoint(position, _geoLiveImage, surface.Viewport, out var live)) { return false; }
+            var area = VideoGeometry.ImageRectangle(_geoLiveImage, surface.Viewport);
+            float pick = GeoSnapshotSet.PickPixels * _geoLiveImage.Width / Math.Max(1, area.Width);
+            var picked = GeoSnapshotSet.Pick(_geoLive, camera, _geoLiveImage, _input, live, pick);
+            if (picked == null) { return false; }
+            // The video takes the keys again: Space freezes, it does not type into the label box.
+            surface.Focus();
+            SelectGeoObject(picked.Number);
+            return true;
+        }
+
+        // Mouse input on a frozen frame; true when it was used here (selection must ignore it).
         private bool GeoMouse(VideoSurface surface, MouseButton button, Point position)
         {
             var shown = _geoShown;
-            if (shown == null)
-            {
-                var camera = _geoLiveCamera;
-                if (button != MouseButton.Left || camera == null || _geoLive.Count == 0 ||
-                    !VideoGeometry.TryImagePoint(position, _geoLiveImage, surface.Viewport, out var live))
-                { return false; }
-                var picked = GeoSnapshotSet.Pick(_geoLive, camera, _geoLiveImage, _input, live);
-                if (picked == null) { return false; }
-                SelectGeoObject(picked.Number);
-                return true;
-            }
+            if (shown == null) { return false; }
             surface.Focus();
             if (!VideoGeometry.TryImagePoint(position, shown.Image, surface.Viewport, out var pixel)) { return true; }
             // The pick distance is in view pixels, whatever the image size.
@@ -530,7 +552,7 @@ namespace NOMAD.MissionPlanner
             if (_geoLiveGap != null) { return; }
             _geoLiveCamera = camera;
             _geoLiveImage = frame.Image.Size;
-            _geoLive = _geo.LiveMarkers(camera, _geoLiveImage, _input);
+            _geoLive = GeoSnapshotSet.LiveMarkers(_geoEntities, camera, _geoLiveImage, _input);
         }
 
         private static readonly Media.Pen GeoDonePen = Pen(WpfTheme.Success, 2);

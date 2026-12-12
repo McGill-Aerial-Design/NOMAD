@@ -358,8 +358,8 @@ When **Marks on video** is on, the live video shows each marked object as a 2 m 
 label. NOMAD projects each object with the camera pose of the displayed frame, less the camera delay. This works at
 all gimbal pitch angles. Use it to find marked objects again on a later pass, so that you count each object one time.
 
-1. Click a marker on the live video. The bar shows the object number, a label box and **Done**.
-2. Enter a label of 16 characters or fewer.
+1. Click a marker ring or its centre on the live video. The bar shows the object number, a label box and **Done**.
+2. Enter a label of one line and 16 characters or fewer.
 3. Select **Done** when the object is complete. Done objects show green on the video and the map. Other objects
    show amber.
 
