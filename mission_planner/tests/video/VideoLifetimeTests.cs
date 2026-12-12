@@ -101,6 +101,11 @@ internal static partial class VideoLifetimeTests
             Run("geo ghosts at their own height, inside the image, linked on the ground", GeoGhostsOnGround);
             Run("geo marks on live video: oblique round trip, ring pick, labels and done", GeoLiveMarkersAndPick);
             Run("geo snapshots in a live player: freeze, marks, Space, save and clear on change", GeoSnapshotsInPlayer);
+            Run("task 1 report text, sum check and file name", Task1ReportRules);
+            Run("task 1 stage 1 sightings chain into herds at 15 m", Task1HerdChaining);
+            Run("task 1 survey of the SITL site deer: 12 deer in clusters of 4, 3, 2, 1, 1, 1", Task1SiteSurvey);
+            Run("task 1 in a live player: stage 1 clicks, herd pins, report save and clear", Task1SightingsInPlayer);
+            Run("task 1 card in the Video view sidebar without payloads", Task1PanelInVideoView);
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
             Run("depth far trunks at low and high altitude", DepthFarTrunks);
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);

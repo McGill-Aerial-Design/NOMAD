@@ -65,6 +65,7 @@ namespace NOMAD.MissionPlanner
             if (AirframeMouse(surface, button, position, true, false)) { return; }
             // A click on a live marker selects its object, and drops the pending click of an earlier press.
             if (GeoLiveMouse(surface, button, position)) { _clickTimer?.Stop(); _clickSurface = null; return; }
+            if (Task1Mouse(surface, button, position)) { _clickTimer?.Stop(); _clickSurface = null; return; }
             var frame = _displayedVideoFrame;
             if (!_showControls || button != MouseButton.Left || frame?.Fresh != true ||
                 !VideoGeometry.TryImagePoint(position, frame.Image.Size, surface.Viewport, out _)) { return; }
