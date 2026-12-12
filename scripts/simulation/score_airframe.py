@@ -120,14 +120,14 @@ def mask_scores(hidden, fractions):
     }
 
 
-def moving_near(run, sequence, truth, forward, ahead=5):
+def moving_near(captures, sequence, truth, forward, ahead=5):
     """True when the true camera turns faster than MOVING_DEG_S from the previous capture to `ahead` captures later.
-    Looking ahead counts the frames before a commanded slew starts (the plant delay) as moving, not as held."""
+    Looking ahead counts the frames before a commanded slew starts (the plant delay) as moving, not as held.
+    captures: oracle captures by sequence."""
     for other in (sequence - 1, sequence + ahead):
-        path = run / "frames" / f"capture_{other:08d}.json"
-        if not path.exists():
+        capture = captures.get(other)
+        if capture is None:
             continue
-        capture = json.loads(path.read_text())
         seconds = abs(truth["capture_sim_ns"] - capture["capture_sim_ns"]) / 1e9
         if seconds > 0 and angle(forward, truth_axes(capture["quaternion"])[0]) / seconds > MOVING_DEG_S:
             return True
@@ -232,13 +232,12 @@ def rotation_angle(a, b):
     return math.degrees(math.acos(max(-1.0, min(1.0, (np.trace(a.T @ b) - 1) / 2))))
 
 
-def body_rate(run, sequence, truth, step=2):
+def body_rate(captures, sequence, truth, step=2):
     """True body rotation rate (deg/s) over the captures around this one."""
     rates = []
     for other in (sequence - step, sequence + step):
-        path = run / "frames" / f"capture_{other:08d}.json"
-        if path.exists():
-            capture = json.loads(path.read_text())
+        capture = captures.get(other)
+        if capture is not None:
             seconds = abs(truth["capture_sim_ns"] - capture["capture_sim_ns"]) / 1e9
             if seconds > 0 and "body_quaternion" in capture:
                 angle = rotation_angle(matrix(truth["body_quaternion"]), matrix(capture["body_quaternion"]))
@@ -253,7 +252,7 @@ def bin_label(value, edges):
     return None
 
 
-def tilt_report(run, rows, label, stage):
+def tilt_report(run, rows, label, stage, captures):
     """Per body-rate, tilt and camera-pitch bin: refusals (blind frames), NOMAD's camera-in-body error, mask misses and
     airframe depth cells left visible, also for the same mask under the true pose. The shift compares NOMAD's
     camera-in-body pose with the true pose that many ms later, for accepted frames while the body turns faster than
@@ -264,11 +263,7 @@ def tilt_report(run, rows, label, stage):
     if not source.exists():
         return None
     mask = decode_mask(json.loads(source.read_text())["mask"])
-    captures = {}
-    for path in (run / "frames").glob("capture_*.json"):
-        capture = json.loads(path.read_text())
-        if "body_quaternion" in capture:
-            captures[capture["sequence"]] = capture
+    captures = {sequence: capture for sequence, capture in captures.items() if "body_quaternion" in capture}
     order = sorted(captures)
     times = np.array([captures[sequence]["capture_sim_ns"] / 1e9 for sequence in order])
     bins, ports, shifts = {}, [], {}
@@ -277,7 +272,7 @@ def tilt_report(run, rows, label, stage):
             continue
         truth = captures[row["capture_sequence"]]
         camera, earth, body = true_view(truth)
-        rate = body_rate(run, row["capture_sequence"], truth)
+        rate = body_rate(captures, row["capture_sequence"], truth)
         if rate is None:
             continue
         tilt = math.degrees(math.acos(max(-1.0, min(1.0, body[2, 2]))))
@@ -353,8 +348,12 @@ def score(run):
     rows = [json.loads(line) for line in (run / "airframe-frames.jsonl").read_text().splitlines() if line]
     stages = {}
     unmatched = 0
-    captures = [json.loads(path.read_text()) for path in (run / "frames").glob("capture_*.json")]
-    slow = slow_seconds([(c["capture_sim_ns"] / 1e9, c["raw_received_linux_ns"] / 1e9) for c in captures])
+    # Each capture file is read once: on the Windows drive through WSL, file reads were 90% of the scoring time.
+    captures = {}
+    for path in (run / "frames").glob("capture_*.json"):
+        capture = json.loads(path.read_text())
+        captures[capture["sequence"]] = capture
+    slow = slow_seconds([(c["capture_sim_ns"] / 1e9, c["raw_received_linux_ns"] / 1e9) for c in captures.values()])
     for row in rows:
         stage = stages.setdefault(
             row["stage"],
@@ -373,15 +372,10 @@ def score(run):
             },
         )
         stage["frames"] += 1
-        truth_path = (
-            run / "frames" / f"capture_{row['capture_sequence']:08d}.json"
-            if row.get("capture_sequence") is not None
-            else None
-        )
-        if truth_path is None or not truth_path.exists():
+        truth = captures.get(row.get("capture_sequence"))
+        if truth is None:
             unmatched += 1
             continue
-        truth = json.loads(truth_path.read_text())
         second = int(truth["capture_sim_ns"] / 1e9)
         if any(second - back in slow for back in range(SLOW_LOOKBACK_S + 1)):
             stage["sim_slow"] += 1
@@ -389,10 +383,12 @@ def score(run):
         forward, right = truth_axes(truth["quaternion"])
         if row["orientation"] is None:
             # Refusing while the camera turns is correct; refusing while it is still loses mask coverage.
-            stage["no_pose_moving" if moving_near(run, row["capture_sequence"], truth, forward) else "no_pose"] += 1
+            stage[
+                "no_pose_moving" if moving_near(captures, row["capture_sequence"], truth, forward) else "no_pose"
+            ] += 1
             continue
         nomad_forward, nomad_right = nomad_axes(*row["orientation"])
-        if moving_near(run, row["capture_sequence"], truth, forward):
+        if moving_near(captures, row["capture_sequence"], truth, forward):
             stage["pointing_moving"].append(angle(forward, nomad_forward))
             continue
         stage["pointing"].append(angle(forward, nomad_forward))
@@ -432,7 +428,7 @@ def score(run):
             },
         }
     for stage in ("tilt", "tilt-measured"):
-        tilt = tilt_report(run, rows, label, stage) if stage in stages else None
+        tilt = tilt_report(run, rows, label, stage, captures) if stage in stages else None
         if tilt is not None:
             report[stage] = tilt
     learned = run / "airframe-learned.json"
