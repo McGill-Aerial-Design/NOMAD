@@ -311,13 +311,16 @@ Before you start, calibrate the camera and measure the camera delay (see
 The hover label shows the ground speed, the turn rate, the ground height source and the gimbal pose source.
 A steady hover is less than 0.8 m/s and 5°/s, with a measured ground height. You can freeze in a poor hover.
 NOMAD then marks the snapshot "not a steady hover" and records the problems.
-NOMAD refuses a freeze without a calibrated camera or a current camera pose.
+The speed and the turn rate come from the telemetry at the freeze, not at the frame time.
+NOMAD refuses a freeze without a calibrated camera or a current camera pose. It also refuses a freeze when the
+camera is less than 1 m above the target height.
 
 The frozen frame shows these items:
 
 - Marks: your clicks, with their object numbers.
 - Ghosts: objects that you marked in other frames, in amber, with a 2 m ring for the GNSS error between frames.
-  A click on a ghost gives the new mark the number of that object. A click elsewhere adds a new object.
+  NOMAD shows only the ghosts inside the image. A click within 2 m of a ghost on the ground gives the new mark the
+  number of that object. A click elsewhere adds a new object.
 - Group circles: the smallest circle around each group. Green has no warning. Amber has a near-link warning.
 
 Objects 10 m apart or closer are in the same group, and the link chains through other objects.
@@ -336,11 +339,15 @@ A click on a raised surface with a target height of 0 reads too far from the poi
 For a 1 m surface at 25 m, the error is about 4%. A camera tilt adds error away from the image centre.
 
 At each freeze, NOMAD writes `snapshot_<n>.png` to a new folder in `NOMAD/geo-snapshots` under the host plugin
-data directory. **Save** writes `snapshot_<n>.json` beside it. The JSON has the camera pose, the target height,
-the hover quality, the marks and the groups. These are camera estimates, not a measured survey.
+data directory. **Save** writes `snapshot_<n>.json` beside it. The bar says "Saved" only after NOMAD writes the
+files. If the write fails, the bar shows the error and the snapshots stay unsaved. The JSON has the camera pose,
+the camera delay, the target height, the hover quality, the marks and the groups. These are camera estimates, not a
+measured survey.
 
 The snapshots belong to one video stream, aircraft, connection and profile. When one of them changes, NOMAD saves
-the unsaved snapshots and then removes them. Video stop and camera input changes do the same.
+the unsaved snapshots and then removes them. Video stop, video failure, camera input changes and a HOME or
+autopilot restart do the same. When Mission Planner closes, NOMAD saves unsaved snapshots and waits up to 3 s for
+the files.
 
 The Mission Planner Flight Data map shows each object as a blue pin and each group as a circle. The pins are read
 only. NOMAD removes them when you close the snapshots or Mission Planner.

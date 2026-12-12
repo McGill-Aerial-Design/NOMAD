@@ -180,10 +180,61 @@ internal static partial class VideoLifetimeTests
             "Unmeasured hover inputs were not reported: " + string.Join(", ", issues));
     }
 
+    // Ghosts at their own height, only inside the image, and linked by ground distance, not by ring pixels.
+    private static void GeoGhostsOnGround()
+    {
+        var epoch = new object();
+        const double latitude = 45, longitude = -75;
+        var set = new GeoSnapshotSet();
+        var a = set.Add(GeoCamera(epoch, latitude, longitude, -90, 0, 0), GeoImage, 1, DateTime.UtcNow, 0, "", new string[0]);
+        Check(set.Mark(a, GeoCalibration, GeoTruePixel(a.Camera, 0, 0, 5, 4)) == null, "Mark of object 1");
+
+        // Frame B: same place, ground 3 m higher below the camera. Object 1 stays at its own height, 28 m below.
+        var b = set.Add(GeoCamera(epoch, latitude, longitude, -90, 0, 0, 3), GeoImage, 2, DateTime.UtcNow, 0, "",
+            new string[0]);
+        var ghost = set.Ghosts(b, GeoCalibration).Single();
+        Check(GroundProjection.TryProject(GeoCalibration, GeoImage, b.Camera, 5, 4, 28, out var truth) &&
+            Distance(ghost.Pixel, truth) < .05, "The ghost did not project at its own height: " +
+            Distance(ghost.Pixel, truth) + " px from the object");
+
+        // Frame C: 100 m east. Object 1 is far outside the image: no ghost.
+        GeoAt(latitude, longitude, 0, 100, out double eastLatitude, out double eastLongitude);
+        var c = set.Add(GeoCamera(epoch, eastLatitude, eastLongitude, -90, 0, 0), GeoImage, 3, DateTime.UtcNow, 0, "",
+            new string[0]);
+        Check(set.Ghosts(c, GeoCalibration).Count == 0, "A ghost outside the image was shown");
+
+        // Object 2 marked 20 m north at nadir; frame D looks at it from the origin at 35° down.
+        GeoAt(latitude, longitude, 20, 0, out double northLatitude, out double northLongitude);
+        var e = set.Add(GeoCamera(epoch, northLatitude, northLongitude, -90, 0, 0), GeoImage, 4, DateTime.UtcNow, 0, "",
+            new string[0]);
+        Check(set.Mark(e, GeoCalibration, GeoTruePixel(e.Camera, 20, 0, 30, 2)) == null, "Mark of object 2");
+        var d = set.Add(GeoCamera(epoch, latitude, longitude, -35, 0, 0), GeoImage, 5, DateTime.UtcNow, 0, "",
+            new string[0]);
+        var ring = set.Ghosts(d, GeoCalibration).Single(item => item.Number == 2);
+        double ringPixels = ring.Ring.Max(point => Distance(point, ring.Pixel));
+        // A point 2.8 m from the object on the ground but nearer than the ring in pixels (the far side of an
+        // oblique ring is short).
+        PointF far = PointF.Empty;
+        for (double angle = 0; angle < 360 && far.IsEmpty; angle += 15)
+        {
+            double north = ring.North + 2.8 * Math.Cos(angle * Math.PI / 180);
+            double east = ring.East + 2.8 * Math.Sin(angle * Math.PI / 180);
+            if (GroundProjection.TryProject(GeoCalibration, GeoImage, d.Camera, north, east, 25, out var pixel) &&
+                Distance(pixel, ring.Pixel) < ringPixels) { far = pixel; }
+        }
+        Check(!far.IsEmpty, "No test point is 2.8 m away and inside the ring in pixels");
+        Check(set.Mark(d, GeoCalibration, far) == null && d.Marks.Single().Number == 3 && !d.Marks[0].Linked,
+            "A click 2.8 m from a ghost on the ground linked to it");
+        Check(GroundProjection.TryProject(GeoCalibration, GeoImage, d.Camera, ring.North + 1, ring.East, 25,
+            out var near) && set.Mark(d, GeoCalibration, near) == null && d.Marks[1].Number == 2 && d.Marks[1].Linked,
+            "A click 1 m from a ghost on the ground did not link to it");
+    }
+
     // A live player: freeze, mark by mouse and by call, Space, save, then a profile change clears and saves.
     private static void GeoSnapshotsInPlayer()
     {
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-Geo-" + Guid.NewGuid().ToString("N"));
+        string lastFolder = null;
         try
         {
             using (var peer = new TrackingPeer())
@@ -214,6 +265,14 @@ internal static partial class VideoLifetimeTests
                     PlayerVisionFrame(player, pipeline, Color.Black);
                     player.VideoControls.GeoTargetHeight.Text = "high";
                     Check(player.FreezeGeoSnapshot() == "Enter a target height from -5 to 50 m.", "A bad height was used");
+                    // 40 m above HOME level ground: a 45 m target height is above the camera.
+                    peer.MotionPosition(45, 0, 140, 100); peer.Pump(20);
+                    PlayerVisionFrame(player, pipeline, Color.Black);
+                    player.VideoControls.GeoTargetHeight.Text = "45";
+                    Check(player.FreezeGeoSnapshot() == "The camera must be at least 1 m above the target height." &&
+                        player.GeoSnapshots.Snapshots.Count == 0, "A target height above the camera was used");
+                    peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
+                    PlayerVisionFrame(player, pipeline, Color.Black);
                     player.VideoControls.GeoTargetHeight.Text = "0";
                     Check(player.FreezeGeoSnapshot() == null && player.GeoShown?.Number == 1 &&
                         player.GeoShown.Camera.PitchDegrees < -40, "The first freeze failed: " +
@@ -226,6 +285,11 @@ internal static partial class VideoLifetimeTests
                     var area = VideoGeometry.ImageRectangle(player.GeoShown.Image, surface.Viewport);
                     Point View(float x, float y) => new Point((int)Math.Round(area.X + x * area.Width / 100),
                         (int)Math.Round(area.Y + y * area.Height / 80));
+                    // The pick distance is 16 view pixels: a right click 30 view pixels away keeps the mark.
+                    Check(area.Width > 200, "The test view is too small: " + area.Width);
+                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Right,
+                        View(70 + 30f * 100 / area.Width, 40), 1);
+                    Check(player.GeoShown.Marks.Count == 2, "A right click 30 view pixels from a mark removed it");
                     player.SelectionDown(surface, System.Windows.Input.MouseButton.Right, View(70, 40), 1);
                     Check(player.GeoShown.Marks.Count == 1, "A right click did not remove the mark");
                     player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(50, 20), 1);
@@ -254,8 +318,10 @@ internal static partial class VideoLifetimeTests
                         System.Windows.Input.Key.Space) { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
                     Check(player.GeoSnapshots.Snapshots.Count == 2 && player.GeoShown.Number == 2 &&
                         player.GeoSnapshots.Snapshots[0].Marks.Count == 2, "Space did not freeze a second frame");
-                    Check(player.ExportGeo() == null, "Save refused");
+                    Check(player.ExportGeo() == null && player.VideoControls.GeoHint.Text.StartsWith("Saving in "),
+                        "Save refused, or it said saved before the write: " + player.VideoControls.GeoHint.Text);
                     WaitUi(player.GeoWrites, "geo snapshot files");
+                    WaitUi(() => player.VideoControls.GeoHint.Text.StartsWith("Saved in "), "the saved hint");
                     string folder = player.GeoFolder;
                     foreach (string name in new[] { "snapshot_1.png", "snapshot_1.json", "snapshot_2.png",
                         "snapshot_2.json" })
@@ -265,21 +331,77 @@ internal static partial class VideoLifetimeTests
                         Math.Abs((double)json["Pose"]["LatitudeDeg"] - 45) < 1e-6 &&
                         (string)json["Pose"]["GroundSource"] != null && json["Groups"]["Groups"] != null,
                         "The snapshot JSON lacks its pose, marks or groups");
+                    // A failed save says so, keeps the earlier file and stays unsaved (the clear below saves it).
+                    string second = Path.Combine(folder, "snapshot_2.json");
+                    Check(player.AddGeoMark(new PointF(50, 60)) == null, "A mark on frame 2 was refused");
+                    File.SetAttributes(second, FileAttributes.ReadOnly);
+                    try
+                    {
+                        Check(player.ExportGeo() == null, "The second save was refused");
+                        WaitUi(() => player.VideoControls.GeoHint.Text.Contains("could not be saved"),
+                            "the failed save hint");
+                    }
+                    finally { File.SetAttributes(second, FileAttributes.Normal); }
+                    Check(((JArray)JObject.Parse(File.ReadAllText(second))["Marks"]).Count == 0 &&
+                        !File.Exists(second + ".tmp"), "A failed save changed the earlier file or left a temporary file");
                     // A new mark after Save, then a profile change: the snapshots are saved and cleared.
                     player.ShowGeoLive();
                     Check(player.AddGeoMark(new PointF(50, 50)) == "Freeze a frame first.", "A live frame took a mark");
                     peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
                     PlayerVisionFrame(player, pipeline, Color.Black);
+                    // A click on the live video, then a freeze before the click selects: nothing is selected.
+                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(50, 40), 1);
+                    player.SelectionUp(surface, System.Windows.Input.MouseButton.Left, View(50, 40));
                     Check(player.FreezeGeoSnapshot() == null, "The third freeze failed");
+                    typeof(EmbeddedVideoPlayer).GetMethod("SelectPendingClick", System.Reflection.BindingFlags.Instance |
+                        System.Reflection.BindingFlags.NonPublic).Invoke(player, null);
+                    Check(!player.SelectedRegion.HasValue && player.SubmittedTrackingCommands == 0,
+                        "A click before the freeze selected a target behind the frozen frame");
                     OutputController.UpdateSettings(peer.Config);
                     Tick(player);
                     Check(player.GeoSnapshots.Snapshots.Count == 0 && player.GeoShown == null &&
                         player.GeoPins.Count == 0 && player.TrackingStatus.Contains("profile changed"),
                         "A profile change did not clear the geo snapshots: " + player.TrackingStatus);
                     WaitUi(player.GeoWrites, "geo snapshot files after the clear");
-                    Check(File.Exists(Path.Combine(folder, "snapshot_3.json")),
-                        "The clear did not save the unsaved snapshot");
+                    Check(File.Exists(Path.Combine(folder, "snapshot_3.json")) &&
+                        ((JArray)JObject.Parse(File.ReadAllText(second))["Marks"]).Count == 1,
+                        "The clear did not save the unsaved snapshots");
+
+                    // A HOME change between two freezes starts a new set. The profile change dropped the gimbal
+                    // command: send it again and let it settle.
+                    command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
+                        GimbalController.ManualRevision, () => true);
+                    peer.Until(() => command.IsCompleted, "geo frame pose again");
+                    Check(command.Result.Submitted, "No pose after the profile change");
+                    peer.Pump(3100); peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
+                    PlayerVisionFrame(player, pipeline, Color.Black);
+                    string before = player.FreezeGeoSnapshot();
+                    Check(before == null, "The freeze before the HOME change failed: " + before);
+                    peer.MotionPosition(45, 0, 200, 101); peer.Pump(20);
+                    PlayerVisionFrame(player, pipeline, Color.Black);
+                    Check(player.FreezeGeoSnapshot() == null && player.GeoSnapshots.Snapshots.Count == 1 &&
+                        player.TrackingStatus.Contains("HOME"), "A HOME change did not start a new set: " +
+                        player.TrackingStatus + " / " + player.DisplayedVideoFrame.Motion?.CameraGap);
+                    string homeFolder = player.GeoFolder;
+
+                    // The stream ends by itself: the snapshots are saved and cleared.
+                    pipeline.Frames.CompleteAdding();
+                    WaitUi(() => { Tick(player); return player.GeoSnapshots.Snapshots.Count == 0; }, "the stream end");
+                    WaitUi(player.GeoWrites, "geo snapshot files after the stream end");
+                    WaitUi(() => player.VideoControls.GeoHint.Text.StartsWith(
+                        "Geo snapshots cleared: the video stopped. Saved in "), "the stream end hint");
+                    Check(player.GeoPins.Count == 0, "The stream end left map pins");
+                    Check(File.Exists(Path.Combine(homeFolder, "snapshot_1.json")), "The stream end did not save");
+
+                    // After a restart, a snapshot open when the player closes is saved before it goes.
+                    pipeline = new FakeVideoPipeline();
+                    player.StartStream(); Wait(pipeline.ReadEntered, "geo source after the restart");
+                    peer.MotionPosition(45, 0, 200, 101); peer.Pump(20);
+                    PlayerVisionFrame(player, pipeline, Color.Black);
+                    Check(player.FreezeGeoSnapshot() == null, "The freeze after the restart failed");
+                    lastFolder = player.GeoFolder;
                 }
+                Check(File.Exists(Path.Combine(lastFolder, "snapshot_1.json")), "Shutdown did not save the snapshot");
             }
         }
         finally { if (Directory.Exists(directory)) { Directory.Delete(directory, true); } }

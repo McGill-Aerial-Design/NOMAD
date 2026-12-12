@@ -17,13 +17,15 @@ namespace NOMAD.MissionPlanner
         internal double East { get; }
         internal double Latitude { get; }
         internal double Longitude { get; }
+        // Height of the marked point: HOME altitude plus ground height plus target height.
+        internal double AltitudeMslMeters { get; }
         // The click was on the ghost of an earlier mark, so it took that mark's number.
         internal bool Linked { get; }
         internal GeoMark(int number, PointF pixel, double north, double east, double latitude, double longitude,
-            bool linked)
+            double altitudeMsl, bool linked)
         {
             Number = number; Pixel = pixel; North = north; East = east; Latitude = latitude; Longitude = longitude;
-            Linked = linked;
+            AltitudeMslMeters = altitudeMsl; Linked = linked;
         }
     }
 
@@ -40,6 +42,8 @@ namespace NOMAD.MissionPlanner
         // The hover indicator at the freeze, and its problems (empty in a steady hover).
         internal string Hover { get; }
         internal IReadOnlyList<string> HoverIssues { get; }
+        // The camera delay that the frame pose used.
+        internal int CameraDelayMs { get; set; }
         internal List<GeoMark> Marks { get; } = new List<GeoMark>();
         internal GeoSnapshot(int number, GroundCameraEstimate camera, Size image, long sequence, DateTime receivedUtc,
             double targetHeight, string hover, IReadOnlyList<string> hoverIssues)
@@ -58,9 +62,14 @@ namespace NOMAD.MissionPlanner
     {
         internal int Number { get; }
         internal PointF Pixel { get; }
-        // The ring of GeoSnapshotSet.RingMeters around it, in pixels of this frame.
+        // Metres north and east of this frame's camera.
+        internal double North { get; }
+        internal double East { get; }
+        // The ring of GeoSnapshotSet.RingMeters around it, in pixels of this frame; empty when part of it does not
+        // project.
         internal PointF[] Ring { get; }
-        internal GeoGhost(int number, PointF pixel, PointF[] ring) { Number = number; Pixel = pixel; Ring = ring; }
+        internal GeoGhost(int number, PointF pixel, double north, double east, PointF[] ring)
+        { Number = number; Pixel = pixel; North = north; East = east; Ring = ring; }
     }
 
     // One marked object: its position from the frame where its mark is nearest the image centre.
@@ -79,9 +88,10 @@ namespace NOMAD.MissionPlanner
     // Frozen frames and their marks, and the groups of the marked objects. No UI: the player owns one.
     internal sealed class GeoSnapshotSet
     {
-        // GNSS position error between frames: the ring drawn around each ghost.
+        // GNSS position error between frames: the ring drawn around each ghost. A click on the ground this close
+        // to a ghost links to it.
         internal const double RingMeters = 2;
-        // A click this close to a mark, or to a ghost (or inside its ring), uses it.
+        // A click this close to a mark uses it. The player gives this distance in view pixels.
         internal const float PickPixels = 16;
         // A steady hover for a frozen frame: below this ground speed and turn rate.
         internal const double SteadySpeedMetersPerSecond = .8, SteadyRateDegreesPerSecond = 5;
@@ -99,32 +109,35 @@ namespace NOMAD.MissionPlanner
             return snapshot;
         }
 
-        // Adds a mark at a pixel; returns null, or why not. A click on a ghost links the mark to that object.
-        internal string Mark(GeoSnapshot snapshot, VideoInputProfile calibration, PointF pixel)
+        // Adds a mark at a pixel; returns null, or why not. A click within RingMeters of a ghost on the ground links
+        // the mark to that object. pick: the mark distance in image pixels.
+        internal string Mark(GeoSnapshot snapshot, VideoInputProfile calibration, PointF pixel, float pick = PickPixels)
         {
-            if (snapshot.Marks.Any(mark => Distance(mark.Pixel, pixel) < PickPixels))
+            if (snapshot.Marks.Any(mark => Distance(mark.Pixel, pixel) < pick))
             { return "A mark is already there. Right-click a mark to remove it."; }
             if (!GroundProjection.TryProjectLocal(calibration, snapshot.Image, pixel, snapshot.Camera,
                 snapshot.TargetHeightMeters, out double north, out double east, out var anchor))
             { return "This point does not meet the ground plane. Click nearer the image centre."; }
-            var ghost = Ghosts(snapshot, calibration)
-                .Where(item => Distance(item.Pixel, pixel) <= Math.Max(PickPixels, RingPixels(item)))
-                .OrderBy(item => Distance(item.Pixel, pixel)).FirstOrDefault();
+            double Ground(GeoGhost item) => Math.Sqrt((item.North - north) * (item.North - north) +
+                (item.East - east) * (item.East - east));
+            var ghost = Ghosts(snapshot, calibration).Where(item => Ground(item) <= RingMeters).OrderBy(Ground)
+                .FirstOrDefault();
             int number = ghost?.Number ?? _nextNumber++;
             snapshot.Marks.Add(new GeoMark(number, pixel, north, east, anchor.Latitude, anchor.Longitude,
-                ghost != null));
+                anchor.AltitudeMslMeters, ghost != null));
             return null;
         }
 
-        // Removes the mark nearest the pixel, within PickPixels; false when there is none.
-        internal bool Unmark(GeoSnapshot snapshot, PointF pixel)
+        // Removes the mark nearest the pixel, within pick image pixels; false when there is none.
+        internal bool Unmark(GeoSnapshot snapshot, PointF pixel, float pick = PickPixels)
         {
-            var mark = snapshot.Marks.Where(item => Distance(item.Pixel, pixel) < PickPixels)
+            var mark = snapshot.Marks.Where(item => Distance(item.Pixel, pixel) < pick)
                 .OrderBy(item => Distance(item.Pixel, pixel)).FirstOrDefault();
             return mark != null && snapshot.Marks.Remove(mark);
         }
 
-        // Objects marked in other frames but not in this one, where this frame sees them.
+        // Objects marked in other frames but not in this one, inside this frame's image. Each projects at its own
+        // height: the camera altitude less the altitude of its mark.
         internal IReadOnlyList<GeoGhost> Ghosts(GeoSnapshot snapshot, VideoInputProfile calibration)
         {
             var ghosts = new List<GeoGhost>();
@@ -133,9 +146,12 @@ namespace NOMAD.MissionPlanner
                 if (snapshot.Marks.Any(mark => mark.Number == entity.Number)) { continue; }
                 GeoMath.Offset(snapshot.Camera.Latitude, snapshot.Camera.Longitude, entity.Mark.Latitude,
                     entity.Mark.Longitude, out double north, out double east);
-                if (!GroundProjection.TryProject(calibration, snapshot.Image, snapshot.Camera, north, east,
-                    snapshot.HeightAboveTargetMeters, out var pixel)) { continue; }
-                ghosts.Add(new GeoGhost(entity.Number, pixel, Circle(snapshot, calibration, north, east, RingMeters)));
+                double down = snapshot.Camera.AltitudeMslMeters - entity.Mark.AltitudeMslMeters;
+                if (!(down >= 1) || !GroundProjection.TryProject(calibration, snapshot.Image, snapshot.Camera, north,
+                    east, down, out var pixel) || pixel.X < 0 || pixel.Y < 0 || pixel.X > snapshot.Image.Width ||
+                    pixel.Y > snapshot.Image.Height) { continue; }
+                ghosts.Add(new GeoGhost(entity.Number, pixel, north, east,
+                    Circle(snapshot, calibration, north, east, RingMeters, down)));
             }
             return ghosts;
         }
@@ -160,7 +176,8 @@ namespace NOMAD.MissionPlanner
         // The groups of the objects (GeoCluster: linked within 10 m). A near pair from two frames says so.
         internal GeoClusterReport Groups(IReadOnlyList<GeoEntity> entities) =>
             GeoCluster.Analyze(entities.Select(entity => entity.Position).ToArray(), GeoCluster.DefaultRadiusMeters,
-                entities.Select(entity => entity.Snapshot.Number).ToArray());
+                entities.Select(entity => entity.Snapshot.Number).ToArray(),
+                entities.Select(entity => entity.Number).ToArray());
 
         // A group circle in the pixels of a snapshot.
         internal PointF[] GroupCircle(GeoSnapshot snapshot, VideoInputProfile calibration, GeoGroup group)
@@ -168,7 +185,8 @@ namespace NOMAD.MissionPlanner
             var origin = _snapshots[0].Camera;
             GeoMath.Offset(origin.Latitude, origin.Longitude, snapshot.Camera.Latitude, snapshot.Camera.Longitude,
                 out double north, out double east);
-            return Circle(snapshot, calibration, group.North - north, group.East - east, group.RadiusMeters);
+            return Circle(snapshot, calibration, group.North - north, group.East - east, group.RadiusMeters,
+                snapshot.HeightAboveTargetMeters);
         }
 
         // A point for each object and a circle around each group of two or more, for the Flight Data map.
@@ -212,24 +230,21 @@ namespace NOMAD.MissionPlanner
                 (GeoMath.Finite(rate) ? Text(rate) : "?") + "°/s; ground: " + ground + "; mount: " + mount;
         }
 
-        // The outline of a ground circle (around a point north and east of the camera) in the pixels of a snapshot.
-        // Points that do not project are left out.
+        // The outline of a ground circle (around a point north and east of the camera, down metres below it) in the
+        // pixels of a snapshot; empty when a point of it does not project, so no outline closes across a gap.
         private static PointF[] Circle(GeoSnapshot snapshot, VideoInputProfile calibration, double north, double east,
-            double radius)
+            double radius, double down)
         {
-            var points = new List<PointF>();
-            for (int step = 0; step < 48; step++)
+            var points = new PointF[48];
+            for (int step = 0; step < points.Length; step++)
             {
                 double angle = step * 7.5 * Radians;
-                if (GroundProjection.TryProject(calibration, snapshot.Image, snapshot.Camera,
-                    north + radius * Math.Cos(angle), east + radius * Math.Sin(angle), snapshot.HeightAboveTargetMeters,
-                    out var pixel)) { points.Add(pixel); }
+                if (!GroundProjection.TryProject(calibration, snapshot.Image, snapshot.Camera,
+                    north + radius * Math.Cos(angle), east + radius * Math.Sin(angle), down, out points[step]))
+                { return Array.Empty<PointF>(); }
             }
-            return points.ToArray();
+            return points;
         }
-
-        private static float RingPixels(GeoGhost ghost) =>
-            ghost.Ring.Length == 0 ? 0 : ghost.Ring.Max(point => Distance(point, ghost.Pixel));
 
         private static float CentreDistance(GeoSnapshot snapshot, GeoMark mark) =>
             Distance(mark.Pixel, new PointF(snapshot.Image.Width / 2f, snapshot.Image.Height / 2f));

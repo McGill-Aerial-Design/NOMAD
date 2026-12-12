@@ -121,8 +121,9 @@ namespace NOMAD.MissionPlanner
         {
             if (_flightFollow?.Active == true) { ShowFlyFollowSelectionHint(); return false; }
             var frame = _displayedVideoFrame;
-            return _showControls && _dragSurface == null && frame?.Fresh == true && frame.Generation == _dragGeneration &&
-                frame.Image.Size == _dragImageSize && surface.Viewport == _dragViewport;
+            // A frozen geo snapshot covers the live frame: a pending click or drag on it selects nothing.
+            return _showControls && _geoShown == null && _dragSurface == null && frame?.Fresh == true &&
+                frame.Generation == _dragGeneration && frame.Image.Size == _dragImageSize && surface.Viewport == _dragViewport;
         }
 
         // The latest fresh tracker result for the displayed frame and current selection, if verified.

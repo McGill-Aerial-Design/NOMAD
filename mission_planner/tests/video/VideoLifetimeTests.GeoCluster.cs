@@ -38,6 +38,13 @@ internal static partial class VideoLifetimeTests
             Check(GeoCluster.Analyze(Line(0, distance)).Warnings.Count == 0,
                 "A pair " + distance + " m apart is outside the 9-11 m warning band");
         }
+        // Labels: the warning names the object numbers, not the input positions.
+        var labelled = GeoCluster.Analyze(Line(0, 30, 39.5), 10, null, new[] { 1, 3, 4 });
+        Check(labelled.Warnings.Single().StartsWith("Points 3 and 4 are 9.50 m apart"),
+            "A near-link warning did not name the object numbers: " + labelled.Warnings.Single());
+        Check(Throws(() => GeoCluster.Analyze(Line(0, 5), 10, new[] { 1 })) &&
+            Throws(() => GeoCluster.Analyze(Line(0, 5), 10, null, new[] { 1, 2, 3 })),
+            "A frame or label list of the wrong length was accepted");
         var frames = GeoCluster.Analyze(Line(0, 9.6, 40), 10, new[] { 1, 2, 2 });
         Check(frames.Warnings.Single().Contains("(linked, from different frames)") && frames.Connected[0].Warned &&
             !frames.Connected[1].Warned, "A near pair from two frames was not named: " + frames.Warnings.Single());

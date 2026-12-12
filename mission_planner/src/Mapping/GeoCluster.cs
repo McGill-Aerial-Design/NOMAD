@@ -50,11 +50,14 @@ namespace NOMAD.MissionPlanner
         internal const double NearLinkMeters = 1;
 
         // frames: optional frame number of each point, so that a near pair from two frames says so (its distance
-        // carries the GNSS position and heading error of both frames).
+        // carries the GNSS position and heading error of both frames). labels: optional number of each point in the
+        // warnings; else its index + 1.
         internal static GeoClusterReport Analyze(IReadOnlyList<LocalPoint> points,
-            double radius = DefaultRadiusMeters, IReadOnlyList<int> frames = null)
+            double radius = DefaultRadiusMeters, IReadOnlyList<int> frames = null, IReadOnlyList<int> labels = null)
         {
             var connected = ConnectedGroups(points, radius);
+            if ((frames != null && frames.Count != points.Count) || (labels != null && labels.Count != points.Count))
+            { throw new ArgumentException("Each point needs one frame number and one label."); }
             var group = new int[points.Count];
             for (int index = 0; index < connected.Count; index++)
             { foreach (int member in connected[index].Members) { group[member] = index; } }
@@ -68,7 +71,8 @@ namespace NOMAD.MissionPlanner
                     if (Math.Abs(distance - radius) > NearLinkMeters) { continue; }
                     warned[group[first]] = warned[group[second]] = true;
                     bool apart = frames != null && frames[first] != frames[second];
-                    warnings.Add("Points " + (first + 1) + " and " + (second + 1) + " are " + Text(distance, "0.00") +
+                    warnings.Add("Points " + (labels?[first] ?? first + 1) + " and " + (labels?[second] ?? second + 1) +
+                        " are " + Text(distance, "0.00") +
                         " m apart (" + (distance <= radius + ToleranceMeters ? "linked" : "not linked") +
                         (apart ? ", from different frames" : "") + "): within " + Text(NearLinkMeters, "0") +
                         " m of the " + Text(radius, "0.##") + " m link.");

@@ -29,6 +29,13 @@ namespace NOMAD.MissionPlanner
         private GeoSnapshot _geoShown;
         private Media.ImageSource _geoPixels;
         private long _geoVideoGeneration, _geoAircraftGeneration;
+        // HOME and autopilot boot of the first freeze (the pose epoch).
+        private object _geoEpoch;
+        // Bumped at each change of marks or snapshots: a finished save clears _geoUnsaved only for its own revision.
+        private int _geoRevision;
+        // The live hover indicator, made on the UI timer (not while the view renders).
+        private string _geoHover;
+        private bool _geoHoverSteady;
         private string _geoFolder;
         private IReadOnlyList<GeoEntity> _geoEntities = Array.Empty<GeoEntity>();
         private GeoClusterReport _geoReport;
@@ -83,17 +90,26 @@ namespace NOMAD.MissionPlanner
             var camera = frame.Motion?.IsCurrent == true ? frame.Motion.Camera : null;
             if (camera == null)
             { return "No camera pose for this frame: " + (frame.Motion?.CameraGap ?? "no aircraft telemetry") + "."; }
+            double above = camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters - camera.GroundHeightAboveHomeMeters -
+                target;
+            if (!(above >= 1)) { return "The camera must be at least 1 m above the target height."; }
+            if (_geo.Snapshots.Count > 0 && !ReferenceEquals(_geoEpoch, camera.Epoch))
+            { ClearGeo("Geo snapshots cleared: HOME or the autopilot changed."); }
+            // ponytail: speed and turn rate at the freeze, not at the frame time; position packets come up to 1 s
+            // apart, more than the camera delay. Interpolate in VideoMotionHistory if the indicator must be exact.
             HoverMotion(out double speed, out double rate);
             string hover = GeoSnapshotSet.Hover(speed, rate, camera, null, out var issues);
             if (_geo.Snapshots.Count == 0)
             {
                 _geoVideoGeneration = frame.Generation;
                 _geoAircraftGeneration = OutputController.Generation;
+                _geoEpoch = camera.Epoch;
                 string parent = GeoDirectory ?? Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "geo-snapshots");
                 _geoFolder = Path.Combine(parent, "geo_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss",
                     CultureInfo.InvariantCulture) + "_" + Guid.NewGuid().ToString("N").Substring(0, 8));
             }
             var snapshot = _geo.Add(camera, frame.Image.Size, frame.Sequence, frame.ReceivedUtc, target, hover, issues);
+            snapshot.CameraDelayMs = _input.CameraDelayEstimateMs;
             _geoShown = snapshot;
             _geoPixels = FrozenPixels(frame.Image);
             var retained = frame.Retain();
@@ -115,55 +131,80 @@ namespace NOMAD.MissionPlanner
             _surface.InvalidateVisual();
         }
 
-        // Adds a mark on the frozen frame at an image pixel; returns null, or why not.
-        internal string AddGeoMark(PointF pixel)
+        // Adds a mark on the frozen frame at an image pixel; returns null, or why not. pick: image pixels.
+        internal string AddGeoMark(PointF pixel, float pick = GeoSnapshotSet.PickPixels)
         {
             ValidateUiThread();
             CheckGeoBinding();
             if (_geoShown == null) { return "Freeze a frame first."; }
-            string refusal = _geo.Mark(_geoShown, _input, pixel);
+            string refusal = _geo.Mark(_geoShown, _input, pixel, pick);
             if (refusal == null) { _geoUnsaved = true; RefreshGeo(); }
             return refusal;
         }
 
-        internal bool RemoveGeoMark(PointF pixel)
+        internal bool RemoveGeoMark(PointF pixel, float pick = GeoSnapshotSet.PickPixels)
         {
             ValidateUiThread();
-            if (_geoShown == null || !_geo.Unmark(_geoShown, pixel)) { return false; }
+            CheckGeoBinding();
+            if (_geoShown == null || !_geo.Unmark(_geoShown, pixel, pick)) { return false; }
             _geoUnsaved = true;
             RefreshGeo();
             return true;
         }
 
-        // Writes the JSON of every snapshot (its pose, marks and the groups); returns null, or why not.
-        internal string ExportGeo()
+        // Queues the JSON of every snapshot (its pose, marks and the groups); returns null, or why not. The hint
+        // says "saved" only after the files are written. cleared: the reason the snapshots are cleared, for the hint.
+        internal string ExportGeo(string cleared = null)
         {
             ValidateUiThread();
             if (_geo.Snapshots.Count == 0) { return "No geo snapshot to save."; }
             string folder = _geoFolder;
+            var set = _geo;
+            int revision = _geoRevision;
             var files = _geo.Snapshots.Select(snapshot => Tuple.Create(
                 Path.Combine(folder, "snapshot_" + snapshot.Number + ".json"),
                 JsonConvert.SerializeObject(GeoMetadata(snapshot), Formatting.Indented))).ToArray();
             QueueGeoWrite(() =>
             {
                 Directory.CreateDirectory(folder);
-                foreach (var file in files) { File.WriteAllText(file.Item1, file.Item2); }
+                foreach (var file in files) { WriteReplacing(file.Item1, file.Item2); }
+            }, failure =>
+            {
+                bool current = ReferenceEquals(set, _geo);
+                if (failure == null && current && revision == _geoRevision) { _geoUnsaved = false; }
+                if (!current && cleared == null) { return; }
+                UpdateGeoHint((cleared == null ? "" : cleared + " ") + (failure == null ? "Saved in " + folder + "." :
+                    "They could not be saved in " + folder + ": " + failure.Message));
             });
-            _geoUnsaved = false;
-            UpdateGeoHint("Geo snapshots saved to " + _geoFolder);
+            UpdateGeoHint((cleared == null ? "" : cleared + " ") + "Saving in " + folder + ".");
             return null;
+        }
+
+        // A whole new file or the old one: a write that fails leaves an earlier save as it was.
+        private static void WriteReplacing(string path, string text)
+        {
+            string temporary = path + ".tmp";
+            try
+            {
+                File.WriteAllText(temporary, text);
+                if (File.Exists(path)) { File.Replace(temporary, path, null); }
+                else { File.Move(temporary, path); }
+            }
+            finally { if (File.Exists(temporary)) { File.Delete(temporary); } }
         }
 
         // Saves unsaved snapshots, then removes them all, their map pins and the frozen frame.
         private void ClearGeo(string reason)
         {
             if (_geo.Snapshots.Count == 0) { return; }
-            string folder = _geoFolder;
-            if (_geoUnsaved) { ExportGeo(); }
+            bool save = _geoUnsaved;
+            if (save) { ExportGeo(reason); }
             _geo = new GeoSnapshotSet();
-            _geoShown = null; _geoPixels = null; _geoFolder = null; _geoUnsaved = false;
+            _geoShown = null; _geoPixels = null; _geoFolder = null; _geoUnsaved = false; _geoRevision++;
             RefreshGeo();
-            if (reason != null) { UpdateGeoHint(reason + " Saved in " + folder); SetTrackingStatus(reason); }
+            if (reason == null) { return; }
+            if (!save) { UpdateGeoHint(reason); }
+            SetTrackingStatus(reason);
         }
 
         // Snapshots belong to the video stream, aircraft and profile of the first freeze.
@@ -179,6 +220,7 @@ namespace NOMAD.MissionPlanner
         // After a change of marks or snapshots: groups, hint, map pins and the view.
         private void RefreshGeo()
         {
+            _geoRevision++;
             _geoEntities = _geo.Entities();
             _geoReport = _geoEntities.Count == 0 ? null : _geo.Groups(_geoEntities);
             GeoPins = _geoReport == null ? Array.Empty<MapPin>() : _geo.MapPins(_geoEntities, _geoReport);
@@ -249,19 +291,32 @@ namespace NOMAD.MissionPlanner
             return age >= 0 && age <= seconds ? packet : null;
         }
 
-        private void QueueGeoWrite(Action write)
+        // done runs on the UI thread after the write, with its error or null.
+        private void QueueGeoWrite(Action write, Action<Exception> done = null)
         {
             var next = _geoWrites.ContinueWith(previous => write(), CancellationToken.None,
                 TaskContinuationOptions.None, TaskScheduler.Default);
             _geoWrites = next;
-            next.ContinueWith(failed =>
+            next.ContinueWith(finished =>
             {
-                Log.Error("Geo snapshot files could not be saved: " + failed.Exception?.GetBaseException().Message);
+                var failure = finished.Exception?.GetBaseException();
+                if (failure != null) { Log.Error("Geo snapshot files could not be saved: " + failure.Message); }
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    if (!IsDisposed) { SetTrackingStatus("Geo snapshot files could not be saved; check the output folder"); }
+                    if (IsDisposed) { return; }
+                    if (failure != null)
+                    { SetTrackingStatus("Geo snapshot files could not be saved; check the output folder"); }
+                    done?.Invoke(failure);
                 }));
-            }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
+
+        // At shutdown: saves unsaved snapshots and waits up to 3 s for the files.
+        private void FlushGeo()
+        {
+            ClearGeo(null);
+            try { _geoWrites.Wait(3000); }
+            catch (AggregateException) { }
         }
 
         private object GeoMetadata(GeoSnapshot snapshot)
@@ -278,7 +333,7 @@ namespace NOMAD.MissionPlanner
                 SchemaVersion = 1, SavedUtc = DateTime.UtcNow, InputName = _input.Name, Snapshot = snapshot.Number,
                 FrameSequence = snapshot.Sequence, FrameReceivedUtc = snapshot.ReceivedUtc,
                 Width = snapshot.Image.Width, Height = snapshot.Image.Height,
-                HorizontalFovDeg = _input.HorizontalFovDeg, CameraDelayMs = _input.CameraDelayEstimateMs,
+                HorizontalFovDeg = _input.HorizontalFovDeg, snapshot.CameraDelayMs,
                 snapshot.TargetHeightMeters,
                 Pose = new
                 {
@@ -327,8 +382,11 @@ namespace NOMAD.MissionPlanner
             if (shown == null) { return false; }
             surface.Focus();
             if (!VideoGeometry.TryImagePoint(position, shown.Image, surface.Viewport, out var pixel)) { return true; }
-            if (button == MouseButton.Left) { ShowGeoResult(AddGeoMark(pixel)); }
-            else if (button == MouseButton.Right) { RemoveGeoMark(pixel); }
+            // The pick distance is in view pixels, whatever the image size.
+            var area = VideoGeometry.ImageRectangle(shown.Image, surface.Viewport);
+            float pick = GeoSnapshotSet.PickPixels * shown.Image.Width / Math.Max(1, area.Width);
+            if (button == MouseButton.Left) { ShowGeoResult(AddGeoMark(pixel, pick)); }
+            else if (button == MouseButton.Right) { RemoveGeoMark(pixel, pick); }
             return true;
         }
 
@@ -354,7 +412,10 @@ namespace NOMAD.MissionPlanner
             if (shown == null || _geoPixels == null) { return false; }
             var area = VideoGeometry.ImageRectangle(shown.Image, surface.Viewport);
             graphics.DrawImage(_geoPixels, ToRect(area));
+            graphics.PushClip(new Media.RectangleGeometry(ToRect(area)));
             float scale = area.Width / shown.Image.Width;
+            bool Inside(PointF pixel) => pixel.X >= 0 && pixel.Y >= 0 && pixel.X <= shown.Image.Width &&
+                pixel.Y <= shown.Image.Height;
             System.Windows.Point At(PointF pixel) => new System.Windows.Point(area.X + pixel.X * scale,
                 area.Y + pixel.Y * scale);
             var report = _geoReport;
@@ -366,7 +427,9 @@ namespace NOMAD.MissionPlanner
                 if (outline.Length < 2) { continue; }
                 var pen = group.Warned ? GeoWarnedPen : GeoGroupPen;
                 DrawOutline(graphics, pen, outline.Select(At).ToArray());
-                var top = outline.OrderBy(point => point.Y).First();
+                var inside = outline.Where(Inside).OrderBy(point => point.Y).ToArray();
+                if (inside.Length == 0) { continue; }
+                var top = inside[0];
                 DrawLabel(surface, graphics, "Group " + (index + 1) + ": " + group.Members.Count, pen.Brush,
                     At(top).X, At(top).Y, .5, 1, area);
             }
@@ -383,6 +446,7 @@ namespace NOMAD.MissionPlanner
                 graphics.DrawEllipse(null, GeoMarkPen, centre, 5, 5);
                 DrawLabel(surface, graphics, "#" + mark.Number, GeoMarkPen.Brush, centre.X + 8, centre.Y, 0, .5, area);
             }
+            graphics.Pop();
             bool steady = shown.HoverIssues.Count == 0;
             DrawLabel(surface, graphics, "FROZEN " + shown.Number + (steady ? "" : " (not a steady hover)") + " | " +
                 shown.Hover, steady ? WpfTheme.Info : WpfTheme.Warning, area.X + area.Width / 2, area.Bottom - 8, .5, 1,
@@ -390,18 +454,28 @@ namespace NOMAD.MissionPlanner
             return true;
         }
 
+        // On the UI timer: the live hover indicator for the displayed frame.
+        private void UpdateGeoHover()
+        {
+            var frame = _displayedVideoFrame;
+            if (!_geoOn || frame == null) { _geoHover = null; return; }
+            var camera = frame.Fresh && frame.Motion?.IsCurrent == true ? frame.Motion.Camera : null;
+            string gap = frame.Fresh ? frame.Motion?.CameraGap : "the video frame is stale";
+            HoverMotion(out double speed, out double rate);
+            string text = GeoSnapshotSet.Hover(speed, rate, camera, gap, out var issues);
+            _geoHoverSteady = issues.Count == 0;
+            _geoHover = (_geoHoverSteady ? "Steady. " : "Not steady: " + string.Join(", ", issues) + ". ") + text;
+        }
+
         // The hover indicator on the live video while geo snapshots are open.
         private void PaintGeoHover(VideoSurface surface, Media.DrawingContext graphics)
         {
             var frame = _displayedVideoFrame;
-            if (!_geoOn || _geoShown != null || frame == null) { return; }
-            var camera = frame.Fresh && frame.Motion?.IsCurrent == true ? frame.Motion.Camera : null;
-            HoverMotion(out double speed, out double rate);
-            string text = GeoSnapshotSet.Hover(speed, rate, camera, frame.Motion?.CameraGap, out var issues);
+            string text = _geoHover;
+            if (!_geoOn || _geoShown != null || frame == null || text == null) { return; }
             var area = VideoGeometry.ImageRectangle(frame.Image.Size, surface.Viewport);
-            DrawLabel(surface, graphics, (issues.Count == 0 ? "Steady. " : "Not steady: " + string.Join(", ", issues) +
-                ". ") + text, issues.Count == 0 ? WpfTheme.Success : WpfTheme.Warning, area.X + area.Width / 2,
-                area.Bottom - 8, .5, 1, area);
+            DrawLabel(surface, graphics, text, _geoHoverSteady ? WpfTheme.Success : WpfTheme.Warning,
+                area.X + area.Width / 2, area.Bottom - 8, .5, 1, area);
         }
 
         private static void DrawOutline(Media.DrawingContext graphics, Media.Pen pen, System.Windows.Point[] points)

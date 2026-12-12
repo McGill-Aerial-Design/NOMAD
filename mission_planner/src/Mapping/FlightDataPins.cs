@@ -48,6 +48,7 @@ namespace NOMAD.MissionPlanner
             var map = _map; var overlay = _overlay;
             _map = null; _overlay = null;
             if (map == null || overlay == null || map.IsDisposed) { return; }
+            Clear(overlay);
             map.Overlays.Remove(overlay);
             map.Invalidate();
         }
@@ -62,9 +63,8 @@ namespace NOMAD.MissionPlanner
         private static void Draw()
         {
             var overlay = _overlay;
-            if (overlay == null) { return; }
-            overlay.Markers.Clear();
-            overlay.Polygons.Clear();
+            if (overlay == null || _map == null || _map.IsDisposed) { return; }
+            Clear(overlay);
             foreach (var pin in _pins)
             {
                 var point = new PointLatLng(pin.Latitude, pin.Longitude);
@@ -81,6 +81,16 @@ namespace NOMAD.MissionPlanner
                 });
             }
             _map?.Invalidate();
+        }
+
+        // Removes the pins and frees their pens, brushes and marker images.
+        private static void Clear(GMapOverlay overlay)
+        {
+            foreach (var polygon in overlay.Polygons)
+            { polygon.Stroke?.Dispose(); polygon.Fill?.Dispose(); polygon.Dispose(); }
+            foreach (var marker in overlay.Markers) { marker.Dispose(); }
+            overlay.Markers.Clear();
+            overlay.Polygons.Clear();
         }
 
         // 36 points on a flat-earth circle around the pin.
