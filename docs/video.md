@@ -337,9 +337,7 @@ For a 1 m surface at 25 m, the error is about 4%. A camera tilt adds error away 
 
 At each freeze, NOMAD writes `snapshot_<n>.png` to a new folder in `NOMAD/geo-snapshots` under the host plugin
 data directory. **Save** writes `snapshot_<n>.json` beside it. The JSON has the camera pose, the target height,
-the hover quality, the marks and the groups. It also has a diagnostic: the fewest groups that each fit in a 10 m
-radius circle. The diagnostic is empty when more than 12 objects are linked within 20 m.
-These are camera estimates, not a measured survey.
+the hover quality, the marks and the groups. These are camera estimates, not a measured survey.
 
 The snapshots belong to one video stream, aircraft, connection and profile. When one of them changes, NOMAD saves
 the unsaved snapshots and then removes them. Video stop and camera input changes do the same.

@@ -91,9 +91,8 @@ internal static partial class VideoLifetimeTests
             Run("ground anchor geometry, dateline, mirrored rays and invalidation", GroundProjectionGeometry);
             Run("ground projection to a target height round-trips and removes raised-surface error",
                 GroundProjectionTargetHeight);
-            Run("geo groups: 10 m link chains, near-link warnings and the circle diagnostic", GeoClusterRules);
-            Run("geo circle diagnostic matches every partition of small random sets", GeoClusterBruteForce);
-            Run("geo groups of 40 and 64 points within 50 ms and large linked parts", GeoClusterLargeAndTimed);
+            Run("geo groups: 10 m link chains and near-link warnings", GeoClusterRules);
+            Run("geo groups of random fields: linked inside, apart between, smallest circles", GeoClusterRandomFields);
             Run("geo snapshot marks, linked ghosts, frame distances, map pins and hover", GeoSnapshotMarksAndGhosts);
             Run("geo snapshots in a live player: freeze, marks, Space, save and clear on change", GeoSnapshotsInPlayer);
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);

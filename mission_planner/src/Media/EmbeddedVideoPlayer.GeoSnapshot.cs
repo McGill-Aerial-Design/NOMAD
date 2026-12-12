@@ -136,7 +136,6 @@ namespace NOMAD.MissionPlanner
         }
 
         // Writes the JSON of every snapshot (its pose, marks and the groups); returns null, or why not.
-        // TODO(AEAC2027): the survey report reads these groups; it is not written here.
         internal string ExportGeo()
         {
             ValidateUiThread();
@@ -300,8 +299,7 @@ namespace NOMAD.MissionPlanner
                 Groups = report == null ? null : new
                 {
                     LinkMeters = report.RadiusMeters, Groups = report.Connected.Select(Group).ToArray(),
-                    report.Warnings, DiagnosticFewestCircles = report.Exact?.Select(Group).ToArray(),
-                    DiagnosticDiffers = report.RulesDiffer,
+                    report.Warnings,
                 },
                 Note = "Camera estimates from telemetry and operator clicks; not a measured survey.",
             };

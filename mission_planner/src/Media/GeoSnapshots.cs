@@ -64,7 +64,6 @@ namespace NOMAD.MissionPlanner
     }
 
     // One marked object: its position from the frame where its mark is nearest the image centre.
-    // TODO(AEAC2027): the survey branch keeps per-object tag and note fields beside this, keyed by Number.
     internal sealed class GeoEntity
     {
         internal int Number { get; }
