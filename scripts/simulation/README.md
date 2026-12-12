@@ -156,6 +156,14 @@ The headless native cohort requests 50 Hz attitude and 10 Hz servo reports throu
 Mission Planner's native API because it has no MainV2 stream-rate loop. These rates
 are per simulation second; product freshness checks remain unchanged.
 
+`-VideoCase Airframe` learns the airframe mask with the fixed aircraft, then validates it. `score_airframe.py`
+compares each frame with the semantic oracle. Add `-AirframeTilt` to tilt the body in place of the validation sweep.
+The body pitches and rolls 15° to 30° at 10°/s to 120°/s, at three gimbal angles. Then NOMAD measures the camera
+delay (**Measure delay**) and does the steps again. `-AirframeMaskFrom <airframe-learned.json>` uses a mask from
+an earlier run and does not learn. The scorer reports each pass by body rate, body tilt and camera pitch in the body.
+"Visible airframe depth cells" are depth cells with 10% or more airframe pixels that the mask does not hide.
+They are a proxy for false obstacles. The time shift tells how much later the true camera pose agrees with NOMAD's pose.
+
 `-LinuxWorkspace` overrides the default `~/nomad-simulation`. Prepare natural assets
 below before `-Scene natural`. `-Visible` shows owned windows; `-Preview` adds an
 interactive period excluded from automated evidence. Object runs use 1000 Hz and
