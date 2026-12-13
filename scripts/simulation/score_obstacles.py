@@ -116,6 +116,10 @@ def score(run):
     # Gazebo yaw turns +X (east) toward +Y (north): NED heading = 90 - yaw.
     heading = 90 - math.degrees(airframe["pose"][5])
     rows = [json.loads(line) for line in (run / "obstacle-frames.jsonl").read_text().splitlines() if line]
+    captures = {}
+    for path in (run / "frames").glob("capture_*.json"):
+        capture = json.loads(path.read_text())
+        captures[capture["sequence"]] = capture
     poses = {}
     unmatched = 0
     for row in rows:
@@ -153,7 +157,7 @@ def score(run):
         if row["hits"] is not None:
             # Angle between NOMAD's camera axis and the true one: what a placed scan inherits.
             pose["pose_error"].append(angle(truth_axes(capture["quaternion"])[0], nomad_axes(*row["orientation"])[0]))
-        if moving_near(run, row["capture_sequence"], capture, truth_axes(capture["quaternion"])[0]):
+        if moving_near(captures, row["capture_sequence"], capture, truth_axes(capture["quaternion"])[0]):
             pose["moving"] += 1
             # NOMAD must refuse to place a scan while the camera turns: its pose is not known then.
             pose["moving_accepted"] += row["hits"] is not None
