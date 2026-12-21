@@ -28,11 +28,14 @@ namespace NOMAD.MissionPlanner
         { "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "core.autocrlf=false",
             "-c", "core.longpaths=true", "-c", "protocol.ext.allow=never" };
 
+        private static readonly string[] NoWindows = { "-c", "core.askPass=", "-c", "credential.interactive=never" };
+
         // An operator who clicks a button can sign in. Background work must not open a window.
         internal static async Task<GitResult> RunAsync(string directory, bool canSignIn, TimeSpan limit,
             CancellationToken token, params string[] arguments)
         {
-            var start = new ProcessStartInfo("git", string.Join(" ", Common.Concat(arguments).Select(Quote)))
+            token.ThrowIfCancellationRequested();
+            var start = new ProcessStartInfo("git", string.Join(" ", Common.Concat(canSignIn ? new string[0] : NoWindows).Concat(arguments).Select(Quote)))
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = directory,
@@ -47,13 +50,20 @@ namespace NOMAD.MissionPlanner
                 try { process.Start(); }
                 catch (Win32Exception error)
                 { throw new IOException("Install Git for Windows, then start Mission Planner again.", error); }
-                job.Attach(process);
+                try { job.Attach(process); }
+                catch (Win32Exception)
+                {
+                    // Windows refuses a process that already ended, and a short Git command can be that fast.
+                    if (!process.WaitForExit(1000)) { process.Kill(); throw; }
+                }
                 var output = process.StandardOutput.ReadToEndAsync();
                 var errors = process.StandardError.ReadToEndAsync();
                 var ended = Task.Run(() => process.WaitForExit());
                 if (await Task.WhenAny(ended, Task.Delay(limit, token)).ConfigureAwait(false) != ended)
                 {
                     job.Dispose(); // Ends Git and its network child.
+                    // Until Git is gone, it can hold files of the local copy.
+                    await Task.WhenAny(Task.WhenAll(ended, output, errors), Task.Delay(5000)).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
                     throw new TimeoutException("Git did not finish in " + (int)limit.TotalSeconds + " seconds.");
                 }

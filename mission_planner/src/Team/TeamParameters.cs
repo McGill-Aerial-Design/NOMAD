@@ -18,6 +18,18 @@ namespace NOMAD.MissionPlanner
             return Format(list.Keys.ToDictionary(name => name, name => list[name].Value));
         }
 
+        // One "name: team → aircraft" line for each parameter that is not the same.
+        internal static List<string> Differences(string team, string aircraft)
+        {
+            var old = Lines(team); var now = Lines(aircraft);
+            return old.Keys.Union(now.Keys).OrderBy(name => name, System.StringComparer.Ordinal)
+                .Select(name => new { name, from = old.TryGetValue(name, out string a) ? a : "not there", to = now.TryGetValue(name, out string b) ? b : "not there" })
+                .Where(item => item.from != item.to).Select(item => item.name + ": " + item.from + " → " + item.to).ToList();
+        }
+
+        private static Dictionary<string, string> Lines(string text) => text.Split('\n').Select(line => line.Trim().Split(','))
+            .Where(parts => parts.Length == 2).ToDictionary(parts => parts[0], parts => parts[1]);
+
         // Sorted, so that two versions are easy to compare. STAT_ values are counters, not settings.
         internal static string Format(IEnumerable<KeyValuePair<string, double>> values)
         {

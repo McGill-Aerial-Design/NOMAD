@@ -110,24 +110,49 @@ namespace NOMAD.MissionPlanner
 
         private async Task RefreshAsync(CancellationToken token)
         {
-            if (!Directory.Exists(Path.Combine(Folder, ".git")))
+            string git = Path.Combine(Folder, ".git");
+            if (!Directory.Exists(git))
             {
                 // A copy that did not finish must not look complete, so it gets its final name last.
                 string partial = Folder + "-" + Guid.NewGuid().ToString("N").Substring(0, 8); // Windows limits the path length.
                 Directory.CreateDirectory(partial);
-                var clone = new List<string> { "clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout" };
-                if (_onlyNewFiles) { clone.Add("--sparse"); }
-                var result = await TeamGit.RunAsync(partial, _canSignIn, TransferLimit, token,
-                    clone.Concat(new[] { "--", _address, "." }).ToArray()).ConfigureAwait(false);
-                if (!result.Ok) { throw new IOException(Explain(result)); }
+                try { await CloneAsync(partial, token).ConfigureAwait(false); }
+                catch { Delete(partial); throw; }
+                if (Directory.Exists(Folder)) { Delete(Folder); }
                 Directory.Move(partial, Folder);
             }
             // The lock file of this class is held, so a Git lock here is from a run that did not finish.
-            foreach (string name in new[] { "index.lock", "shallow.lock", "HEAD.lock" }) { File.Delete(Path.Combine(Folder, ".git", name)); }
+            foreach (string path in Directory.GetFiles(git, "*.lock")
+                .Concat(Directory.GetFiles(Path.Combine(git, "refs"), "*.lock", SearchOption.AllDirectories))) { File.Delete(path); }
             var branch = (await GitAsync(QueryLimit, token, "symbolic-ref", "--short", "HEAD").ConfigureAwait(false)).Output;
-            await GitAsync(TransferLimit, token, "fetch", "--quiet", "--depth", "1", "origin", branch).ConfigureAwait(false);
+            var fetch = await TeamGit.RunAsync(Folder, _canSignIn, TransferLimit, token,
+                "fetch", "--quiet", "--depth", "1", "origin", branch).ConfigureAwait(false);
+            // The team renamed its main branch. The next use makes a new copy.
+            if (!fetch.Ok && fetch.Error.Contains("couldn't find remote ref")) { Delete(Folder); }
+            if (!fetch.Ok) { throw new IOException(Explain(fetch)); }
             await GitAsync(TransferLimit, token, "reset", "--quiet", "--hard", "FETCH_HEAD").ConfigureAwait(false);
             await GitAsync(QueryLimit, token, "clean", "--quiet", "-ffd").ConfigureAwait(false);
+        }
+
+        private async Task CloneAsync(string folder, CancellationToken token)
+        {
+            var clone = new List<string> { "clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout" };
+            if (_onlyNewFiles) { clone.Add("--sparse"); }
+            var result = await TeamGit.RunAsync(folder, _canSignIn, TransferLimit, token,
+                clone.Concat(new[] { "--", _address, "." }).ToArray()).ConfigureAwait(false);
+            if (!result.Ok) { throw new IOException(Explain(result)); }
+            // Git accepts a repository without a commit, but then it does not know the main branch.
+            var commit = await TeamGit.RunAsync(folder, false, QueryLimit, token,
+                "rev-parse", "--verify", "--quiet", "HEAD").ConfigureAwait(false);
+            if (!commit.Ok) { throw new IOException("The team repository is empty. Add a README on its web page first."); }
+        }
+
+        // Git marks its files as read-only, and Directory.Delete stops at such a file.
+        private static void Delete(string folder)
+        {
+            foreach (string path in Directory.GetFiles(folder, "*", SearchOption.AllDirectories))
+            { File.SetAttributes(path, FileAttributes.Normal); }
+            Directory.Delete(folder, true);
         }
 
         internal async Task<string> UserNameAsync(CancellationToken token) =>
@@ -145,10 +170,10 @@ namespace NOMAD.MissionPlanner
             if (error.Contains("Could not resolve host") || error.Contains("Failed to connect") || error.Contains("timed out"))
             { return "The team repository cannot be reached. Check the internet connection."; }
             if (error.Contains("could not read Username") || error.Contains("Authentication failed") || error.Contains("terminal prompts disabled"))
-            { return "Git is not signed in to the team repository. Open Team repositories and click Test."; }
+            { return "Git is not signed in to the team repository. Open Team repository and click Test."; }
             if (error.Contains("Repository not found") || error.Contains("403"))
             { return "This account cannot use the team repository. Check the address and ask for access."; }
-            if (error.Contains("couldn't find remote ref")) { return "The team repository is empty. Add a README on its web page first."; }
+            if (error.Contains("couldn't find remote ref")) { return "The main branch of the team repository changed. Try again."; }
             if (error.Contains("Please tell me who you are") || error.Contains("empty ident name"))
             { return "Git does not know your name. Set user.name and user.email in Git first."; }
             var line = error.Split('\n').Select(text => text.Trim()).FirstOrDefault(text => text.StartsWith("fatal:") || text.StartsWith("error:"));

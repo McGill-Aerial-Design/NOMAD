@@ -139,9 +139,9 @@ Limits:
 
 - NOMAD uses the installed Git. Git keeps the sign-in, and NOMAD does not store it.
 - NOMAD does not send to a repository that opens without a sign-in.
-- NOMAD removes the user name and password from camera addresses, and it removes detector model paths. If a password
-  can be in another part of the address, NOMAD stops the save. Do not put secrets in names or notes.
-- Camera passwords, COM ports, local cameras and model paths stay on each computer. NOMAD tells you which of them to enter.
+- NOMAD does not send camera passwords, COM ports, local camera devices or detector model paths. If a password can be
+  in another part of a camera address, NOMAD stops the save. Do not put secrets in names or notes.
+- Each computer keeps its own values for these items. After a load, NOMAD tells you which of them to enter.
 - NOMAD does not write the saved parameters to an aircraft. Use Mission Planner to compare and write them.
 - NOMAD does not open the team window while the aircraft is armed.
 

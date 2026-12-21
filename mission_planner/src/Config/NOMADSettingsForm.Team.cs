@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Forms;
 using MissionPlanner;
+using Newtonsoft.Json.Linq;
 
 namespace NOMAD.MissionPlanner
 {
@@ -26,7 +28,9 @@ namespace NOMAD.MissionPlanner
                 using (var form = new TeamAircraftForm(Profiles, _team, new TeamRepository(_team.ConfigurationRepository, true),
                     TeamParameters.Read(connection), "system " + connection?.MAV?.sysid))
                 {
-                    if (form.ShowDialog(this) != DialogResult.OK) { return; }
+                    var result = form.ShowDialog(this);
+                    StoreSentVersions(form.SavedToTeam);
+                    if (result != DialogResult.OK) { return; }
                     LoadTeamAircraft(form.Loaded, form.LoadedVersion);
                     MessageBox.Show(this, string.Join("\n", new[] { "\"" + form.Loaded.AircraftName + "\" is loaded. Review it, then click Save to use it." }
                         .Concat(form.Notes)), "Team aircraft", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -34,6 +38,18 @@ namespace NOMAD.MissionPlanner
             }
             catch (Exception error)
             { MessageBox.Show(this, error.Message, "Team aircraft", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        }
+
+        // An aircraft that is on disk as the team has it is not a draft, so Cancel must not forget its team version.
+        internal void StoreSentVersions(IReadOnlyCollection<NOMADConfig> sent)
+        {
+            if (sent.Count == 0) { return; }
+            var disk = NOMADProfiles.Load();
+            var stored = TeamSettings.Load();
+            foreach (var config in sent.Where(config => disk.Aircraft.Any(item => item.Name == config.AircraftName &&
+                JToken.DeepEquals(JObject.FromObject(item.Config), JObject.FromObject(config)))))
+            { stored.SetSynced(config.AircraftName, _team.SyncedVersion(config.AircraftName)); }
+            stored.Save();
         }
 
         // Replaces the aircraft with the same name, or adds a new one. The other aircraft do not change.
@@ -52,11 +68,13 @@ namespace NOMAD.MissionPlanner
 
         private void TeamRepositories()
         {
-            // A separate copy: Cancel must not change the addresses, and Save must not store versions that are still a draft.
+            // A separate copy: Cancel must not change the address, and Save must not store versions that are still a draft.
             var edited = TeamSettings.Load();
             using (var form = new TeamRepositoriesForm(edited))
             {
-                if (form.ShowDialog(this) == DialogResult.OK) { _team = edited; }
+                if (form.ShowDialog(this) != DialogResult.OK) { return; }
+                if (_team == null) { _team = edited; }
+                else { _team.SetConfigurationRepository(edited.ConfigurationRepository); }
             }
         }
 

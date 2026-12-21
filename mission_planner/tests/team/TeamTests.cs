@@ -135,6 +135,9 @@ internal static partial class TeamTests
         string text = shared.Profile.ToString();
         Check(!text.Contains("w0rd") && !text.Contains("pilot") && !text.Contains("someone"), "A shared profile kept a password or a local path: " + text);
         Check(text.Contains("rtsp://10.0.0.5:8554/main?profile=1") && shared.NeedsSignIn.Single() == "Front", "The address or its sign-in mark was lost");
+        Check(!text.Contains("COM7") && shared.NeedsModel.Single() == "Front", "A shared profile kept the port of one computer, or it forgot the model");
+        Check(TeamProfiles.Share(Aircraft(url: "udp://@:5600")).NeedsSignIn.Count == 0 && TeamProfiles.WithoutSignIn("udp://@:5600") == "udp://@:5600",
+            "A normal UDP address was handled as a sign-in");
         foreach (string url in new[] { "rtsp://10.0.0.5/user=admin_password=x", "rtsp://10.0.0.5/live?token=abc", "rtsp://10.0.0.5/live?PWD=1" })
         { Throws<FormatException>(() => TeamProfiles.Share(Aircraft(url: url)), "can contain a password"); }
         foreach (string name in new[] { "..", "a/b", @"a\b", "CON", "com1.x", "name.", " x", "a:b", "x*", "", ".git" })
@@ -150,18 +153,22 @@ internal static partial class TeamTests
         var shared = TeamProfiles.Share(Aircraft());
         var notes = new List<string>();
         var config = TeamProfiles.ForThisComputer(shared, null, notes);
-        Check(config.VideoInputs[0].Url == "rtsp://10.0.0.5:8554/main?profile=1" && notes.Count == 2 &&
-            notes[0].Contains("password") && notes[1].Contains("COM port"), "A new computer was not told what is missing: " + string.Join("|", notes));
+        Check(config.VideoInputs[0].Url == "rtsp://10.0.0.5:8554/main?profile=1" && notes.Count == 3 &&
+            notes[0].Contains("password") && notes[1].Contains("detector model") && notes[2].Contains("COM port"), "A new computer was not told what is missing: " + string.Join("|", notes));
         var own = Aircraft(); own.RouterLinks[0].Device = "COM3"; own.VideoInputs[0].DetectorModelProfilePath = @"D:\mine.json";
         notes.Clear(); config = TeamProfiles.ForThisComputer(shared, own, notes);
         Check(config.VideoInputs[0].Url == own.VideoInputs[0].Url && config.VideoInputs[0].DetectorModelProfilePath == @"D:\mine.json" &&
             config.RouterLinks[0].Device == "COM3" && notes.Count == 0, "This computer's own values were replaced");
+        Check(TeamProfiles.Differences(shared.Profile, TeamProfiles.Share(own).Profile).Count == 0, "The own values of a computer look like a team change");
+        string mask = new string('a', 100);
+        Check(TeamProfiles.Differences(JObject.Parse("{\"x\":\"" + mask + "b\"}"), JObject.Parse("{\"x\":\"" + mask + "c\"}")).Count == 1, "A change at the end of a long value was hidden");
         own.VideoInputs[0].Url = "rtsp://pilot:x@10.9.9.9/other";
         config = TeamProfiles.ForThisComputer(shared, own, notes);
         Check(!config.VideoInputs[0].Url.Contains("pilot") && notes.Count == 1, "A password went to a different camera address");
         var camera = Aircraft();
         camera.VideoInputs[0].SourceType = "Camera"; camera.VideoInputs[0].CaptureDevicePath = @"\\?\usb#vid_1&pid_2#global";
         notes.Clear(); TeamProfiles.ForThisComputer(TeamProfiles.Share(camera), null, notes);
+        Check(!TeamProfiles.Share(camera).Profile.ToString().Contains("vid_1"), "A shared profile kept the camera of one computer");
         Check(notes.Any(note => note.Contains("Select the camera")), "A new computer was not told to select its camera: " + string.Join("|", notes));
         shared.Profile["Unknown"] = 1;
         Throws<Newtonsoft.Json.JsonException>(() => TeamProfiles.ForThisComputer(shared, null, notes), "Unknown");
@@ -192,7 +199,12 @@ internal static partial class TeamTests
         var latest = Wait(TeamProfiles.ListAsync(first, none)).Single();
         Check((int)latest.Profile["VideoInputs"][0]["LatencyMs"] == 250 && latest.Parameters == seen.Parameters, "A refused save changed the team version");
         string withParameters = Wait(TeamProfiles.SaveAsync(first, changed, latest.Version, "Tuning", "RC5_OPTION,0\n", none));
-        Check(withParameters != latest.Version, "A parameter change did not make a new team version");
+        latest = Wait(TeamProfiles.ListAsync(second, none)).Single();
+        Check(withParameters != seen.Version && latest.Version == withParameters && latest.Reason == "Tuning", "A parameter change kept the old reason: " + latest.Reason);
+        Check(string.Join("|", TeamParameters.Differences("A,1\nB,2\n", "B,3\nC,4\n")) == "A: 1 → not there|B: 2 → 3|C: not there → 4", "Parameter differences are wrong");
+        var open = Aircraft(url: "rtsp://10.0.0.5:8554/main?profile=1"); open.VideoInputs[0].LatencyMs = 250;
+        string noSignIn = Wait(TeamProfiles.SaveAsync(first, open, latest.Version, "No camera password", null, none));
+        Check(noSignIn != latest.Version && Wait(TeamProfiles.ListAsync(second, none)).Single().NeedsSignIn.Count == 0, "A change of the sign-in mark was not sent");
         Throws<InvalidOperationException>(() => Wait(TeamProfiles.SaveAsync(second, Aircraft(), latest.Version, "Old", null, none)), "Another person saved");
         Check(!Git(remote, "log", "-p", "--all").Contains("w0rd"), "A password is in the repository history");
     }
@@ -244,6 +256,26 @@ internal static partial class TeamTests
             Git(remote, "show", "main:README.md") == "Team", "Left-over local files reached the team");
         var other = Computer(remote, "newfiles", onlyNewFiles: true);
         Check(Wait(other.ReadAsync(root => !Directory.Exists(Path.Combine(root, "flights")), CancellationToken.None)), "A log computer got the files of others");
+        // Cancel Git while it runs: it must end, and its unfinished copy must go away.
+        using (var stop = new CancellationTokenSource())
+        {
+            var running = TeamGit.RunAsync(_work, false, TimeSpan.FromSeconds(60), stop.Token, "-c", "alias.slow=!sleep 45", "slow");
+            Thread.Sleep(1500); stop.Cancel();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try { Wait(running); throw new InvalidOperationException("Git was not stopped"); }
+            catch (OperationCanceledException) { Check(clock.ElapsedMilliseconds < 8000, "Git stopped too late"); }
+        }
+        string empty = Path.Combine(_work, "empty.git");
+        Git(_work, "init", "--quiet", "--bare", "--initial-branch=trunk", empty);
+        var early = Computer(empty, "early");
+        Throws<IOException>(() => Wait(early.ReadAsync(root => 0, CancellationToken.None)), "is empty");
+        Check(Directory.GetDirectories(_work, "early-*").Length == 0, "A failed first copy stayed on the disk");
+        string seed = Path.Combine(_work, Path.GetFileNameWithoutExtension(remote));
+        Git(seed, "push", "--quiet", "file:///" + empty.Replace('\\', '/'), "main:trunk");
+        Check(Wait(early.ReadAsync(root => File.Exists(Path.Combine(root, "README.md")), CancellationToken.None)), "The first README did not make the repository usable");
+        Git(empty, "branch", "-m", "trunk", "main");
+        Throws<IOException>(() => Wait(early.ReadAsync(root => 0, CancellationToken.None)), "changed. Try again");
+        Check(Wait(early.ReadAsync(root => File.Exists(Path.Combine(root, "README.md")), CancellationToken.None)), "A renamed main branch blocked the computer");
         using (var cancelled = new CancellationTokenSource())
         {
             cancelled.Cancel();

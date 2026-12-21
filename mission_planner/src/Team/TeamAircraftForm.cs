@@ -27,11 +27,14 @@ namespace NOMAD.MissionPlanner
         private readonly Wpf.CheckBox _replace, _withParameters;
         private readonly Wpf.Button _load, _save;
         private List<TeamProfile> _team;
+        private bool _busy;
 
         // Set if the operator loaded an aircraft. It is a draft: the settings window must save it.
         internal NOMADConfig Loaded { get; private set; }
         internal List<string> Notes { get; } = new List<string>();
         internal string LoadedVersion { get; private set; }
+        // The aircraft that the operator saved to the team.
+        internal List<NOMADConfig> SavedToTeam { get; } = new List<NOMADConfig>();
 
         // `parameters` is null if no complete, disarmed aircraft is connected.
         internal TeamAircraftForm(NOMADProfiles local, TeamSettings settings, TeamRepository repository, string parameters, string connected)
@@ -73,10 +76,15 @@ namespace NOMAD.MissionPlanner
             SetName(_differences, "Differences"); root.Children.Add(_differences);
             root.PreviewKeyDown += (sender, args) => { if (args.Key == System.Windows.Input.Key.Escape) { Close(); args.Handled = true; } };
             Controls.Add(WpfUi.Host(root));
-            _aircraft.SelectionChanged += (sender, args) => ShowSelected();
+            // One confirmation is for one aircraft.
+            _aircraft.SelectionChanged += (sender, args) => { _replace.IsChecked = false; ShowSelected(); };
             _replace.Click += (sender, args) => ShowSelected();
             ShowSelected();
-            Shown += async (sender, args) => await RunAsync("", async () => ShowTeam(await TeamProfiles.ListAsync(_repository, _closing.Token)));
+            Shown += async (sender, args) => await RunAsync("", async () =>
+            {
+                var team = await TeamProfiles.ListAsync(_repository, _closing.Token);
+                if (!_closing.IsCancellationRequested) { ShowTeam(team); }
+            });
             FormClosed += (sender, args) => _closing.Cancel();
         }
 
@@ -92,6 +100,7 @@ namespace NOMAD.MissionPlanner
                 .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase))
             { _aircraft.Items.Add(name); }
             _aircraft.SelectedItem = selected;
+            _replace.IsChecked = false;
             _status.Text = "";
             ShowSelected();
         }
@@ -108,17 +117,26 @@ namespace NOMAD.MissionPlanner
                 "Team version: " + team.SavedAt + ", " + (team.SavedBy == "" ? "name not set" : team.SavedBy) + ". Reason: " + team.Reason +
                 (newer ? "\nThis computer does not have the newest team version. Read the differences before you save." : "");
             _replace.Visibility = newer ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
-            _load.IsEnabled = team != null;
-            _save.IsEnabled = _team != null && local != null && (!newer || _replace.IsChecked == true);
+            _load.IsEnabled = !_busy && team != null;
+            _save.IsEnabled = !_busy && _team != null && local != null && (!newer || _replace.IsChecked == true);
             try
             {
                 var lines = local == null || team == null ? new List<string>()
                     : TeamProfiles.Differences(team.Profile, TeamProfiles.Share(local).Profile);
                 _differences.Text = _team == null ? "" : local == null ? "This aircraft is only in the team repository." :
                     team == null ? "This aircraft is only on this computer." :
-                    lines.Count == 0 ? "The profiles are the same." : "Team → this computer\n\n" + string.Join("\n", lines);
+                    (lines.Count == 0 ? "The profiles are the same." : "Team → this computer\n\n" + string.Join("\n", lines)) +
+                    DescribeParameters(team);
             }
             catch (FormatException error) { _differences.Text = error.Message; _save.IsEnabled = false; }
+        }
+
+        private string DescribeParameters(TeamProfile team)
+        {
+            if (_parameters == null || team.Parameters == null) { return ""; }
+            var lines = TeamParameters.Differences(team.Parameters, _parameters);
+            return "\n\n" + (lines.Count == 0 ? "The parameters are the same."
+                : "Parameters: team → connected aircraft\n\n" + string.Join("\n", lines));
         }
 
         private void LoadSelected()
@@ -140,20 +158,31 @@ namespace NOMAD.MissionPlanner
             string parameters = _withParameters.IsChecked == true ? _parameters : null;
             string version = await TeamProfiles.SaveAsync(_repository, local, seen, reason, parameters, _closing.Token);
             _settings.SetSynced(local.AircraftName, version);
-            ShowTeam(await TeamProfiles.ListAsync(_repository, _closing.Token));
+            SavedToTeam.Add(local);
+            var team = await TeamProfiles.ListAsync(_repository, _closing.Token);
+            if (_closing.IsCancellationRequested) { return; }
+            ShowTeam(team);
             _reason.Text = ""; _status.Text = version == seen ? "The team repository already has this version." : "Saved to the team repository.";
         });
+
+        private void SetBusy(bool busy)
+        {
+            _busy = busy;
+            _aircraft.IsEnabled = _reason.IsEnabled = _replace.IsEnabled = !busy;
+            _withParameters.IsEnabled = !busy && _parameters != null;
+            ShowSelected();
+        }
 
         private async Task RunAsync(string message, Func<Task> work)
         {
             if (message != "") { _status.Text = message; }
-            _aircraft.IsEnabled = _load.IsEnabled = _save.IsEnabled = false;
+            SetBusy(true);
             string error = null;
             try { await work(); }
             catch (OperationCanceledException) { return; }
             catch (Exception failure) { error = failure.Message; }
             if (_closing.IsCancellationRequested) { return; }
-            _aircraft.IsEnabled = true; ShowSelected();
+            SetBusy(false);
             if (error != null) { _status.Text = error; }
         }
     }

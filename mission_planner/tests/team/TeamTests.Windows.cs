@@ -58,8 +58,11 @@ internal static partial class TeamTests
         var none = CancellationToken.None;
         Wait(TeamProfiles.SaveAsync(other, Aircraft(), null, "First setup", null, none));
         var changed = Aircraft(); changed.VideoInputs[0].LatencyMs = 250;
+        var second = Aircraft("Second"); Wait(TeamProfiles.SaveAsync(other, second, null, "First setup", null, none));
+        second.VideoInputs[0].LatencyMs = 300;
+        var local = new NOMADProfiles(second); local.Add(changed);
         var settings = new TeamSettings();
-        using (var form = new TeamAircraftForm(new NOMADProfiles(changed), settings, mine, "RC5_OPTION,153\n", "system 1"))
+        using (var form = new TeamAircraftForm(local, settings, mine, "RC5_OPTION,153\n", "system 1"))
         {
             var status = Field<Wpf.TextBlock>(form, "_status"); var save = Field<Wpf.Button>(form, "_save");
             var replace = Field<Wpf.CheckBox>(form, "_replace"); var reason = Field<Wpf.TextBox>(form, "_reason");
@@ -73,16 +76,21 @@ internal static partial class TeamTests
             Capture(form, "aircraft-newer");
             replace.IsChecked = true; Click(replace);
             Check(save.IsEnabled, "The operator could not confirm the replacement");
+            var aircraft = Field<Wpf.ComboBox>(form, "_aircraft");
+            aircraft.SelectedItem = "Second";
+            Check(!save.IsEnabled && replace.IsChecked == false, "The confirmation for one aircraft was used for another aircraft");
+            aircraft.SelectedItem = "MegaQuad V1"; replace.IsChecked = true; Click(replace);
             Click(save);
             Until(() => save.IsEnabled && status.Text != "Saving…", "The save did not end");
             Check(status.Text.Contains("reason"), "A save without a reason was accepted: " + status.Text);
             reason.Text = "More latency"; Field<Wpf.CheckBox>(form, "_withParameters").IsChecked = true;
-            Click(save);
+            Click(save); Click(replace);
+            Check(!save.IsEnabled && !Field<Wpf.Button>(form, "_load").IsEnabled, "A button worked during the save");
             Until(() => status.Text != "Saving…" && save.IsEnabled, "The save did not end");
             Check(status.Text.StartsWith("Saved") && replace.Visibility == System.Windows.Visibility.Collapsed &&
                 Field<Wpf.TextBox>(form, "_differences").Text.Contains("the same"), "The saved state is wrong: " + status.Text);
             Capture(form, "aircraft-saved");
-            var team = Wait(TeamProfiles.ListAsync(other, none)).Single();
+            var team = Wait(TeamProfiles.ListAsync(other, none)).Single(item => item.AircraftName == "MegaQuad V1");
             Check(team.Reason == "More latency" && team.Parameters == "RC5_OPTION,153\n" && settings.SyncedVersion("MegaQuad V1") == team.Version,
                 "The team did not get the save");
             form.Close();
@@ -115,6 +123,12 @@ internal static partial class TeamTests
                 "A team aircraft with the same name did not replace its draft");
             Check(active.Aircraft.Count == 1 && active.Selected.Config.VideoInputs[0].LatencyMs == 100, "A draft changed the active aircraft");
             Check(TeamSettings.Load().SyncedVersion("Mine") == null, "A draft was stored as the version of this computer");
+            // The operator saves to the team, then cancels the settings.
+            var disk = NOMADProfiles.Load(); disk.Selected.Config.AircraftName = "On disk"; disk.Save();
+            form.LoadTeamAircraft(disk.Selected.Config, "three");
+            form.StoreSentVersions(new[] { disk.Selected.Config, next });
+            Check(TeamSettings.Load().SyncedVersion("On disk") == "three" && TeamSettings.Load().SyncedVersion("Mine") == null,
+                "The version of a sent aircraft was lost, or a draft was stored");
             form.SaveTeamVersions();
             Check(TeamSettings.Load().SyncedVersion("Mine") == "two", "The loaded version was not stored after Save");
         }
