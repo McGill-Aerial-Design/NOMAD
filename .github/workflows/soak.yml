@@ -1,5 +1,5 @@
 # Repeats the timing-sensitive Windows gates on many runners and counts how often each case fails.
-# Start it by hand, or push a branch named soak-<anything> to a fork.
+# Start it by hand from the Actions tab. A pull request that changes the soak itself also runs it.
 name: soak
 
 on:
@@ -8,8 +8,11 @@ on:
       runs:
         description: Number of repeats (1-40)
         default: "20"
-  push:
-    branches: ["soak-*"]
+  pull_request:
+    paths:
+      - .github/workflows/soak.yml
+      - .github/actions/stage-mission-planner/**
+      - scripts/build/soak_report.py
 
 permissions:
   contents: read
