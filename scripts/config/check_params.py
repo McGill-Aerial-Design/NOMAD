@@ -66,8 +66,13 @@ def compare(params, standard):
     for channel in standard["not_reversed"]:
         expect(f"RC{channel}_REVERSED", 0, "set the stick direction in the transmitter")
     expect("FLTMODE_CH", standard["mode_channel"], "flight mode channel")
-    for slot in standard["mode_slots"]:
-        expect(f"FLTMODE{slot['slot']}", slot[kind], f"flight mode position {slot['slot']}: {slot['function']}")
+    for mode in standard["modes"]:
+        for slot in mode["slots"]:
+            expect(f"FLTMODE{slot}", mode[kind], f"flight mode position {slot}: {mode['function']}")
+    if kind == "quadplane" and not params.get("Q_RTL_MODE"):
+        differences.append(
+            Difference("Q_RTL_MODE", params.get("Q_RTL_MODE"), None, "return home must end in a landing")
+        )
 
     switches = {switch["channel"]: switch for switch in standard["switches"]}
     home = {switch["option"]: switch for switch in standard["switches"]}
@@ -77,7 +82,7 @@ def compare(params, standard):
     for channel in CHANNELS:
         name = f"RC{channel}_OPTION"
         option = params.get(name, 0)
-        if channel in switches and switches[channel]["required"]:
+        if channel in switches and kind in switches[channel]["required"]:
             expect(name, switches[channel]["option"], switches[channel]["function"])
         elif channel in busy and option:
             differences.append(Difference(name, option, 0, "channel is for the sticks or the flight mode"))
