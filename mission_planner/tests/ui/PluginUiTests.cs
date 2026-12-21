@@ -102,14 +102,21 @@ internal static class PluginUiTests
         {
             Check(widget.Visibility == System.Windows.Visibility.Collapsed,
                 "The termination card showed without an aircraft that has the firmware.");
-            typeof(TerminationController).GetField("_installed", Hidden).SetValue(controller, true);
-            widget.RefreshStatus();
             Check(!widget.Contains(Point.Empty), "A termination card without a host window accepted the cursor.");
             form.Controls.Add(WpfUi.Host(widget));
             Check(!widget.IsForeground(), "An inactive owned form was eligible for termination keys.");
             widget.SampleState(false, true, true, 0);
             Check(widget.PendingReview.IsCompleted, "An ineligible widget began a review.");
-            form.Show(); Application.DoEvents(); widget.UpdateLayout();
+            form.Show(); Application.DoEvents();
+            Check(widget.Visibility == System.Windows.Visibility.Collapsed,
+                "The hosted termination card showed without the firmware.");
+            typeof(TerminationController).GetField("_installed", Hidden).SetValue(controller, true);
+            var appear = System.Diagnostics.Stopwatch.StartNew();
+            while (widget.Visibility != System.Windows.Visibility.Visible && appear.ElapsedMilliseconds < 5000)
+            { Application.DoEvents(); Thread.Sleep(10); }
+            Check(widget.Visibility == System.Windows.Visibility.Visible,
+                "The hosted termination card did not show itself when the firmware was found.");
+            widget.UpdateLayout();
             Check(!widget.IsForeground(), "An inactive shown form was eligible for termination keys.");
             var inside = widget.PointToScreen(new System.Windows.Point(widget.ActualWidth / 2, widget.ActualHeight / 2));
             var outside = widget.PointToScreen(new System.Windows.Point(widget.ActualWidth + 4, widget.ActualHeight / 2));

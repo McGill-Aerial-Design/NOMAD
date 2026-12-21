@@ -565,39 +565,83 @@ internal static class NativeTerminationTests
     private static void InstalledScenarios()
     {
         var widgetType = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.TerminationWidget", true);
-        Func<Peer, bool> shown = peer =>
+        Func<Peer, IDisposable> card = peer => (IDisposable)Activator.CreateInstance(widgetType, HiddenInstance, null,
+            new object[] { peer.ControllerInstance, CancellationToken.None, null, null }, null);
+        // Refresh the same card: the Dashboard keeps one card while the aircraft state changes.
+        Func<IDisposable, bool> shown = widget =>
         {
-            using var widget = (IDisposable)Activator.CreateInstance(widgetType, HiddenInstance, null,
-                new object[] { peer.ControllerInstance, CancellationToken.None, null, null }, null);
+            widgetType.GetMethod("RefreshStatus", HiddenInstance).Invoke(widget, null);
             return ((System.Windows.UIElement)widget).Visibility == System.Windows.Visibility.Visible;
         };
         using (var peer = new Peer(initial => initial.MissingMode = true))
-        { Require(!shown(peer), "Stock firmware showed the termination card"); }
+        using (var widget = card(peer)) { Require(!shown(widget), "Stock firmware showed the termination card"); }
         using (var peer = new Peer(initial => initial.DiscoveryAccepted = false))
-        { Require(!shown(peer), "Firmware that rejects the mode list showed the termination card"); }
+        using (var widget = card(peer))
+        { Require(!shown(widget), "Firmware that rejects the mode list showed the termination card"); }
         using (var peer = new Peer(initial => initial.HoldDiscovery = true, waitForDiscovery: false))
+        using (var widget = card(peer))
         {
             Require(peer.DiscoverySeen.Wait(5000), "Startup discovery did not reach its held record");
-            Require(!shown(peer), "The termination card showed before discovery finished");
+            Require(!shown(widget), "The termination card showed before discovery finished");
             peer.ReleaseDiscovery.Set();
             peer.WaitDiscovery();
-            Require(shown(peer), "The termination card stayed hidden after discovery");
+            Require(shown(widget), "The termination card stayed hidden after discovery");
         }
-        using (var peer = new Peer(initial => initial.LoseRecords = 2))
+        foreach (bool afterAck in new[] { false, true })
         {
-            Require(string.Join(",", peer.DiscoveryIndices) == "1,2,2,2,3" && peer.CanRequest && shown(peer),
+            using var peer = new Peer(initial => { initial.LoseRecords = 2; initial.AfterAck = afterAck; });
+            using var widget = card(peer);
+            Require(string.Join(",", peer.DiscoveryIndices) == "1,2,2,2,3" && peer.CanRequest && shown(widget),
                 "A lost mode record hid installed termination: " + string.Join(",", peer.DiscoveryIndices));
         }
-        using (var peer = new Peer(initial => initial.Enabled = 0))
+        using (var peer = new Peer(initial => initial.LoseRecords = 3))
+        using (var widget = card(peer))
         {
-            Require(!peer.CanRequest && shown(peer), "Installed but disabled termination was hidden");
+            Require(string.Join(",", peer.DiscoveryIndices) == "1,2,2,2" && !peer.CanRequest && !shown(widget),
+                "An unread mode list showed the termination card: " + string.Join(",", peer.DiscoveryIndices));
+        }
+        using (var peer = new Peer(initial => initial.Enabled = 0))
+        using (var widget = card(peer))
+        {
+            Require(!peer.CanRequest && shown(widget), "Installed but disabled termination was hidden");
             peer.DiscoveryAccepted = false;
-            Require(!peer.CheckSupport() && shown(peer), "A failed check hid installed termination");
+            Require(!peer.CheckSupport() && shown(widget), "A failed check hid installed termination");
             peer.Pump(3600);
-            Require(peer.Status.Contains("No fresh") && shown(peer), "A lost link hid installed termination");
+            Require(peer.Status.Contains("No fresh") && shown(widget), "A lost link hid installed termination");
             peer.Connection.Close();
             Output.GetMethod("RefreshConnection", HiddenStatic).Invoke(null, null);
-            Require(!shown(peer), "A disconnected aircraft kept the termination card");
+            Require(!shown(widget), "A disconnected aircraft kept the termination card");
+        }
+        using (var peer = new Peer())
+        using (var widget = card(peer))
+        {
+            Require(shown(widget), "The aircraft switch fixture did not show the termination card");
+            peer.Connection.sysidcurrent = 202;
+            peer.UpdateBinding();
+            Require(!shown(widget), "Another aircraft inherited the termination card");
+        }
+        using (var peer = new Peer())
+        using (var widget = card(peer))
+        {
+            peer.SendBootTime(60000); peer.Pump(100);
+            Require(shown(widget), "The reboot fixture did not show the termination card");
+            peer.MissingMode = true;
+            peer.SendBootTime(100); peer.Pump(100);
+            peer.SendHeartbeat(0); peer.Pump(100);
+            peer.WaitDiscovery();
+            Require(!shown(widget), "A restart without the firmware kept the termination card");
+        }
+        // A repeated request can give a second record after the scan. It must not undo a nonselectable record.
+        using (var peer = new Peer())
+        {
+            peer.ConflictingMode = peer.SameTerminationMode = peer.FirstNonselectable = peer.HoldRate = true;
+            var pending = peer.BeginCheck();
+            var deadline = Stopwatch.StartNew();
+            while (!peer.RateSeen.IsSet && deadline.ElapsedMilliseconds < 5000) { peer.Pump(10); }
+            Require(peer.RateSeen.IsSet, "The late record fixture did not reach the parameter reads");
+            peer.SendMode(3); peer.Pump(200);
+            peer.ReleaseRate.Set();
+            Require(!peer.Complete(pending) && !peer.CanRequest, "A late record made nonselectable termination available");
         }
         Console.WriteLine("PASS termination card shows only for installed firmware; lost records, failed check, lost link");
     }
@@ -785,7 +829,7 @@ internal static class NativeTerminationTests
                         if (command.command == 185) { FlightTerminationCommands++; }
                         Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t
                         { command = command.command, result = (byte)((discovery ? DiscoveryAccepted : Accept) ? 0 : 2) });
-                        if (discovery && Announce && AfterAck) { SendModeRecord((byte)command.param2); }
+                        if (discovery && Announce && AfterAck && !lost) { SendModeRecord((byte)command.param2); }
                         SendHeartbeat(0, Armed);
                     }
                 }
@@ -796,7 +840,7 @@ internal static class NativeTerminationTests
             }
         }
 
-        internal void SendMode() => SendModeRecord(2);
+        internal void SendMode(byte index = 2) => SendModeRecord(index);
         internal void SendBootTime(uint milliseconds) => Send(MAVLink.MAVLINK_MSG_ID.SYSTEM_TIME,
             new MAVLink.mavlink_system_time_t { time_boot_ms = milliseconds });
 

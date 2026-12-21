@@ -150,7 +150,8 @@ namespace NOMAD.MissionPlanner
                             return true;
                         }
                         bool selectable = (mode.properties & (uint)MAVLink.MAV_MODE_PROPERTY.NOT_USER_SELECTABLE) == 0;
-                        if (_requestedIndex != 0) { _selectable &= selectable; }
+                        // A repeated request can give a late second record. It must not undo a nonselectable one.
+                        if (_checking != null) { _selectable &= selectable; }
                         else { _selectable = selectable; }
                         if (!selectable) { _supported = false; }
                         _ambiguous |= _mode.HasValue && _mode.Value != mode.custom_mode;
@@ -366,8 +367,8 @@ namespace NOMAD.MissionPlanner
                 var clock = Stopwatch.StartNew();
                 bool advertised = await DiscoverModesAsync(target, clock).ConfigureAwait(false);
                 if (!advertised) { return SetOutcome(target, "Native capability discovery was incomplete or invalid."); }
-                lock (_gate) { if (ReferenceEquals(_target, target)) { _installed = true; } }
                 if (!target.IsCurrent) { return false; }
+                lock (_gate) { if (ReferenceEquals(_target, target)) { _installed = true; } }
                 float enabled = await ReadWhenAvailableAsync(target, () => target.ReadParameterAsync("AFS_ENABLE"), clock)
                     .ConfigureAwait(false);
                 float action = await ReadWhenAvailableAsync(target, () => target.ReadParameterAsync("AFS_TERM_ACTION"), clock)
@@ -434,8 +435,7 @@ namespace NOMAD.MissionPlanner
                         _requestedIndex = index;
                         _discovery = reply;
                     }
-                    bool received = false;
-                    for (int attempt = 0; attempt < ModeRecordAttempts && !received; attempt++)
+                    for (int attempt = 0; attempt < ModeRecordAttempts && !reply.Task.IsCompleted; attempt++)
                     {
                         int remaining = DiscoveryTimeoutMilliseconds - (int)clock.ElapsedMilliseconds;
                         if (remaining <= 0) { return false; }
@@ -445,10 +445,9 @@ namespace NOMAD.MissionPlanner
                         if (await Task.WhenAny(request, Task.Delay(remaining)).ConfigureAwait(false) != request ||
                             !await request.ConfigureAwait(false)) { return false; }
                         remaining = Math.Min(2500, DiscoveryTimeoutMilliseconds - (int)clock.ElapsedMilliseconds);
-                        received = remaining > 0 &&
-                            await Task.WhenAny(reply.Task, Task.Delay(remaining)).ConfigureAwait(false) == reply.Task;
+                        await Task.WhenAny(reply.Task, Task.Delay(Math.Max(0, remaining))).ConfigureAwait(false);
                     }
-                    if (!received) { return false; }
+                    if (!reply.Task.IsCompleted) { return false; }
                     var record = await reply.Task.ConfigureAwait(false);
                     if (!record.HasValue || !target.IsCurrent) { return false; }
                     count = record.Value.number_modes;
