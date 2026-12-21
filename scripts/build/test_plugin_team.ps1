@@ -8,7 +8,7 @@ $hostRoot = Join-Path ${env:ProgramFiles(x86)} 'Mission Planner'
 $output = Join-Path $root 'build/tests/team'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $plugin = Join-Path $root 'mission_planner/src/bin/Release/NOMADPlugin.dll'
-$references = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', "/r:$plugin")
+$references = @('/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', "/r:$plugin")
 $references += Get-WpfTestReferences
 $references += '/r:' + (Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8/Facades/netstandard.dll')
 foreach ($name in @('MissionPlanner.exe', 'MissionPlanner.ArduPilot.dll', 'MissionPlanner.Comms.dll',

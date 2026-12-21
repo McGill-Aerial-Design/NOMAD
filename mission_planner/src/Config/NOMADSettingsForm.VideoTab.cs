@@ -534,10 +534,10 @@ namespace NOMAD.MissionPlanner
             _chkAudioAlerts = Add(tab, new CheckBox { Content = "Enable audio alerts for critical warnings" });
             _chkAltitudeCallouts = Add(tab, new CheckBox { Content = "Speak altitude callouts in flight (Airbus-style)" });
             AddSection(tab, "Team");
-            AddLine(tab, WpfUi.Action("Team repository…", () =>
+            AddLine(tab, WpfUi.Action("Team repositories…", () =>
             {
                 try { TeamRepositories(); }
-                catch (Exception error) { MessageBox.Show(this, error.Message, "Team repository", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                catch (Exception error) { MessageBox.Show(this, error.Message, "Team repositories", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             }));
 
             return tab;

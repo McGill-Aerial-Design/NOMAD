@@ -10,6 +10,7 @@ namespace NOMAD.MissionPlanner
     internal sealed class TeamSettings
     {
         public string ConfigurationRepository { get; set; } = "";
+        public string FlightLogRepository { get; set; } = "";
         // The team version that each aircraft on this computer started from. A different team version is newer.
         public Dictionary<string, string> Synced { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -44,6 +45,7 @@ namespace NOMAD.MissionPlanner
         private void Validate()
         {
             ConfigurationRepository = Clean(ConfigurationRepository);
+            FlightLogRepository = Clean(FlightLogRepository);
             if (Synced == null) { throw new InvalidDataException("The team repository settings are not complete."); }
         }
 

@@ -52,6 +52,9 @@ internal static partial class TeamTests
         SynchronizationContext.SetSynchronizationContext(new System.Windows.Forms.WindowsFormsSynchronizationContext());
         AircraftWindow();
         LoadIntoSettings();
+        TelemetryCut();
+        FlightRecords();
+        FlightsReachTheTeam();
     }
 
     private static void Check(bool condition, string message)

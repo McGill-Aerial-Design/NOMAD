@@ -195,6 +195,10 @@ namespace NOMAD.MissionPlanner
                 linkStatusItem.Click += (s, e) => ShowLinkHealthPanel();
                 tools.DropDownItems.Add(linkStatusItem);
 
+                var flightsItem = new ToolStripMenuItem("Flights…");
+                flightsItem.Click += (s, e) => ShowFlights();
+                tools.DropDownItems.Add(flightsItem);
+
                 // HUD Video controls
                 _hudVideoMenuItem = new ToolStripMenuItem("Start HUD Video");
                 _hudVideoMenuItem.Click += OnHudVideoMenuClicked;

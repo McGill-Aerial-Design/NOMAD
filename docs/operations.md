@@ -67,7 +67,7 @@ ArduPilot. New profiles start without inherited payload mappings. Copy/import/ex
 use the current schema and remain drafts until Save.
 Open settings from the NOMAD menu or sidebar. The persistent Editing label identifies
 the draft aircraft; Save activates it. Profile actions contains reset, load, export and
-the optional [team repository](#team-repository-optional).
+the optional [team repositories](#team-repositories-optional).
 Links, Video, Payloads and Inputs belong to that draft; Preferences contains alerts
 and startup diagnostics.
 Muting alerts or unloading NOMAD discards pending speech and tones. Speech or a tone
@@ -116,17 +116,19 @@ and missions. Disconnect Mission Planner before applying a different aircraft pr
 or changed physical routes. Saving unrelated settings does not restart those routes.
 Reconnect explicitly and verify the live aircraft before using custom controls.
 
-### Team repository (optional)
+### Team repositories (optional)
 
-A team can keep its aircraft profiles in one private GitHub repository. Each computer can then load the same
-profiles. This function is off until you enter an address. The address is for this computer only.
+A team can keep its aircraft profiles in one private GitHub repository, and its flight logs in a second one. Each
+function is off until you enter its address. The addresses are for this computer only.
 
 Set up a computer once:
 
 1. Install Git for Windows. Set `user.name` and `user.email` in Git.
-2. Open NOMAD Settings, **Preferences**, **Team repository…**.
-3. Enter the address of the repository, for example `https://github.com/team/repository`. Do not enter a token.
-4. Click **Test**. Git opens the browser for the sign-in if necessary. Then click **Save**.
+2. Open NOMAD Settings, **Preferences**, **Team repositories…**.
+3. Enter the address of one or both repositories, for example `https://github.com/team/repository`. Do not enter a token.
+4. Click **Test** for each address. Git opens the browser for the sign-in if necessary. Then click **Save**.
+
+#### Aircraft profiles
 
 Load or save an aircraft with **Profile actions**, **Team aircraft…**. The window shows the differences first.
 
@@ -146,6 +148,32 @@ Limits:
 - NOMAD does not open the team window while the aircraft is armed.
 
 The files are `aircraft/<name>/nomad-profile.json` and `aircraft/<name>/aircraft.param`.
+
+#### Flight logs
+
+NOMAD makes one record for each flight and sends it after the flight. You do not click anything.
+
+- A record starts when the aircraft arms. It ends 10 seconds after the aircraft disarms, or when the connection closes.
+- NOMAD does not keep a record of less than 30 seconds armed, or of a simulated aircraft.
+- NOMAD sends nothing while the aircraft can fly. After a lost connection, it waits until it sees the aircraft disarmed.
+- Without internet, the flight stays on this computer. NOMAD tries again each 10 minutes.
+
+**NOMAD** menu, **Tools**, **Flights…** shows each flight and its state. **Send now** also opens the Git sign-in if it is
+necessary. **Add aircraft log…** adds the `.bin` file from the SD card or USB to the selected flight. NOMAD does not get
+this file by radio, because a normal log takes 20 minutes or more.
+
+Each flight has a folder `flights/<year>/<date>/<time>-<aircraft>-<id>`:
+
+| File | Contents |
+|---|---|
+| `flight.json` | Times, aircraft, firmware, modes, highest altitude, battery voltage and missing items |
+| `nomad-profile.json` | The profile of the flight, without passwords |
+| `telemetry.tlog.zip` | This flight from the Mission Planner telemetry log |
+| `aircraft-log-<name>.zip` | The log that you added |
+
+NOMAD removes the messages with the signing key and the Wi-Fi password from the telemetry log. The logs contain the
+position of the aircraft. GitHub refuses large files, so NOMAD does not send a log above 95 MB after compression.
+Start a new repository each season, because Git keeps each log permanently.
 
 ## Native fence setup
 

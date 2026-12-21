@@ -170,7 +170,7 @@ namespace NOMAD.MissionPlanner
             if (error.Contains("Could not resolve host") || error.Contains("Failed to connect") || error.Contains("timed out"))
             { return "The team repository cannot be reached. Check the internet connection."; }
             if (error.Contains("could not read Username") || error.Contains("Authentication failed") || error.Contains("terminal prompts disabled"))
-            { return "Git is not signed in to the team repository. Open Team repository and click Test."; }
+            { return "Git is not signed in to the team repository. Open Team repositories and click Test."; }
             if (error.Contains("Repository not found") || error.Contains("403"))
             { return "This account cannot use the team repository. Check the address and ask for access."; }
             if (error.Contains("couldn't find remote ref")) { return "The main branch of the team repository changed. Try again."; }

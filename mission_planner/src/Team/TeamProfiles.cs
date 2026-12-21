@@ -39,9 +39,11 @@ namespace NOMAD.MissionPlanner
         // Some cameras take the password in the path or the query.
         private static readonly Regex SecretText = new Regex("pass|pwd|token|secret|auth|apikey", RegexOptions.IgnoreCase);
 
+        internal static bool IsFolderName(string aircraft) => FolderRule.IsMatch(aircraft ?? "") && !Reserved.IsMatch(aircraft);
+
         internal static string FolderName(string aircraft)
         {
-            if (!FolderRule.IsMatch(aircraft ?? "") || Reserved.IsMatch(aircraft))
+            if (!IsFolderName(aircraft))
             { throw new FormatException("Use letters, numbers, spaces and . _ - ( ) + in the aircraft name before you save it to the team."); }
             return "aircraft/" + aircraft;
         }
