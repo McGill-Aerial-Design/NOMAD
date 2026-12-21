@@ -10,8 +10,6 @@ permissions:
 concurrency:
   group: csharp-${{ github.ref }}
   cancel-in-progress: true
-env:
-  MP_DIR: 'C:\Program Files (x86)\Mission Planner'
 defaults:
   run:
     shell: pwsh
@@ -22,44 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: microsoft/setup-msbuild@v3
-      - name: Read reviewed Mission Planner target
-        run: |
-          $version = (Get-Content scripts/release/mission-planner-target.json -Raw | ConvertFrom-Json).version
-          "MP_VERSION=$version" >> $env:GITHUB_ENV
-      - uses: actions/cache@v5
-        id: mp-cache
-        with:
-          path: mp-portable.zip
-          key: missionplanner-${{ env.MP_VERSION }}
-      - name: Download reviewed host reference bundle
-        if: steps.mp-cache.outputs.cache-hit != 'true'
-        run: |
-          $url = "https://firmware.ardupilot.org/Tools/MissionPlanner/MissionPlanner-$env:MP_VERSION.zip"
-          Invoke-WebRequest $url -OutFile mp-portable.zip
-      - name: Stage host references on the disposable runner
-        run: |
-          $tmp = Join-Path $env:RUNNER_TEMP "mp-extract"
-          Expand-Archive -Path mp-portable.zip -DestinationPath $tmp -Force
-          $exe = Get-ChildItem $tmp -Recurse -Filter MissionPlanner.exe | Select-Object -First 1
-          if (-not $exe) { throw "MissionPlanner.exe missing from portable bundle" }
-          if ($exe.VersionInfo.FileVersion -ne $env:MP_VERSION) { throw "Unexpected Mission Planner version" }
-          New-Item -ItemType Directory -Force -Path $env:MP_DIR | Out-Null
-          Copy-Item -Path (Join-Path $exe.Directory.FullName '*') -Destination $env:MP_DIR -Recurse -Force
-      - name: Stage reviewed host GStreamer runtime for native fixtures
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'gstreamer-1.14.4.zip'
-          $url = 'https://firmware.ardupilot.org/Tools/MissionPlanner/gstreamer/gstreamer-1.0-x86_64-1.14.4.zip'
-          Invoke-WebRequest $url -OutFile $archive
-          if ((Get-FileHash -LiteralPath $archive).Hash -ne '2CAF7F56963136B846ACC3EF078055D6989DE3A02879EB320164CF312D7208DE') {
-            throw 'Reviewed GStreamer runtime checksum differs.'
-          }
-          $runtime = Join-Path $env:RUNNER_TEMP 'gstreamer'
-          Expand-Archive -LiteralPath $archive -DestinationPath $runtime
-          $libraries = @(Get-ChildItem -LiteralPath $runtime -Recurse -Filter libgstreamer-1.0-0.dll)
-          if ($libraries.Count -ne 1 -or !(Test-Path -LiteralPath (Join-Path $libraries[0].Directory.FullName 'libgstapp-1.0-0.dll'))) {
-            throw 'Reviewed GStreamer runtime is incomplete.'
-          }
-          "GSTREAMER_1_0_ROOT_X86_64=$($libraries[0].Directory.Parent.FullName)" >> $env:GITHUB_ENV
+      - uses: ./.github/actions/stage-mission-planner
       - name: Build-only isolation tests
         run: powershell -NoProfile -File scripts/build/test_build_plugin_windows.ps1
       - name: Build product DLL (never install)

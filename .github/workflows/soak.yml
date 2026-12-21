@@ -1,0 +1,96 @@
+# Repeats the timing-sensitive Windows gates on many runners and counts how often each case fails.
+# Start it by hand, or push a branch named soak-<anything> to a fork.
+name: soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Number of repeats (1-40)
+        default: "20"
+  push:
+    branches: ["soak-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      runs: ${{ steps.runs.outputs.runs }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: runs
+        env:
+          RUNS: ${{ inputs.runs || '20' }}
+        run: |
+          $count = [int]$env:RUNS
+          if ($count -lt 1 -or $count -gt 40) { throw "runs must be 1-40, not $count" }
+          "runs=[$((1..$count) -join ',')]" >> $env:GITHUB_OUTPUT
+      - uses: microsoft/setup-msbuild@v3
+      - uses: ./.github/actions/stage-mission-planner
+      - name: Build product DLL (never install)
+        run: powershell -NoProfile -File scripts/build/build_plugin_windows.ps1
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nomad-plugin
+          path: mission_planner/src/bin/Release/NOMADPlugin.dll
+          if-no-files-found: error
+          retention-days: 1
+
+  repeat:
+    needs: build
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(needs.build.outputs.runs) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: microsoft/setup-msbuild@v3
+      - uses: ./.github/actions/stage-mission-planner
+      - uses: actions/download-artifact@v6
+        with:
+          name: nomad-plugin
+          path: mission_planner/src/bin/Release
+      - name: Run the gates
+        run: |
+          New-Item -ItemType Directory soak | Out-Null
+          $failed = @()
+          & powershell -NoProfile -File scripts/build/test_plugin_simulation.ps1 2>&1 | ForEach-Object { "$_" } | Tee-Object soak/simulation.log
+          if ($LASTEXITCODE -ne 0) { $failed += 'simulation' }
+          & powershell -NoProfile -File scripts/build/test_plugin_video.ps1 -KeepGoing 2>&1 | ForEach-Object { "$_" } | Tee-Object soak/video.log
+          if ($LASTEXITCODE -ne 0) { $failed += 'video' }
+          @{ run = ${{ matrix.run }}; failed = $failed } | ConvertTo-Json | Set-Content soak/result.json
+          if ($failed) { throw "Failed gates: $($failed -join ', ')" }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: soak-${{ matrix.run }}
+          path: soak
+          if-no-files-found: error
+
+  report:
+    needs: [build, repeat]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: soak-*
+          path: soak
+      - name: Count the failures
+        run: |
+          python3 scripts/build/soak_report.py soak --runs '${{ needs.build.outputs.runs }}' |
+            Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          exit $LASTEXITCODE
