@@ -330,6 +330,9 @@ namespace NOMAD.MissionPlanner
                         }
                     };
                     if (form.ShowDialog() != DialogResult.OK || !IsActiveSession(session)) { return; }
+                    // Without these versions, the team window asks to compare again. The profiles are already safe.
+                    try { form.SaveTeamVersions(); }
+                    catch (Exception error) { Log.Error("Team versions were not saved: " + error.Message); }
                     StopHudVideo();
                     GimbalJoystickWindow.CloseSingleton();
                     _gimbalArrowKeyFilter?.Dispose();

@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Newtonsoft.Json;
+
+namespace NOMAD.MissionPlanner
+{
+    // For this computer only: not a part of an aircraft profile. An empty address turns the function off.
+    internal sealed class TeamSettings
+    {
+        public string ConfigurationRepository { get; set; } = "";
+        // The team version that each aircraft on this computer started from. A different team version is newer.
+        public Dictionary<string, string> Synced { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        internal string SyncedVersion(string aircraft) => Synced.TryGetValue(aircraft, out string version) ? version : null;
+        internal void SetSynced(string aircraft, string version) => Synced[aircraft] = version;
+
+        // The versions belong to one repository.
+        internal void SetConfigurationRepository(string address)
+        {
+            address = Clean(address);
+            if (address != ConfigurationRepository) { Synced.Clear(); }
+            ConfigurationRepository = address;
+        }
+
+        private static string FilePath => Path.Combine(NOMADStorage.PluginsDirectory, "nomad_team.json");
+
+        internal static TeamSettings Load()
+        {
+            if (!File.Exists(FilePath)) { return new TeamSettings(); }
+            var settings = JsonConvert.DeserializeObject<TeamSettings>(File.ReadAllText(FilePath)) ??
+                throw new InvalidDataException("The team repository settings are empty.");
+            settings.Validate();
+            return settings;
+        }
+
+        internal void Save()
+        {
+            Validate();
+            NOMADConfig.WriteAtomically(FilePath, JsonConvert.SerializeObject(this, Formatting.Indented));
+        }
+
+        private void Validate()
+        {
+            ConfigurationRepository = Clean(ConfigurationRepository);
+            if (Synced == null) { throw new InvalidDataException("The team repository settings are not complete."); }
+        }
+
+        private static string Clean(string address) =>
+            string.IsNullOrWhiteSpace(address) ? "" : TeamRepository.CheckAddress(address.Trim());
+    }
+}
