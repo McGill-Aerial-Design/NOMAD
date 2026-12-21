@@ -69,6 +69,11 @@ with deadlines and diagnostic failures. Retain invalid, boundary and fault cases
 Use temporary storage and owned resources; no test should rewrite real profiles.
 Report passed, failed, skipped and unavailable separately.
 
+To review the UI, build the plugin and run `render-plugin-ui`. It draws each page and state off screen
+in `build/ui-render/`. Open the `sheet-*.png` files first. `index.json` lists the images, layout and
+accessibility findings, exclusions and unavailable states. Findings do not fail the run. The run fails
+if a new UI class has no image and no exclusion reason. `-Only <page text>` draws some pages only.
+
 The video gate also starts the real embedded child with synthetic capture/inference
 fixtures. It holds constructors, initialization, update, capture and teardown, checks
 UI/preview deadlines at 30/60/120 FPS, injects process loss and verifies one plain-only

@@ -36,6 +36,7 @@ test-plugin-gimbal = "powershell -NoProfile -ExecutionPolicy Bypass -File script
 test-plugin-payload = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_plugin_payload.ps1"
 test-plugin-gimbal-ui = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_plugin_gimbal_ui.ps1"
 test-plugin-ui = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_plugin_ui.ps1"
+render-plugin-ui = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/render_plugin_ui.ps1"
 test-plugin-router-ui = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_plugin_router_ui.ps1"
 test-plugin-video = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_plugin_video.ps1"
 test-plugin-vision = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build/test_plugin_vision.ps1"
