@@ -46,7 +46,10 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: nomad-plugin
-          path: mission_planner/src/bin/Release/NOMADPlugin.dll
+          # The video gate also inspects the worker. The artifact root is mission_planner.
+          path: |
+            mission_planner/src/bin/Release/NOMADPlugin.dll
+            mission_planner/media_worker/bin/Release/NOMADMediaWorker.exe
           if-no-files-found: error
           retention-days: 1
 
@@ -64,7 +67,7 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: nomad-plugin
-          path: mission_planner/src/bin/Release
+          path: mission_planner
       - name: Run the gates
         run: |
           New-Item -ItemType Directory soak | Out-Null
