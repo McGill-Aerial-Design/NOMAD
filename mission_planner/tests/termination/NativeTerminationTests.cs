@@ -146,6 +146,7 @@ internal static class NativeTerminationTests
             ConnectionDiscoveryScenarios();
             DiscoveryBusyScenarios();
             WidgetReviewScenarios();
+            InstalledScenarios();
             Console.WriteLine("PASS actual MP discovery/readback/ACK/observation/name/lifecycle loopback checks");
         }
         finally
@@ -560,6 +561,47 @@ internal static class NativeTerminationTests
         Console.WriteLine("PASS Dashboard cached support only; unknown/unsupported/disarmed/stale, release/focus/target/session gates");
     }
 
+    // The card is on the Dashboard only for an aircraft that advertises the TERMINATE mode.
+    private static void InstalledScenarios()
+    {
+        var widgetType = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.TerminationWidget", true);
+        Func<Peer, bool> shown = peer =>
+        {
+            using var widget = (IDisposable)Activator.CreateInstance(widgetType, HiddenInstance, null,
+                new object[] { peer.ControllerInstance, CancellationToken.None, null, null }, null);
+            return ((System.Windows.UIElement)widget).Visibility == System.Windows.Visibility.Visible;
+        };
+        using (var peer = new Peer(initial => initial.MissingMode = true))
+        { Require(!shown(peer), "Stock firmware showed the termination card"); }
+        using (var peer = new Peer(initial => initial.DiscoveryAccepted = false))
+        { Require(!shown(peer), "Firmware that rejects the mode list showed the termination card"); }
+        using (var peer = new Peer(initial => initial.HoldDiscovery = true, waitForDiscovery: false))
+        {
+            Require(peer.DiscoverySeen.Wait(5000), "Startup discovery did not reach its held record");
+            Require(!shown(peer), "The termination card showed before discovery finished");
+            peer.ReleaseDiscovery.Set();
+            peer.WaitDiscovery();
+            Require(shown(peer), "The termination card stayed hidden after discovery");
+        }
+        using (var peer = new Peer(initial => initial.LoseRecords = 2))
+        {
+            Require(string.Join(",", peer.DiscoveryIndices) == "1,2,2,2,3" && peer.CanRequest && shown(peer),
+                "A lost mode record hid installed termination: " + string.Join(",", peer.DiscoveryIndices));
+        }
+        using (var peer = new Peer(initial => initial.Enabled = 0))
+        {
+            Require(!peer.CanRequest && shown(peer), "Installed but disabled termination was hidden");
+            peer.DiscoveryAccepted = false;
+            Require(!peer.CheckSupport() && shown(peer), "A failed check hid installed termination");
+            peer.Pump(3600);
+            Require(peer.Status.Contains("No fresh") && shown(peer), "A lost link hid installed termination");
+            peer.Connection.Close();
+            Output.GetMethod("RefreshConnection", HiddenStatic).Invoke(null, null);
+            Require(!shown(peer), "A disconnected aircraft kept the termination card");
+        }
+        Console.WriteLine("PASS termination card shows only for installed firmware; lost records, failed check, lost link");
+    }
+
     private static void FinishWidget(Peer peer, Task task)
     {
         var deadline = Stopwatch.StartNew();
@@ -589,6 +631,7 @@ internal static class NativeTerminationTests
         internal bool StartBusy, SendBoundHeartbeat = true;
         internal byte ModeCount = 3;
         internal int DiscoveryDelayMilliseconds;
+        internal int LoseRecords;
         internal byte InvalidIndex;
         internal uint ModeProperties;
         internal readonly List<int> DiscoveryIndices = new List<int>();
@@ -728,7 +771,9 @@ internal static class NativeTerminationTests
                             if (HoldDiscovery && command.param2 == 2)
                             { DiscoverySeen.Set(); Require(ReleaseDiscovery.Wait(5000), "Held indexed discovery deadline"); }
                         }
-                        if (discovery && Announce && !AfterAck) { SendModeRecord((byte)command.param2); }
+                        bool lost = discovery && command.param2 == 2 && LoseRecords > 0;
+                        if (lost) { LoseRecords--; }
+                        if (discovery && Announce && !AfterAck && !lost) { SendModeRecord((byte)command.param2); }
                         if (command.command == (ushort)MAVLink.MAV_CMD.DO_SET_MODE)
                         {
                             ModeCommands++;

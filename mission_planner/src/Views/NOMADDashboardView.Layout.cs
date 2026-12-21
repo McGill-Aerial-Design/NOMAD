@@ -26,10 +26,16 @@ namespace NOMAD.MissionPlanner
             Place(grid, CreateStatusCard("Battery", "--.- V", out _lblBattery, WpfTheme.SecondaryText), 0, 2);
 
             Place(grid, CreateStatusCard("Links", "--", out _lblLinks, WpfTheme.SecondaryText, fontSize: 13), 1, 0);
-            Place(grid, CreateStatusCard("Gimbal", "Idle", out _lblGimbalCommand,
-                WpfTheme.SecondaryText, fontSize: 13), 1, 1);
+            // A uniform grid gives the space of a hidden termination card to the gimbal card.
+            var gimbalAndTermination = new Wpf.Primitives.UniformGrid { Rows = 1 };
+            var gimbal = CreateStatusCard("Gimbal", "Idle", out _lblGimbalCommand, WpfTheme.SecondaryText, fontSize: 13);
             _terminationWidget = new TerminationWidget(NOMADMainScreen.Termination, _videoShutdown);
-            Place(grid, _terminationWidget, 1, 2);
+            gimbal.Margin = _terminationWidget.Margin = new Thickness(4);
+            gimbalAndTermination.Children.Add(gimbal);
+            gimbalAndTermination.Children.Add(_terminationWidget);
+            Place(grid, gimbalAndTermination, 1, 1);
+            gimbalAndTermination.Margin = new Thickness(0);
+            Wpf.Grid.SetColumnSpan(gimbalAndTermination, 2);
 
             _videoHost = new VideoInputPlayer(_config, false, _videoShutdown, _createPipeline,
                 NOMADMainScreen.SelectVideoInput);

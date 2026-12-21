@@ -97,8 +97,13 @@ internal static class PluginUiTests
         InputEditorInterpretation(directory);
         using (var form = new InactiveRenderForm { ClientSize = new Size(300, 120), StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), ShowInTaskbar = false })
-        using (var widget = new TerminationWidget(null, CancellationToken.None))
+        using (var controller = new TerminationController(new NOMADConfig()))
+        using (var widget = new TerminationWidget(controller, CancellationToken.None))
         {
+            Check(widget.Visibility == System.Windows.Visibility.Collapsed,
+                "The termination card showed without an aircraft that has the firmware.");
+            typeof(TerminationController).GetField("_installed", Hidden).SetValue(controller, true);
+            widget.RefreshStatus();
             Check(!widget.Contains(Point.Empty), "A termination card without a host window accepted the cursor.");
             form.Controls.Add(WpfUi.Host(widget));
             Check(!widget.IsForeground(), "An inactive owned form was eligible for termination keys.");

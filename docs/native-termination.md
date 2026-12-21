@@ -101,7 +101,12 @@ after Mission Planner's native connection is ready. It enumerates native mode re
 by index, verifies a coherent selectable `TERMINATE` advertisement, then reads
 `AFS_ENABLE`, `AFS_TERM_ACTION` and `AFS_TERM_RATE`. A new connection, selected aircraft
 or detected controller reboot retires that result and starts discovery again.
-The Dashboard widget's **Check** button retries discovery explicitly if needed.
+The Dashboard shows the **Terminate** card only after the aircraft advertises `TERMINATE`.
+With stock firmware, or before discovery finishes, the card is hidden. NOMAD asks up to three
+times for a mode record that does not arrive. The card then stays for that connection, also
+after a failed check or a lost link. If the card does not show on an aircraft with this
+firmware, open Fence Setup and click **Read aircraft settings**, or connect again.
+The **Check** button on the card retries discovery.
 Explicit Check and settings reads require a fresh selected-aircraft heartbeat and
 wait at most 30 seconds for background discovery. An unavailable result leaves
 background startup discovery running; retry after the connection is ready.
