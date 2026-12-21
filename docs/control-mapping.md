@@ -25,16 +25,21 @@ ArduPilot value.
 | Button | Function | Copter | QuadPlane | Plane |
 |---|---|---|---|---|
 | 1 | Return home | RTL (6) | QRTL (21) | RTL (11) |
-| 2 | Hold position | Loiter (5) | QLOITER (19) | Loiter (12) |
-| 3 | Hold altitude | AltHold (2) | QHOVER (18) | FBWB (6) |
-| 4 | Stabilize | Stabilize (0) | QSTABILIZE (17) | Stabilize (2) |
-| 5 | Mission | Auto (3) | Auto (10) | Auto (10) |
-| 6 | Forward flight | Loiter (5) | FBWA (5) | FBWA (5) |
+| 2 | Mission | Auto (3) | Auto (10) | Auto (10) |
+| 3 | Forward flight | Loiter (5) | FBWA (5) | FBWA (5) |
+| 4 | Hold position | Loiter (5) | QLOITER (19) | Loiter (12) |
+| 5 | Hold altitude | AltHold (2) | QHOVER (18) | FBWB (6) |
+| 6 | Stabilize | Stabilize (0) | QSTABILIZE (17) | Stabilize (2) |
 
-- A Copter has no forward flight mode. Button 6 is then the same as button 2.
+- The pilot can find the two end buttons by touch: Return home and Stabilize.
+- In Stabilize, the throttle stick controls the motors directly. Thus Stabilize is not beside Mission or Forward
+  flight, where the throttle stick can be low.
+- A Copter has no forward flight mode. Button 3 is then the same as button 4.
 - A fixed-wing Loiter flies a circle. It does not stop.
-- QRTL always ends in a landing. On a QuadPlane, `Q_RTL_MODE` must not be 0. With 0, the RTL that a failsafe can
-  start flies a circle above home and does not land.
+- QRTL always ends in a landing. An RTL that a failsafe starts must also end in a landing. On a QuadPlane, set
+  `Q_RTL_MODE` to 1, 2 or 3. With 0, RTL flies a circle above home and does not land.
+- If the QuadPlane uses a landing mission (`RTL_AUTOLAND` 1 or 2 with a `DO_LAND_START` item), `Q_RTL_MODE` must be
+  0. New ArduPilot versions do not arm when the two parameters are set. The check cannot see the mission.
 
 Each button must give a different range on channel 8:
 

@@ -38,27 +38,53 @@ def test_standard_aircraft_has_no_difference(kind):
         ({"RC2_REVERSED": 1}, ("RC2_REVERSED", 0)),
         ({"FLTMODE_CH": 6}, ("FLTMODE_CH", 8)),
         ({"FLTMODE1": 0}, ("FLTMODE1", 6)),
-        ({"FLTMODE6": 2}, ("FLTMODE6", 5)),
+        ({"FLTMODE6": 2}, ("FLTMODE6", 0)),
         ({"RC5_OPTION": 0}, ("RC5_OPTION", 153)),
         ({"RC8_OPTION": 17}, ("RC8_OPTION", 0)),
         ({"RC3_OPTION": 17}, ("RC3_OPTION", 0)),
         ({"RC13_OPTION": 153}, ("RC13_OPTION", None)),
         ({"RC10_OPTION": 28}, ("RC10_OPTION", None)),
         ({"RC13_OPTION": 28, "RC14_OPTION": 28}, ("RC14_OPTION", None)),
+        # A channel that loses its function must not make the correct channel look wrong.
+        ({"RC5_OPTION": 213, "RC10_OPTION": 213}, ("RC5_OPTION", 153)),
+        ({"RC1_OPTION": 213, "RC10_OPTION": 213}, ("RC1_OPTION", 0)),
+        ({"RC8_OPTION": 28, "RC13_OPTION": 28}, ("RC8_OPTION", 0)),
+        ({"RC6_OPTION": 213, "RC10_OPTION": 213}, ("RC6_OPTION", None)),
     ],
 )
 def test_one_wrong_value_gives_one_difference(change, expected):
     assert names(standard_params() | change) == [expected]
 
 
-def test_quadplane_return_must_end_in_a_landing():
-    assert names(standard_params("quadplane") | {"Q_RTL_MODE": 0}) == [("Q_RTL_MODE", None)]
+@pytest.mark.parametrize(
+    ("change", "good"),
+    [
+        ({"Q_RTL_MODE": 1}, True),
+        ({"Q_RTL_MODE": 3, "RTL_AUTOLAND": 0}, True),
+        ({"Q_RTL_MODE": 0, "RTL_AUTOLAND": 2}, True),
+        ({"Q_RTL_MODE": 0}, False),
+        ({"Q_RTL_MODE": 0, "RTL_AUTOLAND": 3}, False),
+        ({"Q_RTL_MODE": 4}, False),
+        ({"Q_RTL_MODE": -1}, False),
+        ({"Q_RTL_MODE": 1, "RTL_AUTOLAND": 2}, False),
+    ],
+)
+def test_quadplane_return_must_end_in_a_landing(change, good):
+    assert names(standard_params("quadplane") | change) == ([] if good else [("Q_RTL_MODE", None)])
+
+
+def test_auto_and_stabilize_are_not_beside_each_other():
+    slots = {mode["function"]: mode["slot"] for mode in STANDARD["modes"]}
+    assert sorted(slots.values()) == [1, 2, 3, 4, 5, 6]
+    assert {slots["Return home"], slots["Stabilize"]} == {1, 6}
+    assert abs(slots["Mission"] - slots["Stabilize"]) > 1
+    assert abs(slots["Hold position"] - slots["Forward flight"]) == 1
 
 
 def test_missing_value_is_a_difference():
     params = standard_params()
     del params["FLTMODE2"]
-    assert names(params) == [("FLTMODE2", 5)]
+    assert names(params) == [("FLTMODE2", 3)]
 
 
 def test_both_file_formats_give_the_same_values(tmp_path):
@@ -68,12 +94,30 @@ def test_both_file_formats_give_the_same_values(tmp_path):
     assert check_params.read_params(comma) == check_params.read_params(space) == {"RC5_OPTION": 153, "Q_ENABLE": 1}
 
 
-@pytest.mark.parametrize("text", ["RC5_OPTION", "RC5_OPTION,arm", "RC5_OPTION,nan", "A,1\nA,2", "RC5_OPTION,1"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "RC5_OPTION",
+        "RC5_OPTION,arm",
+        "RC5_OPTION,nan",
+        "A,1\nA,2",
+        "RC5_OPTION,1",
+        "Q_ENABLE,0",
+    ],
+)
 def test_unclear_or_partial_file_stops_the_check(tmp_path, text, capsys):
     path = tmp_path / "bad.param"
     path.write_text(text, encoding="utf-8")
     assert check_params.main([str(path)]) == 2
     assert "error:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("line", ["FLTMODE1 6 FLTMODE2 5", "RC5_OPTION,153 0", "RC5_OPTION,,153", "RC5_OPTION,153,1"])
+def test_extra_text_on_a_line_is_an_error(tmp_path, line):
+    path = tmp_path / "bad.param"
+    path.write_text(line, encoding="utf-8")
+    with pytest.raises(ValueError, match="not a parameter line"):
+        check_params.read_params(path)
 
 
 def test_changes_file_corrects_the_aircraft_and_leaves_decisions_out(tmp_path):
@@ -88,6 +132,16 @@ def test_changes_file_corrects_the_aircraft_and_leaves_decisions_out(tmp_path):
         check_params.main([str(source), "--changes", str(changes)])
 
 
+def test_changes_file_is_written_only_when_there_is_something_to_change(tmp_path, capsys):
+    source, changes = tmp_path / "good.param", tmp_path / "changes.param"
+    source.write_text("".join(f"{name},{value}\n" for name, value in standard_params().items()), encoding="utf-8")
+    assert check_params.main([str(source), "--changes", str(changes)]) == 0
+    assert not changes.exists()
+    source.write_text(source.read_text(encoding="utf-8").replace("FLTMODE1,6", "FLTMODE1,0"), encoding="utf-8")
+    assert check_params.main([str(source), "--changes", str(tmp_path / "missing" / "changes.param")]) == 2
+    assert "error:" in capsys.readouterr().err
+
+
 def test_guide_shows_the_same_mapping():
     guide = (ROOT / "docs/control-mapping.md").read_text(encoding="utf-8")
     rows = [
@@ -98,4 +152,10 @@ def test_guide_shows_the_same_mapping():
         numbers = [int(re.search(r"\((\d+)\)", cell)[1]) for cell in row[2:5]]
         assert numbers == [mode["copter"], mode["quadplane"], mode["plane"]]
     for switch in STANDARD["switches"]:
-        assert any(row[:3] == [str(switch["channel"]), switch["function"], str(switch["option"])] for row in rows)
+        need = "Each aircraft" if switch["required"] else "Optional"
+        assert [str(switch["channel"]), switch["function"], str(switch["option"]), need] in rows
+    assert sum(row[-1] in ("Each aircraft", "Optional") for row in rows) == len(STANDARD["switches"])
+    for name, channel in STANDARD["sticks"].items():
+        assert any(row[0] == str(channel) and row[2:] == [f"`{name}`"] for row in rows)
+    assert f"use channel {STANDARD['mode_channel']} (`FLTMODE_CH`)" in guide
+    assert STANDARD["not_reversed"] == [1, 2, 3, 4] and "`RC1_REVERSED` to `RC4_REVERSED` are 0" in guide

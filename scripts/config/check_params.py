@@ -16,7 +16,7 @@ from typing import NamedTuple
 
 STANDARD = Path(__file__).with_name("control_mapping.json")
 CHANNELS = range(1, 17)
-LINE = re.compile(r"([A-Z][A-Z0-9_]*)[\s,]+(\S+)(?:\s.*)?")
+LINE = re.compile(r"([A-Z][A-Z0-9_]*)(?:\s*,\s*|\s+)([^\s,]+)")
 
 
 class Difference(NamedTuple):
@@ -47,11 +47,11 @@ def read_params(path):
 
 
 def vehicle(params):
-    if "Q_ENABLE" in params:
+    if "FLTMODE1" in params and "Q_ENABLE" in params:
         return "quadplane" if params["Q_ENABLE"] else "plane"
-    if "FRAME_CLASS" in params and "FLTMODE1" in params:
+    if "FLTMODE1" in params and "FRAME_CLASS" in params:
         return "copter"
-    raise ValueError("not a full Copter or Plane parameter file (no Q_ENABLE, or no FRAME_CLASS and FLTMODE1)")
+    raise ValueError("not a full Copter or Plane parameter file (it needs FLTMODE1, and Q_ENABLE or FRAME_CLASS)")
 
 
 def compare(params, standard):
@@ -68,10 +68,12 @@ def compare(params, standard):
     expect("FLTMODE_CH", standard["mode_channel"], "flight mode channel")
     for mode in standard["modes"]:
         expect(f"FLTMODE{mode['slot']}", mode[kind], f"flight mode button {mode['slot']}: {mode['function']}")
-    if kind == "quadplane" and not params.get("Q_RTL_MODE"):
-        differences.append(
-            Difference("Q_RTL_MODE", params.get("Q_RTL_MODE"), None, "RTL after a failsafe must end in a landing")
-        )
+    if kind == "quadplane":
+        # RTL lands in one of two ways. ArduPilot refuses to arm when both are set.
+        by_rotors, by_mission = params.get("Q_RTL_MODE", 0), params.get("RTL_AUTOLAND", 0)
+        if not (by_rotors in (1, 2, 3) and by_mission == 0 or by_rotors == 0 and by_mission in (1, 2)):
+            reason = "RTL must land: set Q_RTL_MODE to 1, 2 or 3, or set RTL_AUTOLAND to 1 or 2, but not the two"
+            differences.append(Difference("Q_RTL_MODE", params.get("Q_RTL_MODE"), None, reason))
 
     switches = {switch["channel"]: switch for switch in standard["switches"]}
     home = {switch["option"]: switch for switch in standard["switches"]}
@@ -96,8 +98,8 @@ def compare(params, standard):
             )
         elif option and option in used:
             differences.append(Difference(name, option, None, f"same function as RC{used[option]}_OPTION"))
-        if option:
-            used.setdefault(option, channel)
+        elif option:
+            used[option] = channel
     return differences
 
 
@@ -130,7 +132,14 @@ def main(arguments=None):
         different |= bool(differences)
     if options.changes:
         lines = [f"{item.name},{item.expected}\n" for item in differences if item.expected is not None]
-        options.changes.write_text("".join(lines), encoding="utf-8")
+        if not lines:
+            print("There is no value to write.")
+            return int(different)
+        try:
+            options.changes.write_text("".join(lines), encoding="utf-8")
+        except OSError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
         print(f"Wrote {len(lines)} value(s) to {options.changes}. Review them before you load the file.")
     return int(different)
 
