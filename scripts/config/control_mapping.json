@@ -1,19 +1,20 @@
 {
   "sticks": {"RCMAP_ROLL": 1, "RCMAP_PITCH": 2, "RCMAP_THROTTLE": 3, "RCMAP_YAW": 4},
   "not_reversed": [1, 2, 3, 4],
-  "mode_channel": 6,
+  "mode_channel": 8,
   "modes": [
-    {"slots": [1, 2], "function": "Stabilize", "copter": 0, "quadplane": 17, "plane": 2},
-    {"slots": [3, 4], "function": "Hold altitude", "copter": 2, "quadplane": 18, "plane": 6},
-    {"slots": [5, 6], "function": "Hold position", "copter": 5, "quadplane": 19, "plane": 12}
+    {"slot": 1, "function": "Return home", "copter": 6, "quadplane": 21, "plane": 11},
+    {"slot": 2, "function": "Hold position", "copter": 5, "quadplane": 19, "plane": 12},
+    {"slot": 3, "function": "Hold altitude", "copter": 2, "quadplane": 18, "plane": 6},
+    {"slot": 4, "function": "Stabilize", "copter": 0, "quadplane": 17, "plane": 2},
+    {"slot": 5, "function": "Mission", "copter": 3, "quadplane": 10, "plane": 10},
+    {"slot": 6, "function": "Forward flight", "copter": 5, "quadplane": 5, "plane": 5}
   ],
   "switches": [
-    {"channel": 5, "option": 153, "function": "Arm and disarm", "required": ["copter", "quadplane", "plane"]},
-    {"channel": 7, "option": 4, "function": "Return home", "required": ["copter", "quadplane", "plane"]},
-    {"channel": 8, "option": 92, "function": "Forward flight", "required": ["quadplane"]},
-    {"channel": 9, "option": 90, "function": "EKF position source", "required": []},
-    {"channel": 10, "option": 213, "function": "Gimbal pitch", "required": []},
-    {"channel": 11, "option": 214, "function": "Gimbal yaw", "required": []},
-    {"channel": 12, "option": 163, "function": "Gimbal yaw lock", "required": []}
+    {"channel": 5, "option": 153, "function": "Arm and disarm", "required": true},
+    {"channel": 9, "option": 90, "function": "EKF position source", "required": false},
+    {"channel": 10, "option": 213, "function": "Gimbal pitch", "required": false},
+    {"channel": 11, "option": 214, "function": "Gimbal yaw", "required": false},
+    {"channel": 12, "option": 163, "function": "Gimbal yaw lock", "required": false}
   ]
 }

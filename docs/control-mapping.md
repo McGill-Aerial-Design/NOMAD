@@ -19,43 +19,42 @@ The values are in `scripts/config/control_mapping.json`.
 
 ## Flight modes
 
-The flight mode channel is 6 (`FLTMODE_CH`). Use a three-position switch. The number in parentheses is the
+The six mode buttons of the TX15 transmitter use channel 8 (`FLTMODE_CH`). The number in parentheses is the
 ArduPilot value.
 
-| Position | Function | Copter | QuadPlane | Plane |
+| Button | Function | Copter | QuadPlane | Plane |
 |---|---|---|---|---|
-| 1 and 2 | Stabilize | Stabilize (0) | QSTABILIZE (17) | Stabilize (2) |
-| 3 and 4 | Hold altitude | AltHold (2) | QHOVER (18) | FBWB (6) |
-| 5 and 6 | Hold position | Loiter (5) | QLOITER (19) | Loiter (12) |
+| 1 | Return home | RTL (6) | QRTL (21) | RTL (11) |
+| 2 | Hold position | Loiter (5) | QLOITER (19) | Loiter (12) |
+| 3 | Hold altitude | AltHold (2) | QHOVER (18) | FBWB (6) |
+| 4 | Stabilize | Stabilize (0) | QSTABILIZE (17) | Stabilize (2) |
+| 5 | Mission | Auto (3) | Auto (10) | Auto (10) |
+| 6 | Forward flight | Loiter (5) | FBWA (5) | FBWA (5) |
 
-- A three-position switch gives ArduPilot positions 1, 4 and 6 only. Each function has two positions, so a
-  three-position and a six-position switch both work.
-- Each step from Stabilize gives more help to the pilot. The pilot finds Stabilize and Hold position at the two
-  ends of the switch without a look at the transmitter.
+- A Copter has no forward flight mode. Button 6 is then the same as button 2.
 - A fixed-wing Loiter flies a circle. It does not stop.
+- QRTL always ends in a landing. On a QuadPlane, `Q_RTL_MODE` must not be 0. With 0, the RTL that a failsafe can
+  start flies a circle above home and does not land.
+
+Each button must give a different range on channel 8:
+
+| Button | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| PWM | 1000 to 1230 | 1231 to 1360 | 1361 to 1490 | 1491 to 1620 | 1621 to 1749 | 1750 to 2000 |
 
 ## Switches
 
-Return home has its own switch. It is then one movement from each flight mode, and in the same place on each aircraft.
 An aircraft can leave out an optional function, but it cannot put the function on a different channel.
 
 | Channel | Function | `RCx_OPTION` | Necessary |
 |---|---|---|---|
 | 5 | Arm and disarm | 153 | Each aircraft |
-| 7 | Return home | 4 | Each aircraft |
-| 8 | Forward flight | 92 | QuadPlane |
 | 9 | EKF position source | 90 | Optional |
 | 10 | Gimbal pitch | 213 | Optional |
 | 11 | Gimbal yaw | 214 | Optional |
 | 12 | Gimbal yaw lock | 163 | Optional |
 
-- When you set the return home or forward flight switch to off, the aircraft goes to the mode of the flight mode switch.
-- A movement of the flight mode switch also stops return home. The return home switch then has no effect until you
-  set it to off and to on again.
-- On a QuadPlane, `Q_RTL_MODE` must not be 0. With 0, return home flies a circle above home and does not land.
-- On a QuadPlane, return home can change from hover to forward flight, because this uses less energy.
-  Set `Q_RTL_MODE` to 3 to always return in hover.
-- Channels 13 to 16 are free. Do not use one function on two channels.
+Channels 6, 7 and 13 to 16 are free. Do not use one function on two channels.
 
 ## Check an aircraft
 
@@ -82,5 +81,5 @@ A mapping change can put a different function under a switch that the pilot know
 1. Remove the propellers.
 2. Save the current parameters as a backup.
 3. Change the transmitter model and the aircraft together.
-4. Move each stick and switch. Compare the result with this page in Mission Planner.
+4. Move each stick and switch, and press each mode button. Compare the result with this page in Mission Planner.
 5. Get approval from the pilot before the next flight.
