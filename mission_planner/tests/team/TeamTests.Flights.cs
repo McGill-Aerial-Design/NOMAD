@@ -103,6 +103,23 @@ internal static partial class TeamTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void FlightIsSentAfterDisarm()
+    {
+        string remote = NewRemote(), log = LogFile("soon.tlog");
+        using (var logs = new FlightLogs("test", canSignIn => Computer(remote, "soon", onlyNewFiles: true)))
+        {
+            // The first try finds no flight. The flight ends before the time of the next try.
+            logs.Update(Sample(-5, false, log: log), Aircraft()); Wait(logs.Sending.ContinueWith(task => 0));
+            for (int second = 0; second <= 40; second++) { logs.Update(Sample(second, log: log), Aircraft()); }
+            for (int second = 41; second <= 52; second++) { logs.Update(Sample(second, false, log: log), Aircraft()); }
+            Wait(logs.Sending.ContinueWith(task => 0));
+            var item = FlightLog.List().Single();
+            Check(item.State == FlightState.Sent, "The flight waited for the next try: " + item.State + " " + item.Message);
+            Directory.Delete(item.Folder, true);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void FlightsReachTheTeam()
     {
         string remote = NewRemote(), log = LogFile("one.tlog");

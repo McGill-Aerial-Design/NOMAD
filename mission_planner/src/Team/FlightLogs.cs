@@ -48,6 +48,8 @@ namespace NOMAD.MissionPlanner
                 _armed = sample.Armed;
                 // The aircraft can still fly after a lost connection. Wait until it is seen disarmed.
                 if (sample.Connected) { _mayFly = sample.Armed; }
+                // Send a new flight now. The retry time is only for a send that failed.
+                if (changed && !_recorder.Recording) { _nextSend = DateTimeOffset.MinValue; }
                 // The aircraft link can use the same internet connection.
                 if (_mayFly) { _sendingStop?.Cancel(); }
                 else if (!_recorder.Recording && sample.Now >= _nextSend) { BeginSend(sample.Now, false); }
