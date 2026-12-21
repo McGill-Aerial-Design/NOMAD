@@ -84,8 +84,9 @@ By default, the first failure skips all later cases. CI uses this default.
 In this mode, a later failure can come from the state of the primary failure.
 Examine the primary failure first. `-Exact <case name>` runs one case.
 
-The **soak** workflow finds cases that fail only sometimes. It runs the simulation and video gates on 20 runners
-with `-KeepGoing`. Start it from the GitHub **Actions** tab. The run summary counts the failures of each case.
+The **soak** workflow finds cases that fail only sometimes. It runs the simulation gate, and the video gate with
+`-KeepGoing`, on 20 runners. Start it from the GitHub **Actions** tab, and select 1 to 40 runners. A pull request
+that changes the workflow also starts it. The run summary counts the failures of each gate and of each video case.
 A run with no result counts as a failure.
 
 Each video case must pass alone. A case sets up the workers, selections and

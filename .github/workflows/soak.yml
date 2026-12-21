@@ -70,13 +70,14 @@ jobs:
           path: mission_planner
       - name: Run the gates
         run: |
-          New-Item -ItemType Directory soak | Out-Null
+          $run = 'soak/soak-${{ matrix.run }}'  # The report finds each run by this folder.
+          New-Item -ItemType Directory $run | Out-Null
           $failed = @()
-          & powershell -NoProfile -File scripts/build/test_plugin_simulation.ps1 2>&1 | ForEach-Object { "$_" } | Tee-Object soak/simulation.log
+          & powershell -NoProfile -File scripts/build/test_plugin_simulation.ps1 2>&1 | ForEach-Object { "$_" } | Tee-Object "$run/simulation.log"
           if ($LASTEXITCODE -ne 0) { $failed += 'simulation' }
-          & powershell -NoProfile -File scripts/build/test_plugin_video.ps1 -KeepGoing 2>&1 | ForEach-Object { "$_" } | Tee-Object soak/video.log
+          & powershell -NoProfile -File scripts/build/test_plugin_video.ps1 -KeepGoing 2>&1 | ForEach-Object { "$_" } | Tee-Object "$run/video.log"
           if ($LASTEXITCODE -ne 0) { $failed += 'video' }
-          @{ run = ${{ matrix.run }}; failed = $failed } | ConvertTo-Json | Set-Content soak/result.json
+          @{ run = ${{ matrix.run }}; failed = $failed } | ConvertTo-Json | Set-Content "$run/result.json"
           if ($failed) { throw "Failed gates: $($failed -join ', ')" }
       - uses: actions/upload-artifact@v6
         if: always()
@@ -87,7 +88,7 @@ jobs:
 
   report:
     needs: [build, repeat]
-    if: always() && needs.build.result == 'success'
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -95,6 +96,7 @@ jobs:
         with:
           pattern: soak-*
           path: soak
+          merge-multiple: true
       - name: Count the failures
         run: |
           python3 scripts/build/soak_report.py soak --runs '${{ needs.build.outputs.runs }}' |
