@@ -299,7 +299,8 @@ internal sealed class StallWitness
             return "Stalls: " + (_noMachine ? "no machine witness; " : "") + string.Join("; ",
                 new[] { "machine" }.Concat(Disks.Keys).Concat(new[] { "program" })
                 .Where(kind => !_noMachine || kind == "program").Select(kind =>
-                _unknown.Contains(kind) ? kind + " unknown" : Count(kind + " over " + GapMs + " ms", _gaps.Where(gap => gap.Kind == kind)))) + "; " +
+                _unknown.Contains(kind) ? kind + " unknown" :
+                    Count(kind + " over " + GapMs + " ms", _gaps.Where(gap => gap.Kind == kind)))) + "; " +
                 Count("UI with an aircraft over " + LongUiMs + " ms", ui) + "; " + Load(_first, _uiLast) +
                 "; lowest free memory " + Megabytes(_fewestPages) + " MB; disk use " + Uses(0, long.MaxValue) +
                 string.Concat(ui.Take(MostLines).Select(gap => Environment.NewLine + "  " + Case(gap) + ": " +
