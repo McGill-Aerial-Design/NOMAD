@@ -916,6 +916,7 @@ internal static class UiStates
             "toast", state, () => (Form)Activator.CreateInstance(typeof(NotificationToast).GetNestedType("ToastForm", Hidden),
             new Notification { Severity = severity, Category = NotificationCategory.Battery, Title = title, Message = message }));
         Shot("warning", NotificationSeverity.Warning, "Battery 1 low", "21.4V <= low voltage 21.6V. Plan the return.");
+        Shot("settings-blocked", NotificationSeverity.Warning, "Settings did not open", "Stop fly to here first. Then open Settings.");
         Shot("link-lost", NotificationSeverity.Warning, "Aircraft not heard on radio", "No other link has the aircraft.");
         Shot("critical", NotificationSeverity.Critical, "All links lost", "No heartbeat for 7 s.");
         Shot("long", NotificationSeverity.Critical, "Battery 1 critical on " + Long, "20.1V <= critical voltage 20.4V. " +
