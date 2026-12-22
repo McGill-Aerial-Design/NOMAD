@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #if MEDIA_WORKER
 using System;
+using System.Drawing;
 using System.Runtime.CompilerServices;
 using System.Threading;
 
@@ -8,6 +9,9 @@ namespace NOMAD.MissionPlanner
 {
     internal static class VisualTrackerFactory
     {
+        private static readonly object CodeGate = new object();
+        private static bool _codeLoaded;
+
         internal static IVisualTracker Create(CancellationToken cancellationToken,
             VisualTrackingMode mode = VisualTrackingMode.Object, bool gpuObjectTracker = false)
         {
@@ -26,12 +30,60 @@ namespace NOMAD.MissionPlanner
             try
             {
                 VisionRuntime.EnsureOpenCvLoaded(cancellationToken);
+                LoadCode(cancellationToken);
                 return CreateLoaded(mode);
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
             { throw new OperationCanceledException(cancellationToken); }
             catch (Exception error) when (!(error is OutOfMemoryException))
             { throw new InvalidOperationException("Visual tracker could not load. Windows x64 is required.", error); }
+        }
+
+        // Windows reads code from the disk at its first use. A tracking call has 2 s, and a disk can stop for longer
+        // (3.8 s measured). So each tracker follows a drawing here, where the load has 120 s: a target, a camera
+        // turn, a lost target and a search. Both modes load together, because a load at the first
+        // selection of the other mode takes longer than its image stays valid (0.5 s).
+        private static void LoadCode(CancellationToken token)
+        {
+            lock (CodeGate)
+            {
+                if (_codeLoaded) { return; }
+                using (var drawing = Drawing())
+                using (var blank = new Bitmap(drawing.Width, drawing.Height))
+                {
+                    foreach (var mode in new[] { VisualTrackingMode.Object, VisualTrackingMode.Area })
+                    using (var tracker = CreateLoaded(mode))
+                    {
+                        tracker.Initialize(drawing, new RectangleF(660, 330, 540, 420), token);
+                        // The third match in a row verifies the target.
+                        for (int frame = 0; frame < 4; frame++) { tracker.Update(drawing, token); }
+                        tracker.Update(drawing, token, new VisualFrameContext(new PointF(6, 0)));
+                        tracker.Update(blank, token);
+                        tracker.Update(drawing, token, new VisualFrameContext(null, true));
+                    }
+                }
+                _codeLoaded = true;
+            }
+        }
+
+        // Many small rectangles: both trackers accept a target only with texture.
+        private static Bitmap Drawing()
+        {
+            var drawing = new Bitmap(1920, 1080);
+            var random = new Random(173);
+            using (var graphics = Graphics.FromImage(drawing))
+            {
+                graphics.Clear(Color.Gray);
+                for (int index = 0; index < 2200; index++)
+                {
+                    using (var brush = new SolidBrush(Color.FromArgb(random.Next(256), random.Next(256), random.Next(256))))
+                    {
+                        graphics.FillRectangle(brush, random.Next(drawing.Width), random.Next(drawing.Height),
+                            random.Next(9, 39), random.Next(9, 39));
+                    }
+                }
+            }
+            return drawing;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

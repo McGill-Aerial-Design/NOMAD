@@ -433,6 +433,53 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // A tracking call has 2 s. Windows reads code from the disk at its first use, so a disk that stops for 3.8 s
+    // ends a worker in its first tracking calls. The load of the tracker has 120 s and must read that code. A new
+    // folder makes the files of the worker new for Windows too. Without this load, Object waited for the disk 7570 times
+    // and Area 260 times.
+    private static void TrackerLoadsItsCode()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-code-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the new folder");
+        MediaWorkerHost.FixtureDirectory = directory;
+        try
+        {
+            MediaWorkerHost.RequestStart();
+            var late = new List<string>();
+            using (var texture = AreaSurfaceImage())
+            using (var image = new Bitmap(texture, 1920, 1440))
+            using (var blank = new Bitmap(1920, 1440))
+            foreach (var mode in new[] { VisualTrackingMode.Object, VisualTrackingMode.Area })
+            using (var tracker = new MediaWorkerTracker(CancellationToken.None, mode, false))
+            {
+                int worker = CurrentMediaWorker().Id;
+                long before = StallWitness.PageReads(worker);
+                void Step(string name, Action call)
+                {
+                    var clock = Stopwatch.StartNew(); call();
+                    long now = StallWitness.PageReads(worker);
+                    string text = mode + " " + name + ": " + (now - before) + " page reads, " + clock.ElapsedMilliseconds + " ms";
+                    Console.WriteLine("  " + text);
+                    if (now - before > 50) { late.Add(text); }
+                    before = now;
+                }
+                Step("selection", () => tracker.Initialize(image, new RectangleF(660, 510, 540, 420), CancellationToken.None));
+                Step("first frames", () => { for (int frame = 0; frame < 4; frame++) { tracker.Update(image, CancellationToken.None); } });
+                Step("camera turn", () => tracker.Update(image, CancellationToken.None, new VisualFrameContext(new PointF(6, 0))));
+                Step("lost target", () => tracker.Update(blank, CancellationToken.None));
+                Step("search after a gap", () => tracker.Update(image, CancellationToken.None, new VisualFrameContext(null, true)));
+            }
+            Check(late.Count == 0, "Timed calls still load code from the disk: " + string.Join("; ", late));
+        }
+        finally
+        {
+            MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit from the new folder");
+            MediaWorkerHost.FixtureDirectory = null; MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
     private static void CheckWorkerStopLog(string reason, string state)
     {
         Check(MediaWorkerHost.LastFailure == reason, "The worker stop has no true reason: " +
