@@ -80,7 +80,7 @@ namespace NOMAD.MissionPlanner
                 SetTrackingMode((VisualTrackingMode)_trackingModeSelector.SelectedIndex);
             _clearAreaButton = VideoControls.ClearButton;
             _clearAreaButton.Click += (sender, args) =>
-            { CancelFollow(); RetireTracking("Target cleared; select again"); UpdateVisionStatus(); };
+            { RetireTracking("Target cleared; select again"); UpdateVisionStatus(); };
             _detectButton = VideoControls.DetectButton;
             _detectButton.Click += (sender, args) => EnableDetection(!_session.DetectionEnabled);
             VideoControls.AutoFollowButton.Click += (sender, args) => SetAutoFollow(!_autoFollow);
@@ -111,6 +111,8 @@ namespace NOMAD.MissionPlanner
         {
             ValidateUiThread();
             if (!_showControls || IsDisposed) { return; }
+            // Detection that starts again shows boxes. It does not start an Auto follow of before.
+            if (!enabled || !_session.DetectionEnabled) { CancelFollow(); }
             _session.ConfigureDetection(enabled, _input.DetectorModelProfilePath);
             lock (_visionGate) { RecordTrackingEvent(enabled ? "detection-enabled" : "detection-disabled"); }
             UpdateVisionStatus();
@@ -120,6 +122,8 @@ namespace NOMAD.MissionPlanner
         internal void UpdateDetectionModel(string path)
         {
             ValidateUiThread();
+            // Another model finds other objects than those that the operator saw.
+            CancelFollow();
             _input.DetectorModelProfilePath = path ?? "";
             _session.ConfigureDetection(_session.DetectionEnabled, _input.DetectorModelProfilePath);
             UpdateVisionStatus();
@@ -129,7 +133,7 @@ namespace NOMAD.MissionPlanner
         private bool CurrentDetections(VideoFrame frame) => frame != null && _session.DetectionEnabled &&
             frame.DetectionRevision == _session.DetectionRevision;
 
-        internal bool SelectTargetAt(Point point, Size viewport)
+        internal bool SelectTargetAt(Point point, Size viewport, bool follow = true)
         {
             ValidateUiThread();
             var frame = _displayedVideoFrame;
@@ -139,8 +143,9 @@ namespace NOMAD.MissionPlanner
             // Clicking a detection box follows that detection; elsewhere a click selects a default region.
             var detection = CurrentDetections(frame) && _trackingMode == VisualTrackingMode.Object
                 ? DetectionTargeting.At(frame.Detections, pixel, DetectionTargeting.MinimumSize(frame.Image.Size)) : null;
-            return detection != null ? FollowDetection(frame, detection)
-                : RequestRegion(frame, VideoGeometry.DefaultRegion(pixel, frame.Image.Size), null);
+            if (detection == null)
+            { return RequestRegion(frame, VideoGeometry.DefaultRegion(pixel, frame.Image.Size), null); }
+            return follow ? FollowClicked(frame, detection) : RequestRegion(frame, detection.Bounds, detection.Label);
         }
 
         internal bool SelectRegion(RectangleF imageRegion)
@@ -152,7 +157,7 @@ namespace NOMAD.MissionPlanner
 
         private bool RequestRegion(VideoFrame frame, RectangleF bounds, string label)
         {
-            RetireTracking("Initializing selected region");
+            RetireTarget("Initializing selected region");
             long revision = _session.RequestRegion(frame, bounds, _trackingMode);
             if (revision == 0)
             { SetTrackingStatus("Select a fresh, larger region after visual tracking is ready"); return false; }
@@ -209,7 +214,7 @@ namespace NOMAD.MissionPlanner
                 _tracking = true;
                 _trackingPaused = false;
                 _trackingVisible = true;
-                _trackingClaim = GimbalController.ClaimTracking();
+                _trackingClaim = _followClaim = GimbalController.ClaimTracking();
                 _trackingTarget = target; _trackingMav = mav;
                 _trackingManualRevision = manual;
                 _trackingVideoGeneration = sample.Generation;
@@ -229,11 +234,19 @@ namespace NOMAD.MissionPlanner
         private void OnManualGimbalInput() { CancelFollow(); DisarmTracking("Manual gimbal input"); }
         private void OnAircraftChanged()
         {
-            CancelFollow();
             RetireTracking("Aircraft or connection changed; select again");
         }
 
+        // Ends the target and each request to follow, so that the gimbal moves again only after a new request.
         private void RetireTracking(string reason)
+        {
+            CancelFollow();
+            RetireTarget(reason);
+        }
+
+        // Ends the target only. Auto follow and the memory of a lost target go on: use it only for a new selection and
+        // for a target that the tracker lost in the usual way.
+        private void RetireTarget(string reason)
         {
             StopFlyFollow(reason);
             lock (_visionGate)
@@ -370,7 +383,7 @@ namespace NOMAD.MissionPlanner
                     return;
                 }
                 if (!sample.Region.Found || !sample.Region.Bounds.HasValue || !sample.Region.AimPoint.HasValue)
-                { RetireTracking(sample.Region.Status ?? "Target lost; select again"); return; }
+                { LoseTarget(sample.Region.Status ?? "Target lost; select again"); return; }
                 _selectedRegion = sample.Region.Bounds; _regionReady = true;
                 _selectedAimPoint = sample.Region.AimPoint;
                 if (!_tracking) { _trackingStatus = "Region locked; click Start tracking to move the gimbal"; }
@@ -487,14 +500,14 @@ namespace NOMAD.MissionPlanner
                 {
                     if (_session.HasRegion(_regionRevision))
                     { PauseTracking("Target unverified; searching original reference"); }
-                    else { RetireTracking("Target lost; select again"); }
+                    else { LoseTarget("Target lost; select again"); }
                 }
             }
             if (_selectionInitialized && SelectedRegion.HasValue && !_session.HasRegion(_regionRevision))
-            { RetireTracking("Selected reference retired; select again"); }
+            { LoseTarget("Selected reference retired; select again"); }
             if (SelectedRegion.HasValue && !IsTracking && !WaitingForRegionInitialization &&
                 !_selectionInitialized)
-            { RetireTracking("Selection expired; select the current image again"); }
+            { RetireTarget("Selection expired; select the current image again"); }
             if (SelectedRegion.HasValue && RegionReady && _latestTrackingSample?.Fresh != true)
             { DisarmTracking("Video stale"); }
             string error = _session.TrackerError ?? _session.VisionError;

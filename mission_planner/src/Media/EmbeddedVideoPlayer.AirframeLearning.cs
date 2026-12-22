@@ -42,7 +42,6 @@ namespace NOMAD.MissionPlanner
                     "°; it must be " + AirframeLearner.TurnDegrees + "° or more from the first heading.";
             }
             if (refusal != null) { VideoControls.AirframeHint.Text = refusal; return; }
-            CancelFollow();
             RetireTracking("Learning the airframe mask");
             if (_learnTurnWait) { _learnTurnWait = false; _learnPass = 1; }
             else { _learner = new AirframeLearner(); _learnPass = 0; }
@@ -86,6 +85,7 @@ namespace NOMAD.MissionPlanner
             float startYaw = GimbalController.TargetYawDeg;
             float pitch = startPitch, yaw = startYaw;
             long manual = GimbalController.ManualRevision;
+            _learnGeneration = OutputController.Generation;
             string stop = null;
             bool restore = true;
             try
@@ -120,11 +120,13 @@ namespace NOMAD.MissionPlanner
             }
             finally
             {
-                if (restore && !IsDisposed)
+                if (restore && !IsDisposed && OutputController.Generation == _learnGeneration)
                 { _ = GimbalController.RequestScreenTargetAsync(startPitch, roll, startYaw); }
             }
         }
 
+        // The aircraft and connection that the operator started the sweep for.
+        private long _learnGeneration;
         private const int SweepStepMilliseconds = 100;
         private const double SweepHoldSeconds = 5;
 
@@ -157,6 +159,7 @@ namespace NOMAD.MissionPlanner
         private string SweepStop(AirframeLearner learner, long manual, GimbalRequestResult result)
         {
             if (_learner != learner || IsDisposed) { return "learning stopped"; }
+            if (OutputController.Generation != _learnGeneration) { return "the aircraft or connection changed"; }
             if (result != null && !result.Submitted) { return "gimbal command " + result.Message; }
             if (GimbalController.ManualRevision != manual) { return "manual gimbal input"; }
             if (_session.State != VideoState.Streaming || !_session.DepthEnabled) { return "video or Depth is off"; }

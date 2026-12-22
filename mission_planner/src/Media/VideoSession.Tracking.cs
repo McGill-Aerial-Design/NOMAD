@@ -11,7 +11,7 @@ namespace NOMAD.MissionPlanner
         private readonly Func<CancellationToken, VisualTrackingMode, IVisualTracker> _createTracker;
         private RegionSelection _pendingSelection;
         private CancellationTokenSource _selectionCancellation;
-        private long _selectionRevision;
+        private long _selectionRevision, _identityLostRevision = -1;
         private bool _trackerReady, _selectionFound, _selectionActive, _trackerLoading;
         private VisualTrackingMode _trackerMode;
         private string _trackerError;
@@ -22,6 +22,9 @@ namespace NOMAD.MissionPlanner
         { lock (_gate) { return _selectionFound && revision == _selectionRevision && _state == VideoState.Streaming; } }
         internal bool HasRegion(long revision)
         { lock (_gate) { return _selectionActive && revision == _selectionRevision && _state == VideoState.Streaming; } }
+
+        // The selection ended because the tracker cannot tell which object is the target.
+        internal bool IdentityLost(long revision) { lock (_gate) { return revision == _identityLostRevision; } }
 
         internal long RequestRegion(VideoFrame source, RectangleF bounds, VisualTrackingMode mode = VisualTrackingMode.Object)
         {
@@ -197,6 +200,8 @@ namespace NOMAD.MissionPlanner
                     { current = _revision == _owner._selectionRevision; if (current) { _owner._selectionFound = found; } }
                     if (!current) { Clear(); return null; }
                     if (result.State == VisualTrackingState.Lost) { return Lost(result.Status); }
+                    if (result.State == VisualTrackingState.IdentityLost)
+                    { return Lost(result.Status, state: result.State); }
                     if (found) { _shiftPoint = result.AimPoint.Value; }
                     if (found && hint.HasValue)
                     {
@@ -216,18 +221,21 @@ namespace NOMAD.MissionPlanner
                 catch (Exception) { return Lost("Selection failed; choose a larger textured region"); }
             }
 
-            private VideoRegionResult Lost(string status, bool keepWarm = false)
+            private VideoRegionResult Lost(string status, bool keepWarm = false,
+                VisualTrackingState state = VisualTrackingState.Lost)
             {
                 bool current;
                 lock (_owner._gate)
                 {
                     current = _revision == _owner._selectionRevision;
                     if (current) { _owner._selectionFound = false; _owner._selectionActive = false; }
+                    // With the end of the selection, not with its sample: the view can see the end first.
+                    if (current && state == VisualTrackingState.IdentityLost) { _owner._identityLostRevision = _revision; }
                 }
                 Clear(keepWarm);
                 if (!current) { return null; }
                 return _lastResult = new VideoRegionResult(_revision, _mode,
-                    new VisualTrackingResult(VisualTrackingState.Lost, status));
+                    new VisualTrackingResult(state, status));
             }
 
             private PointF? GroundHint(Size image, VideoMotionSnapshot motion)

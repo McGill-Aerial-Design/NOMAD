@@ -10,7 +10,6 @@ namespace NOMAD.MissionPlanner
         {
             ValidateUiThread();
             if (_trackingMode == mode) { return; }
-            CancelFollow();
             RetireTracking("Tracking mode changed; select again"); _trackingMode = mode;
             if (_trackingModeSelector != null) { _trackingModeSelector.SelectedIndex = (int)mode; }
             UpdateVisionStatus();
@@ -19,6 +18,8 @@ namespace NOMAD.MissionPlanner
         private void DisarmTracking(string reason)
         {
             StopFlyFollow(reason);
+            // The end of a movement needs Start tracking or a new request, also for the next target of Auto follow.
+            if (IsTracking) { CancelFollow(); }
             if (!SelectedRegion.HasValue)
             { RetireTracking(reason + "; select again"); return; }
             lock (_visionGate)

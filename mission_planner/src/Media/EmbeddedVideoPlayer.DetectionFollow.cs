@@ -10,10 +10,14 @@ namespace NOMAD.MissionPlanner
     public partial class EmbeddedVideoPlayer
     {
         private const double FollowMemorySeconds = 3;
+        // A click that did not move the gimbal in this time does not move it later.
+        private const double FollowClickSeconds = 5;
         private volatile bool _followWhenReady, _autoFollow;
         private string _followLabel;
         private RectangleF _followBounds;
         private long _followSeenTicks;
+        // The gimbal claim of the request. A newer claim is a newer request, also in another window.
+        private long _followClaim;
 
         internal bool AutoFollow => _autoFollow;
 
@@ -21,22 +25,43 @@ namespace NOMAD.MissionPlanner
         {
             ValidateUiThread();
             if (_autoFollow == enabled) { return; }
-            _autoFollow = enabled;
-            lock (_visionGate) { RecordTrackingEvent(enabled ? "auto-follow-enabled" : "auto-follow-disabled"); }
+            // EnableDetection ends an older request, so it comes first.
             if (enabled && !_session.DetectionEnabled) { EnableDetection(true); }
+            _autoFollow = enabled;
+            lock (_visionGate)
+            {
+                RecordTrackingEvent(enabled ? "auto-follow-enabled" : "auto-follow-disabled");
+                if (enabled) { _followClaim = _tracking ? _trackingClaim : GimbalController.ClaimTracking(); }
+            }
             UpdateVisionStatus();
         }
 
-        // Operator intent (Stop, Clear, manual gimbal, aircraft or video change) ends every automatic follow.
+        // Ends each request that can move the gimbal later: Auto follow, a clicked detection, the memory of a lost
+        // target and a click that waits for the double-click time. Only the operator makes a new one.
         private void CancelFollow()
         {
             ForgetFollowTarget();
+            _clickFollows = false;
             if (!_autoFollow) { return; }
             _autoFollow = false;
             lock (_visionGate) { RecordTrackingEvent("auto-follow-disabled"); }
         }
 
         private void ForgetFollowTarget() { _followWhenReady = false; _followLabel = null; }
+
+        // The tracker does not know which object is the target: NOMAD must not select one of them.
+        private void LoseTarget(string reason)
+        {
+            if (_session.IdentityLost(_regionRevision)) { CancelFollow(); }
+            RetireTarget(reason);
+        }
+
+        private bool FollowClicked(VideoFrame frame, VideoDetection detection)
+        {
+            if (!FollowDetection(frame, detection)) { return false; }
+            _followClaim = GimbalController.ClaimTracking();
+            return true;
+        }
 
         private bool FollowDetection(VideoFrame frame, VideoDetection detection)
         {
@@ -49,6 +74,13 @@ namespace NOMAD.MissionPlanner
         private void UpdateDetectionFollow()
         {
             if (!_showControls) { return; }
+            bool requested = _autoFollow || _followWhenReady;
+            if ((requested && !_session.DetectionEnabled) ||
+                ((requested || _followLabel != null) && _followClaim != GimbalController.CurrentTrackingClaim))
+            { CancelFollow(); }
+            if (_followWhenReady && !_autoFollow &&
+                (Stopwatch.GetTimestamp() - _selectionStartedTicks) / (double)Stopwatch.Frequency > FollowClickSeconds)
+            { _followWhenReady = false; }
             RectangleF? region;
             string label;
             bool ready;

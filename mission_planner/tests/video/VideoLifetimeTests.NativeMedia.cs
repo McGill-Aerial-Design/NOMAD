@@ -260,4 +260,65 @@ internal static partial class VideoLifetimeTests
             session.Stop(); Wait(session.Completion, "native media cleanup");
         }
     }
+
+    // The surface goes out of the picture at the right edge, in a video size that the tracker does not scale exactly.
+    private static void NativeAreaAtTheEdge()
+    {
+        MediaWorkerHost.RequestStart();
+        using (var texture = AreaSurfaceImage())
+        using (var scene = new Bitmap(1280, 480))
+        using (var tracker = VisualTrackerFactory.Create(CancellationToken.None, VisualTrackingMode.Area))
+        {
+            using (var graphics = Graphics.FromImage(scene))
+            { graphics.Clear(Color.FromArgb(90, 105, 80)); graphics.DrawImageUnscaled(texture, 400, 0); }
+            var frame = new Size(848, 480);
+            var selection = new RectangleF(620, 170, 180, 140);
+            int edge = 0, lost = 0; string error = null;
+            for (int shift = -6; shift <= 126; shift += 3)
+            using (var image = new Bitmap(frame.Width, frame.Height))
+            {
+                int move = Math.Max(0, shift);
+                using (var graphics = Graphics.FromImage(image)) { graphics.DrawImageUnscaled(scene, move, 0); }
+                if (shift == -6) { tracker.Initialize(image, selection, CancellationToken.None); }
+                try
+                {
+                    var result = tracker.Update(image, CancellationToken.None);
+                    if (!result.Found) { lost++; }
+                    else if (result.Bounds.Value.Right >= frame.Width - .5f) { edge++; }
+                }
+                catch (InvalidDataException failure) { error = failure.Message + " Shift " + move + " px."; break; }
+            }
+            Check(error == null, "A good target at the edge was refused: " + error);
+            Check(edge >= 15, "The target did not stay verified at the edge: " + edge + " results, " + lost + " not verified");
+        }
+    }
+
+    private static void NativeEqualObjects()
+    {
+        MediaWorkerHost.RequestStart();
+        using (var texture = AreaSurfaceImage())
+        using (var tracker = VisualTrackerFactory.Create(CancellationToken.None, VisualTrackingMode.Object))
+        {
+            VisualTrackingResult Update(bool second, bool first = false)
+            {
+                using (var image = new Bitmap(640, 480))
+                {
+                    using (var graphics = Graphics.FromImage(image))
+                    {
+                        graphics.Clear(Color.FromArgb(120, 125, 120));
+                        var part = new RectangleF(100, 100, 24, 24);
+                        graphics.DrawImage(texture, new RectangleF(300, 220, 24, 24), part, GraphicsUnit.Pixel);
+                        if (second) { graphics.DrawImage(texture, new RectangleF(336, 220, 24, 24), part, GraphicsUnit.Pixel); }
+                    }
+                    if (first) { tracker.Initialize(image, new RectangleF(300, 220, 24, 24), CancellationToken.None); }
+                    return tracker.Update(image, CancellationToken.None);
+                }
+            }
+            var result = Update(false, true);
+            for (int index = 0; index < 10; index++) { result = Update(false); }
+            Check(result.Found, "One object was not verified: " + result.Status);
+            for (int index = 0; index < 10 && result.State != VisualTrackingState.IdentityLost; index++) { result = Update(true); }
+            Check(result.State == VisualTrackingState.IdentityLost, "Two equal objects gave " + result.State + ": " + result.Status);
+        }
+    }
 }

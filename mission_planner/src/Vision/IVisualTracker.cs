@@ -6,7 +6,8 @@ using System.Threading;
 namespace NOMAD.MissionPlanner
 {
     internal enum VisualTrackingMode { Object, Area }
-    internal enum VisualTrackingState { Lost, Searching, Outside, Verified }
+    // Lost: the target is gone. IdentityLost: objects are there, but the tracker cannot tell which one is the target.
+    internal enum VisualTrackingState { Lost, Searching, Outside, Verified, IdentityLost }
 
     internal readonly struct VisualFrameContext
     {
