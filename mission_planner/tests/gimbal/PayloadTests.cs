@@ -485,7 +485,8 @@ internal static partial class PayloadTests
         var service = new NomadJoystickService(fixture.Config);
         Buttons(service, new bool[6]);
         var held = new TaskCompletionSource<bool>();
-        fixture.Connection.Send = command => command.First == 8 ? held.Task : Task.FromResult(true);
+        // Both Safes start together, so either one can use the link first.
+        fixture.Connection.Send = command => held.Task;
         Buttons(service, new[] { true, true, false, false, false, false }, false);
         var drain = fixture.Owner.WaitForPendingAsync();
         WaitCommands(fixture.Connection, 3, "Conflict Safe");
@@ -493,8 +494,8 @@ internal static partial class PayloadTests
         Buttons(service, new bool[6], false);
         held.SetResult(true);
         Wait(drain);
-        Check(fixture.Connection.Commands.Count == 4 && fixture.Connection.Commands[3].First == 9 &&
-            fixture.Connection.Commands[3].Second == 1000 && fixture.Connection.Commands[3].System == 4,
+        var safes = fixture.Connection.Commands.Skip(2).ToList();
+        Check(safes.Count == 2 && safes[0].First + safes[1].First == 17 && safes.All(command => command.Second == 1000 && command.System == 4),
             "Input revision change discarded the second original-target Safe");
     }
     private static void RepeatSurvivesRetirement()
