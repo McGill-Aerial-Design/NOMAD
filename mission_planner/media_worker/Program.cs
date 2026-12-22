@@ -9,6 +9,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -94,8 +95,8 @@ namespace NOMAD.MissionPlanner
         private const long MaxLogBytes = 1024 * 1024;
         private static int _lostErrors;
 
-        // Two processes cannot share the log of the parent, so this one has its own file beside it. The text has no
-        // message of the error, because that can have a camera address or a path of the operator.
+        // The worker does not contain Log.cs, so it has its own file beside nomad.log. The text has no message of the error,
+        // because that can have a camera address or a path of the operator.
         private static void LogError(string name, Exception error)
         {
             string text = "";
@@ -109,14 +110,26 @@ namespace NOMAD.MissionPlanner
             {
                 string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + name + " failed: " + text;
                 if (_lostErrors > 0) { line = _lostErrors + " errors before this one were lost." + Environment.NewLine + line; }
+                // NOMAD_FIXTURE_LOG_MS: each write takes this long, as on a slow disk.
+                if (_fixture && int.TryParse(Environment.GetEnvironmentVariable("NOMAD_FIXTURE_LOG_MS"), out int slowMs))
+                { Thread.Sleep(slowMs); }
                 try
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    if (File.Exists(path) && new FileInfo(path).Length > MaxLogBytes) { File.Delete(path); }
-                    File.AppendAllText(path, line);
+                    var info = new FileInfo(path);
+                    if (info.Exists && info.Length >= MaxLogBytes)
+                    {
+                        File.Delete(path + ".old");
+                        File.Move(path, path + ".old");
+                    }
+                    // As in Log.cs: the worker of a second Mission Planner can write this file at the same time.
+                    byte[] bytes = Encoding.UTF8.GetBytes(line);
+                    using (var file = new FileStream(path, FileMode.Append, FileSystemRights.AppendData,
+                        FileShare.ReadWrite | FileShare.Delete, bytes.Length, FileOptions.None))
+                    { file.Write(bytes, 0, bytes.Length); }
                     _lostErrors = 0;
                 }
-                // The worker of a second Mission Planner can write now. The next line has the number.
+                // For example a folder without write access. The next line has the number.
                 catch (Exception failure) when (failure is IOException || failure is UnauthorizedAccessException) { _lostErrors++; }
             }
         }
@@ -124,6 +137,7 @@ namespace NOMAD.MissionPlanner
         private static void Serve(NamedPipeServerStream stream)
         {
             Resource resource = null;
+            Exception failure = null, cleanup = null;
             try
             {
                 var hello = MediaWire.Read(stream);
@@ -191,15 +205,19 @@ namespace NOMAD.MissionPlanner
             // The parent closed the pipe: the usual end.
             catch (IOException) { return; }
             // The parent sees the end of the pipe and tells the operator. The cause is only here.
-            catch (Exception error) { LogError("Connection", error); }
+            catch (Exception error) { failure = error; }
             finally
             {
                 stream.Dispose();
                 if (resource != null)
                 {
-                    Record("Cleanup", resource.Dispose);
+                    try { resource.Dispose(); }
+                    catch (Exception error) { cleanup = error; }
                     Resources.TryRemove(resource.Id, out _);
                 }
+                // Only now: Watch and the parent end the worker when this cleanup takes 2 s, and a disk can be slow.
+                if (failure != null) { LogError("Connection", failure); }
+                if (cleanup != null) { LogError("Cleanup", cleanup); }
             }
         }
 

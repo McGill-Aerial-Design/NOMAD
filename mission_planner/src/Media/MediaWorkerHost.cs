@@ -207,7 +207,7 @@ namespace NOMAD.MissionPlanner
                     }
                     finally { MediaPixels.ReleasePool(); _folderHold?.Dispose(); Launch.Release(); }
                 });
-                // The next Shutdown or Open tries again. The operator gets an error only when that one fails too.
+                // Only the log: the next video waits again for this worker, and it shows an error if the worker does not end.
                 _shutdownCompletion.ContinueWith(failed => Log.Error("The media cleanup failed", failed.Exception),
                     CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             }
@@ -296,7 +296,7 @@ namespace NOMAD.MissionPlanner
                         { Control.Call(new MediaMessage { Operation = "cancel", Ticks = resource }, CancellationToken.None); }
                         var reply = Control.Call(new MediaMessage { Operation = "ping" }, CancellationToken.None);
                         _lastPing = reply.Text;
-                        // The worker has no log.
+                        // The log of the worker is only for its own errors, and the operator can do something about this.
                         if (reply.Warning != null && reply.Warning != warning) { Log.Warn(reply.Warning); }
                         warning = reply.Warning;
                         Thread.Sleep(250);

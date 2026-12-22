@@ -10,16 +10,25 @@ namespace NOMAD.MissionPlanner
     internal class MediaWorkerPipeline : IVideoPipeline
     {
         private MediaChannel _channel;
+        private bool _failed;
         internal static IVideoPipeline Create() => new MediaWorkerPipeline();
         public void Start(string pipeline, CancellationToken token)
         {
-            _channel = MediaWorkerHost.Open(token);
-            _channel.Call(new MediaMessage { Operation = "pipeline" }, token);
-            _channel.Call(new MediaMessage { Operation = "start", Text = pipeline }, token);
+            _channel = MediaChannel.OpenFor(new MediaMessage { Operation = "pipeline" }, token, out _);
+            try { _channel.Call(new MediaMessage { Operation = "start", Text = pipeline }, token); }
+            catch (Exception error) when (!(error is OperationCanceledException)) { _failed = true; throw; }
         }
-        public Bitmap ReadFrame(CancellationToken token, out long ticks, out DateTime utc) =>
-            _channel.ReadFrame(token, out ticks, out utc);
-        public void Dispose() { _channel?.StopAndWait(); }
+        public Bitmap ReadFrame(CancellationToken token, out long ticks, out DateTime utc)
+        {
+            try { return _channel.ReadFrame(token, out ticks, out utc); }
+            catch (Exception error) when (!(error is OperationCanceledException)) { _failed = true; throw; }
+        }
+        public void Dispose()
+        {
+            // The first error goes to the operator, and it tells the session if a new worker can help.
+            if (_failed) { Guard.Try("Cleanup after a failed video", _channel.StopAndWait, Guard.LogOnly); }
+            else { _channel?.StopAndWait(); }
+        }
     }
 
     internal sealed class MediaWorkerDetector : IVideoDetector

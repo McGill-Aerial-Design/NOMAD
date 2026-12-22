@@ -44,13 +44,13 @@ previous reviewed DLL available for manual restoration with Mission Planner clos
 
 By default, NOMAD stores profiles in
 `%LOCALAPPDATA%/Mission Planner/plugins/nomad_aircraft_profiles.json` and its rolling
-diagnostic log in `plugins/NOMAD/nomad.log` under that same Mission Planner root. The media worker writes its own errors
-to `media-worker.log` in the same folder.
+diagnostic log in `plugins/NOMAD/nomad.log` under that same Mission Planner root.
 If a different program locks the log, NOMAD keeps the last 2000 lines and tries the file again each second.
 If more lines wait, NOMAD writes the number of lost lines in the log.
 If NOMAD cannot write the log for 5 s, for example because the folder is read-only, it shows the notification
 **NOMAD cannot write its log** with the path and the cause. NOMAD makes a deleted folder again.
 To correct the problem, make sure that you can write in the folder. NOMAD then writes the lines that wait.
+The media worker writes its own errors to `media-worker.log` in the same folder.
 When the host explicitly sets an absolute custom user-data directory before
 loading NOMAD, both profiles and logging use `plugins/` under Mission Planner's
 resolved user-data directory, including its application-name subdirectory.

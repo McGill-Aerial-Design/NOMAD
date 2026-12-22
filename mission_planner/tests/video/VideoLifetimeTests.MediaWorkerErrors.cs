@@ -31,7 +31,10 @@ internal static partial class VideoLifetimeTests
         try
         {
             Case("worker log", () => WorkerLog(Path.Combine(directory, "plugins", "NOMAD", "media-worker.log")));
+            Case("shared and full log", () => WorkerLogFile(Path.Combine(directory, "plugins", "NOMAD", "media-worker.log")));
+            Case("slow log", () => SlowWorkerLog(Path.Combine(directory, "plugins", "NOMAD", "media-worker.log")));
             Case("first cause", FirstWorkerCause);
+            Case("video recovery", VideoRecoveryAfterFailedCleanup);
             Case("failed video", FailedVideoAfterWorker);
             Case("late exit", LateWorkerExit);
             Check(failures.Count == 0, "Media worker errors:" + Environment.NewLine + string.Join(Environment.NewLine, failures));
@@ -60,6 +63,72 @@ internal static partial class VideoLifetimeTests
         using (new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
         Check(!Text().Contains("private path"), "The worker log has the message of an error");
         Check(Text().Split('\n').Count(line => line.Contains(" failed: ")) == 2, "The worker log has a normal end as a failure: " + Text());
+    }
+
+    // The worker of a second Mission Planner has the file open. Then the file is full, and one old file stays.
+    private static void WorkerLogFile(string path)
+    {
+        File.Delete(path);
+        using (new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            using (new MediaWorkerDetector("fixture:fail-dispose", CancellationToken.None)) { }
+            WaitMedia(() => ReadShared(path).Contains("Cleanup failed: "), "the error in a log that a second worker has open");
+        }
+        File.WriteAllText(path, new string('x', 1024 * 1024));
+        using (new MediaWorkerDetector("fixture:fail-dispose", CancellationToken.None)) { }
+        WaitMedia(() => File.Exists(path) && ReadShared(path).Contains("Cleanup failed: ") && new FileInfo(path).Length < 100000,
+            "a new worker log after a full one");
+        Check(File.Exists(path + ".old") && new FileInfo(path + ".old").Length == 1024 * 1024, "The full worker log is lost");
+    }
+
+    // A slow disk must not end the worker, because the worker has all videos.
+    private static void SlowWorkerLog(string path)
+    {
+        MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the slow log");
+        Environment.SetEnvironmentVariable("NOMAD_FIXTURE_LOG_MS", "4000");
+        try
+        {
+            File.Delete(path);
+            MediaWorkerHost.RequestStart();
+            using (new MediaWorkerDetector("fixture:ok", CancellationToken.None))
+            {
+                var worker = CurrentMediaWorker();
+                using (new MediaWorkerDetector("fixture:fail-dispose", CancellationToken.None)) { }
+                WaitMedia(() => worker.IsFailed || File.Exists(path), "the slow line in the worker log", 15000);
+                Check(!worker.IsFailed && !worker.WaitForExit(0), "A slow log ended the worker: " + MediaWorkerHost.LastFailure);
+                Check(ReadShared(path).Contains("Cleanup failed: "), "The slow log has no error: " + ReadShared(path));
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_LOG_MS", null);
+            // The next case needs a worker with a fast log.
+            MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit after the slow log");
+            MediaWorkerHost.RequestStart();
+        }
+    }
+
+    // The worker stops and its cleanup fails too. The session must still see a worker failure and start the video again.
+    private static void VideoRecoveryAfterFailedCleanup()
+    {
+        using (var session = new VideoSession(MediaWorkerPipeline.Create))
+        {
+            session.Start("fixture");
+            WaitMedia(() => session.State == VideoState.Streaming, "the video before the worker stops", 30000);
+            long first = MediaWorkerHost.WorkerEpoch;
+            MediaWorkerHost.FixtureFailCleanup = true;
+            try
+            {
+                MediaWorkerHost.CrashFixture();
+                WaitMedia(() => session.State == VideoState.Stopped ||
+                    (session.State == VideoState.Streaming && MediaWorkerHost.WorkerEpoch > first), "the end of the recovery", 30000);
+                Check(session.State == VideoState.Streaming, "The video did not start again: " + session.Error);
+                // A cleanup that fails after a normal Stop has no earlier error, so the operator must see it.
+                session.Stop(); Wait(session.Completion, "the stop with a failed cleanup");
+                Check(session.Error == "Media cleanup did not complete.", "A failed cleanup is hidden: " + session.Error);
+            }
+            finally { MediaWorkerHost.FixtureFailCleanup = false; }
+        }
     }
 
     // The cleanup fails too, and its error must not replace the reason that the operator needs.
