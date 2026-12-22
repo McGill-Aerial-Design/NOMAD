@@ -63,6 +63,14 @@ internal static partial class PayloadTests
         ("lost position during the gimbal stream", LostPositionLocks),
         ("hazardous position during the gimbal stream", HazardousPositionInDoubt),
         ("held axis after a Safe", SafeRetiresAxis),
+        ("switch from activate to Safe", () => SwitchToSafe("AxisSwitch3", true)),
+        ("button pair from activate to Safe", () => SwitchToSafe("ButtonPair", true)),
+        ("switch to Safe that was never at its center", () => SwitchToSafe("AxisSwitch3", false)),
+        ("switch to the Safe of a different payload", SwitchToOtherSafe),
+        ("switch at Safe at the start", SwitchStartsAtSafe),
+        ("switch to Safe while its device is lost", SwitchToSafeWhileLost),
+        ("switch to Safe during a conflict", SwitchToSafeInConflict),
+        ("switch to Safe without an aircraft", SwitchToSafeWithoutAircraft),
         ("centered axis after a Safe", () => CenteredAxisKeepsSafe("click")),
         ("centered axis after a held Safe button", () => CenteredAxisKeepsSafe("button")),
         ("centered axis after a lost input", () => CenteredAxisKeepsSafe("lost")),
@@ -1041,6 +1049,113 @@ internal static partial class PayloadTests
         Check(connection.Commands.Count == before, "A centered axis moved the payload off an accepted Safe after: " + trigger);
         Sample(.6f); Sample(0);
         Check(connection.Commands.Count == before + 2 && Last(connection, 9).Pwm == 1500, "The axis did not work after: " + trigger);
+    }
+
+    // One control with an action at each end: 1 is the first action, -1 is the other one, 0 is the center, null is a lost device.
+    private static ((NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) Fixture, Action<int?> Move)
+        Switch(string action, string other, string source = "AxisSwitch3")
+    {
+        var fixture = Reset(Definition("first", "ServoToggle", 8), Definition("second", "ServoToggle", 9));
+        Map(fixture.Config, action, other);
+        fixture.Config.Inputs[0]["Source"] = source;
+        var service = new NomadJoystickService(fixture.Config);
+        return (fixture, position => Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState>
+        {
+            ["test"] = !position.HasValue ? null : new Sample { Raw = position > 0 ? 65535 : position < 0 ? 0 : 32768,
+                Buttons = new[] { position > 0, position < 0 } },
+        }));
+    }
+    private static string Sent(MissionPlanner.MAVLinkInterface connection)
+    {
+        lock (connection.Commands)
+        {
+            return connection.Direct.Count + " direct;" +
+                string.Concat(connection.Commands.Select(command => " " + command.First + "=" + command.Second));
+        }
+    }
+
+    // The switch moves from one end to the other between two samples, so NOMAD never sees its center.
+    private static void SwitchToSafe(string source, bool centered)
+    {
+        var (fixture, move) = Switch("first:activate", "first:safe", source); var connection = fixture.Connection;
+        if (centered) { move(0); } else { Act(fixture.Owner, "first", "activate"); }
+        move(1);
+        Check(Sent(connection) == "0 direct; 8=2000", "The fixture did not activate the payload one time: " + Sent(connection));
+        for (int sample = 0; sample < 3; sample++) { move(-1); }
+        Check(Sent(connection) == "0 direct; 8=2000 8=1000", "The move to Safe did not send one Safe: " + Sent(connection));
+        Check(!fixture.Owner.UnsentSafe("first"), "The panel says that NOMAD did not send a Safe that it sent");
+        move(1);
+        Check(Sent(connection) == "0 direct; 8=2000 8=1000", "The switch activated the payload without its center: " + Sent(connection));
+        move(0); move(1);
+        Check(Sent(connection) == "0 direct; 8=2000 8=1000 8=2000", "The switch did not work after its center: " + Sent(connection));
+    }
+
+    private static void SwitchToOtherSafe()
+    {
+        var (fixture, move) = Switch("first:activate", "second:safe"); var connection = fixture.Connection;
+        Act(fixture.Owner, "second", "activate");
+        move(0); move(1); move(-1); move(-1);
+        Check(Sent(connection) == "0 direct; 9=2000 8=2000 9=1000", "Not one Safe for the second payload only: " + Sent(connection));
+    }
+
+    // A start must not move a payload that the operator did not touch, but the operator must see that no Safe went out.
+    private static void SwitchStartsAtSafe()
+    {
+        var (fixture, move) = Switch("first:activate", "first:safe"); var connection = fixture.Connection;
+        Act(fixture.Owner, "first", "activate");
+        int changes = 0; fixture.Owner.UnsentSafeChanged += id => changes++;
+        move(-1); move(-1);
+        Check(Sent(connection) == "0 direct; 8=2000", "A switch that did not move sent a command: " + Sent(connection));
+        Check(fixture.Owner.UnsentSafe("first") && !fixture.Owner.UnsentSafe("second") && changes == 1,
+            "The operator does not see that the switch is at Safe and sent nothing");
+        move(0);
+        Check(!fixture.Owner.UnsentSafe("first"), "The text stayed after the switch left Safe");
+        move(-1);
+        Check(Sent(connection) == "0 direct; 8=2000 8=1000" && !fixture.Owner.UnsentSafe("first"),
+            "The next move to Safe sent no Safe: " + Sent(connection));
+        (fixture, move) = Switch("first:activate", "first:safe");
+        move(-1); Act(fixture.Owner, "first", "safe"); move(-1);
+        Check(!fixture.Owner.UnsentSafe("first"), "The text stayed after a Safe from the panel");
+    }
+
+    private static void SwitchToSafeWhileLost()
+    {
+        var (fixture, move) = Switch("first:activate", "first:safe"); var connection = fixture.Connection;
+        Act(fixture.Owner, "first", "activate");
+        move(0); move(null); move(-1);
+        Check(Sent(connection) == "0 direct; 8=2000 8=1000", "A move to Safe during a lost sample sent no Safe: " + Sent(connection));
+        Act(fixture.Owner, "first", "activate");
+        move(null); move(-1);
+        Check(Sent(connection) == "0 direct; 8=2000 8=1000 8=2000", "A lost sample moved the payload: " + Sent(connection));
+    }
+
+    private static void SwitchToSafeInConflict()
+    {
+        var fixture = Reset(Definition("first", "ServoToggle", 8)); var connection = fixture.Connection;
+        Map(fixture.Config, "first:activate");
+        var other = (JObject)fixture.Config.Inputs[0].DeepClone(); other["Id"] = "other_input"; other["Button"] = 1;
+        fixture.Config.Inputs.Add(other);
+        fixture.Config.Inputs.Add(JObject.FromObject(new InputBinding { Id = "switch", Name = "Switch", Device = "test", Enabled = true,
+            Source = "AxisSwitch3", OtherAction = "first:safe" }));
+        var service = new NomadJoystickService(fixture.Config);
+        void Move(int raw, bool held) => Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState>
+            { ["test"] = new Sample { Raw = raw, Buttons = new[] { held, held } } });
+        Move(32768, false); Move(32768, true);
+        Check(Sent(connection) == "0 direct; 8=1000", "Two held buttons did not send one Safe: " + Sent(connection));
+        Act(fixture.Owner, "first", "activate");
+        Move(0, true); Move(0, true);
+        Check(Sent(connection) == "0 direct; 8=1000 8=2000 8=1000", "The switch did not send one Safe in the conflict: " + Sent(connection));
+    }
+
+    private static void SwitchToSafeWithoutAircraft()
+    {
+        var (fixture, move) = Switch("first:safe", "second:safe");
+        move(0); fixture.Connection.ReadOnly = true;
+        move(1);
+        Check(fixture.Owner.UnsentSafe("first") && !fixture.Owner.UnsentSafe("second"), "The operator does not see that the first Safe was not sent");
+        move(-1);
+        Check(!fixture.Owner.UnsentSafe("first") && fixture.Owner.UnsentSafe("second"), "The operator does not see that the second Safe was not sent");
+        Check(Sent(fixture.Connection) == "0 direct;", "A read-only link got a command: " + Sent(fixture.Connection));
     }
 
     private static void SafeRetiresAxis()

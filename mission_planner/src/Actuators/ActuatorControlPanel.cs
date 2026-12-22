@@ -23,7 +23,7 @@ namespace NOMAD.MissionPlanner
         {
             internal PayloadDefinition Definition;
             internal System.Windows.Controls.Slider Slider;
-            internal System.Windows.Controls.TextBlock Pwm;
+            internal System.Windows.Controls.TextBlock Pwm, UnsentSafe;
             internal bool Updating;
             internal bool Pending;
             internal int? ControllerPwm;
@@ -65,6 +65,12 @@ namespace NOMAD.MissionPlanner
                     System.Windows.Controls.DockPanel.SetDock(row.Pwm, System.Windows.Controls.Dock.Right);
                     title.Children.Add(row.Pwm); title.Children.Add(name);
                     layout.Children.Add(title);
+                    row.UnsentSafe = new System.Windows.Controls.TextBlock { Foreground = WpfTheme.Warning,
+                        TextWrapping = System.Windows.TextWrapping.Wrap, Text = "An input control is at Safe, but NOMAD sent no " +
+                            "Safe for this position. Click Safe, or move the control to Safe again." };
+                    System.Windows.Automation.AutomationProperties.SetAutomationId(row.UnsentSafe, definition.Id + ":unsent-safe");
+                    layout.Children.Add(row.UnsentSafe);
+                    ShowUnsentSafe(row);
                     _payloadRows.Add(definition.Id, row);
                     if (definition.Behavior == "ServoPosition")
                     {
@@ -109,6 +115,7 @@ namespace NOMAD.MissionPlanner
                     rows.Children.Add(card);
                 }
                 _owner.Changed += OnChanged;
+                _owner.UnsentSafeChanged += OnUnsentSafeChanged;
             }
             rows.Children.Add(_status);
             _sliderTimer.Tick += (sender, args) => UiAsync.Run(this, SendSliderAsync, "Payload slider");
@@ -193,6 +200,10 @@ namespace NOMAD.MissionPlanner
             _status.Text = status;
             _status.Visibility = string.IsNullOrWhiteSpace(status) ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
         }
+        private void ShowUnsentSafe(PayloadRow row) => row.UnsentSafe.Visibility = _owner.UnsentSafe(row.Definition.Id) ?
+            System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+        private void OnUnsentSafeChanged(string id) => UiAsync.RunSync(this, () =>
+        { if (_payloadRows.TryGetValue(id, out var row)) { ShowUnsentSafe(row); } }, "Payload input position");
         private void OnChanged(string id)
         {
             if (!IsDisposed && _owner.Owns(_config))
@@ -219,7 +230,7 @@ namespace NOMAD.MissionPlanner
             {
                 _sliderTimer.Stop(); _sliderTimer.Dispose();
                 foreach (var row in _payloadRows.Values) { row.Pending = false; Interlocked.Increment(ref row.Revision); }
-                if (_owner != null) { _owner.Changed -= OnChanged; }
+                if (_owner != null) { _owner.Changed -= OnChanged; _owner.UnsentSafeChanged -= OnUnsentSafeChanged; }
             }
             base.Dispose(disposing);
         }

@@ -24,6 +24,8 @@ namespace NOMAD.MissionPlanner
             internal string Status = "";
             // Safe requests until now. An axis compares it to see that a Safe retired it.
             internal int Safes;
+            // An input control is at Safe, but it sent no Safe.
+            internal bool UnsentSafe;
             // The aircraft of the Safe in progress, or null.
             internal OutputController.NativeTarget Safe;
         }
@@ -42,6 +44,7 @@ namespace NOMAD.MissionPlanner
         private static PayloadController _repeatOwner;
         private static string _repeatId;
         internal event Action<string> Changed;
+        internal event Action<string> UnsentSafeChanged;
         internal static bool HasPendingWork
         {
             get
@@ -63,7 +66,11 @@ namespace NOMAD.MissionPlanner
         {
             if (Current != null && !Current._retired && Current._config.HasSameOutputSettings(config))
             {
-                lock (Current._gate) { Current._config = config; Current.ResetInput(); }
+                lock (Current._gate)
+                {
+                    Current._config = config; Current.ResetInput();
+                    foreach (var state in Current._states.Values) { state.UnsentSafe = false; }
+                }
                 return;
             }
             Shutdown();
@@ -98,6 +105,17 @@ namespace NOMAD.MissionPlanner
                 state.Status = waits ? state.Status + text : state.Status.Substring(0, state.Status.Length - text.Length);
             }
             ShowStatus(id);
+        }
+        internal bool UnsentSafe(string id)
+        { lock (_gate) { return _states.TryGetValue(id, out var state) && state.UnsentSafe; } }
+        internal void SetUnsentSafe(string id, bool unsent)
+        {
+            lock (_gate)
+            {
+                if (!_states.TryGetValue(id, out var state) || state.UnsentSafe == unsent) { return; }
+                state.UnsentSafe = unsent;
+            }
+            UnsentSafeChanged?.Invoke(id);
         }
         internal bool LastActivationWasBusy(string id)
         { lock (_gate) { return _states.TryGetValue(id, out var state) && state.LastActivationBusy && !state.Recovery; } }

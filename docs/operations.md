@@ -114,7 +114,8 @@ Cancel restores the same live profile with fresh neutral/center required.
 A two-position axis switch uses one endpoint as inactive neutral and the other as
 its action; Invert swaps them. Returning inactive does not turn a latched payload
 off. Bind Safe explicitly where needed. Three-position switches require a sampled
-center between opposite endpoints. Simultaneous opposing buttons request Safe for
+center between opposite endpoints, but not for Safe: each
+[move to Safe](safety.md#payload-safe) sends Safe. Simultaneous opposing buttons request Safe for
 both mapped payloads. Button labels start at 1; saved/host indices start at 0.
 `Inputs` is the current configuration schema; there is no legacy input conversion.
 

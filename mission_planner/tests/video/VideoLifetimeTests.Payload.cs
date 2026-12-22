@@ -36,6 +36,16 @@ internal static partial class VideoLifetimeTests
                     Check(FindPayloadControls(panel.WpfRoot, "camera:position").Count() == 0 && slider.Value == 1300 &&
                         pwm.Text.Contains("1300") && peer.ServoTargets.Length == 0,
                         "Continuous payload retained Activate, changed neutral or sent during construction");
+                    var unsent = FindPayloadControl<System.Windows.Controls.TextBlock>(panel, "camera:unsent-safe");
+                    Check(!unsent.IsVisible, "The panel shows an unsent Safe that does not exist");
+                    PayloadController.Current.SetUnsentSafe("camera", true);
+                    using (var later = new ActuatorControlPanel(peer.Config))
+                    {
+                        Check(unsent.IsVisible && FindPayloadControl<System.Windows.Controls.TextBlock>(later, "camera:unsent-safe")
+                            .Visibility == System.Windows.Visibility.Visible, "The panel does not show that an input at Safe sent nothing");
+                    }
+                    PayloadController.Current.SetUnsentSafe("camera", false);
+                    Check(!unsent.IsVisible, "The panel still shows an unsent Safe");
                     double originalWidth = slider.ActualWidth;
                     form.ClientSize = new Size(1100, 200); peer.Pump(10);
                     Check(slider.ActualWidth > originalWidth && slider.ActualWidth >= 350,

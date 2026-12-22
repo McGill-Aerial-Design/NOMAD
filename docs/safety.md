@@ -51,6 +51,12 @@ This occurs each time that servo gimbal tracking is active.
 - A nonhazardous servo position without confirmations continues. Each new position replaces the one before it.
   Its target shows "—" until NOMAD gets the ACK of that position itself. If no ACK comes, this payload also needs a Safe.
 
+Each move of a switch or a button to a Safe position sends Safe. This is also true if the control skips its center,
+if other controls are in conflict, or if the device was lost during the move.
+NOMAD cannot know if a control moved before the start, a reconnection, a preflight test or a change in Settings.
+A control that is already at Safe then sends nothing. The Payloads panel shows this until a Safe is requested
+or the control leaves that position. It also shows this if there is no aircraft to send the Safe to.
+
 A Safe also retires the joystick axis of its payload. Move the axis to its center before you use it again.
 The status tells this while the axis is not at its center.
 A centered axis moves its payload only if the operator moved the axis off its center before.

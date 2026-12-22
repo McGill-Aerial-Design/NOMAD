@@ -20,6 +20,8 @@ namespace NOMAD.MissionPlanner
         private volatile (string Id, string Input)[] _held = new (string, string)[0];
         // The Safe requests that each axis knows.
         private readonly Dictionary<string, int> _safes = new Dictionary<string, int>();
+        // The controls at a Safe position, with the Safe requests of the payload before the control came there.
+        private readonly Dictionary<string, (string Id, int Safes)> _atSafe = new Dictionary<string, (string, int)>();
         private readonly HashSet<string> _conflicting = new HashSet<string>();
         private long _generation = -1, _inputRevision;
         private readonly GimbalInputState _gimbalInput = new GimbalInputState();
@@ -63,6 +65,7 @@ namespace NOMAD.MissionPlanner
                     continue;
                 }
                 AddDigitalEvents(binding, state, previous, ready, events, active);
+                WatchSafePosition(binding, state);
                 AddNomadAction(binding, state, previous, ready, actions);
             }
             foreach (var item in actions) { NomadActions.Run?.Invoke(item.Action, item.On); }
@@ -70,7 +73,7 @@ namespace NOMAD.MissionPlanner
                 .GroupBy(value => value.Action.Substring(0, value.Action.LastIndexOf(':')))
                 .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
             if (!_conflicting.SetEquals(conflicts)) { Interlocked.Increment(ref _inputRevision); }
-            events.RemoveAll(value => conflicts.Contains(value.Id));
+            events.RemoveAll(value => conflicts.Contains(value.Id) && value.Operation != "safe");
             foreach (string id in conflicts)
             {
                 var inputs = active.Where(value => InputBinding.Split(value.Action, out var target, out _) && target == id).ToList();
@@ -89,6 +92,7 @@ namespace NOMAD.MissionPlanner
             }
             _ = SendPayloadEvents(events.Distinct().ToList(), Interlocked.Read(ref _inputRevision));
             ShowWaitingAxes(axes);
+            ShowUnsentSafes();
             foreach (var position in axes.Where(axis => axis.State.Ready))
             {
                 if (InputBinding.Split(position.Binding.Action, out var id, out _) && !conflicts.Contains(id))
@@ -132,7 +136,9 @@ namespace NOMAD.MissionPlanner
             {
                 string action = state.Direction < 0 ? binding.OtherAction : binding.Action;
                 active.Add((binding, action));
-                if (state.Ready && state.Changed && InputBinding.Split(action, out var id, out var operation))
+                // Each move to a Safe position sends Safe. It needs no center, because a quick move can skip it.
+                if (InputBinding.Split(action, out var id, out var operation) &&
+                    (operation == "safe" ? state.Moved : state.Ready && state.Changed))
                 { events.Add((id, operation, binding.Id)); }
             }
         }
@@ -161,6 +167,25 @@ namespace NOMAD.MissionPlanner
                 _positions.Remove(binding.Id);
             }
             _safes[binding.Id] = safes;
+        }
+        // At the start, a control can be at Safe already. It sends nothing then, because the operator did not move it.
+        private void WatchSafePosition(InputBinding binding, InputControlState state)
+        {
+            string action = state.Direction < 0 ? binding.OtherAction : binding.Action;
+            if (state.Direction == 0 || state.Direction == 2 || !InputBinding.Split(action, out var id, out var operation) ||
+                operation != "safe") { _atSafe.Remove(binding.Id); return; }
+            if (state.Moved || !_atSafe.ContainsKey(binding.Id))
+            { _atSafe[binding.Id] = (id, PayloadController.Current?.Safes(id) ?? 0); }
+        }
+        private void ShowUnsentSafes()
+        {
+            var owner = PayloadController.Current;
+            if (owner == null) { return; }
+            foreach (var definition in owner.Definitions)
+            {
+                owner.SetUnsentSafe(definition.Id, _atSafe.Values.Any(control => control.Id == definition.Id &&
+                    control.Safes == owner.Safes(definition.Id)));
+            }
         }
         private static void ShowWaitingAxes(List<(InputBinding Binding, InputControlState State)> axes)
         {
@@ -219,7 +244,7 @@ namespace NOMAD.MissionPlanner
             { _ = SendPayloadEvents(_touched.Select(value => (value.Id, "safe", value.Input)).ToList(), Interlocked.Read(ref _inputRevision)); }
             Interlocked.Increment(ref _inputRevision);
             _held = new (string, string)[0];
-            _states.Clear(); _available.Clear(); _positions.Clear(); _touched.Clear(); _conflicting.Clear(); _safes.Clear(); _gimbalInput.Reset();
+            _states.Clear(); _available.Clear(); _positions.Clear(); _touched.Clear(); _conflicting.Clear(); _safes.Clear(); _atSafe.Clear(); _gimbalInput.Reset();
         }
     }
 }
