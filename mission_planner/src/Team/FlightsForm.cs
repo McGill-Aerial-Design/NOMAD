@@ -72,7 +72,7 @@ namespace NOMAD.MissionPlanner
         {
             var flights = FlightLog.List();
             string hold = _logs.Hold();
-            UiAsync.RunSync(this, () => ShowFlights(flights, hold), "flights");
+            UiAsync.RunSync(this, () => ShowFlights(flights, hold), "Flight list");
         });
 
         private void ShowFlights(List<FlightItem> flights, string hold)

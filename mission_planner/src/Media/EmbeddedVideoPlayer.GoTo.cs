@@ -36,6 +36,7 @@ namespace NOMAD.MissionPlanner
         internal string GoToRefusal()
         {
             if (_goTo == null || IsDisposed) { return "open the NOMAD Video page first."; }
+            if (!FlightReady.IsCompleted) { return FlightLoading; }
             if (_flightFollow.Active) { return "Stop fly follow first: one NOMAD flight command runs at a time."; }
             return FollowPreflight.Refusal(_goTo.Preflight(IsTracking, _session.DepthEnabled, ScanSecondsNow())) ??
                 (GoToCamera(out _, out _) == null ? "Fly to here needs a current camera pose." : null);

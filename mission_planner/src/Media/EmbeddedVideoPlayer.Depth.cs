@@ -36,6 +36,7 @@ namespace NOMAD.MissionPlanner
             _flightFollow = new TargetFollowController(_aircraft) { Map = _map, CommandFinished = QueueCommandEnd };
             InitializePreflight();
             InitializeGoTo();
+            _ = FlightReady; // starts the load
             VideoControls.MapButton.Click += (sender, args) => ShowMap();
             VideoControls.StandoffSelector.SelectedIndex = 1;
             VideoControls.StandoffSelector.SelectionChanged += (sender, args) =>
@@ -80,8 +81,8 @@ namespace NOMAD.MissionPlanner
 
         private void StartFlyFollow()
         {
-            string refusal = (_goTo.Active ? OneCommand : null) ?? FollowPreflight.Refusal(FlyFollowPreflight()) ??
-                _flightFollow.Start();
+            string refusal = (!FlightReady.IsCompleted ? FlightLoading : _goTo.Active ? OneCommand : null) ??
+                FollowPreflight.Refusal(FlyFollowPreflight()) ?? _flightFollow.Start();
             if (refusal != null) { SetTrackingStatus(refusal); return; }
             _goToLast = false;
             _lastFollowSampleTicks = Stopwatch.GetTimestamp();

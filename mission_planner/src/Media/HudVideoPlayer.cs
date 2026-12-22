@@ -12,6 +12,7 @@ namespace NOMAD.MissionPlanner
 {
     internal sealed class HudVideoPlayer : IDisposable
     {
+        private const string FailureName = "HUD video";
         private readonly Control _hud;
         private readonly Action<Bitmap> _setFrame;
         private readonly Func<Image> _getFrame;
@@ -44,24 +45,28 @@ namespace NOMAD.MissionPlanner
         {
             if (_disposed) { return; }
             _startRequested = true;
-            _ = StartWhenReadyAsync(pipeline, shareKey, Interlocked.Increment(ref _playbackRevision));
+            long revision = Interlocked.Increment(ref _playbackRevision);
+            _ = Guard.TryAsync(FailureName, () => StartWhenReadyAsync(pipeline, shareKey, revision), (name, error) =>
+            {
+                // A start that a stop or a new input replaced needs no report.
+                if (!_disposed && revision == Volatile.Read(ref _playbackRevision)) { Fail(name, error); }
+            });
         }
 
         private async Task StartWhenReadyAsync(string pipeline, string shareKey, long revision)
         {
-            try
-            {
-                if (_session.State == VideoState.Stopping ||
-                    (_session.State == VideoState.Stopped && !_session.Completion.IsCompleted))
-                { await _session.Completion; }
-                if (_disposed || !_startRequested || revision != Volatile.Read(ref _playbackRevision)) { return; }
-                if (_session.Start(pipeline, shareKey)) { _timer.Start(); }
-            }
-            catch (Exception error)
-            {
-                Log.Error("HUD video could not start: " + error);
-                if (!_disposed && revision == Volatile.Read(ref _playbackRevision)) { Dispose(); }
-            }
+            if (_session.State == VideoState.Stopping ||
+                (_session.State == VideoState.Stopped && !_session.Completion.IsCompleted))
+            { await _session.Completion; }
+            if (_disposed || !_startRequested || revision != Volatile.Read(ref _playbackRevision)) { return; }
+            if (_session.Start(pipeline, shareKey)) { _timer.Start(); }
+        }
+
+        // A camera can fail again each few seconds, so this uses the limit for repeated failures.
+        private void Fail(string name, Exception error)
+        {
+            Guard.Try(name + " stop", Dispose, Guard.Notify);
+            Guard.Notify(name, error);
         }
 
         internal void UpdateInput(string pipeline, string shareKey = null)
@@ -83,15 +88,7 @@ namespace NOMAD.MissionPlanner
             _display = null;
         }
 
-        private void OnFrameTick(object sender, EventArgs e)
-        {
-            try { RefreshFrame(); }
-            catch (Exception error)
-            {
-                _timer.Stop(); Log.Error("HUD video disabled after a callback failure: " + error);
-                try { Dispose(); } catch (Exception cleanup) { Log.Error("HUD video cleanup failed: " + cleanup); }
-            }
-        }
+        private void OnFrameTick(object sender, EventArgs e) => Guard.Try(FailureName, RefreshFrame, Fail);
 
         private void RefreshFrame()
         {
@@ -109,14 +106,9 @@ namespace NOMAD.MissionPlanner
                 old?.Dispose();
             }
             if (_displayedVideoFrame?.Fresh == false) { ClearDisplay(); }
+            // The timer does not run after a stop by the operator, so the camera ended this video.
             if (_session.State == VideoState.Stopped)
-            {
-                if (_session.Error != null)
-                {
-                    Log.Error("HUD video: " + _session.Error);
-                }
-                Dispose();
-            }
+            { throw new InvalidOperationException(_session.Error ?? "The video stream ended."); }
         }
 
         private void OnHudDisposed(object sender, EventArgs e) => Dispose();
