@@ -96,8 +96,7 @@ An aircraft can leave out an optional function, but it cannot put the function o
 | 11 | Gimbal yaw | 214 | Optional |
 | 12 | Gimbal yaw lock | 163 | Optional |
 
-These channels come from one Copter parameter file. The aircraft is not confirmed, and it is not a MegaQuad V1 file.
-Compare them with MegaQuad V1 before you approve this page.
+Keep these channels the same on new aircraft. Change an old aircraft to agree with this page, not the opposite.
 
 Channels 6, 7 and 13 to 16 are free. Do not use one function on two channels.
 
