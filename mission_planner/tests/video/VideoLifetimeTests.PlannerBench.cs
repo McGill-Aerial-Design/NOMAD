@@ -422,6 +422,15 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // Flies seeds 1 to count on all cores and gives the results in seed order. A flight uses its own aircraft, map
+    // and simulated time, and PathPlanner keeps its buffers for each thread, so the results do not change.
+    private static T[] EachSeed<T>(int count, Func<int, T> fly)
+    {
+        var results = new T[count];
+        System.Threading.Tasks.Parallel.For(0, count, index => results[index] = fly(index + 1));
+        return results;
+    }
+
     private static void PathPlannerBenchmark()
     {
         double straight = BenchTargetNorth - BenchStandoff - 2, tick = 1e6 / Stopwatch.Frequency;
@@ -446,18 +455,11 @@ internal static partial class VideoLifetimeTests
         // then stops. The stop rule assumed that, so no run may collide.
         int stallHits = 0;
         double stallClearance = double.PositiveInfinity;
-        for (int seed = 1; seed <= seeds; seed++)
-        {
-            foreach (bool walled in new[] { false, true })
-            {
-                foreach (var aircraft in new[] { PathPlanner.Fast, MiddleAircraft, PathPlanner.Slow })
-                {
-                    var stall = FlyFollowBench(BenchForest(seed, walled), BenchLatency, false,
-                        new ModelAircraft(aircraft, BenchHold), 3 + 1.3 * seed);
-                    stallHits += stall.Collisions; stallClearance = Math.Min(stallClearance, stall.Clearance);
-                }
-            }
-        }
+        foreach (var stall in EachSeed(seeds, seed => new[] { false, true }.SelectMany(walled =>
+            new[] { PathPlanner.Fast, MiddleAircraft, PathPlanner.Slow }.Select(aircraft => FlyFollowBench(
+                BenchForest(seed, walled), BenchLatency, false, new ModelAircraft(aircraft, BenchHold),
+                3 + 1.3 * seed))).ToList()).SelectMany(list => list))
+        { stallHits += stall.Collisions; stallClearance = Math.Min(stallClearance, stall.Clearance); }
         Console.WriteLine("stall: {0} runs, {1} collisions, nearest trunk {2:0.00} m", seeds * 6, stallHits, stallClearance);
         Check(stallHits == 0, "A stall must not lead to a collision");
         // Depth at 30 Hz (VideoSession.DepthOfferHz) with the confirmation rules, and 0.03 s less delay: the measured
@@ -475,14 +477,14 @@ internal static partial class VideoLifetimeTests
         {
             foreach (bool walled in new[] { false, true })
             {
-                var runs = new List<BenchRun>();
-                var oracle = new List<double>();
-                for (int seed = 1; seed <= seeds; seed++)
+                var flown = EachSeed(seeds, seed =>
                 {
                     var trees = BenchForest(seed, walled);
-                    runs.Add(FlyFollowBench(trees, latency, depthError, new ModelAircraft(aircraft, hold), scan: scan));
-                    oracle.Add(OracleLength(trees, PathPlanner.ClearanceMeters) / straight);
-                }
+                    return (Run: FlyFollowBench(trees, latency, depthError, new ModelAircraft(aircraft, hold),
+                        scan: scan), Oracle: OracleLength(trees, PathPlanner.ClearanceMeters) / straight);
+                });
+                var runs = flown.Select(item => item.Run).ToList();
+                var oracle = flown.Select(item => item.Oracle).ToList();
                 var reached = runs.Where(r => r.Reached).ToList();
                 string row = string.Format(
                     "{0,-6} {11,-6} {12,-8} {1,5:0.0} {2,5} {3,5} {4,7} {5,8:0.00} {6,6:0.0} {7,9:0.000} {8,11:0.000}  {9,6:0}/{10:0}",
