@@ -72,7 +72,8 @@ namespace NOMAD.MissionPlanner
             foreach (string id in ids.ToList())
             {
                 JToken old = Find(before, id), now = Find(mine, id), other = Find(file, id);
-                if (JToken.DeepEquals(old, now)) { continue; }
+                // Not changed here, or both windows made the same change, for example removed the same aircraft.
+                if (JToken.DeepEquals(old, now) || JToken.DeepEquals(now, other)) { continue; }
                 if (old != null && now != null && other != null) { MergeAircraft(Config(old), Config(now), Config(other)); }
                 else if (JToken.DeepEquals(old, other))
                 {

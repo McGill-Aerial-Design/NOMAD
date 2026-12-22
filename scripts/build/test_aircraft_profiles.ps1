@@ -234,7 +234,7 @@ function Invoke-AircraftProfileTests {
     # Each case starts from the same valid file, and one failure does not stop the next case.
     $failed = @()
     foreach ($case in @('Test-OldProfile', 'Test-UnknownFieldError', 'Test-SecondWindow', 'Test-SameSettingTwice',
-        'Test-RemovedAircraft', 'Test-DamagedFileAtSave', 'Test-RefusedSaveCause')) {
+        'Test-RemovedAircraft', 'Test-RemovedTwice', 'Test-DamagedFileAtSave', 'Test-RefusedSaveCause')) {
         [IO.File]::WriteAllText($primary, $validPrimary)
         try { & $case } catch { $failed += $case + ': ' + $_.Exception.Message }
     }
@@ -355,6 +355,15 @@ function Test-RemovedAircraft {
     $first.SelectedId = $added.Id; $first.RemoveSelected(); $first.Save()
     $second.Aircraft[1].Config.AudioAlerts = -not $second.Aircraft[1].Config.AudioAlerts
     Assert-SaveRefused $second 'Both windows changed the settings of "Profile Beta"'
+}
+
+function Test-RemovedTwice {
+    $first = Load-Profiles; $second = Load-Profiles
+    foreach ($window in @($first, $second)) { $window.SelectedId = $added.Id; $window.RemoveSelected() }
+    $first.Save()
+    $message = Get-SaveError $second
+    if ($message -ne '') { throw ('The same removal in two windows was refused: ' + $message) }
+    if ((Load-Profiles).Aircraft.Count -ne 1) { throw 'The removed aircraft is in the file.' }
 }
 
 function Test-DamagedFileAtSave {
