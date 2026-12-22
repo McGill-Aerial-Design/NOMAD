@@ -457,8 +457,12 @@ internal static partial class VideoLifetimeTests
                     player.ToggleFullscreen();
                     player.UpdateLayout();
                     area = VideoGeometry.ImageRectangle(player.DisplayedVideoFrame.Image.Size, surface.Viewport);
+                    // Marking needs a live frame under 0.5 s old, and the fullscreen window can take longer than that.
+                    peer.Position(45, 0, 200, 100);
+                    PlayerVisionFrame(player, pipeline, Color.Black);
+                    Check(player.GeoLiveGap == null, "The live markers did not return: " + player.GeoLiveGap);
                     player.BeginAirframeMarking();
-                    Check(player.MarkingAirframe, "Airframe marking did not start");
+                    Check(player.MarkingAirframe, "Airframe marking did not start: " + player.TrackingStatus);
                     player.SelectionDown(surface, System.Windows.Input.MouseButton.Left,
                         View(other.Mark.Pixel.X, other.Mark.Pixel.Y), 1);
                     player.SelectionUp(surface, System.Windows.Input.MouseButton.Left,
