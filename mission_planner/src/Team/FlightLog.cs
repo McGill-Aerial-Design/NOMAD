@@ -177,7 +177,7 @@ namespace NOMAD.MissionPlanner
             else
             {
                 int packets;
-                using (var source = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var source = OpenLog(log))
                 using (var archive = new ZipArchive(File.Create(partial), ZipArchiveMode.Create))
                 using (var entry = archive.CreateEntry("telemetry.tlog", CompressionLevel.Optimal).Open())
                 { packets = CopyTelemetry(source, entry, (item.Record.Start - BeforeStart).UtcDateTime, item.Record.End.UtcDateTime, token, out problem); }
@@ -191,6 +191,14 @@ namespace NOMAD.MissionPlanner
                 }
             }
             if (problem != null && !item.Record.Missing.Contains(problem)) { item.Record.Missing.Add(problem); Save(item); }
+        }
+
+        private static FileStream OpenLog(string path)
+        {
+            const int SharingViolation = 32;
+            try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
+            catch (IOException error) when ((error.HResult & 0xFFFF) == SharingViolation)
+            { throw new IOException("A Mission Planner window still writes the telemetry log. NOMAD tries again later.", error); }
         }
 
         // After a disconnect, Mission Planner moves a log to a folder for its aircraft, below the log folder. The name stays.
@@ -247,6 +255,7 @@ namespace NOMAD.MissionPlanner
                 case 269: // VIDEO_STREAM_INFORMATION: the address can have a user name and a password.
                 case 299: // WIFI_CONFIG_AP
                 case 322: case 323: case 324: // PARAM_EXT: camera settings
+                case 336: // CELLULAR_CONFIG: the PIN of a SIM card
                     return true;
                 case 22: return NameAt(entry, 8).StartsWith("WIFI_", StringComparison.OrdinalIgnoreCase); // PARAM_VALUE of a Wi-Fi radio
                 case 23: return NameAt(entry, 6).StartsWith("WIFI_", StringComparison.OrdinalIgnoreCase); // PARAM_SET

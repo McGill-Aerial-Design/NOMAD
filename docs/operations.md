@@ -142,7 +142,7 @@ function is off until you enter its address. The addresses are for this computer
 
 Set up a computer once:
 
-1. Install Git for Windows. Set `user.name` and `user.email` in Git.
+1. Install Git for Windows 2.34 or newer. Set `user.name` and `user.email` in Git.
 2. Open NOMAD Settings, **Preferences**, **Team repositories…**.
 3. Enter the address of one or both repositories, for example `https://github.com/team/repository`. Do not enter a token.
 4. Click **Test** for each address. Git opens the browser for the sign-in if necessary. Then click **Save**.
@@ -182,10 +182,12 @@ anything.
   `flight.json` also has the MAVLink system ID of the aircraft.
 - NOMAD does not keep a record of a simulated aircraft. It also does not keep an arm of less than 30 seconds that stays
   below 2 m.
-- NOMAD sends nothing while Mission Planner is connected. Mission Planner also locks its telemetry log until then.
-  A new connection stops a send.
-- If an aircraft is armed when the connection closes, NOMAD waits 10 minutes, because you can need the internet to connect
-  again. Click **Send now** to send earlier.
+- NOMAD sends nothing while its Mission Planner window is connected, or while a different window records a flight.
+  Mission Planner also locks its telemetry log until then. A new connection stops a send.
+- Keep Mission Planner open until **Flights…** shows "Sent". If you close it before that, NOMAD sends the flight after the
+  next start.
+- If an aircraft is armed when the connection or Mission Planner closes, NOMAD waits 10 minutes, because you can need the
+  internet to connect again. Click **Send now** to send earlier.
 - If NOMAD cannot write a record, a notification gives the reason.
 - NOMAD keeps each flight on this computer after it sends it. To make space, click **Open folder** and delete old flights.
 - Without internet, the flight stays on this computer. NOMAD tries again each 10 minutes.
@@ -203,7 +205,7 @@ Each flight has a folder `flights/<year>/<date>/<time>-<aircraft>-<id>`:
 | `telemetry.tlog.zip` | This flight from the Mission Planner telemetry log |
 | `aircraft-log-<name>.zip` | The log that you added |
 
-NOMAD removes messages that can hold a signing key, a passkey, a Wi-Fi password or a camera address from the telemetry
+NOMAD removes messages that can hold a signing key, a passkey, a Wi-Fi password, a SIM card PIN or a camera address from the telemetry
 log. The logs contain the position of the aircraft. GitHub refuses large files, so NOMAD does not send a log above 95 MB after compression.
 Start a new repository each season, because Git keeps each log permanently.
 

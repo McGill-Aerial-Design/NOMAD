@@ -21,6 +21,7 @@ namespace NOMAD.MissionPlanner
         private readonly Wpf.TextBlock _status;
         private readonly Wpf.Button _send, _add, _open;
         private List<FlightItem> _flights = new List<FlightItem>();
+        private string _hold = "";
         private bool _busy;
 
         internal FlightsForm(FlightLogs logs)
@@ -70,11 +71,13 @@ namespace NOMAD.MissionPlanner
         private void OnChanged() => Task.Run(() =>
         {
             var flights = FlightLog.List();
-            UiAsync.RunSync(this, () => ShowFlights(flights), "flights");
+            string hold = _logs.Hold();
+            UiAsync.RunSync(this, () => ShowFlights(flights, hold), "flights");
         });
 
-        internal void ShowFlights(List<FlightItem> flights)
+        private void ShowFlights(List<FlightItem> flights, string hold)
         {
+            _hold = hold;
             string selected = Selected?.Record.Id;
             _flights = flights;
             _list.Items.Clear();
@@ -93,14 +96,15 @@ namespace NOMAD.MissionPlanner
         private void ShowSelected()
         {
             if (_busy) { return; }
-            _status.Text = _logs.Problem != "" ? "NOMAD cannot write the flight record: " + _logs.Problem : _flights.Count == 0 ? "No flights yet. NOMAD makes a record when the aircraft arms."
+            _status.Text = _logs.Problem != "" ? "NOMAD cannot write the flight record: " + _logs.Problem
+                : _flights.Count == 0 ? "No flights yet. NOMAD makes a record when the aircraft arms."
                 : Selected == null ? "" : Describe(Selected);
         }
 
         private string Describe(FlightItem flight)
         {
             string state = flight.State == FlightState.Recording ? "In flight" : flight.State == FlightState.Sent ? "Sent"
-                : flight.Message == "" ? "Waiting. " + _logs.Hold() : "Waiting. " + flight.Message;
+                : flight.Message == "" ? "Waiting. " + _hold : "Waiting. " + flight.Message;
             return flight.Record.Missing.Count == 0 ? state : state + " Missing: " + string.Join("; ", flight.Record.Missing);
         }
 

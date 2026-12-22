@@ -222,8 +222,8 @@ internal static partial class TeamTests
         Check(lines.Count == 1 && lines[0].Contains("LatencyMs: 100 → 250"), "Differences are wrong: " + string.Join("|", lines));
         Check(Wait(TeamProfiles.SaveAsync(second, changed, seen.Version, "More latency", null, none)).Version != saved, "The change was not sent");
         // The first computer still has the old version in mind.
-        Throws<InvalidOperationException>(() => Wait(TeamProfiles.SaveAsync(first, Aircraft(), seen.Version, "Old", null, none)), "Another person saved");
-        Throws<InvalidOperationException>(() => Wait(TeamProfiles.SaveAsync(first, Aircraft(), null, "Old", null, none)), "Another person saved");
+        Throws<InvalidOperationException>(() => Wait(TeamProfiles.SaveAsync(first, Aircraft(), seen.Version, "Old", null, none)), "team version changed");
+        Throws<InvalidOperationException>(() => Wait(TeamProfiles.SaveAsync(first, Aircraft(), null, "Old", null, none)), "team version changed");
         var latest = Wait(TeamProfiles.ListAsync(first, none)).Single();
         Check((int)latest.Profile["VideoInputs"][0]["LatencyMs"] == 250 && latest.Parameters == seen.Parameters, "A refused save changed the team version");
         string withParameters = Wait(TeamProfiles.SaveAsync(first, changed, latest.Version, "Tuning", "RC5_OPTION,0\n", none)).Version;
@@ -235,7 +235,7 @@ internal static partial class TeamTests
         var open = Aircraft(url: "rtsp://10.0.0.5:8554/main?profile=1"); open.VideoInputs[0].LatencyMs = 250;
         string noSignIn = Wait(TeamProfiles.SaveAsync(first, open, latest.Version, "No camera password", null, none)).Version;
         Check(noSignIn != latest.Version && Wait(TeamProfiles.ListAsync(second, none)).Single().NeedsSignIn.Count == 0, "A change of the sign-in mark was not sent");
-        Throws<InvalidOperationException>(() => Wait(TeamProfiles.SaveAsync(second, Aircraft(), latest.Version, "Old", null, none)), "Another person saved");
+        Throws<InvalidOperationException>(() => Wait(TeamProfiles.SaveAsync(second, Aircraft(), latest.Version, "Old", null, none)), "team version changed");
         Check(!Git(remote, "log", "-p", "--all").Contains("w0rd"), "A password is in the repository history");
     }
 
@@ -322,6 +322,8 @@ internal static partial class TeamTests
             Git(remote, "show", "main:README.md") == "Team", "Left-over local files reached the team");
         var other = Computer(remote, "newfiles", onlyNewFiles: true);
         Check(Wait(other.ReadAsync(root => !Directory.Exists(Path.Combine(root, "flights")), CancellationToken.None)), "A log computer got the files of others");
+        Check(new TeamRepository("https://example.invalid/a/b", false).Folder != new TeamRepository("https://example.invalid/a/b", false, true).Folder,
+            "The profiles would use a copy that does not show the aircraft of the team");
         // Cancel Git while it runs: it must end, and its unfinished copy must go away.
         using (var stop = new CancellationTokenSource())
         {

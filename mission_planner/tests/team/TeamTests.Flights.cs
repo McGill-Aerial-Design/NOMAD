@@ -169,7 +169,7 @@ internal static partial class TeamTests
                 fly(logs, 0, 40, true); fly(logs, 41, 60, false);
                 Check(logs.Sending.IsCompleted && only().State == FlightState.Waiting && only().Message == "",
                     "NOMAD tried to send while Mission Planner was connected: " + only().Message);
-                Throws<InvalidOperationException>(() => logs.SendNow(), "Disconnect");
+                Throws<InvalidOperationException>(() => logs.SendNow(), "after you disconnect");
                 Check(logs.Hold().Contains("after you disconnect"), "The window does not say what to do while it is connected");
             }
             closed(logs, 61); Check(only().State == FlightState.Waiting, "NOMAD did not wait for the log file to close");
@@ -256,6 +256,12 @@ internal static partial class TeamTests
         fly(old, 0, 40, true);
         using (new FileStream(Path.Combine(only().Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.Read)) { old.Dispose(); }
         Check(!FlightLog.IsRecording(), "A closed service keeps the record");
+        // Mission Planner starts again, and the aircraft can still fly.
+        using (var logs = new FlightLogs("test", canSignIn => computer("soon")))
+        {
+            closed(logs, 50); closed(logs, 70); closed(logs, 640);
+            Check(only().State == FlightState.Waiting && only().Message == "" && logs.Hold().Contains("Send now"), "A restart in flight sent the flight: " + only().State + only().Message);
+        }
         // One flight cannot be sent by Git. The next try starts with the other flight.
         int calls = 0;
         using (var logs = new FlightLogs("test", canSignIn => calls++ == 0 ? new TeamRepository("https://no-such-host.invalid/a/b", Path.Combine(_work, "bad"), false, true, null) : computer("soon")))

@@ -76,8 +76,8 @@ namespace NOMAD.MissionPlanner
             SetName(_differences, "Differences"); root.Children.Add(_differences);
             root.PreviewKeyDown += (sender, args) => { if (args.Key == System.Windows.Input.Key.Escape) { Close(); args.Handled = true; } };
             Controls.Add(WpfUi.Host(root));
-            // One confirmation is for one aircraft.
-            _aircraft.SelectionChanged += (sender, args) => { _replace.IsChecked = false; ShowSelected(); };
+            // One confirmation is for one aircraft, and the parameters are from one aircraft.
+            _aircraft.SelectionChanged += (sender, args) => { _replace.IsChecked = _withParameters.IsChecked = false; ShowSelected(); };
             _replace.Click += (sender, args) => ShowSelected();
             ShowSelected();
             Shown += async (sender, args) => await RunAsync("", async () =>
@@ -113,9 +113,7 @@ namespace NOMAD.MissionPlanner
         {
             var local = Local; var team = Team;
             bool newer = local != null && team != null && _settings.SyncedVersion(team.AircraftName) != team.Version;
-            _saved.Text = _team == null ? "" : team == null ? "The team repository does not have this aircraft." :
-                team.Problem != null ? team.Problem + " Save this aircraft again to replace the file." : "Team version: " + team.SavedAt + ", " + (team.SavedBy == "" ? "name not set" : team.SavedBy) + ". Reason: " + team.Reason +
-                (newer ? "\nThis computer does not have the newest team version. Read the differences before you save." : "");
+            _saved.Text = _team == null ? "" : DescribeVersion(team, newer);
             _replace.Visibility = newer ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
             _load.IsEnabled = !_busy && team != null && team.Problem == null;
             _save.IsEnabled = !_busy && _team != null && local != null && (!newer || _replace.IsChecked == true);
@@ -129,6 +127,15 @@ namespace NOMAD.MissionPlanner
                     DescribeParameters(team);
             }
             catch (Exception error) { _differences.Text = error.Message; _save.IsEnabled = false; }
+        }
+
+        private static string DescribeVersion(TeamProfile team, bool newer)
+        {
+            if (team == null) { return "The team repository does not have this aircraft."; }
+            if (team.Problem != null) { return team.Problem + " To replace the file, save this aircraft from a computer that has it."; }
+            return "Team version: " + team.SavedAt + ", " + (team.SavedBy == "" ? "name not set" : team.SavedBy) +
+                ". Reason: " + team.Reason +
+                (newer ? "\nThis computer does not have the newest team version. Read the differences before you save." : "");
         }
 
         private string DescribeParameters(TeamProfile team)
@@ -156,7 +163,14 @@ namespace NOMAD.MissionPlanner
         {
             var local = Local; string seen = Team?.Version, reason = _reason.Text;
             string parameters = _withParameters.IsChecked == true ? _parameters : null;
-            var saved = await TeamProfiles.SaveAsync(_repository, local, seen, reason, parameters, _closing.Token);
+            TeamProfile saved;
+            try { saved = await TeamProfiles.SaveAsync(_repository, local, seen, reason, parameters, _closing.Token); }
+            catch (TeamVersionException)
+            {
+                var team = await TeamProfiles.ListAsync(_repository, _closing.Token);
+                if (!_closing.IsCancellationRequested) { ShowTeam(team); }
+                throw;
+            }
             _settings.SetSynced(local.AircraftName, saved.Version);
             SavedToTeam.Add(local);
             if (_closing.IsCancellationRequested) { return; }
