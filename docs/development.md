@@ -36,7 +36,25 @@ Detection uses the CPU provider; GPU Object tracking is explicit per camera.
 The worker also embeds the pinned 0.7 MB ViTTrack CPU template model and Apache license
 for small or poorly separated selections and box proposals on separated ones; this
 requires no GPU or additional runtime.
-The installed plugin extracts verified assets and performs no downloads.
+`prepare_vision.ps1` compresses each file for the worker with gzip into `build/vision/packed`. Equal inputs give equal
+bytes. The plugin and the installer do not compress the worker again, because that saves almost nothing.
+The build fails if the DLL is larger than `$maximumPluginBytes` in `scripts/build/build_plugin_windows.ps1`.
+Increase this limit only when the team accepts a larger download.
+The installed plugin extracts verified assets and performs no downloads. `VisionRuntime` unpacks a file when a feature
+first needs it, and checks the unpacked bytes against the pinned SHA-256. The file gets its final name only after this
+check. If an extraction stops, the next start extracts the file again. A cached file with a wrong hash is replaced, so
+the extraction does not force the bytes to the disk. If a vision file cannot be written, the operator sees its name.
+One load of vision files runs at a time. A load that waits for another load has no time limit, but a cancel stops it.
+Each plugin version extracts the worker to its own folder in `media`, in the Mission Planner data folder. The folder
+name is the hash of the bundle. The worker extracts each set of vision files to its own folder in `vision`. This
+folder name ends with the hash of one file of the set. When only another file changes, the folder stays the same.
+After the worker starts, `MediaWorkerFolders` removes the `media` and `vision` folders of other versions, and the parts
+of stopped extractions that are older than 10 minutes. It keeps a folder that a process uses, a folder with other files
+or another name, and each link. If the path to `media` or `vision` contains a link, it removes nothing there. The log
+has one line for each old folder, with the reason if the folder stays.
+An open file holds a folder against the cleanup of another version. From the first video start until it closes,
+Mission Planner holds the `media` folder of its version. The worker holds each `vision` folder from before its first
+file until the worker stops. If a folder refuses the hold, the log says so and the files in the folder still work.
 `VisionRuntime` retains native C-runtime isolation inside the child (GStreamer can
 also load a conflicting C runtime);
 it requires an installed System32 Visual C++ runtime 14.44 or later.

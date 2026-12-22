@@ -4,7 +4,12 @@ param([string]$FixtureImage = (Join-Path $PSScriptRoot '../../mission_planner/te
     [switch]$BenchmarkCpuDepth)
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
-& (Join-Path $PSScriptRoot 'prepare_vision.ps1')
+# Two runs must pack equal bytes, so that equal inputs give an equal plugin.
+$packs = foreach ($run in 1, 2) {
+    & (Join-Path $PSScriptRoot 'prepare_vision.ps1')
+    (Get-ChildItem -LiteralPath (Join-Path $repoRoot 'build\vision\packed') -File | Get-FileHash).Hash -join ' '
+}
+if ($packs[0] -ne $packs[1]) { throw 'Two runs of prepare_vision.ps1 packed different bytes.' }
 . (Join-Path $PSScriptRoot 'windows_build_tools.ps1')
 $compiler = Find-RoslynCompiler
 $mpDir = 'C:\Program Files (x86)\Mission Planner'
@@ -40,7 +45,9 @@ $sources = @('VideoDetection', 'VisionDetectorFactory', 'VisionModelProfile', 'V
     'GpuAdapter') |
     ForEach-Object { Join-Path $repoRoot "mission_planner\src\Vision\$_.cs" }
 $sources += Join-Path $repoRoot 'mission_planner\src\Media\MediaWorkerProtocol.cs'
+$sources += Join-Path $repoRoot 'mission_planner\src\Media\MediaWorkerFolders.Hold.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisionDetectorTests.cs'
+$sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisionExtractionTests.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\MonocularDepthTests.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\AirframeSegmenterTests.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisualTrackerTests.cs'
@@ -51,8 +58,8 @@ $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisualTrackerTests
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisualTrackerTests.Performance.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisualTrackerTests.CpuTemplate.cs'
 $sources += Join-Path $repoRoot 'mission_planner\tests\vision\VisualTrackerTests.FastMotion.cs'
-$resources = @(Get-ChildItem -LiteralPath $runtime -File | ForEach-Object {
-    "/resource:$($_.FullName),NOMAD.Vision.$($_.Name)"
+$resources = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'build\vision\packed') -File | ForEach-Object {
+    "/resource:$($_.FullName),NOMAD.Vision.$($_.BaseName)"
 })
 $resources += Get-ChildItem -LiteralPath (Join-Path $repoRoot 'mission_planner/tests/vision/fixtures') -File |
     ForEach-Object { "/resource:$($_.FullName),NOMAD.Tests.$($_.Name)" }
