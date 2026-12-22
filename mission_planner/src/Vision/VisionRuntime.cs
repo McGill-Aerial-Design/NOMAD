@@ -12,14 +12,6 @@ using System.Threading;
 
 namespace NOMAD.MissionPlanner
 {
-    // Each worker operation has a time budget, and the watchdog stops the worker when an operation is over it.
-    // Touch starts the budget of the operation on this thread again.
-    internal static class NativeProgress
-    {
-        [ThreadStatic] internal static Action Current;
-        internal static void Touch() { Current?.Invoke(); }
-    }
-
     internal static class VisionRuntime
     {
         // ONNX Runtime 1.24.4 DirectML build: its CPU provider runs the detector; DirectML serves the opt-in GPU tracker.
@@ -78,16 +70,9 @@ namespace NOMAD.MissionPlanner
             return path;
         }
 
-        // One load runs at a time, so a load can wait here for all files of another load. A cancel ends the wait: the
-        // worker stops when a cancel takes more than 2 s. The wait has no limit and does not use the time of the
-        // operation: after an update, the files of the other load can take longer than each limit on a slow disk.
-        internal static IDisposable EnterGate(CancellationToken token)
-        {
-            while (!Monitor.TryEnter(Gate, 50)) { token.ThrowIfCancellationRequested(); NativeProgress.Touch(); }
-            return new GateHold();
-        }
-
-        private sealed class GateHold : IDisposable { public void Dispose() { Monitor.Exit(Gate); } }
+        // One load runs at a time, so a load can wait here for all files of another load. After an update, that can take
+        // longer than each limit on a slow disk.
+        internal static IDisposable EnterGate(CancellationToken token) => WorkerGate.Enter(Gate, token);
 
         // The file steps of one load. The cleanup of another version or an antivirus can have a file open for a moment, so
         // a step tries again. All steps together wait 2 s, because a first selection has 5 s for its load. A cancel ends
@@ -123,9 +108,9 @@ namespace NOMAD.MissionPlanner
         internal static string EnsureCpuTemplateModel(CancellationToken token)
         {
             var tries = new FileTries(token);
-            EnsureLoaded(tries);
             using (EnterGate(tries.Token))
             {
+                EnsureLoaded(tries);
                 string cache = CacheFolder(CpuTemplateFolder, tries);
                 Extract(cache, "ViTTrack-LICENSE.txt", "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", tries);
                 return Extract(cache, "vittrack.onnx", "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d", tries);
@@ -145,9 +130,9 @@ namespace NOMAD.MissionPlanner
             string modelHash, CancellationToken token)
         {
             var tries = new FileTries(token);
-            EnsureLoaded(tries);
             using (EnterGate(tries.Token))
             {
+                EnsureLoaded(tries);
                 string cache = CacheFolder(folder, tries);
                 Extract(cache, notice, noticeHash, tries);
                 return Extract(cache, model, modelHash, tries);
@@ -200,9 +185,9 @@ namespace NOMAD.MissionPlanner
         internal static void EnsureDirectMlLoaded(CancellationToken token)
         {
             var tries = new FileTries(token);
-            EnsureLoaded(tries);
             using (EnterGate(tries.Token))
             {
+                EnsureLoaded(tries);
                 token.ThrowIfCancellationRequested();
                 if (_directMl != IntPtr.Zero) { return; }
                 string cache = CacheFolder(DirectMlFolder, tries);
