@@ -11,6 +11,49 @@ if (!$Case) {
         & $windowsPowerShell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Case $name -OutputDirectory $attempt
         if ($LASTEXITCODE -ne 0) { throw "Native storage case failed: $name" }
     }
+    # A crash must keep the last log lines. This child is a program of its own, because PowerShell handles an
+    # unhandled exception in its own way. It logs 200 lines while the disk is blocked, then a thread throws.
+    $crashProgram = Join-Path $attempt 'LogCrash.exe'
+    Add-Type -OutputType ConsoleApplication -OutputAssembly $crashProgram -TypeDefinition @'
+using System; using System.IO; using System.Reflection; using System.Runtime.InteropServices; using System.Threading;
+public static class LogCrash
+{
+    [DllImport("kernel32.dll")] private static extern uint SetErrorMode(uint mode);
+    public static void Main(string[] args)
+    {
+        SetErrorMode(3); // No error report window.
+        AppDomain.CurrentDomain.AssemblyResolve += (sender, request) =>
+        {
+            string path = Path.Combine(args[0], new AssemblyName(request.Name).Name + ".dll");
+            return File.Exists(path) ? Assembly.LoadFrom(path) : null;
+        };
+        Assembly.LoadFrom(Path.Combine(args[0], "MissionPlanner.Utilities.dll")).GetType("MissionPlanner.Utilities.Settings")
+            .GetField("CustomUserDataDirectory").SetValue(null, args[2]);
+        Type log = Assembly.LoadFrom(args[1]).GetType("NOMAD.MissionPlanner.Log", true);
+        object file = log.GetField("_fileLock", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        ManualResetEvent held = new ManualResetEvent(false), crashed = new ManualResetEvent(false);
+        new Thread(() => { lock (file) { held.Set(); crashed.WaitOne(); } }) { IsBackground = true }.Start();
+        held.WaitOne();
+        // The disk works again only when the crash starts, so every line still waits at that time.
+        AppDomain.CurrentDomain.UnhandledException += (sender, fault) => crashed.Set();
+        for (int line = 0; line < 200; line++)
+        { log.GetMethod("Info").Invoke(null, new object[] { "Owned crash line " + line }); }
+        new Thread(() => { throw new InvalidOperationException("Owned crash"); }).Start();
+        Thread.Sleep(20000);
+    }
+}
+'@
+    $crash = Start-Process $crashProgram -PassThru -Wait -WindowStyle Hidden -ArgumentList (@(
+        (Join-Path ${env:ProgramFiles(x86)} 'Mission Planner'),
+        (Join-Path $root 'mission_planner/src/bin/Release/NOMADPlugin.dll'),
+        (Join-Path $attempt 'crash')) | ForEach-Object { '"' + $_ + '"' })
+    if ($crash.ExitCode -ne -532462766) { throw "The crash program did not end with its exception: $($crash.ExitCode)" }
+    $crashLog = Get-ChildItem -LiteralPath (Join-Path $attempt 'crash') -Recurse -Filter nomad.log
+    $kept = @(if ($crashLog) { Get-Content -LiteralPath $crashLog.FullName | Where-Object { $_ -match 'Owned crash line' } })
+    if ($kept.Count -ne 200 -or $kept[-1] -notmatch 'Owned crash line 199$') {
+        throw "The log lost lines at a crash: $($kept.Count) of 200 were written."
+    }
+    Write-Output 'PASS a crash keeps every waiting log line'
     Write-Output 'PASS native host default/custom/invalid NOMAD storage'
     return
 }
@@ -53,6 +96,7 @@ if ($Case -eq 'invalid') {
     if (!$rejected) { throw 'Profiles accepted invalid custom storage.' }
     $log = $plugin.GetType('NOMAD.MissionPlanner.Log', $true)
     $log.GetMethod('Info').Invoke($null, [object[]]@('Rejected storage test')) | Out-Null
+    if (!$log.GetMethod('Flush', $flags).Invoke($null, [object[]]@(5000))) { throw 'Logger did not finish.' }
     if (!$log.GetField('_fileFailed', $flags).GetValue($null) -or $null -ne $log.GetField('_logPath', $flags).GetValue($null)) {
         throw 'Logger did not stop before selecting an operator fallback.'
     }
@@ -78,6 +122,7 @@ if ($loaded.Selected.Config.AircraftName -cne 'Owned second profile') { throw 'C
 if (!(Get-Content -LiteralPath ($file + '.bak') -Raw).Contains('Owned first profile')) { throw 'Backup did not retain preceding profile.' }
 $log = $plugin.GetType('NOMAD.MissionPlanner.Log', $true)
 $log.GetMethod('Info').Invoke($null, [object[]]@('Owned native storage check')) | Out-Null
+if (!$log.GetMethod('Flush', $flags).Invoke($null, [object[]]@(5000))) { throw 'Logger did not finish.' }
 $logPath = Join-Path $expected 'NOMAD/nomad.log'
 if (!(Test-Path -LiteralPath $logPath) -or !(Get-Content -LiteralPath $logPath -Raw).Contains('Owned native storage check')) {
     throw 'Logger escaped or failed to use native custom storage.'
@@ -85,6 +130,7 @@ if (!(Test-Path -LiteralPath $logPath) -or !(Get-Content -LiteralPath $logPath -
 [IO.File]::WriteAllText($logPath + '.old', 'Previous log generation')
 [IO.File]::WriteAllText($logPath, [string]::new([char]'x', 5 * 1024 * 1024 + 1))
 $log.GetMethod('Info').Invoke($null, [object[]]@('After in-session rollover')) | Out-Null
+if (!$log.GetMethod('Flush', $flags).Invoke($null, [object[]]@(5000))) { throw 'Logger did not finish.' }
 if ((Get-Item -LiteralPath ($logPath + '.old')).Length -ne 5 * 1024 * 1024 + 1 -or
     (Get-Item -LiteralPath $logPath).Length -gt 1024 -or
     !(Get-Content -LiteralPath $logPath -Raw).Contains('After in-session rollover')) {

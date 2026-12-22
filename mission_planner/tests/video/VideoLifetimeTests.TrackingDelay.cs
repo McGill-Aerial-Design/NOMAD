@@ -23,26 +23,34 @@ internal static partial class VideoLifetimeTests
                 peer.Config, createTracker: (token, selected) => tracker = new FakeVisualTracker()))
             {
                 form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream(); Wait(pipeline.ReadEntered, "delay video");
-                PlayerVisionFrame(player, pipeline, Color.Blue);
+                SettleWindow(peer, player, pipeline);
                 Check(player.SelectRegion(new RectangleF(65, 30, 20, 20)), "Delay selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
-                Check(player.StartTracking(), "Delay tracking did not start");
+                Check(player.StartTracking(), "Delay tracking did not start: " + ArmingState(player, peer));
                 tracker.Entered.Reset(); tracker.HoldUpdates = true;
                 pipeline.Frames.Add(SolidVideoImage(Color.Blue));
                 Wait(tracker.Entered, "held tracking update");
                 try
                 {
                     long sequence = player.DisplayedVideoFrame.Sequence;
+                    bool Paused() => !player.RegionReady && GetField<bool>(player, "_trackingPaused") &&
+                        player.DisplayedVideoFrame.Sequence > sequence && player.DisplayedVideoFrame.Fresh;
+                    // 750 ms is longer than the 0.5 s that a tracking sample stays fresh. Tracking must pause, not end,
+                    // in each pass while the video goes on.
                     var elapsed = Stopwatch.StartNew();
-                    while (elapsed.ElapsedMilliseconds < 750)
+                    while (elapsed.ElapsedMilliseconds < 750 || (!Paused() && elapsed.ElapsedMilliseconds < 5000))
                     {
                         pipeline.Frames.Add(SolidVideoImage(Color.Blue));
-                        peer.Pump(35); Tick(player);
+                        peer.Pump(35);
+                        double age = LatestSampleAge(player);
+                        Tick(player);
+                        Check(player.IsTracking, "Processing delay discarded intent after " +
+                            elapsed.ElapsedMilliseconds + " ms: " + ArmingState(player, peer));
+                        Check(age < .5 || !player.RegionReady, "Steering went on with a tracking sample " +
+                            age.ToString("F2") + " s old: " + ArmingState(player, peer));
                     }
-                    Check(player.DisplayedVideoFrame.Sequence > sequence && player.DisplayedVideoFrame.Fresh,
-                        "The delay fixture did not preserve fresh progressing video");
-                    Check(player.IsTracking && !player.RegionReady && GetField<bool>(player, "_trackingPaused"),
-                        "Processing delay discarded intent instead of pausing current inputs: " + player.TrackingStatus);
+                    Check(Paused(), "Processing delay did not pause current inputs with fresh video: " +
+                        ArmingState(player, peer));
                     int commands = player.SubmittedTrackingCommands;
                     peer.Pump(80); Tick(player);
                     Check(player.SubmittedTrackingCommands == commands, "Stale tracking emitted a native request");

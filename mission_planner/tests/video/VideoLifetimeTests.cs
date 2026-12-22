@@ -18,6 +18,9 @@ internal static partial class VideoLifetimeTests
         var previousContext = SynchronizationContext.Current;
         bool autoInstall = WindowsFormsSynchronizationContext.AutoInstall;
         WindowsFormsSynchronizationContext uiContext = null;
+        var output = new QueuedOutput(Console.Out);
+        Console.SetOut(output);
+        AppDomain.CurrentDomain.UnhandledException += (sender, fault) => output.Flush();
         try
         {
             WindowsFormsSynchronizationContext.AutoInstall = false;
@@ -128,6 +131,7 @@ internal static partial class VideoLifetimeTests
             Run("fly to here law never throws or commands a non-finite velocity", PlannedGoToLawRobustness);
             Run("fly to here start, yaw first, motion, pole, arrival and one command at a time", PlannedGoToFlight);
             Run("fly to here stop, pilot mode change, fault and missing map frame", PlannedGoToEnds);
+            Run("a video view fault sends each hold before it logs, also after a failed stop", ViewFaultHolds);
             Run("fly to here preflight: shared items, go-to items, avoidance division", PlannedGoToPreflight);
             Run("fly to here in a live player: map menu host, refusal, button and badge", PlannedGoToInPlayer);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
@@ -233,6 +237,7 @@ internal static partial class VideoLifetimeTests
             SynchronizationContext.SetSynchronizationContext(previousContext);
             uiContext?.Dispose();
             WindowsFormsSynchronizationContext.AutoInstall = autoInstall;
+            output.Flush();
         }
     }
 

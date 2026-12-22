@@ -268,7 +268,10 @@ internal static partial class VideoLifetimeTests
             Check(history.Heading != null && !placed, "GPS loss removed the independent heading or retained a " +
                 "ground estimate: heading=" + history.Heading?.RelativeDegrees + " placed=" + placed);
             previousSnapshot = history.Snapshot(after, 0);
-            peer.StreamAttitude = false; Thread.Sleep(550);
+            peer.StreamAttitude = false;
+            // Heading history needs an attitude under 0.5 s old. One can still arrive after the stream stops.
+            peer.Until(() => (DateTime.UtcNow - peer.Latest(MAVLink.MAVLINK_MSG_ID.ATTITUDE).rxtime).TotalSeconds > .55,
+                () => "an old attitude", dispatchUi: false);
             history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
             Check(history.Heading == null && !history.TryEstimate(Stopwatch.GetTimestamp(), 0, out _),
                 "Stale attitude retained heading or a ground hint");

@@ -440,6 +440,10 @@ try {
         }
 
     } finally { $form.Dispose() }
+    # The logger writes on a background thread.
+    if (-not $fixtureLogType.GetMethod('Flush', $fixtureLogFlags).Invoke($null, [object[]]@(5000))) {
+        throw 'Configuration fixture logger did not finish.'
+    }
     if ($fixtureLogPathField.GetValue($null) -cne $fixtureLogPath -or $fixtureLogFailedField.GetValue($null) -or
         -not (Test-Path -LiteralPath $fixtureLogPath -PathType Leaf) -or
         (Get-Item -LiteralPath $fixtureLogPath).Length -eq 0) {
@@ -455,5 +459,7 @@ try {
         [IO.Path]::GetFileName($cleanupPath) -notmatch '^nomad-config-test-[0-9a-f]{32}$') {
         throw 'Configuration fixture cleanup target is outside its temporary directory.'
     }
+    # After a failure, waiting lines can still go to this directory.
+    if ($fixtureLogType) { $fixtureLogType.GetMethod('Flush', $fixtureLogFlags).Invoke($null, [object[]]@(5000)) | Out-Null }
     Remove-Item -LiteralPath $cleanupPath -Recurse -Force
 }
