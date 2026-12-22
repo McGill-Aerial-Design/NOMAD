@@ -1080,7 +1080,7 @@ internal static partial class PayloadTests
                 Buttons = new[] { position > 0, position < 0 } },
         }));
     }
-    private static string Sent(MissionPlanner.MAVLinkInterface connection)
+    private static string Traffic(MissionPlanner.MAVLinkInterface connection)
     {
         lock (connection.Commands)
         {
@@ -1095,14 +1095,14 @@ internal static partial class PayloadTests
         var (fixture, move) = Switch("first:activate", "first:safe", source); var connection = fixture.Connection;
         if (centered) { move(0); } else { Act(fixture.Owner, "first", "activate"); }
         move(1);
-        Check(Sent(connection) == "0 direct; 8=2000", "The fixture did not activate the payload one time: " + Sent(connection));
+        Check(Traffic(connection) == "0 direct; 8=2000", "The fixture did not activate the payload one time: " + Traffic(connection));
         for (int sample = 0; sample < 3; sample++) { move(-1); }
-        Check(Sent(connection) == "0 direct; 8=2000 8=1000", "The move to Safe did not send one Safe: " + Sent(connection));
+        Check(Traffic(connection) == "0 direct; 8=2000 8=1000", "The move to Safe did not send one Safe: " + Traffic(connection));
         Check(!fixture.Owner.UnsentSafe("first"), "The panel says that NOMAD did not send a Safe that it sent");
         move(1);
-        Check(Sent(connection) == "0 direct; 8=2000 8=1000", "The switch activated the payload without its center: " + Sent(connection));
+        Check(Traffic(connection) == "0 direct; 8=2000 8=1000", "The switch activated the payload without its center: " + Traffic(connection));
         move(0); move(1);
-        Check(Sent(connection) == "0 direct; 8=2000 8=1000 8=2000", "The switch did not work after its center: " + Sent(connection));
+        Check(Traffic(connection) == "0 direct; 8=2000 8=1000 8=2000", "The switch did not work after its center: " + Traffic(connection));
     }
 
     private static void SwitchToOtherSafe()
@@ -1110,7 +1110,7 @@ internal static partial class PayloadTests
         var (fixture, move) = Switch("first:activate", "second:safe"); var connection = fixture.Connection;
         Act(fixture.Owner, "second", "activate");
         move(0); move(1); move(-1); move(-1);
-        Check(Sent(connection) == "0 direct; 9=2000 8=2000 9=1000", "Not one Safe for the second payload only: " + Sent(connection));
+        Check(Traffic(connection) == "0 direct; 9=2000 8=2000 9=1000", "Not one Safe for the second payload only: " + Traffic(connection));
     }
 
     // A start must not move a payload that the operator did not touch, but the operator must see that no Safe went out.
@@ -1120,14 +1120,14 @@ internal static partial class PayloadTests
         Act(fixture.Owner, "first", "activate");
         int changes = 0; fixture.Owner.UnsentSafeChanged += id => changes++;
         move(-1); move(-1);
-        Check(Sent(connection) == "0 direct; 8=2000", "A switch that did not move sent a command: " + Sent(connection));
+        Check(Traffic(connection) == "0 direct; 8=2000", "A switch that did not move sent a command: " + Traffic(connection));
         Check(fixture.Owner.UnsentSafe("first") && !fixture.Owner.UnsentSafe("second") && changes == 1,
             "The operator does not see that the switch is at Safe and sent nothing");
         move(0);
         Check(!fixture.Owner.UnsentSafe("first"), "The text stayed after the switch left Safe");
         move(-1);
-        Check(Sent(connection) == "0 direct; 8=2000 8=1000" && !fixture.Owner.UnsentSafe("first"),
-            "The next move to Safe sent no Safe: " + Sent(connection));
+        Check(Traffic(connection) == "0 direct; 8=2000 8=1000" && !fixture.Owner.UnsentSafe("first"),
+            "The next move to Safe sent no Safe: " + Traffic(connection));
         (fixture, move) = Switch("first:activate", "first:safe");
         move(-1); Act(fixture.Owner, "first", "safe"); move(-1);
         Check(!fixture.Owner.UnsentSafe("first"), "The text stayed after a Safe from the panel");
@@ -1138,10 +1138,10 @@ internal static partial class PayloadTests
         var (fixture, move) = Switch("first:activate", "first:safe"); var connection = fixture.Connection;
         Act(fixture.Owner, "first", "activate");
         move(0); move(null); move(-1);
-        Check(Sent(connection) == "0 direct; 8=2000 8=1000", "A move to Safe during a lost sample sent no Safe: " + Sent(connection));
+        Check(Traffic(connection) == "0 direct; 8=2000 8=1000", "A move to Safe during a lost sample sent no Safe: " + Traffic(connection));
         Act(fixture.Owner, "first", "activate");
         move(null); move(-1);
-        Check(Sent(connection) == "0 direct; 8=2000 8=1000 8=2000", "A lost sample moved the payload: " + Sent(connection));
+        Check(Traffic(connection) == "0 direct; 8=2000 8=1000 8=2000", "A lost sample moved the payload: " + Traffic(connection));
     }
 
     private static void SwitchToSafeInConflict()
@@ -1156,10 +1156,10 @@ internal static partial class PayloadTests
         void Move(int raw, bool held) => Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState>
             { ["test"] = new Sample { Raw = raw, Buttons = new[] { held, held } } });
         Move(32768, false); Move(32768, true);
-        Check(Sent(connection) == "0 direct; 8=1000", "Two held buttons did not send one Safe: " + Sent(connection));
+        Check(Traffic(connection) == "0 direct; 8=1000", "Two held buttons did not send one Safe: " + Traffic(connection));
         Act(fixture.Owner, "first", "activate");
         Move(0, true); Move(0, true);
-        Check(Sent(connection) == "0 direct; 8=1000 8=2000 8=1000", "The switch did not send one Safe in the conflict: " + Sent(connection));
+        Check(Traffic(connection) == "0 direct; 8=1000 8=2000 8=1000", "The switch did not send one Safe in the conflict: " + Traffic(connection));
     }
 
     private static void SwitchToSafeWithoutAircraft()
@@ -1170,7 +1170,7 @@ internal static partial class PayloadTests
         Check(fixture.Owner.UnsentSafe("first") && !fixture.Owner.UnsentSafe("second"), "The operator does not see that the first Safe was not sent");
         move(-1);
         Check(!fixture.Owner.UnsentSafe("first") && fixture.Owner.UnsentSafe("second"), "The operator does not see that the second Safe was not sent");
-        Check(Sent(fixture.Connection) == "0 direct;", "A read-only link got a command: " + Sent(fixture.Connection));
+        Check(Traffic(fixture.Connection) == "0 direct;", "A read-only link got a command: " + Traffic(fixture.Connection));
     }
 
     private static void SafeRetiresAxis()
