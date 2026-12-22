@@ -114,21 +114,21 @@ namespace NOMAD.MissionPlanner
             var local = Local; var team = Team;
             bool newer = local != null && team != null && _settings.SyncedVersion(team.AircraftName) != team.Version;
             _saved.Text = _team == null ? "" : team == null ? "The team repository does not have this aircraft." :
-                "Team version: " + team.SavedAt + ", " + (team.SavedBy == "" ? "name not set" : team.SavedBy) + ". Reason: " + team.Reason +
+                team.Problem != null ? team.Problem + " Save this aircraft again to replace the file." : "Team version: " + team.SavedAt + ", " + (team.SavedBy == "" ? "name not set" : team.SavedBy) + ". Reason: " + team.Reason +
                 (newer ? "\nThis computer does not have the newest team version. Read the differences before you save." : "");
             _replace.Visibility = newer ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
-            _load.IsEnabled = !_busy && team != null;
+            _load.IsEnabled = !_busy && team != null && team.Problem == null;
             _save.IsEnabled = !_busy && _team != null && local != null && (!newer || _replace.IsChecked == true);
             try
             {
-                var lines = local == null || team == null ? new List<string>()
+                var lines = local == null || team?.Profile == null ? new List<string>()
                     : TeamProfiles.Differences(team.Profile, TeamProfiles.Share(local).Profile);
                 _differences.Text = _team == null ? "" : local == null ? "This aircraft is only in the team repository." :
-                    team == null ? "This aircraft is only on this computer." :
+                    team == null ? "This aircraft is only on this computer." : team.Problem ??
                     (lines.Count == 0 ? "The profiles are the same." : "Team → this computer\n\n" + string.Join("\n", lines)) +
                     DescribeParameters(team);
             }
-            catch (FormatException error) { _differences.Text = error.Message; _save.IsEnabled = false; }
+            catch (Exception error) { _differences.Text = error.Message; _save.IsEnabled = false; }
         }
 
         private string DescribeParameters(TeamProfile team)
@@ -156,13 +156,12 @@ namespace NOMAD.MissionPlanner
         {
             var local = Local; string seen = Team?.Version, reason = _reason.Text;
             string parameters = _withParameters.IsChecked == true ? _parameters : null;
-            string version = await TeamProfiles.SaveAsync(_repository, local, seen, reason, parameters, _closing.Token);
-            _settings.SetSynced(local.AircraftName, version);
+            var saved = await TeamProfiles.SaveAsync(_repository, local, seen, reason, parameters, _closing.Token);
+            _settings.SetSynced(local.AircraftName, saved.Version);
             SavedToTeam.Add(local);
-            var team = await TeamProfiles.ListAsync(_repository, _closing.Token);
             if (_closing.IsCancellationRequested) { return; }
-            ShowTeam(team);
-            _reason.Text = ""; _status.Text = version == seen ? "The team repository already has this version." : "Saved to the team repository.";
+            ShowTeam(_team.Where(item => !Same(item.AircraftName)).Concat(new[] { saved }).ToList());
+            _reason.Text = ""; _status.Text = saved.Version == seen ? "The team repository already has this version." : "Saved to the team repository.";
         });
 
         private void SetBusy(bool busy)

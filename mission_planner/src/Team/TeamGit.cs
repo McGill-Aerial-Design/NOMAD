@@ -24,9 +24,10 @@ namespace NOMAD.MissionPlanner
     {
         private static readonly string[] Inherited = { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_ASKPASS", "SSH_ASKPASS" };
         // Global hooks, signing prompts and line ending changes of this computer must not change a team commit.
+        // A link in the repository must not send files out of the local copy.
         private static readonly string[] Common =
         { "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "core.autocrlf=false",
-            "-c", "core.longpaths=true", "-c", "protocol.ext.allow=never" };
+            "-c", "core.longpaths=true", "-c", "core.symlinks=false", "-c", "protocol.ext.allow=never" };
 
         private static readonly string[] NoWindows = { "-c", "core.askPass=", "-c", "credential.interactive=never" };
 

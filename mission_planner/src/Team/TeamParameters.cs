@@ -27,8 +27,9 @@ namespace NOMAD.MissionPlanner
                 .Where(item => item.from != item.to).Select(item => item.name + ": " + item.from + " → " + item.to).ToList();
         }
 
+        // If a name is there two times, the last value wins, as in Mission Planner.
         private static Dictionary<string, string> Lines(string text) => text.Split('\n').Select(line => line.Trim().Split(','))
-            .Where(parts => parts.Length == 2).ToDictionary(parts => parts[0], parts => parts[1]);
+            .Where(parts => parts.Length == 2).GroupBy(parts => parts[0]).ToDictionary(group => group.Key, group => group.Last()[1]);
 
         // Sorted, so that two versions are easy to compare. STAT_ values are counters, not settings.
         internal static string Format(IEnumerable<KeyValuePair<string, double>> values)
