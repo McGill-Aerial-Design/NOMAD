@@ -2,6 +2,7 @@
 // Copyright 2026 The NOMAD Authors
 
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.Globalization;
 using Newtonsoft.Json;
@@ -52,18 +53,14 @@ namespace NOMAD.MissionPlanner
                     File.Move(temporary, path);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
+                ex is ArgumentException || ex is NotSupportedException)
             {
-                Log.Error($"Failed to save config - {ex.Message}");
-                try
-                {
-                    if (created) { File.Delete(temporary); }
-                }
-                catch
-                {
-                    // Cleanup must not hide the original save failure.
-                }
-                throw new IOException("Configuration was not saved.", ex);
+                // The operator needs the first error, which goes up. A temporary file that stays changes nothing.
+                if (created) { Guard.Try("Removal of a temporary file", () => File.Delete(temporary), Guard.LogOnly); }
+                // The text of Windows has no path. 7 is the part of an error code that says that Windows gave the error.
+                string cause = (ex.HResult >> 16 & 0x1FFF) == 7 ? new Win32Exception(ex.HResult & 0xFFFF).Message : ex.Message;
+                throw new IOException("Configuration was not saved. " + cause, ex);
             }
         }
 

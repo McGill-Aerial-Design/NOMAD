@@ -54,8 +54,8 @@ namespace NOMAD.MissionPlanner
             _error = WpfUi.Text("");
             var save = WpfUi.Action("Use link", () =>
             {
-                try { Candidate = BuildCandidate(); DialogResult = DialogResult.OK; }
-                catch (Exception error) { _error.Text = error.Message; }
+                Guard.Try("Link editor", () => { Candidate = BuildCandidate(); DialogResult = DialogResult.OK; },
+                    (name, error) => _error.Text = error.Message);
             });
             var cancel = WpfUi.Action("Cancel", () => { DialogResult = DialogResult.Cancel; Close(); });
             save.IsDefault = true; cancel.IsCancel = true;

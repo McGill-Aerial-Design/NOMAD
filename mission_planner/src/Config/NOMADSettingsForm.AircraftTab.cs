@@ -76,25 +76,22 @@ namespace NOMAD.MissionPlanner
             {
                 return;
             }
-            try
+            Review("Aircraft selection", "Aircraft profile requires review", () =>
             {
                 SaveSettings();
                 Profiles.SelectedId = next.Id;
                 LoadSettings();
-            }
-            catch (Exception error)
+            }, () =>
             {
                 _loadingAircraft = true;
                 _cmbAircraft.SelectedItem = Profiles.Selected;
                 _loadingAircraft = false;
-                MessageBox.Show(this, error.Message, "Aircraft profile requires review",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
+            });
         }
 
         private void AddAircraft(bool copy)
         {
-            try
+            Review("New aircraft profile", "Aircraft profile requires review", () =>
             {
                 SaveSettings();
                 var config = copy ? Config.Clone() : new NOMADConfig { ActuatorDefinitions = new JArray() };
@@ -102,12 +99,7 @@ namespace NOMAD.MissionPlanner
                 config.AircraftName = AvailableAircraftName(prefix);
                 Profiles.Add(config);
                 LoadSettings();
-            }
-            catch (Exception error)
-            {
-                MessageBox.Show(this, error.Message, "Aircraft profile requires review",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
+            });
         }
 
         private string AvailableAircraftName(string prefix)

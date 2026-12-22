@@ -19,7 +19,7 @@ namespace NOMAD.MissionPlanner
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
 
-                try
+                Guard.Try("Load of a configuration", () =>
                 {
                     LoadAircraftConfiguration(NOMADConfig.LoadFromFile(dialog.FileName));
                     LoadSettings();
@@ -29,16 +29,8 @@ namespace NOMAD.MissionPlanner
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information
                     );
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(
-                        $"Could not load the configuration:\n{ex.Message}",
-                        "Load Configuration",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error
-                    );
-                }
+                }, (name, error) => MessageBox.Show($"Could not load the configuration:\n{error.Message}", "Load Configuration",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error));
             }
         }
 
@@ -77,7 +69,7 @@ namespace NOMAD.MissionPlanner
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
 
-                try
+                Guard.Try("Export of the configuration", () =>
                 {
                     SaveSettings();
                     Config.ExportToFile(dialog.FileName);
@@ -87,16 +79,8 @@ namespace NOMAD.MissionPlanner
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information
                     );
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(
-                        $"Could not export the configuration:\n{ex.Message}",
-                        "Export Configuration",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error
-                    );
-                }
+                }, (name, error) => MessageBox.Show($"Could not export the configuration:\n{error.Message}", "Export Configuration",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error));
             }
         }
     }

@@ -22,7 +22,7 @@ namespace NOMAD.MissionPlanner
 
         private void TeamAircraft_Click(object sender, EventArgs args)
         {
-            try
+            Review("Team aircraft", "Team aircraft", () =>
             {
                 RefuseWhileArmed();
                 SaveSettings();
@@ -41,9 +41,7 @@ namespace NOMAD.MissionPlanner
                     MessageBox.Show(this, string.Join("\n", new[] { "\"" + form.Loaded.AircraftName + "\" is loaded. Review it, then click Save to use it." }
                         .Concat(form.Notes)), "Team aircraft", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
-            }
-            catch (Exception error)
-            { MessageBox.Show(this, error.Message, "Team aircraft", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            });
         }
 
         // An aircraft that is on disk as the team has it is not a draft, so Cancel must not forget its team version.

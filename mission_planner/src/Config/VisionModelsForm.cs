@@ -112,7 +112,8 @@ namespace NOMAD.MissionPlanner
                 var profile = await Task.Run(() => PrepareDuplicate(_catalog, choice, token), token);
                 if (!IsDisposed && !token.IsCancellationRequested) { await EditProfile(profile); }
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+            { Log.Info("The copy of a model stopped: the window closed."); }
             catch (Exception error) when (!(error is OutOfMemoryException) && !_shutdown.IsCancellationRequested)
             { MessageBox.Show(this, "Model copy unavailable. Check the model profile and local vision runtime.",
                 "Duplicate model", MessageBoxButtons.OK, MessageBoxIcon.Warning); }

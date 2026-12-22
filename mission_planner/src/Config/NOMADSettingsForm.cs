@@ -65,12 +65,7 @@ namespace NOMAD.MissionPlanner
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
             var save = WpfUi.Action("Save", () =>
             {
-                try { SaveSettings(); DialogResult = DialogResult.OK; }
-                catch (Exception error)
-                {
-                    DialogResult = DialogResult.None;
-                    MessageBox.Show(this, error.Message, "Configuration requires review", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
+                if (Review("Save of the settings", "Configuration requires review", SaveSettings)) { DialogResult = DialogResult.OK; }
             });
             save.IsDefault = true; buttons.Children.Add(save);
             var cancel = WpfUi.Action("Cancel", () => { DialogResult = DialogResult.Cancel; Close(); });
@@ -84,6 +79,13 @@ namespace NOMAD.MissionPlanner
                 { DialogResult = DialogResult.Cancel; Close(); args.Handled = true; } };
             Controls.Add(WpfUi.Host(root));
         }
+
+        // Shows a problem in a box of this window. Most problems are a wrong entry, so there is no notification.
+        private bool Review(string work, string title, Action action, Action undo = null) => Guard.Try(work, action, (name, error) =>
+        {
+            undo?.Invoke();
+            MessageBox.Show(this, error.Message, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        });
 
         private void UpdateProfileContext()
         {
