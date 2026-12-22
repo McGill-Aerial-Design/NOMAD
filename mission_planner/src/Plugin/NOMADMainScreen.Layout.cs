@@ -20,6 +20,8 @@ namespace NOMAD.MissionPlanner
             _viewContainer = new Forms.Panel
             { Dock = Forms.DockStyle.Fill, BackColor = NOMADTheme.BG_DARK, Padding = PagePadding };
             _pageHeaderHost = WpfUi.Host(_pageHeader);
+            // It has no control, so Tab must not stop here.
+            _pageHeaderHost.TabStop = false;
             _pageHeaderHost.Dock = Forms.DockStyle.Top; _pageHeaderHost.Height = 40;
             _contentPanel.Controls.Add(_viewContainer);
             _contentPanel.Controls.Add(_pageHeaderHost);
@@ -71,7 +73,7 @@ namespace NOMAD.MissionPlanner
 
         private void ShowAircraftLabel()
         {
-            _aircraftLabel.Text = "Aircraft: " + AircraftName;
+            _aircraftLabel.Text = "Profile: " + AircraftName;
             _aircraftLabel.ToolTip = AircraftName;
         }
 

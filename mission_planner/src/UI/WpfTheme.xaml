@@ -20,7 +20,6 @@
         <Setter Property="Margin" Value="2" />
     </Style>
 
-    <!-- Buttons: normal, main (one on a page), danger and quiet. -->
     <ControlTemplate x:Key="NomadButtonTemplate" TargetType="Button">
         <Grid>
             <Border x:Name="Ring" Style="{StaticResource FocusRing}" />
@@ -49,17 +48,17 @@
             <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="Ring" Property="Visibility" Value="Visible" />
             </Trigger>
-            <Trigger Property="IsEnabled" Value="False">
-                <Setter Property="Foreground" Value="{x:Static local:WpfTheme.DisabledText}" />
-                <Setter TargetName="Surface" Property="Background" Value="{x:Static local:WpfTheme.Card}" />
-                <Setter TargetName="Surface" Property="BorderBrush" Value="{x:Static local:WpfTheme.Outline}" />
-            </Trigger>
-            <!-- The selected one of a group stays readable, also when the group is off. -->
+            <!-- The selected one of a group. When the group is off, only its thick edge stays. -->
             <Trigger Property="Background" Value="{x:Static local:WpfTheme.Accent}">
                 <Setter Property="Foreground" Value="{x:Static local:WpfTheme.Text}" />
                 <Setter TargetName="Surface" Property="Background" Value="{x:Static local:WpfTheme.Hover}" />
                 <Setter TargetName="Surface" Property="BorderBrush" Value="{x:Static local:WpfTheme.Text}" />
                 <Setter TargetName="Surface" Property="BorderThickness" Value="2" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{x:Static local:WpfTheme.DisabledText}" />
+                <Setter TargetName="Surface" Property="Background" Value="{x:Static local:WpfTheme.Card}" />
+                <Setter TargetName="Surface" Property="BorderBrush" Value="{x:Static local:WpfTheme.Outline}" />
             </Trigger>
         </ControlTemplate.Triggers>
     </ControlTemplate>
@@ -78,24 +77,6 @@
         <Setter Property="Margin" Value="0,0,8,8" />
         <Setter Property="MinHeight" Value="{x:Static local:NOMADTheme.CONTROL_HEIGHT}" />
         <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
-    </Style>
-    <Style x:Key="NomadMainButton" TargetType="Button" BasedOn="{StaticResource NomadButton}">
-        <Setter Property="Foreground" Value="{x:Static local:WpfTheme.MainText}" />
-        <Setter Property="Background" Value="{x:Static local:WpfTheme.Main}" />
-        <Setter Property="local:WpfLook.Hover" Value="{x:Static local:WpfTheme.MainHover}" />
-        <Setter Property="local:WpfLook.Pressed" Value="{x:Static local:WpfTheme.SecondaryText}" />
-        <Setter Property="BorderBrush" Value="{x:Static local:WpfTheme.Main}" />
-        <Setter Property="FontWeight" Value="SemiBold" />
-    </Style>
-    <!-- It can cause damage or loss. Its text says what it does. -->
-    <Style x:Key="NomadDangerButton" TargetType="Button" BasedOn="{StaticResource NomadButton}">
-        <Setter Property="BorderBrush" Value="{x:Static local:WpfTheme.Error}" />
-        <Setter Property="BorderThickness" Value="2" />
-        <Setter Property="local:WpfLook.Pressed" Value="{x:Static local:WpfTheme.ErrorFill}" />
-    </Style>
-    <Style x:Key="NomadQuietButton" TargetType="Button" BasedOn="{StaticResource NomadButton}">
-        <Setter Property="Background" Value="Transparent" />
-        <Setter Property="BorderBrush" Value="Transparent" />
     </Style>
     <Style TargetType="Button" BasedOn="{StaticResource NomadButton}" />
 
@@ -174,10 +155,6 @@
                             <Setter Property="Foreground" Value="{x:Static local:WpfTheme.DisabledText}" />
                             <Setter TargetName="Surface" Property="Background" Value="{x:Static local:WpfTheme.Card}" />
                             <Setter TargetName="Surface" Property="BorderBrush" Value="{x:Static local:WpfTheme.Outline}" />
-                        </Trigger>
-                        <Trigger Property="local:WpfLook.Invalid" Value="True">
-                            <Setter TargetName="Surface" Property="BorderBrush" Value="{x:Static local:WpfTheme.Error}" />
-                            <Setter TargetName="Surface" Property="BorderThickness" Value="2" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -292,10 +269,6 @@
                             <Setter Property="Foreground" Value="{x:Static local:WpfTheme.DisabledText}" />
                             <Setter TargetName="Surface" Property="Background" Value="{x:Static local:WpfTheme.Card}" />
                             <Setter TargetName="Surface" Property="BorderBrush" Value="{x:Static local:WpfTheme.Outline}" />
-                        </Trigger>
-                        <Trigger Property="local:WpfLook.Invalid" Value="True">
-                            <Setter TargetName="Surface" Property="BorderBrush" Value="{x:Static local:WpfTheme.Error}" />
-                            <Setter TargetName="Surface" Property="BorderThickness" Value="2" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -637,38 +610,6 @@
             </Trigger>
         </Style.Triggers>
     </Style>
-    <!-- The part of a page that scrolls. It takes the focus, so the arrow and page keys scroll a page without fields. -->
-    <Style x:Key="NomadPageScroll" TargetType="ScrollViewer">
-        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
-        <Setter Property="Focusable" Value="True" />
-        <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
-        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="ScrollViewer">
-                    <Grid>
-                        <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                        <ScrollContentPresenter Margin="{TemplateBinding Padding}" />
-                        <ScrollBar x:Name="PART_VerticalScrollBar" Grid.Column="1" Maximum="{TemplateBinding ScrollableHeight}"
-                                   ViewportSize="{TemplateBinding ViewportHeight}" Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"
-                                   Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}" />
-                        <Border x:Name="Ring" Grid.ColumnSpan="2" Style="{StaticResource InnerFocusRing}" />
-                    </Grid>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
-                            <Setter TargetName="Ring" Property="Visibility" Value="Visible" />
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-        <Style.Triggers>
-            <Trigger Property="ComputedVerticalScrollBarVisibility" Value="Collapsed">
-                <Setter Property="Focusable" Value="False" />
-            </Trigger>
-        </Style.Triggers>
-    </Style>
-
     <!-- Menus and tooltips open in their own window. NOMAD has no submenu, so the item has no template for one. -->
     <Style TargetType="ContextMenu">
         <Setter Property="Foreground" Value="{x:Static local:WpfTheme.Text}" />
@@ -679,7 +620,9 @@
                 <ControlTemplate TargetType="ContextMenu">
                     <Border Background="{x:Static local:WpfTheme.Card}" BorderBrush="{x:Static local:WpfTheme.Edge}" BorderThickness="1"
                             Padding="0,4">
-                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                        <ScrollViewer Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
+                        </ScrollViewer>
                     </Border>
                 </ControlTemplate>
             </Setter.Value>

@@ -22,12 +22,6 @@ namespace NOMAD.MissionPlanner
         public static Brush GetPressed(DependencyObject item) => (Brush)item.GetValue(PressedProperty);
         public static void SetPressed(DependencyObject item, Brush value) => item.SetValue(PressedProperty, value);
 
-        // The value in this field is wrong. FormRow shows the reason below the field.
-        public static readonly DependencyProperty InvalidProperty =
-            DependencyProperty.RegisterAttached("Invalid", typeof(bool), typeof(WpfLook), new PropertyMetadata(false));
-        public static bool GetInvalid(DependencyObject item) => (bool)item.GetValue(InvalidProperty);
-        public static void SetInvalid(DependencyObject item, bool value) => item.SetValue(InvalidProperty, value);
-
         // A field without a name takes the text beside it as its label, so a screen reader can read it.
         public static readonly DependencyProperty FindLabelProperty = DependencyProperty.RegisterAttached("FindLabel",
             typeof(bool), typeof(WpfLook), new PropertyMetadata(false, FindLabelChanged));

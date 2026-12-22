@@ -141,6 +141,15 @@ internal static class UiStates
         mav.addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow.AddSeconds(-age)));
     }
 
+    // One heartbeat of a different aircraft on the same link.
+    private static void Beat(MAVLinkInterface link, byte system, bool armed)
+    {
+        var mav = link.MAVlist[system, 1]; link.MAVlist[system, 1] = mav;
+        byte[] packet = new MAVLink.MavlinkParse().GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
+        { autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA, base_mode = (byte)(armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) }, false, system, 1);
+        mav.addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow));
+    }
+
     private static MAVState Telemetry(NOMADConfig config, string mode, bool armed, int gps, int satellites, double volts,
         double usedMah)
     {
@@ -216,24 +225,24 @@ internal static class UiStates
     {
         RenderPluginUi.Dialog("theme", "controls", () =>
         {
-            var page = new WpfPage("Theme") { Margin = new System.Windows.Thickness(0) };
-            page.Header.Subject.Text = "Survey Copter 2"; page.Header.Arm.Show(ArmState.Armed);
-            page.State.Show(StateLevel.Normal, "Each control in each state", "Compare a new page with this sheet.");
-            page.State.Actions.Children.Add(Named(new WpfButton { Content = "Main action", Margin = new System.Windows.Thickness(0) }, "NomadMainButton"));
-            var body = page.Content.Children;
+            var page = new System.Windows.Controls.StackPanel { Margin = new System.Windows.Thickness(24), Background = WpfTheme.Background };
+            var header = new PageHeader { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
+            header.Title.Text = "Theme"; header.Subject.Text = "System 2"; header.Arm.Show(ArmState.Disarmed);
+            header.Others.Show(ArmState.Armed, "System 1 is ARMED");
+            var body = page.Children; body.Add(header);
             var marks = new System.Windows.Controls.WrapPanel { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
             foreach (StateLevel level in Enum.GetValues(typeof(StateLevel)))
             {
-                var note = new NoteLine { Margin = new System.Windows.Thickness(0, 0, 24, 0) }; note.Show(level, level.ToString());
-                marks.Children.Add(note);
+                marks.Children.Add(new StateMark(16) { Level = level, Margin = new System.Windows.Thickness(0, 2, 8, 0) });
+                marks.Children.Add(new System.Windows.Controls.TextBlock { Text = level.ToString(), Margin = new System.Windows.Thickness(0, 0, 24, 0) });
             }
             body.Add(marks);
             var badges = new System.Windows.Controls.WrapPanel { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
             foreach (ArmState state in Enum.GetValues(typeof(ArmState)))
             { var badge = new ArmBadge { Margin = new System.Windows.Thickness(0, 0, 24, 0) }; badge.Show(state); badges.Children.Add(badge); }
             body.Add(badges);
-            foreach (string look in new[] { "NomadButton", "NomadMainButton", "NomadDangerButton", "NomadQuietButton" })
-            { body.Add(States(state => Named(new WpfButton { Content = state }, look))); }
+            body.Add(States(state => new WpfButton { Content = state }));
+            body.Add(States(state => new WpfButton { Content = "Selected", Background = WpfTheme.Accent }));
             body.Add(States(state => new WpfText { Text = state, Width = 100 }));
             body.Add(States(state => new System.Windows.Controls.ComboBox { ItemsSource = new[] { state }, SelectedIndex = 0, Width = 100 }));
             body.Add(States(state => new System.Windows.Controls.CheckBox { Content = state, IsChecked = state != "Normal", Width = 100 }));
@@ -247,16 +256,9 @@ internal static class UiStates
             foreach (string name in new[] { "Normal", "Selected", "Hover", "Focus", "Disabled" })
             { list.Items.Add(InState(new System.Windows.Controls.ListBoxItem { Content = name }, name)); }
             body.Add(list);
-            var wrong = new FormRow("Deadzone", new WpfText { Text = "9" }, "0 to 0.5"); wrong.ShowError("Enter a number from 0 to 0.5.");
-            body.Add(WpfUi.Section("Form")); body.Add(new FormRow("Name", new WpfText { Text = "Winch" })); body.Add(wrong);
             body.Add(new System.Windows.Controls.ProgressBar { Maximum = 1, Value = .4 });
             body.Add(new System.Windows.Controls.Expander { Header = "Expander", IsExpanded = true, Content = "Content" });
-            var table = new TableGrid(("Control", 1), ("Now", 1), ("Result", 1));
-            table.AddGroup(WpfUi.Section("Table"));
-            table.AddRow("A tooltip", null, "Channel 5", "No function (0)", "A row with a remark");
-            table.AddRow("A tooltip", StateLevel.Normal, "Channel 7", "Arm and disarm (153)", "A row with a result");
-            body.Add(table);
-            var panel = new Panel { Size = new Size(760, 1200) };
+            var panel = new Panel { Size = new Size(760, 900) };
             panel.Controls.Add(WpfUi.Host(page));
             return panel;
         });
@@ -264,17 +266,13 @@ internal static class UiStates
             Content = "A tooltip wraps a long text. It has the same type and edge as the other parts." });
     }
 
-    private static T Named<T>(T item, string style) where T : System.Windows.FrameworkElement
-    { item.SetResourceReference(System.Windows.FrameworkElement.StyleProperty, style); return item; }
-
     private static System.Windows.Controls.WrapPanel States(Func<string, System.Windows.Controls.Control> create, string name = null)
     {
         var line = new System.Windows.Controls.WrapPanel();
-        foreach (string state in new[] { "Normal", "Hover", "Pressed", "Focus", "Disabled", "Invalid" })
+        foreach (string state in new[] { "Normal", "Hover", "Pressed", "Focus", "Disabled" })
         {
             var item = create(state);
-            bool field = item is WpfText || item is System.Windows.Controls.ComboBox;
-            if ((state == "Pressed" && !(item is WpfButton)) || (state == "Invalid" && !field)) { continue; }
+            if (state == "Pressed" && !(item is WpfButton)) { continue; }
             InState(item, state);
             System.Windows.Automation.AutomationProperties.SetName(item, name ?? state);
             line.Children.Add(item);
@@ -290,7 +288,6 @@ internal static class UiStates
         if (state == "Pressed") { Force("IsPressedPropertyKey"); }
         if (state == "Focus") { Force(item is System.Windows.Controls.ComboBox ? "IsKeyboardFocusWithinPropertyKey" : "IsKeyboardFocusedPropertyKey"); }
         if (state == "Disabled") { item.IsEnabled = false; }
-        if (state == "Invalid") { WpfLook.SetInvalid(item, true); }
         return item;
     }
 
@@ -361,6 +358,30 @@ internal static class UiStates
             }
             return Terminator(wide, Telemetry(wide, "AVOID_ADSB", true, 6, 21, 24.4, 4000), true);
         });
+        // The smallest pop-out window, with each text of the termination card. A different aircraft is armed.
+        foreach (var (state, armed, observed, words) in new (string, bool, uint, string)[] { ("ready", true, 0, null), ("disarmed", false, 0, null),
+            ("observed", true, 44, null), ("release-keys", true, 0, "Release both Shift keys to review."), ("checking", true, 0, "Checking support…"),
+            ("pending", true, 0, "Request pending"), ("unavailable", true, 0, "Unavailable · check support") })
+        {
+            RenderPluginUi.Dialog("dashboard-small", state, () =>
+            {
+                NotificationService.Shared = new NotificationService();
+                var mav = Telemetry(saved, "QLOITER", armed, 6, 20, 24, 3000);
+                NOMADMainScreen.SetTerminationController(Terminator(saved, mav, armed, observed));
+                Beat(MainV2.comPort, 2, true);
+                var manager = HealthyRouter(saved);
+                return Screen(saved, manager, "Dashboard", "_dashboardView", new NOMADDashboardView(saved, manager,
+                    CancellationToken.None, () => new FakePipeline(FakePipeline.Mode.Streams)));
+            }, control =>
+            {
+                Call(control, "ShowPageHeader"); ((NOMADDashboardView)Get(control, "_dashboardView")).UpdateData();
+                var widget = Get(Get(control, "_dashboardView"), "_terminationWidget");
+                // The sampler of the keys would replace the text.
+                ((System.Windows.Forms.Timer)Get(widget, "_timer")).Stop();
+                if (words != null) { ((System.Windows.Controls.TextBlock)Get(widget, "_status")).Text = words; }
+            }, new Size(900, 600));
+            NOMADMainScreen.SetTerminationController(null);
+        }
     }
 
     private static void Fence()

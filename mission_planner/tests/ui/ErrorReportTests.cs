@@ -185,7 +185,7 @@ internal static partial class PluginUiTests
         {
             () => throw new IOException("Text", 1), () => throw new IOException("Text", 2), () => throw new TimeoutException(),
             () => throw new FormatException(), () => throw new NotSupportedException(), () => throw new ArgumentException(),
-            () => WpfUi.Host(null), () => WpfUi.CardTitle(null),
+            () => WpfUi.Host(null), () => WpfUi.OnScreen(null),
         };
         foreach (var cause in causes) { UiAsync.RunSync(owner, cause, "One refresh"); }
         int entries = ReadLog(log).Split('\n').Count(line => line.Contains("One refresh failed"));

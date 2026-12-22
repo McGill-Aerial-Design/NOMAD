@@ -35,7 +35,6 @@ namespace NOMAD.MissionPlanner
         // The live video draws obstacles in ERROR and the heading in INFO, so both stay saturated: a pale red is not a warning
         // over a bright image.
         public static readonly Color ERROR = Color.FromArgb(255, 96, 96);
-        public static readonly Color ERROR_FILL = Color.FromArgb(179, 38, 30);
         public static readonly Color WARNING = Color.FromArgb(255, 181, 71);
         public static readonly Color SUCCESS = Color.FromArgb(92, 203, 150);
         public static readonly Color INFO = Color.FromArgb(85, 170, 255);
@@ -54,29 +53,24 @@ namespace NOMAD.MissionPlanner
         // Type, in WPF pixels. Weights are normal and semibold only.
         public const string FONT_FAMILY = "Segoe UI";
         public const double TEXT_META = 12;
-        public const double TEXT_DETAIL = 13; // the function below the name of a control
         public const double TEXT_BODY = 14;
         public const double TEXT_HEADING = 16;
-        public const double TEXT_TITLE = 20;  // page title and state line
-        public const double TEXT_FLIGHT = 28; // a value that is read from a distance
+        public const double TEXT_TITLE = 20;  // page title
         public const float SIZE_BODY = 10.5f; // TEXT_BODY in points, for WinForms fonts
 
         /// <summary>Themed UI font. The caller owns the returned Font.</summary>
         public static Font Font(float size = SIZE_BODY, FontStyle style = FontStyle.Regular) =>
             new Font(FONT_FAMILY, size, style);
 
-        // Space: 4, 8, 12, 16, 24, 32.
+        // Space: 4, 8, 12, 16.
         public const int GAP = 8;          // inside a group
         public const int PAD = 12;         // inside a card or a window
         public const int GROUP_GAP = 16;   // between groups
-        public const int SECTION_GAP = 24; // between sections, and at the page edge
-        public const int EDGE_SMALL = 16;  // at the page edge of a small window
 
         // Sizes.
         public const double CONTROL_HEIGHT = 32;
         public const double ROW_HEIGHT = 36;
         public const double TARGET = 24;
-        public const double PAGE_WIDTH = 1200; // a line of a table stays readable on a wide screen
         public const int SIDEBAR_WIDTH = 220;
     }
 }

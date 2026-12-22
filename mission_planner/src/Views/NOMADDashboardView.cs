@@ -98,8 +98,9 @@ namespace NOMAD.MissionPlanner
                 return;
             }
 
-            _lblFlightMode.Text = cs.armed ? $"{cs.mode} · ARMED" : (cs.mode ?? "UNKNOWN");
-            _lblFlightMode.Foreground = cs.armed ? WpfTheme.Warning : WpfTheme.Text;
+            // Only the header shows the arm state. This card is slower, so the two could disagree.
+            _lblFlightMode.Text = cs.mode ?? "UNKNOWN";
+            _lblFlightMode.Foreground = WpfTheme.Text;
 
             int gpsFix = (int)cs.gpsstatus;
             string gpsText = gpsFix switch

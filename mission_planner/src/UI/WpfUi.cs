@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
-using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -29,7 +28,6 @@ namespace NOMAD.MissionPlanner
         {
             var margin = content.Margin;
             content.Resources.MergedDictionaries.Add(WpfTheme.Resources());
-            ThemeMenus(content);
             TextElement.SetFontFamily(content, WpfTheme.Font);
             TextElement.SetFontSize(content, NOMADTheme.TEXT_BODY);
             TextElement.SetForeground(content, WpfTheme.Text);
@@ -41,13 +39,6 @@ namespace NOMAD.MissionPlanner
             // ElementHost clears the root margin when assigning Child.
             content.Margin = margin;
             return host;
-        }
-
-        // A menu opens in its own window, outside the tree that has the theme.
-        private static void ThemeMenus(DependencyObject item)
-        {
-            (item as FrameworkElement)?.ContextMenu?.Resources.MergedDictionaries.Add(WpfTheme.Resources());
-            foreach (var child in LogicalTreeHelper.GetChildren(item).OfType<DependencyObject>()) { ThemeMenus(child); }
         }
 
         // A click that fails gives a notification with the button text and the cause.
@@ -64,12 +55,6 @@ namespace NOMAD.MissionPlanner
             button.Click += (sender, args) => click();
             return button;
         }
-
-        // The look of a button. A page has one main action. A danger button says what it does.
-        internal static void SetMain(Button button, bool main) => SetLook(button, main ? "NomadMainButton" : "NomadButton");
-        internal static Button Danger(Button button) { SetLook(button, "NomadDangerButton"); return button; }
-        internal static Button Quiet(Button button) { SetLook(button, "NomadQuietButton"); return button; }
-        private static void SetLook(Button button, string style) => button.SetResourceReference(FrameworkElement.StyleProperty, style);
 
         internal static Border Card(UIElement child)
         {

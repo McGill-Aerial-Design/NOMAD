@@ -17,8 +17,8 @@ namespace NOMAD.MissionPlanner
             var grid = new Wpf.Grid();
             for (int column = 0; column < 3; column++)
             { grid.ColumnDefinitions.Add(new Wpf.ColumnDefinition()); }
-            grid.RowDefinitions.Add(new Wpf.RowDefinition { Height = new GridLength(92) });
-            // This row grows, so that the termination instruction can wrap and stay fully visible.
+            // These rows grow, so a flight state or the termination instruction can wrap and stay fully visible.
+            grid.RowDefinitions.Add(new Wpf.RowDefinition { Height = GridLength.Auto, MinHeight = 92 });
             grid.RowDefinitions.Add(new Wpf.RowDefinition { Height = GridLength.Auto, MinHeight = 92 });
             grid.RowDefinitions.Add(new Wpf.RowDefinition());
 

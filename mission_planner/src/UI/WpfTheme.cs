@@ -18,13 +18,11 @@ namespace NOMAD.MissionPlanner
         public static Brush Edge { get; } = Brush(NOMADTheme.CONTROL_EDGE);
         // A button with this background is the selected one of a group: the button template gives it a light edge.
         public static Brush Accent { get; } = Brush(NOMADTheme.ACCENT);
-        public static Brush Main { get; } = Brush(NOMADTheme.TEXT_PRIMARY);
         public static Brush MainHover { get; } = Brush(NOMADTheme.MAIN_HOVER);
         public static Brush MainText { get; } = Brush(NOMADTheme.MAIN_TEXT);
         public static Brush Success { get; } = Brush(NOMADTheme.SUCCESS);
         public static Brush Warning { get; } = Brush(NOMADTheme.WARNING);
         public static Brush Error { get; } = Brush(NOMADTheme.ERROR);
-        public static Brush ErrorFill { get; } = Brush(NOMADTheme.ERROR_FILL);
         public static Brush Info { get; } = Brush(NOMADTheme.INFO);
         public static Brush Brand { get; } = Brush(NOMADTheme.BRAND);
         public static Brush Text { get; } = Brush(NOMADTheme.TEXT_PRIMARY);
@@ -52,5 +50,11 @@ namespace NOMAD.MissionPlanner
 
         internal static ResourceDictionary Resources() => _resources ?? (_resources = (ResourceDictionary)
             Application.LoadComponent(new Uri("/NOMADPlugin;component/UI/WpfTheme.xaml", UriKind.Relative)));
+    }
+
+    // The parsed theme for a XAML file that needs its styles. A Source would parse the theme again for each instance.
+    public sealed class SharedTheme : ResourceDictionary
+    {
+        public SharedTheme() { MergedDictionaries.Add(WpfTheme.Resources()); }
     }
 }

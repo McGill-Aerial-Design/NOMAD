@@ -94,6 +94,8 @@ internal static partial class PluginUiTests
         { Check(padded.Margin == new System.Windows.Thickness(12), "The native bridge removed the WPF page padding."); }
         ThemeContrast();
         HeaderArmState();
+        HeaderOnScreen();
+        LongMenu();
         FieldLabels();
         Theme(directory);
         SettingsInputPause();
@@ -601,17 +603,19 @@ internal static partial class PluginUiTests
             // The sample timer and the Dashboard refresh must not replace the text under test.
             ((System.Windows.Forms.Timer)typeof(TerminationWidget).GetField("_timer", Hidden).GetValue(widget)).Stop();
             var status = (System.Windows.Controls.TextBlock)typeof(TerminationWidget).GetField("_status", Hidden).GetValue(widget);
+            foreach (string words in new[] { instruction, "Release both Shift keys to review.", "Checking support…", "Request pending",
+                "Observed · reboot required", "Supported · disarmed", "Unavailable · check support" })
             foreach (int scale in new[] { 100, 125, 150, 200 })
             {
                 host.ClientSize = new Size(900 * 100 / scale, 600 * 100 / scale);
                 host.PerformLayout(); Application.DoEvents();
-                status.Text = instruction;
+                status.Text = words;
                 widget.UpdateLayout(); Application.DoEvents(); widget.UpdateLayout();
                 var root = (System.Windows.Media.Visual)System.Windows.PresentationSource.FromVisual(widget).RootVisual;
                 var full = status.TransformToAncestor(root).TransformBounds(new System.Windows.Rect(status.RenderSize));
                 var shown = VisibleBounds(status, root);
                 Check(full.Height > 0 && full.Height - shown.Height < 1 && full.Width - shown.Width < 1,
-                    $"Termination instruction is cut at {scale} %: shows {shown.Width:0} x {shown.Height:0} of " +
+                    $"The termination text '{words}' is cut at {scale} %: shows {shown.Width:0} x {shown.Height:0} of " +
                     $"{full.Width:0} x {full.Height:0}.");
             }
             // A text change must not take the card away from the cursor: that cancels the gesture.
@@ -1044,7 +1048,6 @@ internal static partial class PluginUiTests
         Needs(4.5, "Confirmed", NOMADTheme.SUCCESS, all);
         Needs(4.5, "Working", NOMADTheme.INFO, all);
         Needs(4.5, "Text of the main action", NOMADTheme.MAIN_TEXT, NOMADTheme.TEXT_PRIMARY, NOMADTheme.MAIN_HOVER, NOMADTheme.TEXT_SECONDARY);
-        Needs(4.5, "Text on a pressed danger button", NOMADTheme.TEXT_PRIMARY, NOMADTheme.ERROR_FILL);
         Needs(4.5, "White on the brand color", Color.White, NOMADTheme.BRAND);
         Needs(3, "The mark in a warning or critical shape", NOMADTheme.BG_DARK, NOMADTheme.WARNING, NOMADTheme.ERROR);
         Needs(3, "The edge of a control", NOMADTheme.CONTROL_EDGE, fixedSurfaces);
@@ -1065,6 +1068,7 @@ internal static partial class PluginUiTests
     private static void DisabledLook()
     {
         var controls = new System.Windows.Controls.Control[] { new System.Windows.Controls.Button { Content = "Example" },
+            new System.Windows.Controls.Button { Content = "Selected", Background = WpfTheme.Accent },
             new System.Windows.Controls.TextBox { Text = "Example" }, new System.Windows.Controls.ComboBox() };
         var root = new System.Windows.Controls.StackPanel();
         foreach (var control in controls) { root.Children.Add(control); }
@@ -1083,46 +1087,124 @@ internal static partial class PluginUiTests
         }
     }
 
+    // An open connection with synthetic heartbeats. Nothing reads or writes its stream.
+    private sealed class SyntheticLink : IDisposable
+    {
+        private readonly Func<MAVLinkInterface> _current = OutputController.CurrentConnection;
+        private readonly System.Net.Sockets.TcpListener _stream = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        private readonly System.Net.Sockets.TcpClient _client;
+        private readonly MAVLink.MavlinkParse _encoder = new MAVLink.MavlinkParse();
+        internal readonly MAVLinkInterface Port;
+
+        internal SyntheticLink(byte selected)
+        {
+            _stream.Start();
+            _client = new System.Net.Sockets.TcpClient("127.0.0.1", ((System.Net.IPEndPoint)_stream.LocalEndpoint).Port);
+            Port = new MAVLinkInterface { BaseStream = new global::MissionPlanner.Comms.TcpSerial { autoReconnect = false, client = _client } };
+            Port.sysidcurrent = selected; Port.compidcurrent = 1;
+            OutputController.CurrentConnection = () => Port;
+        }
+
+        internal void Heartbeat(byte system, bool armed, double age = 0,
+            MAVLink.MAV_AUTOPILOT autopilot = MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA)
+        {
+            var packet = _encoder.GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
+                { autopilot = (byte)autopilot, base_mode = (byte)(armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) }, false, system, 1);
+            var mav = Port.MAVlist[system, 1];
+            // Mission Planner lists an aircraft after its first heartbeat.
+            if (!Port.MAVlist.Contains(system, 1, false)) { Port.MAVlist[system, 1] = mav; }
+            mav.addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow.AddSeconds(-age)));
+        }
+
+        public void Dispose() { OutputController.CurrentConnection = _current; _client.Dispose(); _stream.Stop(); }
+    }
+
     // The header on each page. An old arm state must never look like the present one.
     private static void HeaderArmState()
     {
-        var current = OutputController.CurrentConnection;
-        var stream = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-        stream.Start();
+        using var link = new SyntheticLink(1);
+        var header = new PageHeader();
+        void Expect(string words, string reason)
+        {
+            header.Show("Dashboard", "Quadcopter");
+            Check(header.Arm.Words.Text == words, $"The header says '{header.Arm.Words.Text}' in place of '{words}': {reason}");
+        }
+        var live = OutputController.CurrentConnection;
+        OutputController.CurrentConnection = () => null;
+        Expect("No aircraft", "there is no connection");
+        OutputController.CurrentConnection = live;
+        // Mission Planner has "disarmed" here before the aircraft says anything.
+        Expect("Arm state not known", "no heartbeat arrived");
+        link.Heartbeat(1, false); Expect("DISARMED", "a new heartbeat says so");
+        Check(header.Arm.Background == System.Windows.Media.Brushes.Transparent, "DISARMED is a filled badge.");
+        link.Heartbeat(1, true); Expect("ARMED", "a new heartbeat says so");
+        Check(header.Arm.Background == WpfTheme.Text, "ARMED is not a filled badge.");
+        link.Port.MAV.cs.armed = true;
+        link.Heartbeat(1, true, 4); Expect("Arm state not known", "the last heartbeat is 4 s old");
+        Check(header.Arm.Background == System.Windows.Media.Brushes.Transparent, "An old ARMED is still a filled badge.");
+        link.Heartbeat(1, false, 4); Expect("Arm state not known", "the last heartbeat is 4 s old");
+        link.Heartbeat(1, true, 0, MAVLink.MAV_AUTOPILOT.INVALID); Expect("Arm state not known", "a ground station is not an aircraft");
+    }
+
+    // The header on the real screen: which aircraft it talks about, and how fast it follows that aircraft.
+    private static void HeaderOnScreen()
+    {
+        using var link = new SyntheticLink(2);
+        link.Heartbeat(1, true); link.Heartbeat(2, false);
+        using var service = new NotificationService();
+        var previous = NotificationService.Shared;
+        NotificationService.Shared = service;
         try
         {
-            using var client = new System.Net.Sockets.TcpClient("127.0.0.1", ((System.Net.IPEndPoint)stream.LocalEndpoint).Port);
-            var port = new MAVLinkInterface { BaseStream = new global::MissionPlanner.Comms.TcpSerial { autoReconnect = false, client = client } };
-            port.sysidcurrent = 1; port.compidcurrent = 1;
-            var header = new PageHeader();
-            var encoder = new MAVLink.MavlinkParse();
-            void Expect(string words, string reason)
-            {
-                header.Show("Dashboard", "Survey Copter");
-                Check(header.Arm.Words.Text == words, $"The header says '{header.Arm.Words.Text}' in place of '{words}': {reason}");
-            }
-            void Heartbeat(bool armed, double age, MAVLink.MAV_AUTOPILOT autopilot = MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA)
-            {
-                var packet = encoder.GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
-                    { autopilot = (byte)autopilot, base_mode = (byte)(armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) }, false, 1, 1);
-                port.MAV.addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow.AddSeconds(-age)));
-            }
-            OutputController.CurrentConnection = () => null;
-            Expect("No aircraft", "there is no connection");
-            OutputController.CurrentConnection = () => port;
-            // Mission Planner has "disarmed" here before the aircraft says anything.
-            Expect("Arm state not known", "no heartbeat arrived");
-            Heartbeat(false, 0); Expect("DISARMED", "a new heartbeat says so");
-            Check(header.Arm.Background == System.Windows.Media.Brushes.Transparent, "DISARMED is a filled badge.");
-            Heartbeat(true, 0); Expect("ARMED", "a new heartbeat says so");
-            Check(header.Arm.Background == WpfTheme.Text, "ARMED is not a filled badge.");
-            port.MAV.cs.armed = true;
-            Heartbeat(true, 4); Expect("Arm state not known", "the last heartbeat is 4 s old");
-            Check(header.Arm.Background == System.Windows.Media.Brushes.Transparent, "An old ARMED is still a filled badge.");
-            Heartbeat(false, 4); Expect("Arm state not known", "the last heartbeat is 4 s old");
-            Heartbeat(true, 0, MAVLink.MAV_AUTOPILOT.INVALID); Expect("Arm state not known", "a ground station is not an aircraft");
+            using var host = new InactiveRenderForm { ClientSize = new Size(1180, 760), StartPosition = FormStartPosition.Manual,
+                Location = new Point(-20000, -20000), ShowInTaskbar = false };
+            // The slowest monitor interval that the settings accept.
+            using var screen = new NOMADMainScreen(new NOMADConfig { AircraftName = "Survey Copter", LinkMonitorInterval = 5000 })
+                { Dock = DockStyle.Fill };
+            host.Controls.Add(screen); host.Show();
+            var bar = (Control)typeof(NOMADMainScreen).GetField("_pageHeaderHost", Hidden).GetValue(screen);
+            string Header() => string.Join(" | ", Texts(((System.Windows.Forms.Integration.ElementHost)bar).Child));
+            screen.Activate(); Application.DoEvents();
+            Check(!Header().Contains("Survey Copter"), "The NOMAD profile looks like the live aircraft: " + Header());
+            Check(Header().Contains("System 2 | DISARMED"), "The header does not name the selected system: " + Header());
+            Check(Header().Contains("System 1 is ARMED"), "The header does not show a different armed aircraft: " + Header());
+            link.Heartbeat(1, true, 10); screen.Activate();
+            Check(Header().Contains("System 1 was armed and is silent"), "An armed aircraft that goes silent disappears: " + Header());
+            link.Heartbeat(1, false); screen.Activate();
+            Check(!Header().Contains("System 1"), "A disarmed aircraft that is not selected takes attention: " + Header());
+            screen.Deactivate(); link.Heartbeat(2, true); screen.Activate();
+            Check(Header().Contains("| ARMED"), "The old arm state stays after a return to the screen: " + Header());
+            link.Heartbeat(2, false);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (Header().Contains("| ARMED") && clock.ElapsedMilliseconds < 1000) { Application.DoEvents(); Thread.Sleep(10); }
+            Check(Header().Contains("DISARMED"), "The arm state is more than 1 s old: " + Header());
+            Check(!bar.TabStop, "Tab stops at the header, which has no control.");
+            screen.Deactivate();
         }
-        finally { OutputController.CurrentConnection = current; stream.Stop(); }
+        finally { NotificationService.Shared = previous; }
+    }
+
+    private static IEnumerable<string> Texts(System.Windows.DependencyObject part)
+    {
+        if (part is System.Windows.UIElement element && element.Visibility != System.Windows.Visibility.Visible) { yield break; }
+        if (part is System.Windows.Controls.TextBlock text && text.Text != "") { yield return text.Text; }
+        for (int index = 0; index < System.Windows.Media.VisualTreeHelper.GetChildrenCount(part); index++)
+        { foreach (string below in Texts(System.Windows.Media.VisualTreeHelper.GetChild(part, index))) { yield return below; } }
+    }
+
+    // The oldest tracking events are at the end of a menu that is higher than the screen.
+    private static void LongMenu()
+    {
+        var menu = new System.Windows.Controls.ContextMenu();
+        menu.Resources.MergedDictionaries.Add(WpfTheme.Resources());
+        for (int item = 1; item <= 32; item++) { menu.Items.Add(new System.Windows.Controls.MenuItem { Header = "Event " + item }); }
+        void Place() { menu.Measure(new System.Windows.Size(300, 400)); menu.Arrange(new System.Windows.Rect(0, 0, 300, 400)); menu.UpdateLayout(); }
+        Place();
+        for (int item = 0; item < 32; item++) { ((System.Windows.FrameworkElement)menu.Items[item]).BringIntoView(); }
+        Application.DoEvents(); Place();
+        var last = (System.Windows.FrameworkElement)menu.Items[31];
+        var place = last.TransformToAncestor(menu).TransformBounds(new System.Windows.Rect(last.RenderSize));
+        Check(place.Height > 0 && place.Bottom <= 400, $"The last event of a long menu is at {place.Bottom:0} of 400, and nothing scrolls to it.");
     }
 
     // A form that sets no name gets it from the text beside the field.
@@ -1136,9 +1218,8 @@ internal static partial class PluginUiTests
         var own = new System.Windows.Controls.TextBox();
         System.Windows.Automation.AutomationProperties.SetName(own, "Own name");
         var alone = new System.Windows.Controls.TextBox();
-        var form = new FormRow("Rate", new System.Windows.Controls.TextBox(), "Hz");
         var root = new System.Windows.Controls.StackPanel { Children = { row, new System.Windows.Controls.TextBlock { Text = "Other" }, own,
-            form, WpfUi.Section("Group"), alone } };
+            WpfUi.Section("Group"), alone } };
         using var window = new InactiveRenderForm { ClientSize = new Size(400, 300), StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), ShowInTaskbar = false };
         window.Controls.Add(WpfUi.Host(root)); window.Show(); Application.DoEvents();
@@ -1150,12 +1231,6 @@ internal static partial class PluginUiTests
         Check(Name(beside) == "Deadzone", "A field did not get the label beside it: " + Name(beside));
         Check(Name(own) == "Own name", "A label replaced the name of a field: " + Name(own));
         Check(Name(alone) == "", "A heading became the name of a field: " + Name(alone));
-        var rate = form.Children.OfType<System.Windows.Controls.TextBox>().Single();
-        form.ShowError("Enter a number.");
-        Check(Name(rate) == "Rate" && WpfLook.GetInvalid(rate) &&
-            System.Windows.Automation.AutomationProperties.GetHelpText(rate) == "Hz Enter a number.", "A form row lost its label, unit or error.");
-        form.ShowError("");
-        Check(!WpfLook.GetInvalid(rate), "A form row kept its error.");
     }
 
     private static void Theme(string directory)

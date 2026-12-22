@@ -54,16 +54,16 @@ namespace NOMAD.MissionPlanner
             return sample;
         }
 
-        private static bool IsOpen(MAVLinkInterface connection) => connection?.BaseStream?.IsOpen == true &&
+        internal static bool IsOpen(MAVLinkInterface connection) => connection?.BaseStream?.IsOpen == true &&
             !connection.logreadmode;
 
         // Only a simulated ArduPilot has it.
         private static bool IsSimulated(MAVState mav) => mav.param.ContainsKey("SIM_SPEEDUP");
 
-        private static bool? IsArmed(MAVState mav)
+        internal static bool? IsArmed(MAVState mav, double freshSeconds = FreshSeconds)
         {
             var packet = mav.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT);
-            if (packet == null || Math.Abs((DateTime.UtcNow - packet.rxtime).TotalSeconds) > FreshSeconds)
+            if (packet == null || Math.Abs((DateTime.UtcNow - packet.rxtime).TotalSeconds) > freshSeconds)
             { return null; }
             var heartbeat = packet.ToStructure<MAVLink.mavlink_heartbeat_t>();
             // Ground stations and cameras are not aircraft, and some of them set the armed bit.

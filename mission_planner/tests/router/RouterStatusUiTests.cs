@@ -250,7 +250,7 @@ internal static class RouterStatusUiTests
                 "changing aircraft disposes cached video and router controls");
             var label = WpfNamed<Wpf.TextBlock>(screen, "ActiveAircraft");
             var dashboard = type.GetField("_dashboardView", PrivateInstance).GetValue(screen);
-            Check(label != null && label.Text == "Aircraft: Beta UI" &&
+            Check(label != null && label.Text == "Profile: Beta UI" &&
                 ReferenceEquals(typeof(NOMADDashboardView).GetField("_config", PrivateInstance)
                     .GetValue(dashboard), beta),
                 "the active aircraft label and recreated dashboard use the newly saved configuration");
