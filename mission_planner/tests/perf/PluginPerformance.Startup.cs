@@ -77,6 +77,7 @@ internal static partial class PluginPerformance
             Check(MapMenu.Items.Count == 6, "Init did not add its 5 map menu items: " + MapMenu.Items.Count);
             Check(MainV2.View.screens.Any(screen => screen.Name == "NOMAD"), "Loaded did not register the NOMAD screen");
             Check(FlightDataMap().Overlays.Any(layer => layer.Id == "NOMAD pins"), "Loaded did not add its map pins");
+            Check(Log.Flush(5000), "The NOMAD log was not written in 5 s");
             string log = Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "nomad.log");
             string error = File.Exists(log) ? File.ReadLines(log).FirstOrDefault(line => line.Contains("ERROR")) : null;
             Check(error == null, "NOMAD logged an error: " + error);

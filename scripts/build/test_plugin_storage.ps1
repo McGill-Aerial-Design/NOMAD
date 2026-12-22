@@ -53,6 +53,7 @@ if ($Case -eq 'invalid') {
     if (!$rejected) { throw 'Profiles accepted invalid custom storage.' }
     $log = $plugin.GetType('NOMAD.MissionPlanner.Log', $true)
     $log.GetMethod('Info').Invoke($null, [object[]]@('Rejected storage test')) | Out-Null
+    if (!$log.GetMethod('Flush', $flags).Invoke($null, [object[]]@(5000))) { throw 'Logger did not finish.' }
     if (!$log.GetField('_fileFailed', $flags).GetValue($null) -or $null -ne $log.GetField('_logPath', $flags).GetValue($null)) {
         throw 'Logger did not stop before selecting an operator fallback.'
     }
@@ -78,6 +79,7 @@ if ($loaded.Selected.Config.AircraftName -cne 'Owned second profile') { throw 'C
 if (!(Get-Content -LiteralPath ($file + '.bak') -Raw).Contains('Owned first profile')) { throw 'Backup did not retain preceding profile.' }
 $log = $plugin.GetType('NOMAD.MissionPlanner.Log', $true)
 $log.GetMethod('Info').Invoke($null, [object[]]@('Owned native storage check')) | Out-Null
+if (!$log.GetMethod('Flush', $flags).Invoke($null, [object[]]@(5000))) { throw 'Logger did not finish.' }
 $logPath = Join-Path $expected 'NOMAD/nomad.log'
 if (!(Test-Path -LiteralPath $logPath) -or !(Get-Content -LiteralPath $logPath -Raw).Contains('Owned native storage check')) {
     throw 'Logger escaped or failed to use native custom storage.'
@@ -85,6 +87,7 @@ if (!(Test-Path -LiteralPath $logPath) -or !(Get-Content -LiteralPath $logPath -
 [IO.File]::WriteAllText($logPath + '.old', 'Previous log generation')
 [IO.File]::WriteAllText($logPath, [string]::new([char]'x', 5 * 1024 * 1024 + 1))
 $log.GetMethod('Info').Invoke($null, [object[]]@('After in-session rollover')) | Out-Null
+if (!$log.GetMethod('Flush', $flags).Invoke($null, [object[]]@(5000))) { throw 'Logger did not finish.' }
 if ((Get-Item -LiteralPath ($logPath + '.old')).Length -ne 5 * 1024 * 1024 + 1 -or
     (Get-Item -LiteralPath $logPath).Length -gt 1024 -or
     !(Get-Content -LiteralPath $logPath -Raw).Contains('After in-session rollover')) {

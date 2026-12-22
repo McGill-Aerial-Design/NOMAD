@@ -34,6 +34,22 @@ internal static partial class VideoLifetimeTests
         int.TryParse(Environment.GetEnvironmentVariable("NOMAD_LATENCY_FPS"), out int fps) && fps > 0 ? fps : 30;
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
+    // Holds NOMAD's log file until it is disposed or for 3 s, as a blocked disk does.
+    private sealed class BlockedLog : IDisposable
+    {
+        private readonly ManualResetEventSlim _held = new ManualResetEventSlim(), _release = new ManualResetEventSlim();
+        private readonly Thread _holder;
+
+        internal BlockedLog()
+        {
+            object file = typeof(Log).GetField("_fileLock", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            _holder = new Thread(() => { lock (file) { _held.Set(); _release.Wait(3000); } }) { IsBackground = true };
+            _holder.Start(); _held.Wait();
+        }
+
+        public void Dispose() { _release.Set(); _holder.Join(); _held.Dispose(); _release.Dispose(); }
+    }
+
     private sealed class LatencyStep
     {
         internal long Start, Confirmed, ConfirmSend, ObstacleWire, SetpointWire;
@@ -355,8 +371,15 @@ internal static partial class VideoLifetimeTests
                     epoch.SetValue(broken, epoch.GetValue(map));
                     typeof(ObstacleMemory).GetField("_cells", Private).SetValue(broken, null);
                     long faulted = Stopwatch.GetTimestamp();
-                    long stopped = LastActive("fly follow fault", () => follow.Map = broken, () => !follow.Active,
-                        () => follow.Status);
+                    long stopped;
+                    using (new BlockedLog())
+                    {
+                        stopped = LastActive("fly follow fault", () => follow.Map = broken, () => !follow.Active,
+                            () => follow.Status);
+                        PumpUntil(() => setpoints.Any(value => value.Ticks > faulted && value.North == 0 &&
+                            value.East == 0) && lastObstacleTicks > stopped, 3,
+                            () => "the hold and the points while the log file is blocked: " + follow.Status);
+                    }
                     Check(Withheld(followStarted, stopped) == 0, "Obstacle messages reached the wire during fly " +
                         "follow: " + Withheld(followStarted, stopped));
                     double resumed = Resumed(stopped);
@@ -387,8 +410,12 @@ internal static partial class VideoLifetimeTests
                 var goToController = GetField<PlannedGoToController>(player, "_goTo");
                 void WayOut(string way, long started, Func<bool> stopped, Action stop)
                 {
-                    long ended = LastActive(way, stop, stopped, () => follow.Status + "; " + goToController.Status);
-                    ways.Add((way, Withheld(started, ended), Resumed(ended)));
+                    // A stop and its hold never wait for the log file: the disk can block for seconds.
+                    using (new BlockedLog())
+                    {
+                        long ended = LastActive(way, stop, stopped, () => follow.Status + "; " + goToController.Status);
+                        ways.Add((way, Withheld(started, ended), Resumed(ended)));
+                    }
                 }
                 bool Holds() => setpoints.Last().North == 0 && setpoints.Last().East == 0;
                 WayOut("fly follow operator stop", followStarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
