@@ -198,7 +198,7 @@ namespace NOMAD.MissionPlanner
                         var current = _current;
                         if (current == null) { return; }
                         current.Stop();
-                        bool exited = current.WaitForExit(FixtureMode && FixtureStallExit ? 0 : 2000);
+                        bool exited = !(FixtureMode && FixtureStallExit) && current.WaitForExit(2000);
                         // Dispose does not wait: it closes the process handle when the child exits, also after a
                         // timeout. Until then _current keeps Open from starting a second worker beside this one.
                         current.Dispose();

@@ -105,48 +105,81 @@ namespace NOMAD.MissionPlanner
                 text += (text == "" ? "" : "caused by ") + cause.GetType().FullName + " 0x" + cause.HResult.ToString("X8") +
                     Environment.NewLine + cause.StackTrace + Environment.NewLine;
             }
+            WriteLog(name + " failed: " + text);
+        }
+
+        // On its own thread: the disk can be slow, and the parent stops this worker 200 ms after the end of a connection.
+        private static void StartLog(Action write) => new Thread(() => write()) { IsBackground = true }.Start();
+
+        // For a connection that is not from this Mission Planner or not for this worker. The secret is not in the text.
+        private static void Refuse(string reason) =>
+            StartLog(() => WriteLog("Connection refused: " + reason + Environment.NewLine));
+
+        private static void WriteLog(string text)
+        {
             string path = Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "media-worker.log");
             lock (LogGate)
             {
-                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + name + " failed: " + text;
+                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + text;
                 if (_lostErrors > 0) { line = _lostErrors + " errors before this one were lost." + Environment.NewLine + line; }
                 // NOMAD_FIXTURE_LOG_MS: each write takes this long, as on a slow disk.
                 if (_fixture && int.TryParse(Environment.GetEnvironmentVariable("NOMAD_FIXTURE_LOG_MS"), out int slowMs))
                 { Thread.Sleep(slowMs); }
-                try
+                for (int attempt = 1; ; attempt++)
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    var info = new FileInfo(path);
-                    if (info.Exists && info.Length >= MaxLogBytes)
+                    try { AppendLog(path, line); _lostErrors = 0; return; }
+                    // A second worker can move the full file now, so try again. A folder without write access stays an
+                    // error: the next line and the next ping have the number.
+                    catch (Exception failure) when (failure is IOException || failure is UnauthorizedAccessException)
                     {
-                        File.Delete(path + ".old");
-                        File.Move(path, path + ".old");
+                        if (attempt == 2) { _lostErrors++; return; }
+                        Thread.Sleep(50);
                     }
-                    // As in Log.cs: the worker of a second Mission Planner can write this file at the same time.
-                    byte[] bytes = Encoding.UTF8.GetBytes(line);
-                    using (var file = new FileStream(path, FileMode.Append, FileSystemRights.AppendData,
-                        FileShare.ReadWrite | FileShare.Delete, bytes.Length, FileOptions.None))
-                    { file.Write(bytes, 0, bytes.Length); }
-                    _lostErrors = 0;
                 }
-                // For example a folder without write access. The next line has the number.
-                catch (Exception failure) when (failure is IOException || failure is UnauthorizedAccessException) { _lostErrors++; }
             }
+        }
+
+        private static void AppendLog(string path, string line)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            // debt: two workers that reach 1 MB at the same moment lose one old log; revisit when an operator needs two
+            // windows with full logs; then roll over under a named mutex
+            var info = new FileInfo(path);
+            if (info.Exists && info.Length >= MaxLogBytes)
+            {
+                File.Delete(path + ".old");
+                File.Move(path, path + ".old");
+            }
+            // As in Log.cs: the worker of a second Mission Planner can write this file at the same time.
+            byte[] bytes = Encoding.UTF8.GetBytes(line);
+            using (var file = new FileStream(path, FileMode.Append, FileSystemRights.AppendData,
+                FileShare.ReadWrite | FileShare.Delete, bytes.Length, FileOptions.None))
+            { file.Write(bytes, 0, bytes.Length); }
+        }
+
+        // For nomad.log, through the ping. Null when there is no problem.
+        private static string Warning()
+        {
+            int lost = Volatile.Read(ref _lostErrors);
+            string log = lost == 0 ? null : "The media worker cannot write media-worker.log. Errors that are lost: " + lost + ".";
+            return VisionRuntime.HoldWarning == null || log == null ? VisionRuntime.HoldWarning ?? log :
+                VisionRuntime.HoldWarning + " " + log;
         }
 
         private static void Serve(NamedPipeServerStream stream)
         {
             Resource resource = null;
-            Exception failure = null, cleanup = null;
+            Exception cleanup = null;
             try
             {
                 var hello = MediaWire.Read(stream);
-                if (hello.Operation != "hello" || hello.Secret != _secret || hello.Epoch != _epoch) { return; }
+                if (hello.Operation != "hello" || hello.Secret != _secret || hello.Epoch != _epoch)
+                { Refuse("a wrong first message, secret or epoch."); return; }
                 bool control = hello.Text == "control";
                 if (!control)
                 {
                     resource = new Resource(Interlocked.Increment(ref _next));
-                    if (!Resources.TryAdd(resource.Id, resource)) { return; }
+                    if (!Resources.TryAdd(resource.Id, resource)) { Refuse("the number of the resource is in use."); return; }
                     if (_fixture && hello.Text == "fixture:held-hello")
                     { resource.LastOperation = "held hello"; Thread.Sleep(Timeout.Infinite); }
                 }
@@ -155,13 +188,14 @@ namespace NOMAD.MissionPlanner
                 while (stream.IsConnected)
                 {
                     var request = MediaWire.Read(stream);
-                    if (request.Epoch != _epoch || request.Resource != (resource?.Id ?? 0)) { return; }
+                    if (request.Epoch != _epoch || request.Resource != (resource?.Id ?? 0))
+                    { Refuse("a request for a different epoch or resource."); return; }
                     var reply = new MediaMessage { Request = request.Request, Resource = request.Resource, Epoch = _epoch };
                     if (control)
                     {
                         if (request.Operation == "ping")
                         {
-                            reply.Warning = VisionRuntime.HoldWarning;
+                            reply.Warning = Warning();
                             reply.Text = string.Join(",", Resources.Values.Select(value => value.LastOperation + ":" +
                                 (value.Active == 0 ? "idle" :
                                     Seconds(Stopwatch.GetTimestamp() - value.Started).ToString("F1"))));
@@ -204,8 +238,8 @@ namespace NOMAD.MissionPlanner
             }
             // The parent closed the pipe: the usual end.
             catch (IOException) { return; }
-            // The parent sees the end of the pipe and tells the operator. The cause is only here.
-            catch (Exception error) { failure = error; }
+            // The parent sees the end of the pipe and tells the operator. The cause is only here, so the log starts first.
+            catch (Exception error) { StartLog(() => LogError("Connection", error)); }
             finally
             {
                 stream.Dispose();
@@ -216,7 +250,6 @@ namespace NOMAD.MissionPlanner
                     Resources.TryRemove(resource.Id, out _);
                 }
                 // Only now: Watch and the parent end the worker when this cleanup takes 2 s, and a disk can be slow.
-                if (failure != null) { LogError("Connection", failure); }
                 if (cleanup != null) { LogError("Cleanup", cleanup); }
             }
         }
@@ -538,6 +571,7 @@ namespace NOMAD.MissionPlanner
                 Start("dispose");
                 Cancel();
                 if (_fixture && _fixtureModel == "fixture:hang-dispose") { HoldFixture(); }
+                if (_fixture && _fixtureModel == "fixture:slow-dispose") { Thread.Sleep(1000); }
                 if (_fixture && _fixtureModel == "fixture:fail-dispose") { throw new InvalidOperationException("private path"); }
                 try { _tracker?.Dispose(); _detector?.Dispose(); _depth?.Dispose(); _airframe?.Dispose(); _pipeline?.Dispose(); }
                 finally { MediaPixels.Dispose(_pending); _pending = null; Cancellation.Dispose(); }
