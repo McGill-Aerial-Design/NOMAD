@@ -109,13 +109,14 @@ internal static partial class PluginPerformance
         Console.WriteLine("Warm runs: " + WarmRuns + ", cold runs: " + ColdRuns + ", UI stall runs: " + StallRuns +
             ", soak: " + soakMinutes + " min");
         string warm = NewUserData("warm");
+        double load = Math.Round(MachineCpuPercent(), 1);
         var report = new JObject
         {
             ["schema"] = 1, ["date"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:sszzz", Invariant),
             ["plugin_version"] = FileVersionInfo.GetVersionInfo(_pluginPath).ProductVersion,
             ["plugin_sha256"] = Sha256(_pluginPath),
             ["machine"] = new JObject { ["processors"] = Environment.ProcessorCount, ["os"] = Environment.OSVersion.VersionString,
-                ["cpu_busy_percent_before"] = Math.Round(MachineCpuPercent(), 1) },
+                ["cpu_busy_percent_before"] = load, ["idle"] = load <= MaximumIdleLoad },
         };
         var sections = new JObject();
         report["sections"] = sections;
@@ -135,6 +136,11 @@ internal static partial class PluginPerformance
         File.WriteAllText(path, report.ToString());
         PrintTable(report);
         Console.WriteLine("Report: " + path);
+        if (load > MaximumIdleLoad)
+        {
+            Console.WriteLine("WARNING: Other programs used " + load + "% of the CPU before the run. Do not compare these times. " +
+                "Close the other programs and run it again.");
+        }
         var missing = sections.Properties().Where(section => (string)section.Value["status"] != "measured").ToList();
         foreach (var section in missing)
         { Console.Error.WriteLine("UNAVAILABLE: " + section.Name + ": " + (string)section.Value["reason"]); }
@@ -266,7 +272,7 @@ internal static partial class PluginPerformance
         return new JObject { ["median"] = Percentile(sorted, .5), ["max"] = sorted.Last(), ["runs"] = new JArray(sorted) };
     }
 
-    // The numbers of each run as statistics; anything else is a fact that must be the same in every run.
+    // The numbers of each run as statistics. Anything else is a fact about the plugin, taken from the first run.
     private static JObject Merge(List<JObject> runs)
     {
         var merged = new JObject();
@@ -286,6 +292,8 @@ internal static partial class PluginPerformance
         using (var sha = SHA256.Create()) using (var file = File.OpenRead(path))
         { return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", ""); }
     }
+
+    private const double MaximumIdleLoad = 15;
 
     // Other load on the machine: the reader must see whether the numbers come from an idle machine.
     private static double MachineCpuPercent()
