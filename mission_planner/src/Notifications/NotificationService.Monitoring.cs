@@ -47,6 +47,7 @@ namespace NOMAD.MissionPlanner
             _observedState = state;
             _lastGpsFix = -1;
             _gpsSeen = false;
+            _noSatellites = 0;
             _observedTicks = Stopwatch.GetTimestamp();
             _lastEkfPositionValidity = -1;
             _altBand = -1;
@@ -67,7 +68,24 @@ namespace NOMAD.MissionPlanner
             _gpsSeen |= gpsFix > 0;
             bool noSatellites = satCount == 0 && gpsFix < 2 && _gpsSeen &&
                 Stopwatch.GetTimestamp() - _observedTicks >= GPS_START_SECONDS * Stopwatch.Frequency;
-            if (noSatellites || (satCount < GPS_MIN_SATS_CRITICAL && satCount > 0))
+            int severity = !noSatellites ? 0 : SecondGpsHasFix(cs) ? 1 : 2;
+            // On the ground, only a change to a worse state gives an alert.
+            if (severity > (cs.armed ? 0 : _noSatellites))
+            {
+                if (severity == 1)
+                {
+                    AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS,
+                        "GPS 1 No Satellites", "GPS 1 has no satellites. GPS 2 has a fix.");
+                }
+                else
+                {
+                    AddNotification(NotificationSeverity.Critical, NotificationCategory.GPS,
+                        "GPS Critical", "Only 0 satellites visible - position unreliable");
+                }
+            }
+            _noSatellites = severity;
+
+            if (satCount < GPS_MIN_SATS_CRITICAL && satCount > 0)
             {
                 AddNotification(NotificationSeverity.Critical, NotificationCategory.GPS,
                     "GPS Critical", $"Only {satCount} satellites visible - position unreliable");
@@ -105,6 +123,15 @@ namespace NOMAD.MissionPlanner
                 AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS,
                     "GPS HDOP High", $"HDOP {hdop:F1} - reduced accuracy");
             }
+        }
+
+        // The aircraft stops this message when GPS 2 stops, and Mission Planner keeps its last values, so the age counts.
+        private static bool SecondGpsHasFix(CurrentState cs)
+        {
+            var packet = cs.parent?.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.GPS2_RAW);
+            if (packet == null) { return false; }
+            double age = (DateTime.UtcNow - packet.rxtime).TotalSeconds;
+            return age >= 0 && age < 5 && packet.ToStructure<MAVLink.mavlink_gps2_raw_t>().fix_type >= 3;
         }
 
         private void CheckOneBattery(MAVState mav, int idx)

@@ -91,6 +91,7 @@ namespace NOMAD.MissionPlanner
         private int _lastEkfPositionValidity = -1;
         private int _lastGpsFix = -1;
         private bool _gpsSeen;
+        private int _noSatellites;
         private long _observedTicks;
         private readonly Dictionary<int, int> _lastBatterySeverity = new Dictionary<int, int>();
         private readonly Dictionary<int, long> _lastBatterySpeechTicks = new Dictionary<int, long>();

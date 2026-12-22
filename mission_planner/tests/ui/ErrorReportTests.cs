@@ -665,19 +665,31 @@ internal static partial class PluginUiTests
 
     private static void NoSatellites(NotificationService service, string log)
     {
-        var state = new global::MissionPlanner.MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1 }.MAV.cs;
+        var aircraft = new global::MissionPlanner.MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1 }.MAV;
+        var state = aircraft.cs;
+        var cooldowns = (System.Collections.IDictionary)HiddenField(service, "_lastNotificationTime");
+        int Shown(string title) => service.Notifications.Count(item => item.Title == title);
         int Alerts(int fix, int secondsAfterConnection)
         {
             SetHidden(service, "_observedTicks", Stopwatch.GetTimestamp() - secondsAfterConnection * Stopwatch.Frequency);
             state.gpsstatus = fix;
             CallHidden(service, "CheckGPSHealth", state);
-            return service.Notifications.Count(item => item.Title == "GPS Critical");
+            return Shown("GPS Critical");
         }
         Check(Alerts(0, 60) == 0, "An aircraft without a GPS gave a satellite alert.");
         Check(Alerts(1, 28) == 0, "A GPS that starts gave a satellite alert.");
         Check(Alerts(3, 60) == 0, "A GPS with a fix and no satellite count gave an alert.");
         Check(Alerts(0, 60) == 1, "A GPS that stopped gave no alert.");
-        Check(Alerts(1, 60) == 1, "The satellite alert came again before its cooldown.");
+        cooldowns.Clear();
+        Check(Alerts(1, 60) == 1, "On the ground, a GPS that stays without satellites repeats its alert.");
+        state.armed = true;
+        Check(Alerts(1, 60) == 2 && Alerts(1, 60) == 2, "In flight, the alert must repeat after its cooldown and not before.");
+        void SecondGps(int age) => aircraft.addPacket(new MAVLink.MAVLinkMessage(new MAVLink.MavlinkParse().GenerateMAVLinkPacket20(
+            MAVLink.MAVLINK_MSG_ID.GPS2_RAW, new MAVLink.mavlink_gps2_raw_t { fix_type = 3 }, false, 1, 1), DateTime.UtcNow.AddSeconds(-age)));
+        cooldowns.Clear(); SecondGps(0);
+        Check(Alerts(1, 60) == 2 && Shown("GPS 1 No Satellites") == 1, "With a good GPS 2, the alert says that the position is unreliable.");
+        cooldowns.Clear(); SecondGps(6);
+        Check(Alerts(1, 60) == 3, "An old fix of GPS 2 hid the critical alert.");
     }
 
     // Most alerts come from a worker thread, so the toast opens in a queued call.
