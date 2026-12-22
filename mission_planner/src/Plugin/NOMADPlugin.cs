@@ -82,7 +82,7 @@ namespace NOMAD.MissionPlanner
                 _termination = new TerminationController(_config);
                 NOMADMainScreen.SetTerminationController(_termination);
                 PayloadController.ApplyProfile(_config);
-                OutputController.ConnectionChanged += GimbalController.InvalidateInput;
+                WatchConnection();
                 if (Host?.MainForm != null) { Host.MainForm.FormClosed += OnHostClosed; }
 
                 // Notification service runs plugin-wide so battery / GPS
@@ -216,8 +216,12 @@ namespace NOMAD.MissionPlanner
         /// </summary>
         private void OnHostClosed(object sender, FormClosedEventArgs args) { Exit(); }
 
+        // Mission Planner runs Exit on its plugin thread, waits for it and then closes the link.
+        private const int FlightHoldMilliseconds = 500;
+
         public override bool Exit()
         {
+            FlightCommand.Close(_config, FlightHoldMilliseconds);
             AudioAlerts.Shutdown();
             if (Host?.MainForm != null) { Host.MainForm.FormClosed -= OnHostClosed; }
             StopCustomControls();
@@ -265,6 +269,13 @@ namespace NOMAD.MissionPlanner
 
         // Screen registration and pop-out hosting live in NOMADPlugin.Screens.cs.
 
+        internal static void WatchConnection()
+        {
+            // First, so that the status says why the flight command ended.
+            OutputController.ConnectionChanged += FlightCommand.OnConnectionChanged;
+            OutputController.ConnectionChanged += GimbalController.InvalidateInput;
+        }
+
         private void StopCustomControls()
         {
             RemoveMainMenu();
@@ -283,6 +294,7 @@ namespace NOMAD.MissionPlanner
             catch (Exception error) { Log.Warn("Joystick cleanup failed: " + error.Message); }
             _joystickService = null;
             NomadActions.Run = null;
+            OutputController.ConnectionChanged -= FlightCommand.OnConnectionChanged;
             OutputController.ConnectionChanged -= GimbalController.InvalidateInput;
             OutputController.Shutdown();
             PayloadController.Shutdown();
@@ -301,11 +313,25 @@ namespace NOMAD.MissionPlanner
             _gimbalArrowKeyFilter = null;
         }
 
+        // Settings is modal and pauses the joystick, so the operator could not stop the aircraft while it is open. The
+        // message is a toast, because a message box also blocks the stop button.
+        private static bool FlightCommandBlocksSettings()
+        {
+            string command = FlightCommand.ActiveName;
+            if (command == null) { return false; }
+            NotificationToast.ShowToast(new Notification
+            {
+                Severity = NotificationSeverity.Warning, Category = NotificationCategory.System,
+                Title = "Settings did not open", Message = "Stop " + command + " first. Then open Settings.",
+            });
+            return true;
+        }
+
         private bool _savingSettings;
         private async void ShowSettings()
         {
             var session = _videoShutdown;
-            if (!IsActiveSession(session) || _savingSettings) { return; }
+            if (!IsActiveSession(session) || _savingSettings || FlightCommandBlocksSettings()) { return; }
             _savingSettings = true;
             var previousConfig = _config;
             var previousService = _joystickService;
@@ -316,7 +342,8 @@ namespace NOMAD.MissionPlanner
                 PauseCustomInputs();
                 inputStopped = true;
                 await (PayloadController.Current?.WaitForPendingAsync() ?? System.Threading.Tasks.Task.CompletedTask);
-                if (!IsActiveSession(session)) { return; }
+                // A command can start during the wait.
+                if (!IsActiveSession(session) || FlightCommandBlocksSettings()) { return; }
                 using (var form = new NOMADSettingsForm(_profiles))
                 {
                     bool connectionChanged = false;
@@ -338,6 +365,7 @@ namespace NOMAD.MissionPlanner
                         }
                     };
                     if (form.ShowDialog() != DialogResult.OK || !IsActiveSession(session)) { return; }
+                    FlightCommand.EndCurrent("Settings saved");
                     // Without these versions, the team window asks to compare again. The profiles are already safe.
                     try { form.SaveTeamVersions(); }
                     catch (Exception error) { Log.Error("Team versions were not saved: " + error.Message); }

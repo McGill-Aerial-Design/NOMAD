@@ -142,8 +142,9 @@ internal static partial class VideoLifetimeTests
             for (int index = 0; index < grid.Length; index++) { grid[index] = index / MediaWorkerDepth.Columns; }
             SetField(Player, "_lastDepth", new VideoDepthSample(grid, null, image.Size, frame.Generation, now, motion));
             var follow = GetField<TargetFollowController>(Player, "_flightFollow");
-            SetField(follow, "_target", OutputController.CaptureTarget(Peer.Config));
-            SetField(follow, "<Status>k__BackingField", followStatus);
+            SetField(follow, "_command", new FlightCommand(OutputController.CaptureTarget(Peer.Config), "fly follow",
+                "Fly follow stopped: ", .5, new LatestSender(), null, null));
+            SetField(follow, "_status", followStatus);
             SetField(follow, "<Route>k__BackingField", new FollowRoute(Epoch, 0, 0, new List<double[]>
             { new[] { 0.0, 0.0 }, new[] { 12.0, 3.0 }, new[] { 30.0, 3.0 } }, now));
         }
@@ -163,7 +164,7 @@ internal static partial class VideoLifetimeTests
         public void Dispose()
         {
             var follow = GetField<TargetFollowController>(Player, "_flightFollow");
-            SetField(follow, "_target", null);
+            SetField(follow, "_command", null);
             SetField(_session, "_detectionEnabled", false);
             Player.StopStream();
             Player.Dispose();
@@ -244,7 +245,7 @@ internal static partial class VideoLifetimeTests
             Bitmap TopCentre(bool following)
             {
                 scene.Show(OverlayFrame(false), "Following: target 30 m");
-                if (!following) { SetField(GetField<TargetFollowController>(scene.Player, "_flightFollow"), "_target", null); }
+                if (!following) { SetField(GetField<TargetFollowController>(scene.Player, "_flightFollow"), "_command", null); }
                 using (var full = RenderVideo(scene.Player, "RenderVideo", new Size(1280, 720)))
                 { return full.Clone(new Rectangle(540, 0, 200, 40), full.PixelFormat); }
             }

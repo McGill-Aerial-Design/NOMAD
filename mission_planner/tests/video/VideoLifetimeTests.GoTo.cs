@@ -113,7 +113,7 @@ internal static partial class VideoLifetimeTests
         { map.Integrate(FollowCamera(epoch, Stopwatch.GetTimestamp()), PointScan(scene), now - 1 + scan * .3); }
         follow = new TargetFollowController(peer.Config) { Map = map, ObstacleTicks = Stopwatch.GetTimestamp() };
         var goTo = new PlannedGoToController(peer.Config, follow);
-        peer.MotionPosition(45, 0, 150, 100); peer.Pump(100);
+        peer.MotionPosition(45, 0, 150, 100); peer.Receive(100);
         var goal = GoToGoal(goalNorth, goalEast);
         string refusal = goTo.Start(goal.Latitude, goal.Longitude, FollowCamera(epoch, Stopwatch.GetTimestamp()), false,
             true, .1);
@@ -125,7 +125,7 @@ internal static partial class VideoLifetimeTests
     private static void GoToStep(TrackingPeer peer, PlannedGoToController goTo, TargetFollowController follow,
         object epoch, VideoInputProfile lens = null, double north = 0)
     {
-        peer.MotionPosition(45 + north / (6378137 * Math.PI / 180), 0, 150, 100); peer.Pump(120);
+        peer.MotionPosition(45 + north / (6378137 * Math.PI / 180), 0, 150, 100); peer.Receive(120);
         follow.ObstacleTicks = Stopwatch.GetTimestamp();
         var camera = new GroundCameraEstimate(epoch, 45 + north / (6378137 * Math.PI / 180), 0, 150, 100, -45, 0, 0,
             Stopwatch.GetTimestamp(), "test", 0, 45, 0);
@@ -143,7 +143,7 @@ internal static partial class VideoLifetimeTests
         {
             var setpoints = new ConcurrentQueue<Setpoint>();
             var epoch = new object();
-            peer.Attitude(0); peer.Pump(50);
+            peer.Attitude(0); peer.Receive(50);
             var goTo = StartedGoTo(peer, epoch, setpoints, -50, 0, new List<double[]>(), out var follow);
             GoToStep(peer, goTo, follow, epoch);
             peer.Until(() => setpoints.Count > 0, "a setpoint after the go-to update");
@@ -176,7 +176,9 @@ internal static partial class VideoLifetimeTests
             // The aircraft reaches the goal: one zero hold, and the go-to ends and says so.
             GoToStep(peer, goTo, follow, epoch, north: 39);
             peer.Until(() => steered.Last().vx == 0 && steered.Last().vy == 0, "the arrival hold");
-            Check(!goTo.Active && goTo.Status == "GO TO: arrived within 2 m, holding; zero-velocity setpoint sent.",
+            peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
+            Check(!goTo.Active && goTo.Status == "GO TO: arrived within 2 m, holding; " +
+                "zero-velocity setpoint written to the link.",
                 "Arrival must end with a hold: " + goTo.Status);
 
             var followSetpoints = new ConcurrentQueue<Setpoint>();
@@ -199,8 +201,10 @@ internal static partial class VideoLifetimeTests
             var goTo = StartedGoTo(peer, epoch, setpoints, 50, 0, new List<double[]>(), out var follow);
             GoToStep(peer, goTo, follow, epoch);
             peer.Until(() => setpoints.Count > 0, "a setpoint before Stop");
-            Check(goTo.Stop("GO TO stopped: operator stop") && !goTo.Active &&
-                goTo.Status == "GO TO stopped: operator stop; zero-velocity setpoint sent.", "Stop: " + goTo.Status);
+            Check(goTo.Stop("GO TO stopped: operator stop") && !goTo.Active, "Stop queued no hold: " + goTo.Status);
+            peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
+            Check(goTo.Status == "GO TO stopped: operator stop; zero-velocity setpoint written to the link.",
+                "Stop: " + goTo.Status);
             peer.Until(() => setpoints.Last().vx == 0 && setpoints.Last().vy == 0, "the Stop hold");
 
             // Without frames there are no updates, so the last setpoint must be a hold.
@@ -224,7 +228,9 @@ internal static partial class VideoLifetimeTests
                     }
                     else { pipeline.Frames.CompleteAdding(); WaitUi(() => { Tick(player); return !goTo.Active; }, "the video end"); }
                     string reason = failed ? "the video view failed" : "the video ended";
-                    Check(!goTo.Active && goTo.Status == "GO TO stopped: " + reason + "; zero-velocity setpoint sent.",
+                    peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
+                    Check(!goTo.Active && goTo.Status == "GO TO stopped: " + reason +
+                        "; zero-velocity setpoint written to the link.",
                         "The go-to did not stop because " + reason + ": " + goTo.Status);
                     peer.Until(() => setpoints.Last().vx == 0 && setpoints.Last().vy == 0, "the hold because " + reason);
                 }
@@ -232,25 +238,26 @@ internal static partial class VideoLifetimeTests
 
             setpoints = new ConcurrentQueue<Setpoint>();
             goTo = StartedGoTo(peer, epoch, setpoints, 50, 0, new List<double[]>(), out follow);
-            peer.Heartbeat(5); peer.Pump(100);
+            peer.Heartbeat(5); peer.Receive(100);
             GoToStep(peer, goTo, follow, epoch);
             peer.Pump(150);
             Check(!goTo.Active && setpoints.Count == 0 &&
                 goTo.Status == "GO TO stopped: select GUIDED in Mission Planner first. No command sent.",
                 "A pilot mode change must end the go-to without a command: " + goTo.Status + "; " + Show(setpoints));
-            Check(!goTo.Stop("GO TO stopped: operator stop") && goTo.Status.EndsWith("; no command sent.",
+            Check(!goTo.Stop("GO TO stopped: operator stop") && goTo.Status.EndsWith(" No command sent.",
                 StringComparison.Ordinal), "Stop after a mode change must not claim a hold: " + goTo.Status);
-            peer.Heartbeat(4); peer.Pump(100);
+            peer.Heartbeat(4); peer.Receive(100);
 
             setpoints = new ConcurrentQueue<Setpoint>();
             goTo = StartedGoTo(peer, epoch, setpoints, 50, 0, new List<double[]>(), out follow);
-            peer.MotionPosition(45, 0, 150, 100); peer.Pump(100);
+            peer.MotionPosition(45, 0, 150, 100); peer.Receive(100);
             follow.ObstacleTicks = Stopwatch.GetTimestamp();
             goTo.Update(FollowCamera(epoch, Stopwatch.GetTimestamp()), 0, 0, null);
-            peer.Until(() => setpoints.Count > 0, "the fault hold");
+            peer.Until(() => setpoints.Count > 0 && !FlightCommand.Commanding, "the fault hold");
             Check(!goTo.Active && setpoints.All(value => value.vx == 0 && value.vy == 0) && goTo.Status ==
                 "GO TO stopped: fault in the go-to update (NullReferenceException; see the log); " +
-                "zero-velocity setpoint sent.", "A fault must stop only the go-to with one hold: " + goTo.Status);
+                "zero-velocity setpoint written to the link.",
+                "A fault must stop only the go-to with one hold: " + goTo.Status);
             Check(!follow.Active && follow.Start() == null, "After a go-to fault fly follow must still start");
             follow.Stop("test end");
 
@@ -258,9 +265,10 @@ internal static partial class VideoLifetimeTests
             goTo = StartedGoTo(peer, epoch, setpoints, 50, 0, null, out follow);
             GoToStep(peer, goTo, follow, epoch);
             peer.Until(() => setpoints.Count > 0, "a setpoint without a map frame");
-            peer.Pump(100);
+            GoToStep(peer, goTo, follow, epoch);
             Check(goTo.Active && setpoints.All(value => value.vx == 0 && value.vy == 0) && goTo.Status ==
-                "GO TO HOLDING: the obstacle memory has no scan for this HOME and link yet; zero-velocity setpoint sent",
+                "GO TO HOLDING: the obstacle memory has no scan for this HOME and link yet; " +
+                "zero-velocity setpoint written to the link",
                 "Without a map frame the go-to must hold: " + goTo.Status + "; " + Show(setpoints));
             goTo.Stop("GO TO stopped: test");
         }
@@ -337,9 +345,11 @@ internal static partial class VideoLifetimeTests
 
             var holds = new ConcurrentQueue<Setpoint>();
             var running = StartedFollow(peer, epoch, holds);
-            // Without its output this go-to cannot stop: Stop throws.
+            // The end of its command throws, so Stop throws.
             var broken = new PlannedGoToController(peer.Config, null);
-            void Arm() => SetField(broken, "_target", OutputController.CaptureTarget(peer.Config));
+            void Arm() => SetField(broken, "_command", new FlightCommand(
+                OutputController.CaptureTarget(peer.Config), "fly to here", "GO TO stopped: ", .5, null, null,
+                () => throw new NullReferenceException("Injected end fault")));
             string log = Path.Combine(Path.GetTempPath(), "NOMAD-view-fault-" + Guid.NewGuid().ToString("N") + ".log");
             var logPath = typeof(Log).GetField("_logPath", System.Reflection.BindingFlags.Static |
                 System.Reflection.BindingFlags.NonPublic);
@@ -429,6 +439,7 @@ internal static partial class VideoLifetimeTests
                 true, System.Threading.CancellationToken.None, () => new FakeVideoPipeline(), createTracker: (token, mode) => new FakeVisualTracker()))
             { Check(EmbeddedVideoPlayer.GoToHost == player, "A preview without an aircraft took the joystick actions"); }
             Check(EmbeddedVideoPlayer.GoToHost == player, "Closing a second Video page disconnected the first one");
+            WaitUi(() => EmbeddedVideoPlayer.FlightReady.IsCompleted, "the flight display");
             string refusal = player.GoToRefusal();
             Check(refusal == "Fly to here needs Depth on: NOMAD's planner avoids only the obstacles that Depth mapped.",
                 "The go-to refusal is not the first failing item: " + refusal);
@@ -442,7 +453,8 @@ internal static partial class VideoLifetimeTests
         }
         Check(EmbeddedVideoPlayer.GoToHost == null && reached.GoToRefusal() == "open the NOMAD Video page first.",
             "A closed player is still reached by the map menu");
-        Check(EmbeddedVideoPlayer.GoToBadge("GO TO HOLDING: no fresh obstacle scan (x); zero-velocity setpoint sent") ==
+        Check(EmbeddedVideoPlayer.GoToBadge("GO TO HOLDING: no fresh obstacle scan (x); " +
+            "zero-velocity setpoint written to the link") ==
             "GO TO HOLDING: no fresh obstacle scan (x)", "The badge keeps the hold note");
     }
 }

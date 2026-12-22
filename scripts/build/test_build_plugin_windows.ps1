@@ -297,6 +297,8 @@ internal static class MockMsbuild
             if (mutation == "unlisted")
                 AddResource(module, streams, "NOMAD.Media.unlisted.bin", new byte[] { 1 });
             assembly.Save("NOMADPlugin.dll");
+            if (mutation == "oversize")
+                using (var file = File.OpenWrite(Path.Combine(outputDirectory, "NOMADPlugin.dll"))) file.SetLength(174000001);
         }
         finally { foreach (var stream in streams) stream.Dispose(); }
     }
@@ -619,6 +621,13 @@ function Test-EmbeddedMediaBundle {
     Write-Host 'Embedded media checks reject changed payload bytes, unlisted resources and a renamed worker entry.'
 }
 
+function Test-OversizePlugin {
+    param([pscustomobject]$Fixture)
+    $result = Invoke-BuildScript -Fixture $Fixture -BundleMutation 'oversize'
+    Assert-ExitCode $result 1 'Oversize plugin DLL'
+    Assert-Contains $result.Output 'has 174000001 bytes; the limit is 174000000' 'The size limit was not reported'
+}
+
 function Test-WorkerBuildFailure {
     param([pscustomobject]$Fixture)
     $step = Join-Path (Split-Path $Fixture.Script) 'build_media_worker.ps1'
@@ -630,6 +639,27 @@ function Test-WorkerBuildFailure {
         Assert-Contains $result.Output 'Synthetic media worker failure' 'Worker preparation failure was hidden'
         Assert-Equal $result.Log.Contains('/t:Build') $false 'Plugin compilation ran after worker preparation failed'
     } finally { [IO.File]::WriteAllBytes($step, $original) }
+}
+
+function Test-MissingWorkerResource {
+    param([pscustomobject]$Fixture)
+    # MSBuild once moved constants.bin to a satellite DLL. The project lists two files and the worker has one of them.
+    $repo = Join-Path $Fixture.Root 'Worker Repository'
+    $release = Join-Path $repo 'mission_planner\media_worker\bin\Release'
+    New-Item -ItemType Directory -Path $release -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $repo 'mission_planner\media_worker\NOMADMediaWorker.csproj'),
+        '<Project><ItemGroup><EmbeddedResource Include="model.onnx.gz; constants.bin.gz" /></ItemGroup></Project>')
+    $source = Join-Path $repo 'Worker.cs'
+    [IO.File]::WriteAllText($source, 'public class Worker { public static void Main() { } }')
+    & $Fixture.Compiler /nologo /target:exe "/out:$release\NOMADMediaWorker.exe" `
+        "/resource:$source,NOMAD.Vision.model.onnx" $source
+    if ($LASTEXITCODE -ne 0) { throw 'Could not compile the media worker fixture.' }
+    $noBuild = Join-Path $Fixture.Tools 'no-build.cmd'
+    [IO.File]::WriteAllText($noBuild, '@exit /b 0')
+    $message = 'no error'
+    try { & (Join-Path $PSScriptRoot 'build_media_worker.ps1') $noBuild $repo $Fixture.Install }
+    catch { $message = $_.Exception.Message }
+    Assert-Equal $message 'The media worker does not contain constants.bin.' 'A missing vision file was not reported'
 }
 
 function Test-ChangedReviewedTarget {
@@ -795,7 +825,9 @@ try {
     Test-ChangedReviewedTarget -Fixture $fixture
     Test-MissingReferenceHost -Fixture $fixture
     Test-SourceChangedDuringBuild -Fixture $fixture
+    Test-OversizePlugin -Fixture $fixture
     Test-WorkerBuildFailure -Fixture $fixture
+    Test-MissingWorkerResource -Fixture $fixture
     Test-BuildFailure -Fixture $fixture
     Test-CleanFailure -Fixture $fixture
     Test-MissingArtifact -Fixture $fixture

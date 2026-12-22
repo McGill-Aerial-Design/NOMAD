@@ -134,6 +134,8 @@ internal static partial class VideoLifetimeTests
         Run("detect"); Check((string)controls.DetectButton.Content != "Detect", "A joystick button did not turn detection on");
         foreach (string gimbal in new[] { "down", "center" })
         {
+            // Pressed once: NOMAD refuses a press while the request before it still runs.
+            GimbalReady(peer);
             int targets = peer.MountTargets; Run(gimbal);
             for (int index = 0; index < 100 && peer.MountTargets == targets; index++) { peer.Pump(5); Application.DoEvents(); }
             Check(peer.MountTargets > targets, "A gimbal action did not reach the gimbal: " + gimbal);

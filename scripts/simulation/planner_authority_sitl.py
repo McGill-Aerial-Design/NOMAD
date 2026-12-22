@@ -16,6 +16,7 @@ Every case records each STATUSTEXT, flight mode change and SYS_STATUS proximity 
   pilot      as resume, but the pilot selects LOITER with no hold and NOMAD resumes the points 1 s later (heartbeat)
   loiter     the LOITER stick case with points all the way (the reference)
   stall      fly north silent at --speed, then stop all setpoints: distance flown from the last setpoint to rest
+  end        as stall, but send NOMAD's stop hold first: one zero-velocity setpoint without a yaw (FlightCommand.cs)
 Usage: python scripts/simulation/planner_authority_sitl.py --sitl <arducopter> silence [--hold 0.5] [--speed 3]
 Prints one JSON line.
 """
@@ -250,14 +251,24 @@ def case_resume(rec, args, hold: bool, delay: float, silent: bool = True) -> dic
     }
 
 
-def case_stall(rec, args) -> dict:
+def case_stall(rec, args, hold: bool = False) -> dict:
     run = stream(rec, 12, (args.speed, 0), until=lambda n, e, vn, ve: n > 4 * args.speed + 10 and vn > args.speed - 0.1)
     last, stop_at = run[-1], rec.now()
+    if hold:
+        rec.link.mav.set_position_target_local_ned_send(
+            0,
+            rec.link.target_system,
+            rec.link.target_component,
+            mavutil.mavlink.MAV_FRAME_LOCAL_NED,
+            h.SETPOINT_MASK | mavutil.mavlink.POSITION_TARGET_TYPEMASK_YAW_IGNORE,
+            *[0] * 11,
+        )
     rest = stream(
         rec, args.hold + 12, until=lambda n, e, vn, ve: rec.now() - stop_at > args.hold + 1 and math.hypot(vn, ve) < 0.1
     )
     return {
         "speed": last[3],
+        "stop_hold_sent": hold,
         "hold_s": args.hold,
         "distance_to_rest_m": rest[-1][1] - last[1],
         "time_to_rest_s": rest[-1][0] - stop_at,
@@ -268,7 +279,7 @@ def case_stall(rec, args) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sitl", type=Path, required=True)
-    parser.add_argument("case", choices=["silence", "start", "resume", "pilot", "loiter", "stall"])
+    parser.add_argument("case", choices=["silence", "start", "resume", "pilot", "loiter", "stall", "end"])
     parser.add_argument("--hold", type=float, default=0.5, help="GUID_TIMEOUT in seconds")
     parser.add_argument("--speed", type=float, default=3.0)
     parser.add_argument("--instance", type=int, default=40)
@@ -295,6 +306,7 @@ def main() -> int:
             "pilot": lambda: case_resume(rec, args, False, 1.0),
             "loiter": lambda: case_resume(rec, args, False, 0.0, silent=False),
             "stall": lambda: case_stall(rec, args),
+            "end": lambda: case_stall(rec, args, hold=True),
         }[args.case]()
         result |= {"case": args.case, "params": params, "events": rec.events}
         print(json.dumps(result), flush=True)

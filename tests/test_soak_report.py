@@ -88,3 +88,12 @@ def test_exit_code(tmp_path, monkeypatch, capsys, runs, code):
     monkeypatch.setattr(sys, "argv", ["soak_report.py", str(tmp_path), "--runs", runs])
     assert soak_report.main() == code
     assert "## Soak result" in capsys.readouterr().out
+
+
+def test_the_stalls_of_each_run_are_shown(tmp_path):
+    write_run(tmp_path, 1, [], "Stalls: machine over 100 ms 0; disk over 100 ms 1\nVideo cases: passed 1\n")
+    write_run(tmp_path, 2, [])
+    text, passed = summarize(tmp_path, [1, 2])
+    assert passed
+    assert "- Run 1: machine over 100 ms 0; disk over 100 ms 1\n" in text + "\n"
+    assert "- Run 2:" not in text
