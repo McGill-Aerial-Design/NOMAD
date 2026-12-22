@@ -116,7 +116,8 @@ cases. Both jobs fail if no case has that name.
 The video gate also measures what stopped while its cases ran. It changes no check. Each kind of gap has a witness:
 
 - `machine`: a second process of high priority. Only the computer can stop it.
-- `disk`: a write of 4 kB to the disk of the temporary folder, four times each second.
+- `disk(C:)`: a write of 4 kB to this drive, four times each second. The system drive and the drive of the temporary
+  files each have a witness. If they are the same drive, there is one.
 - `program`: a thread of highest priority in the test host. A stop of the process or a garbage collection stops it.
 - `UI`: the UI thread runs no message.
 
@@ -136,7 +137,8 @@ video case. A run with no result counts as a failure. A runner stops after 35 mi
 The gates of both workflows use the action `.github/actions/quiet-runner`. It moves the temporary files to drive D: and
 stops the start of Windows installations. The system drive of a GitHub machine is slow, and the video gate writes 3 GB of
 temporary files. The action refuses to run on a computer that is not a Windows machine of GitHub. It changes no limit of a
-test. It does not load files before the gates, because a slow first use is a fault of the plugin.
+test. It does not load files before the gates, because a slow first use is a fault of the plugin. If the machine has no
+second drive with NTFS, the action shows a warning and the temporary files stay on the system drive.
 
 **Re-run failed jobs** does not hide a failure. The summary reads all attempts of a run, and one failed attempt makes
 the run a failure. It also counts the runs with more than one attempt. To measure again, start a new soak.

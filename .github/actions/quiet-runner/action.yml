@@ -3,8 +3,9 @@ description: Keep the background work of a GitHub Windows machine away from the 
 
 # This changes settings of the computer. It is only for a machine that GitHub deletes after the job.
 # Not here, because it is not necessary or not permitted:
-# - Defender exclusions: the GitHub image already excludes C: and D: and has no real-time scan.
-# - Windows Update (wuauserv) and its tasks: the image already disables them.
+# - Defender exclusions: the image has no real-time scan, and most machines exclude C: and D:. A Defender update can
+#   still run during the gates.
+# - Windows Update (wuauserv) and its tasks: the image disables them, but wuauserv still ran on some machines.
 # - provjobd.exe and WaAppAgent.exe: they belong to GitHub and Azure, and the job needs them.
 runs:
   using: composite
@@ -20,9 +21,13 @@ runs:
 
         # The video gate writes 3 GB of temporary files. On C: they wait in the same queue as the pages of WPF.
         $temp = Join-Path $env:RUNNER_TEMP 'quiet'
-        if ((Split-Path $temp -Qualifier) -eq $env:SystemDrive) {
-          # GitHub removed drive D: once, in July 2025. The gates then still run, but the machine is not quiet.
-          '::warning::The runner has no second drive. The temporary files stay on the slow system drive.'
+        $drive = Split-Path $temp -Qualifier
+        $format = [IO.DriveInfo]::new($drive).DriveFormat
+        if ($drive -eq $env:SystemDrive -or $format -ne 'NTFS') {
+          # GitHub removed drive D: once and used ReFS on it for some days (runner-images 12416 and 15315). The tests
+          # need NTFS. The gates still run, but the machine is not quiet.
+          "::warning::No second NTFS drive ($drive $format). The temporary files stay in $env:TEMP."
+          $temp = $env:TEMP
         } else {
           New-Item -ItemType Directory -Force $temp | Out-Null
           # .NET reads TMP before TEMP, so both must change.
@@ -33,4 +38,4 @@ runs:
         # Do not stop one that runs now: a cut installation can damage Windows.
         try { Set-Service TrustedInstaller -StartupType Disabled -ErrorAction Stop }
         catch { "::warning::Windows Modules Installer can still start during the gates: $_" }
-        "TEMP: $temp; TiWorker runs now: $([bool](Get-Process TiWorker -ErrorAction Ignore))"
+        "TEMP: $temp; $drive $format; TiWorker runs now: $([bool](Get-Process TiWorker -ErrorAction Ignore))"

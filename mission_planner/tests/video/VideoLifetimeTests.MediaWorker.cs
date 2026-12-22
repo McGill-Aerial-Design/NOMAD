@@ -359,6 +359,37 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // Windows can give a folder as a short 8.3 path (RUNNER~1), for example the temporary folder of an operator with a
+    // long user name. The worker must start from it. Other drives than the system drive often have no short names.
+    private static void MediaWorkerShortPath()
+    {
+        string data = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        var name = new StringBuilder(1024);
+        Check(GetShortPathName(data, name, name.Capacity) > 0, "Windows gave no short path for " + data);
+        string root = name.ToString();
+        Check(root.Contains("~"), "This computer has no short name for " + data + "; this case needs one: " + root);
+        string directory = Path.Combine(root, "NOMAD-media-short-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the short path");
+        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+        try
+        {
+            MediaWorkerHost.RequestStart();
+            using (new MediaWorkerDetector("fixture:ok", CancellationToken.None))
+            {
+                Check(LiveWorkersUnder(directory).Contains(CurrentMediaWorker().Id),
+                    "The worker does not run from the short path " + directory);
+            }
+        }
+        finally
+        {
+            try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "short path worker exit"); }
+            finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
     private static void MediaWorkerIsolation()
     {
         VideoTrackingSample lastTracking = null;
@@ -656,7 +687,7 @@ internal static partial class VideoLifetimeTests
         return live;
     }
 
-    // A CI runner's temporary folder is an 8.3 short path (RUNNER~1); the image path of a process may not be.
+    // The temporary folder can be a short 8.3 path (RUNNER~1); the image path of a process may not be.
     private static string LongPath(string path)
     {
         var full = new StringBuilder(1024);
@@ -671,6 +702,8 @@ internal static partial class VideoLifetimeTests
     private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern int GetLongPathName(string path, StringBuilder full, int size);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern int GetShortPathName(string path, StringBuilder name, int size);
     [DllImport("kernel32.dll")]
     private static extern bool CloseHandle(IntPtr handle);
 
