@@ -231,7 +231,147 @@ function Invoke-AircraftProfileTests {
             throw 'A failed keyboard-toggle save changed live or persisted aircraft settings.'
         }
     } finally { $filter.Dispose() }
+    # Each case starts from the same valid file, and one failure does not stop the next case.
+    $failed = @()
+    foreach ($case in @('Test-OldProfile', 'Test-UnknownFieldError', 'Test-SecondWindow', 'Test-SameSettingTwice',
+        'Test-RemovedAircraft', 'Test-DamagedFileAtSave', 'Test-RefusedSaveCause')) {
+        [IO.File]::WriteAllText($primary, $validPrimary)
+        try { & $case } catch { $failed += $case + ': ' + $_.Exception.Message }
+    }
+    [IO.File]::WriteAllText($primary, $validPrimary)
+    if ($failed.Count -ne 0) { throw ($failed -join [Environment]::NewLine) }
     Write-Host 'Aircraft profile persistence, isolation, export and storage fault checks passed.'
+}
+
+# The functions below use the variables and Load-Profiles of Invoke-AircraftProfileTests.
+function Get-SaveError($Profiles) {
+    try { $Profiles.Save() } catch { return $_.Exception.GetBaseException().Message }
+    return ''
+}
+
+function Get-OldProfile {
+    # All fields that NOMAD 0.5.0 writes, in its order.
+    return @'
+{
+  "Aircraft": [ { "Id": "0123456789abcdef0123456789abcdef", "Config": {
+    "VideoInputs": [ {
+      "Name": "Front", "SourceType": "Network", "CaptureDevicePath": "", "Url": "rtsp://old.invalid/live",
+      "RtspTransport": "TCP", "RtspSkipOptions": false, "LatencyMs": 100, "QueueMaxBuffers": 1,
+      "DropOldFrames": true, "DetectorModelProfilePath": "", "TrackingCalibrated": false,
+      "TrackingMode": "Object", "ObjectTracker": "CPU", "GroundPredictionEnabled": false,
+      "GroundPlaneHeightMeters": 12.5, "CameraDelayEstimateMs": 0, "HorizontalFovDeg": 90, "PitchMinDeg": -90,
+      "PitchMaxDeg": 90, "YawMinDeg": -90, "YawMaxDeg": 90, "PitchSign": 1, "YawSign": 1,
+      "TrackingMaxRateDegSec": 10, "ServoGimbalAxes": []
+    } ],
+    "SelectedVideoInputName": "Front", "AutoStartHudVideo": true, "RouterClientEnabled": false,
+    "LinkMonitorInterval": 500, "RouterLocalPort": 14600, "RouterLinks": [], "RouterPreferredLink": "",
+    "DebugMode": false, "AudioAlerts": true, "AltitudeCallouts": true, "Inputs": [],
+    "JoystickGimbalMaxRateDegSec": 60.0, "JoystickGimbalHorizontalAxis": "Yaw",
+    "JoystickGimbalVerticalAxis": "Pitch", "JoystickGimbalHorizontalInverted": false,
+    "JoystickGimbalVerticalInverted": false, "GimbalArrowKeysEnabled": false, "AircraftName": "Old aircraft",
+    "FlightControllerModel": "", "ReceiverType": "", "AircraftFirmware": "", "Airframe": "",
+    "GimbalMountMode": 2,
+    "ActuatorDefinitions": [ { "id": "drop", "name": "Drop", "behavior": "ServoToggle", "channel": 9,
+      "pwm_min": 1100, "pwm_max": 1900, "safe_pwm": 1100 } ]
+  } } ],
+  "SelectedId": "0123456789abcdef0123456789abcdef"
+}
+'@
+}
+
+function Test-OldProfile {
+    $old = Get-OldProfile
+    [IO.File]::WriteAllText($primary, $old)
+    $loaded = (Load-Profiles).Selected.Config
+    $oldConfig = [Newtonsoft.Json.Linq.JObject]::Parse($old)['Aircraft'][0]['Config']
+    if (-not [Newtonsoft.Json.Linq.JToken]::DeepEquals($loaded.ActuatorDefinitions, $oldConfig['ActuatorDefinitions']) -or
+        $loaded.SelectedVideoInput.Url -ne 'rtsp://old.invalid/live') { throw 'A NOMAD 0.5.0 profile lost its settings.' }
+    if ([IO.File]::ReadAllText($primary) -cne $old) { throw 'The load changed the NOMAD 0.5.0 file.' }
+    if ((Load-Config $oldConfig.ToString()).AircraftName -ne 'Old aircraft') { throw 'An export of NOMAD 0.5.0 does not load.' }
+}
+
+# Only the retired name is accepted. The error must say where to look.
+function Test-UnknownFieldError {
+    [IO.File]::WriteAllText($primary, (Get-OldProfile).Replace('GroundPlaneHeightMeters', 'GroundPlaneHeight'))
+    $message = ''
+    try { Load-Profiles | Out-Null } catch { $message = $_.Exception.GetBaseException().Message }
+    foreach ($part in @('profiles.json', 'Old aircraft', 'Front', 'GroundPlaneHeight')) {
+        if (-not $message.Contains($part)) { throw ('The error does not name ' + $part + ': ' + $message) }
+    }
+}
+
+# The first window corrects an output and adds an aircraft. The second window makes small changes later.
+function Test-SecondWindow {
+    $serviceType = $Plugin.GetType('NOMAD.MissionPlanner.NotificationService', $true)
+    $shared = $serviceType.GetProperty('Shared')
+    $previous = $shared.GetValue($null, $null)
+    $service = $serviceType.GetConstructor([type[]]@()).Invoke([object[]]@())
+    $shared.SetValue($null, $service, $null)
+    function Notices { return @($service.Notifications | Where-Object { $_.Title -eq 'Different aircraft profiles in two windows' }).Count }
+    try {
+        $first = Load-Profiles; $second = Load-Profiles
+        $selected = $first.SelectedId
+        $first.Selected.Config.ActuatorDefinitions[0]['channel'] = [Newtonsoft.Json.Linq.JValue]::new(3)
+        $first.Add((Load-Config '{"AircraftName":"Profile Gamma"}')) | Out-Null
+        $first.SelectedId = $selected
+        $first.Save()
+        if ((Notices) -ne 0) { throw 'A save without a change of a different window gave a notification.' }
+        foreach ($enabled in @($true, $false)) {
+            $second.Selected.Config.GimbalArrowKeysEnabled = $enabled
+            $second.Save()
+            $file = Load-Profiles
+            if ($file.Aircraft.Count -ne 3 -or $file.Selected.Config.ActuatorDefinitions[0]['channel'].ToObject([int]) -ne 3) {
+                throw 'A small save wrote the old profiles of a different window back.'
+            }
+            if ($file.Selected.Config.GimbalArrowKeysEnabled -ne $enabled) { throw 'The change of the second window is not in the file.' }
+        }
+        if ((Notices) -ne 1) { throw 'The operator does not know that this window uses old profiles.' }
+        # A copy, for example the draft of Settings, belongs to the same window.
+        foreach ($rate in @(31, 32)) {
+            $draft = $second.Clone(); $draft.Selected.Config.JoystickGimbalMaxRateDegSec = $rate; $draft.Save()
+        }
+        if ((Load-Profiles).Selected.Config.JoystickGimbalMaxRateDegSec -ne 32) { throw 'A second draft of one window was lost.' }
+    } finally { $shared.SetValue($null, $previous, $null); $service.Dispose() }
+}
+
+function Assert-SaveRefused($Profiles, [string]$Expected) {
+    $before = [IO.File]::ReadAllText($primary)
+    $message = Get-SaveError $Profiles
+    if ([IO.File]::ReadAllText($primary) -cne $before) { throw ('The save changed the file. ' + $message) }
+    if (-not $message.Contains($Expected)) { throw ('The save gave a different error: ' + $message) }
+}
+
+function Test-SameSettingTwice {
+    $first = Load-Profiles; $second = Load-Profiles
+    $first.Selected.Config.ActuatorDefinitions[0]['channel'] = [Newtonsoft.Json.Linq.JValue]::new(3)
+    $first.Save()
+    $second.Selected.Config.ActuatorDefinitions[0]['channel'] = [Newtonsoft.Json.Linq.JValue]::new(4)
+    Assert-SaveRefused $second 'Both windows changed ActuatorDefinitions of "Profile Alpha"'
+}
+
+# The first window removes the aircraft that the second window changes.
+function Test-RemovedAircraft {
+    $first = Load-Profiles; $second = Load-Profiles
+    $first.SelectedId = $added.Id; $first.RemoveSelected(); $first.Save()
+    $second.Aircraft[1].Config.AudioAlerts = -not $second.Aircraft[1].Config.AudioAlerts
+    Assert-SaveRefused $second 'Both windows changed the settings of "Profile Beta"'
+}
+
+function Test-DamagedFileAtSave {
+    $profiles = Load-Profiles
+    [IO.File]::WriteAllText($primary, '{')
+    Assert-SaveRefused $profiles 'profiles.json'
+}
+
+# Windows refuses the save. The operator gets the cause, without the folder.
+function Test-RefusedSaveCause {
+    $profiles = Load-Profiles
+    $held = [IO.File]::Open($primary, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $message = ''
+    try { $profiles.Save() } catch { $message = $_.Exception.InnerException.Message } finally { $held.Dispose() }
+    if (-not $message.StartsWith('Configuration was not saved. ') -or $message.Length -lt 40 -or $message.Contains($directory)) {
+        throw ('A refused save does not give its cause: ' + $message)
+    }
 }
 
 function Invoke-AircraftProfileUiTests {

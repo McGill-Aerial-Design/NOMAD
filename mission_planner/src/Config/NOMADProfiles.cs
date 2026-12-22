@@ -16,7 +16,7 @@ namespace NOMAD.MissionPlanner
         [JsonIgnore] public string Name => Config?.AircraftName ?? "";
     }
 
-    public sealed class NOMADProfiles
+    public sealed partial class NOMADProfiles
     {
         private static readonly string DirectoryPath = NOMADStorage.PluginsDirectory;
         private string _path = Path.Combine(DirectoryPath, "nomad_aircraft_profiles.json");
@@ -49,24 +49,25 @@ namespace NOMAD.MissionPlanner
             NOMADProfiles profiles;
             if (File.Exists(primary))
             {
-                profiles = Deserialize(File.ReadAllText(primary));
+                profiles = ReadFile(primary);
             }
             else if (File.Exists(backup))
             {
-                profiles = Deserialize(File.ReadAllText(backup));
+                profiles = ReadFile(backup);
             }
             else
             {
                 profiles = new NOMADProfiles(new NOMADConfig());
             }
             profiles._path = primary;
+            profiles._stored.Content = profiles.Document();
             return profiles;
         }
 
         public NOMADProfiles Clone()
         {
             var clone = Deserialize(JsonConvert.SerializeObject(this));
-            clone._path = _path;
+            clone._path = _path; clone._stored = _stored;
             return clone;
         }
 
@@ -117,7 +118,7 @@ namespace NOMAD.MissionPlanner
                 {
                     throw new JsonSerializationException("Profile names must be nonempty, trimmed and unique.");
                 }
-                profile.Config.Validate();
+                CheckAircraft(profile.Name, profile.Config.Validate);
             }
             if (!ids.Contains(SelectedId))
             {
@@ -145,7 +146,8 @@ namespace NOMAD.MissionPlanner
                 {
                     throw new JsonSerializationException("An aircraft profile requires an ID and config object.");
                 }
-                NOMADConfig.ValidateInputDocument(config);
+                CheckAircraft(config[nameof(NOMADConfig.AircraftName)]?.ToString(),
+                    () => NOMADConfig.ValidateInputDocument(config));
             }
             var profiles = document.ToObject<NOMADProfiles>(JsonSerializer.Create(new JsonSerializerSettings
             {
@@ -158,6 +160,25 @@ namespace NOMAD.MissionPlanner
             profiles.Validate();
             return profiles;
         }
+
+        // The operator must know which aircraft to correct. A notification shows the innermost error, so there is none.
+        private static void CheckAircraft(string name, Action check)
+        {
+            try { check(); }
+            catch (Exception error) when (IsInvalid(error))
+            { throw new JsonSerializationException("Aircraft \"" + name + "\": " + error.Message); }
+        }
+
+        private static NOMADProfiles ReadFile(string path)
+        {
+            try { return Deserialize(File.ReadAllText(path)); }
+            catch (Exception error) when (IsInvalid(error))
+            { throw new JsonSerializationException("NOMAD cannot use " + Path.GetFileName(path) + ". " + error.Message); }
+        }
+
+        // The checks of the links, the lens and the numbers have their own error types.
+        private static bool IsInvalid(Exception error) => error is JsonException || error is FormatException ||
+            error is InvalidDataException || error is ArgumentException || error is InvalidOperationException;
 
         internal bool CheckForConnection(NOMADProfiles active, bool connectionOpen)
         {
@@ -177,12 +198,6 @@ namespace NOMAD.MissionPlanner
             bool connectionChanged = CheckForConnection(active, connectionOpen);
             Save();
             return connectionChanged;
-        }
-
-        public void Save()
-        {
-            Validate();
-            NOMADConfig.WriteAtomically(_path, JsonConvert.SerializeObject(this, Formatting.Indented));
         }
     }
 }
