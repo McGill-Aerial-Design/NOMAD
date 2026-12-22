@@ -355,25 +355,26 @@ try {
         $screenCopy.JoystickGimbalVerticalAxis -ne 'None' -or !$screenCopy.JoystickGimbalHorizontalInverted) {
         throw 'Screen-axis export/load/clone lost its mapping or inversion.'
     }
-    $input = '{"Id":"one","Name":"Control","Device":"test","Source":"Button","Action":"a:activate","Enabled":true,"Button":0}'
+    # Do not name this $input: powershell.exe -File then reads standard input to its end before it exits.
+    $binding = '{"Id":"one","Name":"Control","Device":"test","Source":"Button","Action":"a:activate","Enabled":true,"Button":0}'
     foreach ($button in @(0, 127)) {
-        $mapped = Load-Config ('{"Inputs":[' + $input.Replace('"Button":0', '"Button":' + $button) + ']}')
+        $mapped = Load-Config ('{"Inputs":[' + $binding.Replace('"Button":0', '"Button":' + $button) + ']}')
         if ($mapped.Inputs[0]['Button'].Value -ne $button) { throw 'HID button boundary was changed.' }
     }
-    foreach ($invalid in @($input.Replace('"Button":0', '"Button":128'),
-        $input.Replace('"Button":0', '"Button":0.5'), $input.Replace('"Enabled":true', '"Enabled":"true"'),
-        $input.Replace('"Source":"Button"', '"Source":"POV"'), $input.Replace('"Action":"a:activate"', '"Action":"a:arm"'),
-        $input.Replace('"Button":0', '"button":0'), $input.Replace('"Button":0', '"Deadzone":0.51'),
-        $input.Replace('"Action":"a:activate"', '"Action":"gimbal:pitch"'))) {
+    foreach ($invalid in @($binding.Replace('"Button":0', '"Button":128'),
+        $binding.Replace('"Button":0', '"Button":0.5'), $binding.Replace('"Enabled":true', '"Enabled":"true"'),
+        $binding.Replace('"Source":"Button"', '"Source":"POV"'), $binding.Replace('"Action":"a:activate"', '"Action":"a:arm"'),
+        $binding.Replace('"Button":0', '"button":0'), $binding.Replace('"Button":0', '"Deadzone":0.51'),
+        $binding.Replace('"Action":"a:activate"', '"Action":"gimbal:pitch"'))) {
         $rejected = $false
         try { Load-Config ('{"Inputs":[' + $invalid + ']}') | Out-Null } catch { $rejected = $true }
         if (!$rejected) { throw 'Invalid nested input was accepted.' }
     }
-    Assert-ThrowsMessage ('{"Inputs":[' + $input + ',' + $input.Replace('"Id":"one"','"Id":"two"') + ']}') 'unique physical'
-    Assert-ThrowsMessage ('{"Inputs":[' + $input + ',' + $input + ']}') 'identities'
+    Assert-ThrowsMessage ('{"Inputs":[' + $binding + ',' + $binding.Replace('"Id":"one"','"Id":"two"') + ']}') 'unique physical'
+    Assert-ThrowsMessage ('{"Inputs":[' + $binding + ',' + $binding + ']}') 'identities'
     Assert-ThrowsMessage '{"Inputs":null}' 'array'
     Assert-ThrowsMessage '{"Inputs":{}}' 'array'
-    $optional = Load-Config ('{"Inputs":[' + $input.Replace('"Source":"Button"', '"Source":"ButtonPair"') + ']}')
+    $optional = Load-Config ('{"Inputs":[' + $binding.Replace('"Source":"Button"', '"Source":"ButtonPair"') + ']}')
     if ($optional.Inputs.Count -ne 1) { throw 'Single mapped switch endpoint was rejected.' }
     Assert-ThrowsMessage '{"RouterLocalPort":14611,"RouterLocalPort":14612}' 'already exists'
     foreach ($json in @('{"RouterLinks":null}', '{"RouterLinks":[{"Id":"x","Port":1.5}]}',
@@ -390,7 +391,7 @@ try {
     if ($routerCopy.RouterLinks.Count -ne 2 -or $routerCopy.RouterPreferredLink -ne 'elrs') { throw 'Router profile roundtrip lost links.' }
     # Exercise real settings controls without opening a window or saving host configuration.
     $formType = $plugin.GetType('NOMAD.MissionPlanner.NOMADSettingsForm', $true)
-    $config.Inputs = [Newtonsoft.Json.Linq.JArray]::Parse('[' + $input.Replace('"Device":"test"', '"Device":"selected-unplugged-usb-hid"') + ']')
+    $config.Inputs = [Newtonsoft.Json.Linq.JArray]::Parse('[' + $binding.Replace('"Device":"test"', '"Device":"selected-unplugged-usb-hid"') + ']')
     $formArguments = New-Object object[] 1
     $formArguments[0] = $config
     $profilesType = $plugin.GetType('NOMAD.MissionPlanner.NOMADProfiles', $true)
