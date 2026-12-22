@@ -12,6 +12,14 @@ using System.Threading;
 
 namespace NOMAD.MissionPlanner
 {
+    // Each worker operation has a time budget, and the watchdog stops the worker when an operation is over it.
+    // Touch starts the budget of the operation on this thread again.
+    internal static class NativeProgress
+    {
+        [ThreadStatic] internal static Action Current;
+        internal static void Touch() { Current?.Invoke(); }
+    }
+
     internal static class VisionRuntime
     {
         // ONNX Runtime 1.24.4 DirectML build: its CPU provider runs the detector; DirectML serves the opt-in GPU tracker.
@@ -60,14 +68,26 @@ namespace NOMAD.MissionPlanner
                 // The cleanup of another version can remove the folder just before the hold.
                 Directory.CreateDirectory(path);
                 var hold = MediaWorkerFolders.Hold(path, out var failure);
-                if (hold != null) { Holds[name] = hold; return; }
-                if (!Directory.Exists(path)) { throw failure; }
-                NotHeld[name] = failure.HResult & 0xFFFF;
-                HoldWarning = "Another NOMAD version can remove these vision folders, because they are not held: " +
+                if (hold == null && !Directory.Exists(path)) { throw failure; }
+                if (hold != null) { Holds[name] = hold; NotHeld.Remove(name); }
+                else { NotHeld[name] = failure.HResult & 0xFFFF; }
+                HoldWarning = NotHeld.Count == 0 ? null :
+                    "Another NOMAD version can remove these vision folders, because they are not held: " +
                     string.Join(", ", NotHeld.Select(folder => folder.Key + " (Windows error " + folder.Value + ")"));
             });
             return path;
         }
+
+        // One load runs at a time, so a load can wait here for all files of another load. A cancel ends the wait: the
+        // worker stops when a cancel takes more than 2 s. The wait has no limit and does not use the time of the
+        // operation: after an update, the files of the other load can take longer than each limit on a slow disk.
+        internal static IDisposable EnterGate(CancellationToken token)
+        {
+            while (!Monitor.TryEnter(Gate, 50)) { token.ThrowIfCancellationRequested(); NativeProgress.Touch(); }
+            return new GateHold();
+        }
+
+        private sealed class GateHold : IDisposable { public void Dispose() { Monitor.Exit(Gate); } }
 
         // The file steps of one load. The cleanup of another version or an antivirus can have a file open for a moment, so
         // a step tries again. All steps together wait 2 s, because a first selection has 5 s for its load. A cancel ends
@@ -104,7 +124,7 @@ namespace NOMAD.MissionPlanner
         {
             var tries = new FileTries(token);
             EnsureLoaded(tries);
-            lock (Gate)
+            using (EnterGate(tries.Token))
             {
                 string cache = CacheFolder(CpuTemplateFolder, tries);
                 Extract(cache, "ViTTrack-LICENSE.txt", "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", tries);
@@ -126,7 +146,7 @@ namespace NOMAD.MissionPlanner
         {
             var tries = new FileTries(token);
             EnsureLoaded(tries);
-            lock (Gate)
+            using (EnterGate(tries.Token))
             {
                 string cache = CacheFolder(folder, tries);
                 Extract(cache, notice, noticeHash, tries);
@@ -140,7 +160,7 @@ namespace NOMAD.MissionPlanner
 
         private static void EnsureLoaded(FileTries tries)
         {
-            lock (Gate)
+            using (EnterGate(tries.Token))
             {
                 tries.Token.ThrowIfCancellationRequested();
                 if (_managed != null && _native != IntPtr.Zero) { return; }
@@ -181,7 +201,7 @@ namespace NOMAD.MissionPlanner
         {
             var tries = new FileTries(token);
             EnsureLoaded(tries);
-            lock (Gate)
+            using (EnterGate(tries.Token))
             {
                 token.ThrowIfCancellationRequested();
                 if (_directMl != IntPtr.Zero) { return; }
@@ -199,7 +219,7 @@ namespace NOMAD.MissionPlanner
         internal static string EnsureTrackerModel(CancellationToken token)
         {
             var tries = new FileTries(token);
-            lock (Gate)
+            using (EnterGate(tries.Token))
             {
                 string cache = CacheFolder(TrackerFolder, tries);
                 foreach (var file in EfficientTamCore.Hashes) { Extract(cache, file.Key, file.Value, tries); }
@@ -213,7 +233,7 @@ namespace NOMAD.MissionPlanner
         {
             const string managedHash = "7e591871b2eaaa045c22b7d720bde3adceab2e19d64047135ad39ade03f8c045";
             var tries = new FileTries(token);
-            lock (Gate)
+            using (EnterGate(tries.Token))
             {
                 token.ThrowIfCancellationRequested();
                 if (_openCvManaged != null && _openCvNative != IntPtr.Zero) { return; }

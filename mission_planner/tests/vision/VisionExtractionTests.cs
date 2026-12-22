@@ -27,6 +27,7 @@ internal static class VisionExtractionTests
             RuntimeFileOfAnotherProcessIsAccepted(NewDirectory(root, "runtime"));
             BlockedWritesAreReported(NewDirectory(root, "blocked"));
             BlockedWritesShareOneLimit(NewDirectory(root, "limit"));
+            ALoadWaitsForAnotherLoad();
         }
         finally { Directory.Delete(root, true); }
         Console.WriteLine("PASS: vision file extraction.");
@@ -146,6 +147,10 @@ internal static class VisionExtractionTests
             Check(folders.Length == 2 && text.StartsWith("loaded") && folders.All(folder => text.Split(new[]
                 { Path.GetFileName(folder) + " (Windows error 5)" }, StringSplitOptions.None).Length == 2),
                 "Vision without write access must load and name each folder that is not held one time: " + text);
+            // The runtime is loaded one time only, so the second load of the template holds only the template folder.
+            text = LoadInChild(data, "template-allowed");
+            Check(text.StartsWith("loaded") && text.Contains("onnxruntime-") && !text.Contains("vittrack-"),
+                "A folder that is held later must not stay in the warning: " + text);
         }
         finally { foreach (string folder in folders) { DenyNewFiles(folder, false); } }
     }
@@ -181,22 +186,76 @@ internal static class VisionExtractionTests
         Directory.SetAccessControl(folder, access);
     }
 
-    // Two files of one load are blocked, for 1.2 s and 1.4 s. One load waits 2 s in all, so the second one stops it.
+    // Two files of one load are blocked, each for 1.4 s from its first refused try. One load waits 2 s in all, so the
+    // second one stops it.
     private static void BlockedWritesShareOneLimit(string data)
     {
         string folder = Path.Combine(data, "vision", VisionRuntime.Folders.Single(name => name.StartsWith("efficienttam-")));
         string notice = Path.Combine(folder, "EfficientTAM-LICENSE.txt"); // The last file of the load.
         Directory.CreateDirectory(Path.GetDirectoryName(folder));
         File.WriteAllText(folder, "blocked");
-        string text = LoadInChild(data, "tracker", () =>
+        string model = Path.Combine(folder, EfficientTamCore.Hashes.Keys.First()), text;
+        using (var refused = RefusedTry(data))
         {
-            Thread.Sleep(1200);
-            File.Delete(folder); Directory.CreateDirectory(notice);
-            SpinWait.SpinUntil(() => EfficientTamCore.Hashes.Keys.All(name => File.Exists(Path.Combine(folder, name))), 30000);
-            Thread.Sleep(1400);
-            Directory.Delete(notice);
+            text = LoadInChild(data, "tracker", () =>
+            {
+                Check(refused.WaitOne(30000), "The folder was not refused");
+                Thread.Sleep(1400);
+                File.Delete(folder); Directory.CreateDirectory(notice);
+                Check(SpinWait.SpinUntil(() => File.Exists(model), 30000), "The load did not go on after the first block");
+                refused.Reset();
+                Check(refused.WaitOne(30000), "The last file was not refused");
+                Thread.Sleep(1400);
+                Directory.Delete(notice);
+            });
+        }
+        Check(text.StartsWith("NOMAD vision file EfficientTAM-LICENSE.txt could not be written"),
+            "Two blocked files of one load waited longer than one limit: " + text);
+    }
+
+    // The child sets this event at each refused try.
+    private static EventWaitHandle RefusedTry(string data) => new EventWaitHandle(false, EventResetMode.ManualReset,
+        "NOMAD-refused-" + Path.GetFileName(Path.GetDirectoryName(data)));
+
+    // The operator can stop a load that waits for another load. Without a cancel, it waits as long as the other one.
+    private static void ALoadWaitsForAnotherLoad()
+    {
+        foreach (var load in new Action<CancellationToken>[] { VisionRuntime.EnsureLoaded,
+            VisionRuntime.EnsureOpenCvLoaded, VisionRuntime.EnsureDirectMlLoaded,
+            token => VisionRuntime.EnsureTrackerModel(token), token => VisionRuntime.EnsureDepthModel(token),
+            token => VisionRuntime.EnsureAirframeModel(token), token => VisionRuntime.EnsureCpuTemplateModel(token) })
+        {
+            using (var cancel = new CancellationTokenSource())
+            {
+                Exception failure = null;
+                var second = new Thread(() => { try { load(cancel.Token); } catch (Exception error) { failure = error; } });
+                bool waited, ended;
+                using (VisionRuntime.EnterGate(CancellationToken.None))
+                {
+                    second.Start();
+                    waited = !second.Join(300);
+                    cancel.Cancel();
+                    ended = second.Join(500);
+                }
+                second.Join();
+                Check(waited && ended && failure is OperationCanceledException, "A cancel did not stop a load that waits " +
+                    "for another load: waited " + waited + ", ended " + ended + ", " + failure);
+            }
+        }
+        // The other load is longer than the 2 s limit for refused files.
+        Exception late = null;
+        string folder = null;
+        int touches = 0;
+        var patient = new Thread(() =>
+        {
+            NativeProgress.Current = () => touches++;
+            try { folder = VisionRuntime.EnsureTrackerModel(CancellationToken.None); }
+            catch (Exception error) { late = error; }
         });
-        Check(text.Contains("could not be written"), "Two blocked files of one load waited longer than one limit: " + text);
+        using (VisionRuntime.EnterGate(CancellationToken.None)) { patient.Start(); Thread.Sleep(3000); }
+        Check(patient.Join(60000) && late == null && Directory.GetFiles(folder, "*.onnx").Length == 4,
+            "A load did not wait for the end of a long load: " + late);
+        Check(touches > 10, "The watchdog would stop the worker during the wait: " + touches);
     }
 
     // The native runtime loads one time in a process, so each load needs its own.
@@ -223,13 +282,20 @@ internal static class VisionExtractionTests
     {
         try
         {
-            if (load == "tracker") { VisionRuntime.EnsureTrackerModel(CancellationToken.None); }
+            if (load == "tracker")
+            {
+                var refused = RefusedTry(Environment.GetEnvironmentVariable("NOMAD_VISION_TEST_DATA"));
+                AppDomain.CurrentDomain.FirstChanceException += (sender, thrown) =>
+                { if (MediaWorkerFolders.IsFileError(thrown.Exception)) { refused.Set(); } };
+                VisionRuntime.EnsureTrackerModel(CancellationToken.None);
+            }
             else if (load == "canceled")
             { using (var cancel = new CancellationTokenSource(300)) { VisionRuntime.EnsureLoaded(cancel.Token); } }
             else if (load == "runtime") { VisionRuntime.EnsureLoaded(CancellationToken.None); }
             else
             {
-                VisionRuntime.EnsureCpuTemplateModel(CancellationToken.None);
+                string model = VisionRuntime.EnsureCpuTemplateModel(CancellationToken.None);
+                if (load == "template-allowed") { DenyNewFiles(Path.GetDirectoryName(model), false); }
                 VisionRuntime.EnsureCpuTemplateModel(CancellationToken.None);
             }
             Console.WriteLine("loaded " + VisionRuntime.HoldWarning);

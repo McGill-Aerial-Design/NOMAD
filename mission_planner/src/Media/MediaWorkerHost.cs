@@ -296,7 +296,8 @@ namespace NOMAD.MissionPlanner
                         var reply = Control.Call(new MediaMessage { Operation = "ping" }, CancellationToken.None);
                         _lastPing = reply.Text;
                         // The worker has no log.
-                        if (reply.Warning != warning) { warning = reply.Warning; Log.Warn(warning); }
+                        if (reply.Warning != null && reply.Warning != warning) { Log.Warn(reply.Warning); }
+                        warning = reply.Warning;
                         Thread.Sleep(250);
                     }
                 }

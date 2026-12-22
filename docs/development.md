@@ -44,6 +44,7 @@ The installed plugin extracts verified assets and performs no downloads. `Vision
 first needs it, and checks the unpacked bytes against the pinned SHA-256. The file gets its final name only after this
 check. If an extraction stops, the next start extracts the file again. A cached file with a wrong hash is replaced, so
 the extraction does not force the bytes to the disk. If a vision file cannot be written, the operator sees its name.
+One load of vision files runs at a time. A load that waits for another load has no time limit, but a cancel stops it.
 Each plugin version extracts the worker to its own folder in `media`, in the Mission Planner data folder. The folder
 name is the hash of the bundle. The worker extracts each set of vision files to its own folder in `vision`. This
 folder name ends with the hash of one file of the set. When only another file changes, the folder stays the same.

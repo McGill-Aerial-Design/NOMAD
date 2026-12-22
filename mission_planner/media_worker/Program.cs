@@ -17,12 +17,6 @@ namespace NOMAD.MissionPlanner
     internal static class NOMADStorage
     { internal static string PluginsDirectory => Path.Combine(MediaServer.CacheRoot, "plugins"); }
 
-    internal static class NativeProgress
-    {
-        [ThreadStatic] internal static Action Current;
-        internal static void Touch() { Current?.Invoke(); }
-    }
-
     internal static class MediaServer
     {
         internal static string CacheRoot;
