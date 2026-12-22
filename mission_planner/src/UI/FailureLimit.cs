@@ -40,13 +40,15 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // The type, the code and the deepest NOMAD method, and not the text: a text can contain a number that changes. The
-        // code limits the number of causes. The stack is read without file information, so this does not use the disk.
+        // The type, the code, and the deepest NOMAD method with its IL offset, which separates two throws of one method.
+        // Not the text, which can contain a number that changes. No file information, so this does not use the disk.
         private static string Cause(Exception error)
         {
-            var method = new StackTrace(error, false).GetFrames()?.Select(frame => frame.GetMethod())
-                .FirstOrDefault(item => item?.DeclaringType?.Assembly == typeof(FailureLimit).Assembly);
-            return error.GetType().FullName + " " + error.HResult + " " + method?.DeclaringType.FullName + "." + method?.Name;
+            var frame = new StackTrace(error, false).GetFrames()?
+                .FirstOrDefault(item => item.GetMethod()?.DeclaringType?.Assembly == typeof(FailureLimit).Assembly);
+            var method = frame?.GetMethod();
+            return error.GetType().FullName + " " + error.HResult + " " + method?.DeclaringType.FullName + "." + method?.Name +
+                " " + frame?.GetILOffset();
         }
 
         internal static string Times(int count) => count == 1 ? "" : " (" + count + " times)";

@@ -58,6 +58,7 @@ internal static partial class PluginUiTests
         Case("report before log", ReportBeforeLog);
         Case("two log writers", TwoLogWriters);
         Case("many causes", ManyCauses);
+        Case("two throws", TwoThrows);
         Case("wrapped cause", WrappedCause);
         Case("error text", ErrorText);
         Case("panel alerts", PanelAlerts);
@@ -187,6 +188,22 @@ internal static partial class PluginUiTests
         int entries = ReadLog(log).Split('\n').Count(line => line.Contains("One refresh failed"));
         Check(shown == causes.Length && entries == causes.Length, causes.Length + " different causes gave " + shown +
             " notifications and " + entries + " log entries.");
+    }
+
+    // Validate throws the same type and code for each bad setting, from a different line.
+    private static void TwoThrows(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        void Fail(VideoInputProfile input) => UiAsync.RunSync(owner, () => input.Validate(), "Input check");
+        int Entries() => ReadLog(log).Split('\n').Count(line => line.Contains("Input check failed"));
+        for (int i = 0; i < 20; i++) { Fail(new VideoInputProfile { Name = "Camera", LatencyMs = -1 }); }
+        Check(shown == 1 && Entries() == 1, "One throw in a loop gave " + shown + " notifications and " + Entries() + " log entries.");
+        Fail(new VideoInputProfile { Name = "Camera", ObjectTracker = "None" });
+        Check(shown == 2 && Entries() == 2 && service.Notifications[0].Message.Contains("Object tracker"),
+            "Two throws of one method gave " + shown + " notifications and " + Entries() + " log entries, not 2.");
     }
 
     private static void WrappedCause(NotificationService service, string log)
