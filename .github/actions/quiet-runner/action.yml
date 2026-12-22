@@ -1,0 +1,36 @@
+name: Quiet runner
+description: Keep the background work of a GitHub Windows machine away from the timing-sensitive gates.
+
+# This changes settings of the computer. It is only for a machine that GitHub deletes after the job.
+# Not here, because it is not necessary or not permitted:
+# - Defender exclusions: the GitHub image already excludes C: and D: and has no real-time scan.
+# - Windows Update (wuauserv) and its tasks: the image already disables them.
+# - provjobd.exe and WaAppAgent.exe: they belong to GitHub and Azure, and the job needs them.
+runs:
+  using: composite
+  steps:
+    - name: Quiet the runner
+      shell: pwsh
+      run: |
+        # Refuse each computer that GitHub does not delete. A local tool can set the variables, but not the image file.
+        if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+            $env:RUNNER_OS -ne 'Windows' -or -not (Test-Path -LiteralPath 'C:\imagedata.json')) {
+          throw 'This action changes the computer. It runs only on a Windows machine of GitHub.'
+        }
+
+        # The video gate writes 3 GB of temporary files. On C: they wait in the same queue as the pages of WPF.
+        $temp = Join-Path $env:RUNNER_TEMP 'quiet'
+        if ((Split-Path $temp -Qualifier) -eq $env:SystemDrive) {
+          # GitHub removed drive D: once, in July 2025. The gates then still run, but the machine is not quiet.
+          '::warning::The runner has no second drive. The temporary files stay on the slow system drive.'
+        } else {
+          New-Item -ItemType Directory -Force $temp | Out-Null
+          # .NET reads TMP before TEMP, so both must change.
+          "TMP=$temp", "TEMP=$temp" >> $env:GITHUB_ENV
+        }
+
+        # Windows Modules Installer starts TiWorker.exe some minutes after the boot, in the middle of the gates.
+        # Do not stop one that runs now: a cut installation can damage Windows.
+        try { Set-Service TrustedInstaller -StartupType Disabled -ErrorAction Stop }
+        catch { "::warning::Windows Modules Installer can still start during the gates: $_" }
+        "TEMP: $temp; TiWorker runs now: $([bool](Get-Process TiWorker -ErrorAction Ignore))"
