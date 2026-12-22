@@ -147,7 +147,8 @@ During the wait, the card shows "Termination waits for a payload Safe, 2 s at mo
 - If the Safe still uses the link after 2 s, NOMAD refuses the request: "Mission Planner is busy; no termination sent."
 - If a different request uses the link, NOMAD refuses the termination at once with the same text.
 
-A Safe that gets no ACK keeps the link for approximately 8 s. During the first 6 s of that time, NOMAD refuses each request.
+A Safe that gets no ACK keeps the link for approximately 8 s. NOMAD refuses each request that starts in the first 6 s.
+The last refusal can thus come 8 s after the start of the Safe. A Safe of a different payload can start this time again.
 Make the gesture again, or use the radio path.
 
 ## Build and reproduce
