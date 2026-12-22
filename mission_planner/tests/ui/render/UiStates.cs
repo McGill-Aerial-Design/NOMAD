@@ -735,7 +735,9 @@ internal static class UiStates
         theirs.VideoInputs[0].LatencyMs = 250; theirs.RouterPreferredLink = "lte";
         Aircraft("error", mine);
         Aircraft("healthy", mine, Saved(theirs, "Lower video delay after the range test"));
-        Aircraft("long", Config(true), Saved(Config(true), Long + ". " + Long));
+        // A name with other characters cannot be saved to the team.
+        var wide = Config(true); wide.AircraftName = "Long range survey QuadPlane with the spare wing (2027)";
+        Aircraft("long", wide, Saved(wide, Long + ". " + Long));
 
         RenderPluginUi.Dialog("team-repositories", "first-run", () => new TeamRepositoriesForm(new TeamSettings()));
         RenderPluginUi.Dialog("team-repositories", "healthy", () => new TeamRepositoriesForm(new TeamSettings
