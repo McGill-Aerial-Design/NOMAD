@@ -436,7 +436,7 @@ internal static partial class NativeFenceParametersTests
         private readonly object _send = new object();
         private volatile bool _stop;
         private bool _armedState;
-        private long _lastHeartbeat;
+        private long _lastHeartbeat, _sent, _received;
         private Exception _failure;
         internal IDisposable Controller;
         internal int Writes, Packets, ModeRequests, OtherCommands;
@@ -457,6 +457,7 @@ internal static partial class NativeFenceParametersTests
             _serial.client = new TcpClient("127.0.0.1", ((IPEndPoint)_listener.LocalEndpoint).Port);
             _server = _listener.AcceptTcpClient(); _server.ReceiveTimeout = 100;
             Connection.BaseStream = _serial; Connection.sysidcurrent = 201; Connection.compidcurrent = 42;
+            Connection.OnPacketReceived += (sender, packet) => Interlocked.Increment(ref _received);
             _worker = new Thread(Respond) { IsBackground = true }; _worker.Start();
             Heartbeat(false); Pump(50);
             foreach (var pair in Values) { Parameter(pair.Key, pair.Value); }
@@ -494,11 +495,16 @@ internal static partial class NativeFenceParametersTests
             { Values[pair.Key] = pair.Value; Parameter(pair.Key, pair.Value); }
             Heartbeat(false); Pump(80);
         }
+        // Runs for this time, and until Mission Planner has each packet that the aircraft sent before the call. On a busy
+        // computer, this thread can stop for longer than the time, and the page then shows the values from before a change.
         internal void Pump(int milliseconds)
         {
-            var clock = Stopwatch.StartNew();
-            while (clock.ElapsedMilliseconds < milliseconds)
+            var clock = Stopwatch.StartNew(); long sent = Interlocked.Read(ref _sent);
+            bool Waiting() => !Connection.giveComport && Interlocked.Read(ref _received) < sent;
+            while (clock.ElapsedMilliseconds < milliseconds || Waiting())
             {
+                Check(clock.ElapsedMilliseconds < milliseconds + 5000, "Mission Planner did not read the packets of the aircraft: " +
+                    $"sent={sent}, received={Interlocked.Read(ref _received)}");
                 if ((Stopwatch.GetTimestamp() - Interlocked.Read(ref _lastHeartbeat)) / (double)Stopwatch.Frequency > 1)
                 { Heartbeat(_armedState); }
                 if (!Connection.giveComport && _serial.BytesToRead > 0) { Connection.readPacket(); }
@@ -593,6 +599,7 @@ internal static partial class NativeFenceParametersTests
             {
                 byte[] bytes = _encoder.GenerateMAVLinkPacket20(id, payload, false, 201, 42, -1);
                 _server.GetStream().Write(bytes, 0, bytes.Length);
+                Interlocked.Increment(ref _sent);
             }
         }
         public void Dispose()

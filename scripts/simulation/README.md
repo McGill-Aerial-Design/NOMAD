@@ -50,7 +50,7 @@ Gazebo migration requires reviewing bindings/plugins rather than changing a vers
 
 ## Mission Planner simulation page
 
-Open **NOMAD -> Testing & Simulation**, choose this `scripts/simulation` directory,
+Open **NOMAD -> Testing & simulation**, choose this `scripts/simulation` directory,
 a prepared Linux workspace and a scenario. Read-only detection lists installed WSL
 distributions and preserves overrides; it installs nothing. Settings are saved in
 `nomad_simulation.json`, separately from aircraft profiles.
