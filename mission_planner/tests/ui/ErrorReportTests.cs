@@ -77,6 +77,8 @@ internal static partial class PluginUiTests
         Case("no HUD video input", NoHudVideoInput);
         Case("video selection failure", VideoSelectionFailure);
         Case("link failover", LinkFailover);
+        Case("ended failure", EndedFailure);
+        Case("camera off", CameraOff);
         Case("failed link window", FailedLinkWindow);
         Check(failures.Count == 0, "Error reports: " + string.Join(Environment.NewLine, failures));
     }
@@ -834,21 +836,101 @@ internal static partial class PluginUiTests
         finally { GimbalController.ApplyProfile(new NOMADConfig()); }
     }
 
-    // The router changes the link on its own thread. An old active link must not stay on the screen.
+    // A real router with two UDP links that listen. It tells only the changes that the operator must know.
     private static void LinkFailover(NotificationService service, string log)
     {
+        using var sender = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
         var plugin = new NOMADPlugin();
-        SetHidden(plugin, "_config", new NOMADConfig());
-        CallHidden(plugin, "InitializeConnectionManager");
-        using var manager = plugin.ConnectionManager;
-        var failover = (EventHandler<FailoverEventArgs>)HiddenField(manager, "FailoverOccurred");
-        void Change(string from, string to) => Check(Task.Run(() => failover(manager, new FailoverEventArgs
-        { FromLink = from, ToLink = to, Reason = "active link unavailable" })).Wait(2000), "The failover blocked the router.");
-        Change("radio", "lte"); Change("lte", "radio"); Change("radio", "lte");
-        Check(service.Notifications.Count == 1 && Shows(service, "Active link: lte", "active link unavailable"),
-            "Three failovers do not show the active link: " + string.Join(", ", service.Notifications.Select(item => item.Title)));
-        Change("lte", LinkType.None);
-        Check(service.Notifications.Count == 1 && Shows(service, "No active link"), "The loss of the last link is not shown.");
+        int radio = FreePort(), lte = FreePort();
+        var config = new NOMADConfig { RouterClientEnabled = true, RouterLocalPort = FreePort(), RouterPreferredLink = "radio" };
+        config.RouterLinks.Add(new LinkConfig { Id = "radio", Port = radio, BindAddress = "127.0.0.1" });
+        config.RouterLinks.Add(new LinkConfig { Id = "lte", Port = lte, BindAddress = "127.0.0.1" });
+        SetHidden(plugin, "_config", config);
+        var heartbeat = new MAVLink.MavlinkParse();
+        // Sends to the ports until the notification shows. A link is lost after 3 s without data.
+        void Expect(string title, NotificationSeverity severity, params int[] ports)
+        {
+            Pump(() =>
+            {
+                foreach (int port in ports)
+                {
+                    byte[] packet = heartbeat.GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t());
+                    sender.Send(packet, packet.Length, "127.0.0.1", port);
+                }
+                return Shows(service, title);
+            }, 8000);
+            Check(service.Notifications.Count == 1 && service.Notifications[0].Title == title &&
+                service.Notifications[0].Severity == severity, "The router must show '" + title + "' as " + severity + ", but shows: " +
+                string.Join(", ", service.Notifications.Select(item => item.Severity + " " + item.Title)));
+        }
+        try
+        {
+            CallHidden(plugin, "InitializeConnectionManager");
+            Pump(() => plugin.ConnectionManager.ActiveLink == LinkType.None);
+            Pump(() => ReadLog(log).Contains("Link failover radio"));
+            Check(ReadLog(log).Contains("Link failover radio") && service.Notifications.Count == 0,
+                "A router start without an aircraft gave a warning, or the fixture did not lose its first link.");
+            Expect("Link connected: radio", NotificationSeverity.Info, radio);
+            Pump(() => { Expect("Link connected: radio", NotificationSeverity.Info, radio, lte); return false; }, 500);
+            Expect("radio unavailable. Active link: lte", NotificationSeverity.Warning, lte);
+            Expect("No active link", NotificationSeverity.Warning);
+            Expect("Link connected: lte", NotificationSeverity.Info, lte);
+            Check(plugin.ConnectionManager.SwitchToLink("radio"), "The fixture could not select a link.");
+            Expect("Active link: radio", NotificationSeverity.Info);
+            CallHidden(plugin, "ApplyRouterClientSettings", true);
+            Check(service.Notifications.Count == 0, "The notice of the old router stayed after a restart.");
+        }
+        finally { plugin.ConnectionManager?.Dispose(); NOMADMainScreen.SetStaticConfig(null); }
+    }
+
+    private static int FreePort()
+    {
+        using var probe = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        return ((System.Net.IPEndPoint)probe.Client.LocalEndPoint).Port;
+    }
+
+    // A warning that ended must not stay on the screen.
+    private static void EndedFailure(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        NotificationToast.Attach(service, owner);
+        try
+        {
+            service.ShowFailure("Link", "No active link", "radio unavailable");
+            Check(open.Count == 1, "The fixture has no toast.");
+            service.ShowFailure("Link", "Link connected: radio", "", NotificationSeverity.Info);
+            Check(open.Count == 0, "The toast of a failure that ended stayed open.");
+        }
+        finally { NotificationToast.Detach(); }
+    }
+
+    // The camera fails on its own thread, after Start returned.
+    private static void CameraOff(NotificationService service, string log)
+    {
+        using var hud = new PictureBox();
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        var plugin = new NOMADPlugin();
+        using var tools = new ToolStripMenuItem("Tools");
+        CallHidden(plugin, "AddHudVideoItem", tools);
+        string Item() { CallHidden(tools, "OnDropDownShow", EventArgs.Empty); return tools.DropDownItems[0].Text; }
+        for (int i = 0; i < 3; i++)
+        {
+            using var release = new ManualResetEventSlim();
+            using var video = new HudVideoPlayer(hud, frame => { }, () => null,
+                () => { release.Wait(5000); throw new IOException("Camera is off"); });
+            SetHidden(plugin, "_hudVideo", video);
+            video.Start("fixture");
+            Check(video.IsActive && Item() == "Stop HUD Video", "The menu does not show that the HUD video runs.");
+            release.Set();
+            Pump(() => !video.IsActive);
+            Check(!video.IsActive && Item() == "Start HUD Video", "The menu does not show that the HUD video stopped.");
+        }
+        Check(Shows(service, "HUD video failed", "Camera is off"), "A camera that is off gave no notification.");
+        Check(shown == 1, "A camera that fails three times in a short time gave " + shown + " notifications, not 1.");
     }
 
     private static void FailedLinkWindow(NotificationService service, string log)

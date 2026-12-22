@@ -11,6 +11,7 @@
 
 using System;
 using System.Drawing;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using MissionPlanner;
@@ -50,6 +51,7 @@ namespace NOMAD.MissionPlanner
                     _connectionManager.Dispose();
                     _connectionManager = null;
                     Log.Info("Plugin router stopped");
+                    NotificationService.Shared?.RemoveFailure(LinkNotice);
                 }
                 return;
             }
@@ -62,6 +64,8 @@ namespace NOMAD.MissionPlanner
             }
 
             _connectionManager.UpdateConfig(BuildLinkConfig());
+            // The old router stopped, so its last change is not true for the new links.
+            NotificationService.Shared?.RemoveFailure(LinkNotice);
             _connectionManager.StartMonitoring();
             Log.Info("Plugin router restarted");
         }
@@ -209,6 +213,8 @@ namespace NOMAD.MissionPlanner
             };
         }
 
+        private const string LinkNotice = "Link failover";
+
         // For the plugin start: NOMAD continues without the router.
         private void InitializeConnectionManager() =>
             Guard.Try("Link router", StartConnectionManager, Guard.Notify);
@@ -229,10 +235,25 @@ namespace NOMAD.MissionPlanner
         private static void OnLinkFailover(object sender, FailoverEventArgs change)
         {
             Log.Info($"Link failover {change.FromLink} → {change.ToLink}: {change.Reason}");
-            string title = change.ToLink == LinkType.None ? "No active link" : "Active link: " + change.ToLink;
             // The log has the change already, and the Links page shows it.
-            Guard.Try("Link failover notice", () =>
-                NotificationService.Shared?.ShowFailure("Link failover", title, change.Reason), Guard.LogOnly);
+            Guard.Try("Link failover notice", () => ShowLinkChange((MAVLinkConnectionManager)sender, change), Guard.LogOnly);
+        }
+
+        // The router starts with a link that can be closed or silent. Its loss is not a warning before a link had data.
+        private static void ShowLinkChange(MAVLinkConnectionManager manager, FailoverEventArgs change)
+        {
+            var used = manager.LinkStatistics.Where(link => link.PacketsReceived + link.PacketsDuplicate > 0)
+                .Select(link => link.Type).ToList();
+            bool lost = change.Reason == GroundLinkRouter.LinkLost;
+            if (lost && used.Count == 0) { return; }
+            void Show(string title, string message, NotificationSeverity severity) =>
+                NotificationService.Shared?.ShowFailure(LinkNotice, title, message, severity);
+            if (change.ToLink == LinkType.None)
+            { Show("No active link", change.FromLink + " unavailable", NotificationSeverity.Warning); }
+            else if (lost && used.Contains(change.FromLink))
+            { Show($"{change.FromLink} unavailable. Active link: {change.ToLink}", change.Reason, NotificationSeverity.Warning); }
+            else if (lost) { Show("Link connected: " + change.ToLink, "", NotificationSeverity.Info); }
+            else { Show("Active link: " + change.ToLink, change.Reason, NotificationSeverity.Info); }
         }
 
         /// <summary>

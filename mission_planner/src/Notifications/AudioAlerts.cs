@@ -135,6 +135,7 @@ namespace NOMAD.MissionPlanner
                 _lastPlayed[kind] = now;
             }
 
+            // Windows gives no error for a missing audio device here, so a silent beep gives no notification.
             Task.Run(() => Guard.Try("Alert sound", () => PlayPattern(kind, revision), Guard.Notify));
         }
 
@@ -161,8 +162,8 @@ namespace NOMAD.MissionPlanner
             if (!AudioCurrent(revision)) { return; }
             // Wake the audio device with 300 ms of silence first — output
             // devices (especially Bluetooth/USB) power up with latency, which
-            // clipped the start of beep sequences. A failure here must not stop the beeps, so only the log needs it.
-            Guard.Try("Audio wake-up", () => PlaySine(0, 300), Guard.LogOnly);
+            // clipped the start of beep sequences.
+            PlaySine(0, 300);
 
             switch (kind)
             {

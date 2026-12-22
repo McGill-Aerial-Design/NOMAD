@@ -255,7 +255,7 @@ namespace NOMAD.MissionPlanner
             }
             if (!Usable(current, now))
             {
-                SetActiveLink(best?.Config.Id ?? LinkType.None, "active link unavailable");
+                SetActiveLink(best?.Config.Id ?? LinkType.None, LinkLost);
                 return;
             }
             if (best == null || best == current || !_cfg.AutoReconnectPreferred)

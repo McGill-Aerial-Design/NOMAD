@@ -6,14 +6,17 @@ namespace NOMAD.MissionPlanner
     {
         private System.Windows.Forms.ToolStripMenuItem _hudVideoMenuItem;
 
-        private void OnHudVideoMenuClicked(object sender, System.EventArgs e)
+        // The video can start and stop without this menu, so the item gets its text each time the menu opens.
+        private void AddHudVideoItem(System.Windows.Forms.ToolStripMenuItem tools)
         {
-            ToggleHudVideo();
-            if (_hudVideoMenuItem != null)
-            {
-                _hudVideoMenuItem.Text = _hudVideoStarted ? "Stop HUD Video" : "Start HUD Video";
-            }
+            var item = new System.Windows.Forms.ToolStripMenuItem("Start HUD Video");
+            item.Click += OnHudVideoMenuClicked;
+            tools.DropDownItems.Add(item);
+            tools.DropDownOpening += (sender, args) => item.Text = _hudVideoStarted ? "Stop HUD Video" : "Start HUD Video";
+            _hudVideoMenuItem = item;
         }
+
+        private void OnHudVideoMenuClicked(object sender, System.EventArgs e) => ToggleHudVideo();
 
         private void ShutdownVideo(bool final = false)
         {

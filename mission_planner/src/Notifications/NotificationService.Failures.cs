@@ -16,12 +16,14 @@ namespace NOMAD.MissionPlanner
             { ShowFailure(work, work + " failed" + FailureLimit.Times(count), error.GetBaseException().Message); }
         }
 
-        // Has no limit of its own: the caller decides when to show the failure again.
-        internal void ShowFailure(string work, string title, string message)
+        // Has no limit of its own: the caller decides when to show the failure again. With Info, the row says that the
+        // failure ended, and the toast of the failure closes.
+        internal void ShowFailure(string work, string title, string message,
+            NotificationSeverity severity = NotificationSeverity.Warning)
         {
             var notification = new Notification
             {
-                Severity = NotificationSeverity.Warning, Category = NotificationCategory.System,
+                Severity = severity, Category = NotificationCategory.System,
                 Title = title, Message = message, FailedWork = work,
             };
             lock (_lock)
@@ -30,6 +32,12 @@ namespace NOMAD.MissionPlanner
                 AddRow(notification);
             }
             NotificationAdded?.Invoke(this, new NotificationEventArgs { Notification = notification });
+        }
+
+        internal void RemoveFailure(string work)
+        {
+            lock (_lock) { _notifications.RemoveAll(item => item.FailedWork == work); }
+            NotificationsCleared?.Invoke(this, EventArgs.Empty);
         }
 
         // Call this with _lock. A full list loses its oldest failure first, then its oldest alert.

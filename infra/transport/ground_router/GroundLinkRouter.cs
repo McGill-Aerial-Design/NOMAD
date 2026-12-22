@@ -270,6 +270,9 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        // The reason of a change that no operator and no better link caused.
+        internal const string LinkLost = "active link unavailable";
+
         private void SetActiveLink(string id, string reason)
         {
             if (id == ActiveLink)
