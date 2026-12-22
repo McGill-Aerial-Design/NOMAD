@@ -96,7 +96,9 @@ internal static partial class TeamTests
         Git(seed, "init", "--quiet", "--initial-branch=main");
         Git(seed, "config", "user.name", "Seed"); Git(seed, "config", "user.email", "seed@example.invalid");
         File.WriteAllText(Path.Combine(seed, "README.md"), "Team\n");
-        Git(seed, "add", "README.md"); Git(seed, "commit", "--quiet", "-m", "Seed");
+        // A team can ignore the types of files that NOMAD sends.
+        File.WriteAllText(Path.Combine(seed, ".gitignore"), "*.txt\n*.zip\n*.json\n");
+        Git(seed, "add", "README.md", ".gitignore"); Git(seed, "commit", "--quiet", "-m", "Seed");
         Git(_work, "clone", "--quiet", "--bare", seed, bare);
         Git(bare, "config", "uploadpack.allowFilter", "true");
         return bare;
@@ -286,7 +288,7 @@ internal static partial class TeamTests
             if (++runs == 1) { Wait(second.PublishAsync("Second", other => Write(other, "b.txt"), CancellationToken.None)); }
             return Write(root, "a.txt");
         }, CancellationToken.None));
-        Check(sent && runs == 2 && Git(remote, "ls-tree", "--name-only", "main") == "README.md\na.txt\nb.txt", "A race lost a file after " + runs + " runs");
+        Check(sent && runs == 2 && Git(remote, "ls-tree", "--name-only", "main") == ".gitignore\nREADME.md\na.txt\nb.txt", "A race lost a file after " + runs + " runs");
         using (new FileStream(first.Folder + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         { Throws<IOException>(() => Wait(first.ReadAsync(root => 0, CancellationToken.None)), "already uses"); }
     }
@@ -301,7 +303,7 @@ internal static partial class TeamTests
         Throws<InvalidOperationException>(() => Wait(open.PublishAsync("x", root => Write(root, "x"), CancellationToken.None)), "is public");
         var gone = new TeamRepository("https://no-such-host.invalid/a/b", Path.Combine(_work, "gone"), false, false, null);
         Throws<IOException>(() => Wait(gone.PublishAsync("x", root => Write(root, "x"), CancellationToken.None)), "cannot be reached");
-        Check(Git(remote, "ls-tree", "--name-only", "main") == "README.md", "A refused repository received a file");
+        Check(Git(remote, "ls-tree", "--name-only", "main") == ".gitignore\nREADME.md", "A refused repository received a file");
     }
 
     private static void InterruptedRunRecovers()
@@ -318,7 +320,7 @@ internal static partial class TeamTests
             Directory.CreateDirectory(Path.Combine(root, directory));
             return Write(root, directory + "/two.txt");
         }, CancellationToken.None)), "The cache did not recover");
-        Check(Git(remote, "ls-tree", "-r", "--name-only", "main") == "README.md\n" + directory + "/two.txt\none.txt" &&
+        Check(Git(remote, "ls-tree", "-r", "--name-only", "main") == ".gitignore\nREADME.md\n" + directory + "/two.txt\none.txt" &&
             Git(remote, "show", "main:README.md") == "Team", "Left-over local files reached the team");
         var other = Computer(remote, "newfiles", onlyNewFiles: true);
         Check(Wait(other.ReadAsync(root => !Directory.Exists(Path.Combine(root, "flights")), CancellationToken.None)), "A log computer got the files of others");
