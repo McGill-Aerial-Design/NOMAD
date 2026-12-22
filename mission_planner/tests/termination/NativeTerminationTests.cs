@@ -484,6 +484,18 @@ internal static class NativeTerminationTests
         Console.WriteLine("PASS automatic discovery; startup, duplicate/join, stream/target/generation/boot/config retirement");
     }
 
+    private static bool CanReview(string scenario) => scenario != "Unsupported" && scenario != "Disarmed" &&
+        scenario != "Unknown" && scenario != "Stale";
+    // The first card starts WPF. On a slow PC, that takes longer than the 3.5 s in which a heartbeat is fresh.
+    private static void RefreshHeartbeat(Peer peer, string scenario)
+    {
+        if (scenario != "Stale") { peer.SendHeartbeat(0, scenario != "Disarmed"); }
+        var clock = Stopwatch.StartNew();
+        do { peer.Pump(100); }
+        while (peer.CanRequest != CanReview(scenario) && clock.ElapsedMilliseconds < 3000);
+        Require(peer.CanRequest == CanReview(scenario), "Support was wrong before the gesture: " + scenario + "; " + peer.Status);
+    }
+
     private static void WidgetReviewScenarios()
     {
         var widgetType = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.TerminationWidget", true);
@@ -498,8 +510,7 @@ internal static class NativeTerminationTests
             });
             using var shutdown = new CancellationTokenSource();
             if (scenario == "Stale") { peer.Pump(3600); }
-            Require(peer.CanRequest == (scenario != "Unsupported" && scenario != "Disarmed" &&
-                scenario != "Unknown" && scenario != "Stale"), "Automatic widget fixture support was wrong: " + scenario);
+            Require(peer.CanRequest == CanReview(scenario), "Automatic widget fixture support was wrong: " + scenario + "; " + peer.Status);
             int discoveries = peer.DiscoveryIndices.Count, reads = peer.ParameterReads;
             bool eligible = true;
             int confirmations = 0;
@@ -521,6 +532,7 @@ internal static class NativeTerminationTests
             Action<bool, bool, bool, long> update = (active, left, right, now) =>
                 sample.Invoke(widget, new object[] { active, left, right, now });
             var pending = widgetType.GetProperty("PendingReview", HiddenInstance);
+            RefreshHeartbeat(peer, scenario);
             update(true, false, false, 0);
             update(true, true, false, 10);
             update(true, true, true, 20);
