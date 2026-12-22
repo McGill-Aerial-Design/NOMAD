@@ -138,6 +138,18 @@ namespace NOMAD.MissionPlanner
 
             protected override bool ShowWithoutActivation => true;
 
+            // The TopMost property cancels ShowWithoutActivation: the toast then takes the keyboard focus.
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    const int WS_EX_TOPMOST = 0x8;
+                    var value = base.CreateParams;
+                    value.ExStyle |= WS_EX_TOPMOST;
+                    return value;
+                }
+            }
+
             public ToastForm(Notification n)
             {
                 bool critical = n.Severity == NotificationSeverity.Critical;
@@ -145,7 +157,6 @@ namespace NOMAD.MissionPlanner
                 FormBorderStyle = FormBorderStyle.None;
                 StartPosition = FormStartPosition.Manual;
                 ShowInTaskbar = false;
-                TopMost = true;
                 Size = new Size(TOAST_WIDTH, TOAST_HEIGHT);
                 var root = new System.Windows.Controls.Border
                 {

@@ -80,6 +80,7 @@ internal static class PluginUiTests
         NotificationRows();
         NotificationClockAndLayout(directory);
         ToastAttachmentLifetime();
+        ToastFocus();
         QueuedUiUpdates();
         FlightDataMenuLifetime();
         SameScreen();
@@ -285,6 +286,66 @@ internal static class PluginUiTests
                 NotificationToast.Detach();
                 Check(open.Count == 0 && toast.IsDisposed, "Detaching retained its toast or form resources");
             }
+        }
+        finally { NotificationToast.Detach(); }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetActiveWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr window, int index);
+
+    // The focus of this thread is enough for the test, so it does not take the focus of the operator.
+    private static void ToastFocus()
+    {
+        using var owner = new QuietForm { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-20000, -20000) };
+        var typing = new TextBox();
+        owner.Controls.Add(typing);
+        using var service = new NotificationService();
+        var open = (System.Collections.IList)typeof(NotificationToast)
+            .GetField("_open", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        void Alert(NotificationSeverity severity, string title) =>
+            service.AddNotification(severity, NotificationCategory.Battery, title, "Fixture");
+        void Focused(string step)
+        {
+            Application.DoEvents();
+            Check(owner.ContainsFocus && typing.Focused, step + " took the keyboard focus from Mission Planner.");
+        }
+        try
+        {
+            owner.Show();
+            typing.Focus();
+            Focused("The fixture");
+            NotificationToast.Attach(service, owner);
+            foreach (var severity in new[] { NotificationSeverity.Warning, NotificationSeverity.Critical })
+            {
+                Alert(severity, "Focus " + severity);
+                Focused("A " + severity + " toast");
+                var toast = (Form)open[0];
+                const int ExtendedStyle = -20, TopMost = 8;
+                Check((GetWindowLong(toast.Handle, ExtendedStyle) & TopMost) != 0, "A toast is not above other windows.");
+                var timer = (System.Windows.Forms.Timer)toast.GetType().GetField("_dismissTimer", Hidden).GetValue(toast);
+                timer.Interval = 1;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (open.Count > 0 && clock.ElapsedMilliseconds < 5000) { Application.DoEvents(); Thread.Sleep(5); }
+                Check(open.Count == 0, "The timer did not close the toast.");
+                Focused("The end of a " + severity + " toast");
+            }
+            for (int i = 0; i < 5; i++) { Alert(NotificationSeverity.Warning, "Row " + i); Focused("Toast " + i); }
+            Check(open.Count == 4, "Five alerts gave " + open.Count + " toasts, not 4.");
+            // A click makes the toast active and closes it. The focus must go back, and not to the next toast.
+            var clicked = (Form)open[3];
+            SetActiveWindow(clicked.Handle);
+            Check(!typing.Focused, "The fixture did not make the toast active.");
+            var body = (System.Windows.UIElement)clicked.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child;
+            body.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0,
+                System.Windows.Input.MouseButton.Left) { RoutedEvent = System.Windows.UIElement.MouseLeftButtonUpEvent });
+            Check(open.Count == 3 && clicked.IsDisposed, "A click did not close the toast.");
+            Focused("The end of a clicked toast");
+            NotificationToast.Detach();
+            Check(open.Count == 0, "Detaching kept a toast.");
+            Focused("Detaching the toasts");
         }
         finally { NotificationToast.Detach(); }
     }
@@ -756,6 +817,12 @@ internal static class PluginUiTests
         }
         Check(Tree(root).OfType<System.Windows.Forms.Integration.ElementHost>().Any(),
             root.GetType().Name + " does not host its WPF body");
+    }
+
+    // Windows can give the focus back to this form, as to the Mission Planner window; InactiveRenderForm refuses it.
+    private sealed class QuietForm : Form
+    {
+        protected override bool ShowWithoutActivation => true;
     }
 
     private sealed class InactiveRenderForm : Form
