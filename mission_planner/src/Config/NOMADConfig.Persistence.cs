@@ -82,7 +82,7 @@ namespace NOMAD.MissionPlanner
             WriteAtomically(path, profile.ToString(Formatting.Indented), keepBackup: false);
         }
 
-        private static NOMADConfig Deserialize(string json)
+        internal static NOMADConfig Deserialize(string json)
         {
             var document = ReadToken(json) as JObject ??
                 throw new JsonSerializationException("Expected a NOMAD configuration object.");

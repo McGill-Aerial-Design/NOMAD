@@ -66,7 +66,8 @@ readbacks. Configure ordinary RC arming and flight modes through Mission Planner
 ArduPilot. New profiles start without inherited payload mappings. Copy/import/export
 use the current schema and remain drafts until Save.
 Open settings from the NOMAD menu or sidebar. The persistent Editing label identifies
-the draft aircraft; Save activates it. Profile actions contains reset, load and export.
+the draft aircraft; Save activates it. Profile actions contains reset, load, export and
+the optional [team repository](#team-repository-optional).
 Links, Video, Payloads and Inputs belong to that draft; Preferences contains alerts
 and startup diagnostics.
 Muting alerts or unloading NOMAD discards pending speech and tones. Speech or a tone
@@ -134,6 +135,39 @@ Use Mission Planner for connection, arm/disarm, flight modes, takeoff, LAND, set
 and missions. Disconnect Mission Planner before applying a different aircraft profile
 or changed physical routes. Saving unrelated settings does not restart those routes.
 Reconnect explicitly and verify the live aircraft before using custom controls.
+
+### Team repository (optional)
+
+A team can keep its aircraft profiles in one private GitHub repository. Each computer can then load the same
+profiles. This function is off until you enter an address. The address is for this computer only.
+
+Set up a computer once:
+
+1. Install Git for Windows 2.34 or newer. Set `user.name` and `user.email` in Git.
+2. Open NOMAD Settings, **Preferences**, **Team repository…**.
+3. Enter the address of the repository, for example `https://github.com/team/repository`. Do not enter a token.
+4. Click **Test**. Git opens the browser for the sign-in if necessary. Then click **Save**.
+
+Load or save an aircraft with **Profile actions**, **Team aircraft…**. The window shows the differences first.
+
+- **Load from team** opens the profile as a draft. It becomes active only after **Save** in the settings window.
+- **Save to team** sends the profile with a short reason. You can also send the parameters of the connected aircraft.
+- If the team has a version that this computer did not load, NOMAD stops the save. Read the differences, then select
+  the box to replace the team version. The old version stays in the Git history.
+
+Limits:
+
+- NOMAD uses the installed Git. Git keeps the sign-in, and NOMAD does not store it.
+- NOMAD does not send to a repository that opens without a sign-in.
+- NOMAD does not send camera passwords, COM ports, local bind addresses, local camera devices or detector model paths.
+  If a password can be in another part of a camera address, NOMAD stops the save. Do not put secrets in names or notes.
+- Each computer keeps its own values for these items. After a load, NOMAD tells you which of them to enter.
+- NOMAD sends the joystick names. If your joystick has a different name, NOMAD tells you after a load.
+- If a file in the repository is damaged, NOMAD shows the problem for that aircraft. Save the aircraft again to replace it.
+- NOMAD does not write the saved parameters to an aircraft. Use Mission Planner to compare and write them.
+- NOMAD does not open the team windows while a connected aircraft is armed.
+
+The files are `aircraft/<name>/nomad-profile.json` and `aircraft/<name>/aircraft.param`.
 
 ## Native fence setup
 

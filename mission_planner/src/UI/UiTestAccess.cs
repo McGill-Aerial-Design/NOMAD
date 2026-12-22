@@ -2,3 +2,4 @@
 using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("PluginUiTests")]
 [assembly: InternalsVisibleTo("SimulationControlTests")]
+[assembly: InternalsVisibleTo("TeamTests")]
