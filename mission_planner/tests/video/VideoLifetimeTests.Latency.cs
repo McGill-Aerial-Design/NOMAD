@@ -54,6 +54,8 @@ internal static partial class VideoLifetimeTests
         // The worker reads its environment when it starts.
         Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", depthMs > 0 ? depthMs.ToString() : null);
         try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(fault, depthMs); }
+        // The cleanup below can fail too, and its error would replace this one.
+        catch (Exception error) { Console.Error.WriteLine("Before the cleanup: " + error); throw; }
         finally
         {
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
@@ -309,9 +311,34 @@ internal static partial class VideoLifetimeTests
                     quiets.Add(quiet);
                     return quiet;
                 }
-                typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
-                long followStarted = Stopwatch.GetTimestamp();
-                Check(follow.Active, "Fly follow did not start: " + follow.Status + "; " + player.TrackingStatus);
+                // Fly follow, as the operator starts it: when its preflight passes. After Depth starts, and after the
+                // stale frames of CaptureTimeGates, the scan rate is unknown until new depth frames arrive.
+                var preflight = typeof(EmbeddedVideoPlayer).GetMethod("FlyFollowPreflight", Private);
+                string FollowRefusal() => FollowPreflight.Refusal((List<PreflightItem>)preflight.Invoke(player, null));
+                long StartFollow()
+                {
+                    PumpUntil(() => FollowRefusal() == null, 3, () => "fly follow ready: " + FollowRefusal() + "; " +
+                        player.TrackingStatus);
+                    typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
+                    Check(follow.Active, "Fly follow did not start: " + follow.Status + "; " + player.TrackingStatus);
+                    return Stopwatch.GetTimestamp();
+                }
+                // Runs stop and returns the last time that the command was active, not the time that this loop saw the
+                // end: one pass of the message pump can run both the UI pass that ends the command and the one that
+                // sends the points again.
+                long LastActive(string way, Action stop, Func<bool> stopped, Func<string> status)
+                {
+                    long ended = Stopwatch.GetTimestamp();
+                    stop();
+                    PumpUntil(() =>
+                    {
+                        long now = Stopwatch.GetTimestamp();
+                        if (stopped()) { return true; }
+                        ended = now; return false;
+                    }, 3, () => way + " to end NOMAD's command: " + status());
+                    return ended;
+                }
+                long followStarted = StartFollow();
                 QuietStart(followStarted, () => follow.Status);
                 PumpUntil(() =>
                 {
@@ -327,10 +354,9 @@ internal static partial class VideoLifetimeTests
                     var epoch = typeof(ObstacleMemory).GetField("_epoch", Private);
                     epoch.SetValue(broken, epoch.GetValue(map));
                     typeof(ObstacleMemory).GetField("_cells", Private).SetValue(broken, null);
-                    follow.Map = broken;
                     long faulted = Stopwatch.GetTimestamp();
-                    PumpUntil(() => !follow.Active, 3, () => "fly follow to stop after the fault: " + follow.Status);
-                    long stopped = Stopwatch.GetTimestamp();
+                    long stopped = LastActive("fly follow fault", () => follow.Map = broken, () => !follow.Active,
+                        () => follow.Status);
                     Check(Withheld(followStarted, stopped) == 0, "Obstacle messages reached the wire during fly " +
                         "follow: " + Withheld(followStarted, stopped));
                     double resumed = Resumed(stopped);
@@ -358,28 +384,17 @@ internal static partial class VideoLifetimeTests
                 // Each way out of NOMAD's command: none reached the wire while it ran (its holds included: the stale
                 // scan hold of CaptureTimeGates), and one batch of the remembered points within one scan after.
                 var ways = new List<(string Way, int During, double Resume)>();
-                var start = typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private);
                 var goToController = GetField<PlannedGoToController>(player, "_goTo");
                 void WayOut(string way, long started, Func<bool> stopped, Action stop)
                 {
-                    // The end is the last time that the command was active, not the time that this loop saw the stop.
-                    long ended = Stopwatch.GetTimestamp();
-                    stop();
-                    PumpUntil(() =>
-                    {
-                        long now = Stopwatch.GetTimestamp();
-                        if (stopped()) { return true; }
-                        ended = now; return false;
-                    }, 3, () => way + " to end NOMAD's command: " + follow.Status + "; " + goToController.Status);
+                    long ended = LastActive(way, stop, stopped, () => follow.Status + "; " + goToController.Status);
                     ways.Add((way, Withheld(started, ended), Resumed(ended)));
                 }
                 bool Holds() => setpoints.Last().North == 0 && setpoints.Last().East == 0;
                 WayOut("fly follow operator stop", followStarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
                     .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
                 // A stop in the quiet start sends its one zero-velocity hold and no motion setpoint.
-                start.Invoke(player, null);
-                Check(follow.Active, "Fly follow did not start again: " + follow.Status);
-                long restarted = Stopwatch.GetTimestamp();
+                long restarted = StartFollow();
                 PumpUntil(() => Stopwatch.GetTimestamp() - restarted > Stopwatch.Frequency / 2, 2, () => "0.5 s of follow");
                 WayOut("fly follow stop in the quiet start", restarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
                     .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
@@ -387,13 +402,11 @@ internal static partial class VideoLifetimeTests
                 Check(inQuiet.Count <= 1 && inQuiet.All(value => value.North == 0 && value.East == 0),
                     "A stop in the quiet start sent a motion setpoint: " + string.Join("; ", inQuiet.Select(value =>
                     value.North + " N " + value.East + " E")) + "; " + follow.Status);
-                start.Invoke(player, null);
-                restarted = Stopwatch.GetTimestamp();
+                restarted = StartFollow();
                 QuietStart(restarted, () => follow.Status);
                 WayOut("fly follow pilot mode change", restarted, () => !follow.Active, () => peer.Heartbeat(5));
-                peer.Heartbeat(4); peer.Pump(100);
-                start.Invoke(player, null);
-                restarted = Stopwatch.GetTimestamp();
+                peer.Heartbeat(4);
+                restarted = StartFollow();
                 QuietStart(restarted, () => follow.Status);
                 WayOut("fly follow joystick stop", restarted, () => !follow.Active,
                     () => EmbeddedVideoPlayer.RunInputAction(NomadActions.StopFollowing, null));
