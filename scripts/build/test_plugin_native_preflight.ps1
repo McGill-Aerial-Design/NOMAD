@@ -71,7 +71,7 @@ try {
         Remove-Item -LiteralPath $paths[$index]
     }
     Write-Host 'Native preflight passed: disabled settings, every startup owner, named input bindings and two profile candidates.'
-    Write-Host 'No plugin Init/Start, child process or operator file writes were performed.'
+    Write-Host 'No plugin Init/Start, simulator, Mission Planner process or operator file writes were performed.'
 } finally {
     [AppDomain]::CurrentDomain.remove_AssemblyResolve($resolver)
 }

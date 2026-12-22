@@ -66,16 +66,21 @@ if ($Case -eq 'thread') {
 using System; using System.IO; using System.Reflection; using System.Threading;
 public static class LibraryOnThread
 {
-    public static bool IsMissing()
+    // Only the handler can find the first library. No one can find the second.
+    public static bool Works()
     {
-        bool missing = false;
-        var thread = new Thread(() => { try { Assembly.Load("Nomad.Missing"); } catch (FileNotFoundException) { missing = true; } });
+        bool found = false, missing = false;
+        var thread = new Thread(() =>
+        {
+            try { found = Assembly.Load("MissionPlanner.Utilities") != null; } catch (FileNotFoundException) { }
+            try { Assembly.Load("Nomad.Missing"); } catch (FileNotFoundException) { missing = true; }
+        });
         thread.Start(); thread.Join();
-        return missing;
+        return found && missing;
     }
 }
 '@
-    if (![LibraryOnThread]::IsMissing()) { throw 'A library that is missing was found.' }
+    if (![LibraryOnThread]::Works()) { throw 'The handler did not answer correctly on a thread without PowerShell.' }
     Write-Output 'PASS a thread without PowerShell can ask for a library'
     return
 }
