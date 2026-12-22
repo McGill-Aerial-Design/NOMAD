@@ -3,7 +3,8 @@
 #
 # Runs the video lifetime against an isolated off-screen STA WinForms host.
 # Build the plugin first with `pixi run build-plugin-only`.
-param([string]$CaptureProbeRuntime = '', [string]$Filter = '', [string]$Exact = '', [switch]$KeepGoing)
+param([string]$CaptureProbeRuntime = '', [string]$Filter = '', [string]$Exact = '', [string]$Except = '',
+    [switch]$KeepGoing)
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot '..\..')
@@ -47,5 +48,7 @@ if ($KeepGoing) { $caseArgs += '--keep-going' }
 if ($CaptureProbeRuntime) { $caseArgs += @('--capture-probe', $CaptureProbeRuntime) }
 elseif ($Exact) { $caseArgs += @('--exact', $Exact) }
 elseif ($Filter) { $caseArgs += @('--filter', $Filter) }
+# -Except leaves out one case that a different run has.
+if ($Except) { $caseArgs += @('--except', $Except) }
 & $exe $mpDir @caseArgs
 exit $LASTEXITCODE

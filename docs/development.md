@@ -109,7 +109,9 @@ one summary line: passed, failed and skipped counts, and the primary failure.
 By default, the first failure skips all later cases. CI uses this default.
 `-KeepGoing` runs all cases after a failure. The exit code is still 1.
 In this mode, a later failure can come from the state of the primary failure.
-Examine the primary failure first. `-Exact <case name>` runs one case.
+Examine the primary failure first. `-Exact <case name>` runs one case, and
+`-Except <case name>` leaves one out. CI runs `path planner forest benchmark` in a different job than all other video
+cases. Both jobs fail if no case has that name.
 
 The video gate also measures what stopped while its cases ran. It changes no check. Each kind of gap has a witness:
 
