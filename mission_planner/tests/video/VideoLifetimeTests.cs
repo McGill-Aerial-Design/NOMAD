@@ -183,6 +183,7 @@ internal static partial class VideoLifetimeTests
             Run("obstacle owner: another window takes over from stale depth",
                 () => AnotherWindowTakesOver("stale depth", window => window.DepthAge(2.1)));
             Run("obstacle owner: the owner keeps the points", TheOwnerKeepsThePoints);
+            Run("obstacle owner: a window with a clear way keeps the points", AClearWindowKeepsThePoints);
             Run("obstacle owner: a window without scans gives way", AWindowWithoutScansGivesWay);
             Run("obstacle owner: a switch sends whole batches", ASwitchSendsWholeBatches);
             Run("obstacle owner: a closed pop-out stops its video", AClosedPopOutStopsItsVideo);

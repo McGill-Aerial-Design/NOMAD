@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
 using NOMAD.MissionPlanner;
@@ -69,6 +70,9 @@ internal static partial class VideoLifetimeTests
                 .Invoke(Player, new object[] { null, false });
             return GetField<long>(Player, "_lastObstacleSendTicks") != before;
         }
+
+        // This window sends now. No timer runs, so no other window can take the points first.
+        internal void Own() => Check(SpinWait.SpinUntil(Pass, 5000), "The first window sent nothing");
 
         // Every batch of this window is on the link. Runs no timer.
         internal void Settle() => Check(SpinWait.SpinUntil(() =>
@@ -141,8 +145,9 @@ internal static partial class VideoLifetimeTests
     private static bool From(DepthWindow window, (int Points, double Metres) batch) =>
         batch.Points == DepthWindow.BatchPoints && Math.Abs(batch.Metres - window.Metres) < 1;
 
-    private const string OtherWindowSends = "Another NOMAD window sends the points";
-    private const string ThisWindowSends = "This window sends the points";
+    private const string OtherWindowSends =
+        "ArduPilot does not get this window's obstacles: another NOMAD window sends its own";
+    private const string ThisWindowSends = "This window sends its obstacles to ArduPilot";
 
     private static void OneWindowSendsThePoints()
     {
@@ -200,6 +205,7 @@ internal static partial class VideoLifetimeTests
         using (var near = new DepthWindow(aircraft.Peer, 4))
         using (var far = new DepthWindow(aircraft.Peer, 12))
         {
+            near.Own();
             aircraft.Run(300, near, far);
             near.Settle(); near.DepthAge(3); far.DepthFrame(true);
             Check(far.Pass(), "The second window did not take over");
@@ -213,8 +219,22 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    // Depth frames without a scan (no ground in view, a moving gimbal) give no obstacles. Alone, such a window still
-    // sends, so that the aircraft can arm. It must not keep the points from a window that places obstacles.
+    // A window that sees a clear way sends no obstacle, but it does scan: it keeps the points.
+    private static void AClearWindowKeepsThePoints()
+    {
+        using (var aircraft = new PointsPeer())
+        using (var clear = new DepthWindow(aircraft.Peer, 4))
+        using (var far = new DepthWindow(aircraft.Peer, 12))
+        {
+            GetField<ObstacleMemory>(clear.Player, "_map").Clear();
+            clear.DepthFrame(true); far.DepthFrame(true);
+            clear.Own(); clear.Settle();
+            Check(!far.Pass() && !WaitedPass(far), "A window with a clear way lost the points");
+        }
+    }
+
+    // NOMAD cannot place some depth frames in the world (no pose, no ground in view). Alone, such a window still sends,
+    // so that the aircraft can arm. It must not keep the points from a window that can place its depth frames.
     private static void AWindowWithoutScansGivesWay()
     {
         using (var aircraft = new PointsPeer())
@@ -247,6 +267,7 @@ internal static partial class VideoLifetimeTests
             using (var near = new DepthWindow(aircraft.Peer, 4))
             using (var far = new DepthWindow(aircraft.Peer, 12))
             {
+                near.Own();
                 aircraft.Run(300, near);
                 Thread.Sleep(250);
                 int sent = aircraft.Wire.Count;
@@ -254,6 +275,8 @@ internal static partial class VideoLifetimeTests
                 aircraft.Link.Entered.Reset(); aircraft.Link.Stall = true;
                 Check(near.Pass() && aircraft.Link.Entered.Wait(5000), "The batch did not reach the link");
                 near.Dispose();
+                Check(typeof(EmbeddedVideoPlayer).GetField("_pointsOwner", BindingFlags.Static | BindingFlags.NonPublic)
+                    .GetValue(null) == null, "The closed window stays the owner, so it stays in memory");
                 far.Pass();
                 Thread.Sleep(100);
                 aircraft.Link.Stall = false; aircraft.Link.Release.Set();
@@ -276,6 +299,8 @@ internal static partial class VideoLifetimeTests
         var plugin = new NOMADPlugin();
         using (var peer = new TrackingPeer())
         using (var shutdown = new CancellationTokenSource())
+        using (var loading = new ManualResetEventSlim())
+        using (var loaded = new ManualResetEventSlim())
         {
             SetField(plugin, "_videoShutdown", shutdown);
             SetField(plugin, "_config", new NOMADConfig());  // No video input, so no real video source starts.
@@ -292,12 +317,18 @@ internal static partial class VideoLifetimeTests
                 SetField(screen, "_videoView", view);
                 var player = GetField<VideoInputPlayer>(view, "_videoHost").Player;
                 var session = GetField<VideoSession>(player, "_session");
+                // The tracker still loads when the window closes: the real one reads its files from the disk for
+                // seconds, and a cancel does not stop that. The close must not wait for it.
+                SetField(session, "_createTracker", (Func<CancellationToken, VisualTrackingMode, IVisualTracker>)
+                    ((token, mode) => { loading.Set(); loaded.Wait(10000); return new FakeVisualTracker(); }));
                 player.StartStream();
-                Wait(pipeline.ReadEntered, "the source of the pop-out");
+                Wait(pipeline.ReadEntered, "the source of the pop-out"); Wait(loading, "the load of the tracker");
                 form.Hide(); Application.DoEvents();
                 Check(session.IsActive, "A hide without a close stopped the video");
                 show.Invoke(plugin, null);
                 form.Close();
+                Check(!session.Completion.IsCompleted, "The close waited for the load of the tracker");
+                loaded.Set();
                 Check(!form.IsDisposed && !form.Visible && !session.IsActive, "The closed pop-out still plays: disposed " +
                     form.IsDisposed + ", visible " + form.Visible + ", video " + session.State);
                 show.Invoke(plugin, null);
@@ -308,7 +339,7 @@ internal static partial class VideoLifetimeTests
                 player.StartStream();
                 Wait(pipeline.ReadEntered, "the video after Play");
             }
-            finally { form.Dispose(); }
+            finally { loaded.Set(); form.Dispose(); }
         }
     }
 }

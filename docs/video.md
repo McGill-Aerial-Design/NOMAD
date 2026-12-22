@@ -548,11 +548,12 @@ The **Depth** tooltip shows the nearest confirmed obstacle and its bearing from 
 
 Only one video window sends obstacle points at a time, also when **Depth** is on in two windows.
 The first window that has depth frames sends them. The **Depth** tooltip of that window shows
-"This window sends the points to ArduPilot." The status line and the tooltip of the other window show
-"Another NOMAD window sends the points".
+"This window sends its obstacles to ArduPilot." The status line and the tooltip of the other window show
+"ArduPilot does not get this window's obstacles: another NOMAD window sends its own".
 The other window takes over on its next video frame when the first one cannot send: **Depth** off, video stopped,
 window closed or no depth frame for 2 s. The last batch of the first window goes out complete before that.
-The other window also takes over when it places obstacles and the first one placed none for 2 s.
+It also takes over when it can place its depth frames and the first one could not for 2 s: no pose or no ground in view.
+A first window that sees a clear way keeps the points.
 
 ArduPilot does not get the obstacles that only the other window sees.
 Turn on **Depth** first in the window whose camera looks in the flight direction.

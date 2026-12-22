@@ -264,11 +264,13 @@ namespace NOMAD.MissionPlanner
         // batch replaces it: with two windows in turn, a far point of one hides a near point of the other
         // (docs/video.md). Only the UI thread uses it; it runs all windows.
         private static EmbeddedVideoPlayer _pointsOwner;
+        // The sender of the owner, also after the owner closed: its last batch can still wait for the link.
+        private static LatestSender _pointsSender;
 
         private bool DepthAlive => _session.DepthEnabled && _lastDepth != null &&
             _lastDepth.Generation == _session.Generation && CaptureAge(_lastDepth.ReceivedTicks) <= DepthAliveSeconds;
 
-        // Its depth frames also placed their points in the world.
+        // NOMAD could place its depth frames in the world: it had a pose and ground in view. A clear way counts too.
         private bool ScansAlive => DepthAlive &&
             (Stopwatch.GetTimestamp() - _lastScanTicks) / (double)Stopwatch.Frequency <= DepthAliveSeconds;
 
@@ -276,19 +278,23 @@ namespace NOMAD.MissionPlanner
         private bool CanSendPoints => _frameTimer.Enabled && DepthAlive &&
             OutputController.CaptureTarget(_aircraft) != null;
 
-        // For a window whose depth is alive. It takes the points when the owner cannot send, or when it places
-        // obstacles and the owner does not. Else the owner keeps them, so that the points do not change between two
-        // views. The last batch of the owner goes out first: ArduPilot takes a new batch time as the end of a batch.
+        // For a window whose depth is alive. It takes the points when the owner cannot send, or when it can place its
+        // depth frames and the owner cannot. Else the owner keeps them, also with a clear way in view, so that the
+        // points do not change between two views. The last batch of the owner goes out first: ArduPilot takes a new
+        // batch time as the end of a batch.
         private bool OwnsPoints()
         {
             var owner = _pointsOwner;
             if (owner == this) { return true; }
             if (OutputController.CaptureTarget(_aircraft) == null) { return false; }
-            if (owner != null && (owner._flightFollow.PendingSends > 0 ||
-                (owner.CanSendPoints && (owner.ScansAlive || !ScansAlive)))) { return false; }
-            _pointsOwner = this;
+            if (_pointsSender?.Pending > 0 || (owner != null && owner.CanSendPoints &&
+                (owner.ScansAlive || !ScansAlive))) { return false; }
+            _pointsOwner = this; _pointsSender = _flightFollow.Sender;
             return true;
         }
+
+        // A closed player must not stay in memory. Its sender stays until its last batch is out (OwnsPoints).
+        private void ReleasePoints() { if (_pointsOwner == this) { _pointsOwner = null; } }
 
         // Confirmed obstacles go to ArduPilot every 0.2 s, at any depth rate, so proximity stays healthy and the link
         // load stays bounded. A scan that confirms an obstacle nearer than the point last sent in its bearing bin sends
@@ -374,7 +380,9 @@ namespace NOMAD.MissionPlanner
         private const string GoToHelp = "NOMAD flies the aircraft to the map point around mapped obstacles in the " +
             "camera view. Click to stop with a zero-velocity hold; any mode change in Mission Planner stops it.";
 
-        private const string OtherWindowSends = "Another NOMAD window sends the points";
+        private const string ThisWindowSends = "This window sends its obstacles to ArduPilot";
+        private const string OtherWindowSends =
+            "ArduPilot does not get this window's obstacles: another NOMAD window sends its own";
 
         // Live depth and follow detail goes to the button captions, colours and tooltips. Only a warning, a
         // stop reason or another window that sends the points returns here, for the one-line status bar; else null.
@@ -383,11 +391,11 @@ namespace NOMAD.MissionPlanner
             bool depthOn = _session.DepthEnabled, scanning = depthOn && _lastScan != null;
             bool otherOwns = depthOn && _pointsOwner != this && _pointsOwner?.CanSendPoints == true;
             string sender = !depthOn || FlightCommand.Commanding ? null : otherOwns ? OtherWindowSends :
-                _pointsOwner == this && CanSendPoints ? "This window sends the points" : null;
+                _pointsOwner == this && CanSendPoints ? ThisWindowSends : null;
             string depth = !depthOn ? _session.DepthStatus :
                 _lastScan == null ? "No obstacle scan: " + (_depthRefusal ?? "waiting for the first depth frame") :
                 otherOwns ? "Obstacle scan active" : ConfirmedStatus(_lastSent);
-            if (sender != null) { depth += "\n" + sender + " to ArduPilot."; }
+            if (sender != null) { depth += "\n" + sender + "."; }
             if (depthOn) { depth += "\n" + ScanRateText(_session.DepthStatus, _scanSeconds); }
             if (scanning && _lastScan.AirframeCells > 0)
             { depth += "\nAirframe mask: " + _lastScan.AirframeCells + " depth cells ignored (blind there)."; }

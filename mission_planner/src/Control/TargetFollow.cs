@@ -273,6 +273,7 @@ namespace NOMAD.MissionPlanner
         // Obstacle points and setpoints go to ArduPilot through one LatestSender.
         // Posts queued or running there, for the latency report.
         internal int PendingSends => _output.Pending;
+        internal LatestSender Sender => _output;
         private readonly LatestSender _output = new LatestSender();
 
         // The player closed and ended its command. The hold of that command still goes out.

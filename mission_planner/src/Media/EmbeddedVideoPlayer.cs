@@ -105,6 +105,7 @@ namespace NOMAD.MissionPlanner
             finally
             {
                 _flightFollow?.Close();
+                ReleasePoints();
                 _frameTimer.Stop();
                 _frameTimer.Tick -= OnFrameTick;
                 _frameTimer.Dispose();
