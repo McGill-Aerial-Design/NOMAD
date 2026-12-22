@@ -33,8 +33,9 @@ namespace NOMAD.MissionPlanner
     {
         private static readonly object _fileLock = new object();
         private static string _logPath;
-        private static bool _fileFailed;
-        // Refused tries in a row, with _waiting locked. After ToldTries, about 5 s, the operator must know it.
+        // With _waiting locked: a try runs now, and the refused tries in a row. After ToldTries, about 5 s, the operator
+        // must know it.
+        private static bool _trying;
         private static int _refused;
         private const int ToldTries = 5;
         private static readonly AutoResetEvent _tryNow = new AutoResetEvent(false);
@@ -78,13 +79,14 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // A file that refuses its lines gets one more try now. If it refuses again, the exit does not wait longer.
+        // A file that refuses its lines gets one more try now. If it refuses again, the exit does not wait longer. A try
+        // that runs already does not count: it can be older than the release of the file.
         private static void FlushAtEnd()
         {
             lock (_waiting)
             {
                 _tryNow.Set();
-                WaitForWriter(2000, _refused > 0 ? _refused : int.MaxValue);
+                WaitForWriter(2000, _refused == 0 ? int.MaxValue : _trying ? _refused + 1 : _refused);
             }
         }
 
@@ -138,12 +140,10 @@ namespace NOMAD.MissionPlanner
         private static void WriteUntilDone(string text)
         {
             bool told = false;
-            while (WriteFile(text) is Exception error)
+            while (TryFile(text) is Exception error)
             {
-                int refused;
-                lock (_waiting) { _fileFailed = true; refused = ++_refused; Monitor.PulseAll(_waiting); }
                 // Shared is null before the plugin has its notifications.
-                if (!told && refused >= ToldTries && NotificationService.Shared is NotificationService service)
+                if (!told && _refused >= ToldTries && NotificationService.Shared is NotificationService service)
                 {
                     told = true;
                     // An error here only adds a line to the queue.
@@ -152,7 +152,19 @@ namespace NOMAD.MissionPlanner
                 }
                 _tryNow.WaitOne(1000);
             }
-            lock (_waiting) { _fileFailed = false; _refused = 0; }
+        }
+
+        private static Exception TryFile(string text)
+        {
+            lock (_waiting) { _trying = true; }
+            var error = WriteFile(text);
+            lock (_waiting)
+            {
+                _trying = false;
+                _refused = error == null ? 0 : _refused + 1;
+                Monitor.PulseAll(_waiting);
+            }
+            return error;
         }
 
         private static void WriteConsole(string message)

@@ -97,9 +97,9 @@ if ($Case -eq 'invalid') {
     $log = $plugin.GetType('NOMAD.MissionPlanner.Log', $true)
     $log.GetMethod('Info').Invoke($null, [object[]]@('Rejected storage test')) | Out-Null
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    while (!$log.GetField('_fileFailed', $flags).GetValue($null) -and $clock.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 20 }
+    while ($log.GetField('_refused', $flags).GetValue($null) -eq 0 -and $clock.ElapsedMilliseconds -lt 5000) { Start-Sleep -Milliseconds 20 }
     if ($log.GetMethod('Flush', $flags).Invoke($null, [object[]]@(0))) { throw 'Logger wrote a line without a valid root.' }
-    if (!$log.GetField('_fileFailed', $flags).GetValue($null) -or $null -ne $log.GetField('_logPath', $flags).GetValue($null)) {
+    if ($log.GetField('_refused', $flags).GetValue($null) -eq 0 -or $null -ne $log.GetField('_logPath', $flags).GetValue($null)) {
         throw 'Logger did not stop before selecting an operator fallback.'
     }
     Write-Output 'PASS invalid explicit root rejected before operator fallback'

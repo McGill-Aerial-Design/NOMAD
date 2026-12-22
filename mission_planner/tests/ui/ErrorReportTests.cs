@@ -28,7 +28,6 @@ internal static partial class PluginUiTests
             File.WriteAllText(file, "");
             Log.Flush(5000); // The lines before this case go to the file before.
             path.SetValue(null, file);
-            log.GetField("_fileFailed", HiddenStatic).SetValue(null, false);
             using var service = NotificationService.Shared = new NotificationService();
             ThreadExceptionEventHandler escaped = (sender, args) => failures.Add(name + ": escaped: " + args.Exception.Message);
             Application.ThreadException += escaped;
@@ -332,13 +331,28 @@ internal static partial class PluginUiTests
             Pump(() => Notices() > 0, 15000);
             Check(Notices() == 1 && service.Notifications[0].Message.Contains(lost), "A log that cannot be written gave no notification.");
             Check(Printed() == 1, "The console got the waiting line " + Printed() + " times, not 1.");
+            int Refused() => (int)logType.GetField("_refused", HiddenStatic).GetValue(null);
+            void End() => logType.GetMethod("FlushAtEnd", HiddenStatic).Invoke(null, null);
+            // Each exit asks for its own try. Without that, three exits wait for three normal tries, one each second.
             var clock = Stopwatch.StartNew();
-            logType.GetMethod("FlushAtEnd", HiddenStatic).Invoke(null, null);
-            Check(clock.ElapsedMilliseconds < 1000, "The exit waited for a log that cannot be written.");
+            for (int i = 0; i < 3; i++) { End(); }
+            Check(clock.ElapsedMilliseconds < 1500, "The exit waited for a log that cannot be written: " + clock.ElapsedMilliseconds + " ms.");
+            // A try that runs already at the exit is not the last try.
+            object file = logType.GetField("_fileLock", HiddenStatic).GetValue(null);
+            Task exit;
+            int before, after = 0;
+            lock (file)
+            {
+                Pump(() => (bool)logType.GetField("_trying", HiddenStatic).GetValue(null), 5000);
+                before = Refused();
+                exit = Task.Run(() => { End(); after = Refused(); });
+                Pump(() => Signaled(logType), 5000);
+            }
+            Check(exit.Wait(5000) && after >= before + 2, "The exit did not get its own try: " + (after - before));
             Thread.Sleep(2500);
             Check(told == 1, "One outage of the log gave " + told + " notifications.");
             File.Delete(folder);
-            logType.GetMethod("FlushAtEnd", HiddenStatic).Invoke(null, null);
+            End();
             Check(File.Exists(lost) && File.ReadAllText(lost).Contains("waiting line"),
                 "The exit lost the queue, but the log can be written again.");
             Check(ReadLog(lost).Contains("waiting line") && Printed() == 1, "The log lost its line, or the console got it again.");
@@ -347,6 +361,13 @@ internal static partial class PluginUiTests
             Check(ReadLog(lost).Contains("after the folder"), "A deleted folder stopped the log.");
         }
         finally { Console.SetOut(console); }
+    }
+
+    // True after the exit asked for a try. The signal goes back, so the writer still gets it.
+    private static bool Signaled(Type logType)
+    {
+        var signal = (AutoResetEvent)logType.GetField("_tryNow", HiddenStatic).GetValue(null);
+        return signal.WaitOne(0) && signal.Set();
     }
 
     // Each outage has its notification, and that is a failure: it closes no flight alert and takes no row from one.
@@ -548,7 +569,7 @@ internal static partial class PluginUiTests
         using (new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.None))
         {
             Log.Info("queued 0");
-            Pump(() => (bool)HiddenField(typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true), "_fileFailed"), 10000);
+            Pump(() => (int)HiddenField(typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true), "_refused") > 0, 10000);
             for (int i = 1; i < Lines; i++) { Log.Info("queued " + i); }
         }
         string text = ReadLog(log);
