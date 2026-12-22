@@ -112,7 +112,7 @@ namespace NOMAD.MissionPlanner
                 if (!Incomplete(target, revision) || !await WaitForReadyAsync(target).ConfigureAwait(false) ||
                     !Incomplete(target, revision)) { return; }
                 if (Armed) { continue; }
-                await CheckNativeAsync(true, target).ConfigureAwait(false);
+                await CheckNativeAsync(true, target, disarmedOnly: true).ConfigureAwait(false);
             }
         }
 
@@ -358,7 +358,8 @@ namespace NOMAD.MissionPlanner
             { throw new InvalidOperationException("Aircraft request is still busy; retry reading settings."); }
         }
 
-        private async Task<bool> CheckNativeAsync(bool requireConfigured, OutputController.NativeTarget target)
+        private async Task<bool> CheckNativeAsync(bool requireConfigured, OutputController.NativeTarget target,
+            bool disarmedOnly = false)
         {
             TaskCompletionSource<bool> checking;
             bool joining;
@@ -394,7 +395,7 @@ namespace NOMAD.MissionPlanner
             try
             {
                 var clock = Stopwatch.StartNew();
-                bool advertised = await DiscoverModesAsync(target, clock).ConfigureAwait(false);
+                bool advertised = await DiscoverModesAsync(target, clock, disarmedOnly).ConfigureAwait(false);
                 if (!advertised) { return SetOutcome(target, "Native capability discovery was incomplete or invalid."); }
                 if (!target.IsCurrent) { return false; }
                 float enabled = await ReadWhenAvailableAsync(target, () => target.ReadParameterAsync("AFS_ENABLE"), clock)
@@ -446,7 +447,8 @@ namespace NOMAD.MissionPlanner
             throw new InvalidOperationException("Native discovery connection did not become available.");
         }
 
-        private async Task<bool> DiscoverModesAsync(OutputController.NativeTarget target, Stopwatch clock)
+        private async Task<bool> DiscoverModesAsync(OutputController.NativeTarget target, Stopwatch clock,
+            bool disarmedOnly)
         {
             int count = 1;
             try
@@ -466,7 +468,7 @@ namespace NOMAD.MissionPlanner
                     for (int attempt = 0; attempt < ModeRecordAttempts && !reply.Task.IsCompleted; attempt++)
                     {
                         int remaining = DiscoveryTimeoutMilliseconds - (int)clock.ElapsedMilliseconds;
-                        if (remaining <= 0) { return false; }
+                        if (remaining <= 0 || (disarmedOnly && Armed)) { return false; }
                         var request = ReadWhenAvailableAsync(target,
                             () => target.SendAsync(MAVLink.MAV_CMD.REQUEST_MESSAGE, 435, index,
                                 current: () => { lock (_gate) { return ReferenceEquals(_target, target); } }), clock);

@@ -615,9 +615,16 @@ internal static class NativeTerminationTests
             var wait = System.Diagnostics.Stopwatch.StartNew();
             Pump(peer, 5600, armed: true);
             Require(peer.DiscoveryIndices.Count == 4, "The mode list was read again while the aircraft was armed");
-            while (!shown(widget) && wait.ElapsedMilliseconds < 24000) { Pump(peer, 50, armed: false); }
+            // The aircraft arms during the next scan, after its first request.
+            peer.LoseRecords = 3; peer.LostRecord = 1;
+            while (peer.DiscoveryIndices.Count == 4 && wait.ElapsedMilliseconds < 24000) { Pump(peer, 50, armed: false); }
+            Pump(peer, 3500, armed: true);
+            Require(string.Join(",", peer.DiscoveryIndices) == "1,2,2,2,1",
+                "A new scan continued on an armed aircraft: " + string.Join(",", peer.DiscoveryIndices));
+            peer.LoseRecords = 0; wait.Restart();
+            while (!shown(widget) && wait.ElapsedMilliseconds < 60000) { Pump(peer, 50, armed: false); }
             peer.WaitDiscovery(); Pump(peer, 100, armed: true);
-            Require(shown(widget) && peer.CanRequest && string.Join(",", peer.DiscoveryIndices) == "1,2,2,2,1,2,3",
+            Require(shown(widget) && peer.CanRequest && string.Join(",", peer.DiscoveryIndices) == "1,2,2,2,1,1,2,3",
                 "Installed termination stayed hidden after a weak link: " + string.Join(",", peer.DiscoveryIndices));
         }
         using (var peer = new Peer(initial => { initial.LoseRecords = 3; initial.LostRecord = 3; }))

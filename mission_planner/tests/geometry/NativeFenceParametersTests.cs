@@ -194,6 +194,8 @@ internal static class NativeFenceParametersTests
                 "Setup never grants armed menu request eligibility");
             Render(parameters, peer.Config, directory);
             peer.Controller.Dispose();
+            // The image can take longer than a heartbeat stays fresh.
+            peer.Heartbeat(false); peer.Pump(30);
             peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
             peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
             peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
@@ -455,8 +457,15 @@ internal static class NativeFenceParametersTests
         internal void Finish(Task task, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
         {
             var clock = Stopwatch.StartNew();
-            while (!task.IsCompleted && clock.ElapsedMilliseconds < 12000) { Pump(10); }
-            Check(task.IsCompleted, "Native Fence helper exceeded fixture deadline");
+            // Longer than the 30 s limit of a mode scan.
+            for (long next = 1000; !task.IsCompleted && clock.ElapsedMilliseconds < 35000;)
+            {
+                Pump(10);
+                // As a real aircraft: one heartbeat each second, also between the requests.
+                if (clock.ElapsedMilliseconds >= next) { next += 1000; Heartbeat(_armedState); }
+            }
+            Check(task.IsCompleted, $"Native Fence helper exceeded fixture deadline: line={line}, " +
+                $"nativeBusy={Connection.giveComport}, mode requests={ModeRequests}");
             try { task.GetAwaiter().GetResult(); }
             catch (Exception error)
             {
