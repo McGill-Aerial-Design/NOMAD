@@ -109,6 +109,8 @@ namespace NOMAD.MissionPlanner
         }
 
         // On its own thread: the disk can be slow, and the parent stops this worker 200 ms after the end of a connection.
+        // An error that leaves this thread ends the worker. WriteLog handles IOException, with its path and folder types, and
+        // UnauthorizedAccessException. The path is valid, because Main made it with GetFullPath, so no other error can come.
         private static void StartLog(Action write) => new Thread(() => write()) { IsBackground = true }.Start();
 
         // For a connection that is not from this Mission Planner or not for this worker. The secret is not in the text.
