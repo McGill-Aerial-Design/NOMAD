@@ -37,6 +37,7 @@ namespace NOMAD.MissionPlanner
         public FlightRecord Record { get; set; } = new FlightRecord();
         public FlightState State { get; set; }
         public string Message { get; set; } = "";
+        public DateTimeOffset LastFailure { get; set; }
         public string TelemetryLog { get; set; } = "";
         // MAVLink system and component.
         public int Vehicle { get; set; }
@@ -110,8 +111,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // A Mission Planner window on this computer records now.
-        internal static bool IsRecording() => Directory.Exists(Root) &&
-            Directory.GetDirectories(Root).Any(folder => File.Exists(Path.Combine(folder, LockFile)));
+        internal static bool IsRecording() => LockedFolders().Any();
+
+        internal static IEnumerable<string> LockedFolders() => !Directory.Exists(Root) ? Enumerable.Empty<string>()
+            : Directory.GetDirectories(Root).Where(folder => File.Exists(Path.Combine(folder, LockFile)));
 
         // The recorder does not delete, because another program can use the folder for a moment.
         internal static void DeleteDiscarded()

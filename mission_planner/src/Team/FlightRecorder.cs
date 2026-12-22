@@ -86,11 +86,17 @@ namespace NOMAD.MissionPlanner
         // Mission Planner closed during these flights.
         internal static void CloseUnfinished()
         {
+            foreach (string folder in FlightLog.LockedFolders())
+            {
+                // After a power loss, the lock file stays without an owner. To open it and close it deletes it.
+                try { Use(folder).Dispose(); }
+                catch (IOException) { continue; } // Its owner records now.
+            }
             foreach (var item in FlightLog.List().Where(item => item.State == FlightState.Recording))
             {
                 try
                 {
-                    Use(item).Dispose();
+                    Use(item.Folder).Dispose();
                     // The last save can be this old. The telemetry log has the rest.
                     item.Record.End += SavePeriod;
                     Close(item, "Mission Planner closed", false, FlightState.Waiting);
@@ -100,7 +106,7 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        private static FileStream Use(FlightItem item) => new FileStream(Path.Combine(item.Folder, FlightLog.LockFile),
+        private static FileStream Use(string folder) => new FileStream(Path.Combine(folder, FlightLog.LockFile),
             FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
 
         internal void Update(FlightSample sample, NOMADConfig config)
@@ -153,7 +159,7 @@ namespace NOMAD.MissionPlanner
             FileStream inUse = null;
             try
             {
-                inUse = Use(flight);
+                inUse = Use(flight.Folder);
                 try
                 {
                     NOMADConfig.WriteAtomically(Path.Combine(flight.Folder, FlightLog.ProfileFile),

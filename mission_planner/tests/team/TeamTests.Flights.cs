@@ -232,6 +232,8 @@ internal static partial class TeamTests
             // The file of a flight is damaged by a power loss.
             fly(logs, 100, 140, true); fly(logs, 141, 160, false); fly(logs, 200, 240, true); logs.Update(new FlightSample { Now = Noon.AddSeconds(241), AnyArmed = false }, Aircraft());
             File.WriteAllBytes(Path.Combine(FlightLog.List()[0].Folder, FlightLog.ItemFile), new byte[300]);
+            // Windows deletes this file when its owner stops, but not after a power loss.
+            File.WriteAllText(Path.Combine(FlightLog.List()[0].Folder, FlightLog.LockFile), "");
             closed(logs, 250); closed(logs, 9000);
             var both = FlightLog.List();
             Check(both.Count == 2 && both.All(entry => entry.State == FlightState.Waiting) && logs.NeedsLandingConfirmation && logs.Hold(both).Contains("different flight"),
@@ -280,6 +282,22 @@ internal static partial class TeamTests
             string order = ""; logs.Changed += () => { foreach (var entry in FlightLog.List().Where(entry => entry.State == FlightState.Sent && !order.Contains(entry.Record.Id))) { order += entry.Record.Id + " "; } };
             closed(logs, 9000);
             Check(order == flights[0].Record.Id + " " + flights[1].Record.Id + " ", "A flight that failed before blocks the other flights: " + order);
+            foreach (var entry in FlightLog.List()) { Directory.Delete(entry.Folder, true); }
+        }
+        // Three flights failed without internet. Later, only the oldest one fails.
+        bool noInternet = true;
+        using (var logs = new FlightLogs("test", canSignIn => noInternet ? new TeamRepository("https://no-such-host.invalid/a/b", Path.Combine(_work, "bad"), false, true, null) : computer("soon")))
+        {
+            for (int start = 100; start <= 300; start += 100) { fly(logs, start, start + 40, true); fly(logs, start + 41, start + 60, false); }
+            closed(logs, 361); closed(logs, 367); closed(logs, 1000); closed(logs, 2000);
+            Check(FlightLog.List().All(entry => entry.Message != ""), "The test does not have three failed flights");
+            string first = FlightLog.List()[2].Record.Id;
+            noInternet = false;
+            // The server refuses this flight on each try, as GitHub does with a file that is too large.
+            string hook = Path.Combine(remote, "hooks", "pre-receive"); Directory.CreateDirectory(Path.GetDirectoryName(hook));
+            File.WriteAllText(hook, "#!/bin/sh\nwhile read old new name; do git diff --name-only $old $new | grep -q " + first + " && exit 1; done\nexit 0\n");
+            closed(logs, 3000); closed(logs, 4000); File.Delete(hook);
+            Check(FlightLog.List().Count(entry => entry.State == FlightState.Sent) == 2 && FlightLog.List()[2].State == FlightState.Waiting, "One flight that always fails blocks other failed flights: " + string.Join("|", FlightLog.List().Select(entry => entry.State + entry.Message)));
             foreach (var entry in FlightLog.List()) { Directory.Delete(entry.Folder, true); }
         }
         // The recorder saves while other parts read all the time.

@@ -153,8 +153,8 @@ namespace NOMAD.MissionPlanner
                     // One aircraft that can still fly stops all flights. A restart or another window does not change that.
                     if (FlightLog.IsRecording() || flights.Any(flight => !flight.Landed)) { return; }
                     var repository = _repository(canSignIn);
-                    // The oldest flight first. A flight that failed before goes last, so that it does not block the others.
-                    foreach (var next in flights.Where(flight => flight.State == FlightState.Waiting).Reverse().OrderBy(flight => flight.Message != ""))
+                    // The oldest flight first. The flight that failed last goes last, so that it does not block the others.
+                    foreach (var next in flights.Where(flight => flight.State == FlightState.Waiting).Reverse().OrderBy(flight => flight.LastFailure))
                     {
                         item = next;
                         // A problem with the files of one flight must not stop the other flights.
@@ -192,7 +192,7 @@ namespace NOMAD.MissionPlanner
             Log.Warn("Flights were not sent: " + problem.Message);
             if (item != null)
             {
-                item.State = FlightState.Waiting; item.Message = problem.Message;
+                item.State = FlightState.Waiting; item.Message = problem.Message; item.LastFailure = DateTimeOffset.Now;
                 try { FlightLog.Save(item); }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                 { Log.Error("The state of a flight was not saved: " + error.Message); }
