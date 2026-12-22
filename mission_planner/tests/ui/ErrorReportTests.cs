@@ -67,6 +67,9 @@ internal static partial class PluginUiTests
         Case("log outage", LogOutage);
         Case("two log outages", TwoLogOutages);
         Case("console failure", ConsoleFailure);
+        Case("failed flight check", FailedFlightCheck);
+        Case("failed toast", FailedToast);
+        Case("failed card", FailedCard);
         Check(failures.Count == 0, "Error reports: " + string.Join(Environment.NewLine, failures));
     }
 
@@ -603,6 +606,88 @@ internal static partial class PluginUiTests
         int intact = Enumerable.Range(0, Lines).Sum(i => (lines.Contains("first " + i + " end") ? 1 : 0) +
             (lines.Contains("second " + i + " end") ? 1 : 0));
         Check(first.Result && second.Result && intact == 2 * Lines, "Two writers kept " + intact + " of " + 2 * Lines + " lines.");
+    }
+
+    private static void SetHidden(object owner, string name, object value) =>
+        owner.GetType().GetField(name, Hidden).SetValue(owner, value);
+
+    private static object CallHidden(object owner, string name, params object[] values) =>
+        owner.GetType().GetMethod(name, Hidden).Invoke(owner, values);
+
+    // Each read of this router fails, because it has no lock and no links.
+    private static void BreakRouter(MAVLinkConnectionManager manager) => SetHidden(manager, "_router",
+        System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(GroundLinkRouter)));
+
+    private static bool Shows(NotificationService service, string title, string message = "") =>
+        service.Notifications.Any(item => item.Title.StartsWith(title) && item.Message.Contains(message));
+
+    // A GPS check that fails must not hide a critical battery in the same second.
+    private static void FailedFlightCheck(NotificationService service, string log)
+    {
+        var previous = global::MissionPlanner.MainV2.comPort;
+        bool sound = AudioAlerts.Enabled, speech = AudioAlerts.SpeechEnabled;
+        AudioAlerts.Enabled = AudioAlerts.SpeechEnabled = false;
+        var port = new global::MissionPlanner.MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1, logreadmode = true };
+        global::MissionPlanner.MainV2.comPort = port;
+        try
+        {
+            port.MAV.cs.satcount = 3;
+            port.MAV.cs.battery_voltage = 10;
+            foreach (var (name, value) in new[] { ("BATT_MONITOR", 4.0), ("BATT_CRT_VOLT", 20.4) })
+            { port.MAV.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
+            Check(port.MAV.cs.connected, "The fixture has no connected aircraft.");
+            service.NotificationAdded += (sender, args) =>
+            { if (args.Notification.Category == NotificationCategory.GPS) { throw new IOException("GPS cause"); } };
+            CallHidden(service, "MonitorTimer_Elapsed", null, null);
+            Check(Shows(service, "BATT1 Critical", "LAND NOW"), "A failed GPS check stopped the battery check.");
+            Check(Shows(service, "GPS monitoring failed", "GPS cause"), "A failed GPS check gave no notification.");
+        }
+        finally
+        {
+            global::MissionPlanner.MainV2.comPort = previous;
+            AudioAlerts.Enabled = sound; AudioAlerts.SpeechEnabled = speech;
+        }
+    }
+
+    // Most alerts come from a worker thread, so the toast opens in a queued call.
+    private static void FailedToast(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        NotificationToast.Attach(service, owner);
+        try
+        {
+            open.Add(null); // The next toast of a failed work reads each open toast.
+            Check(Task.Run(() => service.ShowFailure("Fixture", "Fixture failed", "Cause")).Wait(2000), "The toast blocked its caller.");
+            Application.DoEvents();
+            Check(ReadLog(log).Contains("Show notice failed"), "The log does not have the failed toast.");
+            Check(service.Notifications.Count == 1, "A failed toast gave a notification about itself.");
+        }
+        finally { open.Clear(); NotificationToast.Detach(); }
+    }
+
+    private static void FailedCard(NotificationService service, string log)
+    {
+        using var manager = new MAVLinkConnectionManager();
+        using var view = new NOMADDashboardView(new NOMADConfig(), manager, CancellationToken.None);
+        var links = (System.Windows.Controls.TextBlock)HiddenField(view, "_lblLinks");
+        var gimbal = (System.Windows.Controls.TextBlock)HiddenField(view, "_lblGimbalCommand");
+        CallHidden(view, "UpdateDataCore");
+        Check(links.Text.Contains("stopped"), "The fixture has no router status: " + links.Text);
+        BreakRouter(manager);
+        try
+        {
+            gimbal.Text = "Old command";
+            CallHidden(view, "UpdateDataCore");
+            Check(links.Text == "Unavailable", "A card that cannot update still shows: " + links.Text);
+            Check(gimbal.Text != "Old command", "A failed card stopped the next card.");
+            SetHidden(manager, "_router", null);
+            CallHidden(view, "UpdateDataCore");
+            Check(links.Text.Contains("stopped"), "The card did not come back: " + links.Text);
+        }
+        finally { SetHidden(manager, "_router", null); }
     }
 
     private static string ReadLog(string path)

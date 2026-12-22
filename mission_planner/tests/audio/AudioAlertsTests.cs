@@ -19,7 +19,8 @@ namespace System.Media
         public bool Stopped, Disposed;
         public SoundPlayer(Stream stream) { Stream = stream; Players.Enqueue(this); }
         public void PlayLooping() { }
-        public void PlaySync() { }
+        public static bool FailSync;
+        public void PlaySync() { if (FailSync) { throw new InvalidOperationException("Injected wake-up failure"); } }
         public void Stop() { Stopped = true; }
         public void Dispose() { Disposed = true; }
     }
@@ -34,7 +35,7 @@ namespace System.Speech.Synthesis
         public static readonly ManualResetEventSlim Speaking = new ManualResetEventSlim();
         public static readonly ManualResetEventSlim ReleaseSpeech = new ManualResetEventSlim(true);
         public static int Disposals;
-        public static bool FailPreparation;
+        public static bool FailPreparation, FailSpeech;
         public int Rate { get; set; }
         public int Volume { get; set; }
         public void SetOutputToDefaultAudioDevice()
@@ -45,6 +46,7 @@ namespace System.Speech.Synthesis
         }
         public void Speak(string text)
         {
+            if (FailSpeech) { throw new InvalidOperationException("Injected lost audio device"); }
             Spoken.Enqueue(text); Speaking.Set();
             if (!ReleaseSpeech.Wait(3000)) { throw new Exception("Speech was not released"); }
         }
@@ -57,7 +59,24 @@ namespace NOMAD.MissionPlanner
     public static class Log
     {
         public static readonly ConcurrentQueue<string> Errors = new ConcurrentQueue<string>();
-        public static void Error(string message) { Errors.Enqueue(message); }
+        public static void Error(string message, Exception error) { Errors.Enqueue(message + ": " + error.Message); }
+    }
+    public sealed class NotificationService
+    {
+        public static NotificationService Shared = new NotificationService();
+        public static readonly ConcurrentQueue<string> Failures = new ConcurrentQueue<string>();
+        public void AddFailure(string work, Exception error, int repeatSeconds) { Failures.Enqueue(work + ": " + error.Message); }
+    }
+    // Replaces System.Console in the alert code, so the test makes no sound.
+    public static class Console
+    {
+        public static int Beeps;
+        public static bool Fail;
+        public static void Beep(int hz, int ms)
+        {
+            if (Fail) { throw new InvalidOperationException("Injected beep failure"); }
+            Interlocked.Increment(ref Beeps);
+        }
     }
 }
 internal static class AudioAlertsTests
@@ -103,6 +122,33 @@ internal static class AudioAlertsTests
         Stop();
         Require(System.Speech.Synthesis.SpeechSynthesizer.Spoken.Count(text => text == phrase) == 1,
             "Identical speech repeated before its cooldown elapsed");
+    }
+    // The operator must know that a warning has no voice or no sound.
+    private static void LostAudio()
+    {
+        AudioAlerts.ApplyConfig(new NOMADConfig());
+        AudioAlerts.Speak("before the loss", ignoreRateLimit: true);
+        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Spoken.Contains("before the loss"), "The voice did not start");
+        int disposals = System.Speech.Synthesis.SpeechSynthesizer.Disposals;
+        System.Speech.Synthesis.SpeechSynthesizer.FailSpeech = true;
+        AudioAlerts.Speak("during the loss", ignoreRateLimit: true);
+        Wait(() => NotificationService.Failures.Contains("Voice alerts: Injected lost audio device"),
+            "A lost voice gave no notification");
+        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Disposals == disposals + 1, "The failed synthesizer stayed in use");
+        System.Speech.Synthesis.SpeechSynthesizer.FailSpeech = false;
+        AudioAlerts.Speak("after the loss", ignoreRateLimit: true);
+        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Spoken.Contains("after the loss"), "The voice did not come back");
+
+        System.Media.SoundPlayer.FailSync = true;
+        AudioAlerts.Play(AlertKind.BatteryCritical, ignoreRateLimit: true);
+        Wait(() => NOMAD.MissionPlanner.Console.Beeps == 5, "A failed wake-up stopped the beeps");
+        System.Media.SoundPlayer.FailSync = false;
+        NOMAD.MissionPlanner.Console.Fail = true;
+        AudioAlerts.Play(AlertKind.BatteryCritical, ignoreRateLimit: true);
+        Wait(() => NotificationService.Failures.Contains("Alert sound: Injected beep failure"),
+            "A failed alert sound gave no notification");
+        NOMAD.MissionPlanner.Console.Fail = false;
+        Stop();
     }
     private static int Main()
     {
@@ -180,6 +226,8 @@ internal static class AudioAlertsTests
         AudioAlerts.Speak("device recovered", ignoreRateLimit: true);
         Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Spoken.Contains("device recovered"),
             "Speech did not recover after failed initialization");
+        Require(NotificationService.Failures.Contains("Voice alerts: Injected missing audio device"),
+            "A voice that cannot start gave no notification");
         Stop();
         Require(Log.Errors.Count == 1 && Log.Errors.Single().Contains("Injected missing audio device"),
             "Audio lifecycle reported unexpected errors");
@@ -192,8 +240,10 @@ internal static class AudioAlertsTests
             .Invoke(null, new object[] { AlertKind.BatteryWarning, retired });
         Require(System.Media.SoundPlayer.Players.Count == players, "A retired beep pattern opened an audio device");
         Stop();
+        LostAudio();
         CooldownClocks();
-        Console.WriteLine("PASS audio mute, stale initialization, reenable, altitude and resource retirement");
+        System.Console.WriteLine(
+            "PASS audio mute, stale initialization, reenable, altitude, resource retirement and lost audio");
         return 0;
     }
 }

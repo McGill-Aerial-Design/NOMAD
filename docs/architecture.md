@@ -96,7 +96,7 @@ the gate; then move the core set into a .NET Standard 2.0 library that the plugi
 
 ## Read aircraft telemetry
 
-For display-only state, follow `NOMADDashboardView.UpdateFlightCards`:
+For display-only state, follow the cards of `NOMADDashboardView`:
 
 ```csharp
 var mav = MainV2.comPort?.MAV;
@@ -170,6 +170,8 @@ Use `Guard.NotifyClick` for a click: the same cause shows again after 1 s. Use `
 same cause shows again after 30 s. If a failure stops, the log and the notifications do not show the number of its last
 hidden repeats. One failed action has one toast and one row, with the newest text. The notification list
 shows alerts before failed actions. The cooldown of the flight alerts is separate.
+Each flight check of `NotificationService` and each card of the Dashboard has its own `Guard`, so one failure does not stop
+the others. Code that shows a notification uses `Guard.LogOnly`.
 A cancellation that arrives at `Guard` is a failure, because a timeout can arrive as a cancellation. If the owner cancels
 its own work, the owner catches the cancellation with a `when` on its own token.
 Unsubscribe events and dispose timers, frames,

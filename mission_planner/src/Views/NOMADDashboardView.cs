@@ -69,38 +69,50 @@ namespace NOMAD.MissionPlanner
 
         private void UpdateDataCore()
         {
-            try
-            {
-                var mav = MainV2.comPort?.MAV;
-                UpdateFlightCards(mav);
-                UpdateLinksCard();
-                UpdateGimbalCard();
-                RefreshVideoInput();
-                _terminationWidget?.RefreshStatus();
-            }
-            catch
-            {
-            }
+            UpdateCard("Flight mode", _lblFlightMode, () => UpdateFlightModeCard(ConnectedAircraft()?.cs));
+            UpdateCard("GPS", _lblGpsFix, () => UpdateGpsCard(ConnectedAircraft()?.cs));
+            UpdateCard("Battery", _lblBattery, UpdateBattery);
+            UpdateCard("Links", _lblLinks, UpdateLinksCard);
+            UpdateCard("Gimbal", _lblGimbalCommand, UpdateGimbalCard);
+            Guard.Try("Dashboard video input", RefreshVideoInput, Guard.Notify);
+            Guard.Try("Termination status", () => _terminationWidget?.RefreshStatus(), Guard.Notify);
         }
 
-        private void UpdateFlightCards(MAVState mav)
+        // An old value looks live, so a card that cannot update says so. The other cards still update.
+        private static void UpdateCard(string name, TextBlock value, Action update) =>
+            Guard.Try(name + " card", update, (work, error) =>
+            {
+                value.Text = "Unavailable";
+                value.Foreground = WpfTheme.Error;
+            });
+
+        // Null when the selected aircraft is not connected.
+        private static MAVState ConnectedAircraft()
         {
-            var cs = mav?.cs;
-            bool connected = cs?.connected == true;
-            if (!connected)
+            var mav = MainV2.comPort?.MAV;
+            return mav?.cs?.connected == true ? mav : null;
+        }
+
+        private void UpdateFlightModeCard(CurrentState cs)
+        {
+            if (cs == null)
             {
                 _lblFlightMode.Text = "DISCONNECTED";
                 _lblFlightMode.Foreground = WpfTheme.Error;
-                _lblGpsFix.Text = "No telemetry";
-                _lblGpsFix.Foreground = WpfTheme.SecondaryText;
-                _lblBattery.Text = "--.- V";
-                _lblBattery.Foreground = WpfTheme.SecondaryText;
                 return;
             }
-
             _lblFlightMode.Text = cs.armed ? $"{cs.mode} · ARMED" : (cs.mode ?? "UNKNOWN");
             _lblFlightMode.Foreground = cs.armed ? WpfTheme.Warning : WpfTheme.Text;
+        }
 
+        private void UpdateGpsCard(CurrentState cs)
+        {
+            if (cs == null)
+            {
+                _lblGpsFix.Text = "No telemetry";
+                _lblGpsFix.Foreground = WpfTheme.SecondaryText;
+                return;
+            }
             int gpsFix = (int)cs.gpsstatus;
             string gpsText = gpsFix switch
             {
@@ -117,7 +129,17 @@ namespace NOMAD.MissionPlanner
             _lblGpsFix.Foreground = gpsFix >= 3
                 ? WpfTheme.Success
                 : (gpsFix >= 1 ? WpfTheme.Warning : WpfTheme.Error);
+        }
 
+        private void UpdateBattery()
+        {
+            var mav = ConnectedAircraft();
+            if (mav == null)
+            {
+                _lblBattery.Text = "--.- V";
+                _lblBattery.Foreground = WpfTheme.SecondaryText;
+                return;
+            }
             UpdateBatteryCard(BatteryHealth.Read(mav, 1));
         }
 

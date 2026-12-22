@@ -14,32 +14,28 @@ namespace NOMAD.MissionPlanner
             if (System.Threading.Interlocked.CompareExchange(ref _pollGuard, 1, 0) != 0)
                 return;
 
-            try
-            {
-                var connection = MainV2.comPort;
-                var mav = connection?.MAV;
-                var state = mav?.cs;
-                if (state?.connected != true)
-                {
-                    ObserveHealthContext(null, null, null);
-                    return;
-                }
-                ObserveHealthContext(connection, mav, state);
-                CheckAltitudeCallouts(state);
-                CheckGPSHealth(state);
-                CheckBatteryHealth(mav);
-                CheckEKFPositionValidity(state.ekfflags);
-                CheckOpticalFlowHealth(state);
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"NotificationService error: {ex.Message}");
-            }
-            finally
-            {
-                System.Threading.Interlocked.Exchange(ref _pollGuard, 0);
-            }
+            Guard.Try("Aircraft monitoring", CheckAircraft, Guard.Notify);
+            System.Threading.Interlocked.Exchange(ref _pollGuard, 0);
+        }
 
+        // Each check has its own guard: a failed check tells the operator, and the other checks still run.
+        private void CheckAircraft()
+        {
+            var connection = MainV2.comPort;
+            var mav = connection?.MAV;
+            var state = mav?.cs;
+            if (state?.connected != true)
+            {
+                ObserveHealthContext(null, null, null);
+                return;
+            }
+            ObserveHealthContext(connection, mav, state);
+            Guard.Try("Altitude callouts", () => CheckAltitudeCallouts(state), Guard.Notify);
+            Guard.Try("GPS monitoring", () => CheckGPSHealth(state), Guard.Notify);
+            Guard.Try("Battery 1 monitoring", () => CheckOneBattery(mav, 1), Guard.Notify);
+            Guard.Try("Battery 2 monitoring", () => CheckOneBattery(mav, 2), Guard.Notify);
+            Guard.Try("EKF monitoring", () => CheckEKFPositionValidity(state.ekfflags), Guard.Notify);
+            Guard.Try("Rangefinder monitoring", () => CheckOpticalFlowHealth(state), Guard.Notify);
         }
 
         private void ObserveHealthContext(MAVLinkInterface connection, MAVState mav, CurrentState state)
@@ -102,12 +98,6 @@ namespace NOMAD.MissionPlanner
                 AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS,
                     "GPS HDOP High", $"HDOP {hdop:F1} - reduced accuracy");
             }
-        }
-
-        private void CheckBatteryHealth(MAVState mav)
-        {
-            for (int idx = 1; idx <= 2; idx++)
-                CheckOneBattery(mav, idx);
         }
 
         private void CheckOneBattery(MAVState mav, int idx)
@@ -206,18 +196,11 @@ namespace NOMAD.MissionPlanner
 
         private void CheckOpticalFlowHealth(CurrentState cs)
         {
-
-            try
+            var rangeMeters = AltitudeUnits.ToMeters(cs.sonarrange, CurrentState.multiplieralt);
+            if (rangeMeters.HasValue && rangeMeters.Value >= 100)
             {
-                var rangeMeters = AltitudeUnits.ToMeters(cs.sonarrange, CurrentState.multiplieralt);
-                if (rangeMeters.HasValue && rangeMeters.Value >= 100)
-                {
-                    AddNotification(NotificationSeverity.Warning, NotificationCategory.OpticalFlow,
-                        "Rangefinder Issue", $"Rangefinder reading abnormal: {rangeMeters.Value:F1}m");
-                }
-            }
-            catch
-            {
+                AddNotification(NotificationSeverity.Warning, NotificationCategory.OpticalFlow,
+                    "Rangefinder Issue", $"Rangefinder reading abnormal: {rangeMeters.Value:F1}m");
             }
         }
     }

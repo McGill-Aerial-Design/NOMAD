@@ -54,7 +54,8 @@ namespace NOMAD.MissionPlanner
             }
             foreach (var t in _open.ToArray())
             {
-                try { t.Close(); } catch { }
+                // No later notice needs this one, so only the log needs a failure.
+                Guard.Try("Close notice", () => t.Close(), Guard.LogOnly);
             }
             _open.Clear();
             _mainForm = null;
@@ -68,27 +69,18 @@ namespace NOMAD.MissionPlanner
 
             var form = _mainForm;
             if (form == null || form.IsDisposed || !ReferenceEquals(sender, _service)) return;
-            Action show = () =>
+            // A notice about a failed notice fails too, so these failures go only to the log. The Dashboard list still
+            // has the notification. A queued call needs its own guard.
+            Action show = () => Guard.Try("Show notice", () =>
             {
                 if (attachment == System.Threading.Interlocked.Read(ref _attachment) &&
                     ReferenceEquals(sender, _service) && ReferenceEquals(form, _mainForm)) { ShowToast(n); }
-            };
-
-            try
+            }, Guard.LogOnly);
+            Guard.Try("Queue notice", () =>
             {
-                if (form.InvokeRequired)
-                {
-                    form.BeginInvoke(show);
-                }
-                else
-                {
-                    show();
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Toast show failed", ex);
-            }
+                if (form.InvokeRequired) { form.BeginInvoke(show); }
+                else { show(); }
+            }, Guard.LogOnly);
         }
 
         private static void ShowToast(Notification n)

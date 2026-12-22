@@ -42,7 +42,7 @@ namespace NOMAD.MissionPlanner
     public static class BatteryHealth
     {
         /// <summary>
-        /// Read battery n (1-based) from the connected vehicle and evaluate it
+        /// Read battery 1 or 2 from the connected vehicle and evaluate it
         /// against its own configured thresholds. Returns null when there is no
         /// MAV, the battery monitor is disabled or its voltage is unavailable.
         /// </summary>
@@ -55,11 +55,10 @@ namespace NOMAD.MissionPlanner
 
             var s = new BatteryStatus { Index = idx, Configured = true };
 
-            // Live readings. MP exposes per-battery fields as battery_voltage /
-            // battery_voltage2 / ..., same pattern for usedmah.
-            s.Voltage = GetCsDouble(cs, idx == 1 ? "battery_voltage" : $"battery_voltage{idx}");
+            // NOMAD reads batteries 1 and 2 only.
+            s.Voltage = idx == 1 ? cs.battery_voltage : cs.battery_voltage2;
             if (double.IsNaN(s.Voltage) || double.IsInfinity(s.Voltage) || s.Voltage <= 0) { return null; }
-            s.UsedMah = GetCsDouble(cs, idx == 1 ? "battery_usedmah" : $"battery_usedmah{idx}");
+            s.UsedMah = idx == 1 ? cs.battery_usedmah : cs.battery_usedmah2;
 
             // Voltage thresholds straight from the vehicle (0 = disabled there).
             s.LowVoltage = GetBattParam(mav, idx, "LOW_VOLT");
@@ -119,50 +118,15 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        /// <summary>Read the selected aircraft's in-memory battery parameter; return 0 if unavailable.</summary>
-        public static double GetBattParam(dynamic mav, int idx, string suffix)
-        {
-            try
-            {
-                string name = (idx == 1 ? "BATT_" : $"BATT{idx}_") + suffix;
-                var param = mav.param;
-                if (param == null) return 0;
-                // MP's MAVLinkParamList exposes ContainsKey / indexer with MAVLinkParam values.
-                var containsKey = param.GetType().GetMethod("ContainsKey", new[] { typeof(string) });
-                if (containsKey != null)
-                {
-                    bool has = (bool)containsKey.Invoke(param, new object[] { name });
-                    if (!has) return 0;
-                }
-                var indexer = param.GetType().GetProperty("Item", new[] { typeof(string) });
-                var entry = indexer?.GetValue(param, new object[] { name });
-                if (entry == null) return 0;
-                var valueProp = entry.GetType().GetProperty("Value");
-                var raw = valueProp != null ? valueProp.GetValue(entry) : entry;
-                double value = Convert.ToDouble(raw);
-                return double.IsNaN(value) || double.IsInfinity(value) ? 0 : value;
-            }
-            catch
-            {
-                return 0;
-            }
-        }
-
         /// <summary>
-        /// Read a numeric field/property by name from CurrentState. Returns NaN if unavailable.
+        /// Read the selected aircraft's in-memory battery parameter; return 0 if the aircraft does not have it. A failed
+        /// read goes to the caller: 0 for BATT_MONITOR means "no battery" and stops the battery warnings.
         /// </summary>
-        public static double GetCsDouble(object cs, string name)
+        public static double GetBattParam(MAVState mav, int idx, string suffix)
         {
-            try
-            {
-                var t = cs.GetType();
-                var prop = t.GetProperty(name);
-                if (prop != null) return Convert.ToDouble(prop.GetValue(cs));
-                var field = t.GetField(name);
-                if (field != null) return Convert.ToDouble(field.GetValue(cs));
-            }
-            catch { }
-            return double.NaN;
+            var param = mav?.param?[(idx == 1 ? "BATT_" : $"BATT{idx}_") + suffix];
+            double value = param == null ? 0 : param.Value;
+            return double.IsNaN(value) || double.IsInfinity(value) ? 0 : value;
         }
     }
 }
