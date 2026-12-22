@@ -16,13 +16,15 @@ namespace NOMAD.MissionPlanner
             { ShowFailure(work, work + " failed" + FailureLimit.Times(count), error.GetBaseException().Message); }
         }
 
-        // Has no limit of its own: the caller decides when to show the failure again.
-        internal void ShowFailure(string work, string title, string message)
+        // Has no limit of its own: the caller decides when to show the failure again. With Info, the row says that the
+        // failure ended, and the toast of the failure closes.
+        internal void ShowFailure(string work, string title, string message,
+            NotificationSeverity severity = NotificationSeverity.Warning,
+            NotificationCategory category = NotificationCategory.System)
         {
             var notification = new Notification
             {
-                Severity = NotificationSeverity.Warning, Category = NotificationCategory.System,
-                Title = title, Message = message, FailedWork = work,
+                Severity = severity, Category = category, Title = title, Message = message, FailedWork = work,
             };
             lock (_lock)
             {
@@ -32,12 +34,18 @@ namespace NOMAD.MissionPlanner
             NotificationAdded?.Invoke(this, new NotificationEventArgs { Notification = notification });
         }
 
+        internal void RemoveFailure(string work)
+        {
+            lock (_lock) { _notifications.RemoveAll(item => item.FailedWork == work); }
+            NotificationsCleared?.Invoke(this, EventArgs.Empty);
+        }
+
         // Call this with _lock. A full list loses its oldest failure first, then its oldest alert.
         private void AddRow(Notification notification)
         {
             _notifications.Add(notification);
             if (_notifications.Count <= MAX_NOTIFICATIONS) { return; }
-            int failure = _notifications.FindIndex(item => item.FailedWork != null);
+            int failure = _notifications.FindIndex(item => item.GivesWay);
             _notifications.RemoveAt(failure < 0 ? 0 : failure);
         }
     }

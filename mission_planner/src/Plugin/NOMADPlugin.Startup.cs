@@ -200,9 +200,7 @@ namespace NOMAD.MissionPlanner
                 tools.DropDownItems.Add(flightsItem);
 
                 // HUD Video controls
-                _hudVideoMenuItem = new ToolStripMenuItem("Start HUD Video");
-                _hudVideoMenuItem.Click += OnHudVideoMenuClicked;
-                tools.DropDownItems.Add(_hudVideoMenuItem);
+                AddHudVideoItem(tools);
 
                 nomadMenu.DropDownItems.Add(new ToolStripSeparator());
 
