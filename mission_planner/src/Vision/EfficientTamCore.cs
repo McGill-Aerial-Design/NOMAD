@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Threading;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 
@@ -60,10 +61,10 @@ namespace NOMAD.MissionPlanner
         // Milliseconds of the most recent call per stage: encoder, attention, decoder, memory encoder.
         internal readonly double[] StageMilliseconds = new double[4];
 
-        internal EfficientTamCore(string directory, bool directMl)
+        internal EfficientTamCore(string directory, bool directMl, CancellationToken token)
         {
             string key = Path.GetFullPath(directory) + (directMl ? "|dml" : "|cpu");
-            lock (CacheGate)
+            using (WorkerGate.Enter(CacheGate, token))
             {
                 if (!Cache.TryGetValue(key, out _model)) { _model = Load(directory, directMl); Cache.Add(key, _model); }
             }

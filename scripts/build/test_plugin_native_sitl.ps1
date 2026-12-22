@@ -80,13 +80,8 @@ foreach ($path in $preserved) {
     $before[$path] = if (Test-Path -LiteralPath $path) { (Get-FileHash -LiteralPath $path).Hash } else { '' }
 }
 # Load only saved data from the exact installed assembly, before either child exists.
-$resolver = [ResolveEventHandler] {
-    param($sender, $eventArgs)
-    $name = ([Reflection.AssemblyName]$eventArgs.Name).Name
-    $file = Join-Path $hostRoot ($name + '.dll')
-    if (!(Test-Path -LiteralPath $file)) { return $null }
-    return [Reflection.Assembly]::LoadFrom($file)
-}
+. (Join-Path $PSScriptRoot 'windows_build_tools.ps1')
+$resolver = New-HostAssemblyResolver $hostRoot
 [AppDomain]::CurrentDomain.add_AssemblyResolve($resolver)
 try {
     $assembly = [Reflection.Assembly]::LoadFile($plugin)

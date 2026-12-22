@@ -329,24 +329,12 @@ internal static class VisionExtractionTests
             VisionRuntime.EnsureOpenCvLoaded, VisionRuntime.EnsureDirectMlLoaded,
             token => VisionRuntime.EnsureTrackerModel(token), token => VisionRuntime.EnsureDepthModel(token),
             token => VisionRuntime.EnsureAirframeModel(token), token => VisionRuntime.EnsureCpuTemplateModel(token) })
-        {
-            using (var cancel = new CancellationTokenSource())
-            {
-                Exception failure = null;
-                var second = new Thread(() => { try { load(cancel.Token); } catch (Exception error) { failure = error; } });
-                bool waited, ended;
-                using (VisionRuntime.EnterGate(CancellationToken.None))
-                {
-                    second.Start();
-                    waited = !second.Join(300);
-                    cancel.Cancel();
-                    ended = second.Join(2000); // The worker stops when a cancel takes longer.
-                }
-                second.Join();
-                Check(waited && ended && failure is OperationCanceledException, "A cancel did not stop a load that waits " +
-                    "for another load: waited " + waited + ", ended " + ended + ", " + failure);
-            }
-        }
+        { CancelTheWait(() => VisionRuntime.EnterGate(CancellationToken.None), load); }
+        // The tracker of another view builds its GPU sessions.
+        object sessions = typeof(EfficientTamCore).GetField("CacheGate", BindingFlags.Static | BindingFlags.NonPublic)
+            .GetValue(null);
+        CancelTheWait(() => WorkerGate.Enter(sessions, CancellationToken.None),
+            token => new EfficientTamCore("missing", true, token));
         // The other load is longer than the 2 s limit for refused files.
         Exception late = null;
         string folder = null;
@@ -361,6 +349,26 @@ internal static class VisionExtractionTests
         Check(patient.Join(60000) && late == null && Directory.GetFiles(folder, "*.onnx").Length == 4,
             "A load did not wait for the end of a long load: " + late);
         Check(touches > 10, "The watchdog would stop the worker during the wait: " + touches);
+    }
+
+    private static void CancelTheWait(Func<IDisposable> enterGate, Action<CancellationToken> load)
+    {
+        using (var cancel = new CancellationTokenSource())
+        {
+            Exception failure = null;
+            var second = new Thread(() => { try { load(cancel.Token); } catch (Exception error) { failure = error; } });
+            bool waited, ended;
+            using (enterGate())
+            {
+                second.Start();
+                waited = !second.Join(300);
+                cancel.Cancel();
+                ended = second.Join(2000); // The worker stops when a cancel takes longer.
+            }
+            second.Join();
+            Check(waited && ended && failure is OperationCanceledException, "A cancel did not stop a load that waits " +
+                "for another load: waited " + waited + ", ended " + ended + ", " + failure);
+        }
     }
 
     // The native runtime loads one time in a process, so each load needs its own.

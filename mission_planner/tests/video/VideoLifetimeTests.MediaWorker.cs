@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -542,62 +543,94 @@ internal static partial class VideoLifetimeTests
     }
 
 
-    // The first estimate with the airframe model loads this model, and tracking on the GPU waits for it. The operator can
-    // stop tracking or the second estimate during this load. Then the worker must not stop, because it has all video.
+    // The first estimate with the airframe model loads this model, and all other work on the GPU waits for it. The
+    // operator can stop each of these operations during the load. Then the worker must not stop, because it has all
+    // video, and the other operations must complete.
     private static void CanceledWaitForTheGpu()
     {
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-gpu-" + Guid.NewGuid().ToString("N"));
+        string load = "NOMAD-fixture-load-" + Guid.NewGuid().ToString("N");
+        Action ignored = () => { };
         Directory.CreateDirectory(directory);
         MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
-        Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", "6000"); // The load of the model.
+        Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD", load);
         try
         {
-            using (Bitmap first = new Bitmap(64, 48), second = new Bitmap(64, 48))
-            using (var loading = new MediaWorkerDepth(first.Size, CancellationToken.None))
+            using (var loaded = new EventWaitHandle(false, EventResetMode.ManualReset, load))
             {
-                long epoch = MediaWorkerHost.WorkerEpoch;
-                foreach (string operation in new[] { "track", "estimate" })
-                {
-                    var load = Task.Factory.StartNew(() => loading.Estimate(first, false, CancellationToken.None, out _),
-                        TaskCreationOptions.LongRunning);
-                    WaitMedia(() => ActiveOperations("estimate") == 1, "the load that holds the GPU");
-                    using (var cancel = new CancellationTokenSource())
-                    {
-                        IDisposable stopped;
-                        Action wait;
-                        if (operation == "track")
-                        {
-                            var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Area, true);
-                            stopped = tracker; wait = () => tracker.Update(second, cancel.Token);
-                        }
-                        else
-                        {
-                            var depth = new MediaWorkerDepth(second.Size, CancellationToken.None);
-                            stopped = depth; wait = () => depth.Estimate(second, false, cancel.Token, out _);
-                        }
-                        var waiting = Task.Factory.StartNew(wait, TaskCreationOptions.LongRunning);
-                        WaitMedia(() => ActiveOperations(operation) == (operation == "track" ? 1 : 2), "a waiting " + operation);
-                        Check(!load.IsCompleted, "The load ended before the cancel of " + operation);
-                        cancel.Cancel();
-                        stopped.Dispose(); // Waits until the worker closed the operation, or stops the worker.
-                        Check(!load.IsCompleted && !CurrentMediaWorker().IsFailed, "The cancel of a waiting " + operation +
-                            " stopped the worker: " + MediaWorkerHost.LastFailure);
-                        Exception failure = null;
-                        try { waiting.Wait(); } catch (AggregateException error) { failure = error.GetBaseException(); }
-                        Check(failure is OperationCanceledException, "The waiting " + operation + " was not canceled: " + failure);
-                    }
-                    Check(load.Wait(20000) && load.Result.Length == MediaWorkerDepth.Columns * MediaWorkerDepth.Rows &&
-                        MediaWorkerHost.WorkerEpoch == epoch, "The load did not end in the same worker");
-                }
+                foreach (string canceled in new[] { "track", "estimate", "load" }) { CancelOneOfThree(canceled, loaded); }
+            }
+            // A load can be long, but an estimate has 2 s. The worker reads its environment when it starts.
+            MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the slow estimate");
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD", null);
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", "10000");
+            MediaWorkerHost.RequestStart();
+            MediaWorkerHost.Failed += ignored; // NOMAD records why the worker stopped only when it is in use.
+            using (var image = new Bitmap(64, 48))
+            using (var depth = new MediaWorkerDepth(image.Size, CancellationToken.None))
+            {
+                Exception failure = null;
+                try { depth.Estimate(image, false, CancellationToken.None, out _); }
+                catch (Exception error) { failure = error; }
+                Check(failure is MediaWorkerException && MediaWorkerHost.LastFailure ==
+                    "a depth, detection or tracking call took longer than its time budget",
+                    "The worker did not stop a slow estimate: " + failure + "; " + MediaWorkerHost.LastFailure);
             }
         }
         finally
         {
+            MediaWorkerHost.Failed -= ignored;
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD", null);
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
             MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "GPU gate worker exit");
             MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null;
             MediaWorkerHost.RequestStart();
             DeleteFixtureDirectory(directory);
+        }
+    }
+
+    // One estimate loads a model and holds the GPU. A tracker and a second estimate wait. One of the three is canceled.
+    private static void CancelOneOfThree(string canceled, EventWaitHandle loaded)
+    {
+        loaded.Reset();
+        using (Bitmap first = new Bitmap(64, 48), second = new Bitmap(64, 48), third = new Bitmap(64, 48))
+        using (var loading = new MediaWorkerDepth(first.Size, CancellationToken.None))
+        using (var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Area, true))
+        using (var depth = new MediaWorkerDepth(third.Size, CancellationToken.None))
+        using (var cancel = new CancellationTokenSource())
+        {
+            var worker = CurrentMediaWorker();
+            CancellationToken Token(string operation) => operation == canceled ? cancel.Token : CancellationToken.None;
+            var tasks = new Dictionary<string, Task<bool>>();
+            tasks["load"] = Task.Factory.StartNew(() => loading.Estimate(first, false, Token("load"), out _).Length > 0,
+                TaskCreationOptions.LongRunning);
+            WaitMedia(() => ActiveOperations("estimate") == 1, "the load that holds the GPU");
+            tasks["track"] = Task.Factory.StartNew(() => tracker.Update(second, Token("track")).Found,
+                TaskCreationOptions.LongRunning);
+            tasks["estimate"] = Task.Factory.StartNew(() =>
+                depth.Estimate(third, false, Token("estimate"), out _).Length > 0, TaskCreationOptions.LongRunning);
+            WaitMedia(() => ActiveOperations("track") == 1 && ActiveOperations("estimate") == 2,
+                "two operations that wait for the GPU");
+            // NOMAD writes this text to its log when the worker stops.
+            WaitMedia(() => Regex.IsMatch(GetField<string>(worker, "_lastPing"), @"\btrack:[1-9]"),
+                "the time of the waiting tracker in the last state");
+            cancel.Cancel();
+            // Waits until the worker closed the operation, or stops the worker.
+            (canceled == "load" ? loading : canceled == "track" ? (IDisposable)tracker : depth).Dispose();
+            Exception failure = null;
+            try { tasks[canceled].Wait(); } catch (AggregateException error) { failure = error.GetBaseException(); }
+            Check(!worker.IsFailed && failure is OperationCanceledException, "The cancel of " + canceled +
+                " did not end it, or stopped the worker: " + failure + "; " + MediaWorkerHost.LastFailure);
+            tasks.Remove(canceled);
+            Check(canceled == "load" || tasks.Values.All(task => !task.IsCompleted),
+                "Work on the GPU did not wait for the load after the cancel of " + canceled);
+            loaded.Set();
+            foreach (var task in tasks)
+            {
+                Check(task.Value.Wait(20000) && task.Value.Result,
+                    task.Key + " gave no result after the cancel of " + canceled);
+            }
+            Check(CurrentMediaWorker() == worker && !worker.IsFailed, "The worker stopped after the cancel of " + canceled);
         }
     }
 

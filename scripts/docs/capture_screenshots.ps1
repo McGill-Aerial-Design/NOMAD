@@ -13,13 +13,8 @@ $pluginPath = Join-Path $root 'mission_planner/src/bin/Release/NOMADPlugin.dll'
 if (-not (Test-Path -LiteralPath $pluginPath)) { throw 'Build the plugin first: pixi run build-plugin-only' }
 $attempt = Join-Path $root ('build/screenshots/' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Path $output, $attempt -Force | Out-Null
-[AppDomain]::CurrentDomain.add_AssemblyResolve([ResolveEventHandler] {
-    param($sender, $request)
-    $name = ([Reflection.AssemblyName]$request.Name).Name
-    $path = Join-Path $hostRoot ($name + '.dll')
-    if (Test-Path -LiteralPath $path) { return [Reflection.Assembly]::LoadFrom($path) }
-    return $null
-})
+. (Join-Path $PSScriptRoot '../build/windows_build_tools.ps1')
+[AppDomain]::CurrentDomain.add_AssemblyResolve((New-HostAssemblyResolver $hostRoot))
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 . (Join-Path $PSScriptRoot 'render_controls.ps1')
