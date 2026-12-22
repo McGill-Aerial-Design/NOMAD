@@ -204,12 +204,16 @@ namespace NOMAD.MissionPlanner
             }
             catch (Exception error)
             {
-                bool canceled = run.Stopping || error is OperationCanceledException;
-                if (!canceled)
+                // A timeout can also arrive as a cancellation, so only Stop makes this a normal end.
+                bool canceled = run.Stopping;
+                if (canceled) { Log.Info("Simulation start stopped: " + error.Message); }
+                else
                 {
                     run.Failure = error.Message;
+                    Log.Error("Simulation start failed", error);
                     try { File.WriteAllText(Path.Combine(run.Directory, "startup-error.log"), error.ToString()); }
-                    catch (Exception logError) when (logError is IOException || logError is UnauthorizedAccessException) { }
+                    catch (Exception logError) when (logError is IOException || logError is UnauthorizedAccessException)
+                    { Log.Error("startup-error.log was not written", logError); }
                     Update(run, "Failed", error.Message + " Open the session logs for details.");
                 }
                 run.Started.TrySetResult(true);
@@ -229,13 +233,18 @@ namespace NOMAD.MissionPlanner
                 run.NativeConnect = _native.ConnectAsync(run.Endpoint, run.Directory, run.Cancellation.Token);
             }
             Update(run, "Connecting", "Waiting for Mission Planner's native simulator handshake…");
-            try
+            await Guard.TryAsync("Simulator connection", async () =>
             {
-                await run.NativeConnect.ConfigureAwait(false);
-                Update(run, "Connected", "Connected to the owned simulator. Parameters remain available through MP setup.");
-            }
-            catch (Exception error) { Update(run, "Running", "Simulator ready; native connection: " + error.Message); }
-            finally { lock (_gate) { run.Connecting = false; } Changed?.Invoke(); }
+                try
+                {
+                    await run.NativeConnect.ConfigureAwait(false);
+                    Update(run, "Connected", "Connected to the owned simulator. Parameters remain available through MP setup.");
+                }
+                catch (OperationCanceledException) when (run.Stopping) { Log.Info("Simulator connection stopped."); }
+            }, (name, error) => Update(run, "Running", "Simulator ready; native connection: " + error.Message))
+                .ConfigureAwait(false);
+            lock (_gate) { run.Connecting = false; }
+            Changed?.Invoke();
         }
 
         internal Task StopAsync() => StopAsync(null);
@@ -262,60 +271,66 @@ namespace NOMAD.MissionPlanner
         private async Task FinishStopAsync(Run run)
         {
             string failure = null;
-            try
+            // Each step runs, also after a failure. The page shows the first one, and the log has all.
+            void Keep(string name, Exception error) => failure = failure ?? error.Message;
+            Guard.Try("Stop of the simulator link", _native.CloseTransport, Keep);
+            bool signaled = SignalStop(run.Process);
+            // Guard continues in the context of its caller. At unload the UI thread can be gone, so use the pool.
+            await Task.Run(async () =>
             {
-                try { _native.CloseTransport(); } catch (Exception error) { failure = error.Message; }
-                SignalStop(run.Process);
-                // A stop during preparation must fence a process that has not yet been assigned.
-                await run.Started.Task.ConfigureAwait(false);
-                if (run.Process != null)
-                {
-                    SignalStop(run.Process);
-                    if (!await Task.Run(() => run.Process.WaitForExit(30000)).ConfigureAwait(false))
-                    {
-                        run.Job.Dispose();
-                        if (!await Task.Run(() => run.Process.WaitForExit(3000)).ConfigureAwait(false))
-                        { throw new TimeoutException("Owned simulator launcher did not exit."); }
-                    }
-                    string record = Path.Combine(run.Directory, "session.json");
-                    if (File.Exists(record))
-                    {
-                        var data = JObject.Parse(File.ReadAllText(record));
-                        if (!(data["cleanup_errors"] is JArray errors) || errors.Count != 0)
-                        { throw new IOException("Linux reported incomplete simulator cleanup. Inspect session.json."); }
-                    }
-                    else if (run.Endpoint != null) { throw new IOException("Simulator cleanup acknowledgement is missing."); }
-                }
-            }
-            catch (Exception error) { failure = error.Message; }
-            finally
+                await Guard.TryAsync("Stop of the simulator", () => StopLauncherAsync(run, signaled), Keep)
+                    .ConfigureAwait(false);
+                Guard.Try("Stop of the simulator link", _native.CloseTransport, Keep);
+                // Wait for a native helper that MP started. ConnectAsync reports its error.
+                await Task.WhenAny(run.NativeConnect).ConfigureAwait(false);
+                Guard.Try("Close of the simulator link", _native.CloseOwned, Keep);
+                Guard.Try("Close of the simulator video", () => run.Video?.Dispose(), Keep);
+                Guard.Try("Close of the simulator job", run.Job.Dispose, Keep);
+                Guard.Try("Close of the simulator process", () => run.Process?.Dispose(), Keep);
+                if (run.Errors == null) { return; }
+                await Guard.TryAsync("Save of the simulator log", async () => File.WriteAllText(
+                    Path.Combine(run.Directory, "launcher-errors.log"), await run.Errors.ConfigureAwait(false)), Keep)
+                    .ConfigureAwait(false);
+            }).ConfigureAwait(false);
+            lock (_gate)
             {
-                try { _native.CloseTransport(); } catch (Exception error) { failure = failure ?? error.Message; }
-                // Even failed launcher cleanup must drain a native helper already dispatched by MP.
-                try { await run.NativeConnect.ConfigureAwait(false); } catch (Exception) { }
-                foreach (Action cleanup in new Action[] { () => _native.CloseOwned(), () => run.Video?.Dispose(),
-                    () => run.Job.Dispose(), () => run.Process?.Dispose() })
-                { try { cleanup(); } catch (Exception error) { failure = failure ?? error.Message; } }
-                if (run.Errors != null)
-                {
-                    try { File.WriteAllText(Path.Combine(run.Directory, "launcher-errors.log"), await run.Errors.ConfigureAwait(false)); }
-                    catch (Exception error) { failure = failure ?? error.Message; }
-                }
-                lock (_gate)
-                {
-                    if (ReferenceEquals(_run, run))
-                    { _run = null; _phase = failure != null ? "Cleanup failed" : run.Failure != null ? "Failed" : "Stopped";
-                        _message = failure ?? run.Failure ?? "Owned simulator stopped. Session logs are retained."; }
-                }
-                run.Cancellation.Dispose(); run.Stopped.TrySetResult(true); Changed?.Invoke();
+                if (ReferenceEquals(_run, run))
+                { _run = null; _phase = failure != null ? "Cleanup failed" : run.Failure != null ? "Failed" : "Stopped";
+                    _message = failure ?? run.Failure ?? "Owned simulator stopped. Session logs are retained."; }
             }
+            run.Cancellation.Dispose(); run.Stopped.TrySetResult(true); Changed?.Invoke();
         }
 
-        private static void SignalStop(Process process)
+        private static async Task StopLauncherAsync(Run run, bool signaled)
         {
-            if (process == null) { return; }
-            try { process.StandardInput.WriteLine("STOP"); process.StandardInput.Close(); }
-            catch (Exception error) when (error is IOException || error is ObjectDisposedException || error is InvalidOperationException) { }
+            // A stop during preparation must fence a process that has not yet been assigned.
+            await run.Started.Task.ConfigureAwait(false);
+            if (run.Process == null) { return; }
+            if (!signaled) { SignalStop(run.Process); }
+            if (!await Task.Run(() => run.Process.WaitForExit(30000)).ConfigureAwait(false))
+            {
+                run.Job.Dispose();
+                if (!await Task.Run(() => run.Process.WaitForExit(3000)).ConfigureAwait(false))
+                { throw new TimeoutException("Owned simulator launcher did not exit."); }
+            }
+            string record = Path.Combine(run.Directory, "session.json");
+            if (File.Exists(record))
+            {
+                var data = JObject.Parse(File.ReadAllText(record));
+                if (!(data["cleanup_errors"] is JArray errors) || errors.Count != 0)
+                { throw new IOException("Linux reported incomplete simulator cleanup. Inspect session.json."); }
+            }
+            else if (run.Endpoint != null) { throw new IOException("Simulator cleanup acknowledgement is missing."); }
+        }
+
+        // False when no launcher took the command.
+        private static bool SignalStop(Process process)
+        {
+            if (process == null) { return false; }
+            try { process.StandardInput.WriteLine("STOP"); process.StandardInput.Close(); return true; }
+            // The launcher ended already. The stop waits for its exit and checks its result.
+            catch (Exception error) when (error is IOException || error is ObjectDisposedException || error is InvalidOperationException)
+            { Log.Info("The simulator input closed before STOP: " + error.Message); return false; }
         }
 
         internal static Task<string> QueryAsync(string distribution, params string[] arguments)

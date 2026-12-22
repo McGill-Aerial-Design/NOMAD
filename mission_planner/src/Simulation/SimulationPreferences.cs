@@ -24,14 +24,10 @@ namespace NOMAD.MissionPlanner
 
         internal static string StoragePath => Path.Combine(NOMADStorage.PluginsDirectory, "nomad_simulation.json");
 
-        internal static SimulationPreferences Load()
-        {
-            try { return File.Exists(StoragePath)
-                ? JsonConvert.DeserializeObject<SimulationPreferences>(File.ReadAllText(StoragePath)) ?? new SimulationPreferences()
-                : new SimulationPreferences(); }
-            catch (Exception error) when (error is JsonException || error is IOException || error is UnauthorizedAccessException)
-            { return new SimulationPreferences(); }
-        }
+        // Not on the UI thread: this read stopped it for seconds.
+        internal static SimulationPreferences Load() => File.Exists(StoragePath)
+            ? JsonConvert.DeserializeObject<SimulationPreferences>(File.ReadAllText(StoragePath)) ?? new SimulationPreferences()
+            : new SimulationPreferences();
 
         internal void Save() => NOMADConfig.WriteAtomically(StoragePath, JsonConvert.SerializeObject(this, Formatting.Indented));
 

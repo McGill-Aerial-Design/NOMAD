@@ -4,6 +4,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
+using NOMAD.MissionPlanner;
 
 namespace NOMAD.Simulation
 {
@@ -15,7 +16,8 @@ namespace NOMAD.Simulation
         private volatile bool _stopping;
         private volatile Exception _error;
         internal Exception Error => _error;
-        internal int Packets;
+        // Undelivered: no local player listened yet.
+        internal int Packets, Undelivered;
 
         private readonly int _udpPort;
 
@@ -49,12 +51,22 @@ namespace NOMAD.Simulation
                     var packet = new byte[length]; Exact(stream, packet);
                     if (packet[0] >> 6 != 2 || (packet[1] & 127) != 96)
                     { throw new InvalidDataException("Invalid RTP relay header"); }
-                    try { _udp.Send(packet, packet.Length, new IPEndPoint(IPAddress.Loopback, _udpPort)); }
-                    catch (SocketException error) when (error.SocketErrorCode == SocketError.ConnectionReset) { }
-                    Interlocked.Increment(ref Packets);
+                    try
+                    {
+                        _udp.Send(packet, packet.Length, new IPEndPoint(IPAddress.Loopback, _udpPort));
+                        Interlocked.Increment(ref Packets);
+                    }
+                    catch (SocketException error) when (error.SocketErrorCode == SocketError.ConnectionReset)
+                    { Interlocked.Increment(ref Undelivered); }
                 }
             }
-            catch (Exception error) { if (!_stopping) { _error = error; } }
+            // An error that leaves this thread ends Mission Planner. The simulation page shows Error.
+            catch (Exception error)
+            {
+                if (_stopping) { return; }
+                _error = error;
+                Log.Error("Simulator video relay failed", error);
+            }
         }
 
         private static void Exact(Stream stream, byte[] data)

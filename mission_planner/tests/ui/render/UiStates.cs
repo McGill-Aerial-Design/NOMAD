@@ -499,8 +499,14 @@ internal static class UiStates
                 var config = Config();
                 Aircraft(config, false);
                 var view = new NOMADSimulationView(session, CancellationToken.None, false, () => config.SelectedVideoInput);
-                prepare?.Invoke(view);
                 return Screen(config, null, "Simulation", "_simulationView", view);
+            }, control =>
+            {
+                var view = (NOMADSimulationView)Get(control, "_simulationView");
+                RenderPluginUi.Pump(5000, () => !(bool)Get(view, "_reading"));
+                RenderPluginUi.Check(!(bool)Get(view, "_reading"), "The simulation page did not read its settings.");
+                prepare?.Invoke(view);
+                view.UpdateData();
             });
         }
         SimulationSession Session(string phase, string message, bool active)
