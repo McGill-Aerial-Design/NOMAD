@@ -65,12 +65,14 @@ namespace NOMAD.MissionPlanner
         // Mission Planner matches an ACK by command only. doCommandAsync waits 2000 ms for an ACK, then it takes the ACK as
         // lost and sends the command again. NOMAD uses the same time as the longest time that an ACK is on its way.
         private static readonly long AckWait = 2 * Stopwatch.Frequency;
-        // For each command type, the last time that NOMAD wrote or ended a command whose ACK can still come.
-        private static readonly Dictionary<MAVLink.MAV_CMD, long> LateAcks = new Dictionary<MAVLink.MAV_CMD, long>();
-        private static void ExpectLateAck(MAVLink.MAV_CMD command)
-        { lock (Gate) { LateAcks[command] = Stopwatch.GetTimestamp(); } }
-        private static bool LateAckSince(MAVLink.MAV_CMD command, long time)
-        { lock (Gate) { return LateAcks.TryGetValue(command, out long last) && last > time; } }
+        // For each stream and command type, the last time that NOMAD wrote or ended a command whose ACK can still come.
+        // Mission Planner makes a new stream for each connection, and an ACK comes on the stream of its command.
+        private static readonly Dictionary<(object Stream, MAVLink.MAV_CMD Command), long> LateAcks =
+            new Dictionary<(object, MAVLink.MAV_CMD), long>();
+        private static void ExpectLateAck(object stream, MAVLink.MAV_CMD command)
+        { lock (Gate) { LateAcks[(stream, command)] = Stopwatch.GetTimestamp(); } }
+        private static bool LateAckSince(object stream, MAVLink.MAV_CMD command, long time)
+        { lock (Gate) { return LateAcks.TryGetValue((stream, command), out long last) && last > time; } }
         // The helper's own timeout: each of its writes went out, and no answer came.
         internal static bool NoAnswer(Exception error) => error.Message.StartsWith("Timeout on read", StringComparison.Ordinal);
         // doCommandAsync and GetParamAsync set giveComport and clear it at each normal end and at their own timeout. A write
@@ -92,17 +94,18 @@ namespace NOMAD.MissionPlanner
             byte component, MAVLink.MAV_CMD command, float p1, float p2, float p3, float p4, bool acknowledge)
         {
             long start = Stopwatch.GetTimestamp();
+            object stream = connection.BaseStream;
             bool own = false;
             try
             {
                 Task<bool> Send() => connection.doCommandAsync(system, component, command, p1, p2, p3, p4, 0, 0, 0, acknowledge);
                 // Without an ACK, doCommandAsync never sets giveComport.
                 bool accepted = await (acknowledge ? ReleaseOnFaultAsync(connection, Send) : Send()).ConfigureAwait(false);
-                own = acknowledge && !LateAckSince(command, start - AckWait);
+                own = acknowledge && !LateAckSince(stream, command, start - AckWait);
                 return (accepted, own);
             }
             // Without its own ACK in the first attempt, this command leaves an ACK on its way.
-            finally { if (!own || Stopwatch.GetTimestamp() - start >= AckWait) { ExpectLateAck(command); } }
+            finally { if (!own || Stopwatch.GetTimestamp() - start >= AckWait) { ExpectLateAck(stream, command); } }
         }
         internal static long Generation
         {

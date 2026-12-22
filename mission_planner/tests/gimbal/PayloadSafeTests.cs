@@ -50,6 +50,7 @@ internal static partial class PayloadTests
         ("late ACK of a different payload", LateAckOfOtherPayload),
         ("late ACK of a direct write", LateAckOfDirectSafe),
         ("late ACK of a command with a native retry", LateAckOfRetriedCommand),
+        ("no late ACK on a new link", NoLateAckOnNewLink),
         ("two payloads on a free link", TwoSafesOnFreeLink),
         ("termination, first Safe without an answer", () => TerminationBeforeSafe(false)),
         ("termination, first Safe rejected", () => TerminationBeforeSafe(true)),
@@ -780,6 +781,20 @@ internal static partial class PayloadTests
         Check(DirectCount(connection) == 1, "A direct Safe went out on a free link");
     }
 
+    // The gimbal stream of the old link must not put the first command on a new link in doubt.
+    private static void NoLateAckOnNewLink()
+    {
+        var fixture = Streaming(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
+        Check(Act(fixture.Owner, "position", "position", .5).Contains("sent, not confirmed"), "The stream did not put the ACK in doubt");
+        var old = connection.BaseStream; connection.BaseStream = new MissionPlanner.TestStream();
+        Check(Act(fixture.Owner, "position", "position", .5) == "Command accepted.",
+            "An ACK on the new link was in doubt: " + fixture.Owner.Status("position"));
+        CheckTarget(fixture.Owner, 1500, "a position on a new link");
+        connection.BaseStream = old;
+        Check(Act(fixture.Owner, "position", "position", .5).Contains("sent, not confirmed"),
+            "The old link forgot the ACK that can still come: " + fixture.Owner.Status("position"));
+    }
+
     private static void LateAckOfRetriedCommand()
     {
         foreach (bool timeout in new[] { false, true })
@@ -1198,7 +1213,7 @@ internal static partial class PayloadTests
         var stream = typeof(OutputController).GetMethod("ExpectLateAck", BindingFlags.Static | BindingFlags.NonPublic);
         Check(SpinWait.SpinUntil(() =>
         {
-            stream.Invoke(null, new object[] { MAVLink.MAV_CMD.DO_SET_SERVO }); Thread.Sleep(10);
+            stream.Invoke(null, new object[] { connection.BaseStream, MAVLink.MAV_CMD.DO_SET_SERVO }); Thread.Sleep(10);
             return DirectCount(connection) >= before + 2;
         }, 15000), "After an ACK in doubt, no direct Safe went out on the busy link");
         connection.giveComport = false; Wait(safe);

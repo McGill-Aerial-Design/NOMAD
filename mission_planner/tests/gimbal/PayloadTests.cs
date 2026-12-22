@@ -126,9 +126,6 @@ internal static partial class PayloadTests
     private static (NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) Reset(params JObject[] definitions)
     {
         PayloadController.Shutdown(); OutputController.Shutdown();
-        // An ACK of the case before cannot come on the new link.
-        ((System.Collections.IDictionary)typeof(OutputController).GetField("LateAcks",
-            BindingFlags.Static | BindingFlags.NonPublic).GetValue(null)).Clear();
         var config = new NOMADConfig { ActuatorDefinitions = new JArray(definitions) };
         var connection = new MissionPlanner.MAVLinkInterface();
         MissionPlanner.MainV2.comPort = connection;

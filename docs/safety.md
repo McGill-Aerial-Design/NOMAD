@@ -42,7 +42,7 @@ Only a [termination](native-termination.md#request-during-a-different-request) r
 An ACK is in doubt if NOMAD wrote a different command of the same type in the 2 s before the Safe, or during it.
 Examples are a direct Safe, the servo gimbal stream, and a command that got no ACK in its first 2 s.
 Mission Planner also waits 2 s for an ACK before it sends a command again.
-On a quiet link, the first ACK counts.
+On a quiet link or a new connection, the first ACK counts.
 
 The same rule applies to an activation. If its ACK is in doubt, the status is "Command sent, not confirmed".
 This occurs each time that servo gimbal tracking is active.

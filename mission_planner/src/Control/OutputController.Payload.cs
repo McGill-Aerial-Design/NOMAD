@@ -86,19 +86,19 @@ namespace NOMAD.MissionPlanner
             internal bool WriteDirect(MAVLink.MAV_CMD command, float p1, float p2)
             {
                 // The ACK can come before sendPacket returns, and a stalled write can end late.
-                ExpectLateAck(command);
+                ExpectLateAck(Stream, command);
                 try
                 {
                     Connection.sendPacket(new MAVLink.mavlink_command_long_t { target_system = System,
                         target_component = Component, command = (ushort)command, param1 = p1, param2 = p2 }, System, Component);
                 }
-                finally { ExpectLateAck(command); }
+                finally { ExpectLateAck(Stream, command); }
                 return IsCurrent;
             }
 
             // An ACK of an earlier command of this type can still come.
             internal bool LateAckPossible(MAVLink.MAV_CMD command) =>
-                LateAckSince(command, Stopwatch.GetTimestamp() - AckWait);
+                LateAckSince(Stream, command, Stopwatch.GetTimestamp() - AckWait);
 
             // first: a termination request. Only a request that already uses the link can stop it.
             internal async Task<bool> SendAsync(MAVLink.MAV_CMD command, float p1, float p2,
