@@ -99,12 +99,13 @@ namespace NOMAD.MissionPlanner
                         else { nomadScreen.Deactivate(); }
                     };
 
-                    // Deactivate when hidden
+                    // The operator closes the window: it hides, and its video page stops. Another hide keeps the video.
                     _popOutForm.FormClosing += (s, e) =>
                     {
                         if (e.CloseReason == CloseReason.UserClosing)
                         {
                             e.Cancel = true;
+                            nomadScreen.StopVideo();
                             _popOutForm.Hide();
                         }
                     };

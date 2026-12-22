@@ -183,6 +183,9 @@ namespace NOMAD.MissionPlanner
             StopUpdateTimer();
         }
 
+        // Stops the video page with its Depth, detection, tracking and flight command. Play starts it again.
+        internal void StopVideo() => _videoView?.StopVideo();
+
         // UI construction lives in NOMADMainScreen.Layout.cs;
 
 
