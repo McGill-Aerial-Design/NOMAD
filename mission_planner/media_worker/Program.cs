@@ -17,12 +17,6 @@ namespace NOMAD.MissionPlanner
     internal static class NOMADStorage
     { internal static string PluginsDirectory => Path.Combine(MediaServer.CacheRoot, "plugins"); }
 
-    internal static class NativeProgress
-    {
-        [ThreadStatic] internal static Action Current;
-        internal static void Touch() { Current?.Invoke(); }
-    }
-
     internal static class MediaServer
     {
         internal static string CacheRoot;
@@ -115,9 +109,11 @@ namespace NOMAD.MissionPlanner
                     {
                         if (request.Operation == "ping")
                         {
+                            reply.Warning = VisionRuntime.HoldWarning;
                             reply.Text = string.Join(",", Resources.Values.Select(value => value.LastOperation + ":" +
                                 (value.Active == 0 ? "idle" : Seconds(Stopwatch.GetTimestamp() - value.Active).ToString("F1"))));
                         }
+                        else if (request.Operation == "vision-folders") { reply.Text = string.Join("|", VisionRuntime.Folders); }
                         else if (request.Operation == "closed") { reply.End = !Resources.ContainsKey(request.Ticks); }
                         else if (_fixture && request.Operation == "stats")
                         {
