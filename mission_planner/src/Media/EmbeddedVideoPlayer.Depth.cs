@@ -15,6 +15,8 @@ namespace NOMAD.MissionPlanner
         private static readonly double[] Standoffs = { 15, 30, 60, 100 };
         private TargetFollowController _flightFollow;
         private DepthObstacleScan _lastScan;
+        // The pose of the frame of that scan.
+        private GroundCameraEstimate _lastScanCamera;
         // The last OBSTACLE_DISTANCE_3D points sent, level (forward, right) metres: confirmed obstacles only.
         private List<float[]> _lastSent;
         private VideoDepthSample _lastDepth;
@@ -131,7 +133,8 @@ namespace NOMAD.MissionPlanner
         // A fault in the follow update (planner, map, follow law) stops fly follow with one hold and says so. Video,
         // gimbal tracking, depth and the OBSTACLE_DISTANCE_3D output that ArduPilot avoidance uses go on.
         private void UpdateFollow(bool verified, double ageSeconds, System.Drawing.Size image,
-            System.Drawing.PointF? contact, GroundCameraEstimate camera, double? depthRange)
+            System.Drawing.PointF? contact, GroundCameraEstimate camera,
+            (double, GroundCameraEstimate)? depthRange)
         {
             try { _flightFollow.Update(verified, ageSeconds, _input, image, contact, camera, depthRange); }
             catch (Exception error)
@@ -182,7 +185,7 @@ namespace NOMAD.MissionPlanner
                     MediaWorkerDepth.Rows, depth.ImageSize, _input, camera, motion.Aircraft.HeadingDegrees, out scan,
                     airframe);
             }
-            _lastScan = scan;
+            _lastScan = scan; _lastScanCamera = camera;
             // Map cells and the scan age carry the capture time, not the time this UI pass applied the frame.
             double seconds = captured / (double)Stopwatch.Frequency;
             // ArduPilot gets confirmed obstacles only: a single scan never reaches it, so a depth blunder (sky,
@@ -302,8 +305,8 @@ namespace NOMAD.MissionPlanner
         }
 
         // Horizontal depth range at the centre of the tracked box, from the latest scan of the same frame size captured
-        // in the last 0.5 s.
-        private double? DepthRangeAt(RectangleF? box, System.Drawing.Size image)
+        // in the last 0.5 s, with the pose of that scan.
+        private (double, GroundCameraEstimate)? DepthRangeAt(RectangleF? box, System.Drawing.Size image)
         {
             var scan = _lastScan;
             if (scan == null || !box.HasValue || image != _lastDepth.ImageSize || image.Width < 1 || image.Height < 1 ||
@@ -314,7 +317,7 @@ namespace NOMAD.MissionPlanner
                 (int)((box.Value.Y + box.Value.Height / 2) / image.Height * MediaWorkerDepth.Rows)));
             int index = row * MediaWorkerDepth.Columns + column;
             double range = Math.Sqrt(scan.North[index] * scan.North[index] + scan.East[index] * scan.East[index]);
-            return GeoMath.Finite(range) ? range : (double?)null;
+            return GeoMath.Finite(range) ? (range, _lastScanCamera) : ((double, GroundCameraEstimate)?)null;
         }
 
         private void ShowMap()

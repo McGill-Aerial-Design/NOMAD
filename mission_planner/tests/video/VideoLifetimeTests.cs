@@ -151,6 +151,7 @@ internal static partial class VideoLifetimeTests
             Run("fly to here law never throws or commands a non-finite velocity", PlannedGoToLawRobustness);
             Run("fly to here start, yaw first, motion, pole, arrival and one command at a time", PlannedGoToFlight);
             Run("fly to here stop, pilot mode change, fault and missing map frame", PlannedGoToEnds);
+            Run("fly follow and fly to here plan from the position report, not from the frame", PlansFromThePositionReport);
             Run("a video view fault sends each hold before it logs, also after a failed stop", ViewFaultHolds);
             Run("command end: plugin exit writes one hold before the link closes", () => CommandEndsAtExit(false));
             Run("command end: plugin exit drops a queued velocity and writes one hold", () => CommandEndsAtExit(true));

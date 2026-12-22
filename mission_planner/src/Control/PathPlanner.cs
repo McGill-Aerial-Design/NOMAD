@@ -55,7 +55,9 @@ namespace NOMAD.MissionPlanner
         // north, east: the follow law's velocity after the view limit. goalNorth, goalEast: where it leads, metres
         // from the aircraft. motion: the aircraft's present velocity and acceleration and the previous setpoint,
         // which it still follows for its delay. near: obstacle points as
-        // (north, east) metres from the aircraft. Returns false (and a hold) when no path leaves the aircraft (also
+        // (north, east) metres from the aircraft. The aircraft is where it is now: its report plus the reported
+        // velocity for the age of the report. The stop rule alone starts at the report, because its rollout flies that
+        // time with the setpoints sent before. Returns false (and a hold) when no path leaves the aircraft (also
         // when it is within GoalToleranceMeters of a goal that it cannot see) or an input is not finite.
         // path: (north, east) metres from the aircraft, first point (0, 0).
         internal static bool Plan(double north, double east, double goalNorth, double goalEast, AircraftMotion motion,
@@ -90,10 +92,16 @@ namespace NOMAD.MissionPlanner
                 if (!InGrid(goalNorth, goalEast)) { path.Add(new[] { goalNorth, goalEast }); }
                 Pursue(near, path, Math.Min(speed, TurnSpeed(path, speed)), out plannedNorth, out plannedEast);
             }
-            double scale = SafeScale(near, motion, plannedNorth, plannedEast);
+            double scale = SafeScale(FromReport(near, motion), motion, plannedNorth, plannedEast);
             plannedNorth *= scale; plannedEast *= scale;
             return true;
         }
+
+        // Obstacle points around the present place of the aircraft, as metres from its position report.
+        internal static IList<double[]> FromReport(IList<double[]> near, AircraftMotion motion) =>
+            near == null || motion.SampleAgeSeconds == 0 ? near : near.Select(point => new[] {
+                point[0] + motion.VelocityNorth * motion.SampleAgeSeconds,
+                point[1] + motion.VelocityEast * motion.SampleAgeSeconds }).ToList();
 
         // The largest of 1, 3/4, 1/2, 1/4 of the command after which the aircraft can still stop without coming nearer
         // than ClearanceMeters to an obstacle point (or nearer than it already is); else 0, a stop now.
@@ -106,7 +114,8 @@ namespace NOMAD.MissionPlanner
             return 0;
         }
 
-        // True when the aircraft can stop clear after this command, for any response in the Envelope.
+        // True when the aircraft can stop clear after this command, for any response in the Envelope. near: metres from
+        // the position report.
         internal static bool CanStop(IList<double[]> near, AircraftMotion motion, double north, double east) =>
             CanStop(near, motion, north, east, Envelope);
 

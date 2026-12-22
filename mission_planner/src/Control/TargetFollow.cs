@@ -113,10 +113,11 @@ namespace NOMAD.MissionPlanner
 
         // Called with each fresh tracking result. contact is the target's ground contact pixel (bottom centre of
         // its box): the box centre sits above the ground, so its ray lands behind the target and reads too far.
-        // depthRange is the horizontal depth-map range at the box, when known; the nearer of the two is used.
+        // depthRange is the horizontal depth-map range at the box, when known, with the pose of its own frame; the
+        // nearer of the two ranges is used.
         internal void Update(bool verified, double sampleAgeSeconds, VideoInputProfile calibration,
             System.Drawing.Size image, System.Drawing.PointF? contact, GroundCameraEstimate camera,
-            double? depthRange = null)
+            (double Meters, GroundCameraEstimate Camera)? depthRange = null)
         {
             if (!Active) { return; }
             var target = _command.Target;
@@ -144,7 +145,7 @@ namespace NOMAD.MissionPlanner
             }
             bool fresh = verified && contact.HasValue && camera != null && sampleAgeSeconds >= 0 &&
                 sampleAgeSeconds <= MaximumSampleAge &&
-                TryAircraft(target, out double latitude, out double longitude, out _, out _, out _, out _);
+                TryAircraft(target, out _, out _, out _, out _, out _, out _, out _);
             GroundAreaAnchor anchor = null;
             if (fresh)
             {
@@ -204,20 +205,25 @@ namespace NOMAD.MissionPlanner
         // One velocity setpoint toward a measured or predicted target, inside the camera view and around mapped
         // obstacles.
         private void Command(OutputController.NativeTarget target, long now, VideoInputProfile calibration,
-            GroundCameraEstimate camera, double latitude, double longitude, double? depthRange, string label)
+            GroundCameraEstimate camera, double latitude, double longitude,
+            (double Meters, GroundCameraEstimate Camera)? depthRange, string label)
         {
             double sinceSend = Seconds(now - _lastSend);
-            if (!TryAircraft(target, out double aircraftLatitude, out double aircraftLongitude, out double velocityNorth,
-                out double velocityEast, out uint velocityMilliseconds, out double positionAge))
+            // One place of the aircraft for the whole plan: range, goal, obstacles, height and route. The frame is
+            // older (camera, link, decoder and tracker delay).
+            if (!TryAircraft(target, out double aircraftLatitude, out double aircraftLongitude,
+                out double aircraftAltitude, out double velocityNorth, out double velocityEast,
+                out uint velocityMilliseconds, out double positionAge))
             { Send(_command, 0, 0, null); _holding = true; Status = "Follow holding: no fresh aircraft position."; return; }
             double groundRange = TargetFollowLaw.Range(aircraftLatitude, aircraftLongitude, latitude, longitude);
             double targetLatitude = latitude, targetLongitude = longitude, range = groundRange;
-            if (depthRange.HasValue && GeoMath.Finite(depthRange.Value) && depthRange.Value >= 1 &&
-                depthRange.Value < groundRange)
+            // The depth range starts where the depth frame was taken. The nearer of the two places the target.
+            if (depthRange is (double depth, GroundCameraEstimate seen) && GeoMath.Finite(depth) && depth >= 1 &&
+                depth < TargetFollowLaw.Range(seen.Latitude, seen.Longitude, latitude, longitude))
             {
-                range = depthRange.Value;
-                TargetFollowLaw.AtRange(aircraftLatitude, aircraftLongitude, latitude, longitude, range,
+                TargetFollowLaw.AtRange(seen.Latitude, seen.Longitude, latitude, longitude, depth,
                     out targetLatitude, out targetLongitude);
+                range = TargetFollowLaw.Range(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude);
             }
             if (!TargetFollowLaw.TryVelocity(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
                 _velocity.North, _velocity.East, StandoffMeters, MaximumSpeed, Gain,
@@ -227,20 +233,21 @@ namespace NOMAD.MissionPlanner
             _yaw = TargetFollowLaw.NextYaw(_yaw ?? Heading(target), yaw, sinceSend,
                 TargetFollowLaw.YawRate(calibration.TrackingMaxRateDegSec));
 
+            // The heading of the frame, not the newest one: only that view is in the map. The view starts at the
+            // present place. After forward flight inside the view, the camera has seen all of it. After a sideways
+            // drift, a strip at one edge is not seen: with 2.5 m of drift, up to 20 m ahead.
             double halfView = calibration.HorizontalFovDeg / 2 - ViewMarginDegrees;
             TargetFollowLaw.LimitToView(north, east, camera.HeadingDegrees, halfView, out north, out east);
             // Without the memory's frame (no scan since HOME, reboot, link change or Clear) neither the planner nor
             // the stop rule can run: hold, never the unchecked follow velocity.
-            if (Map == null || !Map.TryLocal(camera.Epoch, camera.Latitude, camera.Longitude,
-                camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters, out double mapEast, out double mapNorth,
-                out double mapUp))
+            var near = DepthObstacles.ForPlan(Map, camera, aircraftLatitude, aircraftLongitude, aircraftAltitude,
+                Seconds(now), out double mapEast, out double mapNorth);
+            if (near == null)
             {
                 Send(_command, 0, 0, null); _holding = true;
                 Status = "Follow holding: the obstacle memory has no scan for this HOME and link yet.";
                 return;
             }
-            var near = Map.Near(mapEast, mapNorth, mapUp, PathPlanner.RadiusMeters + PathPlanner.ComfortMeters,
-                DepthObstacles.BelowClearanceMeters, Seconds(now));
             // The path leads to the standoff point on the line of sight to the target.
             GeoMath.Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
                 out double goalNorth, out double goalEast);
@@ -265,7 +272,7 @@ namespace NOMAD.MissionPlanner
                 return;
             }
             Status = label + range.ToString("0") + " m (ground ray " + groundRange.ToString("0") +
-                (depthRange.HasValue ? " m, depth " + depthRange.Value.ToString("0") : "") + " m), standoff " +
+                (depthRange.HasValue ? " m, depth " + depthRange.Value.Meters.ToString("0") : "") + " m), standoff " +
                 StandoffMeters.ToString("0") + " m, command " + Math.Sqrt(north * north + east * east).ToString("0.0") +
                 " m/s" + (range < StandoffMeters ? " (closer than standoff; no backward flight)" : "") + steering;
         }
@@ -453,18 +460,20 @@ namespace NOMAD.MissionPlanner
             type == (byte)MAVLink.MAV_TYPE.COAXIAL || type == (byte)MAVLink.MAV_TYPE.HELICOPTER ||
             type == (byte)MAVLink.MAV_TYPE.DODECAROTOR;
 
-        // Position, ground velocity (north, east m/s) and its boot time from the latest fresh GLOBAL_POSITION_INT.
+        // From the latest fresh GLOBAL_POSITION_INT: where the aircraft is now (the report plus its velocity for its
+        // age), the reported ground velocity (north, east m/s), its boot time and its age. PathPlanner needs the age:
+        // its stop rule starts at the report.
         internal static bool TryAircraft(OutputController.NativeTarget target, out double latitude, out double longitude,
-            out double velocityNorth, out double velocityEast, out uint milliseconds, out double ageSeconds)
+            out double altitudeMslMeters, out double velocityNorth, out double velocityEast, out uint milliseconds,
+            out double ageSeconds)
         {
-            latitude = longitude = velocityNorth = velocityEast = ageSeconds = 0; milliseconds = 0;
+            latitude = longitude = altitudeMslMeters = velocityNorth = velocityEast = ageSeconds = 0; milliseconds = 0;
             var packet = Fresh(target, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, MaximumPositionAge);
             if (packet == null) { return false; }
             var position = packet.ToStructure<MAVLink.mavlink_global_position_int_t>();
-            if ((position.lat == 0 && position.lon == 0) || Math.Abs((double)position.lat) > 850000000 ||
-                Math.Abs((double)position.lon) > 1800000000) { return false; }
-            latitude = position.lat / 1e7; longitude = position.lon / 1e7;
-            ageSeconds = (DateTime.UtcNow - packet.rxtime).TotalSeconds;
+            ageSeconds = Math.Max(0, (DateTime.UtcNow - packet.rxtime).TotalSeconds);
+            if ((position.lat == 0 && position.lon == 0) || !VideoMotionHistory.TryPredictPosition(position, ageSeconds,
+                out latitude, out longitude, out altitudeMslMeters)) { return false; }
             velocityNorth = position.vx / 100.0; velocityEast = position.vy / 100.0;
             milliseconds = position.time_boot_ms;
             return true;

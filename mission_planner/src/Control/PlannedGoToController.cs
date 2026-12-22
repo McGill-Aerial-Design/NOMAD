@@ -53,10 +53,12 @@ namespace NOMAD.MissionPlanner
             if (refusal != null) { return refusal; }
             if (camera == null) { return "Fly to here needs a current camera pose."; }
             if (!TargetFollowController.TryAircraft(target, out double aircraftLatitude, out double aircraftLongitude,
-                out _, out _, out _, out _)) { return "Fly to here needs a fresh aircraft position."; }
+                out double aircraftAltitude, out _, out _, out _, out _))
+            { return "Fly to here needs a fresh aircraft position."; }
             if (!PlannedGoToLaw.TryGoal(aircraftLatitude, aircraftLongitude, latitude, longitude, out double north,
                 out double east)) { return "Fly to here refused: the goal position is not valid."; }
-            refusal = PlannedGoToLaw.Refusal(north, east, Near(camera, out _, out _));
+            refusal = PlannedGoToLaw.Refusal(north, east, DepthObstacles.ForPlan(_output.Map, camera, aircraftLatitude,
+                aircraftLongitude, aircraftAltitude, Seconds(Stopwatch.GetTimestamp()), out _, out _));
             if (refusal != null) { return "Fly to here refused: " + refusal; }
             refusal = _output.Begin(target, "fly to here", "GO TO stopped: ", out var command, out _guidedTimeout);
             if (refusal != null) { return refusal; }
@@ -108,12 +110,15 @@ namespace NOMAD.MissionPlanner
                 !aircraftMinusCamera.HasValue || !GeoMath.Finite(aircraftMinusCamera.Value) ?
                 "no aircraft heading for this frame" : null;
             if (why != null) { Hold(now, why); return; }
+            // One place of the aircraft for the whole plan, as in fly follow.
             if (!TargetFollowController.TryAircraft(target, out double latitude, out double longitude,
-                out double velocityNorth, out double velocityEast, out uint milliseconds, out double positionAge))
+                out double altitude, out double velocityNorth, out double velocityEast, out uint milliseconds,
+                out double positionAge))
             { Hold(now, "no fresh aircraft position"); return; }
             if (!PlannedGoToLaw.TryGoal(latitude, longitude, _goalLatitude, _goalLongitude, out double goalNorth,
                 out double goalEast)) { Stop("GO TO stopped: the goal position is not valid"); return; }
-            var near = Near(camera, out double mapEast, out double mapNorth);
+            var near = DepthObstacles.ForPlan(_output.Map, camera, latitude, longitude, altitude, Seconds(now),
+                out double mapEast, out double mapNorth);
             // Without the memory's frame neither the planner nor the stop rule can run: hold.
             if (near == null) { Hold(now, "the obstacle memory has no scan for this HOME and link yet"); return; }
             if (PlannedGoToLaw.Blocked(goalNorth, goalEast, near))
@@ -161,18 +166,6 @@ namespace NOMAD.MissionPlanner
                 Status = "GO TO: " + range.ToString("0") + " m" + (path != null && path.Count > 2 ?
                     " (path around " + near.Count + " mapped obstacle cells)" : "");
             }
-        }
-
-        // Mapped points as (north, east) metres from the camera; null without the memory's frame for it.
-        private List<double[]> Near(GroundCameraEstimate camera, out double mapEast, out double mapNorth)
-        {
-            mapEast = mapNorth = 0;
-            var map = _output.Map;
-            if (map == null || !map.TryLocal(camera.Epoch, camera.Latitude, camera.Longitude,
-                camera.AltitudeMslMeters - camera.HomeAltitudeMslMeters, out mapEast, out mapNorth, out double mapUp))
-            { return null; }
-            return map.Near(mapEast, mapNorth, mapUp, PathPlanner.RadiusMeters + PathPlanner.ComfortMeters,
-                DepthObstacles.BelowClearanceMeters, Seconds(Stopwatch.GetTimestamp()));
         }
 
         // One zero-velocity setpoint (once per hold); the go-to stops after LostSeconds without a command.

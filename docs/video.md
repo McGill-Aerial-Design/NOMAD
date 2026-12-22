@@ -978,21 +978,26 @@ This point is where the target touches the ground. The box centre is higher, so 
 It sends GUIDED velocity setpoints at up to 10 Hz, at 5 m/s at most.
 The **Fly follow** tooltip shows the target range, the standoff and the commanded speed.
 NOMAD moves the aircraft only forward, inside the camera view less 5° on each side.
+This view has the heading of the video frame and starts at the present place of the aircraft. After a sideways drift,
+the camera has not seen a strip at one edge of it. With a drift of 2.5 m, this strip is up to 20 m long.
 The one exception is the move away from a point seen late, described below.
 The camera has not seen the space behind or beside the aircraft. A backward command becomes a hold.
 When the target is closer than the standoff, the aircraft holds and keeps facing it.
 The status bar then shows "Holding position, yaw only" with the target range and the standoff.
 With each setpoint, NOMAD plans a path to the standoff point around the confirmed obstacles within 30 m.
+The path, the range and the height start where the aircraft is now. This is the newest position report plus its
+velocity for its age. NOMAD holds when the report is 1 s old or older. The pose of the video frame can be 0.5 s old,
+or 2.5 m behind at 5 m/s. Thus NOMAD takes only the heading of the camera view from it.
 The path keeps 1 m from each obstacle point and prefers the middle of a gap.
 The aircraft itself can pass nearer (0.47 m from a trunk surface in the benchmark below).
 The path stays inside the camera view. If no such path exists, the aircraft holds.
 If the straight line is clear, NOMAD does not change the command.
 Otherwise the aircraft flies toward the path point 1 s ahead and slows before turns.
 Then NOMAD applies the stop rule. It sends a command only if the aircraft can still stop after it without
-coming nearer than 1 m to a mapped obstacle point. The rollout starts from the reported velocity and acceleration,
-at the time of the position report. It replays the setpoints that NOMAD wrote to the link and that ArduCopter has
-not yet applied. Then it flies this command for `GUID_TIMEOUT`, because ArduCopter keeps a setpoint that long if
-NOMAD or the link stops. Then it stops. It uses four responses and the segments between them:
+coming nearer than 1 m to a mapped obstacle point. The rollout starts from the reported position, velocity and
+acceleration, at the time of the position report. It replays the setpoints that NOMAD wrote to the link and that
+ArduCopter has not yet applied. Then it flies this command for `GUID_TIMEOUT`, because ArduCopter keeps a setpoint
+that long if NOMAD or the link stops. Then it stops. It uses four responses and the segments between them:
 
 | Response | Delay | Time constant | Acceleration | Jerk | Stop from 3 m/s | Stop from 5 m/s |
 |---|---|---|---|---|---|---|

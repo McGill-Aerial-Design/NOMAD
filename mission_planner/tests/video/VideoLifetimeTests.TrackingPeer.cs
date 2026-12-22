@@ -220,14 +220,15 @@ internal static partial class VideoLifetimeTests
         internal MAVLink.MAVLinkMessage Latest(MAVLink.MAVLINK_MSG_ID id) => Connection.MAV.getPacketLast((uint)id);
 
         internal void MotionPosition(double latitude, double longitude, double altitude, double homeAltitude,
-            byte fix = 3, uint boot = 1, bool sendHome = true)
+            byte fix = 3, uint boot = 1, bool sendHome = true, double northSpeed = 0)
         {
             if (sendHome) { Send(MAVLink.MAVLINK_MSG_ID.HOME_POSITION, new MAVLink.mavlink_home_position_t
             { latitude = 450000000, longitude = 0, altitude = (int)(homeAltitude * 1000) }); }
             Send(MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT, new MAVLink.mavlink_gps_raw_int_t { fix_type = fix });
             Send(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, new MAVLink.mavlink_global_position_int_t
             { lat = (int)(latitude * 1e7), lon = (int)(longitude * 1e7), alt = (int)(altitude * 1000),
-                relative_alt = (int)((altitude - homeAltitude) * 1000), time_boot_ms = boot });
+                relative_alt = (int)((altitude - homeAltitude) * 1000), time_boot_ms = boot,
+                vx = (short)(northSpeed * 100) });
         }
 
         internal void MotionMount(byte device, byte system = 201, double yawDegrees = 30, double pitchDegrees = -45)
