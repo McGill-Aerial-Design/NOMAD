@@ -361,10 +361,15 @@ internal static partial class VideoLifetimeTests
                 var goToController = GetField<PlannedGoToController>(player, "_goTo");
                 void WayOut(string way, long started, Func<bool> stopped, Action stop)
                 {
-                    stop();
-                    PumpUntil(stopped, 3, () => way + " to end NOMAD's command: " + follow.Status + "; " +
-                        goToController.Status);
+                    // The end is the last time that the command was active, not the time that this loop saw the stop.
                     long ended = Stopwatch.GetTimestamp();
+                    stop();
+                    PumpUntil(() =>
+                    {
+                        long now = Stopwatch.GetTimestamp();
+                        if (stopped()) { return true; }
+                        ended = now; return false;
+                    }, 3, () => way + " to end NOMAD's command: " + follow.Status + "; " + goToController.Status);
                     ways.Add((way, Withheld(started, ended), Resumed(ended)));
                 }
                 bool Holds() => setpoints.Last().North == 0 && setpoints.Last().East == 0;
