@@ -369,11 +369,11 @@ internal static partial class VideoLifetimeTests
         string root = name.ToString();
         Check(root.Contains("~"), "This computer has no short name for " + data + "; this case needs one: " + root);
         string directory = Path.Combine(root, "NOMAD-media-short-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
         MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the short path");
-        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
         try
         {
+            Directory.CreateDirectory(directory);
+            MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
             MediaWorkerHost.RequestStart();
             using (new MediaWorkerDetector("fixture:ok", CancellationToken.None))
             {

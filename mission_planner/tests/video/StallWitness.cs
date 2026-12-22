@@ -68,6 +68,7 @@ internal sealed class StallWitness
     private volatile bool _stopped;
     // The second process did not start or has ended: nobody measured the computer and the disk.
     private volatile bool _noMachine;
+    private readonly HashSet<string> _unknown = new HashSet<string>(); // Disks that refused the write.
 
     // Call it on the UI thread.
     internal StallWitness(SynchronizationContext context)
@@ -271,7 +272,7 @@ internal sealed class StallWitness
     }
 
     // How long the gaps of this kind overlap a gap.
-    private string Part(string kind, Gap gap) => _noMachine && kind != "program" ? "unknown" :
+    private string Part(string kind, Gap gap) => (_noMachine && kind != "program") || _unknown.Contains(kind) ? "unknown" :
         ToMs(_gaps.Where(other => other.Kind == kind).Sum(other => Math.Max(0,
             Math.Min(gap.End, other.End) - Math.Max(gap.Start, other.Start)))).ToString("F0") + " ms of it";
 
@@ -298,7 +299,7 @@ internal sealed class StallWitness
             return "Stalls: " + (_noMachine ? "no machine witness; " : "") + string.Join("; ",
                 new[] { "machine" }.Concat(Disks.Keys).Concat(new[] { "program" })
                 .Where(kind => !_noMachine || kind == "program").Select(kind =>
-                Count(kind + " over " + GapMs + " ms", _gaps.Where(gap => gap.Kind == kind)))) + "; " +
+                _unknown.Contains(kind) ? kind + " unknown" : Count(kind + " over " + GapMs + " ms", _gaps.Where(gap => gap.Kind == kind)))) + "; " +
                 Count("UI with an aircraft over " + LongUiMs + " ms", ui) + "; " + Load(_first, _uiLast) +
                 "; lowest free memory " + Megabytes(_fewestPages) + " MB; disk use " + Uses(0, long.MaxValue) +
                 string.Concat(ui.Take(MostLines).Select(gap => Environment.NewLine + "  " + Case(gap) + ": " +
@@ -344,6 +345,7 @@ internal sealed class StallWitness
                 lock (_gate) { _uses.Add((long.Parse(parts[1]), long.Parse(parts[2]), use)); }
                 continue;
             }
+            if (parts[0] == "unknown") { lock (_gate) { _unknown.Add(parts[1]); } continue; }
             var gap = new Gap { Kind = parts[0], Start = long.Parse(parts[1]), End = long.Parse(parts[2]) };
             lock (_gate) { _gaps.Add(gap); }
         }
@@ -356,7 +358,15 @@ internal sealed class StallWitness
         using (var self = Process.GetCurrentProcess()) { self.PriorityClass = ProcessPriorityClass.High; }
         Thread.CurrentThread.Priority = ThreadPriority.Highest;
         foreach (var disk in Disks)
-        { new Thread(() => WatchDisk(disk.Key, disk.Value)) { IsBackground = true }.Start(); }
+        {
+            new Thread(() =>
+            {
+                try { WatchDisk(disk.Key, disk.Value); }
+                // One drive without a witness must not end the others.
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                { Console.WriteLine("unknown " + disk.Key + EndMark); }
+            }) { IsBackground = true }.Start();
+        }
         new Thread(WatchPrograms) { IsBackground = true }.Start();
         using (var program = Process.GetProcessById(int.Parse(programId)))
         {
