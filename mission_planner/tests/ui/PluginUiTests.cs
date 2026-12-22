@@ -600,15 +600,17 @@ internal static partial class PluginUiTests
             Application.DoEvents();
             var view = typeof(NOMADMainScreen).GetField("_dashboardView", Hidden).GetValue(screen);
             var widget = (TerminationWidget)typeof(NOMADDashboardView).GetField("_terminationWidget", Hidden).GetValue(view);
-            // The sample timer and the Dashboard refresh must not replace the text under test.
-            ((System.Windows.Forms.Timer)typeof(TerminationWidget).GetField("_timer", Hidden).GetValue(widget)).Stop();
+            // The sample timer and the Dashboard refresh must not replace the text under test. The timer starts again when the
+            // card goes to a different place of the page.
+            var timer = (System.Windows.Forms.Timer)typeof(TerminationWidget).GetField("_timer", Hidden).GetValue(widget);
+            timer.Stop();
             var status = (System.Windows.Controls.TextBlock)typeof(TerminationWidget).GetField("_status", Hidden).GetValue(widget);
             foreach (string words in new[] { instruction, "Release both Shift keys to review.", "Checking support…", "Request pending",
                 "Observed · reboot required", "Supported · disarmed", "Unavailable · check support" })
             foreach (int scale in new[] { 100, 125, 150, 200 })
             {
                 host.ClientSize = new Size(900 * 100 / scale, 600 * 100 / scale);
-                host.PerformLayout(); Application.DoEvents();
+                host.PerformLayout(); Application.DoEvents(); timer.Stop();
                 status.Text = words;
                 widget.UpdateLayout(); Application.DoEvents(); widget.UpdateLayout();
                 var root = (System.Windows.Media.Visual)System.Windows.PresentationSource.FromVisual(widget).RootVisual;
@@ -620,6 +622,7 @@ internal static partial class PluginUiTests
             }
             // A text change must not take the card away from the cursor: that cancels the gesture.
             host.ClientSize = new Size(900, 600);
+            host.PerformLayout(); Application.DoEvents(); timer.Stop();
             status.Text = instruction;
             host.PerformLayout(); Application.DoEvents(); widget.UpdateLayout();
             double hovered = widget.ActualHeight;
@@ -1166,7 +1169,8 @@ internal static partial class PluginUiTests
             string Header() => string.Join(" | ", Texts(((System.Windows.Forms.Integration.ElementHost)bar).Child));
             screen.Activate(); Application.DoEvents();
             Check(!Header().Contains("Survey Copter"), "The NOMAD profile looks like the live aircraft: " + Header());
-            Check(Header().Contains("System 2 | DISARMED"), "The header does not name the selected system: " + Header());
+            var parts = (PageHeader)typeof(NOMADMainScreen).GetField("_pageHeader", Hidden).GetValue(screen);
+            Check(parts.Subject.Text == "System 2" && parts.Arm.Words.Text == "DISARMED", "The header does not name the selected system: " + Header());
             Check(Header().Contains("System 1 is ARMED"), "The header does not show a different armed aircraft: " + Header());
             link.Heartbeat(1, true, 10); screen.Activate();
             Check(Header().Contains("System 1 was armed and is silent"), "An armed aircraft that goes silent disappears: " + Header());
