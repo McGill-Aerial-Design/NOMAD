@@ -21,7 +21,10 @@ namespace NOMAD.MissionPlanner
         // While a preflight test runs, the controls only show on screen and their actions do not run.
         internal static GroundInputTest Test { get; set; }
         private bool _testing;
-        private const int ExitWaitMs = 500;
+        // A test can use a longer time to check the order on a slow PC.
+        internal static int ExitWaitMs = 500;
+        // The exit can run while the timer still ticks. From then on, no control moves a payload.
+        private volatile bool _exiting;
         public NomadJoystickService(NOMADConfig config) { _config = config ?? throw new ArgumentNullException(nameof(config)); }
         public static IReadOnlyList<string> AxisNames => InputBinding.Axes;
         public bool NeedsToRun() => InputBinding.Parse(_config.Inputs).Any(binding => binding.Enabled);
@@ -43,9 +46,12 @@ namespace NOMAD.MissionPlanner
         { Stop(); _config = config ?? throw new ArgumentNullException(nameof(config)); if (NeedsToRun()) { Start(); } }
         // The plugin exit, which can run on Mission Planner's plugin thread. A payload that a control holds right now goes to
         // Safe before the output retires. A latched payload stays: a program that closes must not move it. The wait has a limit,
-        // because a stalled link must not stop Mission Planner from closing.
+        // because a stalled link must not stop Mission Planner from closing. Mission Planner closes the link after this, and a
+        // written frame can still be lost then. A Safe without its own ACK does not end, so the wait uses its full time and
+        // keeps the link open after the write.
         public void Dispose()
         {
+            _exiting = true;
             _ = SendPayloadEvents(_held.Select(held => (held.Id, "safe", held.Input)).ToList(), _inputRevision);
             PayloadController.Current?.WaitForPendingAsync(ExitWaitMs).Wait();
             Stop(false);
@@ -108,6 +114,7 @@ namespace NOMAD.MissionPlanner
         { try { return device?.GetCurrentState(); } catch { return null; } }
         private void OnTick(object sender, EventArgs args)
         {
+            if (_exiting) { return; }
             try
             {
                 long now = Stopwatch.GetTimestamp();
@@ -138,7 +145,7 @@ namespace NOMAD.MissionPlanner
                 if (ObserveTest(samples)) { return; }
                 TranslateInputs(samples, dt > 0 && dt <= 0.5f ? dt : 0.05f);
             }
-            catch (Exception error) { ResetInputs(true); Log.Error("HID input failed: " + error.Message); }
+            catch (Exception error) { ResetInputs(!_exiting); Log.Error("HID input failed: " + error.Message); }
         }
     }
 }

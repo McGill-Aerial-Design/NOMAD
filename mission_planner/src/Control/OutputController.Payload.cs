@@ -104,10 +104,11 @@ namespace NOMAD.MissionPlanner
                 float p3 = 0, float p4 = 0, Func<bool> current = null, bool first = false) =>
                 (await RequestAsync(command, p1, p2, p3, p4, current, first, false).ConfigureAwait(false)).Accepted;
 
-            // Null: an ACK came, but it can be that of a different command.
-            internal async Task<bool?> SendSafeAsync(MAVLink.MAV_CMD command, float p1, float p2)
+            // For payloads. Null: an ACK came, but it can be that of a different command.
+            internal async Task<bool?> SendPayloadAsync(MAVLink.MAV_CMD command, float p1, float p2,
+                float p3 = 0, float p4 = 0, Func<bool> current = null, bool safe = false)
             {
-                var ack = await RequestAsync(command, p1, p2, 0, 0, null, true, true).ConfigureAwait(false);
+                var ack = await RequestAsync(command, p1, p2, p3, p4, current, safe, safe).ConfigureAwait(false);
                 return ack.Own ? ack.Accepted : (bool?)null;
             }
 
@@ -159,7 +160,8 @@ namespace NOMAD.MissionPlanner
                             { throw new InvalidOperationException("Aircraft changed; no parameter request was sent."); }
                             if (Connection.giveComport || _safeRequests != 0) { throw new NativeRequestBusyException(); }
                         }
-                        return await Connection.GetParamAsync(System, Component, name).ConfigureAwait(false);
+                        return await ReleaseOnFaultAsync(Connection, () => Connection.GetParamAsync(System, Component, name))
+                            .ConfigureAwait(false);
                     }).ConfigureAwait(false);
                 }
                 finally { lock (Gate) { _payloadBusy = false; } }
@@ -183,6 +185,7 @@ namespace NOMAD.MissionPlanner
                             if (!IsCurrent || current?.Invoke() != true) { throw new ParameterNotSentException(false); }
                             if (Connection.giveComport || _safeRequests != 0) { throw new ParameterNotSentException(true); }
                         }
+                        // This helper clears giveComport also after a fault.
                         return await Connection.setParamAsync(System, Component, name, value, true).ConfigureAwait(false);
                     }).ConfigureAwait(false);
                 }

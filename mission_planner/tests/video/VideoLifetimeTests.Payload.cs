@@ -57,9 +57,16 @@ internal static partial class VideoLifetimeTests
                         peer.ServoTargets.Length == 2, "explicit Safe after slider movement");
                     Check(pwm.Text.Contains("1000") && slider.Value == 1000 && peer.ServoTargets[1] == (14, 1000),
                         "Safe did not update the payload target and PWM readout");
+                    // On a busy link, the direct Safe has no ACK, so nobody knows the target.
+                    peer.Connection.giveComport = true;
+                    safe.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    peer.Until(() => pwm.Text == "Target —", "unknown target during a direct Safe");
+                    peer.Connection.giveComport = false;
+                    peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1000 && pwm.Text.Contains("1000"), "target after the ACK");
+                    int sent = peer.ServoTargets.Length;
                     slider.Value = 1600;
                     panel.Dispose(); peer.Pump(100);
-                    Check(peer.ServoTargets.Length == 2, "Disposed payload view sent its pending slider value");
+                    Check(peer.ServoTargets.Length == sent, "Disposed payload view sent its pending slider value");
                 }
             }
             finally { PayloadController.Shutdown(); }

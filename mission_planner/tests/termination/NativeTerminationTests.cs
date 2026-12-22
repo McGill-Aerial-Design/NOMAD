@@ -210,7 +210,7 @@ internal static class NativeTerminationTests
             while (clock.ElapsedMilliseconds < 30000);
             Require(refused > 0, "The first gesture did not wait for a Safe without an answer: " + outcome);
             Require(peer.ModeCommands == 1, "Payload Safes without an answer held each termination: " + outcome);
-            Console.WriteLine("Safes without an answer: each gesture was refused for " + refused + " ms; the gesture at " +
+            Console.WriteLine("Safes without an answer: the last refusal came at " + refused + " ms; the gesture at " +
                 started + " ms was accepted at " + clock.ElapsedMilliseconds + " ms");
             peer.AnswerServo = true;
             Require(peer.Complete(first).Contains("not confirmed") && peer.Complete(second).Contains("Safe accepted"),

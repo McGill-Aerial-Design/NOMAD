@@ -17,6 +17,8 @@ namespace NOMAD.MissionPlanner
         private readonly HashSet<(string Id, string Input)> _touched = new HashSet<(string, string)>();
         // The payloads that a control moves right now. The exit reads this copy from a different thread.
         private volatile (string Id, string Input)[] _held = new (string, string)[0];
+        // The Safe requests that each axis knows.
+        private readonly Dictionary<string, int> _safes = new Dictionary<string, int>();
         private readonly HashSet<string> _conflicting = new HashSet<string>();
         private long _generation = -1, _inputRevision;
         private readonly GimbalInputState _gimbalInput = new GimbalInputState();
@@ -28,7 +30,7 @@ namespace NOMAD.MissionPlanner
             var events = new List<(string Id, string Operation, string Input)>();
             var active = new List<(InputBinding Binding, string Action)>();
             var actions = new List<(string Action, bool? On)>();
-            var positions = new List<(InputBinding Binding, InputControlState State)>();
+            var axes = new List<(InputBinding Binding, InputControlState State)>();
             float pitch = 0, roll = 0;
             bool gimbalValid = true, hasGimbal = false;
             foreach (var binding in bindings)
@@ -55,7 +57,8 @@ namespace NOMAD.MissionPlanner
                 if (binding.Continuous)
                 {
                     active.Add((binding, binding.Action));
-                    if (state.Ready) { positions.Add((binding, state)); }
+                    axes.Add((binding, state));
+                    RetireAfterSafe(binding, state);
                     continue;
                 }
                 AddDigitalEvents(binding, state, previous, ready, events, active);
@@ -84,7 +87,8 @@ namespace NOMAD.MissionPlanner
                 else { _touched.Add((input.Id, input.Input)); }
             }
             _ = SendPayloadEvents(events.Distinct().ToList(), Interlocked.Read(ref _inputRevision));
-            foreach (var position in positions)
+            ShowWaitingAxes(axes);
+            foreach (var position in axes.Where(axis => axis.State.Ready))
             {
                 if (InputBinding.Split(position.Binding.Action, out var id, out _) && !conflicts.Contains(id))
                 { DrivePosition(position.Binding, position.State); }
@@ -145,8 +149,30 @@ namespace NOMAD.MissionPlanner
             if (NomadActions.Contains(action) && (state.Direction != 0 || setsPosition))
             { actions.Add((action, setsPosition ? state.Direction == 1 : (bool?)null)); }
         }
+        // A Safe retires the axis of its payload like a lost input does: the axis must go to its center before it acts again.
+        // A centered axis keeps its payload where it is until the operator moves the axis.
+        private void RetireAfterSafe(InputBinding binding, InputControlState state)
+        {
+            if (!InputBinding.Split(binding.Action, out var id, out _) || PayloadController.Current == null) { return; }
+            int safes = PayloadController.Current.Safes(id);
+            if (_safes.TryGetValue(binding.Id, out int known) && known != safes)
+            {
+                if (state.Direction != 0) { state.RequireNeutral(); }
+                _positions[binding.Id] = 0.5;
+            }
+            _safes[binding.Id] = safes;
+        }
+        private static void ShowWaitingAxes(List<(InputBinding Binding, InputControlState State)> axes)
+        {
+            foreach (var payload in axes.GroupBy(axis => axis.Binding.Action))
+            {
+                if (InputBinding.Split(payload.Key, out var id, out _))
+                { PayloadController.Current?.SetAxisWaits(id, payload.Any(axis => !axis.State.Ready && axis.State.Direction != 0)); }
+            }
+        }
         private void DrivePosition(InputBinding binding, InputControlState state)
         {
+            if (_exiting) { return; }
             if (!InputBinding.Split(binding.Action, out var id, out _) || PayloadController.Current?.Find(id)?.Continuous != true) { return; }
             var owner = PayloadController.Current;
             double position = (state.Value + 1.0) / 2;
@@ -154,9 +180,12 @@ namespace NOMAD.MissionPlanner
                 !owner.LastActivationWasBusy(id)) || PayloadController.HasPendingWork ||
                 OutputController.CaptureTarget(_config)?.NativeRequestBusy == true) { return; }
             long generation = _generation, revision = Interlocked.Read(ref _inputRevision);
+            // The count at the start of this tick: a Safe of the same sample also stops the axis.
+            _safes.TryGetValue(binding.Id, out int safes);
             _positions[binding.Id] = position; _touched.Add((id, binding.Id));
             _ = owner.ActAsync(id, "position", position, "hid", binding.Id,
-                () => owner.Owns(_config) && generation == OutputController.Generation && state.Ready && revision == Interlocked.Read(ref _inputRevision));
+                () => !_exiting && owner.Owns(_config) && generation == OutputController.Generation && state.Ready &&
+                    safes == owner.Safes(id) && revision == Interlocked.Read(ref _inputRevision));
         }
         private const int LateActionMs = 2000;
         private async Task SendPayloadEvents(List<(string Id, string Operation, string Input)> events, long revision)
@@ -178,7 +207,7 @@ namespace NOMAD.MissionPlanner
             bool late = clock.ElapsedMilliseconds > LateActionMs;
             foreach (var input in events.Where(input => !Safety(input.Operation) && (!late || input.Operation == "neutral")))
             {
-                if (!owner.Owns(config) || generation != OutputController.Generation || revision != Interlocked.Read(ref _inputRevision)) { return; }
+                if (_exiting || !owner.Owns(config) || generation != OutputController.Generation || revision != Interlocked.Read(ref _inputRevision)) { return; }
                 await owner.ActAsync(input.Id, input.Operation, source: "hid", inputId: input.Input,
                     inputStillCurrent: () => owner.Owns(config) && generation == OutputController.Generation && revision == Interlocked.Read(ref _inputRevision)).ConfigureAwait(false);
             }
@@ -189,7 +218,7 @@ namespace NOMAD.MissionPlanner
             { _ = SendPayloadEvents(_touched.Select(value => (value.Id, "safe", value.Input)).ToList(), Interlocked.Read(ref _inputRevision)); }
             Interlocked.Increment(ref _inputRevision);
             _held = new (string, string)[0];
-            _states.Clear(); _available.Clear(); _positions.Clear(); _touched.Clear(); _conflicting.Clear(); _gimbalInput.Reset();
+            _states.Clear(); _available.Clear(); _positions.Clear(); _touched.Clear(); _conflicting.Clear(); _safes.Clear(); _gimbalInput.Reset();
         }
     }
 }

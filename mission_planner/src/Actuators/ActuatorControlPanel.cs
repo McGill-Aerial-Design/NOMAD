@@ -198,6 +198,7 @@ namespace NOMAD.MissionPlanner
                             if (!row.Pending && pwm.HasValue)
                             { SetPwm(row, pwm.Value); if (row.Slider != null) { SetSlider(row, pwm.Value); } }
                         }
+                        if (!row.Definition.Relay && !row.Pending && !pwm.HasValue) { row.Pwm.Text = "Target —"; }
                     }
                 }, "Payload state"); }
         }

@@ -316,7 +316,7 @@ Failed saves keep the draft open for correction. Physical HID controls retain th
 and existing pitch/roll convention.
 
 Select explicit HID devices; missing or ambiguously named devices are never substituted.
-After reconnect/input loss, center analog controls and release buttons before fresh
+After reconnect/input loss or a Safe of their payload, center analog controls and release buttons before fresh
 activation. Payload hazardous actions require their configured distinct confirmations
 and neutral edges. Safe/Stop remains explicit. Review the chosen channel, PWM bounds,
 neutral/safe values and actual aircraft wiring before use.

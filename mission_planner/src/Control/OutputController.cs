@@ -65,6 +65,20 @@ namespace NOMAD.MissionPlanner
         { lock (Gate) { LateAcks[command] = Stopwatch.GetTimestamp(); } }
         private static bool LateAckSince(MAVLink.MAV_CMD command, long time)
         { lock (Gate) { return LateAcks.TryGetValue(command, out long last) && last > time; } }
+        // doCommandAsync and GetParamAsync set giveComport and clear it at each normal end and at their own timeout. A write
+        // or read fault leaves it set, and then nobody clears it: each later request looks busy for ever. NOMAD calls the
+        // helper only on a free link, so the helper set the flag. A Mission Planner request that starts during the helper
+        // loses the flag here in the same way as at a normal end. After the helper's own timeout the flag is already clear and
+        // can belong to a new request, so it stays.
+        private static async Task<T> ReleaseOnFaultAsync<T>(MAVLinkInterface connection, Func<Task<T>> helper)
+        {
+            try { return await helper().ConfigureAwait(false); }
+            catch (Exception error) when (!error.Message.StartsWith("Timeout on read", StringComparison.Ordinal))
+            {
+                connection.giveComport = false;
+                throw;
+            }
+        }
         // Own: the ACK is that of this command. It is false if an ACK of a different command could come in its place.
         private static async Task<(bool Accepted, bool Own)> CommandAsync(MAVLinkInterface connection, byte system,
             byte component, MAVLink.MAV_CMD command, float p1, float p2, float p3, float p4, bool acknowledge)
@@ -73,8 +87,9 @@ namespace NOMAD.MissionPlanner
             bool own = false;
             try
             {
-                bool accepted = await connection.doCommandAsync(system, component, command, p1, p2, p3, p4, 0, 0, 0,
-                    acknowledge).ConfigureAwait(false);
+                Task<bool> Send() => connection.doCommandAsync(system, component, command, p1, p2, p3, p4, 0, 0, 0, acknowledge);
+                // Without an ACK, doCommandAsync never sets giveComport.
+                bool accepted = await (acknowledge ? ReleaseOnFaultAsync(connection, Send) : Send()).ConfigureAwait(false);
                 own = acknowledge && !LateAckSince(command, start - AckWait);
                 return (accepted, own);
             }

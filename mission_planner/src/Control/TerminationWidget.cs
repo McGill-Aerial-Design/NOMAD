@@ -81,7 +81,7 @@ namespace NOMAD.MissionPlanner
 
         private void Sample(object sender, EventArgs args)
         {
-            if (_requesting) { ShowRequest(); }
+            if (_requesting) { RefreshStatus(); }
             if (_confirming) { return; }
             bool eligible = _canInteract();
             bool left = eligible && (GetAsyncKeyState(0xA0) & 0x8000) != 0;
@@ -157,7 +157,7 @@ namespace NOMAD.MissionPlanner
                 if (result != DialogResult.OK || IsDisposed || _shutdown.IsCancellationRequested) { return; }
                 var request = _controller.RequestAsync(_generation, _mode);
                 _requesting = true;
-                ShowRequest();
+                RefreshStatus();
                 string outcome = await request;
                 var owner = WpfUi.OwnerForm(this);
                 if (!IsDisposed && !_shutdown.IsCancellationRequested && owner != null)
@@ -176,10 +176,6 @@ namespace NOMAD.MissionPlanner
             finally { _requesting = _confirming = _busy = false; RefreshStatus(); }
         }
 
-        // The other card updates stop until the request ends.
-        private void ShowRequest() =>
-            _status.Text = _controller.WaitsForSafe ? TerminationController.WaitText : "Request pending";
-
         private static DialogResult Confirm(IWin32Window owner, string target) => MessageBox.Show(owner,
             $"Activate TERMINATE on {target}?\n" +
             "Fixed wing: motor off and full termination surfaces. VTOL: rapid descent through touchdown.\n" +
@@ -196,6 +192,7 @@ namespace NOMAD.MissionPlanner
             string detail = _error ?? _controller?.Status ?? "Termination unavailable.";
             string summary = "Unavailable · check support";
             if (_waitingForRelease) { summary = "Release both Shift keys to review."; }
+            else if (_requesting) { summary = _controller.WaitsForSafe ? TerminationController.WaitText : "Request pending"; }
             else if (_busy) { summary = "Checking support…"; }
             else if (_controller?.Observed == true) { summary = "Observed · reboot required"; }
             else if (_controller?.Supported == true && !_controller.Armed) { summary = "Supported · disarmed"; }

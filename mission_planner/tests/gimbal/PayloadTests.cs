@@ -273,6 +273,9 @@ internal static partial class PayloadTests
             Check(busy.Contains("busy") && fixture.Connection.Commands.Count == afterManual,
                 "Busy admission race dispatched a position command");
             fixture.Connection.giveComport = false;
+            // The Safe retired the axis, so it goes to its center first.
+            Position(service, true, 0);
+            afterManual = fixture.Connection.Commands.Count;
             Position(service, true, 1);
             Check(fixture.Connection.Commands.Count == afterManual + 1 && fixture.Connection.Commands.Last().Second == 2000,
                 "Known busy HID admission remained cached after the native request finished");
