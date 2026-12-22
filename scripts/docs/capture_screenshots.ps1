@@ -62,11 +62,11 @@ try {
         $config.AutoStartHudVideo = $config.AudioAlerts = $config.AltitudeCallouts = $false
         $screenType = $plugin.GetType('NOMAD.MissionPlanner.NOMADMainScreen')
         if ($view[0] -eq 'Boundaries') {
-            $input = New-PluginObject 'FenceSetupInput'
+            $fence = New-PluginObject 'FenceSetupInput'
             $coordinates = "45.00, -73.00`r`n45.01, -73.00`r`n45.01, -73.02`r`n45.00, -73.02"
-            $input.GetType().GetField('Coordinates', $private).SetValue($input, $coordinates)
+            $fence.GetType().GetField('Coordinates', $private).SetValue($fence, $coordinates)
             $screenType.GetMethod('SetFenceSetupInput', [Reflection.BindingFlags]'Static,NonPublic').Invoke(
-                $null, [object[]]@($input)) | Out-Null
+                $null, [object[]]@($fence)) | Out-Null
         }
         $screen = $screenType.GetConstructors() | Where-Object { $_.GetParameters().Count -eq 2 } |
             ForEach-Object { $_.Invoke([object[]]@($config, $null)) }
@@ -78,9 +78,9 @@ try {
     $config.AutoStartHudVideo = $config.AudioAlerts = $config.AltitudeCallouts = $false
     foreach ($camera in @(@('Edge T3 receiver (example)', 'rtsp://camera.example.invalid:8554/live'),
         @('Jetson / Tailscale (example)', 'rtsp://jetson.example.invalid:8554/camera'))) {
-        $input = New-PluginObject 'VideoInputProfile'
-        $input.Name = $camera[0]; $input.Url = $camera[1]
-        $config.VideoInputs.Add($input)
+        $stream = New-PluginObject 'VideoInputProfile'
+        $stream.Name = $camera[0]; $stream.Url = $camera[1]
+        $config.VideoInputs.Add($stream)
     }
     $config.SelectedVideoInputName = $config.VideoInputs[0].Name
     $visionProfileType = $plugin.GetType('NOMAD.MissionPlanner.VisionModelProfile', $true)

@@ -344,19 +344,34 @@ namespace NOMAD.MissionPlanner
                 if (Path.GetFileName(entry.Key) != entry.Key || entry.Value.Length != 64 ||
                     entry.Value.Any(c => !Uri.IsHexDigit(c))) { throw new IOException("Media bundle is invalid."); }
                 string path = Path.Combine(directory, entry.Key); GuardPath(path);
-                if (File.Exists(path))
-                { if (!SameHash(path, entry.Value)) { throw new IOException("Media bundle cache is damaged."); } continue; }
+                if (File.Exists(path) && SameHash(path, entry.Value)) { continue; }
                 string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
                 try
                 {
                     using (var resource = assembly.GetManifestResourceStream("NOMAD.Media." + entry.Key))
                     using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     { if (resource == null) { throw new IOException("Media bundle asset is missing."); }
-                      resource.CopyTo(output); output.Flush(true); }
+                      resource.CopyTo(output); }
                     if (!SameHash(temporary, entry.Value)) { throw new IOException("Media bundle checksum mismatch."); }
                     GuardPath(path);
-                    try { File.Move(temporary, path); }
-                    catch (IOException) when (File.Exists(path) && SameHash(path, entry.Value)) { }
+                    // No flush to the disk: 255 MB took 24 to 56 s on a busy disk, and video waited for it. A power
+                    // loss can leave a damaged file here. Each start checks the hash and replaces such a file.
+                    try
+                    {
+                        if (File.Exists(path) && !SameHash(path, entry.Value))
+                        {
+                            // Windows does not delete a read-only file.
+                            File.SetAttributes(path, FileAttributes.Normal); File.Delete(path);
+                        }
+                        File.Move(temporary, path);
+                    }
+                    catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                    {
+                        // A second Mission Planner can write the same file first. Its good file is as good as this one.
+                        if (!File.Exists(path) || !SameHash(path, entry.Value))
+                        { throw new IOException("NOMAD could not write its media file " + entry.Key + ". Close any other " +
+                            "Mission Planner, then start the video again. " + error.Message, error); }
+                    }
                 }
                 finally { if (File.Exists(temporary)) { File.Delete(temporary); } }
             }

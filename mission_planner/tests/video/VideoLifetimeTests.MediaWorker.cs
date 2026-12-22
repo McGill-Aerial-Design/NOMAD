@@ -47,8 +47,70 @@ internal static partial class VideoLifetimeTests
         CheckClean(pipeline);
     }
 
+    // The first message compiles the JSON code, which can take a large part of the 2 s limits of the worker connection on a
+    // slow PC. The worker cases do that before their first start.
+    private static void CompileWorkerMessages()
+    {
+        using (var stream = new MemoryStream())
+        {
+            MediaWire.Write(stream, new MediaMessage { Operation = "ping" });
+            stream.Position = 0; MediaWire.Read(stream);
+        }
+    }
+
+    // The first start in a new folder also writes and scans the 255 MB worker file. It must not need a pool thread for
+    // any of this. A start that needs one never ends while the pool is occupied, so the limit only has to be far above
+    // the slowest disk and scan (56 s measured). It is not a limit for the speed of a start: the warm case has that.
+    private static void MediaWorkerColdStartWithoutPool()
+    {
+        CompileWorkerMessages();
+        ThreadPool.GetMinThreads(out int minimum, out int minimumIo);
+        ThreadPool.GetMaxThreads(out int maximum, out int maximumIo);
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-cold-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+        using (var occupied = new CountdownEvent(2))
+        using (var release = new ManualResetEventSlim())
+        {
+            Task<MediaWorkerDetector> startup = null;
+            var workers = new Task[0];
+            try
+            {
+                Check(ThreadPool.SetMinThreads(2, minimumIo) && ThreadPool.SetMaxThreads(2, maximumIo),
+                    "Could not limit the pool to two workers");
+                workers = new[] { Task.Run(() => { occupied.Signal(); release.Wait(); }),
+                    Task.Run(() => { occupied.Signal(); release.Wait(); }) };
+                Check(occupied.Wait(5000), "Both pool workers were not occupied");
+                MediaWorkerHost.RequestStart();
+                startup = Task.Factory.StartNew(() => new MediaWorkerDetector("fixture:ok", CancellationToken.None),
+                    CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                bool ended = SpinWait.SpinUntil(() => startup.IsCompleted, TimeSpan.FromMinutes(3));
+                Check(ended, "The first start in a new folder waits for an occupied pool");
+                using (startup.GetAwaiter().GetResult()) { }
+            }
+            // The cleanup below can fail too, and its error would replace this one.
+            catch (Exception error) { Console.Error.WriteLine("Before the cleanup: " + error); throw; }
+            finally
+            {
+                release.Set();
+                ThreadPool.SetMaxThreads(maximum, maximumIo); ThreadPool.SetMinThreads(minimum, minimumIo);
+                try
+                {
+                    Wait(Task.WhenAll(workers), "occupied pool worker release");
+                    // A start that waited for the pool unpacks only now, and the shutdown needs its end.
+                    if (startup != null) { SpinWait.SpinUntil(() => startup.IsCompleted, TimeSpan.FromMinutes(1)); }
+                    MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "cold fixture worker exit");
+                }
+                finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+                MediaWorkerHost.RequestStart();
+                DeleteFixtureDirectory(directory);
+            }
+        }
+    }
+
     private static void MediaWorkerPoolStarvation()
     {
+        CompileWorkerMessages();
         ThreadPool.GetMinThreads(out int minimum, out int minimumIo);
         ThreadPool.GetMaxThreads(out int maximum, out int maximumIo);
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-pool-" + Guid.NewGuid().ToString("N"));
@@ -62,6 +124,12 @@ internal static partial class VideoLifetimeTests
             Task<MediaWorkerDetector> handshake = null;
             try
             {
+                // The first start in a folder writes and scans the 255 MB worker file. On a busy PC this takes longer than
+                // the 10 s below, also with a free pool. Do it first, so that the time below shows only a start that waits
+                // for the pool. The cold case checks the first start.
+                MediaWorkerHost.RequestStart();
+                using (new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
+                MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the pool is occupied");
                 Check(ThreadPool.SetMinThreads(2, minimumIo) && ThreadPool.SetMaxThreads(2, maximumIo),
                     "Could not establish the two-worker heartbeat fixture");
                 first = Task.Run(() => { occupied.Signal(); release.Wait(); });
@@ -77,6 +145,8 @@ internal static partial class VideoLifetimeTests
                 Thread.Sleep(2500);
                 Check(!worker.Process.HasExited && MediaWorkerHost.WorkerEpoch == epoch,
                     "An exhausted parent pool killed the native worker heartbeat");
+                Check(GetField<string>(worker, "_lastPing") != "no ping yet",
+                    "The worker supervision waits for the exhausted parent pool");
                 using (var image = new Bitmap(64, 48))
                 { Check(detector.Detect(image, CancellationToken.None).Count == 0,
                     "Native operations failed while the parent pool remained occupied"); }
@@ -142,15 +212,8 @@ internal static partial class VideoLifetimeTests
                     "$p = Get-Process -Id " + Process.GetCurrentProcess().Id + "; " +
                     "$s = $n::NtSuspendProcess($p.Handle); Start-Sleep -Milliseconds 3000; " +
                     "$r = $n::NtResumeProcess($p.Handle); exit $(if ($s -eq 0 -and $r -eq 0) { 0 } else { 1 })";
-                // A CI runner once returned success from NtSuspendProcess without freezing this process. The
-                // worker checks below need a proven suspension, so the fixture tries once more and reports both.
-                var gaps = new List<double>();
-                for (int attempt = 0; attempt < 2 && (gaps.Count == 0 || gaps[gaps.Count - 1] <= 2.5); attempt++)
-                {
-                    gaps.Add(SuspendParent(suspend));
-                }
-                Check(gaps[gaps.Count - 1] > 2.5,
-                    "The parent was not suspended for 2.5 s: longest gaps " + string.Join(", ", gaps) + " s");
+                double gap = SuspendParent(suspend);
+                Check(gap > 2.5, "The parent was not suspended for 2.5 s: longest gap " + gap + " s");
                 Thread.Sleep(500);
                 Check(!worker.Process.HasExited && !worker.IsFailed && MediaWorkerHost.WorkerEpoch == epoch,
                     "A 3 s parent suspension stopped the media worker: " + MediaWorkerHost.LastFailure);
@@ -176,11 +239,16 @@ internal static partial class VideoLifetimeTests
         {
             var ticker = Task.Factory.StartNew(() =>
             {
-                while (!stop.Wait(20))
+                // Windows gives an interrupted wait its remaining time after the resume. The helper can exit before
+                // that time ends, so the sample after the stop signal also counts: it can hold the suspension.
+                bool stopped;
+                do
                 {
+                    stopped = stop.Wait(20);
                     long now = Stopwatch.GetTimestamp();
                     gap = Math.Max(gap, now - last); last = now;
                 }
+                while (!stopped);
             }, TaskCreationOptions.LongRunning);
             var start = new ProcessStartInfo("powershell.exe",
                 "-NoProfile -NonInteractive -Command \"" + script.Replace("\"", "\\\"") + "\"")
@@ -214,10 +282,25 @@ internal static partial class VideoLifetimeTests
                 Check(handle.IsClosed && MediaWorkerHost.WorkerEpoch == 0,
                     "Shutdown retained the retired process handle or current-worker reference");
             }
-            // A shutdown whose exit wait times out still closes the process handle once the child exits.
+            // A power loss can leave zeros in a cached worker file. The next start must replace the file, not fail.
+            string cached = Directory.GetFiles(directory, "NOMADMediaWorker.exe.config", SearchOption.AllDirectories).Single();
+            byte[] content = File.ReadAllBytes(cached);
+            File.WriteAllBytes(cached, new byte[content.Length]);
             MediaWorkerHost.RequestStart();
+            // A second Mission Planner that reads the damaged file blocks the replacement: one clear error, no loop.
+            using (File.Open(cached, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                string held = "no error";
+                try { using (MediaWorkerHost.Open(CancellationToken.None)) { } }
+                catch (IOException error) { held = error.Message; }
+                Check(held.Contains("NOMADMediaWorker.exe.config") && held.Contains("Close any other Mission Planner"),
+                    "A held damaged worker file did not give the operator a clear error: " + held);
+            }
+            File.SetAttributes(cached, FileAttributes.ReadOnly);
+            // A shutdown whose exit wait times out still closes the process handle once the child exits.
             using (var detector = new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
             stalled = CurrentMediaWorker();
+            Check(File.ReadAllBytes(cached).SequenceEqual(content), "A damaged cached worker file was not replaced");
             var stalledHandle = stalled.Process.SafeHandle;
             MediaWorkerHost.FixtureStallExit = true;
             MediaWorkerHost.Shutdown();
