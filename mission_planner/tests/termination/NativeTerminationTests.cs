@@ -656,8 +656,8 @@ internal static class NativeTerminationTests
                 peer.SendHeartbeat(0, false); peer.Pump(100);
                 widgetType.GetMethod("RefreshStatus", HiddenInstance).Invoke(widget, null);
                 var status = (System.Windows.Controls.TextBlock)widgetType.GetField("_status", HiddenInstance).GetValue(widget);
-                Require(status.Text.Contains("Supported") && status.Text.Contains("disarmed"),
-                    "Verified disarmed support still looked unavailable in the Dashboard widget");
+                Require(status.Text == "Supported · only while armed",
+                    "Verified disarmed support still looked unavailable in the Dashboard widget: " + status.Text);
             }
         }
         Console.WriteLine("PASS Dashboard cached support only; unknown/unsupported/disarmed/stale, release/focus/target/session gates");
@@ -1011,7 +1011,7 @@ internal static class NativeTerminationTests
             Require(peer.CanRequest && CardText(widget) == limit + ". Both Shifts to review",
                 "The card did not show the limit of the vertical response: " + CardText(widget));
             peer.SendHeartbeat(0, false); peer.Pump(100);
-            Require(CardText(widget) == "Disarmed · " + limit, "The card of a disarmed QuadPlane hid the limit: " + CardText(widget));
+            Require(CardText(widget) == "Only while armed · " + limit, "The card of a disarmed QuadPlane hid the limit: " + CardText(widget));
         }
         using (var peer = new Peer(initial => { initial.QuadPlane = true; initial.Others["AHRS_OPTIONS"] = 0; initial.Silent.Add("AFS_RC"); }))
         using (var widget = Card(peer))

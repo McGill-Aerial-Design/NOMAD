@@ -90,6 +90,8 @@ namespace NOMAD.MissionPlanner
                 cancellation.ThrowIfCancellationRequested();
                 owner.Stream = new TcpSerial { Host = endpoint.Host.ToString(), Port = endpoint.MavlinkPort.ToString(),
                     client = owner.Client, autoReconnect = false };
+                // Before its first heartbeat: this link has no parameters, so nothing else tells that its aircraft is a simulation.
+                ArmReader.Memory.Simulation(owner.Stream);
                 string logName = "native-" + Guid.NewGuid().ToString("N");
                 owner.Log = new BufferedStream(File.Open(Path.Combine(directory, logName + ".tlog"), FileMode.CreateNew));
                 owner.RawLog = new BufferedStream(File.Open(Path.Combine(directory, logName + ".rlog"), FileMode.CreateNew));

@@ -109,7 +109,7 @@ internal static class UiStates
     private static MAVState Aircraft(NOMADConfig config, bool connected)
     {
         // A new controller for each state: no target survives from the state before.
-        PayloadController.Shutdown(); OutputController.Shutdown();
+        PayloadController.Shutdown(); OutputController.Shutdown(); ArmReader.Memory.Clear();
         var port = new MAVLinkInterface();
         if (connected)
         {
@@ -126,7 +126,8 @@ internal static class UiStates
         return port.MAV;
     }
 
-    // The aircraft that sends heartbeats. They continue while the images are taken, as from a real one.
+    // The aircraft that sends heartbeats. The page header shows an arm state only from a new one, so they continue while the
+    // images are taken.
     private static volatile MAVState _beating;
     private static readonly System.Threading.Timer Beats = new System.Threading.Timer(state => Beat(), null, 500, 500);
 
@@ -138,6 +139,9 @@ internal static class UiStates
             type = (byte)mav.aptype, base_mode = (byte)(mav.cs.armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) };
         byte[] packet = new MAVLink.MavlinkParse().GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, heartbeat, false, 1, 1);
         mav.addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow.AddSeconds(-age)));
+        var link = MainV2.comPort;
+        if (link?.BaseStream != null)
+        { ArmReader.Memory.Hear(link.BaseStream, 1, 1, mav.cs.armed, false, "", ArmReader.Time - TimeSpan.FromSeconds(age)); }
     }
 
     private static MAVState Telemetry(NOMADConfig config, string mode, bool armed, int gps, int satellites, double volts,
@@ -210,6 +214,10 @@ internal static class UiStates
         return controller;
     }
 
+    // The aircraft was armed when it went silent.
+    private static void WasArmed(int system, double seconds) => ArmReader.Memory.Hear(MainV2.comPort, system, 1, true, false, "",
+        ArmReader.Time - TimeSpan.FromSeconds(seconds));
+
     // ---- Theme ----
 
     // Each kind of control in each state, from the shared styles and helpers. WPF keeps hover, press and focus in read-only
@@ -220,7 +228,8 @@ internal static class UiStates
         {
             var page = new System.Windows.Controls.StackPanel { Margin = new System.Windows.Thickness(24), Background = WpfTheme.Background };
             var header = new PageHeader { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
-            header.Title.Text = "Theme"; header.Subject.Text = "System 2";
+            header.Title.Text = "Theme"; header.Subject.Text = "System 2"; header.Arm.Show(ArmState.Disarmed);
+            header.Others.Show(ArmState.Armed, "ARMED: system 1");
             var body = page.Children; body.Add(header);
             var marks = new System.Windows.Controls.WrapPanel { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
             foreach (StateLevel level in Enum.GetValues(typeof(StateLevel)))
@@ -229,6 +238,12 @@ internal static class UiStates
                 marks.Children.Add(new System.Windows.Controls.TextBlock { Text = level.ToString(), Margin = new System.Windows.Thickness(0, 0, 24, 0) });
             }
             body.Add(marks);
+            var badges = new System.Windows.Controls.WrapPanel { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
+            foreach (var state in new[] { ArmState.None, ArmState.Unknown, ArmState.Disarmed, ArmState.Armed })
+            { var badge = new ArmBadge { Margin = new System.Windows.Thickness(0, 0, 24, 0) }; badge.Show(state); badges.Children.Add(badge); }
+            var old = new ArmBadge(); old.Show(ArmState.Unknown, "System 1 was armed 12 s ago, disconnected"); badges.Children.Add(old);
+            var conflict = new ArmBadge(); conflict.Show(ArmState.Conflict, "Two aircraft use id 1. Give each aircraft its own id."); badges.Children.Add(conflict);
+            body.Add(badges);
             body.Add(States(state => new WpfButton { Content = state }));
             body.Add(States(state => new WpfButton { Content = "Selected", Background = WpfTheme.Accent }));
             body.Add(States(state => new WpfText { Text = state, Width = 100 }));
@@ -346,11 +361,12 @@ internal static class UiStates
             }
             return Terminator(wide, Telemetry(wide, "AVOID_ADSB", true, 6, 21, 24.4, 4000), true);
         });
-        // Mission Planner closed the link of an armed aircraft.
+        // Mission Planner closed the link of an armed aircraft. A second aircraft on that link was armed too.
         RenderPluginUi.Page("dashboard", "link-closed", () =>
         {
             NotificationService.Shared = new NotificationService();
-            Telemetry(saved, "RTL", true, 6, 20, 24, 3000); _beating = null;
+            Telemetry(saved, "RTL", true, 6, 20, 24, 3000); _beating = null; ArmReader.Memory.Clear();
+            WasArmed(1, 12); WasArmed(2, 240);
             MainV2.comPort.MAVlist.Clear(); Set(MainV2.comPort, "_baseStream", null);
             var manager = ErrorRouter(saved);
             // The warning of the router for the same event.
@@ -362,8 +378,8 @@ internal static class UiStates
             return Screen(saved, manager, "Dashboard", "_dashboardView", new NOMADDashboardView(saved, manager,
                 CancellationToken.None, () => new FakePipeline(FakePipeline.Mode.Fails)));
         }, control => Call(control, "ShowPageHeader"));
-        // The smallest pop-out window, with each text of the termination card.
-        foreach (var (state, armed, observed, words) in new (string, bool, uint, string)[] { ("ready", true, 0, null), ("disarmed", false, 0, null),
+        // The smallest pop-out window, with each text of the termination card. A different aircraft is armed.
+        foreach (var (state, armed, observed, words) in new (string, bool, uint, string)[] { ("ready", true, 0, null), ("two-aircraft", true, 0, null), ("disarmed", false, 0, null),
             ("observed", true, 44, null), ("release-keys", true, 0, "Release both Shift keys to review."), ("checking", true, 0, "Checking support…"),
             ("pending", true, 0, "Request pending"), ("unavailable", true, 0, "Unavailable · check support") })
         {
@@ -372,6 +388,9 @@ internal static class UiStates
                 NotificationService.Shared = new NotificationService();
                 var mav = Telemetry(saved, "QLOITER", armed, 6, 20, 24, 3000);
                 NOMADMainScreen.SetTerminationController(Terminator(saved, mav, armed, observed));
+                ArmReader.Memory.Hear(MainV2.comPort.BaseStream, 2, 1, true, false, "", ArmReader.Time);
+                if (state == "two-aircraft")
+                { foreach (bool other in new[] { true, false, true }) { ArmReader.Memory.Hear(MainV2.comPort.BaseStream, 1, 1, other, false, "", ArmReader.Time); } }
                 var manager = HealthyRouter(saved);
                 return Screen(saved, manager, "Dashboard", "_dashboardView", new NOMADDashboardView(saved, manager,
                     CancellationToken.None, () => new FakePipeline(FakePipeline.Mode.Streams)));

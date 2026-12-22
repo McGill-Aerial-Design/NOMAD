@@ -274,6 +274,8 @@ namespace NOMAD.MissionPlanner
             OutputController.ConnectionChanged += FlightCommand.OnConnectionChanged;
             OutputController.ConnectionChanged += GimbalController.InvalidateInput;
             GimbalController.InputRefused += OnGimbalRefused;
+            // For the whole life of the plugin: a page exists only while the operator looks at it.
+            LinkPackets.Received += ArmReader.Receive;
         }
 
         // Shows each time: the notification of the last click replaces the one before.
@@ -301,6 +303,7 @@ namespace NOMAD.MissionPlanner
             OutputController.ConnectionChanged -= FlightCommand.OnConnectionChanged;
             OutputController.ConnectionChanged -= GimbalController.InvalidateInput;
             GimbalController.InputRefused -= OnGimbalRefused;
+            LinkPackets.Received -= ArmReader.Receive;
             OutputController.Shutdown();
             PayloadController.Shutdown();
         }

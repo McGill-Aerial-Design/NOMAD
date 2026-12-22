@@ -12,7 +12,7 @@ namespace NOMAD.MissionPlanner
 {
     internal struct FlightSample
     {
-        private const double FreshSeconds = 3.5;
+        internal const double FreshSeconds = 3.5;
         internal DateTimeOffset Now;
         // LinkOpen is for all connections of Mission Planner. Connected is for the connection of this aircraft.
         internal bool LinkOpen, Connected, Simulated;
@@ -58,7 +58,7 @@ namespace NOMAD.MissionPlanner
             !connection.logreadmode;
 
         // Only a simulated ArduPilot has it.
-        private static bool IsSimulated(MAVState mav) => mav.param.ContainsKey("SIM_SPEEDUP");
+        internal static bool IsSimulated(MAVState mav) => mav.param.ContainsKey("SIM_SPEEDUP");
 
         private static bool? IsArmed(MAVState mav)
         {
