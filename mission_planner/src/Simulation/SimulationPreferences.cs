@@ -26,7 +26,8 @@ namespace NOMAD.MissionPlanner
 
         // Not on the UI thread: this read stopped it for seconds.
         internal static SimulationPreferences Load() => File.Exists(StoragePath)
-            ? JsonConvert.DeserializeObject<SimulationPreferences>(File.ReadAllText(StoragePath)) ?? new SimulationPreferences()
+            ? JsonConvert.DeserializeObject<SimulationPreferences>(File.ReadAllText(StoragePath)) ??
+                throw new InvalidDataException("The file is empty.")
             : new SimulationPreferences();
 
         internal void Save() => NOMADConfig.WriteAtomically(StoragePath, JsonConvert.SerializeObject(this, Formatting.Indented));

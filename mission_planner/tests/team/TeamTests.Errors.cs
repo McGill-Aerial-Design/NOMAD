@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
 using NOMAD.MissionPlanner;
@@ -21,13 +23,12 @@ internal static partial class TeamTests
     private static void ErrorReports()
     {
         var failures = new List<string>();
-        foreach (var test in new Action[] { PrivateText, DamagedSettings, OneSendAtATime, DeniedSend, DeniedRecordEnd,
+        foreach (var test in new Action[] { PrivateText, DamagedSettings, OneSendAtATime, DeniedSend, DeniedFolder, DeniedRecordEnd,
             UnreadableRecord, SendBesideUnreadable, FailureAfterClose, TimedOutSave, ClosedDuringSave })
         {
             var previous = NotificationService.Shared;
             _notes = new List<Notification>(); var notes = _notes;
-            NotificationService.Shared = new NotificationService();
-            NotificationService.Shared.NotificationAdded += (sender, args) => { lock (notes) { notes.Add(args.Notification); } };
+            NewService();
             try { test(); }
             catch (Exception error) { failures.Add(test.Method.Name + ": " + error.Message); }
             finally { NotificationService.Shared = previous; }
@@ -42,6 +43,17 @@ internal static partial class TeamTests
         Check(failures.Count == 0, "Error reports:" + Environment.NewLine + string.Join(Environment.NewLine, failures));
     }
 
+    // A new service has no memory of earlier failures, so its 30 s limit cannot hide a repeated notification.
+    private static void NewService()
+    {
+        var notes = _notes;
+        NotificationService.Shared = new NotificationService();
+        NotificationService.Shared.NotificationAdded += (sender, args) => { lock (notes) { notes.Add(args.Notification); } };
+    }
+
+    private static int Toasts(string text)
+    { lock (_notes) { return _notes.Count(note => (note.Title + ": " + note.Message).Contains(text)); } }
+
     private static string ReadLog()
     {
         Check(Log.Flush(30000), "The log did not finish");
@@ -55,12 +67,19 @@ internal static partial class TeamTests
             (@"Access to the path 'C:\Users\Pat O'Neil\My files\send.lock' is denied.", "Access to the path 'send.lock' is denied."),
             ("fatal: Unable to create 'D:/Users/pat/.git/index.lock': File exists.", "fatal: Unable to create 'index.lock': File exists."),
             (@"The file \\server\users\pat\item.json is in use.", "The file item.json is in use."),
+            (@"Move 'C:\Users\pat\item.json' and/or its folder.", "Move 'item.json' and/or its folder."),
+            (@"Move C:\Users\pat\item.json and/or its folder.", "Move item.json and/or its folder."),
+            ("wslpath: /mnt/c/Users/pat/run: Invalid argument", "wslpath: run: Invalid argument"),
             ("Use https://github.com/team/repository and 1/2.", "Use https://github.com/team/repository and 1/2."),
         }) { Check(ErrorText.WithoutFolders(text) == expected, "The text is wrong: " + ErrorText.WithoutFolders(text)); }
         string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        Log.Error("Private fixture", new IOException(user.ToUpperInvariant() + @"\one.json " + user.Replace('\\', '/') + "/two.json"));
+        Check(ErrorText.WithoutFolders("Move '" + user + "/.git/item.json' and/or its folder.") == "Move 'item.json' and/or its folder.",
+            "The folder of the user stays: " + ErrorText.WithoutFolders("Move '" + user + "/.git/item.json' and/or its folder."));
+        string linux = "/mnt/" + char.ToLowerInvariant(user[0]) + user.Substring(2).Replace('\\', '/');
+        Log.Error("Private fixture", new IOException(user.ToUpperInvariant() + @"\one.json " + user.Replace('\\', '/') +
+            "/two.json " + linux + "/three.json"));
         string line = ReadLog().Split('\n').Single(item => item.Contains("Private fixture"));
-        Check(line.Contains(@"%USERPROFILE%\one.json %USERPROFILE%/two.json"), "The log has the name of the user: " + line);
+        Check(line.Contains(@"%USERPROFILE%\one.json %USERPROFILE%/two.json %USERPROFILE%/three.json"), "The log has the name of the user: " + line);
     }
 
     private static void DamagedSettings()
@@ -118,6 +137,35 @@ internal static partial class TeamTests
         }
     }
 
+    // Windows denies each new file in the folder of a flight, so NOMAD cannot save that the first send failed.
+    private static void DeniedFolder()
+    {
+        string remote = NewRemote(), log = LogFile("folder.tlog");
+        using (var logs = new FlightLogs("test", canSignIn => Computer(remote, "folder", onlyNewFiles: true)))
+        {
+            Action<double> closed = second =>
+            { logs.Update(new FlightSample { Now = Noon.AddSeconds(second) }, Aircraft()); Wait(logs.Sending.ContinueWith(task => 0)); };
+            for (int second = 0; second <= 60; second++) { logs.Update(Sample(second, second <= 40, log: log), Aircraft()); }
+            string folder = FlightLog.List().Single().Folder;
+            var deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User, FileSystemRights.CreateFiles, AccessControlType.Deny);
+            var access = Directory.GetAccessControl(folder); access.AddAccessRule(deny); Directory.SetAccessControl(folder, access);
+            try
+            {
+                closed(61); closed(67);
+                Check(Toasts("Flights wait on this computer") == 1 && Told("cannot save the state"), "A flight that waits forever gave " +
+                    Toasts("Flights wait on this computer") + " notifications, not 1");
+                int tries = 0; logs.Changed += () => tries++;
+                closed(67 + 601);
+                Check(tries > 0 && FlightLog.List().Single().State == FlightState.Waiting, "The second send did not run");
+                Check(Toasts("Flights wait on this computer") == 1, "The second send told the same cause again");
+            }
+            finally
+            { access = Directory.GetAccessControl(folder); access.RemoveAccessRule(deny); Directory.SetAccessControl(folder, access); }
+            closed(67 + 1300);
+            Check(FlightLog.List().Single().State == FlightState.Sent, "The flight was not sent later: " + FlightLog.List().Single().Message);
+        }
+    }
+
     // Mission Planner stopped during two flights, and Windows denies the write of the first record.
     private static void DeniedRecordEnd()
     {
@@ -131,6 +179,9 @@ internal static partial class TeamTests
             var states = FlightLog.List().Select(item => item.State).ToArray();
             Check(states[0] == FlightState.Waiting && states[1] == FlightState.Recording, "The states are " + string.Join(", ", states));
             Check(Told("End of flight record " + Path.GetFileName(bad.Folder) + " failed"), "A flight that stays \"In flight\" gave no reason");
+            NewService();
+            FlightRecorder.CloseUnfinished();
+            Check(Toasts("End of flight record") == 1, "The next send told the same record again");
         }
         finally { File.SetAttributes(file, FileAttributes.Normal); }
         FlightRecorder.CloseUnfinished();

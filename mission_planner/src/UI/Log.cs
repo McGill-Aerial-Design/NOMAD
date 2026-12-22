@@ -149,7 +149,7 @@ namespace NOMAD.MissionPlanner
                     told = true;
                     // An error here only adds a line to the queue.
                     Guard.Try("Log notification", () => service.ShowFailure("Log", "NOMAD cannot write its log",
-                        $"{_logPath}: {error.Message}"), Guard.LogOnly);
+                        ErrorText.WithoutFolders($"{_logPath}: {error.Message}")), Guard.LogOnly);
                 }
                 _tryNow.WaitOne(1000);
             }

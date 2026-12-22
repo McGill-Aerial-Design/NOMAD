@@ -8,16 +8,29 @@ namespace NOMAD.MissionPlanner
     // Windows puts full paths in its error texts, and a path can have the name of the user.
     internal static class ErrorText
     {
+        // A drive, a network path or a drive in WSL, then folders. An apostrophe before a letter is a part of a name; other
+        // ones end the path. A folder before "/" has no space here, because a sentence can have "and/or" after a path.
         private static readonly Regex Folders = new Regex(
-            @"(?:(?<![A-Za-z])[A-Za-z]:|\\)[\\/](?:[^\\/:*?""<>|\r\n]*[\\/])*", RegexOptions.CultureInvariant);
+            @"(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\\[\\/]|(?<![\w/])/mnt/[a-z]/)" +
+            @"(?:(?:[^\\/:*?""<>|\r\n']|'(?=\w))*\\|(?:[^\\/:*?""<>|\s']|'(?=\w))*/)*", RegexOptions.CultureInvariant);
+        private static readonly Regex RandomName = new Regex("[0-9a-fA-F]{8,}", RegexOptions.CultureInvariant);
         private static readonly string UserFolder = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         private static readonly Regex User = new Regex(string.Join(@"[\\/]+", UserFolder.Split('\\', '/')
-            .Select(Regex.Escape)) + @"(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            .Select(Root)) + @"(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        // For a notification or a window: each path keeps only its last name.
-        internal static string WithoutFolders(string text) => Folders.Replace(text ?? "", "");
+        // WSL shows the drive C: as /mnt/c.
+        private static string Root(string name, int index) => index == 0 && name.EndsWith(":")
+            ? "(?:" + name + "|/mnt/" + name.TrimEnd(':') + ")" : Regex.Escape(name);
+
+        // For a notification or a window: each path keeps only its last name. The folder of the user goes first, because
+        // its name can have a space.
+        internal static string WithoutFolders(string text) =>
+            Folders.Replace(UserFolder == "" ? text ?? "" : User.Replace(text ?? "", @"C:\"), "");
 
         // For the log: a path stays complete below the folder of the user.
         internal static string WithoutUser(string text) => UserFolder == "" ? text : User.Replace(text, "%USERPROFILE%");
+
+        // To compare two causes: a temporary file has a random name, so its error has a new text each time.
+        internal static string Key(string text) => RandomName.Replace(text, "");
     }
 }

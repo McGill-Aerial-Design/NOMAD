@@ -226,6 +226,7 @@ internal static class SimulationControlTests
                 .SelectedItem as SimulationScenario)?.Path == options.ScenarioPath, "The page lost a saved value: " + tools.Text);
         });
         Case("damaged settings", "{", (view, status) => Open(view, status, "The saved simulation settings cannot be read"));
+        Case("empty settings", "", (view, status) => Open(view, status, "The saved simulation settings cannot be read"));
         string bad = Path.Combine(directory, "bad scenario.json"); File.WriteAllText(bad, "{");
         options.ScenarioPath = bad;
         Case("damaged scenario", Newtonsoft.Json.JsonConvert.SerializeObject(options), (view, status) =>

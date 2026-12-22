@@ -86,6 +86,7 @@ namespace NOMAD.MissionPlanner
         internal const int ShortestFlightSeconds = 30;
         internal const string Disarmed = "Disarmed";
         private const double GroundAltitudeM = 2;
+        private static readonly HashSet<string> _toldEnds = new HashSet<string>();
         private FlightItem _flight;
         // Another Mission Planner window can see that this flight is not finished.
         private FileStream _inUse;
@@ -108,8 +109,16 @@ namespace NOMAD.MissionPlanner
             {
                 // One bad record must not stop the other flights.
                 Guard.Try("End of flight record " + Path.GetFileName(item.Folder), () => CloseUnfinished(item.Folder),
-                    Guard.Notify);
+                    TellEnd);
             }
+        }
+
+        // Each send tries again, so the operator gets each record and cause one time.
+        private static void TellEnd(string name, Exception error)
+        {
+            lock (_toldEnds)
+            { if (!_toldEnds.Add(ErrorText.Key(name + ": " + error.GetBaseException().Message))) { return; } }
+            Guard.Notify(name, error);
         }
 
         private static void CloseUnfinished(string folder)

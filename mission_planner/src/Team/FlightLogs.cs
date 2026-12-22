@@ -22,7 +22,7 @@ namespace NOMAD.MissionPlanner
         private CancellationTokenSource _sendingStop;
         private DateTimeOffset _nextSend = DateTimeOffset.MinValue;
         private bool _started, _closed, _linkOpen = true, _armed;
-        // Causes that the operator knows. Without internet, each try fails with the same cause.
+        // Causes that the operator knows, as ErrorText.Key. Without internet, each try fails with the same cause.
         private readonly HashSet<string> _told = new HashSet<string>();
 
         internal string Address { get; }
@@ -195,7 +195,7 @@ namespace NOMAD.MissionPlanner
                         Changed?.Invoke();
                     }
                     // A record that still cannot be read is not a new cause at the next send.
-                    if (!failed) { _told.IntersectWith(unreadable); }
+                    if (!failed) { _told.IntersectWith(unreadable.Select(ErrorText.Key)); }
                 }
             }
             // Send after this flight.
@@ -215,16 +215,21 @@ namespace NOMAD.MissionPlanner
                 item.State = FlightState.Waiting; item.Message = cause; item.LastFailure = DateTimeOffset.Now;
                 try { FlightLog.Save(item); }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-                { Log.Error("The state of a flight was not saved", error); }
+                {
+                    Log.Error("The state of a flight was not saved", error);
+                    // The next send does not know this failure, so it cannot tell it as a second one.
+                    tell = true;
+                    cause += " NOMAD also cannot save the state of this flight.";
+                }
             }
-            if (tell && _told.Add(cause)) { Tell("Flights", "Flights wait on this computer", cause); }
+            if (tell && _told.Add(ErrorText.Key(cause))) { Tell("Flights", "Flights wait on this computer", cause); }
             Changed?.Invoke();
         }
 
         // These flights are not in the list, so the send does not stop at them. The text has each of them.
         private void TellUnreadable(List<string> unreadable)
         {
-            int added = unreadable.Count(text => _told.Add(text));
+            int added = unreadable.Count(text => _told.Add(ErrorText.Key(text)));
             if (added == 0) { return; }
             Tell("Flight records", "NOMAD cannot read a flight record",
                 "The team possibly does not have this flight. " + string.Join("; ", unreadable));
