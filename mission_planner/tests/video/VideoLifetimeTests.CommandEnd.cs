@@ -166,6 +166,29 @@ internal static partial class VideoLifetimeTests
             Follow.Update(true, 0, FollowLens, new Size(640, 480), ContactNorth(camera, 60), camera);
         }
 
+        // One update without a depth scan, a target or a pose: NOMAD holds, and ends the command after 3 s of that.
+        internal void UpdateWithoutVideo()
+        {
+            Follow.ObstacleTicks = 0;
+            if (_follows) { Follow.Update(true, 0, FollowLens, new Size(640, 480), null, null); }
+            else { _goTo.Update(null, 0, null, FollowLens); }
+        }
+
+        // The operator clicks Fly To Here in Mission Planner, on a thread of its own because the write can wait.
+        internal Task FlyToHere(double latitude = 45.001) => Task.Factory.StartNew(() => Peer.Connection
+            .setPositionTargetGlobalInt(201, 42, true, false, false, false, MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT_INT,
+                latitude, .001, 50, 0, 0, 0, 0, 0), TaskCreationOptions.LongRunning);
+
+        // A different part of Mission Planner stays in its write until EndStall.
+        internal Task StallOtherWrite()
+        {
+            Link.Entered.Reset(); Link.Stall = true;
+            var write = Task.Factory.StartNew(() => Peer.Connection.sendPacket(new MAVLink.mavlink_heartbeat_t(), 201, 42),
+                TaskCreationOptions.LongRunning);
+            Check(Link.Entered.Wait(5000), "The other write did not reach the link");
+            return write;
+        }
+
         // Flies until one velocity is on the link. queued: a second one is in a stalled write and a third one waits.
         internal void Fly(bool queued)
         {
@@ -179,6 +202,10 @@ internal static partial class VideoLifetimeTests
             Check(Active && Follow.PendingSends == 2, "No velocity waits behind the stalled one: " + Follow.PendingSends +
                 "; " + Sent);
         }
+
+        // One velocity waits for the link, also when an update would end the command.
+        internal void QueueVelocity() => Follow.Send(GetField<FlightCommand>(_follows ? (object)Follow : _goTo, "_command"), 5,
+            0, null);
 
         internal void Stop() =>
             typeof(EmbeddedVideoPlayer).GetMethod("StopFollowing", Private).Invoke(Player, null);
@@ -607,9 +634,53 @@ internal static partial class VideoLifetimeTests
             .TotalSeconds > 4, "an old heartbeat");
     }
 
-    // Runs test with an alert service and a main window, as in Mission Planner. alerted: waits until the one alert, in the
-    // list and as a toast, has the final status of the command.
-    private static void WithAlerts(Action<FlyingCommand, Action> test) => ForBoth(flight =>
+    // What the operator sees of the end of a command.
+    private sealed class Alerts
+    {
+        internal NotificationService Service;
+        internal FlyingCommand Flight;
+        private static int Toasts => Application.OpenForms.Cast<Form>().Count(form => form.GetType().Name == "ToastForm");
+        private string Rows => string.Join("; ", Service.Notifications.Select(item => item.Severity + " " + item.Title + ": " +
+            item.Message)) + "; toasts " + Toasts + "; status " + Flight.Status;
+
+        private void Until(Func<bool> ready, string what)
+        {
+            for (var clock = Stopwatch.StartNew(); !ready() && clock.ElapsedMilliseconds < 10000; Thread.Sleep(5))
+            { Application.DoEvents(); }
+            Check(ready(), what + " of " + Flight.Name + " does not show; there is " + Rows);
+        }
+
+        // One red alert, in the list and as a toast, with the present status of the command.
+        internal void Red() => Until(() => Service.Notifications.Count == 1 && Toasts == 1 &&
+            Service.Notifications[0].Severity == NotificationSeverity.Critical &&
+            Service.Notifications[0].Title == "Take over by radio if it flies on" &&
+            Service.Notifications[0].Message == Flight.Status, "The alert");
+
+        // The operator read the alert: the same one must not come again when the 1 s of the hold are over.
+        internal void NotAgain()
+        {
+            var row = Service.Notifications.Single();
+            var clock = Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 1300) { Application.DoEvents(); Thread.Sleep(5); }
+            Check(ReferenceEquals(Service.Notifications.Single(), row), "The same alert came again: " + Rows);
+        }
+
+        // The row has the final status and is not red; no toast.
+        internal void Settled() => Until(() => Service.Notifications.Count == 1 && Toasts == 0 &&
+            Service.Notifications[0].Severity == NotificationSeverity.Info &&
+            Service.Notifications[0].Message == Flight.Status, "The end of the alert");
+
+        // Also not 1 s after the end.
+        internal void None(string end)
+        {
+            var clock = Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 1300) { Application.DoEvents(); Thread.Sleep(5); }
+            Check(Service.Notifications.Count == 0 && Toasts == 0, end + " gave an alert: " + Rows);
+        }
+    }
+
+    // Runs test with an alert service and a main window, as in Mission Planner.
+    private static void WithAlerts(Action<FlyingCommand, Alerts> test) => ForBoth(flight =>
     {
         var shared = NotificationService.Shared;
         using (var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
@@ -619,21 +690,13 @@ internal static partial class VideoLifetimeTests
             owner.Show();
             NotificationToast.Attach(service, owner);
             NotificationService.Shared = service;
-            try
-            {
-                test(flight, () => WaitUi(() => service.Notifications.Count == 1 &&
-                    service.Notifications[0].Severity == NotificationSeverity.Critical &&
-                    service.Notifications[0].Title == "Take over by radio if it flies on" &&
-                    service.Notifications[0].Message == flight.Status &&
-                    Application.OpenForms.Cast<Form>().Count(form => form.GetType().Name == "ToastForm") == 1,
-                    "the one alert of " + flight.Name));
-            }
+            try { test(flight, new Alerts { Service = service, Flight = flight }); }
             finally { NotificationService.Shared = shared; NotificationToast.Detach(); }
         }
     });
 
     // The hold after a long stall: the newest heartbeat is old, but it says armed and GUIDED, so the hold goes out.
-    private static void OldHeartbeatKeepsTheHold() => WithAlerts((flight, alerted) =>
+    private static void OldHeartbeatKeepsTheHold() => WithAlerts((flight, alerts) =>
     {
         OpenSettings(flight, form => { flight.Fly(true); form.DialogResult = DialogResult.OK; });
         Check(!flight.Active && flight.Status.EndsWith("; sending a zero-velocity setpoint.", StringComparison.Ordinal),
@@ -642,47 +705,231 @@ internal static partial class VideoLifetimeTests
         flight.EndStall();
         flight.ReadAll();
         flight.CheckHold(2, "Settings Save on a link that stalled for 4 s", oldHeartbeat: true);
-        alerted();
+        alerts.Red();
     });
 
     // Only the heartbeats of the aircraft are lost, in flight: the command ends with a hold and an alert.
-    private static void LostHeartbeatEndsWithAHold() => WithAlerts((flight, alerted) =>
+    private static void LostHeartbeatEndsWithAHold() => WithAlerts((flight, alerts) =>
     {
         flight.Fly(false);
         WaitForOldHeartbeat(flight);
         Check(flight.Active, "Nothing ended the command yet: " + flight.Status);
-        // Not flight.Update(): its new position comes with a new heartbeat.
-        if (flight.Name == "fly follow")
-        { flight.Follow.Update(true, 0, FollowLens, new Size(640, 480), null, null); }
-        else { GetField<PlannedGoToController>(flight.Player, "_goTo").Update(null, 0, null, FollowLens); }
+        flight.UpdateWithoutVideo();  // Not Update(): its new position comes with a new heartbeat.
         flight.ReadAll();
         flight.CheckHold(1, "A lost heartbeat", oldHeartbeat: true);
         Check(flight.Status.Contains(" stopped: heartbeat lost; "), "The reason: " + flight.Status);
-        alerted();
+        alerts.Red();
     });
 
-    // Mission Planner sent its own guided target after the command ended: the hold must not stop that flight, and no
-    // late velocity of NOMAD may follow it.
-    private static void NewerGuidedTargetGetsNoHold() => ForBoth(flight =>
+    private const string MissionPlannerFlies = "no command sent: Mission Planner has the aircraft (its own guided target).";
+
+    // The aircraft got one velocity, then the target of Mission Planner, and nothing of NOMAD after that.
+    private static void CheckMissionPlannerFlies(FlyingCommand flight, string when)
+    {
+        flight.Peer.Until(() => !FlightCommand.Commanding, "the end of the command");
+        flight.ReadAll();
+        Check(!flight.Active && flight.Status.EndsWith("; " + MissionPlannerFlies, StringComparison.Ordinal) &&
+            flight.Wire.Count == 1, "Fly To Here " + when + ": " + flight.Sent);
+    }
+
+    // Mission Planner sends its own guided target: NOMAD must not stop that flight, and no velocity of NOMAD may follow it.
+    private static void MissionPlannerTargetGetsNoHold()
+    {
+        // The target waits behind a stalled write. NOMAD ends before or after it, with or without a velocity that waits.
+        foreach (string when in new[] { "after the stop", "after the stop, with a velocity that waits", "before the stop",
+            "before the stop, with a velocity that waits", "before a velocity" })
+        {
+            WithAlerts((flight, alerts) =>
+            {
+                flight.Fly(false); flight.ReadAll();
+                bool after = when.StartsWith("after", StringComparison.Ordinal);
+                Task other = flight.StallOtherWrite(), target = after ? null : flight.FlyToHere();
+                var stopped = Stopwatch.StartNew();
+                if (!after) { flight.Peer.Until(() => flight.Peer.Connection.MAV.GuidedMode.x != 0, "the target"); }
+                // Not flight.Update() after the target: NOMAD ends the command there.
+                if (when.EndsWith("waits", StringComparison.Ordinal)) { flight.QueueVelocity(); }
+                if (after) { flight.Stop(); target = flight.FlyToHere(); }
+                flight.Peer.Until(() => flight.Peer.Connection.MAV.GuidedMode.x != 0, "the target");
+                if (when == "before a velocity") { flight.QueueVelocity(); }
+                flight.EndStall();
+                WaitUi(Task.WhenAll(other, target), "the writes of Mission Planner");
+                if (when != "before a velocity") { flight.Stop(); }  // As the end after a gap of the UI thread.
+                CheckMissionPlannerFlies(flight, when);
+                // On a slow computer the hold can wait longer than 1 s: then the alert is right, and it ends.
+                if (stopped.ElapsedMilliseconds < 900) { alerts.None("Fly To Here " + when); } else { alerts.Settled(); }
+            });
+        }
+        // A link that works. NOMAD holds without a depth scan and is quiet; it ends 3 s later.
+        WithAlerts((flight, alerts) =>
+        {
+            flight.Fly(false);
+            flight.Peer.Until(() => { flight.UpdateWithoutVideo(); return flight.Wire.Count == 2; },
+                "the hold without a depth scan");
+            Check(flight.Active && flight.Wire.Last().vx == 0, "NOMAD does not hold: " + flight.Sent);
+            WaitUi(flight.FlyToHere(), "the target");
+            for (var clock = Stopwatch.StartNew(); clock.ElapsedMilliseconds < 3500;)
+            { flight.UpdateWithoutVideo(); flight.Peer.Pump(30); }
+            flight.ReadAll();
+            Check(!flight.Active && flight.Wire.Count == 2 && flight.Status.EndsWith(" stopped: a new guided target; " +
+                MissionPlannerFlies, StringComparison.Ordinal), "Fly To Here during a hold: " + flight.Sent);
+            alerts.None("Fly To Here during a hold");
+        });
+        // The same point as before the command: Mission Planner's record of the target does not change.
+        ForBoth(flight =>
+        {
+            WaitUi(flight.FlyToHere(), "the first target");
+            flight.ReadAll();
+            flight.Fly(false);
+            Check(flight.Active, "The target before the start ended the command: " + flight.Status);
+            WaitUi(flight.FlyToHere(), "the same target");
+            flight.Stop();
+            CheckMissionPlannerFlies(flight, "to the same point");
+        });
+    }
+
+    // Another station, for example a companion computer, commands the aircraft, and Mission Planner hears that on the
+    // link. A command to another aircraft and a normal mission item end nothing.
+    private static void AnotherStationGetsTheAircraft()
+    {
+        MAVLink.mavlink_set_position_target_global_int_t Target(byte system) =>
+            new MAVLink.mavlink_set_position_target_global_int_t
+            { target_system = system, target_component = 1, lat_int = 450010000, lon_int = 10000, alt = 50, type_mask = 3576 };
+        MAVLink.mavlink_mission_item_int_t Item(byte current) => new MAVLink.mavlink_mission_item_int_t
+        { target_system = 201, target_component = 42, x = 450010000, y = 10000, z = 50, command = 16, current = current };
+        var old = new MAVLink.mavlink_mission_item_t
+        { target_system = 201, target_component = 42, x = 45.001f, y = .001f, z = 50, command = 16, current = 2 };
+        foreach (var (id, command) in new[] { (MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_GLOBAL_INT, (object)Target(201)),
+            (MAVLink.MAVLINK_MSG_ID.MISSION_ITEM_INT, Item(2)), (MAVLink.MAVLINK_MSG_ID.MISSION_ITEM, old) })
+        {
+            WithAlerts((flight, alerts) =>
+            {
+                flight.Fly(false);
+                flight.Peer.Send(MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_GLOBAL_INT, Target(202), 199);
+                flight.Peer.Send(MAVLink.MAVLINK_MSG_ID.MISSION_ITEM_INT, Item(1), 199);
+                flight.Peer.Receive();
+                flight.Update();
+                flight.Peer.Until(() => flight.Wire.Count == 2, () => "a velocity after other commands: " + flight.Sent);
+                flight.Peer.Send(id, command, 199);
+                flight.Peer.Receive();
+                flight.Update();
+                flight.ReadAll();
+                Check(!flight.Active && flight.Wire.Count == 2 && flight.Status.EndsWith(" stopped: a new guided target; no " +
+                    "command sent: another station has the aircraft (its guided target).", StringComparison.Ordinal),
+                    id + " of another station: " + flight.Sent);
+                alerts.None(id + " of another station");
+            });
+        }
+    }
+
+    // "Fly To Here Alt" changes only the altitude for the next target. It sends nothing, so NOMAD flies on.
+    private static void MissionPlannerAltitudeEndsNothing() => ForBoth(flight =>
+    {
+        flight.Fly(false);
+        flight.Peer.Connection.MAV.GuidedMode.z = 30; flight.Peer.Connection.MAV.GuidedMode.frame = 3;
+        flight.Update();
+        flight.Peer.Until(() => flight.Wire.Count == 2, () => "a velocity after the altitude: " + flight.Sent);
+        flight.Stop(); flight.ReadAll();
+        flight.CheckHold(2, "A stop after the altitude");
+    });
+
+    // The write of the target failed, and Mission Planner only logged that: NOMAD cannot know what the aircraft does.
+    private static void FailedMissionPlannerTargetAlerts() => WithAlerts((flight, alerts) =>
     {
         flight.Fly(false); flight.ReadAll();
-        flight.Link.Stall = true;
-        // Another sender of Mission Planner holds the link, so the velocity waits for its write.
-        var other = Task.Factory.StartNew(() => flight.Peer.Connection.sendPacket(new MAVLink.mavlink_heartbeat_t(), 201, 42),
-            TaskCreationOptions.LongRunning);
-        Check(flight.Link.Entered.Wait(5000), "The other write did not reach the link");
-        flight.Update();
+        flight.Link.Fault = new TimeoutException("Injected write timeout");
+        var target = flight.FlyToHere();
+        WaitUi(() => target.IsCompleted, "the failed target");
+        Check(target.IsFaulted && target.Exception != null, "The target did not fail");
+        flight.Link.Fault = null;
         flight.Stop();
-        var target = Task.Factory.StartNew(() => flight.Peer.Connection.setPositionTargetGlobalInt(201, 42, true, false,
-            false, false, MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT_INT, 45.001, .001, 50, 0, 0, 0, 0, 0),
-            TaskCreationOptions.LongRunning);
-        flight.Peer.Until(() => flight.Peer.Connection.MAV.GuidedMode.x != 0, "the guided target of Mission Planner");
-        flight.EndStall();
-        WaitUi(Task.WhenAll(other, target), "the writes of Mission Planner");
+        flight.Peer.Until(() => !FlightCommand.Commanding, "the end of the command");
         flight.ReadAll();
-        Check(flight.Wire.Count == 1 && flight.Status.EndsWith("; no command sent: Mission Planner sent a newer guided " +
-            "target.", StringComparison.Ordinal), "A newer guided target of Mission Planner: " + flight.Sent);
-        Check(!FlightCommand.Commanding, "Obstacle points stay withheld after the end");
+        Check(flight.Wire.Count == 1 && flight.Status.EndsWith("; no hold sent: Mission Planner shows a new guided target, " +
+            "and NOMAD does not know if the aircraft got it. Take over by radio if it flies on.", StringComparison.Ordinal),
+            "A target that Mission Planner could not send: " + flight.Sent);
+        alerts.Red();
+        alerts.NotAgain();
+    });
+
+    // The link stalls at the stop, and the heartbeat is still new: the operator must know after 1 s that the hold waits.
+    // The alert ends when the hold is on the link, or when the pilot has the aircraft.
+    private static void AWaitingHoldAlerts()
+    {
+        foreach (string end in new[] { "hold", "pilot", "Mission Planner", "exit" })
+        {
+            WithAlerts((flight, alerts) =>
+            {
+                flight.Fly(false); flight.ReadAll();
+                var other = flight.StallOtherWrite();
+                if (end == "exit")
+                {
+                    // Without the notifications of the plugin, which end first at a real exit.
+                    FlightCommand.Close(flight.Peer.Config, 100);
+                    alerts.Red();
+                    flight.EndStall();
+                    return;
+                }
+                flight.Stop();
+                Check(alerts.Service.Notifications.Count == 0, "An alert before the hold was late");
+                alerts.Red();
+                Check(flight.Status.EndsWith("; sending a zero-velocity setpoint.", StringComparison.Ordinal), flight.Status);
+                if (end == "pilot") { flight.Peer.Heartbeat(5); flight.Peer.Refresh(); }
+                var target = end == "Mission Planner" ? flight.FlyToHere() : Task.CompletedTask;
+                if (end == "Mission Planner")
+                { flight.Peer.Until(() => flight.Peer.Connection.MAV.GuidedMode.x != 0, "the target"); }
+                flight.EndStall();
+                WaitUi(Task.WhenAll(other, target), "the writes of Mission Planner");
+                flight.ReadAll();
+                alerts.Settled();
+                if (end == "hold") { flight.CheckHold(1, "A stop on a stalled link"); }
+                else { Check(flight.Wire.Count == 1, "The " + end + " has the aircraft, and NOMAD sent: " + flight.Sent); }
+            });
+        }
+    }
+
+    // The normal ends give no alert, and an alert speaks once.
+    private static void AlertsOnlyWhenTheAircraftCanFlyOn()
+    {
+        WithAlerts((flight, alerts) =>
+        {
+            flight.Fly(false); flight.Stop(); flight.ReadAll();
+            alerts.None("An operator stop");
+            flight.Start();
+            flight.Peer.Heartbeat(5); flight.Peer.Refresh();
+            flight.Update();
+            Check(!flight.Active, "LOITER did not end the command");
+            alerts.None("LOITER");
+        });
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Static |
+            System.Reflection.BindingFlags.NonPublic;
+        var spoken = (Dictionary<string, long>)typeof(AudioAlerts).GetField("_lastSpoken", fields).GetValue(null);
+        var voice = typeof(AudioAlerts).GetField("_tts", fields);
+        object before = voice.GetValue(null), silent = Activator.CreateInstance(voice.FieldType);
+        voice.FieldType.GetMethod("SetOutputToNull").Invoke(silent, null);
+        voice.SetValue(null, silent);
+        try
+        {
+            WithAlerts((flight, alerts) =>
+            {
+                AudioAlerts.ApplyConfig(new NOMADConfig { AudioAlerts = true, AltitudeCallouts = false });
+                string phrase = "NOMAD stopped " + flight.Name + ". Take over by radio if the aircraft flies on.";
+                flight.Fly(false);
+                flight.CloseLinkAndReadAll();
+                WaitUi(() => { lock (spoken) { return spoken.ContainsKey(phrase); } }, "the spoken alert");
+            });
+        }
+        finally { AudioAlerts.Shutdown(); voice.SetValue(null, before); }
+    }
+
+    // The pilot had the aircraft before the link closed: that is the reason, and there is no alert.
+    private static void ThePilotComesBeforeAClosedLink() => WithAlerts((flight, alerts) =>
+    {
+        flight.Fly(false);
+        flight.Peer.Heartbeat(5); flight.Peer.Refresh();
+        flight.CloseLinkAndReadAll();
+        Check(!flight.Active && flight.Status.EndsWith("; no command sent: the mode is LOITER, not GUIDED.",
+            StringComparison.Ordinal), "A closed link after LOITER: " + flight.Status);
+        alerts.None("A closed link after LOITER");
     });
 
     // A second video window on the same aircraft, for example a closed pop-out, keeps Depth on. Its obstacle points are

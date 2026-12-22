@@ -121,6 +121,8 @@ namespace NOMAD.MissionPlanner
             if (!Active) { return; }
             var target = _command.Target;
             if (!target.IsCurrent) { Stop("Follow stopped: aircraft connection changed"); return; }
+            // Mission Planner or another station flies the aircraft now.
+            if (_command.NewGuidedTarget) { Stop("Follow stopped: a new guided target"); return; }
             string refusal = Refusal(target, out double heartbeatAge);
             // No news: the aircraft can still fly the last velocity. Stop decides on the hold and shows the alert.
             if (heartbeatAge > HeartbeatSeconds) { Stop("Follow stopped: heartbeat lost"); return; }

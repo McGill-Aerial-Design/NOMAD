@@ -306,7 +306,7 @@ internal static partial class VideoLifetimeTests
             _workerState = "stopped";
         }
 
-        private void Send(MAVLink.MAVLINK_MSG_ID id, object payload, byte system = 201)
+        internal void Send(MAVLink.MAVLINK_MSG_ID id, object payload, byte system = 201)
         {
             lock (_gate)
             {

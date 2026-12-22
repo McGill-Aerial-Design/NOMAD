@@ -167,7 +167,14 @@ internal static partial class VideoLifetimeTests
             Run("command end: the hold is checked again when it is written", CommandEndChecksAtTheWrite);
             Run("command end: an old heartbeat keeps the hold", OldHeartbeatKeepsTheHold);
             Run("command end: a lost heartbeat ends with a hold and an alert", LostHeartbeatEndsWithAHold);
-            Run("command end: a newer guided target of Mission Planner gets no hold", NewerGuidedTargetGetsNoHold);
+            Run("command end: a guided target of Mission Planner gets no hold", MissionPlannerTargetGetsNoHold);
+            Run("command end: a guided target of another station gets no hold", AnotherStationGetsTheAircraft);
+            Run("command end: a new Fly To Here altitude ends nothing", MissionPlannerAltitudeEndsNothing);
+            Run("command end: a target that Mission Planner could not send gives an alert",
+                FailedMissionPlannerTargetAlerts);
+            Run("command end: a hold that waits 1 s gives an alert until the end is known", AWaitingHoldAlerts);
+            Run("command end: alerts show and speak only when the aircraft can fly on", AlertsOnlyWhenTheAircraftCanFlyOn);
+            Run("command end: the pilot comes before a closed link", ThePilotComesBeforeAClosedLink);
             Run("command end: another window sends no obstacle points during fly follow",
                 () => CommandWithholdsPointsOfAnotherPlayer(true));
             Run("command end: another window sends no obstacle points during fly to here",

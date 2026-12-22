@@ -862,12 +862,18 @@ The operator stop, a lost target, a video end, a fault, **Save** in Settings and
 - **Lost heartbeat:** after 3.5 s without a heartbeat, NOMAD ends the command, sends the hold and shows a red alert.
   Mission Planner reads no heartbeat while a write to a link is stalled. Thus an old heartbeat does not show that the
   pilot has the aircraft.
-- **Stalled link:** the hold waits. NOMAD checks again immediately before the write. It sends no hold after a new
-  heartbeat with a different mode, or after a new guided target from Mission Planner (**Fly To Here**).
+- **Stalled link:** the hold waits. NOMAD checks the newest heartbeat again when the link is free.
+  After 1 s of waiting, it shows a red alert.
+- **Fly To Here of Mission Planner, or a guided target of another station that Mission Planner hears:** it takes the
+  aircraft from NOMAD. NOMAD ends its command and sends no velocity and no hold after it.
 - **Disconnect or lost link:** a hold is not possible. The aircraft stops after `GUID_TIMEOUT`.
 
-A red alert "Take over by radio if it flies on" shows when the heartbeat is old or when no hold went out. It is a toast,
-a row in the Dashboard and, with audio alerts on, speech. It does not show when the pilot has the aircraft.
+A red alert "Take over by radio if it flies on" shows when the aircraft can fly on: the heartbeat is old, the hold waits
+for more than 1 s, or no hold went out. It is a toast, a row in the Dashboard and, with audio alerts on, speech.
+There is no alert when the pilot, Mission Planner or another station has the aircraft. If the hold goes out after the
+alert, or one of them takes the aircraft, the toast closes and the row shows the final status.
+When Mission Planner exits, you normally do not see or hear this alert, because NOMAD closes at the same time.
+The NOMAD log has the status.
 
 Limits of the hold:
 
@@ -875,8 +881,11 @@ Limits of the hold:
   or `NAV_SCRIPT_TIME`), and in FOLLOW, GUIDED_NOGPS and AVOID_ADSB. With an old heartbeat, NOMAD does not know that the
   pilot selected one of these modes. The hold can then disturb that flight. In LOITER, ALT_HOLD, RTL, LAND and the other
   modes, ArduCopter ignores the hold.
-- NOMAD does not see a command that another ground station sends, or a second Mission Planner target at the same point.
-  The hold then stops that flight.
+- NOMAD does not see each command of another ground station. The hold then stops that flight.
+- On UDP, Mission Planner hides send errors. NOMAD then says that Mission Planner has the aircraft, also when its target
+  was lost.
+- The check and the write are two steps. If Mission Planner sends a target between them, a NOMAD setpoint can follow it.
+  The aircraft then holds, or flies the last velocity for `GUID_TIMEOUT` and holds. Send the target again.
 
 The status shows the result:
 
@@ -885,8 +894,9 @@ The status shows the result:
 | "sending a zero-velocity setpoint" | The hold waits for the link |
 | "zero-velocity setpoint written to the link" | The write ended without an error. The aircraft does not acknowledge it. On UDP, Mission Planner hides send errors, so the hold can be lost |
 | "zero-velocity setpoint written to the link; the last heartbeat is N s old" | As above, but NOMAD does not know the present mode. Take over by radio if the aircraft does not stop |
-| "no command sent" and the reason | The aircraft was disarmed, in a different mode or not an ArduCopter, or it flies to a newer guided target |
+| "no command sent" and the reason | The aircraft was disarmed, in a different mode or not an ArduCopter, or Mission Planner (**Fly To Here**) or another station has it |
 | "no hold sent", the cause and the `GUID_TIMEOUT` value | The link was closed, or the write or its preparation failed |
+| "no hold sent: Mission Planner shows a new guided target" | Mission Planner possibly could not send its target. The aircraft can fly on for `GUID_TIMEOUT`. Take over by radio if it flies on |
 
 Distance that the aircraft flew after NOMAD stopped sending setpoints, straight and level (SITL, measured):
 
