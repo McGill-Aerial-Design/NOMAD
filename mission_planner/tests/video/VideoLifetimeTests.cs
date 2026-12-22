@@ -12,8 +12,14 @@ using NOMAD.MissionPlanner;
 
 internal static partial class VideoLifetimeTests
 {
+    // The second process of the stall witness runs the same program. It must not load the plugin.
     [STAThread]
-    private static int Main(string[] args)
+    private static int Main(string[] args) => args.Length == 2 && args[0] == StallWitness.MachineArgument
+        ? StallWitness.WatchMachine(args[1]) : RunCases(args);
+
+    private static StallWitness _stalls;
+
+    private static int RunCases(string[] args)
     {
         var previousContext = SynchronizationContext.Current;
         bool autoInstall = WindowsFormsSynchronizationContext.AutoInstall;
@@ -35,6 +41,7 @@ internal static partial class VideoLifetimeTests
             };
             ConfigureVideoTestStorage();
             string probe = null;
+            bool firstUse = false;
             for (int index = 1; index < args.Length; index++)
             {
                 if (args[index] == "--keep-going") { _keepGoing = true; }
@@ -42,13 +49,16 @@ internal static partial class VideoLifetimeTests
                 else if (args[index] == "--filter" && index + 1 < args.Length) { _filter = args[++index]; }
                 else if (args[index] == "--exact" && index + 1 < args.Length) { _exact.Add(args[++index]); }
                 else if (args[index] == "--capture-probe" && index + 1 < args.Length) { probe = args[++index]; }
+                else if (args[index] == FirstUseArgument) { firstUse = true; }
                 else { throw new ArgumentException("Unknown video test argument: " + args[index]); }
             }
+            if (!_list) { _stalls = new StallWitness(uiContext); }
             if (probe != null)
             {
                 Run("native capture pipeline stays NULL and preserves exact UTF-8 device identity", () => CaptureNativeNull(probe));
                 return Summarize();
             }
+            if (firstUse) { Run("first use of a flight command", FirstUseOfFlightCommand); return Summarize(); }
             Run("shared video leaves a bounded thread pool available", VideoThreadPoolAvailability);
             Run("native worker first start in a new folder needs no pool thread", MediaWorkerColdStartWithoutPool);
             Run("native worker startup and heartbeat survive an exhausted parent pool", MediaWorkerPoolStarvation);
@@ -59,6 +69,7 @@ internal static partial class VideoLifetimeTests
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
             Run("fisheye lens change fences frames of the old map", LensChangeFencesOldFrames);
+            Run("a flight command finds its fonts and drawings loaded", () => FirstUseInNewProgram(references));
             // Uses the fixture worker; later cases start the production worker again.
             Run("obstacle pipeline latency", () => ObstaclePipelineLatency(false));
             Run("fly follow fault stops fly follow only; video, depth and obstacle output go on",
@@ -234,6 +245,7 @@ internal static partial class VideoLifetimeTests
             MediaWorkerHost.Shutdown();
             Wait(MediaWorkerHost.ShutdownCompletion, "final media fixture exit");
             CleanupVideoTestStorage();
+            _stalls?.Stop();
             SynchronizationContext.SetSynchronizationContext(previousContext);
             uiContext?.Dispose();
             WindowsFormsSynchronizationContext.AutoInstall = autoInstall;
@@ -282,15 +294,20 @@ internal static partial class VideoLifetimeTests
         if ((_filter != null && name.IndexOf(_filter, StringComparison.OrdinalIgnoreCase) < 0) ||
             (_exact.Count > 0 && !_exact.Contains(name))) { return; }
         if (_failed.Count > 0 && !_keepGoing) { _skipped++; return; }
+        _stalls.Begin(name);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try { test(); }
         catch (Exception error)
         {
+            long failedAfter = clock.ElapsedMilliseconds;
             string role = _failed.Count == 0 ? "primary" : "after primary failure";
             _failed.Add(name);
             Console.Out.Flush();
-            Console.Error.WriteLine("FAIL: " + name + " (" + role + ", after " + clock.ElapsedMilliseconds + " ms)");
+            Console.Error.WriteLine("FAIL: " + name + " (" + role + ", after " + failedAfter + " ms)");
             Console.Error.WriteLine(error);
+            Console.Error.Flush();
+            // Last: a fault of the witness must not hide the failure.
+            Console.Error.WriteLine(_stalls.Report());
             Console.Error.Flush();
             return;
         }
@@ -301,6 +318,7 @@ internal static partial class VideoLifetimeTests
     private static int Summarize()
     {
         if (_list) { return 0; }
+        Console.WriteLine(_stalls.Summary());
         Console.WriteLine("Video cases: passed " + _passed + ", failed " + _failed.Count + ", skipped " + _skipped +
             (_failed.Count == 0 ? "" : "; primary failure: " + _failed[0]));
         for (int index = 1; index < _failed.Count; index++) { Console.WriteLine("  also failed: " + _failed[index]); }
