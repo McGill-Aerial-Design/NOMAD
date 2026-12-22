@@ -28,6 +28,7 @@ internal static class RenderPluginUi
         "divided by 1.5 and stretches the image. The filter can differ from Windows. True per-monitor DPI is not emulated.";
     private static readonly Size[] PageSizes = { new Size(1180, 760), new Size(1366, 768), new Size(1920, 1080) };
     private static readonly List<Shot> Shots = new List<Shot>();
+    private static readonly HashSet<string> Pages = new HashSet<string>();
     private static string _output, _only = "";
 
     private sealed class Shot
@@ -55,6 +56,8 @@ internal static class RenderPluginUi
             Console.Error.WriteLine("UI render exceeded 15 minutes after " + Shots.Count + " images.");
             Environment.Exit(1);
         }) { IsBackground = true }.Start();
+        // An exception in a timer must end the run, not open a dialog that waits for the 15 minutes.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         try { Run(args[1], args[2], args.Length > 3 ? args[3] : ""); return 0; }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
     }
@@ -79,6 +82,7 @@ internal static class RenderPluginUi
             ProveGates();
             UiFindings.Seen.Clear();
             UiStates.RenderAll(repository);
+            Check(Shots.Count > 0, "No page matches '" + only + "'. The pages are: " + string.Join(", ", Pages) + ".");
             Check(MediaWorkerHost.WorkerEpoch == 0, "The harness started the media worker process.");
             var excluded = UiStates.Excluded;
             string[] problems = only == "" ? CoverageProblems(UiClasses(), UiFindings.Seen, excluded) : new string[0];
@@ -107,6 +111,11 @@ internal static class RenderPluginUi
             .Concat(excluded.Where(item => !classes.Any(type => type.Name == item.Key && !seen.Contains(type)))
                 .Select(item => "The exclusion of " + item.Key + " is stale: the class is rendered or gone.")).ToArray();
 
+    // One count for each defect of one element, whatever the number of states, sizes, scales and pages that show it.
+    private static Dictionary<string, int> DistinctByType(IEnumerable<Finding> findings) =>
+        findings.Select(finding => new { finding.type, finding.path }).Distinct()
+            .GroupBy(item => item.type).ToDictionary(group => group.Key, group => group.Count());
+
     private static void ProveGates()
     {
         var classes = new[] { typeof(Button), typeof(Label) };
@@ -123,6 +132,40 @@ internal static class RenderPluginUi
             { graphics.DrawString("A drawn page", SystemFonts.DefaultFont, Brushes.Gray, 10, 10); }
             Check(IsBlank(blank) && !IsBlank(drawn), "The blank image check failed its fixtures.");
         }
+        List<Finding> Inspect(System.Windows.UIElement content)
+        {
+            content.Measure(new System.Windows.Size(200, 200));
+            content.Arrange(new System.Windows.Rect(0, 0, 200, 200));
+            return UiFindings.Inspect(content, new System.Windows.Size(200, 200), Colors.Black, Point.Empty, "fixture");
+        }
+        var slider = new System.Windows.Controls.Slider { Visibility = System.Windows.Visibility.Collapsed };
+        var panel = new System.Windows.Controls.StackPanel { Children = { slider } };
+        UiFindings.Seen.Clear();
+        Inspect(panel);
+        Check(CoverageProblems(new[] { typeof(System.Windows.Controls.Slider) }, UiFindings.Seen, none).Length == 1,
+            "The coverage gate accepted a control that is always collapsed.");
+        slider.Visibility = System.Windows.Visibility.Visible;
+        Inspect(panel);
+        Check(CoverageProblems(new[] { typeof(System.Windows.Controls.Slider) }, UiFindings.Seen, none).Length == 0,
+            "The coverage gate missed a visible control.");
+        var boxes = new System.Windows.Controls.StackPanel
+        { Children = { new System.Windows.Controls.CheckBox(), new System.Windows.Controls.CheckBox() } };
+        int unnamed = DistinctByType(Inspect(boxes).Concat(Inspect(boxes)))["no-automation-name"];
+        Check(unnamed == 2, "Two unnamed check boxes, each seen twice, counted as " + unnamed + " defects.");
+        using (var timer = new System.Windows.Forms.Timer { Interval = 1 })
+        {
+            timer.Tick += (sender, args) => { timer.Stop(); throw new TimeoutException(); };
+            timer.Start();
+            bool ended = false;
+            try { Pump(2000); } catch (TimeoutException) { ended = true; }
+            Check(ended, "An exception in a timer did not end the run.");
+        }
+    }
+
+    private static bool Selected(string page)
+    {
+        Pages.Add(page);
+        return page.IndexOf(_only, StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
     internal static void Page(string page, string state, Func<Control> build, Action<Control> settle = null) =>
@@ -134,7 +177,7 @@ internal static class RenderPluginUi
     // At 150 % a dialog grows on the screen; a page keeps the window size and loses room for its layout.
     private static void Shoot(string page, string state, Func<Control> build, Action<Control> settle, Size[] sizes, bool grows)
     {
-        if (page.IndexOf(_only, StringComparison.OrdinalIgnoreCase) < 0) { return; }
+        if (!Selected(page)) { return; }
         Console.WriteLine(page + " / " + state);
         IntPtr foreground = GetForegroundWindow();
         using (var control = build())
@@ -190,7 +233,7 @@ internal static class RenderPluginUi
     // A popup is its own window on the desktop: render its content without opening it.
     internal static void Popup(string page, string state, System.Windows.FrameworkElement content)
     {
-        if (page.IndexOf(_only, StringComparison.OrdinalIgnoreCase) < 0) { return; }
+        if (!Selected(page)) { return; }
         // The second pass draws the text that data binding fills after the first layout.
         for (int pass = 0; pass < 2; pass++)
         {
@@ -217,13 +260,15 @@ internal static class RenderPluginUi
             }
             Save(page, state, scale, 0, new Size(size.Width * scale / 100, size.Height * scale / 100), image,
                 UiFindings.Inspect(content, new System.Windows.Size(size.Width, size.Height),
-                    System.Windows.Media.Color.FromRgb(back.R, back.G, back.B), Point.Empty));
+                    System.Windows.Media.Color.FromRgb(back.R, back.G, back.B), Point.Empty, page));
         }
     }
 
     private static void Save(string page, string state, int scale, int scroll, Size shown, Bitmap drawn,
         List<Finding> findings)
     {
+        // The images of the last run stay until this run has its first one.
+        if (Shots.Count == 0) { foreach (string old in Directory.GetFiles(_output)) { File.Delete(old); } }
         foreach (var finding in findings) { finding.bounds = finding.bounds.Select(value => value * scale / 100).ToArray(); }
         using (drawn)
         using (var image = new Bitmap(drawn, shown))
@@ -285,19 +330,20 @@ internal static class RenderPluginUi
 
     private static void WriteIndex(IDictionary<string, string> excluded, List<string> sheets)
     {
-        var all = Shots.SelectMany(shot => shot.findings.Select(finding => new { shot.page, finding.type, finding.element })).ToList();
+        var all = Shots.SelectMany(shot => shot.findings.Select(finding => new { shot.page, finding.type })).ToList();
         var index = new
         {
             scale_note = Approximation,
             findings_note = "Bounds are x, y, width, height in image pixels. A scrolled image has no findings: the first image " +
-                "lists those of the whole page. Text drawn on video, on the joystick pad and in the 3D map is not measured.",
+                "lists those of the whole page. by_type counts a defect in each image. distinct_by_type counts it one time " +
+                "for each path: the place of the element in its window. Text drawn on video, on the joystick pad and in " +
+                "the 3D map is not measured.",
             totals = new
             {
                 images = Shots.Count, pages = Shots.Select(shot => shot.page).Distinct().Count(),
                 page_states = Shots.Select(shot => shot.page + shot.state).Distinct().Count(),
                 by_type = all.GroupBy(item => item.type).ToDictionary(group => group.Key, group => group.Count()),
-                // The same defect repeats in each state, size and scale of its page.
-                distinct_by_type = all.Distinct().GroupBy(item => item.type).ToDictionary(group => group.Key, group => group.Count()),
+                distinct_by_type = DistinctByType(Shots.SelectMany(shot => shot.findings)),
                 by_page = all.GroupBy(item => item.page).ToDictionary(group => group.Key,
                     group => group.GroupBy(item => item.type).ToDictionary(kind => kind.Key, kind => kind.Count())),
             },

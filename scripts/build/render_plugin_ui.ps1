@@ -27,7 +27,6 @@ $sources = Get-ChildItem (Join-Path $root 'mission_planner/tests/ui/render') -Fi
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item -LiteralPath $plugin -Destination $output -Force
 $images = Join-Path $root 'build/ui-render'
-if (Test-Path -LiteralPath $images) { Remove-Item -LiteralPath $images -Recurse -Force }
-New-Item -ItemType Directory -Path $images | Out-Null
+New-Item -ItemType Directory -Path $images -Force | Out-Null
 & $exe $hostRoot $images $root $Only
 exit $LASTEXITCODE

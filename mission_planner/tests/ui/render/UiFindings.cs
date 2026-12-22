@@ -16,6 +16,8 @@ internal sealed class Finding
 {
     // clipped-text, truncated-text, outside-parent, low-contrast, small-target, no-automation-name
     public string type, element, detail;
+    // The place in the control tree. Pages that show the same part of a window, such as the sidebar, share its paths.
+    public string path;
     public int[] bounds;
 }
 
@@ -31,11 +33,11 @@ internal static class UiFindings
     internal static List<Finding> Inspect(Forms.Control root)
     {
         var found = new List<Finding>();
-        InspectForms(root, root, found);
+        InspectForms(root, root, root.GetType().Name, found);
         return found;
     }
 
-    private static void InspectForms(Forms.Control root, Forms.Control control, List<Finding> found)
+    private static void InspectForms(Forms.Control root, Forms.Control control, string path, List<Finding> found)
     {
         if (!control.Visible) { return; }
         Seen.Add(control.GetType());
@@ -45,31 +47,34 @@ internal static class UiFindings
         if (control != root && !new System.Drawing.Rectangle(-1, -1, control.Parent.ClientSize.Width + 2,
             control.Parent.ClientSize.Height + 2).Contains(control.Bounds))
         { Report(found, "outside-parent", control.GetType().Name, "Bounds " + control.Bounds + " in " + control.Parent.ClientSize,
-            new Rect(0, 0, control.Width, control.Height), origin); }
+            new Rect(0, 0, control.Width, control.Height), origin, path); }
         if (control is ElementHost host && host.Child != null)
         {
             var surface = Color.FromRgb(host.BackColor.R, host.BackColor.G, host.BackColor.B);
-            found.AddRange(Inspect(host.Child, new Size(host.Width, host.Height), surface, origin));
+            found.AddRange(Inspect(host.Child, new Size(host.Width, host.Height), surface, origin,
+                path + "/" + host.Child.GetType().Name));
         }
-        foreach (Forms.Control child in control.Controls) { InspectForms(root, child, found); }
+        for (int index = 0; index < control.Controls.Count; index++)
+        { InspectForms(root, control.Controls[index], path + "/" + Step(control.Controls[index], index), found); }
     }
 
-    internal static List<Finding> Inspect(UIElement root, Size area, Color surface, System.Drawing.Point origin)
+    internal static List<Finding> Inspect(UIElement root, Size area, Color surface, System.Drawing.Point origin,
+        string path)
     {
         var found = new List<Finding>();
         // A hosted child sits under the window's root visual; its own offset counts.
         Visual frame = PresentationSource.FromVisual(root)?.RootVisual ?? root;
-        Walk(root);
+        Walk(root, path);
         return found;
 
-        void Walk(DependencyObject node)
+        void Walk(DependencyObject node, string place)
         {
-            Seen.Add(node.GetType());
             if (node is UIElement element && (element.Visibility != Visibility.Visible || element.Opacity == 0)) { return; }
+            Seen.Add(node.GetType());
             if (node is FrameworkElement item && item.ActualWidth > 0 && item.ActualHeight > 0)
             {
                 var bounds = item.TransformToAncestor(frame).TransformBounds(new Rect(item.RenderSize));
-                void Add(string type, string detail) => Report(found, type, Describe(item), detail, bounds, origin);
+                void Add(string type, string detail) => Report(found, type, Describe(item), detail, bounds, origin, place);
                 if (item is TextBlock text && !string.IsNullOrWhiteSpace(text.Text))
                 {
                     if (Truncation(text) is string cut) { Add("truncated-text", cut); }
@@ -93,12 +98,21 @@ internal static class UiFindings
                 }
             }
             for (int index = 0; index < VisualTreeHelper.GetChildrenCount(node); index++)
-            { Walk(VisualTreeHelper.GetChild(node, index)); }
+            {
+                var child = VisualTreeHelper.GetChild(node, index);
+                Walk(child, place + "/" + Step(child, index));
+            }
         }
     }
 
+    // All tabs put their content in one place, so the header of the open tab is part of the step.
+    private static string Step(object child, int index) => child.GetType().Name + "[" + index + "]" +
+        (child is ContentPresenter content && content.TemplatedParent is TabControl tabs &&
+            content.ContentSource == "SelectedContent" ? "(" + (tabs.SelectedItem as TabItem)?.Header + ")" : "");
+
     private static void Report(List<Finding> found, string type, string element, string detail, Rect bounds,
-        System.Drawing.Point origin) => found.Add(new Finding { type = type, element = element, detail = detail,
+        System.Drawing.Point origin, string path) => found.Add(new Finding { type = type, element = element, detail = detail,
+            path = path,
             bounds = new[] { (int)bounds.X + origin.X, (int)bounds.Y + origin.Y, (int)bounds.Width, (int)bounds.Height } });
 
     private static string Describe(FrameworkElement item)

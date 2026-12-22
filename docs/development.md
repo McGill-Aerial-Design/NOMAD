@@ -71,8 +71,11 @@ Report passed, failed, skipped and unavailable separately.
 
 To review the UI, build the plugin and run `render-plugin-ui`. It draws each page and state off screen
 in `build/ui-render/`. Open the `sheet-*.png` files first. `index.json` lists the images, layout and
-accessibility findings, exclusions and unavailable states. Findings do not fail the run. The run fails
-if a new UI class has no image and no exclusion reason. `-Only <page text>` draws some pages only.
+accessibility findings, exclusions and unavailable states. `by_type` counts a defect in each image.
+`distinct_by_type` counts it one time for each element, for all states, sizes and pages that show the element. A widget
+that a page shows and that also has its own image counts two times. Findings do not fail the run. The run fails if a
+new UI class has no image and no exclusion reason. A class that is collapsed in all states has no image.
+`-Only <page text>` draws some pages only. If no page matches, the run fails and keeps the images of the last run.
 
 The video gate also starts the real embedded child with synthetic capture/inference
 fixtures. It holds constructors, initialization, update, capture and teardown, checks
