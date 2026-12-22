@@ -70,6 +70,9 @@ internal static partial class PayloadTests
     private static void WaitStatus(PayloadController owner, string id, string text) =>
         Check(SpinWait.SpinUntil(() => owner.Status(id).Contains(text), 10000),
             "The status did not become \"" + text + "\": " + owner.Status(id));
+    // The Safe of a different payload can end later.
+    private static void WaitNoWork() =>
+        Check(SpinWait.SpinUntil(() => !PayloadController.HasPendingWork, 10000), "The payload work did not end");
     private static void CheckLocked(PayloadController owner, MissionPlanner.MAVLinkInterface connection, string id)
     {
         int before = connection.Commands.Count;
@@ -164,7 +167,7 @@ internal static partial class PayloadTests
             }
             finally { release.Set(); }
             WaitStatus(fixture.Owner, "servo", Sent);
-            connection.giveComport = false; Wait(safe); Wait(fixture.Owner.WaitForPendingAsync());
+            connection.giveComport = false; Wait(safe); WaitNoWork();
             Check(safe.Result.Contains("Safe accepted"), "The Safe did not end after the link moved again: " + safe.Result);
         }
     }
@@ -447,7 +450,7 @@ internal static partial class PayloadTests
         Check(connection.Direct[0].Kind == MAVLink.MAV_CMD.DO_SET_SERVO && connection.Direct.Any(command => command.First == 10 && command.Second == 1500),
             "The automatic Safe did not stop the winch");
         if (trigger == "exit") { return; }
-        connection.giveComport = false; WaitStatus(fixture.Owner, "winch", "Safe accepted");
+        connection.giveComport = false; WaitStatus(fixture.Owner, "winch", "Safe accepted"); WaitNoWork();
         Check(Last(connection, 10).Pwm == 1500 && Last(connection, 10).Ack,
             "No normal Safe followed the automatic Safe: " + fixture.Owner.Status("winch"));
     }
@@ -595,7 +598,7 @@ internal static partial class PayloadTests
                 WaitDirect(connection, 4, 8000, "The Safe of the mixed press did not go out");
                 connection.giveComport = false;
                 WaitStatus(fixture.Owner, "first", "Safe accepted");
-                Wait(fixture.Owner.WaitForPendingAsync());
+                WaitNoWork();
                 Check(connection.Commands.All(command => command.First == 8), "An old button press moved a payload after a long busy time");
             }
             else { WaitCommands(connection, 2, "Activation from the same press as a Safe"); }

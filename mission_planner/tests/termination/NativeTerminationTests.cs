@@ -884,6 +884,8 @@ internal static class NativeTerminationTests
                         if (command.command == (ushort)MAVLink.MAV_CMD.DO_SET_SERVO)
                         {
                             ServoSeen.Set();
+                            // The answers are lost, not the aircraft.
+                            SendHeartbeat(0, Armed);
                             if (AnswerServo)
                             { Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t { command = command.command }); }
                         }

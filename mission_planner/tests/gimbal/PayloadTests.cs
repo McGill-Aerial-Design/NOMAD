@@ -402,8 +402,9 @@ internal static partial class PayloadTests
         var gimbal = OutputController.SendGimbalTargetAsync(2, 0, 0, 0, OutputController.Generation, null).GetAwaiter().GetResult();
         Check(!gimbal.Submitted && fixture.Connection.Commands.Count == 2, "Gimbal interfered with native payload ACK helper");
         held.SetResult(true); Wait(pending); Wait(safe);
-        Check(fixture.Connection.Commands.Count == 3 && fixture.Connection.Commands[2].Kind == MAVLink.MAV_CMD.DO_SET_RELAY &&
-            fixture.Connection.Commands[2].Second == 0, "Stop did not follow native helper completion with safe");
+        // A direct Safe during the held repeat puts the first ACK in doubt, so there can be a second normal Safe.
+        Check(fixture.Connection.Commands.Count >= 3 && fixture.Connection.Commands.Skip(2).All(command =>
+            command.Kind == MAVLink.MAV_CMD.DO_SET_RELAY && command.Second == 0), "Stop did not follow native helper completion with safe");
         fixture.Connection.Send = command => throw new TimeoutException("injected timeout");
         Act(fixture.Owner, "pump", "activate");
         int count = fixture.Connection.Commands.Count;
@@ -425,8 +426,8 @@ internal static partial class PayloadTests
             "Settings safe-drain returned before all original-target safe commands");
         held.SetResult(true); Wait(first); Wait(second); Wait(drain);
         OutputController.Initialize(new NOMADConfig());
-        Check(fixture.Connection.Commands.Count == 4 && fixture.Connection.Commands[3].First == 9 &&
-            fixture.Connection.Commands[3].System == 4 && fixture.Connection.Commands[3].Second == 1000,
+        Check(first.Result.Contains("Safe accepted") && second.Result.Contains("Safe accepted") && Last(fixture.Connection, 9).Ack &&
+            fixture.Connection.Commands.Skip(2).All(command => command.System == 4 && command.Second == 1000),
             "A queued Safe was retired before settings finished the original context");
     }
     private static void ConfirmationAndHid()
@@ -476,9 +477,15 @@ internal static partial class PayloadTests
         service = new NomadJoystickService(fixture.Config);
         Buttons(service, new bool[6]);
         Buttons(service, new[] { true, true, false, false, false, false });
-        Wait(fixture.Owner.WaitForPendingAsync());
-        Check(fixture.Connection.Commands.Count == 2 && fixture.Connection.Commands.All(command => command.Second == 1000),
+        WaitSafes(fixture);
+        Check(fixture.Connection.Commands.All(command => command.Second == 1000),
             "Contradictory switch pair activated its different outputs instead of safe");
+    }
+    // Two Safes at the same time can put the ACK of each other in doubt. Then each one goes out again.
+    private static void WaitSafes((NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) fixture)
+    {
+        WaitStatus(fixture.Owner, "first", "Safe accepted"); WaitStatus(fixture.Owner, "second", "Safe accepted");
+        Check(Last(fixture.Connection, 8).Ack && Last(fixture.Connection, 9).Ack, "A Safe with ACK did not go to each payload");
     }
     private static void ConflictSafetySurvivesNewInput()
     {
@@ -497,9 +504,8 @@ internal static partial class PayloadTests
         Check(!drain.IsCompleted && fixture.Connection.Commands.Count == 3, "First native Safe was not held");
         Buttons(service, new bool[6], false);
         held.SetResult(true);
-        Wait(drain);
-        var safes = fixture.Connection.Commands.Skip(2).ToList();
-        Check(safes.Count == 2 && safes[0].First + safes[1].First == 17 && safes.All(command => command.Second == 1000 && command.System == 4),
+        Wait(drain); WaitSafes(fixture);
+        Check(fixture.Connection.Commands.Skip(2).All(command => command.Second == 1000 && command.System == 4),
             "Input revision change discarded the second original-target Safe");
     }
     private static void RepeatSurvivesRetirement()
@@ -834,7 +840,10 @@ internal static partial class PayloadTests
             }
             var drain = fixture.Owner.WaitForPendingAsync();
             trim.SetResult(1500); Wait(activation); Wait(drain);
-            Check(fixture.Connection.Commands.Count == 1 && fixture.Connection.Commands[0].First == 10 &&
+            // The first normal Safe can get the ACK of the direct Safe during the trim read, so a second one follows.
+            if (loseActiveDevice) { WaitStatus(fixture.Owner, "winch", "Safe accepted"); }
+            Check(fixture.Connection.Commands.Count == (loseActiveDevice ? 2 : 1) && Last(fixture.Connection, 10).Ack &&
+                fixture.Connection.Commands.All(command => command.First == 10 && command.Second == fixture.Connection.Commands[0].Second) &&
                 fixture.Connection.Commands[0].Kind == (loseActiveDevice ? MAVLink.MAV_CMD.DO_SET_SERVO : MAVLink.MAV_CMD.DO_REPEAT_SERVO) &&
                 fixture.Connection.Commands[0].Second == (loseActiveDevice ? 1500 : 2000),
                 loseActiveDevice ? "Losing the active HID during trim did not refuse activation and send Safe" :
