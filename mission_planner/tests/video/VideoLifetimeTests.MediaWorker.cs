@@ -47,12 +47,23 @@ internal static partial class VideoLifetimeTests
         CheckClean(pipeline);
     }
 
+    // The first message compiles the JSON code, which can take a large part of the 2 s limits of the worker connection on a
+    // slow PC. The worker cases do that before their first start.
+    private static void CompileWorkerMessages()
+    {
+        using (var stream = new MemoryStream())
+        {
+            MediaWire.Write(stream, new MediaMessage { Operation = "ping" });
+            stream.Position = 0; MediaWire.Read(stream);
+        }
+    }
+
     // The first start in a new folder also writes and scans the 255 MB worker file. It must not need a pool thread for
     // any of this. A start that needs one never ends while the pool is occupied, so the limit only has to be far above
-    // the slowest disk and scan (56 s measured). It is not a limit for the speed of a start: the warm case has that. The
-    // 2 s limits of the worker connection apply here too, so this case runs after the pool case, which compiles that code.
+    // the slowest disk and scan (56 s measured). It is not a limit for the speed of a start: the warm case has that.
     private static void MediaWorkerColdStartWithoutPool()
     {
+        CompileWorkerMessages();
         ThreadPool.GetMinThreads(out int minimum, out int minimumIo);
         ThreadPool.GetMaxThreads(out int maximum, out int maximumIo);
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-cold-" + Guid.NewGuid().ToString("N"));
@@ -77,6 +88,8 @@ internal static partial class VideoLifetimeTests
                 Check(ended, "The first start in a new folder waits for an occupied pool");
                 using (startup.GetAwaiter().GetResult()) { }
             }
+            // The cleanup below can fail too, and its error would replace this one.
+            catch (Exception error) { Console.Error.WriteLine("Before the cleanup: " + error); throw; }
             finally
             {
                 release.Set();
@@ -97,6 +110,7 @@ internal static partial class VideoLifetimeTests
 
     private static void MediaWorkerPoolStarvation()
     {
+        CompileWorkerMessages();
         ThreadPool.GetMinThreads(out int minimum, out int minimumIo);
         ThreadPool.GetMaxThreads(out int maximum, out int maximumIo);
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-pool-" + Guid.NewGuid().ToString("N"));
@@ -110,9 +124,9 @@ internal static partial class VideoLifetimeTests
             Task<MediaWorkerDetector> handshake = null;
             try
             {
-                // The first start in a folder writes and scans the 255 MB worker file, and the first call compiles the
-                // JSON code. On a busy PC this takes longer than the 10 s below, also with a free pool. Do it first, so
-                // that the time below shows only a start that waits for the pool. The cold case checks the first start.
+                // The first start in a folder writes and scans the 255 MB worker file. On a busy PC this takes longer than
+                // the 10 s below, also with a free pool. Do it first, so that the time below shows only a start that waits
+                // for the pool. The cold case checks the first start.
                 MediaWorkerHost.RequestStart();
                 using (new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
                 MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the pool is occupied");
