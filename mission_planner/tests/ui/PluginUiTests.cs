@@ -1142,7 +1142,8 @@ internal static partial class PluginUiTests
     }
 
     // The table of all states. A source is one autopilot on one link. FA and FD: it is fresh, and armed or disarmed. OA and OD:
-    // it is silent for 10 s, or 20 s with "20". "-" is no source. The times are given, so nothing waits.
+    // it is silent. The number is the age in seconds. Without it, a fresh one is 1 s old and a silent one is 10 s old. "-" is no
+    // source. The times are given, so nothing waits. Two ages that are equal cannot show that the newest one decides.
     private static void ArmTable()
     {
         const string old = "System 1 was armed 10 s ago, ", older = "System 1 was armed 20 s ago, ";
@@ -1156,6 +1157,8 @@ internal static partial class PluginUiTests
             // Two aircraft with one id, or one aircraft on two links. One that is armed is sufficient.
             ("FA", "FA", "Armed", "Armed", "System 1 is ARMED"),
             ("FA", "FD", "Armed", "Armed", "System 1 is ARMED"),
+            ("FA3", "FD", "Armed", "Armed", "System 1 is ARMED"),
+            ("FA", "FD3", "Armed", "Armed", "System 1 is ARMED"),
             ("FA", "OA", "Armed", "Armed", "System 1 is ARMED"),
             ("FA", "OD", "Armed", "Armed", "System 1 is ARMED"),
             ("FD", "FD", "Disarmed", "Disarmed", ""),
@@ -1174,7 +1177,7 @@ internal static partial class PluginUiTests
         void Hear(ArmMemory memory, object link, string source)
         {
             if (source == "-") { return; }
-            double age = source[0] == 'F' ? 1 : source.EndsWith("20") ? 20 : 10;
+            double age = source.Length > 2 ? int.Parse(source.Substring(2)) : source[0] == 'F' ? 1 : 10;
             memory.Hear(link, 1, 1, source[1] == 'A', now.AddSeconds(-age));
         }
         foreach (var row in table)
@@ -1252,8 +1255,8 @@ internal static partial class PluginUiTests
                 second.Heartbeat(1, true, 10); first.Heartbeat(1, false);
                 Check(Header() == "DISARMED", "The aircraft disarmed on one link, but the header says: " + Header());
                 // Two aircraft have the factory id. The order of their heartbeats must not change the state.
-                second.Heartbeat(1, true); first.Heartbeat(1, false); string one = Header();
-                first.Heartbeat(1, false); second.Heartbeat(1, true); string other = Header();
+                ArmReader.Memory.Clear(); second.Heartbeat(1, true, 1); first.Heartbeat(1, false); string one = Header();
+                ArmReader.Memory.Clear(); first.Heartbeat(1, false, 1); second.Heartbeat(1, true); string other = Header();
                 Check(one == "ARMED" && other == "ARMED", "One of two aircraft with the same id is armed, but the header says: " + one + ", " + other);
                 // Mission Planner forgets a second link that closes.
                 ArmReader.Memory.Clear(); second.Port.MAVlist.Clear();
