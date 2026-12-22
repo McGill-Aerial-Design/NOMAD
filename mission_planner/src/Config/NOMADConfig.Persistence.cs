@@ -62,15 +62,20 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // The error for the operator, with the cause and without a path. The log has the real error. It is not the inner
-        // exception, because a notification shows the text of the innermost one.
+        // The error for the operator, with the cause and without a path. The real error is not the inner exception, because a
+        // notification shows the text of the innermost one.
         internal static IOException FileError(string text, Exception error)
         {
+            // 7 is the part of an error code that says that Windows gave the error. Then the text of .NET has the full path
+            // with the name of the user, and the text of Windows has not. So the log also gets the text of Windows.
+            if ((error.HResult >> 16 & 0x1FFF) == 7)
+            {
+                text += new Win32Exception(error.HResult & 0xFFFF).Message;
+                Log.Error(text);
+                return new IOException(text);
+            }
             Log.Error(text.Trim(), error);
-            // 7 is the part of an error code that says that Windows gave the error. The text of Windows has no path.
-            bool windows = (error.HResult >> 16 & 0x1FFF) == 7;
-            return new IOException(text + (windows ? new Win32Exception(error.HResult & 0xFFFF).Message :
-                "The error is in nomad.log (" + error.GetType().Name + ")."));
+            return new IOException(text + "The error is in nomad.log (" + error.GetType().Name + ").");
         }
 
         /// <summary>Export this configuration as a portable JSON profile.</summary>
