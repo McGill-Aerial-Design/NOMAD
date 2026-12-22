@@ -21,7 +21,7 @@ namespace NOMAD.MissionPlanner
         private readonly Wpf.TextBlock _status;
         private readonly Wpf.Button _send, _add, _open;
         private List<FlightItem> _flights = new List<FlightItem>();
-        private string _hold = "";
+        private string _hold = "", _unreadable = "";
         private bool _busy;
 
         internal FlightsForm(FlightLogs logs)
@@ -32,7 +32,7 @@ namespace NOMAD.MissionPlanner
             var root = new Wpf.DockPanel { Margin = new Thickness(12) };
             var bottom = new Wpf.StackPanel();
             _status = WpfUi.Text(""); bottom.Children.Add(_status);
-            _send = WpfUi.Action("Send now", () => Run("Sending…", _logs.SendNow));
+            _send = WpfUi.Action("Send now", () => Run("Send of flights", "Sending…", _logs.SendNow));
             _add = WpfUi.Action("Add aircraft log…", AddAircraftLog);
             _open = WpfUi.Action("Open folder", () => Process.Start("explorer.exe", "\"" + Selected.Folder + "\""));
             var close = WpfUi.Action("Close", Close); close.IsCancel = true;
@@ -68,16 +68,19 @@ namespace NOMAD.MissionPlanner
         private FlightItem Selected => _list.SelectedIndex < 0 ? null : _flights[_list.SelectedIndex];
 
         // Flight files are read away from the UI thread.
-        private void OnChanged() => Task.Run(() =>
-        {
-            var flights = FlightLog.List();
-            string hold = _logs.Hold();
-            UiAsync.RunSync(this, () => ShowFlights(flights, hold), "Flight list");
-        });
+        private void OnChanged() => Task.Run(() => Guard.Try("Flight list", ReadFlights, Guard.Notify));
 
-        private void ShowFlights(List<FlightItem> flights, string hold)
+        private void ReadFlights()
         {
-            _hold = hold;
+            var unreadable = new List<string>();
+            var flights = FlightLog.List(unreadable);
+            string hold = _logs.Hold();
+            UiAsync.RunSync(this, () => ShowFlights(flights, hold, string.Join("; ", unreadable)), "Flight list");
+        }
+
+        private void ShowFlights(List<FlightItem> flights, string hold, string unreadable)
+        {
+            _hold = hold; _unreadable = unreadable;
             string selected = Selected?.Record.Id;
             _flights = flights;
             _list.Items.Clear();
@@ -98,8 +101,11 @@ namespace NOMAD.MissionPlanner
         {
             if (_busy) { return; }
             _status.Text = _logs.Problem != "" ? "NOMAD cannot write the flight record: " + _logs.Problem
-                : _flights.Count == 0 ? "No flights yet. NOMAD makes a record when the aircraft arms."
+                : _logs.SendProblem != "" ? "NOMAD did not send the flights: " + _logs.SendProblem
+                : _flights.Count == 0 && _unreadable == "" ? "No flights yet. NOMAD makes a record when the aircraft arms."
                 : Selected == null ? "" : Describe(Selected);
+            if (_unreadable != "")
+            { _status.Text += "\nNOMAD cannot read these flight records and does not send them: " + _unreadable; }
         }
 
         private string Describe(FlightItem flight)
@@ -118,7 +124,7 @@ namespace NOMAD.MissionPlanner
             _open.IsEnabled = Selected != null;
         }
 
-        private void AddAircraftLog()
+        private async Task AddAircraftLog()
         {
             var flight = Selected;
             using (var dialog = new OpenFileDialog
@@ -129,17 +135,21 @@ namespace NOMAD.MissionPlanner
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) { return; }
                 string path = dialog.FileName;
-                Run("Compressing " + Path.GetFileName(path) + "…", () =>
+                await Run("Add aircraft log", "Compressing " + Path.GetFileName(path) + "…", () =>
                     Task.Run(() => _logs.AddAircraftLogAsync(flight, path)));
             }
         }
 
-        private async void Run(string message, Func<Task> work)
+        private async Task Run(string name, string message, Func<Task> work)
         {
             _busy = true; _status.Text = message; EnableButtons();
             string error = "";
-            try { await work(); }
-            catch (Exception failure) { error = failure.Message; }
+            await Guard.TryAsync(name, work, (_, failure) =>
+            {
+                // A large log takes minutes, so the operator can close the window before the end.
+                if (IsDisposed) { Guard.NotifyClick(name, failure); }
+                error = ErrorText.WithoutFolders(failure.Message);
+            });
             if (IsDisposed) { return; }
             _busy = false; ShowSelected(); EnableButtons();
             if (error != "") { _status.Text = error; }

@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: Apache-2.0
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using System.Threading.Tasks;
+using NOMAD.MissionPlanner;
+using Wpf = System.Windows.Controls;
+
+// A flight that was not recorded, closed or sent, and a save that did not end, must give the operator a reason.
+internal static partial class TeamTests
+{
+    private static List<Notification> _notes;
+
+    private static bool Told(string text)
+    { lock (_notes) { return _notes.Any(note => (note.Title + ": " + note.Message).Contains(text)); } }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ErrorReports()
+    {
+        var failures = new List<string>();
+        foreach (var test in new Action[] { PrivateText, DamagedSettings, OneSendAtATime, DeniedSend, DeniedRecordEnd,
+            UnreadableRecord, FailureAfterClose, TimedOutSave, ClosedDuringSave })
+        {
+            var previous = NotificationService.Shared;
+            _notes = new List<Notification>(); var notes = _notes;
+            NotificationService.Shared = new NotificationService();
+            NotificationService.Shared.NotificationAdded += (sender, args) => { lock (notes) { notes.Add(args.Notification); } };
+            try { test(); }
+            catch (Exception error) { failures.Add(test.Method.Name + ": " + error.Message); }
+            finally { NotificationService.Shared = previous; }
+            lock (notes)
+            {
+                foreach (var note in notes.Where(note => note.Message.Contains(_work)))
+                { failures.Add(test.Method.Name + ": a notification has a full path: " + note.Message); }
+            }
+            if (!Directory.Exists(FlightLog.Root)) { continue; }
+            foreach (string folder in Directory.GetDirectories(FlightLog.Root)) { Directory.Delete(folder, true); }
+        }
+        Check(failures.Count == 0, "Error reports:" + Environment.NewLine + string.Join(Environment.NewLine, failures));
+    }
+
+    private static string ReadLog()
+    {
+        Check(Log.Flush(30000), "The log did not finish");
+        return File.ReadAllText(Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "nomad.log"));
+    }
+
+    private static void PrivateText()
+    {
+        foreach (var (text, expected) in new[]
+        {
+            (@"Access to the path 'C:\Users\Pat O'Neil\My files\send.lock' is denied.", "Access to the path 'send.lock' is denied."),
+            ("fatal: Unable to create 'D:/Users/pat/.git/index.lock': File exists.", "fatal: Unable to create 'index.lock': File exists."),
+            (@"The file \\server\users\pat\item.json is in use.", "The file item.json is in use."),
+            ("Use https://github.com/team/repository and 1/2.", "Use https://github.com/team/repository and 1/2."),
+        }) { Check(ErrorText.WithoutFolders(text) == expected, "The text is wrong: " + ErrorText.WithoutFolders(text)); }
+        string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        Log.Error("Private fixture", new IOException(user.ToUpperInvariant() + @"\one.json " + user.Replace('\\', '/') + "/two.json"));
+        string line = ReadLog().Split('\n').Single(item => item.Contains("Private fixture"));
+        Check(line.Contains(@"%USERPROFILE%\one.json %USERPROFILE%/two.json"), "The log has the name of the user: " + line);
+    }
+
+    private static void DamagedSettings()
+    {
+        string path = Path.Combine(NOMADStorage.PluginsDirectory, "nomad_team.json"), before = File.ReadAllText(path);
+        try
+        {
+            File.WriteAllText(path, "{");
+            try { TeamSettings.Load(); throw new InvalidOperationException("Damaged settings were read"); }
+            catch (InvalidDataException error)
+            { Check(error.Message.Contains("Delete nomad_team.json") && !error.Message.Contains(_work), error.Message); }
+        }
+        finally { File.WriteAllText(path, before); }
+    }
+
+    private static void OneSendAtATime()
+    {
+        var first = Wait(FlightLog.OwnAsync(CancellationToken.None));
+        var second = FlightLog.OwnAsync(CancellationToken.None);
+        Check(!second.IsCompleted, "Two windows used the flight files at the same time");
+        first.Dispose(); Wait(second).Dispose();
+    }
+
+    // A folder with the name of the lock file: Windows denies each access, and that does not end by itself.
+    private static void DeniedSend()
+    {
+        string remote = NewRemote(), log = LogFile("denied.tlog"), blocked = Path.Combine(FlightLog.Root, "send.lock");
+        using (var logs = new FlightLogs("test", canSignIn => Computer(remote, "denied", onlyNewFiles: true)))
+        {
+            Action<double> closed = second =>
+            {
+                logs.Update(new FlightSample { Now = Noon.AddSeconds(second) }, Aircraft());
+                Check(logs.Sending.Wait(30000), "A send that Windows denies did not end");
+            };
+            for (int second = 0; second <= 60; second++) { logs.Update(Sample(second, second <= 40, log: log), Aircraft()); }
+            Directory.CreateDirectory(blocked);
+            closed(61); closed(67);
+            Check(FlightLog.List().Single().State == FlightState.Waiting && logs.SendProblem.Contains("send.lock") &&
+                Told("Flights wait on this computer: Access to the path 'send.lock'"), "A denied send was hidden: " + logs.SendProblem);
+            closed(67 + 601);
+            lock (_notes) { Check(_notes.Count == 1, "One cause gave " + _notes.Count + " notifications"); }
+            string text = ReadLog();
+            Check(text.Contains("Flights were not sent: System.UnauthorizedAccessException") && text.Contains("   at NOMAD.MissionPlanner.FlightLog"),
+                "The log does not have the full error");
+            using (var form = new FlightsForm(logs))
+            {
+                ShowHidden(form);
+                var status = Field<Wpf.TextBlock>(form, "_status");
+                Until(() => status.Text.Contains("did not send the flights"), "The window hides the reason: " + status.Text);
+                form.Close();
+            }
+            Directory.Delete(blocked);
+            closed(67 + 1300);
+            Check(FlightLog.List().Single().State == FlightState.Sent && logs.SendProblem == "", "The flight was not sent later: " + logs.SendProblem);
+        }
+    }
+
+    // Mission Planner stopped during two flights, and Windows denies the write of the first record.
+    private static void DeniedRecordEnd()
+    {
+        for (int start = 0; start <= 1000; start += 1000)
+        { var recorder = new FlightRecorder(); Fly(recorder, start, start + 40); recorder.Dispose(); }
+        var bad = FlightLog.List().Last(); string file = Path.Combine(bad.Folder, FlightLog.ItemFile);
+        File.SetAttributes(file, FileAttributes.ReadOnly);
+        try
+        {
+            FlightRecorder.CloseUnfinished();
+            var states = FlightLog.List().Select(item => item.State).ToArray();
+            Check(states[0] == FlightState.Waiting && states[1] == FlightState.Recording, "The states are " + string.Join(", ", states));
+            Check(Told("End of flight record " + Path.GetFileName(bad.Folder) + " failed"), "A flight that stays \"In flight\" gave no reason");
+        }
+        finally { File.SetAttributes(file, FileAttributes.Normal); }
+        FlightRecorder.CloseUnfinished();
+        Check(FlightLog.List().All(item => item.State == FlightState.Waiting), "The record did not close later");
+    }
+
+    private static void UnreadableRecord()
+    {
+        var recorder = new FlightRecorder(); Fly(recorder, 0, 40); recorder.Finish("Test");
+        string folder = FlightLog.List().Single().Folder;
+        using (new FileStream(Path.Combine(folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.None))
+        using (var logs = new FlightLogs("test", canSignIn => null))
+        using (var form = new FlightsForm(logs))
+        {
+            ShowHidden(form);
+            var status = Field<Wpf.TextBlock>(form, "_status");
+            Until(() => status.Text.Contains("cannot read these flight records") && status.Text.Contains(Path.GetFileName(folder)),
+                "The window hides a flight: " + status.Text);
+            Check(!status.Text.Contains("No flights yet") && !status.Text.Contains(_work), "The window text is wrong: " + status.Text);
+            form.Close();
+        }
+    }
+
+    // A large aircraft log takes minutes, and the operator closes the window before the end.
+    private static void FailureAfterClose()
+    {
+        var work = new TaskCompletionSource<bool>();
+        using (var logs = new FlightLogs("test", canSignIn => null))
+        using (var form = new FlightsForm(logs))
+        {
+            ShowHidden(form);
+            typeof(FlightsForm).GetMethod("Run", Hidden).Invoke(form,
+                new object[] { "Add aircraft log", "Compressing…", (Func<Task>)(() => work.Task) });
+            form.Close();
+        }
+        work.SetException(new IOException("This log is larger than 95 MB."));
+        Until(() => Told("Add aircraft log failed: This log is larger"), "A log that was not added gave no reason");
+    }
+
+    private static TeamAircraftForm SavingForm(string name, Func<CancellationToken, Task> requirePrivate)
+    {
+        string remote = NewRemote();
+        var repository = new TeamRepository("file:///" + remote.Replace('\\', '/'), Path.Combine(_work, name), false, false, requirePrivate);
+        var form = new TeamAircraftForm(new NOMADProfiles(Aircraft()), new TeamSettings(), repository, null, "");
+        ShowHidden(form);
+        var save = Field<Wpf.Button>(form, "_save");
+        Until(() => save.IsEnabled, "The window did not read the team repository: " + Field<Wpf.TextBlock>(form, "_status").Text);
+        Field<Wpf.TextBox>(form, "_reason").Text = "Fixture"; Click(save);
+        return form;
+    }
+
+    // A timeout can arrive as a cancellation, and the operator did not close the window.
+    private static void TimedOutSave()
+    {
+        using (var form = SavingForm("timeout", token => Task.Delay(-1, new CancellationToken(true))))
+        {
+            var status = Field<Wpf.TextBlock>(form, "_status");
+            Until(() => status.Text != "Saving…" && Field<Wpf.Button>(form, "_save").IsEnabled, "A save that timed out stays busy");
+            Check(status.Text != "" && !status.Text.StartsWith("Saved"), "A save that timed out gave no reason: " + status.Text);
+            form.Close();
+        }
+    }
+
+    private static void ClosedDuringSave()
+    {
+        bool started = false;
+        using (var form = SavingForm("closed", token => { Volatile.Write(ref started, true); return Task.Delay(-1, token); }))
+        {
+            Until(() => Volatile.Read(ref started), "The save did not start");
+            form.Close();
+            Until(() => Told("Save to team stopped"), "The operator does not know that the save stopped");
+        }
+    }
+}

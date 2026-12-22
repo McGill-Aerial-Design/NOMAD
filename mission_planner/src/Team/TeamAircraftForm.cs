@@ -16,6 +16,7 @@ namespace NOMAD.MissionPlanner
     [global::MissionPlanner.Utilities.PreventTheming]
     internal sealed class TeamAircraftForm : NOMADForm
     {
+        private const string SaveName = "Save to team";
         private readonly CancellationTokenSource _closing = new CancellationTokenSource();
         private readonly NOMADProfiles _local;
         private readonly TeamSettings _settings;
@@ -66,7 +67,7 @@ namespace NOMAD.MissionPlanner
             bottom.Children.Add(_withParameters); bottom.Children.Add(_replace);
             _status = WpfUi.Text("Reading the team repository…"); bottom.Children.Add(_status);
             _load = WpfUi.Action("Load from team", LoadSelected);
-            _save = WpfUi.Action("Save to team", SaveSelected);
+            _save = WpfUi.Action(SaveName, SaveSelected);
             var close = WpfUi.Action("Close", Close); close.IsCancel = true;
             var buttons = new Wpf.WrapPanel();
             buttons.Children.Add(_load); buttons.Children.Add(_save); buttons.Children.Add(close);
@@ -88,7 +89,7 @@ namespace NOMAD.MissionPlanner
                 { _replace.IsChecked = _withParameters.IsChecked = false; ShowSelected(); };
             _replace.Click += (sender, args) => ShowSelected();
             ShowSelected();
-            Shown += async (sender, args) => await RunAsync("", async () =>
+            Shown += async (sender, args) => await RunAsync("Read of the team aircraft", "", async () =>
             {
                 var team = await TeamProfiles.ListAsync(_repository, _closing.Token);
                 if (!_closing.IsCancellationRequested) { ShowTeam(team); }
@@ -128,7 +129,7 @@ namespace NOMAD.MissionPlanner
             _replace.Visibility = newer ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
             _load.IsEnabled = !_busy && team != null && team.Problem == null;
             _save.IsEnabled = !_busy && _team != null && local != null && (!newer || _replace.IsChecked == true);
-            try
+            Guard.Try("Comparison with the team", () =>
             {
                 var lines = local == null || team?.Profile == null ? new List<string>()
                     : TeamProfiles.Differences(team.Profile, TeamProfiles.Share(local).Profile);
@@ -138,8 +139,8 @@ namespace NOMAD.MissionPlanner
                     (lines.Count == 0 ? "The profiles are the same." :
                         "Team → this computer\n\n" + string.Join("\n", lines)) +
                     DescribeParameters(team);
-            }
-            catch (Exception error) { _differences.Text = error.Message; _save.IsEnabled = false; }
+            }, (name, error) =>
+            { _differences.Text = ErrorText.WithoutFolders(error.Message); _save.IsEnabled = false; });
         }
 
         private static string DescribeVersion(TeamProfile team, bool newer)
@@ -164,17 +165,17 @@ namespace NOMAD.MissionPlanner
         private void LoadSelected()
         {
             var team = Team;
-            try
+            Guard.Try("Load from team", () =>
             {
                 Notes.Clear();
                 Loaded = TeamProfiles.ForThisComputer(team, Local, Notes);
                 LoadedVersion = team.Version;
                 DialogResult = DialogResult.OK;
-            }
-            catch (Exception error) { _status.Text = "The team profile was not loaded: " + error.Message; }
+            }, (name, error) => _status.Text = "The team profile was not loaded: " +
+                ErrorText.WithoutFolders(error.Message));
         }
 
-        private async void SaveSelected() => await RunAsync("Saving…", async () =>
+        private Task SaveSelected() => RunAsync(SaveName, "Saving…", async () =>
         {
             var local = Local; string seen = Team?.Version, reason = _reason.Text;
             string parameters = _withParameters.IsChecked == true ? _parameters : null;
@@ -203,17 +204,32 @@ namespace NOMAD.MissionPlanner
             ShowSelected();
         }
 
-        private async Task RunAsync(string message, Func<Task> work)
+        private async Task RunAsync(string name, string message, Func<Task> work)
         {
             if (message != "") { _status.Text = message; }
             SetBusy(true);
             string error = null;
-            try { await work(); }
-            catch (OperationCanceledException) { return; }
-            catch (Exception failure) { error = failure.Message; }
+            await Guard.TryAsync(name, async () =>
+            {
+                try { await work(); }
+                catch (OperationCanceledException) when (_closing.IsCancellationRequested) { ReportClosed(name); }
+            }, (_, failure) =>
+            {
+                if (_closing.IsCancellationRequested) { Guard.NotifyClick(name, failure); }
+                error = ErrorText.WithoutFolders(failure.Message);
+            });
             if (_closing.IsCancellationRequested) { return; }
             SetBusy(false);
             if (error != null) { _status.Text = error; }
+        }
+
+        // The team can have the profile or not, so the operator must look again.
+        private static void ReportClosed(string name)
+        {
+            Log.Info(name + ": the window closed before the end.");
+            if (name != SaveName) { return; }
+            NotificationService.Shared?.ShowFailure(name, "Save to team stopped",
+                "The window closed before the save was complete. Open Team aircraft to see the team version.");
         }
     }
 }

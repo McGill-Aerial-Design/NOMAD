@@ -58,6 +58,7 @@ namespace NOMAD.MissionPlanner
         // GitHub refuses a file of 100 MB.
         internal const long MaxFileBytes = 95L * 1024 * 1024;
         private static readonly TimeSpan BeforeStart = TimeSpan.FromSeconds(30);
+        private const int OwnPauseMs = 200, DeniedTries = 25;
 
         internal static string Root => Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "flights");
 
@@ -66,36 +67,57 @@ namespace NOMAD.MissionPlanner
         internal static async Task<FileStream> OwnAsync(CancellationToken token)
         {
             Directory.CreateDirectory(Root);
-            for (; ; await Task.Delay(200, token).ConfigureAwait(false))
+            int denied = 0;
+            while (true)
             {
                 try
                 {
                     return new FileStream(Path.Combine(Root, "send.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite,
                         FileShare.None, 1, FileOptions.DeleteOnClose);
                 }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { }
+                // Windows denies the access for a moment while it deletes the file. A longer denial does not end.
+                catch (Exception error) when (IsInUse(error) ||
+                    error is UnauthorizedAccessException && denied < DeniedTries)
+                {
+                    denied = error is UnauthorizedAccessException ? denied + 1 : 0;
+                    await Task.Delay(OwnPauseMs, token).ConfigureAwait(false);
+                }
             }
         }
 
-        internal static List<FlightItem> List()
+        // A different program or window has the file open.
+        internal static bool IsInUse(Exception error)
+        {
+            const int SharingViolation = 32;
+            return error.GetBaseException() is IOException cause && (cause.HResult & 0xFFFF) == SharingViolation;
+        }
+
+        // unreadable: gets a text for each flight that is on this computer but not in the result.
+        internal static List<FlightItem> List(ICollection<string> unreadable = null)
         {
             var items = new List<FlightItem>();
             if (!Directory.Exists(Root)) { return items; }
             foreach (string folder in Directory.GetDirectories(Root))
             {
+                string name = Path.GetFileName(folder);
                 try
                 {
                     var item = Load(folder);
                     if (item.State != FlightState.Discarded) { items.Add(item); }
                 }
-                catch (FileNotFoundException) { Log.Warn("The folder " + folder + " has no flight record."); }
+                // A start that failed, or a short arm that NOMAD deletes now.
+                catch (Exception error) when (error is FileNotFoundException || error is DirectoryNotFoundException)
+                { Log.Warn("The folder " + name + " has no flight record."); }
                 catch (JsonException error)
                 {
-                    Log.Error("Flight record " + folder + " is damaged: " + error.Message);
+                    Log.Error("Flight record " + name + " is damaged", error);
                     items.Add(Damaged(folder));
                 }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-                { Log.Error("Flight record " + folder + " cannot be read: " + error.Message); }
+                {
+                    Log.Error("Flight record " + name + " cannot be read", error);
+                    unreadable?.Add(name + ": " + ErrorText.WithoutFolders(error.Message));
+                }
             }
             return items.OrderByDescending(item => item.Record.Start).ToList();
         }
@@ -163,9 +185,19 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        internal static void Save(FlightItem item) =>
-            NOMADConfig.WriteAtomically(Path.Combine(item.Folder, ItemFile),
-                JsonConvert.SerializeObject(item, Formatting.Indented), keepBackup: false);
+        internal static void Save(FlightItem item)
+        {
+            try
+            {
+                NOMADConfig.WriteAtomically(Path.Combine(item.Folder, ItemFile),
+                    JsonConvert.SerializeObject(item, Formatting.Indented), keepBackup: false);
+            }
+            catch (IOException error)
+            {
+                throw new IOException("NOMAD cannot write the flight record. " + error.GetBaseException().Message,
+                    error);
+            }
+        }
 
         internal static string TeamFolder(FlightRecord record)
         {
@@ -212,9 +244,8 @@ namespace NOMAD.MissionPlanner
 
         private static FileStream OpenLog(string path)
         {
-            const int SharingViolation = 32;
             try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
-            catch (IOException error) when ((error.HResult & 0xFFFF) == SharingViolation)
+            catch (IOException error) when (IsInUse(error))
             { throw new IOException("A Mission Planner window still writes the telemetry log. NOMAD tries again later.",
                 error); }
         }

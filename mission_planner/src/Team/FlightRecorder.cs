@@ -106,24 +106,30 @@ namespace NOMAD.MissionPlanner
             }
             foreach (var item in FlightLog.List().Where(item => item.State == FlightState.Recording))
             {
-                try
-                {
-                    using (Use(item.Folder))
-                    {
-                        // Its window can have closed the record after the list was read.
-                        var newest = FlightLog.Load(item.Folder);
-                        if (newest.State != FlightState.Recording) { continue; }
-                        // The last save can be this old. The telemetry log has the rest.
-                        newest.Record.End += SavePeriod + TimeSpan.FromSeconds(MaxStepSeconds);
-                        newest.Closed += SavePeriod;
-                        Close(newest, "Mission Planner closed", FlightState.Waiting);
-                    }
-                }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
-                    error is JsonException)
-                // Another window records it now.
-                { Log.Info("Flight record " + item.Folder + " stays open: " + error.Message); }
+                // One bad record must not stop the other flights.
+                Guard.Try("End of flight record " + Path.GetFileName(item.Folder), () => CloseUnfinished(item.Folder),
+                    Guard.Notify);
             }
+        }
+
+        private static void CloseUnfinished(string folder)
+        {
+            try
+            {
+                using (Use(folder))
+                {
+                    // Its window can have closed the record after the list was read.
+                    var newest = FlightLog.Load(folder);
+                    if (newest.State != FlightState.Recording) { return; }
+                    // The last save can be this old. The telemetry log has the rest.
+                    newest.Record.End += SavePeriod + TimeSpan.FromSeconds(MaxStepSeconds);
+                    newest.Closed += SavePeriod;
+                    Close(newest, "Mission Planner closed", FlightState.Waiting);
+                }
+            }
+            // Another window records it now.
+            catch (IOException error) when (FlightLog.IsInUse(error))
+            { Log.Info("Flight record " + Path.GetFileName(folder) + " stays open: " + error.Message); }
         }
 
         private static FileStream Use(string folder) => new FileStream(Path.Combine(folder, FlightLog.LockFile),
@@ -202,7 +208,15 @@ namespace NOMAD.MissionPlanner
                 catch (FormatException error) { flight.Record.Missing.Add("NOMAD profile: " + error.Message); }
                 FlightLog.Save(flight);
             }
-            catch { inUse?.Dispose(); Directory.Delete(flight.Folder, true); throw; } // The next sample tries again.
+            // The next sample tries again.
+            catch
+            {
+                inUse?.Dispose();
+                // The operator sees the first error. A folder that stays has no flight record, so nothing sends it.
+                Guard.Try("Delete of an empty flight record", () => Directory.Delete(flight.Folder, true),
+                    Guard.LogOnly);
+                throw;
+            }
             _disarmedSeconds = null; _armedSeconds = 0; _lastSample = _lastSave = sample.Now;
             _flight = flight; _inUse = inUse;
         }

@@ -120,7 +120,8 @@ namespace NOMAD.MissionPlanner
                     line = _waiting.Dequeue(); _writing = true;
                     dropped = _dropped; _dropped = 0;
                 }
-                string message = line.Error == null ? line.Message : line.Message + ": " + TextOf(line.Error);
+                string message = ErrorText.WithoutUser(
+                    line.Error == null ? line.Message : line.Message + ": " + TextOf(line.Error));
                 WriteConsole(message);
                 string text = $"{line.Time:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}";
                 // The dropped lines were between this line and the line before it.

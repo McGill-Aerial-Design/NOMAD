@@ -369,6 +369,8 @@ internal static partial class TeamTests
         update(5001, false); closed(5002); closed(5008);
         var item = FlightLog.List().Single();
         Check(item.State == FlightState.Waiting && item.Message.Contains("cannot be reached"), "A flight without internet did not wait: " + item.Message);
+        Check(NotificationService.Shared.Notifications.Any(note => note.Title == "Flights wait on this computer" && note.Message == item.Message),
+            "A flight that was not sent gave no notification");
         offline = false;
         closed(5100); Check(FlightLog.List().Single().State == FlightState.Waiting, "NOMAD tried again too soon");
         closed(5008 + 601);

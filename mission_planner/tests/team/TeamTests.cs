@@ -60,6 +60,8 @@ internal static partial class TeamTests
         FlightRecords();
         FlightIsSentAfterDisconnect();
         FlightsReachTheTeam();
+        foreach (string folder in Directory.GetDirectories(FlightLog.Root)) { Directory.Delete(folder, true); }
+        ErrorReports();
     }
 
     private static void Check(bool condition, string message)

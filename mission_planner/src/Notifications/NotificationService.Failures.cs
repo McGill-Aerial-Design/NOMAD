@@ -13,7 +13,10 @@ namespace NOMAD.MissionPlanner
         internal void AddFailure(string work, Exception error, int repeatSeconds)
         {
             if (_failures.Allow(work, error, repeatSeconds, out int count))
-            { ShowFailure(work, work + " failed" + FailureLimit.Times(count), error.GetBaseException().Message); }
+            {
+                ShowFailure(work, work + " failed" + FailureLimit.Times(count),
+                    ErrorText.WithoutFolders(error.GetBaseException().Message));
+            }
         }
 
         // Has no limit of its own: the caller decides when to show the failure again. With Info, the row says that the

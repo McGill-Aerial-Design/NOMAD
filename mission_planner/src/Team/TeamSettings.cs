@@ -42,8 +42,14 @@ namespace NOMAD.MissionPlanner
             catch (Exception error) when (error is JsonException || error is FormatException ||
                 error is InvalidDataException)
             {
-                throw new InvalidDataException("The team settings cannot be read. Delete " + FilePath +
-                    " and enter the addresses again. " + error.Message, error);
+                throw new InvalidDataException("The team settings cannot be read. Delete " +
+                    Path.GetFileName(FilePath) + " in the plugins folder of the Mission Planner data and enter the " +
+                    "addresses again. " + error.Message, error);
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                throw new IOException("The team settings cannot be read. " + ErrorText.WithoutFolders(error.Message),
+                    error);
             }
         }
 
