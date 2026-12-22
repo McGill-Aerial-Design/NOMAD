@@ -13,6 +13,7 @@
 // ============================================================
 
 using System;
+using System.Linq;
 using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
@@ -88,8 +89,12 @@ namespace NOMAD.MissionPlanner
         internal static bool MustSend(MAVState mav, int idx, bool sent)
         {
             const int InternalUseOnly = 1 << 8; // BATT_OPTIONS: ArduPilot does not send this battery.
+            // ArduPilot 4.7.2 has no battery voltage for these monitors: 0 V for only the current (31), and a fixed 1 V or the
+            // voltage of a sensor for fuel flow (11), fuel level (12, 24), a fuel generator (18) and an EFI (27).
+            int[] withoutVoltage = { 11, 12, 18, 24, 27, 31 };
             bool known = mav.param[(idx == 1 ? "BATT_" : $"BATT{idx}_") + "MONITOR"] != null;
-            return (known ? GetBattParam(mav, idx, "MONITOR") > 0 : sent) &&
+            int monitor = (int)GetBattParam(mav, idx, "MONITOR");
+            return (known ? monitor > 0 && !withoutVoltage.Contains(monitor) : sent) &&
                 ((int)GetBattParam(mav, idx, "OPTIONS") & InternalUseOnly) == 0;
         }
 

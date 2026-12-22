@@ -81,6 +81,8 @@ namespace NOMAD.MissionPlanner
         private const double GPS_HDOP_WARNING = 2.0;
         private const double GPS_HDOP_CRITICAL = 4.0;
         private const int SILENT_SECONDS = 5;
+        private const int MISSED_CHECKS = 5;
+        private const int NO_DATA_VOICE_SECONDS = 60;
         private const int NOTIFICATION_COOLDOWN_SECONDS = 30;
         private const int MAX_NOTIFICATIONS = 100;
 
@@ -101,7 +103,12 @@ namespace NOMAD.MissionPlanner
         private long _heardTicks;
         private long _armedTicks; // 0: disarmed.
         // The aircraft with the alert "Aircraft Not Heard", until they are back. Two aircraft can have the same system id.
-        private readonly HashSet<(MAVLinkInterface, byte, byte)> _silentAircraft = new HashSet<(MAVLinkInterface, byte, byte)>();
+        private readonly HashSet<(MAVLinkInterface Link, byte System, byte Component)> _silentAircraft =
+            new HashSet<(MAVLinkInterface Link, byte System, byte Component)>();
+        private DateTime _lastValidPacket;
+        private int _missedChecks; // Checks in sequence for which only Mission Planner got packets.
+        private long _dataTicks; // The start of data without a heartbeat; 0: none.
+        private bool _alertsOff;
         private int _lastEkfPositionValidity = -1;
         private int _lastGpsFix = -1;
         private bool _gpsSeen;
@@ -112,6 +119,7 @@ namespace NOMAD.MissionPlanner
             new Dictionary<string, (double Voltage, int Severity)>();
         // The messages that stopped, with the arming for which it was told.
         private readonly Dictionary<string, long> _noData = new Dictionary<string, long>();
+        private readonly Dictionary<string, long> _noDataSpoken = new Dictionary<string, long>();
         private readonly Dictionary<int, long> _lastBatterySpeechTicks = new Dictionary<int, long>();
         private readonly Dictionary<int, int> _lastSpokenSeverity = new Dictionary<int, int>();
         private static readonly TimeSpan BatterySpeechInterval = TimeSpan.FromSeconds(10);

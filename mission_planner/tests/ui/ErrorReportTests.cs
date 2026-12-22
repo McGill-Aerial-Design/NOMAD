@@ -91,6 +91,17 @@ internal static partial class PluginUiTests
         Case("two silent aircraft", TwoSilentAircraft);
         Case("critical row", CriticalRow);
         Case("packet threads", PacketThreads);
+        Case("monitor without voltage", MonitorWithoutVoltage);
+        Case("slow transfer", SlowTransfer);
+        Case("no data voice", NoDataVoice);
+        Case("fast fall", FastFall);
+        Case("loss with a critical battery", LossWithCriticalBattery);
+        Case("armed without a fix", ArmedWithoutFix);
+        Case("no heartbeat", NoHeartbeat);
+        Case("lost handler", LostHandler);
+        Case("return on a new link", ReturnOnNewLink);
+        Case("closed rows refresh", ClosedRowsRefresh);
+        Case("stop in a check", StopInCheck);
         Case("closed connection", ClosedConnection);
         Case("critical battery voice", CriticalBatteryVoice);
         Case("notice order", NoticeOrder);
@@ -234,7 +245,7 @@ internal static partial class PluginUiTests
         {
             () => throw new IOException("Text", 1), () => throw new IOException("Text", 2), () => throw new TimeoutException(),
             () => throw new FormatException(), () => throw new NotSupportedException(), () => throw new ArgumentException(),
-            () => WpfUi.Host(null), () => WpfUi.CardTitle(null),
+            () => WpfUi.Host(null), () => WpfUi.OnScreen(null),
         };
         foreach (var cause in causes) { UiAsync.RunSync(owner, cause, "One refresh"); }
         int entries = ReadLog(log).Split('\n').Count(line => line.Contains("One refresh failed"));

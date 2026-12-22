@@ -28,8 +28,8 @@ namespace NOMAD.MissionPlanner
         {
             var margin = content.Margin;
             content.Resources.MergedDictionaries.Add(WpfTheme.Resources());
-            TextElement.SetFontFamily(content, new FontFamily(NOMADTheme.FONT_FAMILY));
-            TextElement.SetFontSize(content, NOMADTheme.SIZE_BODY * 96.0 / 72);
+            TextElement.SetFontFamily(content, WpfTheme.Font);
+            TextElement.SetFontSize(content, NOMADTheme.TEXT_BODY);
             TextElement.SetForeground(content, WpfTheme.Text);
             var host = new ElementHost
             {
@@ -65,7 +65,7 @@ namespace NOMAD.MissionPlanner
 
         internal static TextBlock CardTitle(string text)
         {
-            var title = new TextBlock { Text = text.ToUpperInvariant() };
+            var title = new TextBlock { Text = text };
             title.SetResourceReference(FrameworkElement.StyleProperty, "NomadCardTitle");
             return title;
         }
@@ -75,9 +75,8 @@ namespace NOMAD.MissionPlanner
 
         internal static TextBlock Section(string text) => new TextBlock
         {
-            Text = text, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold,
-            FontSize = NOMADTheme.SIZE_HEADING * 96.0 / 72, Foreground = WpfTheme.Accent,
-            Margin = new Thickness(0, NOMADTheme.PAD, 0, NOMADTheme.GAP),
+            Text = text, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, FontSize = NOMADTheme.TEXT_HEADING,
+            Margin = new Thickness(0, NOMADTheme.GROUP_GAP, 0, NOMADTheme.GAP),
         };
     }
 }
