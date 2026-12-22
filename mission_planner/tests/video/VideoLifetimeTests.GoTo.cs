@@ -3,6 +3,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using NOMAD.MissionPlanner;
 using Setpoint = MAVLink.mavlink_set_position_target_local_ned_t;
@@ -262,6 +263,115 @@ internal static partial class VideoLifetimeTests
                 "GO TO HOLDING: the obstacle memory has no scan for this HOME and link yet; zero-velocity setpoint sent",
                 "Without a map frame the go-to must hold: " + goTo.Status + "; " + Show(setpoints));
             goTo.Stop("GO TO stopped: test");
+        }
+    }
+
+    // A fault whose text is made only after the hold is on the wire, or after 2 s.
+    private sealed class SlowTextFault : Exception
+    {
+        private readonly Func<bool> _holdSent;
+        internal bool? HoldFirst;
+        internal SlowTextFault(Func<bool> holdSent) { _holdSent = holdSent; }
+
+        public override string ToString()
+        {
+            HoldFirst = HoldFirst ?? System.Threading.SpinWait.SpinUntil(_holdSent, 2000);
+            return "Injected fault with a slow text";
+        }
+    }
+
+    // A fault that leaves the result pass of the video view, while the log file is blocked: the hold is on the wire
+    // before NOMAD makes the text of the fault. A stop that throws skips no other hold and hides no fault.
+    private static void ViewFaultHolds()
+    {
+        using (var peer = new TrackingPeer())
+        {
+            var epoch = new object();
+            var guarded = typeof(EmbeddedVideoPlayer).GetMethod("Guarded", Private);
+            EmbeddedVideoPlayer Player(TargetFollowController follow, PlannedGoToController goTo)
+            {
+                var pipeline = new FakeVideoPipeline();
+                var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Fault", Url = "udp://@:5600" }, true,
+                    System.Threading.CancellationToken.None, () => pipeline, peer.Config,
+                    createTracker: (token, mode) => new FakeVisualTracker());
+                player.StartStream(); Wait(pipeline.ReadEntered, "the source of the view fault");
+                SetField(player, "_flightFollow", follow); SetField(player, "_goTo", goTo);
+                return player;
+            }
+
+            foreach (bool goingTo in new[] { true, false })
+            {
+                var setpoints = new ConcurrentQueue<Setpoint>();
+                TargetFollowController follow;
+                PlannedGoToController goTo;
+                if (goingTo)
+                {
+                    goTo = StartedGoTo(peer, epoch, setpoints, 50, 0, new List<double[]>(), out follow);
+                    GoToStep(peer, goTo, follow, epoch);
+                    peer.Until(() => setpoints.Count > 0 && setpoints.Last().vx > 1, "a moving setpoint before the fault");
+                }
+                else
+                {
+                    follow = StartedFollow(peer, epoch, setpoints);
+                    goTo = new PlannedGoToController(peer.Config, follow);
+                }
+                using (var player = Player(follow, goTo))
+                {
+                    var fault = new SlowTextFault(() => setpoints.Count > 0 && setpoints.Last().vx == 0 &&
+                        setpoints.Last().vy == 0);
+                    var session = GetField<VideoSession>(player, "_session");
+                    SetField(session, "_pendingDepth", new VideoDepthSample(new float[1], null,
+                        new System.Drawing.Size(64, 48), session.Generation, Stopwatch.GetTimestamp(),
+                        new VideoMotionSnapshot(epoch, null, seconds => throw fault)));
+                    var pass = Delegate.CreateDelegate(typeof(Action), player,
+                        typeof(EmbeddedVideoPlayer).GetMethod("ApplyResults", Private));
+                    using (new BlockedLog()) { guarded.Invoke(player, new object[] { pass }); }
+                    string command = goingTo ? "fly to here" : "fly follow";
+                    // Only Guarded makes the text, so a value here means that the fault left the result pass.
+                    Check(fault.HoldFirst.HasValue, "The result pass did not fault during " + command + ": session " +
+                        session.State + ", thrown at " + fault.StackTrace);
+                    Check(fault.HoldFirst == true && !goTo.Active && !follow.Active, "The hold of " + command +
+                        " waited for the text of the fault: " + goTo.Status + "; " + follow.Status + "; " + Show(setpoints));
+                }
+            }
+
+            var holds = new ConcurrentQueue<Setpoint>();
+            var running = StartedFollow(peer, epoch, holds);
+            // Without its output this go-to cannot stop: Stop throws.
+            var broken = new PlannedGoToController(peer.Config, null);
+            void Arm() => SetField(broken, "_target", OutputController.CaptureTarget(peer.Config));
+            string log = Path.Combine(Path.GetTempPath(), "NOMAD-view-fault-" + Guid.NewGuid().ToString("N") + ".log");
+            var logPath = typeof(Log).GetField("_logPath", System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic);
+            Check(Log.Flush(5000), "The log did not finish before the failed stop");
+            object previous = logPath.GetValue(null);
+            logPath.SetValue(null, log);
+            try
+            {
+                using (var player = Player(running, broken))
+                {
+                    Arm();
+                    guarded.Invoke(player,
+                        new object[] { new Action(() => throw new InvalidOperationException("Injected view fault")) });
+                    peer.Until(() => holds.Count > 0, "the fly follow hold after a failed go-to stop: " + running.Status);
+                    Check(!running.Active && holds.All(value => value.vx == 0 && value.vy == 0) &&
+                        !GetField<VideoSession>(player, "_session").IsActive && GetField<System.Windows.Controls.TextBlock>(
+                        player, "_lblStatus").Text == "Video unavailable; restart video",
+                        "A failed go-to stop skipped a later step: " + running.Status + "; " + Show(holds));
+                }
+                Arm();
+                bool thrown = false;
+                try { broken.Update(null, 0, 0, FollowLens); }
+                catch (NullReferenceException) { thrown = true; }
+                Check(Log.Flush(5000), "The faults were not logged");
+                string text = File.ReadAllText(log);
+                Check(text.Contains("callback failure: System.InvalidOperationException: Injected view fault") &&
+                    text.Contains("Video view cleanup failed: System.NullReferenceException"),
+                    "A fault is not in the log: " + text);
+                Check(thrown && text.Contains("Fly to here stopped after a fault in its update: " +
+                    "System.NullReferenceException"), "A failed stop hid the first go-to fault: " + text);
+            }
+            finally { logPath.SetValue(null, previous); File.Delete(log); }
         }
     }
 

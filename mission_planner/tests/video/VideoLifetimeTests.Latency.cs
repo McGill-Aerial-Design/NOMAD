@@ -34,6 +34,22 @@ internal static partial class VideoLifetimeTests
         int.TryParse(Environment.GetEnvironmentVariable("NOMAD_LATENCY_FPS"), out int fps) && fps > 0 ? fps : 30;
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
+    // Holds NOMAD's log file until it is disposed or for 3 s, as a blocked disk does.
+    private sealed class BlockedLog : IDisposable
+    {
+        private readonly ManualResetEventSlim _held = new ManualResetEventSlim(), _release = new ManualResetEventSlim();
+        private readonly Thread _holder;
+
+        internal BlockedLog()
+        {
+            object file = typeof(Log).GetField("_fileLock", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            _holder = new Thread(() => { lock (file) { _held.Set(); _release.Wait(3000); } }) { IsBackground = true };
+            _holder.Start(); _held.Wait();
+        }
+
+        public void Dispose() { _release.Set(); _holder.Join(); _held.Dispose(); _release.Dispose(); }
+    }
+
     private sealed class LatencyStep
     {
         internal long Start, Confirmed, ConfirmSend, ObstacleWire, SetpointWire;
@@ -54,6 +70,8 @@ internal static partial class VideoLifetimeTests
         // The worker reads its environment when it starts.
         Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", depthMs > 0 ? depthMs.ToString() : null);
         try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(fault, depthMs); }
+        // The cleanup below can fail too, and its error would replace this one.
+        catch (Exception error) { Console.Error.WriteLine("Before the cleanup: " + error); throw; }
         finally
         {
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
@@ -309,9 +327,44 @@ internal static partial class VideoLifetimeTests
                     quiets.Add(quiet);
                     return quiet;
                 }
-                typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
-                long followStarted = Stopwatch.GetTimestamp();
-                Check(follow.Active, "Fly follow did not start: " + follow.Status + "; " + player.TrackingStatus);
+                // Fly follow, as the operator starts it: when its preflight passes. After Depth starts, and after the
+                // stale frames of CaptureTimeGates, the scan rate is unknown until new depth frames arrive: up to 3 s.
+                // At the other starts nothing may block fly follow for longer than 0.2 s.
+                var preflight = typeof(EmbeddedVideoPlayer).GetMethod("FlyFollowPreflight", Private);
+                string FollowRefusal() => FollowPreflight.Refusal((List<PreflightItem>)preflight.Invoke(player, null));
+                long StartFollow(double seconds = .2)
+                {
+                    PumpUntil(() => FollowRefusal() == null, seconds, () => "fly follow ready: " + FollowRefusal() + "; " +
+                        player.TrackingStatus);
+                    typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
+                    Check(follow.Active, "Fly follow did not start: " + follow.Status + "; " + player.TrackingStatus);
+                    return Stopwatch.GetTimestamp();
+                }
+                // Runs stop and returns the last time that the command was active, not the time that this loop saw the
+                // end: one pass of the message pump can run both the UI pass that ends the command and the one that
+                // sends the points again.
+                long LastActive(string way, Action stop, Func<bool> stopped, Func<string> status)
+                {
+                    long ended = Stopwatch.GetTimestamp();
+                    stop();
+                    PumpUntil(() =>
+                    {
+                        long now = Stopwatch.GetTimestamp();
+                        if (stopped()) { return true; }
+                        ended = now; return false;
+                    }, 3, () => way + " to end NOMAD's command: " + status());
+                    return ended;
+                }
+                // The end hold of a command goes out before the obstacle points come back: the last setpoint before the
+                // first obstacle message is zero.
+                void HoldFirst(string way, long ended)
+                {
+                    long resumed = obstacles.First(message => message.Ticks > ended).Ticks;
+                    var last = setpoints.Last(value => value.Ticks < resumed);
+                    Check(last.North == 0 && last.East == 0, way + ": an obstacle message went out before the hold; the " +
+                        "last setpoint was " + last.North + " N, " + last.East + " E");
+                }
+                long followStarted = StartFollow(3);
                 QuietStart(followStarted, () => follow.Status);
                 PumpUntil(() =>
                 {
@@ -327,13 +380,20 @@ internal static partial class VideoLifetimeTests
                     var epoch = typeof(ObstacleMemory).GetField("_epoch", Private);
                     epoch.SetValue(broken, epoch.GetValue(map));
                     typeof(ObstacleMemory).GetField("_cells", Private).SetValue(broken, null);
-                    follow.Map = broken;
                     long faulted = Stopwatch.GetTimestamp();
-                    PumpUntil(() => !follow.Active, 3, () => "fly follow to stop after the fault: " + follow.Status);
-                    long stopped = Stopwatch.GetTimestamp();
+                    long stopped;
+                    using (new BlockedLog())
+                    {
+                        stopped = LastActive("fly follow fault", () => follow.Map = broken, () => !follow.Active,
+                            () => follow.Status);
+                        PumpUntil(() => setpoints.Any(value => value.Ticks > faulted && value.North == 0 &&
+                            value.East == 0) && lastObstacleTicks > stopped, 3,
+                            () => "the hold and the points while the log file is blocked: " + follow.Status);
+                    }
                     Check(Withheld(followStarted, stopped) == 0, "Obstacle messages reached the wire during fly " +
                         "follow: " + Withheld(followStarted, stopped));
                     double resumed = Resumed(stopped);
+                    HoldFirst("fly follow fault", stopped);
                     Check(resumed <= LatencyResumeLimitMs, "The points did not go out again within one scan after " +
                         "the fault: " + resumed.ToString("F0") + " ms");
                     var shown = player.DisplayedVideoFrame;
@@ -358,28 +418,22 @@ internal static partial class VideoLifetimeTests
                 // Each way out of NOMAD's command: none reached the wire while it ran (its holds included: the stale
                 // scan hold of CaptureTimeGates), and one batch of the remembered points within one scan after.
                 var ways = new List<(string Way, int During, double Resume)>();
-                var start = typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private);
                 var goToController = GetField<PlannedGoToController>(player, "_goTo");
-                void WayOut(string way, long started, Func<bool> stopped, Action stop)
+                void WayOut(string way, long started, Func<bool> stopped, Action stop, bool holds = false)
                 {
-                    // The end is the last time that the command was active, not the time that this loop saw the stop.
-                    long ended = Stopwatch.GetTimestamp();
-                    stop();
-                    PumpUntil(() =>
+                    // A stop and its hold never wait for the log file: the disk can block for seconds.
+                    using (new BlockedLog())
                     {
-                        long now = Stopwatch.GetTimestamp();
-                        if (stopped()) { return true; }
-                        ended = now; return false;
-                    }, 3, () => way + " to end NOMAD's command: " + follow.Status + "; " + goToController.Status);
-                    ways.Add((way, Withheld(started, ended), Resumed(ended)));
+                        long ended = LastActive(way, stop, stopped, () => follow.Status + "; " + goToController.Status);
+                        ways.Add((way, Withheld(started, ended), Resumed(ended)));
+                        if (holds) { HoldFirst(way, ended); }
+                    }
                 }
                 bool Holds() => setpoints.Last().North == 0 && setpoints.Last().East == 0;
                 WayOut("fly follow operator stop", followStarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
                     .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
                 // A stop in the quiet start sends its one zero-velocity hold and no motion setpoint.
-                start.Invoke(player, null);
-                Check(follow.Active, "Fly follow did not start again: " + follow.Status);
-                long restarted = Stopwatch.GetTimestamp();
+                long restarted = StartFollow(3);
                 PumpUntil(() => Stopwatch.GetTimestamp() - restarted > Stopwatch.Frequency / 2, 2, () => "0.5 s of follow");
                 WayOut("fly follow stop in the quiet start", restarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
                     .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
@@ -387,13 +441,13 @@ internal static partial class VideoLifetimeTests
                 Check(inQuiet.Count <= 1 && inQuiet.All(value => value.North == 0 && value.East == 0),
                     "A stop in the quiet start sent a motion setpoint: " + string.Join("; ", inQuiet.Select(value =>
                     value.North + " N " + value.East + " E")) + "; " + follow.Status);
-                start.Invoke(player, null);
-                restarted = Stopwatch.GetTimestamp();
+                restarted = StartFollow();
                 QuietStart(restarted, () => follow.Status);
                 WayOut("fly follow pilot mode change", restarted, () => !follow.Active, () => peer.Heartbeat(5));
-                peer.Heartbeat(4); peer.Pump(100);
-                start.Invoke(player, null);
-                restarted = Stopwatch.GetTimestamp();
+                peer.Heartbeat(4);
+                PumpUntil(() => peer.Latest(MAVLink.MAVLINK_MSG_ID.HEARTBEAT)
+                    .ToStructure<MAVLink.mavlink_heartbeat_t>().custom_mode == 4, 3, () => "GUIDED in Mission Planner");
+                restarted = StartFollow();
                 QuietStart(restarted, () => follow.Status);
                 WayOut("fly follow joystick stop", restarted, () => !follow.Active,
                     () => EmbeddedVideoPlayer.RunInputAction(NomadActions.StopFollowing, null));
@@ -426,11 +480,13 @@ internal static partial class VideoLifetimeTests
                 long faultStarted = GoTo();
                 epochField.SetValue(emptied, epochField.GetValue(map));
                 typeof(ObstacleMemory).GetField("_cells", Private).SetValue(emptied, null);
-                WayOut("fly to here fault", faultStarted, () => !goToController.Active, () => follow.Map = emptied);
+                WayOut("fly to here fault", faultStarted, () => !goToController.Active, () => follow.Map = emptied,
+                    holds: true);
                 Check(goToController.Status.StartsWith("GO TO stopped: fault", StringComparison.Ordinal),
                     "The go-to did not stop on the fault: " + goToController.Status);
                 follow.Map = map;
-                WayOut("fly to here arrival", GoTo(), () => !goToController.Active, () => latitude = 45 + 30 / 111132.0);
+                WayOut("fly to here arrival", GoTo(), () => !goToController.Active, () => latitude = 45 + 30 / 111132.0,
+                    holds: true);
                 Check(goToController.Status.StartsWith("GO TO: arrived", StringComparison.Ordinal),
                     "The go-to did not arrive: " + goToController.Status);
                 // Without video there are no updates, so the last setpoint must be a hold.
