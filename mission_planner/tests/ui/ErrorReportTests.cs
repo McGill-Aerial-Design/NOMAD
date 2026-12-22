@@ -68,6 +68,7 @@ internal static partial class PluginUiTests
         Case("two log outages", TwoLogOutages);
         Case("console failure", ConsoleFailure);
         Case("failed flight check", FailedFlightCheck);
+        Case("no satellites", NoSatellites);
         Case("failed toast", FailedToast);
         Case("failed card", FailedCard);
         Case("failed link status", FailedLinkStatus);
@@ -657,6 +658,23 @@ internal static partial class PluginUiTests
             global::MissionPlanner.MainV2.comPort = previous;
             AudioAlerts.Enabled = sound; AudioAlerts.SpeechEnabled = speech;
         }
+    }
+
+    private static void NoSatellites(NotificationService service, string log)
+    {
+        var state = new global::MissionPlanner.MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1 }.MAV.cs;
+        int Alerts(int fix, int secondsAfterConnection)
+        {
+            SetHidden(service, "_observedTicks", Stopwatch.GetTimestamp() - secondsAfterConnection * Stopwatch.Frequency);
+            state.gpsstatus = fix;
+            CallHidden(service, "CheckGPSHealth", state);
+            return service.Notifications.Count(item => item.Title == "GPS Critical");
+        }
+        Check(Alerts(0, 60) == 0, "An aircraft without a GPS gave a satellite alert.");
+        Check(Alerts(1, 28) == 0, "A GPS that starts gave a satellite alert.");
+        Check(Alerts(3, 60) == 0, "A GPS with a fix and no satellite count gave an alert.");
+        Check(Alerts(0, 60) == 1, "A GPS that stopped gave no alert.");
+        Check(Alerts(1, 60) == 1, "The satellite alert came again before its cooldown.");
     }
 
     // Most alerts come from a worker thread, so the toast opens in a queued call.

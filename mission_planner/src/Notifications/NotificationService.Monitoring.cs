@@ -46,6 +46,8 @@ namespace NOMAD.MissionPlanner
             _observedMav = mav;
             _observedState = state;
             _lastGpsFix = -1;
+            _gpsSeen = false;
+            _observedTicks = Stopwatch.GetTimestamp();
             _lastEkfPositionValidity = -1;
             _altBand = -1;
             _lastBatterySeverity.Clear();
@@ -60,7 +62,12 @@ namespace NOMAD.MissionPlanner
             int gpsFix = (int)cs.gpsstatus;
             double hdop = cs.gpshdop;
 
-            if (satCount < GPS_MIN_SATS_CRITICAL && satCount > 0)
+            // Fix 0 is "no GPS", but a GPS that stopped also gives it. A receiver starts with 0 satellites. With a fix,
+            // 0 satellites is an unknown count.
+            _gpsSeen |= gpsFix > 0;
+            bool noSatellites = satCount == 0 && gpsFix < 2 && _gpsSeen &&
+                Stopwatch.GetTimestamp() - _observedTicks >= GPS_START_SECONDS * Stopwatch.Frequency;
+            if (noSatellites || (satCount < GPS_MIN_SATS_CRITICAL && satCount > 0))
             {
                 AddNotification(NotificationSeverity.Critical, NotificationCategory.GPS,
                     "GPS Critical", $"Only {satCount} satellites visible - position unreliable");

@@ -71,6 +71,7 @@ namespace NOMAD.MissionPlanner
 
         private const int GPS_MIN_SATS_WARNING = 8;
         private const int GPS_MIN_SATS_CRITICAL = 5;
+        private const int GPS_START_SECONDS = 30;
         private const double GPS_HDOP_WARNING = 2.0;
         private const double GPS_HDOP_CRITICAL = 4.0;
         private const int NOTIFICATION_COOLDOWN_SECONDS = 30;
@@ -88,6 +89,8 @@ namespace NOMAD.MissionPlanner
         private CurrentState _observedState;
         private int _lastEkfPositionValidity = -1;
         private int _lastGpsFix = -1;
+        private bool _gpsSeen;
+        private long _observedTicks;
         private readonly Dictionary<int, int> _lastBatterySeverity = new Dictionary<int, int>();
         private readonly Dictionary<int, long> _lastBatterySpeechTicks = new Dictionary<int, long>();
         private static readonly TimeSpan BatterySpeechInterval = TimeSpan.FromSeconds(10);
