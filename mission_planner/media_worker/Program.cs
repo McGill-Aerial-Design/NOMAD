@@ -115,6 +115,7 @@ namespace NOMAD.MissionPlanner
                     {
                         if (request.Operation == "ping")
                         {
+                            reply.Warning = VisionRuntime.HoldWarning;
                             reply.Text = string.Join(",", Resources.Values.Select(value => value.LastOperation + ":" +
                                 (value.Active == 0 ? "idle" : Seconds(Stopwatch.GetTimestamp() - value.Active).ToString("F1"))));
                         }

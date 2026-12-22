@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #if MEDIA_WORKER
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -40,11 +41,45 @@ namespace NOMAD.MissionPlanner
         internal static readonly string[] Folders = { CpuTemplateFolder, TrackerFolder, RuntimeFolder, DirectMlFolder,
             OpenCvFolder, DepthFolder, AirframeFolder };
 
+        // One open file in each vision folder that this process uses, until the process ends.
+        private static readonly Dictionary<string, FileStream> Holds = new Dictionary<string, FileStream>();
+        // The plugin logs it. Without a hold, vision still works from the files that are in the folder.
+        internal static volatile string HoldWarning;
+
+        // Holds the folder before its first file, so that no other version removes it between two files or later.
         private static string CacheFolder(string name)
         {
             string path = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory), "vision", name);
             EnsureDirectory(path);
+            if (Holds.ContainsKey(name)) { return path; }
+            FileStep(name, () =>
+            {
+                // The cleanup of another version can remove the folder just before the hold.
+                Directory.CreateDirectory(path);
+                var hold = MediaWorkerFolders.Hold(path, out var failure);
+                if (hold != null) { Holds[name] = hold; return; }
+                if (!Directory.Exists(path)) { throw failure; }
+                HoldWarning = "Vision folder " + name + " is not held (Windows error " + (failure.HResult & 0xFFFF) +
+                    "). Another NOMAD version can remove it.";
+            });
             return path;
+        }
+
+        // Tries a file step for 2 s: the cleanup of another version or an antivirus can have a file open for a moment.
+        // The worker has no log and sends only the text of the innermost error, so this error has no inner one.
+        private static void FileStep(string name, Action step)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
+            {
+                try { step(); return; }
+                catch (Exception error) when (MediaWorkerFolders.IsFileError(error))
+                {
+                    if (clock.ElapsedMilliseconds > 2000)
+                    { throw new InvalidOperationException(MediaWire.VisionFileNotWritten(name, error)); }
+                }
+                Thread.Sleep(100);
+            }
         }
 
         internal static string EnsureCpuTemplateModel(CancellationToken token)
@@ -206,9 +241,12 @@ namespace NOMAD.MissionPlanner
                 if (!File.Exists(target) || new FileInfo(target).Length != new FileInfo(source).Length ||
                     System.Diagnostics.FileVersionInfo.GetVersionInfo(target).FileVersion != version.FileVersion)
                 {
-                    string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                    try { File.Copy(source, temporary); File.Copy(temporary, target, true); }
-                    finally { if (File.Exists(temporary)) { File.Delete(temporary); } }
+                    FileStep(name, () =>
+                    {
+                        string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                        try { File.Copy(source, temporary); File.Copy(temporary, target, true); }
+                        finally { if (File.Exists(temporary)) { File.Delete(temporary); } }
+                    });
                 }
             }
             const string head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
@@ -238,7 +276,10 @@ namespace NOMAD.MissionPlanner
         private static void WriteText(string path, string text)
         {
             GuardReparse(path);
-            if (!File.Exists(path) || File.ReadAllText(path) != text) { File.WriteAllText(path, text); }
+            FileStep(Path.GetFileName(path), () =>
+            {
+                if (!File.Exists(path) || File.ReadAllText(path) != text) { File.WriteAllText(path, text); }
+            });
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -290,21 +331,22 @@ namespace NOMAD.MissionPlanner
             token.ThrowIfCancellationRequested();
             string path = Path.Combine(directory, name);
             GuardReparse(path);
-            string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
-            try
+            FileStep(name, () =>
             {
-                if (Matches(path, expectedHash)) { return path; }
-                if (Unpack(packed, temporary, name, token) != expectedHash)
-                { throw new InvalidDataException(MediaWire.VisionFileDamaged(name)); }
-                token.ThrowIfCancellationRequested();
-                GuardReparse(path);
-                Replace(temporary, path, expectedHash);
-                return path;
-            }
-            // The worker has no log and sends only the text of the innermost error, so this error has no inner one.
-            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-            { throw new InvalidOperationException(MediaWire.VisionFileNotWritten(name, error)); }
-            finally { if (File.Exists(temporary)) { File.Delete(temporary); } }
+                if (Matches(path, expectedHash)) { return; }
+                string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+                try
+                {
+                    packed.Position = 0;
+                    if (Unpack(packed, temporary, name, token) != expectedHash)
+                    { throw new InvalidDataException(MediaWire.VisionFileDamaged(name)); }
+                    token.ThrowIfCancellationRequested();
+                    GuardReparse(path);
+                    Replace(temporary, path, expectedHash);
+                }
+                finally { if (File.Exists(temporary)) { File.Delete(temporary); } }
+            });
+            return path;
         }
 
         // A cached file with a wrong hash is damaged, or it comes from a version that used the same folder.
@@ -320,8 +362,7 @@ namespace NOMAD.MissionPlanner
                 File.Move(temporary, path);
             }
             // A second Mission Planner can write the same file first. Its good file is as good as this one.
-            catch (Exception error) when ((error is IOException || error is UnauthorizedAccessException) &&
-                Matches(path, expectedHash)) { return; }
+            catch (Exception error) when (MediaWorkerFolders.IsFileError(error) && Matches(path, expectedHash)) { return; }
         }
 
         private static bool Matches(string path, string expectedHash) =>
@@ -332,7 +373,7 @@ namespace NOMAD.MissionPlanner
         private static string Unpack(Stream packed, string path, string name, CancellationToken token)
         {
             using (var hash = SHA256.Create())
-            using (var input = new GZipStream(packed, CompressionMode.Decompress))
+            using (var input = new GZipStream(packed, CompressionMode.Decompress, true))
             using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 var part = new byte[81920];
@@ -361,7 +402,7 @@ namespace NOMAD.MissionPlanner
         private static void EnsureDirectory(string path)
         {
             GuardReparse(path);
-            Directory.CreateDirectory(path);
+            FileStep(Path.GetFileName(path), () => Directory.CreateDirectory(path));
             GuardReparse(path);
         }
 

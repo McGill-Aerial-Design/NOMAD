@@ -58,7 +58,9 @@ internal static partial class VideoLifetimeTests
             Run("old media worker folders go; current, used, foreign and linked folders stay", OldWorkerFolders);
             Run("old media worker folder removal beside a second Mission Planner", OldWorkerFoldersRace);
             Run("old vision folders of the media worker go; current, used and foreign folders stay", OldVisionFolders);
+            Run("media worker folder cleanup does not go through a link", LinkedWorkerFolders);
             Run("media worker start removes old folders and holds its own", OldWorkerFoldersAtStart);
+            Run("media worker holds the vision folders that it uses", HeldVisionFolders);
             Run("media worker replaces a damaged vision file and names one that is in use", DamagedVisionFile);
             Run("native worker start that fails after launch stops the launched child", MediaWorkerFailedStart);
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);

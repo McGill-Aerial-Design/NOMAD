@@ -22,6 +22,7 @@ namespace NOMAD.MissionPlanner
         public string Text { get; set; }
         public string Model { get; set; }
         public string Error { get; set; }
+        public string Warning { get; set; }
         public int Width { get; set; }
         public int Height { get; set; }
         public int Capacity { get; set; }

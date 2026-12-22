@@ -29,6 +29,7 @@ internal static class VisionDetectorTests
     {
         if (args.Length == 1 && args[0] == "--gdal-c-runtime") { return GdalCRuntimeFirst(); }
         if (args.Length == 2 && args[0] == "--held-extraction") { return VisionExtractionTests.HoldExtraction(args[1]); }
+        if (args.Length == 1 && args[0] == "--load-vision") { return VisionExtractionTests.LoadVision(); }
         try
         {
             if (args.Length == 1 && args[0] == "--native-cancellation")

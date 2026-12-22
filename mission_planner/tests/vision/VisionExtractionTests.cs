@@ -3,6 +3,8 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading;
 using NOMAD.MissionPlanner;
 
@@ -22,6 +24,7 @@ internal static class VisionExtractionTests
             DamagedCacheIsReplaced(NewDirectory(root, "cache"));
             DamagedCacheInUseIsReported(NewDirectory(root, "used"));
             KilledExtractionRecovers(NewDirectory(root, "killed"));
+            BlockedWritesAreReported(NewDirectory(root, "blocked"));
         }
         finally { Directory.Delete(root, true); }
         Console.WriteLine("PASS: vision file extraction.");
@@ -103,8 +106,67 @@ internal static class VisionExtractionTests
         Check(failure != null && OperatorText(failure).Contains(Model + " could not be written (Windows error 32)"),
             "A damaged file in use gave no clear error: " + failure);
         Check(Directory.GetFiles(directory).Length == 1, "A refused replacement left its part");
-        VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None);
-        Check(Hash(path) == VisionModelProfile.BuiltinHash, "The next start did not replace the damaged file");
+        // The cleanup of another version or an antivirus has the file open only for a moment.
+        var brief = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var release = new Thread(() => { Thread.Sleep(300); brief.Dispose(); });
+        release.Start();
+        try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None); }
+        finally { release.Join(); }
+        Check(Hash(path) == VisionModelProfile.BuiltinHash, "The damaged file was not replaced after a short use");
+    }
+
+    // A full disk or a denied write can stop each write of a vision load. Here, something else is in its place: a file
+    // in the place of a folder, or a folder in the place of a file.
+    private static void BlockedWritesAreReported(string data)
+    {
+        string runtime = Path.Combine(data, "vision", VisionRuntime.Folders.Single(name => name.StartsWith("onnxruntime-")));
+        string crt = Path.Combine(runtime, "NOMAD.VisionCrt");
+        foreach (string path in new[] { runtime, crt, Path.Combine(crt, "vcruntime140.dll"),
+            Path.Combine(crt, "NOMAD.VisionCrt.manifest"), Path.Combine(runtime, "vision.manifest") })
+        {
+            bool folder = path == runtime || path == crt;
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            if (folder) { File.WriteAllText(path, "blocked"); } else { Directory.CreateDirectory(path); }
+            string text = LoadInChild(data);
+            Check(text.StartsWith("NOMAD vision file " + Path.GetFileName(path) + " could not be written (Windows error "),
+                "A blocked write of " + Path.GetFileName(path) + " gave no clear error: " + text);
+            if (folder) { File.Delete(path); } else { Directory.Delete(path); }
+        }
+        Check(LoadInChild(data) == "loaded", "Vision did not load after the blocked writes");
+        // A folder that refuses new files gives no hold. Its good files must still work.
+        var deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User, FileSystemRights.CreateFiles,
+            AccessControlType.Deny);
+        var access = Directory.GetAccessControl(runtime, AccessControlSections.Access);
+        access.AddAccessRule(deny); Directory.SetAccessControl(runtime, access);
+        try
+        {
+            string text = LoadInChild(data);
+            Check(text.StartsWith("loaded") && text.Contains("is not held (Windows error 5)"),
+                "Vision in a folder without write access must load and report the missing hold: " + text);
+        }
+        finally { access.RemoveAccessRule(deny); Directory.SetAccessControl(runtime, access); }
+    }
+
+    // The native runtime loads one time in a process, so each load needs its own.
+    private static string LoadInChild(string data)
+    {
+        var start = new ProcessStartInfo(typeof(VisionExtractionTests).Assembly.Location, "--load-vision")
+        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        start.EnvironmentVariables["NOMAD_VISION_TEST_DATA"] = data;
+        using (var child = Process.Start(start))
+        {
+            var output = child.StandardOutput.ReadToEndAsync();
+            if (!child.WaitForExit(60000)) { child.Kill(); Check(false, "The vision load did not end in 60 s"); }
+            return output.Result.Trim();
+        }
+    }
+
+    // The child of BlockedWritesAreReported.
+    internal static int LoadVision()
+    {
+        try { VisionRuntime.EnsureLoaded(CancellationToken.None); Console.WriteLine("loaded " + VisionRuntime.HoldWarning); }
+        catch (Exception error) { Console.WriteLine(OperatorText(error)); }
+        return 0;
     }
 
     // The plugin removes the vision folders that are not in VisionRuntime.Folders, so each folder must be in it.

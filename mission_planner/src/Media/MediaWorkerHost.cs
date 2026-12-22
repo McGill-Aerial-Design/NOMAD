@@ -286,13 +286,17 @@ namespace NOMAD.MissionPlanner
 
             internal void Supervise()
             {
+                string warning = null;
                 try
                 {
                     while (!IsFailed && Volatile.Read(ref _shutdown) == 0)
                     {
                         while (Cancellations.TryDequeue(out long resource))
                         { Control.Call(new MediaMessage { Operation = "cancel", Ticks = resource }, CancellationToken.None); }
-                        _lastPing = Control.Call(new MediaMessage { Operation = "ping" }, CancellationToken.None).Text;
+                        var reply = Control.Call(new MediaMessage { Operation = "ping" }, CancellationToken.None);
+                        _lastPing = reply.Text;
+                        // The worker has no log.
+                        if (reply.Warning != warning) { warning = reply.Warning; Log.Warn(warning); }
                         Thread.Sleep(250);
                     }
                 }
@@ -359,7 +363,8 @@ namespace NOMAD.MissionPlanner
             { identity = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(text))).Replace("-", ""); }
             string directory = Path.Combine(root, "media", identity);
             GuardPath(directory); Directory.CreateDirectory(directory); GuardPath(directory);
-            _folderHold?.Dispose(); _folderHold = MediaWorkerFolders.Hold(directory);
+            _folderHold?.Dispose(); _folderHold = MediaWorkerFolders.Hold(directory, out var failure);
+            if (failure != null) { Log.Warn("Media worker folder is not held: " + failure.Message); }
             foreach (var entry in files)
             {
                 if (Path.GetFileName(entry.Key) != entry.Key || entry.Value.Length != 64 ||
@@ -407,7 +412,7 @@ namespace NOMAD.MissionPlanner
             { return BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "").Equals(expected, StringComparison.OrdinalIgnoreCase); }
         }
 
-        private static void GuardPath(string path)
+        internal static void GuardPath(string path)
         {
             for (string current = Path.GetFullPath(path); current != null; current = Path.GetDirectoryName(current))
             { if ((File.Exists(current) || Directory.Exists(current)) &&
