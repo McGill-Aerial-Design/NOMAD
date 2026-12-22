@@ -214,10 +214,10 @@ namespace NOMAD.MissionPlanner
         /// <summary>
         /// Called when plugin is unloaded.
         /// </summary>
+        private void OnHostClosed(object sender, FormClosedEventArgs args) { Exit(); }
+
         // Mission Planner runs Exit on its plugin thread, waits for it and then closes the link.
         private const int FlightHoldMilliseconds = 500;
-
-        private void OnHostClosed(object sender, FormClosedEventArgs args) { Exit(); }
 
         public override bool Exit()
         {
@@ -358,6 +358,7 @@ namespace NOMAD.MissionPlanner
                         }
                     };
                     if (form.ShowDialog() != DialogResult.OK || !IsActiveSession(session)) { return; }
+                    FlightCommand.EndCurrent("Settings saved");
                     // Without these versions, the team window asks to compare again. The profiles are already safe.
                     try { form.SaveTeamVersions(); }
                     catch (Exception error) { Log.Error("Team versions were not saved: " + error.Message); }
@@ -366,7 +367,6 @@ namespace NOMAD.MissionPlanner
                     _gimbalArrowKeyFilter?.Dispose();
                     _profiles = form.Profiles;
                     _config = _profiles.Selected.Config;
-                    FlightCommand.EndCurrent("Settings saved");
                     GimbalController.ApplyProfile(_config);
                     if (connectionChanged) { OutputController.Initialize(_config); }
                     else { OutputController.UpdateSettings(_config); }
