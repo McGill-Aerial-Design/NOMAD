@@ -2,6 +2,8 @@
 # Downloads pinned build inputs only. The installed plugin never downloads models or runtimes.
 param([string]$CacheDirectory = (Join-Path $PSScriptRoot '..\..\build\vision'))
 $ErrorActionPreference = 'Stop'
+# The progress bar of Windows PowerShell 5.1 makes a large download many times slower.
+$ProgressPreference = 'SilentlyContinue'
 # Pixi can inherit PowerShell 7's module path while launching Windows PowerShell.
 Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1') -Force
 Add-Type -AssemblyName System.IO.Compression.FileSystem

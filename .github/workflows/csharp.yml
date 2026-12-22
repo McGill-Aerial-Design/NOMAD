@@ -14,31 +14,101 @@ defaults:
   run:
     shell: pwsh
 jobs:
-  plugin:
-    name: Mission Planner plugin build and tests (Windows)
+  build:
+    name: Build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
       - uses: microsoft/setup-msbuild@v3
       - uses: ./.github/actions/stage-mission-planner
+      # prepare_vision.ps1 checks the SHA-256 of each cached file before it uses the file.
+      - uses: actions/cache@v5
+        with:
+          path: |
+            build/vision/*.zip
+            build/vision/*.onnx
+            build/vision/*.txt
+          key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1') }}
       - name: Build-only isolation tests
         run: powershell -NoProfile -File scripts/build/test_build_plugin_windows.ps1
       - name: Build product DLL (never install)
         run: powershell -NoProfile -File scripts/build/build_plugin_windows.ps1
       - name: Build offline Windows setup (never install)
         run: powershell -NoProfile -File scripts/build/build_plugin_installer.ps1
+      # The gates test these files. The last job publishes the same files when all gates pass. A failed run keeps this
+      # artifact for one day.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: unchecked-build
+          path: |
+            mission_planner/src/bin/Release/NOMADPlugin.dll
+            mission_planner/media_worker/bin/Release/NOMADMediaWorker.exe
+            build/release/plugin-build.json
+            build/installer/NOMAD-*-Setup.exe
+            build/installer/installer-manifest.json
+            build/installer/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+      - name: Dead-code lint (builds again)
+        run: powershell -NoProfile -File scripts/build/lint_plugin_deadcode.ps1
+
+  gates:
+    name: Gates (${{ matrix.group }})
+    needs: build
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: controls and pages
+            checks: >-
+              core gimbal payload config_validation team geometry fence native_preflight simulation audio version
+              gimbal_ui ui router_ui storage ground_router
+          - group: video
+            checks: video
+          # The simulation host gate uses the vision files that the vision gate prepares.
+          - group: termination, setup and vision
+            checks: termination installer vision simulation_host
+    steps:
+      - uses: actions/checkout@v5
+      - uses: microsoft/setup-msbuild@v3
+      - uses: ./.github/actions/stage-mission-planner
+      - uses: actions/cache/restore@v5
+        if: contains(matrix.checks, 'vision')
+        with:
+          path: |
+            build/vision/*.zip
+            build/vision/*.onnx
+            build/vision/*.txt
+          key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1') }}
+      - uses: actions/download-artifact@v6
+        with:
+          name: unchecked-build
       - name: Run retained product gates
         run: |
-          $checks = @('lint_plugin_deadcode', 'test_plugin_core', 'test_plugin_gimbal', 'test_plugin_payload',
-            'test_plugin_config_validation', 'test_plugin_team', 'test_plugin_geometry', 'test_plugin_fence', 'test_plugin_native_preflight',
-            'test_simulation_host', 'test_plugin_simulation',
-            'test_plugin_audio', 'test_plugin_version', 'test_ground_router',
-            'test_plugin_gimbal_ui', 'test_plugin_ui', 'test_plugin_router_ui', 'test_plugin_video', 'test_plugin_termination',
-            'test_plugin_installer', 'test_plugin_vision', 'test_plugin_storage')
-          foreach ($check in $checks) {
+          foreach ($name in '${{ matrix.checks }}' -split '\s+') {
+            $check = if ($name -in 'simulation_host', 'ground_router') { "test_$name" } else { "test_plugin_$name" }
+            $watch = [Diagnostics.Stopwatch]::StartNew()
             & powershell -NoProfile -File "scripts/build/$check.ps1"
             if ($LASTEXITCODE -ne 0) { throw "$check failed with exit $LASTEXITCODE" }
+            "$check`: $([int]$watch.Elapsed.TotalSeconds) s" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           }
+
+  # The main branch requires this name. It fails unless the build and each gate passed.
+  plugin:
+    name: Mission Planner plugin build and tests (Windows)
+    needs: [build, gates]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the build and all gates
+        env:
+          BUILD: ${{ needs.build.result }}
+          GATES: ${{ needs.gates.result }}
+        run: if ($env:BUILD -ne 'success' -or $env:GATES -ne 'success') { throw "build $env:BUILD, gates $env:GATES" }
+      - uses: actions/download-artifact@v6
+        with:
+          name: unchecked-build
       - name: Upload product DLL only
         uses: actions/upload-artifact@v6
         with:

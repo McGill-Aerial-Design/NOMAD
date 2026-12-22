@@ -422,6 +422,15 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // Flies seeds 1 to count on all cores and gives the results in seed order. A flight uses its own aircraft, map
+    // and simulated time, and PathPlanner keeps its buffers for each thread, so the results do not change.
+    private static T[] EachSeed<T>(int count, Func<int, T> fly)
+    {
+        var results = new T[count];
+        System.Threading.Tasks.Parallel.For(0, count, index => results[index] = fly(index + 1));
+        return results;
+    }
+
     private static void PathPlannerBenchmark()
     {
         double straight = BenchTargetNorth - BenchStandoff - 2, tick = 1e6 / Stopwatch.Frequency;
@@ -441,23 +450,20 @@ internal static partial class VideoLifetimeTests
         var open = FlyFollowBench(new List<double[]>(), BenchLatency);
         Console.WriteLine("open field: {0:0.0} s, path ratio {1:0.000}", open.Seconds, open.Length / straight);
         Check(open.Reached && open.Length / straight < 1.01, "Follow must fly straight across an empty field");
-        Console.WriteLine("case   depth  aircraft lat_s seeds reach collide minClear time_s pathRatio oracleRatio plan_us");
+        // One flight alone: a flight beside others on all cores measures the load of the computer, not the planner.
+        var timed = FlyFollowBench(BenchForest(1, true), BenchLatency);
+        Console.WriteLine("plan time, one walled flight: mean {0:0} us, largest {1:0} us", timed.PlanTicks / timed.Plans *
+            tick, timed.PlanMaxTicks * tick);
+        Console.WriteLine("case   depth  aircraft lat_s seeds reach collide minClear time_s pathRatio oracleRatio");
         // NOMAD stops sending (a stall or link loss) part way: ArduCopter flies the last setpoint for GUID_TIMEOUT and
         // then stops. The stop rule assumed that, so no run may collide.
         int stallHits = 0;
         double stallClearance = double.PositiveInfinity;
-        for (int seed = 1; seed <= seeds; seed++)
-        {
-            foreach (bool walled in new[] { false, true })
-            {
-                foreach (var aircraft in new[] { PathPlanner.Fast, MiddleAircraft, PathPlanner.Slow })
-                {
-                    var stall = FlyFollowBench(BenchForest(seed, walled), BenchLatency, false,
-                        new ModelAircraft(aircraft, BenchHold), 3 + 1.3 * seed);
-                    stallHits += stall.Collisions; stallClearance = Math.Min(stallClearance, stall.Clearance);
-                }
-            }
-        }
+        foreach (var stall in EachSeed(seeds, seed => new[] { false, true }.SelectMany(walled =>
+            new[] { PathPlanner.Fast, MiddleAircraft, PathPlanner.Slow }.Select(aircraft => FlyFollowBench(
+                BenchForest(seed, walled), BenchLatency, false, new ModelAircraft(aircraft, BenchHold),
+                3 + 1.3 * seed))).ToList()).SelectMany(list => list))
+        { stallHits += stall.Collisions; stallClearance = Math.Min(stallClearance, stall.Clearance); }
         Console.WriteLine("stall: {0} runs, {1} collisions, nearest trunk {2:0.00} m", seeds * 6, stallHits, stallClearance);
         Check(stallHits == 0, "A stall must not lead to a collision");
         // Depth at 30 Hz (VideoSession.DepthOfferHz) with the confirmation rules, and 0.03 s less delay: the measured
@@ -475,21 +481,21 @@ internal static partial class VideoLifetimeTests
         {
             foreach (bool walled in new[] { false, true })
             {
-                var runs = new List<BenchRun>();
-                var oracle = new List<double>();
-                for (int seed = 1; seed <= seeds; seed++)
+                var flown = EachSeed(seeds, seed =>
                 {
                     var trees = BenchForest(seed, walled);
-                    runs.Add(FlyFollowBench(trees, latency, depthError, new ModelAircraft(aircraft, hold), scan: scan));
-                    oracle.Add(OracleLength(trees, PathPlanner.ClearanceMeters) / straight);
-                }
+                    return (Run: FlyFollowBench(trees, latency, depthError, new ModelAircraft(aircraft, hold),
+                        scan: scan), Oracle: OracleLength(trees, PathPlanner.ClearanceMeters) / straight);
+                });
+                var runs = flown.Select(item => item.Run).ToList();
+                var oracle = flown.Select(item => item.Oracle).ToList();
                 var reached = runs.Where(r => r.Reached).ToList();
                 string row = string.Format(
-                    "{0,-6} {11,-6} {12,-8} {1,5:0.0} {2,5} {3,5} {4,7} {5,8:0.00} {6,6:0.0} {7,9:0.000} {8,11:0.000}  {9,6:0}/{10:0}",
+                    "{0,-6} {9,-6} {10,-8} {1,5:0.0} {2,5} {3,5} {4,7} {5,8:0.00} {6,6:0.0} {7,9:0.000} {8,11:0.000}",
                     walled ? "walled" : "forest", latency, runs.Count, reached.Count, runs.Sum(r => r.Collisions),
                     runs.Min(r => r.Clearance), reached.Count > 0 ? reached.Average(r => r.Seconds) : double.NaN,
                     reached.Count > 0 ? reached.Average(r => r.Length / straight) : double.NaN, oracle.Average(),
-                    runs.Sum(r => r.PlanTicks) / runs.Sum(r => r.Plans) * tick, runs.Max(r => r.PlanMaxTicks) * tick, depthError ? "error" : "exact",
+                    depthError ? "error" : "exact",
                     (aircraft == MiddleAircraft ? "middle" : aircraft == PathPlanner.Fast ? "fast" :
                     aircraft == PathPlanner.Slow ? "slow" : aircraft == PathPlanner.Fastest ? "fastest" :
                     aircraft == PathPlanner.Slowest ? "slowest" : aircraft == FasterAircraft ? "faster" : "slower") +
