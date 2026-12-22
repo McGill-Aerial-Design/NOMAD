@@ -187,7 +187,9 @@ then do not come to a different part of NOMAD, and there is no error.
 `LinkNotices` tells the operator if a link loses the aircraft. After each router tick, it uses the last
 autopilot heartbeat of each link. A heartbeat of a ground station, a companion computer or a gimbal is not proof of an
 aircraft, and the link that the router selects is not proof. Each new loss opens the toast. The row of a link has the rank
-of a flight alert.
+of a flight alert. `LinkNotices` compares the IDs of the links, because two links can have the same name. Its texts use
+`MAVLinkConnectionManager.LinkName`.
+A toast grows with its text, up to 5 lines for the title and 8 lines for the message. Put the most important words first.
 A cancellation that arrives at `Guard` is a failure, because a timeout can arrive as a cancellation. If the owner cancels
 its own work, the owner catches the cancellation with a `when` on its own token.
 Unsubscribe events and dispose timers, frames,

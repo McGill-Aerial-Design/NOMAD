@@ -20,7 +20,9 @@ namespace NOMAD.MissionPlanner
     internal static class NotificationToast
     {
         private const int TOAST_WIDTH = 340;
-        private const int TOAST_HEIGHT = 78;
+        private const int TOAST_HEIGHT = 78; // The smallest height. A toast grows with its text.
+        // A line has 16 pixels: 5 lines for the title and 8 for the message. The Dashboard has the full text of a longer one.
+        private const int MAX_TITLE_HEIGHT = 80, MAX_MESSAGE_HEIGHT = 128;
         private const int TOAST_MARGIN = 10;
         private const int MAX_VISIBLE = 4;
 
@@ -165,7 +167,6 @@ namespace NOMAD.MissionPlanner
                 FormBorderStyle = FormBorderStyle.None;
                 StartPosition = FormStartPosition.Manual;
                 ShowInTaskbar = false;
-                Size = new Size(TOAST_WIDTH, TOAST_HEIGHT);
                 var root = new System.Windows.Controls.Border
                 {
                     Background = WpfTheme.Card,
@@ -185,18 +186,23 @@ namespace NOMAD.MissionPlanner
                     Text = $"{(critical ? "CRITICAL" : "WARNING")} — {n.Title}",
                     FontWeight = System.Windows.FontWeights.Bold,
                     Foreground = WpfTheme.Text,
+                    TextWrapping = System.Windows.TextWrapping.Wrap,
                     TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
+                    MaxHeight = MAX_TITLE_HEIGHT,
                 });
                 words.Children.Add(new System.Windows.Controls.TextBlock
                 {
                     Text = n.Message ?? "", Foreground = WpfTheme.SecondaryText,
                     TextWrapping = System.Windows.TextWrapping.Wrap,
                     TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
-                    MaxHeight = 42,
+                    MaxHeight = MAX_MESSAGE_HEIGHT,
                 });
                 root.Child = content;
                 root.MouseLeftButtonUp += (s, e) => Close();
                 Controls.Add(WpfUi.Host(root));
+                // The host sets the font, so the measurement comes after it.
+                root.Measure(new System.Windows.Size(TOAST_WIDTH, double.PositiveInfinity));
+                Size = new Size(TOAST_WIDTH, Math.Max(TOAST_HEIGHT, (int)Math.Ceiling(root.DesiredSize.Height)));
 
                 _dismissTimer = new Timer { Interval = critical ? 12000 : 7000 };
                 _dismissTimer.Tick += (s, e) => Close();

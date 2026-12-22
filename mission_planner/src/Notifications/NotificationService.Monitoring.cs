@@ -452,7 +452,7 @@ namespace NOMAD.MissionPlanner
             if (state.Severity == 2)
             {
                 AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery,
-                    $"{label} Critical", $"{detail} — {state.Reason} - LAND NOW");
+                    $"{label} Critical", $"LAND NOW. {detail} — {state.Reason}");
             }
             else if (state.Severity == 1)
             {
