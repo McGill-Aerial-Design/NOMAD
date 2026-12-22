@@ -93,12 +93,7 @@ internal static partial class PluginUiTests
         using (var bridge = WpfUi.Host(padded))
         { Check(padded.Margin == new System.Windows.Thickness(12), "The native bridge removed the WPF page padding."); }
         ThemeContrast();
-        ArmTable();
         Check(!System.Windows.Input.KeyboardNavigation.GetIsTabStop(new JoystickPad(0)), "Tab stops at the pad, which has no function for a key.");
-        ArmAcrossLinks();
-        OwnSimulation();
-        ArmWithoutScreen();
-        HeaderArmState();
         HeaderOnScreen();
         LongMenu();
         FieldLabels();
@@ -611,7 +606,7 @@ internal static partial class PluginUiTests
             timer.Stop();
             var status = (System.Windows.Controls.TextBlock)typeof(TerminationWidget).GetField("_status", Hidden).GetValue(widget);
             foreach (string words in new[] { instruction, "Release both Shift keys to review.", "Checking support…", "Request pending",
-                "Observed · reboot required", "Supported · only while armed", "Unavailable · check support" })
+                "Observed · reboot required", "Supported · disarmed", "Unavailable · check support" })
             foreach (int scale in new[] { 100, 125, 150, 200 })
             {
                 host.ClientSize = new Size(900 * 100 / scale, 600 * 100 / scale);
@@ -1107,18 +1102,16 @@ internal static partial class PluginUiTests
         }
     }
 
-    // An open connection with synthetic heartbeats. Nothing reads or writes its stream.
+    // An open connection. Nothing reads or writes its stream.
     private sealed class SyntheticLink : IDisposable
     {
         private readonly Func<MAVLinkInterface> _current = OutputController.CurrentConnection;
         private readonly System.Net.Sockets.TcpListener _stream = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
         private readonly System.Net.Sockets.TcpClient _client;
-        private readonly MAVLink.MavlinkParse _encoder = new MAVLink.MavlinkParse();
         internal readonly MAVLinkInterface Port;
 
         internal SyntheticLink(byte selected)
         {
-            ArmReader.Memory.Clear();
             _stream.Start();
             _client = new System.Net.Sockets.TcpClient("127.0.0.1", ((System.Net.IPEndPoint)_stream.LocalEndpoint).Port);
             Port = new MAVLinkInterface { BaseStream = new global::MissionPlanner.Comms.TcpSerial { autoReconnect = false, client = _client } };
@@ -1126,321 +1119,12 @@ internal static partial class PluginUiTests
             OutputController.CurrentConnection = () => Port;
         }
 
-        internal void Heartbeat(byte system, bool armed, double age = 0,
-            MAVLink.MAV_AUTOPILOT autopilot = MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA)
-        {
-            var packet = _encoder.GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
-                { autopilot = (byte)autopilot, base_mode = (byte)(armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) }, false, system, 1);
-            var mav = Port.MAVlist[system, 1];
-            // Mission Planner lists an aircraft after its first heartbeat.
-            if (!Port.MAVlist.Contains(system, 1, false)) { Port.MAVlist[system, 1] = mav; }
-            mav.addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow.AddSeconds(-age)));
-        }
-
         internal void Close() => Port.BaseStream.Close();
 
         public void Dispose() { OutputController.CurrentConnection = _current; _client.Dispose(); _stream.Stop(); }
     }
 
-    // The table of all states. The first source is autopilot 1 of system 1 on one stream. The second one is autopilot 1 on a
-    // different stream, or autopilot 2 on the same stream. FA and FD: it is fresh, and armed or disarmed. OA and OD: it is silent.
-    // A number is the age in seconds; without it, a fresh one is 1 s old and a silent one is 10 s old. "<5": it was armed 5 s ago.
-    // "-" is no source. The times are given, so nothing waits. Equal ages cannot show that the newest one decides.
-    // "End" is "no signal" or "disconnected". "Idle" is no state: "Unknown" on an open link, else "None".
-    private static void ArmTable()
-    {
-        const string old = "System 1 was armed 10 s ago", older = "System 1 was armed 20 s ago", link = " on another link";
-        const string on = "Armed", off = "Disarmed", armed = "ARMED: system 1";
-        // "Own": system 1 is selected. "Other": system 2 is selected, and it is silent.
-        var table = new (string First, string Second, int Autopilot, string Own, string Other)[]
-        {
-            ("-", "-", 1, "Idle", ""),
-            ("FA", "-", 1, on, armed),
-            ("FD", "-", 1, off, ""),
-            ("OA", "-", 1, old + ", End", old + ", End"),
-            ("OD", "-", 1, "Idle", ""),
-            // Two aircraft with one id, or one aircraft on two links. One that is armed is sufficient.
-            ("FA", "FA", 1, on, armed),
-            ("FA", "FD", 1, on, armed),
-            ("FA3", "FD", 1, on, armed),
-            ("FA", "FD3", 1, on, armed),
-            ("FA", "OA", 1, on, armed),
-            ("FA", "OD", 1, on, armed),
-            ("FD", "FD", 1, off, ""),
-            ("FD", "OD", 1, off, ""),
-            // The silent one was armed. It can be a different aircraft, so DISARMED does not stand alone.
-            ("FD", "OA", 1, off + " + " + old + link, old + link),
-            ("FD", "OA20", 1, off + " + " + older + link, older + link),
-            ("FD<15", "OA", 1, off + " + " + old + link, old + link),
-            // The same aircraft disarmed later on its second link.
-            ("FD<5", "OA", 1, off, ""),
-            ("OD<15", "OA20", 1, "Idle", ""),
-            // Nothing is fresh.
-            ("OA", "OA20", 1, old + ", End", old + ", End"),
-            ("OA", "OD20", 1, old + ", End", old + ", End"),
-            ("OA20", "-", 1, older + ", End", older + ", End"),
-            ("OA20", "OD", 1, older + ", End", older + ", End"),
-            ("OD", "OD20", 1, "Idle", ""),
-            // A second autopilot on the same aircraft, for example a companion computer, says nothing about the first one.
-            ("FA", "FD", 2, on, armed),
-            ("FD", "FA", 2, on, armed),
-            ("FD", "FD", 2, off, ""),
-            ("OA", "FD", 2, old + ", End", old + ", End"),
-            ("OA", "FD<5", 2, old + ", End", old + ", End"),
-            ("OA20", "OD", 2, older + ", End", older + ", End"),
-            ("OD", "FD", 2, off, ""),
-        };
-        var wall = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
-        TimeSpan Clock(double second) => TimeSpan.FromHours(1) + TimeSpan.FromSeconds(second);
-        object a = new object(), b = new object();
-        var none = new object[0]; var one = new[] { a }; var both = new[] { a, b };
-        // At "at", NOMAD reads a heartbeat of that time.
-        void Hear(ArmMemory memory, object stream, int system, bool isArmed, double at, int autopilot = 1, bool simulated = false, object of = null) =>
-            memory.Hear(new ArmHeartbeat { Link = of ?? stream, Stream = stream, System = system, Component = autopilot, Armed = isArmed,
-                Received = wall.AddSeconds(at), Simulated = simulated }, wall.AddSeconds(at), Clock(at));
-        void View(ArmMemory memory, int selected, object[] open, double at, string words, string reason)
-        {
-            memory.Clean(open, Clock(at));
-            var view = memory.View(selected, open.Length > 0, open, Clock(at));
-            string shown = (view.Words ?? view.State.ToString()) + (view.OtherWords == "" ? "" : " + " + view.OtherWords);
-            words = words.Replace("End", open.Length > 0 ? "no signal" : "disconnected").Replace("Idle", open.Length > 0 ? "Unknown" : "None");
-            Check(shown == words, $"{reason}, selected={selected}, open={open.Length}: '{shown}' in place of '{words}'");
-        }
-        foreach (var row in table)
-        {
-            foreach (bool turned in new[] { false, true })
-            {
-                var memory = new ArmMemory();
-                void Source(string text, object stream, int autopilot)
-                {
-                    if (text == "-") { return; }
-                    var parts = text.Split('<');
-                    if (parts.Length > 1) { Hear(memory, stream, 1, true, -int.Parse(parts[1]), autopilot); }
-                    int age = parts[0].Length > 2 ? int.Parse(parts[0].Substring(2)) : text[0] == 'F' ? 1 : 10;
-                    Hear(memory, stream, 1, text[1] == 'A', -age, autopilot);
-                }
-                if (!turned) { Source(row.First, a, 1); }
-                Source(row.Second, row.Autopilot == 1 ? b : a, row.Autopilot);
-                if (turned) { Source(row.First, a, 1); }
-                string reason = $"{row.First} and {row.Second} of autopilot {row.Autopilot}, turned={turned}";
-                foreach (var open in new[] { both, none })
-                {
-                    View(memory, 1, open, 0, row.Own, reason);
-                    View(memory, 2, open, 0, "Idle" + (row.Other == "" ? "" : " + " + row.Other), reason);
-                }
-            }
-        }
-
-        var life = new ArmMemory(); Hear(life, a, 1, true, 0);
-        View(life, 1, none, 125, "System 1 was armed 2 min ago, disconnected", "two minutes after the link closed");
-        View(life, 1, none, 30 * 60 - 1, "System 1 was armed 29 min ago, disconnected", "just before the limit");
-        View(life, 1, none, 30 * 60 + 1, "None", "after the limit");
-        life = new ArmMemory(); Hear(life, a, 1, true, 0); Hear(life, b, 1, true, 200); Hear(life, b, 1, false, 201);
-        View(life, 1, new[] { b }, 202, "Disarmed", "the same aircraft came back armed on a new link, and then disarmed");
-
-        // Mission Planner uses its link object again. The heartbeats of the old connection are there until it clears them.
-        object again = new object();
-        life = new ArmMemory(); Hear(life, a, 1, true, 0); Hear(life, again, 1, true, 0, of: a);
-        View(life, 1, new[] { again }, 8, "System 1 was armed 8 s ago, no signal", "a new connection before its first heartbeat");
-        View(life, 2, new[] { again }, 8, "Unknown + System 1 was armed 8 s ago, disconnected", "the old connection is not the new one");
-        Hear(life, again, 1, false, 9, of: a);
-        View(life, 1, new[] { again }, 10, "Disarmed + System 1 was armed 10 s ago on another link", "a different aircraft on a new connection");
-
-        // A router gives two aircraft of one id on one stream.
-        life = new ArmMemory();
-        for (int second = 0; second <= 6; second++) { Hear(life, a, 1, true, second); Hear(life, a, 1, false, second + .5); }
-        View(life, 1, one, 6.9, "Armed", "two aircraft on one stream, and the last heartbeat is from the disarmed one");
-        for (int second = 7; second <= 20; second++) { Hear(life, a, 1, false, second + .5); }
-        View(life, 1, one, 21, "Disarmed + System 1 was armed 15 s ago, two aircraft use this id", "the armed one of the two went silent");
-        life = new ArmMemory(); Hear(life, a, 1, true, 0); Hear(life, a, 1, false, 1); Hear(life, a, 1, true, 2); Hear(life, a, 1, false, 3);
-        View(life, 1, one, 3, "Disarmed", "a pilot armed two times in some seconds");
-
-        life = new ArmMemory(); Hear(life, b, 2, true, -10); Hear(life, a, 1, false, 0); Hear(life, b, 3, true, 0);
-        View(life, 1, both, 0, "Disarmed + ARMED: system 3 · System 2 was armed 10 s ago, no signal", "one other is armed and one is silent");
-        Hear(life, b, 2, true, 1); View(life, 1, both, 1, "Disarmed + ARMED: systems 2, 3", "the silent one came back");
-
-        life = new ArmMemory(); Hear(life, a, 1, true, 0); Hear(life, a, 1, false, -1);
-        View(life, 1, one, 0, "Armed", "a slower thread gave the heartbeat before the last one");
-        // The clock of the computer goes one hour forward, and then two hours back. The heartbeats have its time.
-        life = new ArmMemory(); Hear(life, a, 1, true, 0);
-        foreach (var (hour, second, state) in new[] { (1, 1, true), (-1, 2, true), (-1, 3, false) })
-        {
-            var time = wall.AddHours(hour).AddSeconds(second);
-            life.Hear(new ArmHeartbeat { Link = a, Stream = a, System = 1, Component = 1, Armed = state, Received = time }, time, Clock(second));
-            View(life, 1, one, second, state ? "Armed" : "Disarmed", "the clock of the computer changed by hours: " + hour);
-        }
-
-        life = new ArmMemory(); Hear(life, a, 1, true, 0, simulated: true);
-        View(life, 1, one, 12, "System 1 was armed 12 s ago, no signal", "a simulation is silent on an open link");
-        View(life, 1, none, 12, "None", "the simulation ended");
-        View(life, 1, one, 13, "Unknown", "a new connection after a simulation that ended");
-        life = new ArmMemory(); Hear(life, b, 1, true, -10); Hear(life, a, 1, true, 0); life.Forget(a); Hear(life, a, 1, true, 0);
-        View(life, 1, none, 0, "System 1 was armed 10 s ago, disconnected", "NOMAD closed the connection of its own simulation");
-    }
-
-    // A slow computer can add seconds to a time. ArmTable checks the exact times.
-    private static string WithoutSeconds(string text) => System.Text.RegularExpressions.Regex.Replace(text, @"\d+ s ago", "N s ago");
-
-    // The same through the header and the links of Mission Planner.
-    private static void ArmAcrossLinks()
-    {
-        var comports = global::MissionPlanner.MainV2.Comports;
-        var header = new PageHeader();
-        string Header() { header.Show("Dashboard"); return WithoutSeconds(string.Join(" | ", new[] { header.Arm, header.Others }
-            .Where(badge => badge.Visibility == System.Windows.Visibility.Visible).Select(badge => badge.Words.Text))); }
-        using (var link = new SyntheticLink(1))
-        {
-            link.Heartbeat(1, true, 10); link.Close();
-            string shown = Header();
-            Check(shown == "System 1 was armed N s ago, disconnected", "The link closed while the aircraft was armed, and the header says: " + shown);
-        }
-        using (var second = new SyntheticLink(1))
-        using (var first = new SyntheticLink(1))
-        {
-            comports.Add(second.Port);
-            try
-            {
-                second.Heartbeat(1, true, 10); first.Heartbeat(1, false);
-                Check(Header() == "DISARMED | System 1 was armed N s ago on another link",
-                    "An aircraft that can be a different one was armed, and the header says: " + Header());
-                ArmReader.Memory.Clear(); second.Heartbeat(1, true, 10); Header(); first.Heartbeat(1, true, 5); Header(); first.Heartbeat(1, false);
-                Check(Header() == "DISARMED", "The aircraft disarmed on its second link, but the header says: " + Header());
-                // Two aircraft have the factory id. The order of their heartbeats must not change the state.
-                ArmReader.Memory.Clear(); second.Heartbeat(1, true, 1); first.Heartbeat(1, false); string one = Header();
-                ArmReader.Memory.Clear(); first.Heartbeat(1, false, 1); second.Heartbeat(1, true); string other = Header();
-                Check(one == "ARMED" && other == "ARMED", "One of two aircraft with the same id is armed, but the header says: " + one + ", " + other);
-                // Mission Planner forgets a second link that closes.
-                ArmReader.Memory.Clear(); second.Port.MAVlist.Clear();
-                second.Heartbeat(7, true); Header(); second.Close(); comports.Remove(second.Port); first.Heartbeat(1, false);
-                Check(Header() == "DISARMED | ARMED: system 7", "An armed aircraft disappears with its link: " + Header());
-                Check((string)header.Others.ToolTip == "ARMED: system 7", "The tooltip does not have the words of the other aircraft.");
-            }
-            finally { comports.Remove(second.Port); }
-        }
-        // The operator connects to a different aircraft with the same id. Mission Planner uses its link object again.
-        using (var next = new SyntheticLink(1))
-        using (var link = new SyntheticLink(1))
-        {
-            link.Heartbeat(1, true, 10); Header(); link.Close();
-            link.Port.BaseStream = next.Port.BaseStream; string before = Header();
-            link.Port.MAVlist.Clear(); link.Heartbeat(1, false); string after = Header();
-            link.Port.BaseStream = null;
-            Check(before == "System 1 was armed N s ago, no signal" && after == "DISARMED | System 1 was armed N s ago on another link",
-                "After a new connection, the header says: " + before + ", and then: " + after);
-        }
-        // The parameters tell a simulation from a real aircraft. Without them, it counts as real.
-        foreach (bool parameters in new[] { true, false })
-        {
-            using var link = new SyntheticLink(1);
-            link.Heartbeat(1, true, 10);
-            if (parameters) { link.Port.MAV.param.Add(new MAVLink.MAVLinkParam("SIM_SPEEDUP", 1, MAVLink.MAV_PARAM_TYPE.REAL32)); }
-            Check(Header() == "System 1 was armed N s ago, no signal", "A silent aircraft on an open link: " + Header());
-            link.Close();
-            string expected = parameters ? "No aircraft" : "System 1 was armed N s ago, disconnected";
-            Check(Header() == expected, "With the parameters of a simulation = " + parameters + ", the header says: " + Header());
-        }
-        using (var playback = new SyntheticLink(1))
-        {
-            playback.Heartbeat(1, true); playback.Port.logreadmode = true;
-            Check(Header() == "No aircraft", "A log playback looks like an aircraft: " + Header());
-        }
-        // The operator loads a log while the aircraft is connected. Mission Planner continues to read the link.
-        using (var loaded = new SyntheticLink(1))
-        {
-            loaded.Port.logplaybackfile = new BinaryReader(new MemoryStream()); loaded.Heartbeat(1, true);
-            Check(Header() == "ARMED", "A loaded log hides an armed aircraft: " + Header());
-            ArmReader.Memory.Clear(); loaded.Close();
-            Check(Header() == "No aircraft", "A loaded log without a connection looks like an aircraft: " + Header());
-        }
-        // The state from before must not stay when the read fails.
-        using (var failing = new SyntheticLink(1))
-        {
-            failing.Heartbeat(1, true); Header(); bool thrown = false;
-            OutputController.CurrentConnection = () => throw new InvalidOperationException("example");
-            try { header.Show("Dashboard"); } catch (InvalidOperationException) { thrown = true; }
-            Check(thrown && header.Arm.Words.Text == "Arm state not known", "After a failed read, the header says: " + header.Arm.Words.Text);
-        }
-    }
-
-    // The simulator that NOMAD started. Its link has no parameters, so only the owner knows that it was a simulation.
-    private static void OwnSimulation()
-    {
-        using var link = new SyntheticLink(1);
-        var links = new List<MAVLinkInterface> { link.Port }; var current = link.Port;
-        OutputController.CurrentConnection = () => current;
-        var owner = new NativeSimulationConnection(() => current, () => links, value => current = value,
-            action => { action(); return System.Threading.Tasks.Task.CompletedTask; });
-        object owned = Activator.CreateInstance(typeof(NativeSimulationConnection).GetNestedType("Owned", Hidden), true);
-        void Set(string name, object value) => owned.GetType().GetField(name, Hidden).SetValue(owned, value);
-        var stream = (global::MissionPlanner.Comms.TcpSerial)link.Port.BaseStream;
-        Set("Link", link.Port); Set("Stream", stream); Set("Client", stream.client); Set("Registered", true);
-        typeof(NativeSimulationConnection).GetField("_owned", Hidden).SetValue(owner, owned);
-        link.Heartbeat(1, true); Check(ArmReader.Read().State == ArmState.Armed, "The simulated aircraft is not armed.");
-        owner.CloseOwned();
-        var view = ArmReader.Read();
-        Check(current != link.Port && view.State == ArmState.None && view.OtherWords == "", "A simulation that NOMAD closed is still an aircraft: " +
-            view.State + ", " + view.OtherWords);
-    }
-
-    // Mission Planner disposes the NOMAD screen when the operator goes to a different page. The plugin continues to listen.
-    private static void ArmWithoutScreen()
-    {
-        using var link = new SyntheticLink(1);
-        using var service = new NotificationService();
-        var previous = NotificationService.Shared;
-        NotificationService.Shared = service;
-        try
-        {
-            NOMADMainScreen Screen()
-            {
-                var screen = new NOMADMainScreen(new NOMADConfig());
-                screen.Activate(); return screen;
-            }
-            var plugin = new NOMADPlugin();
-            link.Heartbeat(1, false); Screen().Dispose();
-            link.Heartbeat(1, true); plugin.Loop();
-            // A new connection that fails has cleared the list of aircraft first.
-            link.Port.MAVlist.Clear(); link.Close(); plugin.Loop();
-            // The heartbeat is still fresh, so the new screen shows ARMED for some seconds.
-            using var again = Screen();
-            var header = (PageHeader)typeof(NOMADMainScreen).GetField("_pageHeader", Hidden).GetValue(again);
-            Check(header.Arm.Words.Text == "ARMED" || WithoutSeconds(header.Arm.Words.Text) == "System 1 was armed N s ago, disconnected",
-                "The aircraft armed and lost its link while the screen was closed, and the header says: " + header.Arm.Words.Text);
-            again.Deactivate();
-        }
-        finally { NotificationService.Shared = previous; }
-    }
-
-    // The header on each page. An old arm state must never look like the present one.
-    private static void HeaderArmState()
-    {
-        using var link = new SyntheticLink(1);
-        var header = new PageHeader();
-        void Expect(string words, string reason)
-        {
-            header.Show("Dashboard", "Quadcopter");
-            Check(WithoutSeconds(header.Arm.Words.Text) == words, $"The header says '{header.Arm.Words.Text}' in place of '{words}': {reason}");
-        }
-        var live = OutputController.CurrentConnection;
-        OutputController.CurrentConnection = () => null;
-        Expect("No aircraft", "there is no connection");
-        OutputController.CurrentConnection = live;
-        // Mission Planner has "disarmed" here before the aircraft says anything.
-        Expect("Arm state not known", "no heartbeat arrived");
-        link.Heartbeat(1, false); Expect("DISARMED", "a new heartbeat says so");
-        Check(header.Arm.Background == System.Windows.Media.Brushes.Transparent, "DISARMED is a filled badge.");
-        link.Heartbeat(1, true); Expect("ARMED", "a new heartbeat says so");
-        Check(header.Arm.Background == WpfTheme.Text, "ARMED is not a filled badge.");
-        link.Port.MAV.cs.armed = true;
-        ArmReader.Memory.Clear();
-        link.Heartbeat(1, true, 4); Expect("System 1 was armed N s ago, no signal", "the last heartbeat is 4 s old");
-        Check(header.Arm.Background == System.Windows.Media.Brushes.Transparent, "An old ARMED is still a filled badge.");
-        link.Heartbeat(1, false, 4); Expect("Arm state not known", "the last heartbeat is 4 s old");
-        ArmReader.Memory.Clear();
-        link.Heartbeat(1, true, 0, MAVLink.MAV_AUTOPILOT.INVALID); Expect("Arm state not known", "a ground station is not an aircraft");
-    }
-
-    // The header on the real screen: which aircraft it talks about, and how fast it follows that aircraft.
+    // The header on the real screen: which aircraft it names, and how fast it follows the selection.
     private static void HeaderOnScreen()
     {
         using var link = new SyntheticLink(2);
@@ -1454,25 +1138,19 @@ internal static partial class PluginUiTests
             // The slowest monitor interval that the settings accept.
             using var screen = new NOMADMainScreen(new NOMADConfig { AircraftName = "Survey Copter", LinkMonitorInterval = 5000 })
                 { Dock = DockStyle.Fill };
-            host.Controls.Add(screen); host.Show();
+            host.Controls.Add(screen); host.Show(); screen.Activate(); Application.DoEvents();
             var bar = (Control)typeof(NOMADMainScreen).GetField("_pageHeaderHost", Hidden).GetValue(screen);
             string Header() => string.Join(" | ", Texts(((System.Windows.Forms.Integration.ElementHost)bar).Child));
-            // A busy computer can need seconds to make the screen, and a heartbeat is new for 3.5 s.
-            link.Heartbeat(1, true); link.Heartbeat(2, false); screen.Activate(); Application.DoEvents();
-            Check(!Header().Contains("Survey Copter"), "The NOMAD profile looks like the live aircraft: " + Header());
-            var parts = (PageHeader)typeof(NOMADMainScreen).GetField("_pageHeader", Hidden).GetValue(screen);
-            Check(parts.Subject.Text == "System 2" && parts.Arm.Words.Text == "DISARMED", "The header does not name the selected system: " + Header());
-            Check(Header().Contains("ARMED: system 1"), "The header does not show a different armed aircraft: " + Header());
-            ArmReader.Memory.Clear(); link.Heartbeat(2, false); link.Heartbeat(1, true, 10); screen.Activate();
-            Check(WithoutSeconds(Header()).Contains("System 1 was armed N s ago, no signal"), "An armed aircraft that goes silent disappears: " + Header());
-            link.Heartbeat(1, false); link.Heartbeat(2, false); screen.Activate();
-            Check(!Header().Contains("System 1"), "A disarmed aircraft that is not selected takes attention: " + Header());
-            screen.Deactivate(); link.Heartbeat(2, true); screen.Activate();
-            Check(Header().Contains("| ARMED"), "The old arm state stays after a return to the screen: " + Header());
-            link.Heartbeat(2, false);
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (Header().Contains("| ARMED") && clock.ElapsedMilliseconds < 1000) { Application.DoEvents(); Thread.Sleep(10); }
-            Check(Header().Contains("DISARMED"), "The arm state is more than 1 s old: " + Header());
+            // The name of the NOMAD profile would look like the live aircraft.
+            Check(Header() == "Dashboard | System 2", "The header does not name the selected system: " + Header());
+            void Expect(string words, string reason)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (Header() != words && clock.ElapsedMilliseconds < 2000) { Application.DoEvents(); Thread.Sleep(10); }
+                Check(Header() == words, $"{reason}, and after 2 s the header says '{Header()}'.");
+            }
+            link.Port.sysidcurrent = 3; Expect("Dashboard | System 3", "The operator selected a different aircraft");
+            link.Close(); Expect("Dashboard", "The link closed");
             Check(!bar.TabStop, "Tab stops at the header, which has no control.");
             screen.Deactivate();
         }

@@ -76,7 +76,7 @@ namespace NOMAD.MissionPlanner
 
         // Update timer
         private System.Windows.Forms.Timer _updateTimer;
-        // An arm state must be new. The interval of the other timer is a setting, and it can be 5 s.
+        // The operator can select a different aircraft. The interval of the other timer is a setting, and it can be 5 s.
         private readonly System.Windows.Forms.Timer _headerTimer = new System.Windows.Forms.Timer { Interval = 500 };
 
         // Static configuration (set by the plugin before this screen is shown)
@@ -265,7 +265,7 @@ namespace NOMAD.MissionPlanner
             ShowPageHeader();
         }
 
-        // Mission Planner can change its list of links during the read. That must not stop a change of the page.
+        // Mission Planner can close the link during the read. That must not stop a change of the page.
         private void ShowPageHeader() => Guard.Try("Page header", () => _pageHeader.Show(_pageTitle), Guard.Notify);
 
         // ============================================================

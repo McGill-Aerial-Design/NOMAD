@@ -101,9 +101,8 @@ namespace NOMAD.MissionPlanner
                 _lblFlightMode.Foreground = WpfTheme.Error;
                 return;
             }
-            // Only the header shows the arm state. This card is slower, so the two could disagree.
-            _lblFlightMode.Text = cs.mode ?? "UNKNOWN";
-            _lblFlightMode.Foreground = WpfTheme.Text;
+            _lblFlightMode.Text = cs.armed ? $"{cs.mode} · ARMED" : (cs.mode ?? "UNKNOWN");
+            _lblFlightMode.Foreground = cs.armed ? WpfTheme.Warning : WpfTheme.Text;
         }
 
         private void UpdateGpsCard(CurrentState cs)

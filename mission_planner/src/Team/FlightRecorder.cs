@@ -12,7 +12,7 @@ namespace NOMAD.MissionPlanner
 {
     internal struct FlightSample
     {
-        internal const double FreshSeconds = 3.5;
+        private const double FreshSeconds = 3.5;
         internal DateTimeOffset Now;
         // LinkOpen is for all connections of Mission Planner. Connected is for the connection of this aircraft.
         internal bool LinkOpen, Connected, Simulated;
@@ -58,20 +58,17 @@ namespace NOMAD.MissionPlanner
             !connection.logreadmode;
 
         // Only a simulated ArduPilot has it.
-        internal static bool IsSimulated(MAVState mav) => mav.param.ContainsKey("SIM_SPEEDUP");
+        private static bool IsSimulated(MAVState mav) => mav.param.ContainsKey("SIM_SPEEDUP");
 
-        private static bool? IsArmed(MAVState mav) => LastHeartbeat(mav) is var (armed, received) &&
-            Math.Abs((DateTime.UtcNow - received).TotalSeconds) <= FreshSeconds ? armed : (bool?)null;
-
-        // The arm state in the last heartbeat, and when it came. Null when there is none.
-        internal static (bool Armed, DateTime Received)? LastHeartbeat(MAVState mav)
+        private static bool? IsArmed(MAVState mav)
         {
             var packet = mav.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT);
-            if (packet == null) { return null; }
+            if (packet == null || Math.Abs((DateTime.UtcNow - packet.rxtime).TotalSeconds) > FreshSeconds)
+            { return null; }
             var heartbeat = packet.ToStructure<MAVLink.mavlink_heartbeat_t>();
             // Ground stations and cameras are not aircraft, and some of them set the armed bit.
             if (heartbeat.autopilot == (byte)MAVLink.MAV_AUTOPILOT.INVALID) { return null; }
-            return ((heartbeat.base_mode & (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0, packet.rxtime);
+            return (heartbeat.base_mode & (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0;
         }
 
         // Mission Planner keeps only the stream. The name of the newest file is not safe: two

@@ -191,8 +191,7 @@ namespace NOMAD.MissionPlanner
             if (_waitingForRelease) { summary = "Release both Shift keys to review."; }
             else if (_busy) { summary = "Checking support…"; }
             else if (_controller?.Observed == true) { summary = "Observed · reboot required"; }
-            // Only the header shows the arm state. A second aircraft with the same id can be armed.
-            else if (_controller?.Supported == true && !_controller.Armed) { summary = "Supported · only while armed"; }
+            else if (_controller?.Supported == true && !_controller.Armed) { summary = "Supported · disarmed"; }
             else if (_controller?.CanRequest == true) { summary = "Hover · press/release both Shifts to review"; }
             _status.Text = summary;
             ToolTip = detail;

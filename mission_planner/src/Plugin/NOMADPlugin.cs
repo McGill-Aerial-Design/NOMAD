@@ -204,8 +204,6 @@ namespace NOMAD.MissionPlanner
         {
             OutputController.RefreshConnection();
             _termination?.UpdateBinding();
-            // Mission Planner can change its list of links during the read. The next loop reads it again.
-            Guard.Try("Arm state", ArmReader.Refresh, Guard.LogOnly);
             var flights = _flights;
             flights?.Update(FlightSample.Read(MainV2.Comports.ToArray(), MainV2.comPort, flights.Recorded), _config);
             return true;
