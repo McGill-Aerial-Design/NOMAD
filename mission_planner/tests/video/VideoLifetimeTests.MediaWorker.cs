@@ -390,6 +390,63 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // One slow tracking call (it waits for a page of a stopped disk, or it hangs) reaches the limit of the worker. A
+    // worker that does not run at all reaches the control limit of NOMAD. Each stop must name its own limit, also
+    // when no video is open: a tracker alone then gets the exception, and only the log can tell why.
+    private static void MediaWorkerStopNamesItsLimit()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-limit-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+        try
+        {
+            MediaWorkerHost.RequestStart(); MediaWorkerHost.LastFailure = null;
+            using (var image = new Bitmap(64, 48))
+            using (var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Area, false))
+            {
+                var worker = CurrentMediaWorker();
+                tracker.Initialize(image, new RectangleF(14, 8, 16, 16), CancellationToken.None);
+                Exception failure = null;
+                try { tracker.Update(image, CancellationToken.None); }
+                catch (MediaWorkerException error) { failure = error; }
+                Check(failure != null && worker.WaitForExit(2000), "A held tracking call did not stop the worker");
+                CheckWorkerStopLog("a video, depth, detection or tracking call took longer than its time limit",
+                    "held track:");
+            }
+            MediaWorkerHost.RequestStart(); MediaWorkerHost.LastFailure = null;
+            using (var detector = new MediaWorkerDetector("fixture:ok", CancellationToken.None))
+            {
+                var worker = CurrentMediaWorker();
+                WaitMedia(() => GetField<string>(worker, "_lastPing").Contains("detector:idle"), "a ping of the detector");
+                Check(NtSuspendProcess(worker.Process.Handle) == 0, "The worker was not suspended");
+                WaitMedia(() => worker.IsFailed, "the end of a suspended worker", 10000);
+                Check(worker.WaitForExit(2000), "NOMAD did not stop the suspended worker");
+                CheckWorkerStopLog("it did not answer a control request within 2 s, so NOMAD stopped it", "detector:idle");
+            }
+        }
+        finally
+        {
+            try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "limit fixture worker exit"); }
+            finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
+    private static void CheckWorkerStopLog(string reason, string state)
+    {
+        Check(MediaWorkerHost.LastFailure == reason, "The worker stop has no true reason: " +
+            (MediaWorkerHost.LastFailure ?? "none") + "; expected: " + reason);
+        Check(Log.Flush(5000), "The worker stop was not logged in 5 s");
+        string path = (string)typeof(Log).GetField("_logPath", System.Reflection.BindingFlags.Static |
+            System.Reflection.BindingFlags.NonPublic).GetValue(null);
+        string last = File.ReadAllLines(path).Last(line => line.Contains("Media worker stopped: "));
+        Check(last.Contains(reason + ". Last state: ") && last.Contains(state), "The log does not explain the stop: " + last);
+    }
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtSuspendProcess(IntPtr process);
+
     private static void MediaWorkerIsolation()
     {
         VideoTrackingSample lastTracking = null;

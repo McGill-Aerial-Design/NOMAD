@@ -248,18 +248,18 @@ namespace NOMAD.MissionPlanner
             }
             internal bool WaitForExit(int milliseconds) => _exited.Wait(milliseconds);
 
-            // The worker's own watchdog exit codes (media_worker Program.Watch), or NOMAD's 2 s call deadline.
-            private string StopReason()
+            // The worker's own watchdog exit codes (media_worker Program.Watch), or the limit that NOMAD saw.
+            private string StopReason(string limit)
             {
                 try
                 {
                     // A broken pipe can arrive just before the exit: give the process a moment to report its code.
-                    if (!Process.WaitForExit(200)) { return "it did not answer within 2 s, so NOMAD stopped it"; }
+                    if (!Process.WaitForExit(200)) { return limit + ", so NOMAD stopped it"; }
                     switch (Process.ExitCode)
                     {
                         case 71: return "it lost its Mission Planner process";
                         case 72: return "a cancel took longer than 2 s";
-                        case 73: return "a depth, detection or tracking call took longer than its time budget";
+                        case 73: return "a video, depth, detection or tracking call took longer than its time limit";
                         default: return "it exited with code " + Process.ExitCode;
                     }
                 }
@@ -275,11 +275,11 @@ namespace NOMAD.MissionPlanner
                     long now = Stopwatch.GetTimestamp();
                     if (started != 0 && (now - started) / (double)Stopwatch.Frequency > 2 &&
                         Interlocked.Read(ref ControlStarted) == started)
-                    { Fail(); }
+                    { Fail("it did not answer a control request within 2 s"); }
                     foreach (var hello in Handshakes)
                     {
                         if ((now - hello.Value) / (double)Stopwatch.Frequency > 2 && Handshakes.TryRemove(hello.Key, out _))
-                        { Fail(); hello.Key.CloseTransport(); }
+                        { Fail("it did not answer a new connection within 2 s"); hello.Key.CloseTransport(); }
                     }
                 }
             }
@@ -301,10 +301,11 @@ namespace NOMAD.MissionPlanner
                         Thread.Sleep(250);
                     }
                 }
-                catch { if (Volatile.Read(ref _shutdown) == 0) { Fail(); } }
+                catch { if (Volatile.Read(ref _shutdown) == 0) { Fail("its control channel failed"); } }
             }
 
-            internal void Fail()
+            // The limit is what this caller saw. A worker that ends by itself gives its exit code in place of it.
+            internal void Fail(string limit)
             {
                 if (Interlocked.CompareExchange(ref _failed, 1, 0) != 0)
                 {
@@ -312,13 +313,16 @@ namespace NOMAD.MissionPlanner
                     return;
                 }
                 Action handlers = null;
+                bool unexpected = false;
                 lock (Lifecycle)
                 {
                     if (Volatile.Read(ref _shutdown) == 0 && Volatile.Read(ref _failed) == 1)
-                    { Interlocked.Increment(ref _failures); handlers = Failed; }
+                    { unexpected = true; Interlocked.Increment(ref _failures); handlers = Failed; }
                 }
-                if (handlers != null) {
-                    LastFailure = StopReason();
+                // Also with no open video: a tracker or a model check can use the worker alone.
+                if (unexpected)
+                {
+                    LastFailure = StopReason(limit);
                     Log.Error("Media worker stopped: " + LastFailure + ". Last state: " + _lastPing);
                 }
                 if (handlers != null)
@@ -474,7 +478,11 @@ namespace NOMAD.MissionPlanner
                 }
                 finally { owner.Handshakes.TryRemove(this, out _); }
             }
-            catch (TimeoutException) { CloseTransport(); owner.Fail(); throw new MediaWorkerException(); }
+            catch (TimeoutException)
+            {
+                CloseTransport(); owner.Fail("it did not accept a connection within 2 s");
+                throw new MediaWorkerException();
+            }
             catch { CloseTransport(); throw; }
         }
 
@@ -490,7 +498,8 @@ namespace NOMAD.MissionPlanner
                     try
                     {
                         if (_control) { Interlocked.Exchange(ref _owner.ControlStarted, Stopwatch.GetTimestamp()); }
-                        using (var deadline = new Timer(_ => _owner.Fail(), null, 2000, Timeout.Infinite))
+                        using (var deadline = new Timer(_ => _owner.Fail("it did not read a request within 2 s"), null,
+                            2000, Timeout.Infinite))
                         { MediaWire.Write(_pipe, request); deadline.Change(Timeout.Infinite, Timeout.Infinite); }
                         var reply = MediaWire.Read(_pipe);
                         if (reply.Request != request.Request || reply.Epoch != _owner.Epoch ||
@@ -505,7 +514,7 @@ namespace NOMAD.MissionPlanner
                     catch (IOException)
                     {
                         token.ThrowIfCancellationRequested();
-                        if (Volatile.Read(ref _disposed) == 0) { _owner.Fail(); }
+                        if (Volatile.Read(ref _disposed) == 0) { _owner.Fail("its connection ended"); }
                         throw new MediaWorkerException();
                     }
                     catch (ObjectDisposedException)
@@ -542,7 +551,11 @@ namespace NOMAD.MissionPlanner
                 return Call(message, token);
             }
             catch (IOException)
-            { token.ThrowIfCancellationRequested(); if (!_owner.IsFailed) { _owner.Fail(); } throw new MediaWorkerException(); }
+            {
+                token.ThrowIfCancellationRequested();
+                if (!_owner.IsFailed) { _owner.Fail("NOMAD could not give it a frame"); }
+                throw new MediaWorkerException();
+            }
         }
 
         internal System.Drawing.Bitmap ReadFrame(CancellationToken token, out long ticks, out DateTime utc)
@@ -553,7 +566,8 @@ namespace NOMAD.MissionPlanner
             if (reply.NeedBuffer)
             { request = new MediaMessage { Operation = "fetch" }; Buffer(request, reply.Width, reply.Height); reply = Call(request, token); }
             if (reply.NeedBuffer || reply.Ticks <= 0 || reply.Ticks > Stopwatch.GetTimestamp() || reply.UtcTicks < 0 ||
-                reply.UtcTicks > DateTime.MaxValue.Ticks) { _owner.Fail(); throw new MediaWorkerException(); }
+                reply.UtcTicks > DateTime.MaxValue.Ticks)
+            { _owner.Fail("it sent a frame with invalid data"); throw new MediaWorkerException(); }
             reply.Mapping = _mapping; reply.Capacity = _capacity;
             var result = MediaPixels.Read(reply, Prefix); ticks = reply.Ticks; utc = new DateTime(reply.UtcTicks, DateTimeKind.Utc);
             return result;
@@ -575,7 +589,7 @@ namespace NOMAD.MissionPlanner
                 catch (IOException) { break; }
                 Thread.Sleep(20);
             }
-            if (!_owner.IsFailed) { _owner.Fail(); }
+            if (!_owner.IsFailed) { _owner.Fail("it did not end a closed resource within 2.5 s"); }
             if (!_owner.WaitForExit(2000)) { throw new IOException("Media cleanup did not complete."); }
         }
 

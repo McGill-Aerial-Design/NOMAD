@@ -210,6 +210,7 @@ process exit and closes its process handle. Startup and control/handshake
 deadlines do not require an available parent thread-pool worker. The video gate
 exhausts a two-thread pool during startup and a stalled resource handshake,
 then checks the existing one-recovery path and final handle retirement.
+When a worker stops, `nomad.log` names the limit or the exit code, and the last operation of each resource.
 The worker exits when the Mission Planner process ends, not when Mission Planner stops answering.
 Windows can suspend Mission Planner for seconds while it writes a crash report. The video gate suspends
 the test host for 3 s and checks that the worker still answers.
