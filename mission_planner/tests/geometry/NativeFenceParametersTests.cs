@@ -461,8 +461,10 @@ internal static partial class NativeFenceParametersTests
         internal void Finish(Task task, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
         {
             var clock = Stopwatch.StartNew();
-            while (!task.IsCompleted && clock.ElapsedMilliseconds < 12000) { Pump(10); }
-            Check(task.IsCompleted, "Native Fence helper exceeded fixture deadline");
+            // Longer than the 30 s limit of a mode scan.
+            while (!task.IsCompleted && clock.ElapsedMilliseconds < 35000) { Pump(10); }
+            Check(task.IsCompleted, $"Native Fence helper exceeded fixture deadline: line={line}, " +
+                $"nativeBusy={Connection.giveComport}, mode requests={ModeRequests}");
             try { task.GetAwaiter().GetResult(); }
             catch (Exception error)
             {
