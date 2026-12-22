@@ -40,7 +40,7 @@ unless shown otherwise.
 | Video | `Media/VideoSession` owns bounded analysis/display lanes; `MediaWorkerHost` owns the child; `SharedVideoCapture` shares each source; views own presentation |
 | Vision | `Vision/IVideoDetector`, `IVisualTracker`, `VisualTrackerFactory`: model and tracker boundaries |
 | Links | `Connectivity/MAVLinkConnectionManager` projects the router in `infra/transport/ground_router/` through `IRouterStatusProvider` |
-| Views | `Views/`, `Panels/`, `UI/WpfUi`, `WpfTheme`, `NOMADTheme`, `NOMADViewBase`, `UiAsync`; `IUpdatableView` is declared in `Plugin/NOMADMainScreen.cs` |
+| Views | `Views/`, `Panels/`, `UI/WpfUi`, `WpfTheme`, `NOMADTheme`, `NOMADViewBase`, `UiAsync`, `Guard`; `IUpdatableView` is declared in `Plugin/NOMADMainScreen.cs` |
 | Simulation | `Simulation/` owns the optional page/session; `scripts/simulation/` supplies development launchers |
 
 Read the owning symbol, callers and closest tests before changing behavior.
@@ -161,7 +161,10 @@ own menu, HUD and fence map remain native host controls. This UI targets Windows
 
 Views refreshed by the main screen implement
 `IUpdatableView`. Use `UiAsync` to observe event-handler errors and marshal synchronous
-updates to an existing UI handle. Unsubscribe events and dispose timers, frames,
+updates to an existing UI handle. `UiAsync` and the `WpfUi.Action` buttons use `Guard`. For a failure, `Guard` writes
+the full error to the log and runs the report that the caller gives. `Guard.Notify` shows the operator the action and the
+cause. The log and the notification each show an equal failure at most one time in 30 s. Canceled work is not a failure.
+Unsubscribe events and dispose timers, frames,
 capture leases and cancellation sources with their owner. Fence cached callbacks
 by the plugin session; hiding a view does not retire a shared owner.
 

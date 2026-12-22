@@ -4,8 +4,8 @@
 // NOMAD UI Async Guard
 // ============================================================
 // WinForms event handlers must be void. These helpers keep UI-thread
-// marshalling observed so exceptions are logged instead of escaping
-// onto the UI context.
+// marshalling observed. Guard writes each exception to the log and shows
+// a notification that names the operation, so the name is operator text.
 //
 //   UiAsync.Run(owner, async () => { ... }, "name") — async fire-and-forget
 //   UiAsync.RunSync(owner, () => { ... }, "name")   — synchronous, does
@@ -13,7 +13,6 @@
 // ============================================================
 
 using System;
-using System.Diagnostics;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -33,42 +32,41 @@ namespace NOMAD.MissionPlanner
         /// </summary>
         public static void RunSync(Control owner, Action action, string operationName)
         {
-            if (owner == null || owner.IsDisposed || owner.Disposing || !owner.IsHandleCreated) return;
-            try
+            if (CannotUpdate(owner)) return;
+            Guard.Try(operationName, () =>
             {
-                if (owner.InvokeRequired)
+                try
                 {
-                    owner.BeginInvoke(new Action(() => RunSync(owner, action, operationName)));
-                    return;
+                    if (owner.InvokeRequired)
+                    {
+                        owner.BeginInvoke(new Action(() => RunSync(owner, action, operationName)));
+                        return;
+                    }
+                    action();
                 }
-                action();
-            }
-            catch (ObjectDisposedException) { }
-            catch (InvalidOperationException ex) when (owner.IsDisposed || !owner.IsHandleCreated)
-            {
-                Debug.WriteLine($"NOMAD UI sync ignored after dispose ({operationName}): {ex.Message}");
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"NOMAD UI sync error ({operationName}): {ex}");
-            }
+                // ObjectDisposedException is an InvalidOperationException.
+                catch (InvalidOperationException error) when (CannotUpdate(owner))
+                {
+                    Log.Info($"{operationName}: the window closed. {error.Message}");
+                }
+            }, Guard.Notify);
         }
 
-        private static async Task RunObservedAsync(Control owner, Func<Task> action, string operationName)
-        {
-            try
+        private static bool CannotUpdate(Control owner) =>
+            owner == null || owner.IsDisposed || owner.Disposing || !owner.IsHandleCreated;
+
+        // A command can fail for its own reason after its window closed, so only a disposed object is expected here.
+        private static Task RunObservedAsync(Control owner, Func<Task> action, string operationName) =>
+            Guard.TryAsync(operationName, async () =>
             {
-                await action().ConfigureAwait(true);
-            }
-            catch (ObjectDisposedException) { }
-            catch (InvalidOperationException ex) when (owner == null || owner.IsDisposed || !owner.IsHandleCreated)
-            {
-                Debug.WriteLine($"NOMAD UI async ignored after dispose ({operationName}): {ex.Message}");
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"NOMAD UI async error ({operationName}): {ex}");
-            }
-        }
+                try
+                {
+                    await action().ConfigureAwait(true);
+                }
+                catch (ObjectDisposedException error) when (owner != null && (owner.IsDisposed || owner.Disposing))
+                {
+                    Log.Info($"{operationName}: the window closed. {error.Message}");
+                }
+            }, Guard.Notify);
     }
 }

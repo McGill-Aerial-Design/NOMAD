@@ -15,7 +15,7 @@ using MissionPlanner.Utilities;
 using Newtonsoft.Json.Linq;
 using NOMAD.MissionPlanner;
 
-internal static class PluginUiTests
+internal static partial class PluginUiTests
 {
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
     [DllImport("user32.dll")]
@@ -82,6 +82,7 @@ internal static class PluginUiTests
         ToastAttachmentLifetime();
         ToastFocus();
         QueuedUiUpdates();
+        ErrorReports(directory);
         FlightDataMenuLifetime();
         SameScreen();
         SameViewNavigation(directory);

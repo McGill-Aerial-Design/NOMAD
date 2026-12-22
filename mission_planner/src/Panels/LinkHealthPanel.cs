@@ -57,12 +57,12 @@ namespace NOMAD.MissionPlanner
             _refresh.Tick += (s, e) => RefreshAll(); _refresh.Start(); RefreshAll();
         }
 
-        private void OnLinkStatusChanged(object sender, LinkStatusChangedEventArgs e) => UiAsync.RunSync(this, RefreshAll, "LinkStatusChanged");
+        private void OnLinkStatusChanged(object sender, LinkStatusChangedEventArgs e) => UiAsync.RunSync(this, RefreshAll, "Link status");
         private void OnFailoverOccurred(object sender, FailoverEventArgs e) => UiAsync.RunSync(this,
-            () => AppendLog(e.Timestamp.ToLocalTime(), $"{e.FromLink} → {e.ToLink}   {e.Reason}"), "FailoverOccurred");
-        private void OnActiveLinkChanged(object sender, string link) => UiAsync.RunSync(this, RefreshAll, "ActiveLinkChanged");
+            () => AppendLog(e.Timestamp.ToLocalTime(), $"{e.FromLink} → {e.ToLink}   {e.Reason}"), "Link failover log");
+        private void OnActiveLinkChanged(object sender, string link) => UiAsync.RunSync(this, RefreshAll, "Link status");
         private void OnLogMessage(object sender, string message) => UiAsync.RunSync(this,
-            () => AppendLog(DateTime.Now, message), "LogMessage");
+            () => AppendLog(DateTime.Now, message), "Link log");
 
         private void RefreshAll()
         {

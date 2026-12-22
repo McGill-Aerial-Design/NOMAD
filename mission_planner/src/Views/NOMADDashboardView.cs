@@ -64,7 +64,7 @@ namespace NOMAD.MissionPlanner
         {
             if (IsDisposed || !IsHandleCreated)
                 return;
-            UiAsync.RunSync(this, UpdateDataCore, "UpdateData");
+            UiAsync.RunSync(this, UpdateDataCore, "Dashboard update");
         }
 
         private void UpdateDataCore()
