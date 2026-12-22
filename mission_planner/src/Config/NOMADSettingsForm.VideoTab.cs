@@ -182,12 +182,14 @@ namespace NOMAD.MissionPlanner
             System.Windows.Automation.AutomationProperties.SetName(_numVisionPitchMin, "Minimum pitch in degrees");
             System.Windows.Automation.AutomationProperties.SetName(_numVisionPitchMax, "Maximum pitch in degrees");
             _cmbVisionPitchSign = Choice(140, "Normal (+1)", "Reverse (-1)");
+            System.Windows.Automation.AutomationProperties.SetName(_cmbVisionPitchSign, "Pitch direction");
             AddRow(tab, "Pitch limits (deg):", _numVisionPitchMin, _numVisionPitchMax, _cmbVisionPitchSign);
             _numVisionYawMin = Number(75, (decimal)GimbalCommand.YAW_MIN_DEG, (decimal)GimbalCommand.YAW_MAX_DEG, -90);
             _numVisionYawMax = Number(75, (decimal)GimbalCommand.YAW_MIN_DEG, (decimal)GimbalCommand.YAW_MAX_DEG, 90);
             System.Windows.Automation.AutomationProperties.SetName(_numVisionYawMin, "Minimum yaw in degrees");
             System.Windows.Automation.AutomationProperties.SetName(_numVisionYawMax, "Maximum yaw in degrees");
             _cmbVisionYawSign = Choice(140, "Normal (+1)", "Reverse (-1)");
+            System.Windows.Automation.AutomationProperties.SetName(_cmbVisionYawSign, "Yaw direction");
             AddRow(tab, "Yaw limits (deg):", _numVisionYawMin, _numVisionYawMax, _cmbVisionYawSign);
             AddRow(tab, "Tracking rate (deg/s):", _numVisionRate = Number(85, 1, 60, 10));
             AddRow(tab, "Default tracking:", _cmbTrackingMode = Choice(140, "Object", "Area"));

@@ -164,22 +164,28 @@ namespace NOMAD.MissionPlanner
                 Size = new Size(TOAST_WIDTH, TOAST_HEIGHT);
                 var root = new System.Windows.Controls.Border
                 {
-                    Background = critical ? System.Windows.Media.Brushes.DarkRed : System.Windows.Media.Brushes.DarkGoldenrod,
+                    Background = WpfTheme.Card,
                     BorderBrush = critical ? WpfTheme.Error : WpfTheme.Warning,
-                    BorderThickness = new System.Windows.Thickness(5, 0, 0, 0),
+                    BorderThickness = new System.Windows.Thickness(5, 1, 1, 1),
                     Padding = new System.Windows.Thickness(9, 6, 8, 4),
                 };
-                var content = new System.Windows.Controls.StackPanel();
-                content.Children.Add(new System.Windows.Controls.TextBlock
+                var content = new System.Windows.Controls.DockPanel();
+                var mark = new StateMark(16) { Level = critical ? StateLevel.Critical : StateLevel.Warning,
+                    Margin = new System.Windows.Thickness(0, 2, NOMADTheme.GAP, 0) };
+                System.Windows.Controls.DockPanel.SetDock(mark, System.Windows.Controls.Dock.Left);
+                content.Children.Add(mark);
+                var words = new System.Windows.Controls.StackPanel();
+                content.Children.Add(words);
+                words.Children.Add(new System.Windows.Controls.TextBlock
                 {
                     Text = $"{(critical ? "CRITICAL" : "WARNING")} — {n.Title}",
                     FontWeight = System.Windows.FontWeights.Bold,
                     Foreground = WpfTheme.Text,
                     TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
                 });
-                content.Children.Add(new System.Windows.Controls.TextBlock
+                words.Children.Add(new System.Windows.Controls.TextBlock
                 {
-                    Text = n.Message ?? "", Foreground = System.Windows.Media.Brushes.Gainsboro,
+                    Text = n.Message ?? "", Foreground = WpfTheme.SecondaryText,
                     TextWrapping = System.Windows.TextWrapping.Wrap,
                     TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
                     MaxHeight = 42,

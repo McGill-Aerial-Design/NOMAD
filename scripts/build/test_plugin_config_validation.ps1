@@ -20,13 +20,8 @@ if (-not (Test-Path -LiteralPath $newtonsoftPath -PathType Leaf)) {
     throw "Mission Planner Newtonsoft.Json dependency not found: $newtonsoftPath"
 }
 
-$dependencyResolver = [ResolveEventHandler] {
-    param($sender, $eventArgs)
-    $name = ([Reflection.AssemblyName]$eventArgs.Name).Name
-    $dependency = Join-Path $missionPlannerDir ($name + '.dll')
-    if (Test-Path -LiteralPath $dependency -PathType Leaf) { return [Reflection.Assembly]::LoadFrom($dependency) }
-    return $null
-}
+. (Join-Path $PSScriptRoot 'windows_build_tools.ps1')
+$dependencyResolver = New-HostAssemblyResolver $missionPlannerDir
 [AppDomain]::CurrentDomain.add_AssemblyResolve($dependencyResolver)
 [Reflection.Assembly]::LoadFrom($newtonsoftPath) | Out-Null
 [Reflection.Assembly]::LoadFrom((Join-Path $missionPlannerDir 'MissionPlanner.exe')) | Out-Null
