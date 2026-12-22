@@ -62,6 +62,7 @@ internal static partial class PayloadTests
         ("activation gets the ACK of the gimbal stream", () => ActivationInDoubt(true)),
         ("axis positions during the gimbal stream", AxisDuringServoStream),
         ("lost position during the gimbal stream", LostPositionLocks),
+        ("sent position until a newer command", SentTargetEnds),
         ("hazardous position during the gimbal stream", HazardousPositionInDoubt),
         ("held axis after a Safe", SafeRetiresAxis),
         ("switch from activate to Safe", () => SwitchToSafe("AxisSwitch3", true)),
@@ -618,6 +619,30 @@ internal static partial class PayloadTests
             (expected?.ToString() ?? "unknown"));
     }
 
+    private static void CheckSent(PayloadController owner, int? expected, string moment)
+    {
+        int? sent = owner.SentPwm("position");
+        Check(sent == expected, "The panel shows as sent after " + moment + ": " + (sent?.ToString() ?? "nothing") + ", not " +
+            (expected?.ToString() ?? "nothing"));
+    }
+
+    // The panel shows a position in doubt until NOMAD knows that it is not the last command of that output.
+    private static void SentTargetEnds()
+    {
+        var fixture = Streaming(Definition("position", "ServoPosition", 9, 1100));
+        Act(fixture.Owner, "position", "position", .5);
+        CheckTarget(fixture.Owner, null, "a position in doubt"); CheckSent(fixture.Owner, 1500, "a position in doubt");
+        Wait(GimbalController.RequestScreenTargetAsync(1, 0, 1));
+        CheckSent(fixture.Owner, 1500, "a gimbal command on other channels");
+        fixture.Connection.sysidcurrent = 12;
+        CheckSent(fixture.Owner, null, "a change of the aircraft");
+        fixture = Streaming(Definition("position", "ServoPosition", 14, 1100));
+        Act(fixture.Owner, "position", "position", .5);
+        CheckSent(fixture.Owner, 1500, "a position on the channel of the gimbal");
+        Wait(GimbalController.RequestScreenTargetAsync(1, 0, 1));
+        CheckSent(fixture.Owner, null, "a gimbal command on the same channel");
+    }
+
     private static void TargetAfterActivationTimeout()
     {
         foreach (bool rejected in new[] { false, true })
@@ -626,6 +651,7 @@ internal static partial class PayloadTests
             fixture.Connection.Send = command => rejected ? Task.FromResult(false) : throw new TimeoutException("Timeout on read");
             Act(fixture.Owner, "position", "position", 1);
             CheckTarget(fixture.Owner, null, rejected ? "a rejected position" : "a position without an answer");
+            CheckSent(fixture.Owner, rejected ? (int?)null : 2000, rejected ? "a rejected position" : "a position without an answer");
             fixture.Connection.Send = command => Task.FromResult(true);
             Act(fixture.Owner, "position", "safe");
             CheckTarget(fixture.Owner, 1100, "an accepted Safe");
@@ -670,6 +696,7 @@ internal static partial class PayloadTests
         // The ACK of the activation comes after the direct Safe. It does not tell which of the two the aircraft did last.
         held.SetResult(true); Wait(activation);
         CheckTarget(fixture.Owner, null, "an activation that ended during a Safe");
+        CheckSent(fixture.Owner, null, "an activation that ended during a Safe");
         connection.giveComport = false; Wait(safe);
         CheckTarget(fixture.Owner, 1100, "an accepted Safe");
     }
@@ -986,13 +1013,14 @@ internal static partial class PayloadTests
                 Check(fixture.Owner.Status("position").Contains("sent, not confirmed") && !fixture.Owner.Status("position").Contains("Safe"),
                     "The status of a position whose ACK is in doubt: " + fixture.Owner.Status("position"));
                 CheckTarget(fixture.Owner, null, "a position whose ACK is in doubt");
+                CheckSent(fixture.Owner, (int)Last(connection, 9).Pwm, "a position whose ACK is in doubt");
             }
         }
         Move();
         var safe = fixture.Owner.ActAsync("position", "safe");
         Position(service, true, .5f); Wait(safe);
         Check(safe.Result.Contains("Safe accepted") && Last(connection, 9).Pwm == 1100, "The Safe did not win: " + safe.Result);
-        CheckTarget(fixture.Owner, 1100, "an accepted Safe");
+        CheckTarget(fixture.Owner, 1100, "an accepted Safe"); CheckSent(fixture.Owner, null, "an accepted Safe");
         int after = Sent();
         Position(service, true, .6f); Position(service, true, .7f);
         Check(Sent() == after, "A held axis moved the payload off an accepted Safe");

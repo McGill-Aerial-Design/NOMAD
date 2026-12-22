@@ -21,6 +21,9 @@ namespace NOMAD.MissionPlanner
             internal bool LastActivationBusy;
             // The last PWM that NOMAD wrote and whose outcome is not in doubt. Null when that is not known.
             internal int? TargetPwm;
+            // The last PWM that NOMAD wrote, if it is not confirmed.
+            internal int? SentPwm;
+            internal long OutcomeTicks;
             internal string Status = "";
             // Safe requests until now. An axis compares it to see that a Safe retired it.
             internal int Safes;
@@ -93,6 +96,17 @@ namespace NOMAD.MissionPlanner
         }
         internal int? TargetPwm(string id)
         { lock (_gate) { return _states.TryGetValue(id, out var state) ? state.TargetPwm : null; } }
+        // Null after a Safe, a gimbal command on the same channel, or a change of the aircraft or link. NOMAD does not see
+        // the commands of other sources.
+        internal int? SentPwm(string id)
+        {
+            long generation = OutputController.Generation;
+            lock (_gate)
+            {
+                return _states.TryGetValue(id, out var state) && state.SentPwm.HasValue && _generation == generation &&
+                    !OutputController.GimbalWroteSince(Find(id).Channel, state.OutcomeTicks) ? state.SentPwm : null;
+            }
+        }
         // Without a lock, because an input check can call this while the output is locked.
         internal int Safes(string id) => _states.TryGetValue(id, out var state) ? Volatile.Read(ref state.Safes) : 0;
         // The status tells the operator why an axis does nothing after a Safe or a lost input.
@@ -133,7 +147,7 @@ namespace NOMAD.MissionPlanner
             if (_generation == generation) { return; }
             _generation = generation;
             ResetInput();
-            foreach (var state in _states.Values) { state.Known = false; state.TargetPwm = null; }
+            foreach (var state in _states.Values) { state.Known = false; state.TargetPwm = state.SentPwm = null; }
         }
 
         internal Task<string> ActAsync(string id, string operation, double? value = null,
@@ -260,6 +274,7 @@ namespace NOMAD.MissionPlanner
         {
             bool attempted = false;
             bool repeatAttempted = false;
+            int? written = null;
             bool StillCurrent() => !_retired && !_stopRequested && target.IsCurrent && current?.Invoke() != false;
             try
             {
@@ -290,6 +305,7 @@ namespace NOMAD.MissionPlanner
                 if (!StillCurrent()) { return await SetStatus(definition.Id, "Input retired; no activation sent."); }
                 int pwm = definition.ServoPwm(operation, value);
                 attempted = true;
+                if (!definition.Relay) { written = pwm; }
                 bool? ack;
                 if (definition.Behavior == "RelayPulse")
                 { repeatAttempted = true; ack = await target.SendPayloadAsync(MAVLink.MAV_CMD.DO_REPEAT_RELAY, definition.Channel, 1, 2 * definition.PulseMs / 1000f, current: StillCurrent).ConfigureAwait(false); }
@@ -302,7 +318,9 @@ namespace NOMAD.MissionPlanner
                 {
                     state.Known = ack == true && target.IsCurrent;
                     // A Safe that was written directly during this command puts the outcome in doubt.
-                    if (!definition.Relay) { state.TargetPwm = state.Known && state.Safe == null ? pwm : (int?)null; }
+                    state.TargetPwm = state.Known && state.Safe == null ? written : null;
+                    state.SentPwm = ack == null && state.Safe == null ? written : null;
+                    state.OutcomeTicks = Stopwatch.GetTimestamp();
                     state.Active = ack != false;
                     // Each new position of a continuous payload replaces the one before, so doubt about one does not lock it.
                     if (!target.IsCurrent || (ack == null && !definition.Continuous)) { state.Recovery = true; }
@@ -324,7 +342,12 @@ namespace NOMAD.MissionPlanner
                 {
                     state.Recovery |= attempted;
                     state.Known = false;
-                    if (attempted && !(error is OutputController.CommandNotSentException)) { state.TargetPwm = null; }
+                    if (attempted && !(error is OutputController.CommandNotSentException))
+                    {
+                        state.TargetPwm = null;
+                        state.SentPwm = OutputController.NoAnswer(error) && state.Safe == null ? written : null;
+                        state.OutcomeTicks = Stopwatch.GetTimestamp();
+                    }
                 }
                 return await SetStatus(definition.Id, "Payload outcome uncertain. Check payload and use Safe. " + error.Message);
             }
@@ -348,7 +371,7 @@ namespace NOMAD.MissionPlanner
             long? lastWrite = null;
             string outcome = null;
             // Each write puts the target in doubt until its own ACK comes.
-            void ClearTarget() { lock (_gate) { if (state.Safe == target) { state.TargetPwm = null; } } }
+            void ClearTarget() { lock (_gate) { if (state.Safe == target) { state.TargetPwm = state.SentPwm = null; } } }
             void WriteFailed(Exception error) => SafeStatus(definition, state, target, "Safe not confirmed: the last write failed. " +
                 "NOMAD tries again each second. " + error.Message);
             try

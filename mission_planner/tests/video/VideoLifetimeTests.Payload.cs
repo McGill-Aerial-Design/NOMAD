@@ -140,7 +140,7 @@ internal static partial class VideoLifetimeTests
                             Check(owner.Status("winch").Contains("sent, not confirmed") && owner.TargetPwm("winch") == null,
                                 "The slider claimed a confirmation: " + owner.Status("winch"));
                             // The panel gets the change through the message queue.
-                            peer.Until(() => pwm.Text == "Target —", "unknown target in the panel");
+                            peer.Until(() => pwm.Text == "Target " + target + " µs, sent, not confirmed", "sent target in the panel");
                         }
                     }
                     // The first frame of the stream waits for its own ACK. The next frames do not.
@@ -151,6 +151,8 @@ internal static partial class VideoLifetimeTests
                     Check(Winch().Last() == 1000 && owner.TargetPwm("winch") == 1000 && slider.Value == 1000,
                         "The Safe did not win against the slider");
                     Slide();
+                    peer.Connection.sysidcurrent = 202;
+                    peer.Until(() => pwm.Text == "Target —", "no sent target after a change of the aircraft");
                 }
             }
             finally { PayloadController.Shutdown(); }

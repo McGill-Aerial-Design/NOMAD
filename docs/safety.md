@@ -49,7 +49,10 @@ This occurs each time that servo gimbal tracking is active.
 
 - A hazardous payload, or a payload that is not a servo position, then needs a Safe before its next action.
 - A nonhazardous servo position without confirmations continues. Each new position replaces the one before it.
-  Its target shows "—" until NOMAD gets the ACK of that position itself. If no ACK comes, this payload also needs a Safe.
+  If no ACK comes, this payload also needs a Safe.
+- The Payloads panel then shows the PWM that NOMAD sent, for example "Target 1500 µs, sent, not confirmed".
+  A newer command, a gimbal command on the same channel, a Safe or a change of the aircraft or link ends this text.
+  NOMAD does not see the commands of Mission Planner, RC or a mission, so these can move the payload while the text stays.
 
 Each move of a switch or a button to a Safe position sends Safe. This is also true if the control skips its center,
 if other controls are in conflict, or if the device was lost during the move.

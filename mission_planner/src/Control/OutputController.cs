@@ -74,6 +74,10 @@ namespace NOMAD.MissionPlanner
         { lock (Gate) { LateAcks[(stream, command)] = Stopwatch.GetTimestamp(); } }
         private static bool LateAckSince(object stream, MAVLink.MAV_CMD command, long time)
         { lock (Gate) { return LateAcks.TryGetValue((stream, command), out long last) && last > time; } }
+        // For each servo channel, the last gimbal command. The payload of that channel is not at its own target after it.
+        private static readonly Dictionary<int, long> GimbalWrites = new Dictionary<int, long>();
+        internal static bool GimbalWroteSince(int channel, long time)
+        { lock (Gate) { return GimbalWrites.TryGetValue(channel, out long last) && last > time; } }
         // The helper's own timeout: each of its writes went out, and no answer came.
         internal static bool NoAnswer(Exception error) => error.Message.StartsWith("Timeout on read", StringComparison.Ordinal);
         // doCommandAsync and GetParamAsync set giveComport and clear it at each normal end and at their own timeout. A write
@@ -315,6 +319,7 @@ namespace NOMAD.MissionPlanner
                                 if (dispatched && acknowledgeServos && SafetyRequest)
                                 { return Result(GimbalRequestOutcome.Unknown,
                                     "A payload Safe or a termination goes first; the other gimbal axes were not sent."); }
+                                GimbalWrites[axis.Channel] = Stopwatch.GetTimestamp();
                             }
                             axis.TryPwm(axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw, out int pwm);
                             dispatched = true;
