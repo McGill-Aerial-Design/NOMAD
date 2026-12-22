@@ -105,7 +105,8 @@ choose continuous or two/three-position interpretation; for paired buttons, list
 for each endpoint. Listen stops on timeout, device loss, cancellation or connection
 opening. It sends no commands and does not change Mission Planner's native joystick
 settings. Opening Settings pauses NOMAD HID and arrow inputs and waits for admitted
-Safe work; Cancel restores the same live profile with fresh neutral/center required.
+Safe work, 3 s at most. If a Safe continues, Settings cannot save until it ends.
+Cancel restores the same live profile with fresh neutral/center required.
 
 ![Named control editor with a three-position switch and payload actions](images/input-editor.png)
 
@@ -323,13 +324,16 @@ neutral/safe values and actual aircraft wiring before use.
 Timed servo actions read live captured-target `SERVOx_TRIM` and require it to match
 the configured return value. Native repeats share one controller slot; the UI reports
 busy/uncertain state. Mission Planner may retry commands and complete a dispatched
-helper after Stop is requested. A Safe ACK is software evidence, not measured motion.
+helper after Stop is requested. A [Safe goes first](safety.md#payload-safe), also on a busy link.
+If a Safe holds a button press for more than 2 s, that press moves no payload.
+A Safe ACK is software evidence, not measured motion.
 Unknown outcomes block activation replay until explicit accepted Safe. Do not assume
 external MP/mission commands preserve NOMAD's repeat reservation or commanded state.
 
 Use Safe/Stop and wait for the native result before disconnecting or closing MP.
-Unload attempts best-effort Safe; it cannot guarantee return delivery, cancel a native
-helper already executing, or prove physical de-energization. Onboard repeats retain
+At exit, NOMAD sends Safe only for a payload that a joystick control holds. It cannot guarantee
+delivery, cancel a native helper already executing, or prove physical de-energization.
+Onboard repeats retain
 native controller return behavior. Keep physical emergency procedures and ArduPilot
 failsafes independently qualified. Stock LAND/disarm is not a substitute for the
 separate [native termination](native-termination.md) mechanism or aircraft acceptance.

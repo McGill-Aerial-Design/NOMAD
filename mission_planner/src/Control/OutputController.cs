@@ -49,6 +49,10 @@ namespace NOMAD.MissionPlanner
         { get { lock (Gate) { return _config?.SelectedGimbalAxes; } } }
         // Shared reservation for one admitted host helper, including its native retries.
         private static bool _payloadBusy;
+        // Payload Safe requests that have not ended. While there is one, each other NOMAD request is refused as busy.
+        private static int _safeRequests;
+        internal static void BeginSafe() { lock (Gate) { _safeRequests++; } }
+        internal static void EndSafe() { lock (Gate) { _safeRequests--; } }
         internal static long Generation
         {
             get
@@ -211,7 +215,7 @@ namespace NOMAD.MissionPlanner
                     !axis.TryPwm(axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw, out _))))
                 { return Result(GimbalRequestOutcome.NotSent, "Servo gimbals require calibrated angle targets; no command was sent."); }
                 // Busy is returned only before invoking any native command helper.
-                if (_payloadBusy || connection.giveComport)
+                if (_payloadBusy || _safeRequests != 0 || connection.giveComport)
                 { return Result(GimbalRequestOutcome.Busy, "Mission Planner is busy; no gimbal command was sent."); }
                 system = (byte)_system;
                 component = (byte)_component;
@@ -235,6 +239,8 @@ namespace NOMAD.MissionPlanner
                             connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode ||
                             connection.giveComport)
                         { return Result(GimbalRequestOutcome.NotSent, "Gimbal input was retired; no command was sent."); }
+                        if (_safeRequests != 0)
+                        { return Result(GimbalRequestOutcome.Busy, "A payload Safe goes first; no gimbal command was sent."); }
                     }
                     if (axes.Length != 0)
                     {
@@ -249,6 +255,11 @@ namespace NOMAD.MissionPlanner
                                     connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode || connection.giveComport)
                                 { return Result(dispatched ? GimbalRequestOutcome.Unknown : GimbalRequestOutcome.NotSent,
                                     "Servo gimbal input changed; already-dispatched commands may finish."); }
+                                // An axis that waits for its ACK can hold the link for 8 s. The stream without ACK takes
+                                // only its write time, so it finishes and tracking goes on after the Safe.
+                                if (dispatched && acknowledgeServos && _safeRequests != 0)
+                                { return Result(GimbalRequestOutcome.Unknown,
+                                    "A payload Safe goes first; the other gimbal axes were not sent."); }
                             }
                             axis.TryPwm(axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw, out int pwm);
                             dispatched = true;

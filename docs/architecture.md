@@ -139,6 +139,8 @@ adjacent implementation. Mission Planner owns ACK waits and retries. Preserve
 input neutral/confirmation rules, finite/range checks and Safe/Stop behavior.
 An already-dispatched helper may finish after Stop or unload; report submitted,
 accepted, unknown and independently observed outcomes truthfully.
+Each NOMAD request that waits for an ACK uses the shared slot of `OutputController`. A payload
+[Safe](safety.md#payload-safe) goes before all of them.
 
 The optional router gives MP one loopback UDPCl connection and sends each command
 through one selected physical route. It owns deduplication, failover and parameter

@@ -18,16 +18,19 @@ namespace NOMAD.MissionPlanner
             internal readonly HashSet<string> NeutralInputs = new HashSet<string>();
             internal bool Known, Active, Recovery;
             internal bool LastActivationBusy;
+            // The last PWM that NOMAD wrote and whose outcome is not in doubt. Null when that is not known.
             internal int? TargetPwm;
             internal string Status = "";
+            // The aircraft of the Safe in progress, or null.
+            internal OutputController.NativeTarget Safe;
         }
         internal static PayloadController Current { get; private set; }
         private readonly object _gate = new object();
         private NOMADConfig _config;
         internal IReadOnlyList<PayloadDefinition> Definitions { get; }
         private readonly Dictionary<string, State> _states = new Dictionary<string, State>();
-        private Task<string> _pending = Task.FromResult("");
-        private readonly HashSet<string> _safePending = new HashSet<string>();
+        private const int SafePollMs = 50;
+        private Task _pending = Task.CompletedTask, _activation = Task.CompletedTask;
         private bool _busy, _stopping, _stopRequested, _retired;
         private long _generation = -1;
         private static readonly object RepeatGate = new object();
@@ -82,8 +85,10 @@ namespace NOMAD.MissionPlanner
         { lock (_gate) { return _states.TryGetValue(id, out var state) ? state.TargetPwm : null; } }
         internal bool LastActivationWasBusy(string id)
         { lock (_gate) { return _states.TryGetValue(id, out var state) && state.LastActivationBusy && !state.Recovery; } }
-        internal Task WaitForPendingAsync()
-        { lock (_gate) { return _pending; } }
+        // Settings and the plugin exit wait here. A link that stays busy or stalls must not hold them, so the wait has a limit.
+        // The Safe goes on after the limit, and Settings cannot save while it does.
+        internal Task WaitForPendingAsync(int limitMs = 3000)
+        { lock (_gate) { return _pending.IsCompleted ? Task.CompletedTask : Task.WhenAny(_pending, Task.Delay(limitMs)); } }
         private void ResetInput()
         {
             foreach (var state in _states.Values)
@@ -132,12 +137,19 @@ namespace NOMAD.MissionPlanner
                 {
                     state.LastActivationBusy = false;
                     if (!definition.Relay) { GimbalController.NotifyServoInput(_config, definition.Channel, definition.Safe); }
-                    if (!_safePending.Add(id)) { return Task.FromResult("Safe command is already pending."); }
+                    // A Safe for the aircraft before a change does not hold the Safe for this aircraft.
+                    if (state.Safe?.Generation == target.Generation) { return Task.FromResult(state.Status); }
+                    state.Safe = target;
                     _stopping = true;
                     _stopRequested = true;
                     ResetInput();
-                    _pending = SendSafeAsync(definition, state, target, _pending);
-                    return _pending;
+                    state.Status = definition.Name + ": Safe requested. Nothing sent yet.";
+                    OutputController.BeginSafe();
+                    var activation = _activation;
+                    var sending = Task.Run(() => SafeAsync(definition, state, target, activation));
+                    _pending = _pending.IsCompleted ? sending : Task.WhenAll(_pending, sending);
+                    ShowStatus(id);
+                    return sending;
                 }
                 if (_busy || _stopping || state.Recovery || RepeatBusy())
                 { return SetStatus(id, "Payload busy or needs an explicit accepted Safe."); }
@@ -158,8 +170,9 @@ namespace NOMAD.MissionPlanner
                 _busy = true;
                 state.LastActivationBusy = false;
                 _stopRequested = false;
-                _pending = ActivateAsync(definition, state, operation, value, target, inputStillCurrent);
-                return _pending;
+                var activating = ActivateAsync(definition, state, operation, value, target, inputStillCurrent);
+                _pending = _activation = activating;
+                return activating;
             }
         }
 
@@ -246,8 +259,9 @@ namespace NOMAD.MissionPlanner
                     definition.Channel, definition.Relay ? 1 : pwm, current: StillCurrent).ConfigureAwait(false); }
                 lock (_gate)
                 {
-                    if (!definition.Relay) { state.TargetPwm = pwm; }
                     state.Known = accepted && target.IsCurrent;
+                    // A Safe that was written directly during this command puts the outcome in doubt.
+                    if (!definition.Relay) { state.TargetPwm = state.Known && state.Safe == null ? pwm : (int?)null; }
                     state.Active = accepted;
                     if (!target.IsCurrent) { state.Recovery = true; }
                 }
@@ -264,7 +278,12 @@ namespace NOMAD.MissionPlanner
             }
             catch (Exception error)
             {
-                lock (_gate) { state.Recovery |= attempted; state.Known = false; }
+                lock (_gate)
+                {
+                    state.Recovery |= attempted;
+                    state.Known = false;
+                    if (attempted && !(error is OutputController.CommandNotSentException)) { state.TargetPwm = null; }
+                }
                 return await SetStatus(definition.Id, "Payload outcome uncertain. Check payload and use Safe. " + error.Message);
             }
             finally
@@ -274,47 +293,117 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        private async Task<string> SendSafeAsync(PayloadDefinition definition, State state,
-            OutputController.NativeTarget target, Task<string> previous)
+        // A Safe goes out at once, also on a busy link. While the link is busy, it is written directly each second. When the
+        // link is free, one normal Safe with ACK and native retries always follows: Mission Planner can send a pending
+        // activation again after the direct write. Only the ACK of the normal Safe unlocks the payload.
+        private async Task<string> SafeAsync(PayloadDefinition definition, State state,
+            OutputController.NativeTarget target, Task activation)
         {
+            var command = definition.Relay ? MAVLink.MAV_CMD.DO_SET_RELAY : MAVLink.MAV_CMD.DO_SET_SERVO;
+            float safe = definition.Relay ? 0 : definition.Safe;
+            bool attempted = false, accepted = false, current = false;
+            long? lastWrite = null;
+            string outcome = null;
             try
             {
-                // Finish the host's already-dispatched retries before safe, so they cannot reactivate afterwards.
-                await previous.ConfigureAwait(false);
-                bool accepted = await target.SendAsync(definition.Relay ? MAVLink.MAV_CMD.DO_SET_RELAY : MAVLink.MAV_CMD.DO_SET_SERVO,
-                    definition.Channel, definition.Relay ? 0 : definition.Safe).ConfigureAwait(false);
-                lock (_gate)
+                while (outcome == null && target.IsCurrent)
                 {
-                    state.LastActivationBusy = false;
-                    state.Known = accepted && target.IsCurrent;
-                    state.Active = false;
-                    if (!definition.Relay) { state.TargetPwm = definition.Safe; }
-                    state.Recovery = !state.Known;
-                    if (accepted)
+                    // The activation writes its own state last, so its end comes before the normal Safe.
+                    if (activation.IsCompleted && !target.LinkBusy)
                     {
-                        lock (RepeatGate)
+                        SafeStatus(definition, state, target, "Sending Safe. Not confirmed yet.");
+                        try
                         {
-                            if (_repeatOwner == this && _repeatId == definition.Id)
-                            { _repeatPending = false; _repeatUntil = 0; }
+                            accepted = await target.SendAsync(command, definition.Channel, safe, safe: true).ConfigureAwait(false);
+                            attempted = true;
+                            outcome = accepted ? "Safe accepted." : "The aircraft rejected Safe. Check payload.";
+                        }
+                        // A different request took the link first.
+                        catch (OutputController.NativeRequestBusyException) { }
+                        catch (Exception error)
+                        {
+                            attempted |= !(error is OutputController.CommandNotSentException);
+                            // A failed write can leave the link busy. Then the direct writes go on.
+                            if (!target.LinkBusy)
+                            { outcome = "Safe not confirmed. Check payload. " + error.Message; }
                         }
                     }
+                    else if (lastWrite == null || Stopwatch.GetTimestamp() - lastWrite >= Stopwatch.Frequency)
+                    {
+                        lastWrite = Stopwatch.GetTimestamp();
+                        attempted = true;
+                        lock (_gate) { if (state.Safe == target) { state.TargetPwm = null; } }
+                        try
+                        {
+                            if (target.WriteDirect(command, definition.Channel, safe))
+                            {
+                                SafeStatus(definition, state, target,
+                                    "Safe sent, not confirmed: the link is busy. NOMAD sends it again each second.");
+                            }
+                        }
+                        catch (Exception error)
+                        {
+                            SafeStatus(definition, state, target, "Safe not confirmed: the last write failed. " +
+                                "NOMAD tries again each second. " + error.Message);
+                        }
+                    }
+                    else { await Task.Delay(SafePollMs).ConfigureAwait(false); }
                 }
-                if (!target.IsCurrent)
-                { return await SetStatus(definition.Id, "Aircraft changed during Safe. Check payload."); }
-                return await SetStatus(definition.Id, accepted ? "Safe accepted." :
-                    "Safe not confirmed. Check payload.");
+                current = target.IsCurrent;
+                if (!current)
+                { outcome = "Aircraft or link changed. Safe " + (attempted ? "not confirmed" : "not sent") + ". Check payload."; }
             }
-            catch (Exception error)
+            catch (Exception error) { outcome = "Safe not confirmed. Check payload. " + error.Message; }
+            finally { OutputController.EndSafe(); }
+            lock (_gate)
             {
-                lock (_gate) { state.LastActivationBusy = false; state.Known = false; state.Recovery = true; }
-                return await SetStatus(definition.Id, "Safe outcome uncertain. Inspect before retrying. " + error.Message);
+                // After an aircraft change, a newer Safe can own this payload. Then this result is only for its caller.
+                if (state.Safe != target) { return definition.Name + ": " + outcome; }
+                state.Safe = null;
+                _stopping = _states.Values.Any(other => other.Safe != null);
+                state.LastActivationBusy = false;
+                state.Active = false;
+                state.Known = accepted && current;
+                state.Recovery = !state.Known;
+                if (!definition.Relay && attempted) { state.TargetPwm = state.Known ? definition.Safe : (int?)null; }
+                if (accepted)
+                {
+                    lock (RepeatGate)
+                    {
+                        if (_repeatOwner == this && _repeatId == definition.Id)
+                        { _repeatPending = false; _repeatUntil = 0; }
+                    }
+                }
             }
-            finally { lock (_gate) { _safePending.Remove(definition.Id); _stopping = _safePending.Count != 0; } }
+            return await SetStatus(definition.Id, definition.Name + ": " + outcome);
         }
 
+        private void SafeStatus(PayloadDefinition definition, State state, OutputController.NativeTarget target, string message)
+        {
+            lock (_gate)
+            {
+                if (state.Safe != target) { return; }
+                state.Status = definition.Name + ": " + message;
+            }
+            ShowStatus(definition.Id);
+        }
+
+        // A page that cannot show the status must not stop the Safe.
+        private void ShowStatus(string id)
+        {
+            try { Changed?.Invoke(id); }
+            catch (Exception error) { Log.Warn("Payload status was not shown: " + error.Message); }
+        }
+
+        // While a Safe is in progress, only the Safe tells the status of its payload.
         private Task<string> SetStatus(string id, string message)
         {
-            lock (_gate) { _states[id].Status = message; }
+            lock (_gate)
+            {
+                var state = _states[id];
+                if (state.Safe != null) { return Task.FromResult(state.Status); }
+                state.Status = message;
+            }
             Changed?.Invoke(id);
             return Task.FromResult(message);
         }

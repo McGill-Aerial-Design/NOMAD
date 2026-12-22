@@ -21,11 +21,36 @@ slot. NOMAD retains the reservation across retirement and uncertain outcomes.
 External MP/mission actions can change that slot or output state.
 
 Mission Planner owns retries. An already-dispatched helper may finish after Stop,
-profile change or unload. Stop waits for pending payload work before attempting
-Safe on the same current target. Unknown outcomes block activation replay until
+profile change or unload. Unknown outcomes block activation replay until
 explicit accepted Safe. Before disconnect/close, Safe/Stop and observe the result.
-Unload attempts best-effort Safe; it cannot guarantee delivery or de-energization.
 Onboard repeats retain native return behavior. An ACK is software acceptance.
+
+### Payload Safe
+
+A payload Safe goes first. Until it ends, NOMAD refuses its own gimbal, activation, parameter
+and report requests as busy. Mission Planner's own requests continue.
+
+1. If the link is busy, NOMAD writes the Safe directly at once. It writes it again each second.
+2. When the link is free, NOMAD sends the normal Safe with ACK and native retries.
+   This last Safe is always necessary, because Mission Planner can send a pending activation again.
+3. Only an ACK during the normal Safe gives "Safe accepted" and unlocks the payload.
+
+| Status | Meaning |
+|---|---|
+| Safe requested. Nothing sent yet. | The link did not take a Safe. |
+| Safe sent, not confirmed: the link is busy. | NOMAD wrote the Safe directly. It has no ACK. |
+| Safe not confirmed: the last write failed. | NOMAD tries again each second. |
+| Sending Safe. Not confirmed yet. | The normal Safe waits for its ACK. |
+| Safe accepted. | The payload is unlocked. This does not show physical motion. |
+| The aircraft rejected Safe. | The payload stays locked. Check it, then send Safe again. |
+| Safe not confirmed. Check payload. | No ACK came. The payload stays locked. |
+| Aircraft or link changed. | The Safe ended with no ACK. The text says if it was not sent. |
+
+Mission Planner matches an ACK by command only, not by output. An ACK for a different servo or relay
+command can thus end a Safe as "accepted". Look at the payload.
+
+At exit, a payload that a joystick control holds goes to Safe. A latched payload does not move.
+The exit waits 500 ms at most, so it cannot guarantee delivery or de-energization.
 
 Video tracking requires explicit activation, verified imagery, calibrated limits,
 fresh selected-aircraft telemetry and one active gimbal owner. Searching/Outside

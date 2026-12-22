@@ -559,7 +559,8 @@ namespace NOMAD.MissionPlanner
             PrimaryMount() == 0 ? "no autopilot mount (MNT1_TYPE) and no NOMAD servo gimbal" :
             "no gimbal attitude report from the autopilot in the last 0.5 s (" + _reportsRequest + ")";
 
-        // Asks the autopilot for GIMBAL_DEVICE_ATTITUDE_STATUS at 20 Hz, once per link, through MP's command helper.
+        // Asks the autopilot for GIMBAL_DEVICE_ATTITUDE_STATUS at 20 Hz, once per link, through NOMAD's shared request slot.
+        // A busy link or a payload Safe refuses the request, and a later frame asks again.
         private void RequestGimbalReports()
         {
             var attitude = _mav.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE);
@@ -567,20 +568,27 @@ namespace NOMAD.MissionPlanner
             lock (ReportsGate)
             {
                 bool asked = ReferenceEquals(_reportsLink, _mav) && uptime >= _reportsUptimeMs;
+                if (!asked && _target.NativeRequestBusy)
+                { _reportsLink = null; _reportsRequest = "NOMAD asks when the link is free"; return; }
                 _reportsLink = _mav; _reportsUptimeMs = uptime;
                 if (asked) { return; }
             }
             _reportsRequest = "NOMAD asked for 20 Hz";
-            var target = _target;
+            var target = _target; var mav = _mav;
             Task.Run(async () =>
             {
                 bool accepted = false;
                 try
                 {
-                    accepted = target.IsCurrent && await target.Connection.doCommandAsync(target.System,
-                        target.Component, MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL,
-                        (float)MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS, GimbalReportMicroseconds,
-                        0, 0, 0, 0, 0, true).ConfigureAwait(false);
+                    accepted = await target.SendAsync(MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL,
+                        (float)MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS, GimbalReportMicroseconds)
+                        .ConfigureAwait(false);
+                }
+                // A different request took the link first. Nothing was sent.
+                catch (OutputController.NativeRequestBusyException)
+                {
+                    lock (ReportsGate) { if (ReferenceEquals(_reportsLink, mav)) { _reportsLink = null; } }
+                    _reportsRequest = "NOMAD asks when the link is free"; return;
                 }
                 catch (Exception error) { Log.Warn("Gimbal report rate request failed: " + error.GetType().Name); }
                 if (!accepted) { _reportsRequest = "the autopilot did not accept the 20 Hz request"; }

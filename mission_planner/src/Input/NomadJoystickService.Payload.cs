@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,6 +15,8 @@ namespace NOMAD.MissionPlanner
         private readonly Dictionary<string, bool> _available = new Dictionary<string, bool>();
         private readonly Dictionary<string, double> _positions = new Dictionary<string, double>();
         private readonly HashSet<(string Id, string Input)> _touched = new HashSet<(string, string)>();
+        // The payloads that a control moves right now. The exit reads this copy from a different thread.
+        private volatile (string Id, string Input)[] _held = new (string, string)[0];
         private readonly HashSet<string> _conflicting = new HashSet<string>();
         private long _generation = -1, _inputRevision;
         private readonly GimbalInputState _gimbalInput = new GimbalInputState();
@@ -86,11 +89,19 @@ namespace NOMAD.MissionPlanner
                 if (InputBinding.Split(position.Binding.Action, out var id, out _) && !conflicts.Contains(id))
                 { DrivePosition(position.Binding, position.State); }
             }
+            _held = _touched.Where(touched => bindings.Any(binding => binding.Id == touched.Input &&
+                Holds(binding, touched.Id))).ToArray();
             if (!OutputController.IsCurrentProfile(_config) || _generation != OutputController.Generation)
             { _gimbalInput.Reset(); return; }
             long gimbalBinding = GimbalController.BindingRevision;
             if (hasGimbal && _gimbalInput.CanMove(gimbalValid, roll, pitch, _generation, gimbalBinding))
             { GimbalController.ApplyStick(roll, pitch, GimbalController.MaxRateDegSec, dt, true, _generation, gimbalBinding); }
+        }
+        private bool Holds(InputBinding binding, string payload)
+        {
+            int direction = _states[binding.Id].Direction;
+            string action = direction < 0 && !binding.Continuous ? binding.OtherAction : binding.Action;
+            return direction != 0 && InputBinding.Split(action, out var id, out _) && id == payload;
         }
         private static void AddDigitalEvents(InputBinding binding, InputControlState state, int previous, bool ready,
             List<(string Id, string Operation, string Input)> events, List<(InputBinding Binding, string Action)> active)
@@ -147,6 +158,7 @@ namespace NOMAD.MissionPlanner
             _ = owner.ActAsync(id, "position", position, "hid", binding.Id,
                 () => owner.Owns(_config) && generation == OutputController.Generation && state.Ready && revision == Interlocked.Read(ref _inputRevision));
         }
+        private const int LateActionMs = 2000;
         private async Task SendPayloadEvents(List<(string Id, string Operation, string Input)> events, long revision)
         {
             var owner = PayloadController.Current; var config = _config; long generation = _generation;
@@ -160,8 +172,11 @@ namespace NOMAD.MissionPlanner
                 safety.Add(owner.ActAsync(input.Id, input.Operation, source: "hid", inputId: input.Input,
                     inputStillCurrent: () => owner.Owns(config) && generation == OutputController.Generation));
             }
+            var clock = Stopwatch.StartNew();
             await Task.WhenAll(safety).ConfigureAwait(false);
-            foreach (var input in events.Where(input => !Safety(input.Operation)))
+            // A busy link can hold a Safe for a long time. An action from the same sample is then too old to move a payload.
+            bool late = clock.ElapsedMilliseconds > LateActionMs;
+            foreach (var input in events.Where(input => !Safety(input.Operation) && (!late || input.Operation == "neutral")))
             {
                 if (!owner.Owns(config) || generation != OutputController.Generation || revision != Interlocked.Read(ref _inputRevision)) { return; }
                 await owner.ActAsync(input.Id, input.Operation, source: "hid", inputId: input.Input,
@@ -173,6 +188,7 @@ namespace NOMAD.MissionPlanner
             if (safe && _generation == OutputController.Generation)
             { _ = SendPayloadEvents(_touched.Select(value => (value.Id, "safe", value.Input)).ToList(), Interlocked.Read(ref _inputRevision)); }
             Interlocked.Increment(ref _inputRevision);
+            _held = new (string, string)[0];
             _states.Clear(); _available.Clear(); _positions.Clear(); _touched.Clear(); _conflicting.Clear(); _gimbalInput.Reset();
         }
     }

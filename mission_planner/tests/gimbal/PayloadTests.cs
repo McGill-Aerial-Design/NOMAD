@@ -10,6 +10,12 @@ using NOMAD.MissionPlanner;
 public class MAVLink
 {
     public enum MAV_CMD { DO_MOUNT_CONFIGURE, DO_SET_SERVO, DO_SET_RELAY, DO_REPEAT_SERVO, DO_REPEAT_RELAY }
+    public struct mavlink_command_long_t
+    {
+        public float param1, param2, param3, param4, param5, param6, param7;
+        public ushort command;
+        public byte target_system, target_component, confirmation;
+    }
 }
 namespace MissionPlanner
 {
@@ -47,8 +53,23 @@ namespace MissionPlanner
         {
             var command = new NativeCommand { Kind = kind, System = system, Component = component,
                 First = p1, Second = p2, Third = p3, Fourth = p4, Ack = requireack };
-            lock (Commands) { Commands.Add(command); }
+            lock (Commands) { Commands.Add(command); Wire.Add(command); }
+            // Mission Planner clears the flag after a command without ACK, also when another request set it.
+            if (!requireack) { giveComport = false; }
             return Send(command);
+        }
+        // Direct writes, and all frames in the order in which the aircraft receives them.
+        public readonly List<NativeCommand> Direct = new List<NativeCommand>(), Wire = new List<NativeCommand>();
+        public Action<NativeCommand> OnDirect = command => { };
+        // Mission Planner writes one whole frame, hides a closed stream and leaves giveComport alone.
+        public void sendPacket(object message, int system, int component)
+        {
+            var packet = (MAVLink.mavlink_command_long_t)message;
+            var command = new NativeCommand { Kind = (MAVLink.MAV_CMD)packet.command, System = packet.target_system,
+                Component = packet.target_component, First = packet.param1, Second = packet.param2 };
+            OnDirect(command);
+            if (!BaseStream.IsOpen) { return; }
+            lock (Commands) { Direct.Add(command); Wire.Add(command); }
         }
         public void setMountControl(byte system, byte component, double pitch, double roll, double yaw, bool coordinates) { }
     }
@@ -93,7 +114,7 @@ namespace NOMAD.MissionPlanner
     }
 }
 
-internal static class PayloadTests
+internal static partial class PayloadTests
 {
     private static void Check(bool condition, string diagnostic)
     { if (!condition) { throw new Exception(diagnostic); } }
@@ -403,51 +424,6 @@ internal static class PayloadTests
         Check(fixture.Connection.Commands.Count == 4 && fixture.Connection.Commands[3].First == 9 &&
             fixture.Connection.Commands[3].System == 4 && fixture.Connection.Commands[3].Second == 1000,
             "A queued Safe was retired before settings finished the original context");
-    }
-    private static void SafeRejectionOutcomes()
-    {
-        foreach (bool hostBusy in new[] { true, false })
-        {
-            var fixture = Reset(Definition("winch", "ServoBidirectional", 10, 1500));
-            string activation = Act(fixture.Owner, "winch", "negative");
-            var commands = fixture.Connection.Commands;
-            Check(activation.Contains("Command accepted") && commands.Count == 1 &&
-                commands[0].Kind == MAVLink.MAV_CMD.DO_REPEAT_SERVO && commands[0].Second == 1000,
-                "Safe rejection fixture did not establish an accepted negative repeat");
-            Check(SpinWait.SpinUntil(() => !PayloadController.HasPendingWork, 5000),
-                "Native repeat reservation did not expire before the Safe rejection check");
-
-            fixture.Connection.giveComport = hostBusy;
-            fixture.Connection.Send = command => Task.FromResult(false);
-            string rejected = Act(fixture.Owner, "winch", "safe");
-            int expectedCommands = hostBusy ? 1 : 2;
-            Check(commands.Count == expectedCommands &&
-                (hostBusy ? rejected.Contains("Safe outcome uncertain") && rejected.Contains("busy") :
-                    rejected.Contains("Safe not confirmed")),
-                "Busy admission and native nonconfirmation did not report distinct truthful Safe outcomes");
-            if (!hostBusy)
-            {
-                Check(commands[1].Kind == MAVLink.MAV_CMD.DO_SET_SERVO && commands[1].First == 10 &&
-                    commands[1].Second == 1500 && commands[1].System == 4 && commands[1].Component == 2 && commands[1].Ack,
-                    "Unconfirmed Safe changed native neutral mapping, target or ACK policy");
-            }
-
-            fixture.Connection.giveComport = false;
-            fixture.Connection.Send = command => Task.FromResult(true);
-            Wait(fixture.Owner.WaitForPendingAsync());
-            Check(commands.Count == expectedCommands && !PayloadController.HasPendingWork,
-                "Clearing native busy/nonconfirmation automatically retried Safe or retained hidden work");
-            Check(Act(fixture.Owner, "winch", "negative").Contains("explicit accepted Safe") &&
-                commands.Count == expectedCommands,
-                "Failed Safe did not retain recovery admission after the repeat window and busy state cleared");
-
-            string accepted = Act(fixture.Owner, "winch", "safe");
-            var neutral = commands.Last();
-            Check(accepted.Contains("Safe accepted") && commands.Count == expectedCommands + 1 &&
-                neutral.Kind == MAVLink.MAV_CMD.DO_SET_SERVO && neutral.First == 10 && neutral.Second == 1500 &&
-                neutral.System == 4 && neutral.Component == 2 && neutral.Ack,
-                "A new explicit Safe did not send exactly one accepted original-target neutral command");
-        }
     }
     private static void ConfirmationAndHid()
     {
@@ -932,7 +908,8 @@ internal static class PayloadTests
     {
         HidReacquisitionClock(); BusyActivationKeepsInputAvailable(); BusyPositionRetriesFreshSamples();
         BlockingNativeRequests();
-        StableConflictDoesNotRetireOtherInput(); PreflightTestShowsInputsWithoutActing(); NomadActionsRunOncePerPress(); AbsentDeviceDoesNotRetireOtherInput(); MixedInputArbitration(); NamedInputSafety(); InvalidDefinitions(); NativeMappings(); TrimAndTargetFences(); StopAndFaults(); SequentialSafeDrain(); SafeRejectionOutcomes(); ConfirmationAndHid(); ConflictSafetySurvivesNewInput(); RepeatSurvivesRetirement(); MixedBatchRetiresAcrossAircraftChange();
+        StableConflictDoesNotRetireOtherInput(); PreflightTestShowsInputsWithoutActing(); NomadActionsRunOncePerPress(); AbsentDeviceDoesNotRetireOtherInput(); MixedInputArbitration(); NamedInputSafety(); InvalidDefinitions(); NativeMappings(); TrimAndTargetFences(); StopAndFaults(); SequentialSafeDrain(); ConfirmationAndHid(); ConflictSafetySurvivesNewInput(); RepeatSurvivesRetirement(); MixedBatchRetiresAcrossAircraftChange();
+        SafeTests();
         Console.WriteLine("Payload tests passed (native mappings, strict calibration, ACK faults, HID edges, stale targets and repeat lifetime).");
         return 0;
     }

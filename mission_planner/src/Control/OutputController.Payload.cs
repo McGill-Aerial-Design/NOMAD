@@ -11,6 +11,11 @@ namespace NOMAD.MissionPlanner
         {
             internal NativeRequestBusyException() : base("Mission Planner is busy with a native request.") { }
         }
+        // The aircraft or the input changed before the write.
+        internal sealed class CommandNotSentException : InvalidOperationException
+        {
+            internal CommandNotSentException() : base("Aircraft or input changed; no new command was sent.") { }
+        }
         internal sealed class ParameterNotSentException : InvalidOperationException
         {
             internal readonly bool Busy;
@@ -41,19 +46,35 @@ namespace NOMAD.MissionPlanner
 
             internal bool NativeRequestBusy
             {
+                get { lock (Gate) { return LinkBusy || _safeRequests != 0; } }
+            }
+            // A request uses the link now. A Safe looks only at this; each other request also waits for the Safe.
+            internal bool LinkBusy
+            {
                 get { lock (Gate) { return _payloadBusy || Connection.giveComport; } }
             }
 
+            // One direct write for a Safe on a busy link: one whole frame, no ACK, no retry, giveComport unchanged.
+            // Mission Planner hides a closed link, so false means that the aircraft or link is not the same after the write.
+            // This can wait for a stalled link. Never call it on the user interface thread or under Gate.
+            internal bool WriteDirect(MAVLink.MAV_CMD command, float p1, float p2)
+            {
+                Connection.sendPacket(new MAVLink.mavlink_command_long_t { target_system = System,
+                    target_component = Component, command = (ushort)command, param1 = p1, param2 = p2 }, System, Component);
+                return IsCurrent;
+            }
+
+            // safe: a payload Safe, which only a request that already uses the link can delay.
             internal async Task<bool> SendAsync(MAVLink.MAV_CMD command, float p1, float p2,
-                float p3 = 0, float p4 = 0, Func<bool> current = null)
+                float p3 = 0, float p4 = 0, Func<bool> current = null, bool safe = false)
             {
                 lock (Gate)
                 {
                     if (!IsCurrent || current?.Invoke() == false)
                     {
-                        throw new InvalidOperationException("Aircraft or input changed; no new command was sent.");
+                        throw new CommandNotSentException();
                     }
-                    if (_payloadBusy || Connection.giveComport) { throw new NativeRequestBusyException(); }
+                    if (safe ? LinkBusy : NativeRequestBusy) { throw new NativeRequestBusyException(); }
                     _payloadBusy = true;
                 }
                 try
@@ -63,8 +84,8 @@ namespace NOMAD.MissionPlanner
                         lock (Gate)
                         {
                             if (!IsCurrent || current?.Invoke() == false)
-                            { throw new InvalidOperationException("Aircraft or input changed; no new command was sent."); }
-                            if (Connection.giveComport) { throw new NativeRequestBusyException(); }
+                            { throw new CommandNotSentException(); }
+                            if (Connection.giveComport || (!safe && _safeRequests != 0)) { throw new NativeRequestBusyException(); }
                         }
                         return await Connection.doCommandAsync(System, Component, command,
                             p1, p2, p3, p4, 0, 0, 0, true).ConfigureAwait(false);
@@ -78,7 +99,7 @@ namespace NOMAD.MissionPlanner
                 lock (Gate)
                 {
                     if (!IsCurrent) { throw new InvalidOperationException("Aircraft changed; no parameter request was sent."); }
-                    if (_payloadBusy || Connection.giveComport) { throw new NativeRequestBusyException(); }
+                    if (NativeRequestBusy) { throw new NativeRequestBusyException(); }
                     _payloadBusy = true;
                 }
                 try
@@ -89,7 +110,7 @@ namespace NOMAD.MissionPlanner
                         {
                             if (!IsCurrent)
                             { throw new InvalidOperationException("Aircraft changed; no parameter request was sent."); }
-                            if (Connection.giveComport) { throw new NativeRequestBusyException(); }
+                            if (Connection.giveComport || _safeRequests != 0) { throw new NativeRequestBusyException(); }
                         }
                         return await Connection.GetParamAsync(System, Component, name).ConfigureAwait(false);
                     }).ConfigureAwait(false);
@@ -103,7 +124,7 @@ namespace NOMAD.MissionPlanner
                 {
                     if (!IsCurrent || current?.Invoke() != true || float.IsNaN(value) || float.IsInfinity(value))
                     { throw new ParameterNotSentException(false); }
-                    if (_payloadBusy || Connection.giveComport) { throw new ParameterNotSentException(true); }
+                    if (NativeRequestBusy) { throw new ParameterNotSentException(true); }
                     _payloadBusy = true;
                 }
                 try
@@ -113,7 +134,7 @@ namespace NOMAD.MissionPlanner
                         lock (Gate)
                         {
                             if (!IsCurrent || current?.Invoke() != true) { throw new ParameterNotSentException(false); }
-                            if (Connection.giveComport) { throw new ParameterNotSentException(true); }
+                            if (Connection.giveComport || _safeRequests != 0) { throw new ParameterNotSentException(true); }
                         }
                         return await Connection.setParamAsync(System, Component, name, value, true).ConfigureAwait(false);
                     }).ConfigureAwait(false);

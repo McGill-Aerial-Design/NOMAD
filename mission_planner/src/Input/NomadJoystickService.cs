@@ -21,6 +21,7 @@ namespace NOMAD.MissionPlanner
         // While a preflight test runs, the controls only show on screen and their actions do not run.
         internal static GroundInputTest Test { get; set; }
         private bool _testing;
+        private const int ExitWaitMs = 500;
         public NomadJoystickService(NOMADConfig config) { _config = config ?? throw new ArgumentNullException(nameof(config)); }
         public static IReadOnlyList<string> AxisNames => InputBinding.Axes;
         public bool NeedsToRun() => InputBinding.Parse(_config.Inputs).Any(binding => binding.Enabled);
@@ -29,9 +30,10 @@ namespace NOMAD.MissionPlanner
             Stop(); _lastTick = Stopwatch.GetTimestamp(); _lastAcquire = -1;
             _timer = new Timer { Interval = 50 }; _timer.Tick += OnTick; _timer.Start();
         }
-        public void Stop()
+        public void Stop() => Stop(true);
+        private void Stop(bool safe)
         {
-            ResetInputs(true);
+            ResetInputs(safe);
             _timer?.Stop(); _timer?.Dispose(); _timer = null;
             foreach (var handle in _devices.Values) { var device = handle; ReleaseJoy(ref device); }
             _devices.Clear();
@@ -39,7 +41,15 @@ namespace NOMAD.MissionPlanner
         public void RestartWithConfig() { Stop(); if (NeedsToRun()) { Start(); } }
         public void UpdateConfig(NOMADConfig config)
         { Stop(); _config = config ?? throw new ArgumentNullException(nameof(config)); if (NeedsToRun()) { Start(); } }
-        public void Dispose() => Stop();
+        // The plugin exit, which can run on Mission Planner's plugin thread. A payload that a control holds right now goes to
+        // Safe before the output retires. A latched payload stays: a program that closes must not move it. The wait has a limit,
+        // because a stalled link must not stop Mission Planner from closing.
+        public void Dispose()
+        {
+            _ = SendPayloadEvents(_held.Select(held => (held.Id, "safe", held.Input)).ToList(), _inputRevision);
+            PayloadController.Current?.WaitForPendingAsync(ExitWaitMs).Wait();
+            Stop(false);
+        }
         public static IList<string> EnumerateDevices()
         {
             try { return JoystickBase.getDevices(); }

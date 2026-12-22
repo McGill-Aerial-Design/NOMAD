@@ -65,6 +65,50 @@ internal static partial class VideoLifetimeTests
             finally { PayloadController.Shutdown(); }
         }
     }
+    // Mission Planner's own link class on a loopback peer: the direct write is a real frame and leaves giveComport alone.
+    private static void SafeOnBusyMissionPlannerLink()
+    {
+        using (var peer = new TrackingPeer())
+        {
+            peer.Config.ActuatorDefinitions = new JArray(new JObject
+            { ["id"] = "drop", ["name"] = "Drop", ["behavior"] = "ServoToggle", ["channel"] = 9, ["safe_pwm"] = 1000,
+                ["hazardous"] = false, ["confirmation_count"] = 0 });
+            PayloadController.ApplyProfile(peer.Config);
+            try
+            {
+                peer.Connection.giveComport = true;
+                var safe = PayloadController.Current.ActAsync("drop", "safe");
+                peer.Until(() => peer.ServoTargets.Length == 2, "direct Safe on the busy link, sent again after 1 s");
+                Check(peer.ServoTargets.All(target => target == (9, 1000)) && peer.Connection.giveComport && !safe.IsCompleted &&
+                    PayloadController.Current.Status("drop").Contains("Safe sent, not confirmed"),
+                    "The direct Safe changed the link or claimed a confirmation: " + PayloadController.Current.Status("drop"));
+                int direct = peer.ServoTargets.Length;
+                peer.Connection.giveComport = false;
+                peer.Until(() => safe.IsCompleted, "normal Safe on the free link");
+                peer.Until(() => peer.ServoTargets.Length > direct, "normal Safe frame");
+                Check(safe.Result.Contains("Safe accepted") && !peer.Connection.giveComport, "The normal Safe was not accepted: " + safe.Result);
+            }
+            finally { PayloadController.Shutdown(); }
+        }
+    }
+    private static void GimbalReportsWaitForSlot()
+    {
+        using (var peer = new TrackingPeer())
+        using (var history = new VideoMotionHistory(peer.Config))
+        {
+            peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 1, MAVLink.MAV_PARAM_TYPE.INT8, null);
+            var busy = typeof(OutputController).GetField("_payloadBusy", BindingFlags.NonPublic | BindingFlags.Static);
+            busy.SetValue(null, true);
+            try
+            {
+                history.Capture(System.Diagnostics.Stopwatch.GetTimestamp(), MotionProfile); peer.Pump(300);
+                Check(peer.IntervalRequests.Length == 0, "The gimbal report request went out while a different request used the link");
+            }
+            finally { busy.SetValue(null, false); }
+            history.Capture(System.Diagnostics.Stopwatch.GetTimestamp(), MotionProfile);
+            peer.Until(() => peer.IntervalRequests.Length == 1, "gimbal report request on the free link");
+        }
+    }
     private static T FindPayloadControl<T>(ActuatorControlPanel panel, string id) where T : System.Windows.DependencyObject =>
         FindPayloadControls(panel.WpfRoot, id).OfType<T>().Single();
 
