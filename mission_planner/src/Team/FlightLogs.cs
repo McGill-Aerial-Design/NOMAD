@@ -108,7 +108,7 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // The operator clicked: Git can open its sign-in window.
+        // The operator clicked: Git can open its sign-in window. Not on the UI thread, because it reads the disk.
         internal Task SendNow()
         {
             lock (_gate)
