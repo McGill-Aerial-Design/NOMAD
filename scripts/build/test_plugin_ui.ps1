@@ -20,6 +20,7 @@ $exe = Join-Path $output 'PluginUiTests.exe'
     ("/win32manifest:" + (Join-Path $root 'mission_planner/tests/ui/host.manifest')) @references `
     (Join-Path $root 'mission_planner/tests/ui/PluginUiTests.cs') `
     (Join-Path $root 'mission_planner/tests/ui/ErrorReportTests.cs') `
+    (Join-Path $root 'mission_planner/tests/ui/AlertTests.cs') `
     (Join-Path $root 'mission_planner/tests/ui/ControlRender.cs')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item -LiteralPath $plugin -Destination $output -Force

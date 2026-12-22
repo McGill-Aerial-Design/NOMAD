@@ -216,6 +216,26 @@ NOMAD removes messages that can hold a signing key, a passkey, a Wi-Fi password,
 log. The logs contain the position of the aircraft. GitHub refuses large files, so NOMAD does not send a log above 95 MB after compression.
 Start a new repository each season, because Git keeps each log permanently.
 
+## Flight alerts
+
+NOMAD checks the aircraft that is selected in Mission Planner one time each second. The **Notifications** card on the
+Dashboard keeps each alert. A warning or a critical alert also opens a notice for some seconds.
+
+| Alert | Starts | Repeats | Ends |
+|---|---|---|---|
+| **EKF Position Unavailable** (critical) | At once, for each loss | No | **EKF Position Validity Changed** says what is valid |
+| **EKF Position Validity Changed** (warning) | At once, when a part of the position is lost | No | The same title without a warning |
+| **GPS Fix Degraded** (warning) | At once when the 3D fix is lost. Other changes: at most one each 30 s | No | **GPS Fix Improved** |
+| **GPS Critical**, **GPS Low Sats**, **GPS HDOP** | At the first check | Each 30 s | It does not repeat |
+| **BATT1 Critical**, **BATT2 Critical** | At once, with beeps and voice | Notice: 30 s. Beeps and voice: 10 s | It does not repeat |
+| **BATT1 Low**, **BATT1 Below Arm Voltage**, the same for BATT2 | At once, with two tones and voice | Notice: 30 s | It does not repeat |
+| **Aircraft Not Heard** (critical if armed) | 5 s after the last data. The voice speaks if the aircraft is armed | No | **Aircraft Heard Again** |
+
+- While the aircraft is not heard, all other alerts wait. Mission Planner still shows the last values, but they are old.
+- On the ground, the alert for 0 satellites does not repeat.
+- The link router has its own notices for each link. If all links lose the aircraft, you see the two notices.
+- A log playback gives no flight alerts.
+
 ## Controls check and preflight test
 
 The **Controls** page compares the connected aircraft with the [team control mapping](control-mapping.md) and corrects a

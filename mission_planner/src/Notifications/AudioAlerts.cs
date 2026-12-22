@@ -160,10 +160,10 @@ namespace NOMAD.MissionPlanner
         private static void PlayPattern(AlertKind kind, long revision)
         {
             if (!AudioCurrent(revision)) { return; }
-            // Wake the audio device with 300 ms of silence first — output
-            // devices (especially Bluetooth/USB) power up with latency, which
-            // clipped the start of beep sequences.
-            PlaySine(0, 300);
+            // Windows plays one WAV for each process, so another sound can have stopped the silent loop. Start it again, and give
+            // the device time to wake up. Without this time, the start of the beeps can be cut. A beep does not stop the loop.
+            StartKeepWarm();
+            Thread.Sleep(300);
 
             switch (kind)
             {
@@ -179,21 +179,6 @@ namespace NOMAD.MissionPlanner
         private static void Beep(int hz, int ms, long revision)
         {
             if (AudioCurrent(revision)) { Console.Beep(hz, ms); }
-        }
-
-        /// <summary>
-        /// Synthesize and play a sine wave at the given frequency / duration. Uses an
-        /// in-memory PCM WAV so it works at any audible frequency (Console.Beep
-        /// degrades to clicks below ~100 Hz on modern Windows). Blocks the caller
-        /// until playback finishes so sequences can be chained without overlap.
-        /// </summary>
-        private static void PlaySine(int hz, int ms)
-        {
-            using (var stream = BuildWav(hz, ms))
-            using (var player = new SoundPlayer(stream))
-            {
-                player.PlaySync();
-            }
         }
 
         /// <summary>
@@ -255,12 +240,17 @@ namespace NOMAD.MissionPlanner
         private static SoundPlayer _keepWarm;
         private static readonly object _keepWarmLock = new object();
 
-        /// <summary>Start the silent keep-warm loop on the default device. Idempotent.</summary>
+        /// <summary>Start the silent keep-warm loop on the default device, or start it again.</summary>
         public static void StartKeepWarm()
         {
             lock (_keepWarmLock)
             {
-                if (!Enabled || _keepWarm != null) return;
+                if (!Enabled) return;
+                if (_keepWarm != null)
+                {
+                    Guard.Try("Audio keep-warm", _keepWarm.PlayLooping, Guard.LogOnly);
+                    return;
+                }
                 // 0.5 s silent buffer, looped seamlessly by the OS (SND_LOOP).
                 var stream = BuildWav(0, 500);
                 var player = new SoundPlayer(stream);

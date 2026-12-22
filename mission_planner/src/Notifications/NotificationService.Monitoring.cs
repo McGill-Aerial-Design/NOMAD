@@ -24,17 +24,19 @@ namespace NOMAD.MissionPlanner
             var connection = MainV2.comPort;
             var mav = connection?.MAV;
             var state = mav?.cs;
-            if (state?.connected != true)
+            // A log playback is not an aircraft.
+            if (state?.connected != true || connection.logreadmode)
             {
                 ObserveHealthContext(null, null, null);
                 return;
             }
             ObserveHealthContext(connection, mav, state);
+            if (!AircraftHeard(mav)) { return; }
             Guard.Try("Altitude callouts", () => CheckAltitudeCallouts(state), Guard.Notify);
             Guard.Try("GPS monitoring", () => CheckGPSHealth(state), Guard.Notify);
             Guard.Try("Battery 1 monitoring", () => CheckOneBattery(mav, 1), Guard.Notify);
             Guard.Try("Battery 2 monitoring", () => CheckOneBattery(mav, 2), Guard.Notify);
-            Guard.Try("EKF monitoring", () => CheckEKFPositionValidity(state.ekfflags), Guard.Notify);
+            Guard.Try("EKF monitoring", () => CheckEkfReport(mav), Guard.Notify);
             Guard.Try("Rangefinder monitoring", () => CheckOpticalFlowHealth(state), Guard.Notify);
         }
 
@@ -45,6 +47,9 @@ namespace NOMAD.MissionPlanner
             _observedConnection = connection;
             _observedMav = mav;
             _observedState = state;
+            _heard = false;
+            _lastPacket = mav?.lastvalidpacket ?? default;
+            _packetTicks = Stopwatch.GetTimestamp();
             _lastGpsFix = -1;
             _gpsSeen = false;
             _noSatellites = 0;
@@ -54,6 +59,37 @@ namespace NOMAD.MissionPlanner
             _lastBatterySeverity.Clear();
             _lastBatterySpeechTicks.Clear();
             lock (_lock) { _lastNotificationTime.Clear(); }
+        }
+
+        // The port stays open when the aircraft is off or out of range, and Mission Planner then keeps the last values. So only a
+        // new packet proves that the values are live. The loss is one alert, and the other alerts wait for the next packet.
+        private bool AircraftHeard(MAVState mav)
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (mav.lastvalidpacket != _lastPacket)
+            {
+                _lastPacket = mav.lastvalidpacket;
+                _packetTicks = now;
+                _heard = true;
+                if (_silentSystem == mav.sysid)
+                {
+                    _silentSystem = -1;
+                    ShowFailure("Aircraft", "Aircraft Heard Again", $"System {mav.sysid} sends data again.",
+                        NotificationSeverity.Info, NotificationCategory.Link);
+                }
+                return true;
+            }
+            if (now - _packetTicks < SILENT_SECONDS * Stopwatch.Frequency) { return _heard; }
+            _heard = false;
+            // Without a first packet, there is no aircraft that can be lost.
+            if (_silentSystem == mav.sysid || _lastPacket == default) { return false; }
+            _silentSystem = mav.sysid;
+            bool armed = mav.cs.armed;
+            ShowFailure("Aircraft", "Aircraft Not Heard", $"No data from system {mav.sysid} for {SILENT_SECONDS} s. " +
+                "Its battery, GPS and EKF alerts wait until it is back.",
+                armed ? NotificationSeverity.Critical : NotificationSeverity.Warning, NotificationCategory.Link);
+            if (armed) { AudioAlerts.Speak("Aircraft not heard.", component: "aircraft", ignoreRateLimit: true); }
+            return false;
         }
 
         private void CheckGPSHealth(CurrentState cs)
@@ -89,22 +125,7 @@ namespace NOMAD.MissionPlanner
                     "GPS Low Sats", $"{satCount} satellites - consider better position");
             }
 
-            if (_lastGpsFix != -1 && gpsFix != _lastGpsFix)
-            {
-                string fixName = GetGpsFixName(gpsFix);
-                string lastFixName = GetGpsFixName(_lastGpsFix);
-                if (gpsFix < _lastGpsFix)
-                {
-                    AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS,
-                        "GPS Fix Degraded", $"GPS changed from {lastFixName} to {fixName}");
-                }
-                else if (gpsFix > _lastGpsFix && gpsFix >= 3)
-                {
-                    AddNotification(NotificationSeverity.Info, NotificationCategory.GPS,
-                        "GPS Fix Improved", $"GPS now has {fixName}");
-                }
-            }
-            _lastGpsFix = gpsFix;
+            CheckGpsFix(gpsFix);
 
             if (hdop > GPS_HDOP_CRITICAL && hdop < 99)
             {
@@ -116,6 +137,22 @@ namespace NOMAD.MissionPlanner
                 AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS,
                     "GPS HDOP High", $"HDOP {hdop:F1} - reduced accuracy");
             }
+        }
+
+        // The loss and the return of the 3D fix are told at once. All other changes keep the cooldown, because an RTK fix can
+        // change each second. A change that the cooldown dropped is not told yet, so the next check compares with the old fix.
+        private void CheckGpsFix(int fix)
+        {
+            int last = _lastGpsFix;
+            _lastGpsFix = fix;
+            if (last == -1 || fix == last || (fix > last && fix < 3)) { return; }
+            bool atOnce = (fix < 3) != (last < 3);
+            bool shown = fix < last
+                ? AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS, "GPS Fix Degraded",
+                    $"GPS changed from {GetGpsFixName(last)} to {GetGpsFixName(fix)}", atOnce)
+                : AddNotification(NotificationSeverity.Info, NotificationCategory.GPS, "GPS Fix Improved",
+                    $"GPS now has {GetGpsFixName(fix)}", atOnce);
+            if (!shown) { _lastGpsFix = last; }
         }
 
         // The aircraft stops this message when GPS 2 stops, and Mission Planner keeps its last values, so the age counts.
@@ -185,10 +222,20 @@ namespace NOMAD.MissionPlanner
             return true;
         }
 
+        // Mission Planner has the flags 0 before the first report, so this reads the report.
+        private void CheckEkfReport(MAVState mav)
+        {
+            var report = mav.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.EKF_STATUS_REPORT);
+            if (report != null) { CheckEKFPositionValidity(report.ToStructure<MAVLink.mavlink_ekf_status_report_t>().flags); }
+        }
+
+        // A higher value is better: absolute and relative, only absolute, only relative, nothing.
         private void CheckEKFPositionValidity(int flags)
         {
             int validity = flags & 0x18;
-            if (_lastEkfPositionValidity != -1 && validity != _lastEkfPositionValidity)
+            int last = _lastEkfPositionValidity;
+            _lastEkfPositionValidity = validity;
+            if (last != -1 && validity != last)
             {
                 string description = validity switch
                 {
@@ -197,11 +244,11 @@ namespace NOMAD.MissionPlanner
                     0x08 => "Relative horizontal position valid",
                     _ => "No horizontal position validity reported"
                 };
-                AddNotification(validity == 0 ? NotificationSeverity.Critical : NotificationSeverity.Warning,
+                AddNotification(validity == 0 ? NotificationSeverity.Critical :
+                        validity < last ? NotificationSeverity.Warning : NotificationSeverity.Info,
                     NotificationCategory.EKF,
-                    validity == 0 ? "EKF Position Unavailable" : "EKF Position Validity Changed", description);
+                    validity == 0 ? "EKF Position Unavailable" : "EKF Position Validity Changed", description, atOnce: true);
             }
-            _lastEkfPositionValidity = validity;
         }
 
         private int _altBand = -1;

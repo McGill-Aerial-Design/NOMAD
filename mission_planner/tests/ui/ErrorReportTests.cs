@@ -69,6 +69,12 @@ internal static partial class PluginUiTests
         Case("console failure", ConsoleFailure);
         Case("failed flight check", FailedFlightCheck);
         Case("no satellites", NoSatellites);
+        Case("first EKF report", FirstEkfReport);
+        Case("EKF position losses", EkfPositionLosses);
+        Case("GPS fix losses", GpsFixLosses);
+        Case("small GPS fix changes", SmallFixChanges);
+        Case("silent aircraft", SilentAircraft);
+        Case("log playback", LogPlayback);
         Case("failed toast", FailedToast);
         Case("failed card", FailedCard);
         Case("failed link status", FailedLinkStatus);
@@ -499,6 +505,8 @@ internal static partial class PluginUiTests
         try
         {
             service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "Land now");
+            service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "New", atOnce: true);
+            Check(open.Count == 1, "A repeated alert has more than one toast: " + open.Count);
             var battery = open[0];
             foreach (var cause in new Exception[] { new IOException(), new TimeoutException(), new FormatException() })
             { UiAsync.Run(null, () => Task.FromException(cause), "One command"); }
@@ -641,29 +649,14 @@ internal static partial class PluginUiTests
     // A GPS check that fails must not hide a critical battery in the same second.
     private static void FailedFlightCheck(NotificationService service, string log)
     {
-        var previous = global::MissionPlanner.MainV2.comPort;
-        bool sound = AudioAlerts.Enabled, speech = AudioAlerts.SpeechEnabled;
-        AudioAlerts.Enabled = AudioAlerts.SpeechEnabled = false;
-        var port = new global::MissionPlanner.MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1, logreadmode = true };
-        global::MissionPlanner.MainV2.comPort = port;
-        try
-        {
-            port.MAV.cs.satcount = 3;
-            port.MAV.cs.battery_voltage = 10;
-            foreach (var (name, value) in new[] { ("BATT_MONITOR", 4.0), ("BATT_CRT_VOLT", 20.4) })
-            { port.MAV.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
-            Check(port.MAV.cs.connected, "The fixture has no connected aircraft.");
-            service.NotificationAdded += (sender, args) =>
-            { if (args.Notification.Category == NotificationCategory.GPS) { throw new IOException("GPS cause"); } };
-            CallHidden(service, "MonitorTimer_Elapsed", null, null);
-            Check(Shows(service, "BATT1 Critical", "LAND NOW"), "A failed GPS check stopped the battery check.");
-            Check(Shows(service, "GPS monitoring failed", "GPS cause"), "A failed GPS check gave no notification.");
-        }
-        finally
-        {
-            global::MissionPlanner.MainV2.comPort = previous;
-            AudioAlerts.Enabled = sound; AudioAlerts.SpeechEnabled = speech;
-        }
+        using var flight = new MonitoredAircraft(service);
+        flight.State.satcount = 3;
+        flight.CriticalBattery();
+        service.NotificationAdded += (sender, args) =>
+        { if (args.Notification.Category == NotificationCategory.GPS) { throw new IOException("GPS cause"); } };
+        flight.Second();
+        Check(Shows(service, "BATT1 Critical", "LAND NOW"), "A failed GPS check stopped the battery check.");
+        Check(Shows(service, "GPS monitoring failed", "GPS cause"), "A failed GPS check gave no notification.");
     }
 
     private static void NoSatellites(NotificationService service, string log)

@@ -16,11 +16,13 @@ namespace System.Media
     {
         public static readonly ConcurrentQueue<SoundPlayer> Players = new ConcurrentQueue<SoundPlayer>();
         public Stream Stream { get; }
+        // Windows plays one of these sounds for each process: a new one ends the one before.
+        public static volatile SoundPlayer Looping;
         public bool Stopped, Disposed;
         public SoundPlayer(Stream stream) { Stream = stream; Players.Enqueue(this); }
-        public void PlayLooping() { }
-        public void PlaySync() { }
-        public void Stop() { Stopped = true; }
+        public void PlayLooping() { Looping = this; }
+        public void PlaySync() { Looping = null; }
+        public void Stop() { Stopped = true; Looping = null; }
         public void Dispose() { Disposed = true; }
     }
 }
@@ -128,6 +130,23 @@ internal static class AudioAlertsTests
         Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Spoken.Contains("after the loss"), "The voice did not come back");
         Stop();
     }
+    // The silent loop keeps the audio device awake for the next voice alert. The unknown kind has no audible beep.
+    private static void LoopAfterBeep()
+    {
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+        void Pattern() => typeof(AudioAlerts).GetMethod("PlayPattern", flags).Invoke(null, new object[]
+            { (AlertKind)99, typeof(AudioAlerts).GetField("_speechRevision", flags).GetValue(null) });
+        AudioAlerts.ApplyConfig(new NOMADConfig());
+        var loop = System.Media.SoundPlayer.Looping;
+        Require(loop != null, "The silent loop did not start");
+        Pattern();
+        Require(System.Media.SoundPlayer.Looping == loop, "An alert sound ended the silent loop");
+        new System.Media.SoundPlayer(Stream.Null).PlaySync();
+        Pattern();
+        Require(System.Media.SoundPlayer.Looping == loop, "The silent loop did not start again after another sound");
+        Stop();
+        Require(System.Media.SoundPlayer.Looping == null, "Mute did not end the silent loop");
+    }
     private static int Main()
     {
         AudioAlerts.ApplyConfig(new NOMADConfig());
@@ -220,7 +239,8 @@ internal static class AudioAlertsTests
         Stop();
         LostVoice();
         CooldownClocks();
-        Console.WriteLine("PASS audio mute, stale initialization, reenable, altitude, resource retirement and lost voice");
+        LoopAfterBeep();
+        Console.WriteLine("PASS audio mute, stale initialization, reenable, altitude, resource retirement, lost voice and silent loop");
         return 0;
     }
 }

@@ -46,6 +46,8 @@ namespace NOMAD.MissionPlanner
         public string Id { get; set; }
         // The name of the NOMAD work that failed; null for all other notifications.
         internal string FailedWork { get; set; }
+        // Each key has one toast.
+        internal string Key => FailedWork ?? $"{Category}_{Title}";
         // Failed NOMAD work makes room for the flight alerts. The loss of a link is a flight alert.
         internal bool GivesWay => FailedWork != null && Category != NotificationCategory.Link;
 
@@ -76,6 +78,7 @@ namespace NOMAD.MissionPlanner
         private const int GPS_START_SECONDS = 30;
         private const double GPS_HDOP_WARNING = 2.0;
         private const double GPS_HDOP_CRITICAL = 4.0;
+        private const int SILENT_SECONDS = 5;
         private const int NOTIFICATION_COOLDOWN_SECONDS = 30;
         private const int MAX_NOTIFICATIONS = 100;
 
@@ -89,6 +92,12 @@ namespace NOMAD.MissionPlanner
         private MAVLinkInterface _observedConnection;
         private MAVState _observedMav;
         private CurrentState _observedState;
+        // The last packet that the check saw, and when. _heard: a packet came from this aircraft on this connection.
+        private DateTime _lastPacket;
+        private long _packetTicks;
+        private bool _heard;
+        // The system of the last "Aircraft Not Heard", until it is back. -1 is none.
+        private int _silentSystem = -1;
         private int _lastEkfPositionValidity = -1;
         private int _lastGpsFix = -1;
         private bool _gpsSeen;
@@ -149,11 +158,11 @@ namespace NOMAD.MissionPlanner
             IsMonitoring = false;
         }
 
-        // Returns false when the cooldown dropped the notification.
-        public bool AddNotification(NotificationSeverity severity, NotificationCategory category, string title, string message)
+        // Returns false when the cooldown dropped the notification. The cooldown is for a state that stays; atOnce is for a
+        // change that the operator must see each time.
+        public bool AddNotification(NotificationSeverity severity, NotificationCategory category, string title, string message,
+            bool atOnce = false)
         {
-            var key = $"{category}_{title}";
-
             var notification = new Notification
             {
                 Severity = severity,
@@ -162,10 +171,11 @@ namespace NOMAD.MissionPlanner
                 Message = message
             };
 
+            string key = notification.Key;
             lock (_lock)
             {
                 long now = Stopwatch.GetTimestamp();
-                if (_lastNotificationTime.TryGetValue(key, out long last) &&
+                if (!atOnce && _lastNotificationTime.TryGetValue(key, out long last) &&
                     (now - last) / (double)Stopwatch.Frequency < NOTIFICATION_COOLDOWN_SECONDS) { return false; }
                 AddRow(notification);
                 _lastNotificationTime[key] = now;

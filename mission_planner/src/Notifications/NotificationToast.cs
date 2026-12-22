@@ -88,8 +88,8 @@ namespace NOMAD.MissionPlanner
         {
             if (_mainForm == null || _mainForm.IsDisposed) return;
 
-            // One failed work has one toast: a new report replaces the old one.
-            if (n.FailedWork != null) { _open.Find(t => t.FailedWork == n.FailedWork)?.Close(); }
+            // One alert and one failed work have one toast: a new report replaces the old one.
+            _open.Find(t => t.Key == n.Key)?.Close();
             if (n.Severity == NotificationSeverity.Info) { return; }
 
             // Cap how many stack up; drop the oldest failure first. A failed click never closes a flight alert: when all
@@ -135,7 +135,7 @@ namespace NOMAD.MissionPlanner
         private sealed class ToastForm : Form
         {
             private readonly Timer _dismissTimer;
-            internal readonly string FailedWork;
+            internal readonly string Key;
             internal readonly bool GivesWay;
 
             protected override bool ShowWithoutActivation => true;
@@ -155,7 +155,7 @@ namespace NOMAD.MissionPlanner
             public ToastForm(Notification n)
             {
                 bool critical = n.Severity == NotificationSeverity.Critical;
-                FailedWork = n.FailedWork;
+                Key = n.Key;
                 GivesWay = n.GivesWay;
 
                 FormBorderStyle = FormBorderStyle.None;
