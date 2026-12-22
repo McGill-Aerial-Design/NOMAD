@@ -56,6 +56,9 @@ internal static partial class PayloadTests
         ("termination refused, the Safes go on", TerminationRefused),
         ("activation gets the ACK of a direct Safe", () => ActivationInDoubt(false)),
         ("activation gets the ACK of the gimbal stream", () => ActivationInDoubt(true)),
+        ("axis positions during the gimbal stream", AxisDuringServoStream),
+        ("lost position during the gimbal stream", LostPositionLocks),
+        ("hazardous position during the gimbal stream", HazardousPositionInDoubt),
         ("held axis after a Safe", SafeRetiresAxis),
         ("write fault in each native request", FaultFreesLink),
         ("direct Safes after an ACK in doubt", DirectSafesAfterDoubt),
@@ -858,6 +861,80 @@ internal static partial class PayloadTests
         CheckLocked(fixture.Owner, connection, "other");
         Check(Act(fixture.Owner, "other", "safe").Contains("Safe accepted") &&
             Act(fixture.Owner, "other", "activate").Contains("Command accepted"), "A Safe did not unlock the payload after an ACK in doubt");
+    }
+
+    // The servo gimbal stream runs, so the ACK of each payload command can be that of the stream.
+    private static (NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) Streaming(JObject payload)
+    {
+        var fixture = Reset(payload);
+        fixture.Config.SelectedGimbalAxes = new[]
+            { new ServoGimbalAxis { Axis = "Pitch", Channel = 14 }, new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } };
+        GimbalController.ApplyProfile(fixture.Config); GimbalController.ClaimTracking();
+        Wait(Track(0)); Wait(Track(1));
+        Check(!fixture.Connection.Commands.Last().Ack, "The fixture did not start the servo stream");
+        return fixture;
+    }
+
+    private static void AxisDuringServoStream()
+    {
+        var fixture = Streaming(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
+        MapPosition(fixture.Config);
+        var service = new NomadJoystickService(fixture.Config);
+        int Sent() { lock (connection.Commands) { return connection.Commands.Count(command => command.First == 9); } }
+        void Move()
+        {
+            Position(service, true, 0);
+            for (int step = 1; step <= 20; step++)
+            {
+                int before = Sent();
+                var frame = Track(step); Wait(frame);
+                Check(frame.Result.Submitted, "The servo stream stopped: " + frame.Result.Message);
+                Position(service, true, .1f + step * .04f);
+                Check(Sent() == before + 1 && Last(connection, 9).Pwm > 1500, "Position " + step + " of the axis did not go out: " +
+                    fixture.Owner.Status("position"));
+                Check(fixture.Owner.Status("position").Contains("sent, not confirmed") && !fixture.Owner.Status("position").Contains("Safe"),
+                    "The status of a position whose ACK is in doubt: " + fixture.Owner.Status("position"));
+                CheckTarget(fixture.Owner, null, "a position whose ACK is in doubt");
+            }
+        }
+        Move();
+        var safe = fixture.Owner.ActAsync("position", "safe");
+        Position(service, true, .5f); Wait(safe);
+        Check(safe.Result.Contains("Safe accepted") && Last(connection, 9).Pwm == 1100, "The Safe did not win: " + safe.Result);
+        CheckTarget(fixture.Owner, 1100, "an accepted Safe");
+        int after = Sent();
+        Position(service, true, .6f); Position(service, true, .7f);
+        Check(Sent() == after, "A held axis moved the payload off an accepted Safe");
+        Move();
+        // A lost input still gives a Safe.
+        Position(service, false, 0); Wait(fixture.Owner.WaitForPendingAsync(10000));
+        Check(Last(connection, 9).Pwm == 1100 && fixture.Owner.Status("position").Contains("Safe accepted"),
+            "A lost input did not send Safe: " + fixture.Owner.Status("position"));
+    }
+
+    // Only the doubt about an ACK is free. A position without any answer still locks the payload.
+    private static void LostPositionLocks()
+    {
+        var fixture = Streaming(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
+        connection.Send = command => command.First == 9 ? Task.FromException<bool>(new TimeoutException("Timeout on read - doCommand")) :
+            Task.FromResult(true);
+        Check(Act(fixture.Owner, "position", "position", .5).Contains("use Safe"), "A lost position did not ask for a Safe");
+        connection.Send = null;
+        int before = connection.Commands.Count;
+        Act(fixture.Owner, "position", "position", .6);
+        Check(connection.Commands.Count == before, "A position went out after a lost one, before an accepted Safe");
+    }
+
+    private static void HazardousPositionInDoubt()
+    {
+        var fixture = Streaming(Definition("position", "ServoPosition", 9, 1100, confirmations: 2)); var connection = fixture.Connection;
+        Act(fixture.Owner, "position", "position", .5);
+        string status = Act(fixture.Owner, "position", "position", .5);
+        Check(status.Contains("sent, not confirmed") && status.Contains("use Safe") && Last(connection, 9).Pwm == 1500,
+            "The hazardous position was not sent and in doubt: " + status);
+        int before = connection.Commands.Count;
+        Act(fixture.Owner, "position", "position", .6); Act(fixture.Owner, "position", "position", .6);
+        Check(connection.Commands.Count == before, "A hazardous payload moved again before an accepted Safe");
     }
 
     private static void SafeRetiresAxis()

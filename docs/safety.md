@@ -45,7 +45,11 @@ Mission Planner also waits 2 s for an ACK before it sends a command again.
 On a quiet link, the first ACK counts.
 
 The same rule applies to an activation. If its ACK is in doubt, the status is "Command sent, not confirmed".
-The payload then needs a Safe before its next action. This occurs each time that servo gimbal tracking is active.
+This occurs each time that servo gimbal tracking is active.
+
+- A hazardous payload, or a payload that is not a servo position, then needs a Safe before its next action.
+- A nonhazardous servo position without confirmations continues. Each new position replaces the one before it.
+  Its target shows "—" until NOMAD gets the ACK of that position itself. If no ACK comes, this payload also needs a Safe.
 
 A Safe also retires the joystick axis of its payload. Move the axis to its center before you use it again.
 The status tells this while the axis is not at its center.

@@ -236,7 +236,7 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        private const string InDoubt = "sent, not confirmed: the ACK can be that of a different command. Check payload and use Safe.";
+        private const string InDoubt = "sent, not confirmed: the ACK can be that of a different command. Check payload";
         private async Task<string> ActivateAsync(PayloadDefinition definition, State state, string operation,
             double? value, OutputController.NativeTarget target, Func<bool> current)
         {
@@ -260,7 +260,7 @@ namespace NOMAD.MissionPlanner
                     if (off == null)
                     {
                         lock (_gate) { state.Known = false; state.Recovery = true; }
-                        return await SetStatus(definition.Id, "Relay initialization " + InDoubt + " Pulse not started.");
+                        return await SetStatus(definition.Id, "Relay initialization " + InDoubt + " and use Safe. Pulse not started.");
                     }
                     lock (_gate)
                     {
@@ -286,12 +286,13 @@ namespace NOMAD.MissionPlanner
                     // A Safe that was written directly during this command puts the outcome in doubt.
                     if (!definition.Relay) { state.TargetPwm = state.Known && state.Safe == null ? pwm : (int?)null; }
                     state.Active = ack != false;
-                    if (!target.IsCurrent || ack == null) { state.Recovery = true; }
+                    // Each new position of a continuous payload replaces the one before, so doubt about one does not lock it.
+                    if (!target.IsCurrent || (ack == null && !definition.Continuous)) { state.Recovery = true; }
                 }
                 if (!target.IsCurrent)
                 { return await SetStatus(definition.Id, "Aircraft changed. Check payload state."); }
                 return await SetStatus(definition.Id, ack == true ? "Command accepted." : ack == false ?
-                    "Command not confirmed. Check payload." : "Command " + InDoubt);
+                    "Command not confirmed. Check payload." : "Command " + InDoubt + (definition.Continuous ? "." : " and use Safe."));
             }
             catch (OutputController.NativeRequestBusyException)
             {

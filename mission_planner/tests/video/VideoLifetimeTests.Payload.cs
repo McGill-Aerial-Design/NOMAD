@@ -72,6 +72,68 @@ internal static partial class VideoLifetimeTests
             finally { PayloadController.Shutdown(); }
         }
     }
+    // The gimbal stream puts the ACK of each slider command in doubt. The slider goes on, and a Safe still goes first.
+    private static void SliderDuringServoStream()
+    {
+        using (var peer = new TrackingPeer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), ClientSize = new Size(900, 200) })
+        {
+            peer.Config.VideoInputs.Add(new VideoInputProfile { Name = "Servo camera",
+                ServoGimbalAxes = new System.Collections.Generic.List<ServoGimbalAxis> { PitchServo(), new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } } });
+            peer.Config.SelectedVideoInputName = "Servo camera";
+            GimbalController.ApplyProfile(peer.Config); GimbalController.ClaimTracking();
+            peer.Config.ActuatorDefinitions = new JArray(new JObject
+            { ["id"] = "winch", ["name"] = "Winch", ["behavior"] = "ServoPosition", ["channel"] = 10, ["safe_pwm"] = 1000,
+                ["hazardous"] = false, ["confirmation_count"] = 0 });
+            PayloadController.ApplyProfile(peer.Config);
+            try
+            {
+                using (var panel = new ActuatorControlPanel(peer.Config) { Dock = DockStyle.Fill })
+                {
+                    form.Controls.Add(panel); form.Show(); peer.Pump(80);
+                    var slider = FindPayloadControl<System.Windows.Controls.Slider>(panel, "winch:slider");
+                    var pwm = FindPayloadControl<System.Windows.Controls.TextBlock>(panel, "winch:pwm");
+                    var safe = FindPayloadControl<System.Windows.Controls.Button>(panel, "winch:safe");
+                    var owner = PayloadController.Current;
+                    int angle = 0;
+                    int[] Winch() => peer.ServoTargets.Where(target => target.Channel == 10).Select(target => target.Pwm).ToArray();
+                    void Stream()
+                    {
+                        int before = peer.ServoTargets.Length;
+                        angle = (angle + 1) % 40;
+                        var frame = GimbalController.RequestTrackingTargetAsync(angle, angle, OutputController.Generation,
+                            GimbalController.ManualRevision, () => true);
+                        peer.Until(() => frame.IsCompleted, "servo stream frame");
+                        Check(frame.Result.Submitted, "The servo stream stopped: " + frame.Result.Message);
+                        peer.Until(() => peer.ServoTargets.Length >= before + 2, "servo stream at the aircraft");
+                    }
+                    void Slide()
+                    {
+                        for (int step = 1; step <= 20; step++)
+                        {
+                            int target = 1500 + step * 20, sent = Winch().Length;
+                            Stream();
+                            slider.Value = target;
+                            peer.Until(() => Winch().Length > sent && !PayloadController.HasPendingWork, "slider position " + step);
+                            Check(Winch().Length == sent + 1 && Winch().Last() == target, "The slider sent a different position");
+                            Check(owner.Status("winch").Contains("sent, not confirmed") && owner.TargetPwm("winch") == null &&
+                                pwm.Text == "Target —", "The slider claimed a confirmation: " + owner.Status("winch") + " " + pwm.Text);
+                        }
+                    }
+                    // The first frame of the stream waits for its own ACK. The next frames do not.
+                    Stream();
+                    Slide();
+                    safe.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    peer.Until(() => owner.Status("winch").Contains("Safe accepted"), "Safe between the slider positions");
+                    Check(Winch().Last() == 1000 && owner.TargetPwm("winch") == 1000 && slider.Value == 1000,
+                        "The Safe did not win against the slider");
+                    Slide();
+                }
+            }
+            finally { PayloadController.Shutdown(); }
+        }
+    }
     // Mission Planner's own link class on a loopback peer: the direct write is a real frame and leaves giveComport alone.
     private static void SafeOnBusyMissionPlannerLink()
     {
