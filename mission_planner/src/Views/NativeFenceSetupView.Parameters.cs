@@ -21,6 +21,7 @@ namespace NOMAD.MissionPlanner
         internal TerminationController Termination { get; set; }
         private Wpf.TextBlock _parameterStatus;
         private Wpf.Button _read, _apply;
+        internal Func<string, bool> Confirm { get; set; }
         private readonly Dictionary<FenceParameter, FrameworkElement> _editors = new Dictionary<FenceParameter, FrameworkElement>();
 
         private void AddParameters(Wpf.StackPanel layout, NOMADConfig config)
@@ -42,6 +43,8 @@ namespace NOMAD.MissionPlanner
             _parameterStatus = WpfUi.Text("Settings not read.");
             Add(group, _parameterStatus);
             _parameterShutdown = _shutdown.Register(() => _parameters?.Dispose());
+            Confirm = text => MessageBox.Show(this, text, "Apply aircraft safety settings", MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
         }
 
         private async System.Threading.Tasks.Task ReadSettings(NOMADConfig config)
@@ -136,9 +139,13 @@ namespace NOMAD.MissionPlanner
             return changes;
         }
 
+        // The operator confirms the complete list, so the writes continue when the page closes. An armed or different
+        // aircraft, a Save of the settings or the end of Mission Planner stops them. A stop always gives a notification.
+        // At the end of Mission Planner nobody sees it, so the log gets each result too.
         private async System.Threading.Tasks.Task ApplySettings()
         {
             if (!Active || !_apply.IsEnabled || _parameters == null) { return; }
+            if (OtherApplyRuns()) { return; }
             Dictionary<string, float> changes;
             try { changes = ReadEdits(); }
             catch (ArgumentException error) { _parameterStatus.Text = error.Message; return; }
@@ -146,18 +153,44 @@ namespace NOMAD.MissionPlanner
             if (!_parameters.CanApply)
             { _parameterStatus.Text = "Apply requires the same live aircraft and a fresh disarmed heartbeat. Read again if the target changed."; return; }
             SetParameterBusy(true);
+            var session = _parameters;
             try
             {
                 string summary = string.Join("\n", changes.Select(pair => pair.Key + " = " + pair.Value.ToString(CultureInfo.InvariantCulture)));
-                var choice = MessageBox.Show(this, "Write these settings to " + _parameters.TargetDescription + "?\n\n" + summary +
-                    "\n\nWrites are sequential. A failure stops the remaining changes; earlier writes remain applied.",
-                    "Apply aircraft safety settings", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2);
-                if (choice != DialogResult.OK || !Active) { return; }
-                string result = await _parameters.ApplyAsync(changes, () => Active);
+                if (!Confirm("Write these settings to " + session.TargetDescription + "?\n\n" + summary +
+                    "\n\nWrites are sequential. A failure stops the remaining changes; earlier writes remain applied.") || !Active || OtherApplyRuns())
+                { return; }
+                _input.Applying = session;
+                string result = await ApplyAndLog(session, changes);
+                bool verified = result.StartsWith("Verified", StringComparison.Ordinal);
+                if (!verified || !Active || FindForm() == null || !Visible)
+                {
+                    NotificationService.Shared?.AddNotification(verified ? NotificationSeverity.Info : NotificationSeverity.Warning,
+                        NotificationCategory.System, "Fence", session.TargetDescription + ": " + result, cooldownSeconds: 0);
+                }
                 if (Active) { _parameterStatus.Text = result; }
             }
-            finally { if (Active) { SetParameterBusy(false); } }
+            finally
+            {
+                if (_input.Applying == session) { _input.Applying = null; }
+                if (Active) { SetParameterBusy(false); } else { session.Dispose(); }
+            }
+        }
+
+        // The Fence page can be open in two windows, and the writes of a closed page can still run.
+        private bool OtherApplyRuns()
+        {
+            if (_input.Applying == null) { return false; }
+            _parameterStatus.Text = "NOMAD still writes the settings of the last Apply. Wait for its result, then read again.";
+            return true;
+        }
+
+        // The log does not wait for the UI thread, which can be gone.
+        private async System.Threading.Tasks.Task<string> ApplyAndLog(FenceParameters session, Dictionary<string, float> changes)
+        {
+            string result = await session.ApplyAsync(changes, () => !_shutdown.IsCancellationRequested).ConfigureAwait(false);
+            Log.Info("Fence settings, " + session.TargetDescription + ": " + result);
+            return result;
         }
 
         private void SetParameterBusy(bool busy)

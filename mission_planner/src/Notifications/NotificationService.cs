@@ -149,8 +149,9 @@ namespace NOMAD.MissionPlanner
             IsMonitoring = false;
         }
 
-        // Returns false when the cooldown dropped the notification.
-        public bool AddNotification(NotificationSeverity severity, NotificationCategory category, string title, string message)
+        // Returns false when the cooldown dropped the notification. A result that the operator must see has no cooldown.
+        public bool AddNotification(NotificationSeverity severity, NotificationCategory category, string title, string message,
+            int cooldownSeconds = NOTIFICATION_COOLDOWN_SECONDS)
         {
             var key = $"{category}_{title}";
 
@@ -166,7 +167,7 @@ namespace NOMAD.MissionPlanner
             {
                 long now = Stopwatch.GetTimestamp();
                 if (_lastNotificationTime.TryGetValue(key, out long last) &&
-                    (now - last) / (double)Stopwatch.Frequency < NOTIFICATION_COOLDOWN_SECONDS) { return false; }
+                    (now - last) / (double)Stopwatch.Frequency < cooldownSeconds) { return false; }
                 AddRow(notification);
                 _lastNotificationTime[key] = now;
             }

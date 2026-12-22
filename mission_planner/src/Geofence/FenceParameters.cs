@@ -122,8 +122,12 @@ namespace NOMAD.MissionPlanner
             catch (Exception error)
             {
                 lock (_gate) { _requiresRead = true; }
+                bool uncertain = writing && !(error is OutputController.ParameterNotSentException);
+                // The last verified value of FENCE_ENABLE is 0, or a write that can have reached the aircraft did not end.
+                bool canBeOff = changes.ContainsKey("FENCE_ENABLE") && ((uncertain && pending == "FENCE_ENABLE") ||
+                    Parameters.Any(p => p.Name == "FENCE_ENABLE" && p.Value == 0));
                 return $"Stopped at {pending}; {verified} setting(s) verified. " + error.Message.TrimEnd('.') + "." +
-                    (writing && !(error is OutputController.ParameterNotSentException) ? $" {pending} may have changed." : "") +
+                    (uncertain ? $" {pending} may have changed." : "") + (canBeOff ? " The fence can be off." : "") +
                     " Read again before retrying. No rollback was attempted.";
             }
             finally

@@ -131,8 +131,104 @@ internal static partial class NativeFenceParametersTests
                     "Profile retirement during native write prevents readback claims and all remaining writes");
             }
         }
+        TestApplyResult();
         TestTermination(directory);
         Output.GetMethod("Shutdown", Static).Invoke(null, null);
+    }
+
+    // The operator confirms the changes. The aircraft holds its first answer until the test did the next step, so the
+    // order of the steps does not depend on the speed of the computer.
+    private static void TestApplyResult()
+    {
+        bool install = WindowsFormsSynchronizationContext.AutoInstall; var context = SynchronizationContext.Current;
+        WindowsFormsSynchronizationContext.AutoInstall = false;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        var previous = NotificationService.Shared;
+        try
+        {
+            using (var service = NotificationService.Shared = new NotificationService())
+            {
+                string text = ApplyOnPage(service, arms: false, close: true, out var values);
+                Check(text.StartsWith("Info: Synthetic Fence peer (system 201, component 42): Verified 2") && values["FENCE_MARGIN"] == 4 &&
+                    values["FENCE_ENABLE"] == 1, "The confirmed changes end after the page closed, with one result: FENCE_ENABLE=" +
+                    values["FENCE_ENABLE"] + ", " + text);
+                // Two equal results in a short time are two notifications.
+                foreach (bool close in new[] { true, true, false })
+                {
+                    text = ApplyOnPage(service, arms: true, close, out values);
+                    Check(text.StartsWith("Warning: Synthetic Fence peer (system 201, component 42): Stopped at FENCE_MARGIN") &&
+                        text.Contains("The fence can be off") && !text.Contains(" | ") && values["FENCE_ENABLE"] == 0,
+                        "An aircraft that arms stops the writes, with one warning (page closed: " + close + "): " + text);
+                }
+            }
+        }
+        finally
+        {
+            NotificationService.Shared = previous;
+            SynchronizationContext.SetSynchronizationContext(context); WindowsFormsSynchronizationContext.AutoInstall = install;
+        }
+        using (var peer = new Peer())
+        {
+            peer.Values["FENCE_ENABLE"] = 1; peer.Load(new Dictionary<string, float>());
+            peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
+            peer.Finish((Task)Call(peer.Controller, "ReadAsync", (object)null));
+            peer.Heartbeat(false); peer.Pump(40);
+            peer.IgnoreValue = true;
+            string off = peer.Apply(new Dictionary<string, float> { ["FENCE_ENABLE"] = 0 });
+            Check(off.Contains("Stopped at FENCE_ENABLE") && off.Contains("The fence can be off"),
+                "A write that turns the fence off and is not verified: " + off);
+        }
+    }
+
+    // Returns the new Fence notifications.
+    private static string ApplyOnPage(NotificationService service, bool arms, bool close, out Dictionary<string, float> values)
+    {
+        object input = Create("FenceSetupInput");
+        using (var answer = new ManualResetEventSlim())
+        using (var peer = new Peer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000), ClientSize = new System.Drawing.Size(900, 700) })
+        using (var view = (UserControl)Create("NativeFenceSetupView", CancellationToken.None, input, peer.Config))
+        using (var second = (UserControl)Create("NativeFenceSetupView", CancellationToken.None, input, peer.Config))
+        {
+            void Wait(Func<bool> done, string step)
+            {
+                var clock = Stopwatch.StartNew();
+                while (!done() && clock.ElapsedMilliseconds < 12000) { peer.Pump(5); Application.DoEvents(); }
+                Check(done(), "The Fence page did not " + step + " before its deadline");
+            }
+            view.Dock = second.Dock = DockStyle.Fill; form.Controls.Add(view); form.Controls.Add(second); form.Show();
+            int questions = 0;
+            foreach (var page in new[] { second, view })
+            {
+                peer.Heartbeat(false); peer.Pump(40);
+                var read = (Task)Call(page, "ReadSettings", peer.Config); Wait(() => read.IsCompleted, "read"); read.GetAwaiter().GetResult();
+                Editor<Wpf.TextBox>(page, "FENCE_MARGIN").Text = page == view ? "4" : "9";
+                page.GetType().GetProperty("Confirm", Hidden).SetValue(page, new Func<string, bool>(text => { questions++; return true; }));
+            }
+            Editor<Wpf.ComboBox>(view, "FENCE_ENABLE").SelectedValue = 1;
+            int before = service.Notifications.Count, writes = 0;
+            peer.OnWrite = name =>
+            {
+                if (Interlocked.Increment(ref writes) > 1) { return; }
+                answer.Wait(10000);
+                if (arms) { peer.Heartbeat(true); }
+            };
+            peer.Heartbeat(false); peer.Pump(40);
+            var apply = (Task)Call(view, "ApplySettings");
+            Wait(() => Volatile.Read(ref writes) > 0, "send the first setting");
+            var other = (Task)Call(second, "ApplySettings");
+            Check(other.IsCompleted && questions == 1 && Field<Wpf.TextBlock>(second, "_parameterStatus").Text.StartsWith("NOMAD still writes"),
+                "A second page starts to write during the writes of the first page.");
+            if (close) { view.Dispose(); } else { view.BringToFront(); }
+            answer.Set();
+            Wait(() => apply.IsCompleted, "end the writes"); apply.GetAwaiter().GetResult();
+            Check(peer.Values["FENCE_MARGIN"] == 4, "The second page wrote its value.");
+            values = new Dictionary<string, float>(peer.Values);
+            var all = service.Notifications; // The newest is first.
+            return string.Join(" | ", all.Where((item, index) => index < all.Count - before && item.Title == "Fence")
+                .Select(item => item.Severity + ": " + item.Message));
+        }
     }
 
     private static void TestTermination(string directory)
