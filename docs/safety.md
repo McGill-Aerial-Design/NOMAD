@@ -29,8 +29,7 @@ Onboard repeats retain native return behavior. An ACK is software acceptance.
 
 A payload Safe goes first. Until it ends, NOMAD refuses its own gimbal, activation, parameter
 and report requests as busy. Mission Planner's own requests continue.
-Only a [termination](native-termination.md) request goes before a Safe. It waits for a Safe that uses the link
-at that moment, 10 s at most. If a different request uses the link, NOMAD refuses the termination as before.
+Only a [termination](native-termination.md#request-during-a-payload-safe) request goes before a Safe.
 
 1. If the link is busy, NOMAD writes the Safe directly at once. It writes it again each second.
 2. When the link is free, NOMAD sends the normal Safe with ACK and native retries.

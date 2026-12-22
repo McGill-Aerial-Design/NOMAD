@@ -520,32 +520,49 @@ namespace NOMAD.MissionPlanner
                 $"{_config.AircraftName} (system {_target.System}, component {_target.Component})"; } }
         }
 
-        // Termination goes before a payload Safe. All checks run after the wait for a Safe that uses the link.
+        internal static readonly string WaitText = "Termination waits for a payload Safe, " +
+            OutputController.TerminationWaitMs / 1000 + " s at most. Nothing sent yet.";
+        internal bool WaitsForSafe { get { lock (_gate) { return _busy && _outcome == WaitText; } } }
+
+        // Termination goes before each payload Safe. Only a Safe that uses the link now can delay it.
         internal async Task<string> RequestAsync(long generation, uint mode)
         {
-            try
-            {
-                await OutputController.BeginTerminationAsync().ConfigureAwait(false);
-                return await SendRequestAsync(generation, mode).ConfigureAwait(false);
-            }
+            bool waits = OutputController.BeginTermination();
+            try { return await SendRequestAsync(generation, mode, waits).ConfigureAwait(false); }
             finally { OutputController.EndTermination(); }
         }
 
-        private async Task<string> SendRequestAsync(long generation, uint mode)
+        private async Task<string> SendRequestAsync(long generation, uint mode, bool waits)
         {
+            const string busy = "Mission Planner is busy; no termination sent.";
+            const string changed = "Aircraft, support or input changed; no termination sent.";
             OutputController.NativeTarget target;
             lock (_gate) { target = _target; }
             if (target == null || !target.IsCurrent) { return "Aircraft changed; no termination sent."; }
-            if (target.Connection.giveComport) { return "Mission Planner is busy; no termination sent."; }
+            if (!waits && target.Connection.giveComport) { return busy; }
+            bool Valid() => ReferenceEquals(_target, target) && _bindingRevision == generation && CanSend(target, mode);
             lock (_gate)
             {
-                if (_busy || !ReferenceEquals(_target, target) || _bindingRevision != generation || !CanSend(target, mode))
-                { return "Aircraft, support or input changed; no termination sent."; }
+                if (_busy || !Valid()) { return changed; }
                 _busy = true;
-                _outcome = "Termination request pending.";
+                _outcome = waits ? WaitText : "Termination request pending.";
             }
             try
             {
+                if (waits)
+                {
+                    bool free = await OutputController.WaitForSafeAsync().ConfigureAwait(false);
+                    bool same = target.IsCurrent;
+                    lock (_gate)
+                    {
+                        // The confirmation was for the state before the wait.
+                        same &= Valid();
+                        if (ReferenceEquals(_target, target) && _outcome == WaitText)
+                        { _outcome = !same ? changed : free ? "Termination request pending." : busy; }
+                    }
+                    if (!same) { return changed; }
+                    if (!free) { return busy; }
+                }
                 bool accepted = await target.SendAsync(MAVLink.MAV_CMD.DO_SET_MODE,
                     (float)MAVLink.MAV_MODE_FLAG.CUSTOM_MODE_ENABLED, mode,
                     current: () => { lock (_gate) { return CanSend(target, mode); } }, first: true).ConfigureAwait(false);
@@ -559,9 +576,8 @@ namespace NOMAD.MissionPlanner
             }
             catch (OutputController.NativeRequestBusyException)
             {
-                const string outcome = "Mission Planner is busy; no termination sent.";
-                SetOutcome(target, outcome);
-                return outcome;
+                SetOutcome(target, busy);
+                return busy;
             }
             catch (Exception)
             {

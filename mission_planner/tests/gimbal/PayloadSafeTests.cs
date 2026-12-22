@@ -52,6 +52,7 @@ internal static partial class PayloadTests
         ("two payloads on a free link", TwoSafesOnFreeLink),
         ("termination, first Safe without an answer", () => TerminationBeforeSafe(false)),
         ("termination, first Safe rejected", () => TerminationBeforeSafe(true)),
+        ("termination refused, the Safes go on", TerminationRefused),
     };
 
     private static void SafeTests()
@@ -741,10 +742,11 @@ internal static partial class PayloadTests
         WaitCommands(connection, 3, "First Safe");
         var second = fixture.Owner.ActAsync("other", "safe");
         WaitDirect(connection, 1, 1000, "The second Safe did not go out directly");
-        var waits = OutputController.BeginTerminationAsync();
+        Check(OutputController.BeginTermination(), "A termination request did not see the Safe that uses the link");
+        var waits = OutputController.WaitForSafeAsync();
         Check(!waits.IsCompleted, "A termination request did not wait for the Safe that uses the link");
         Answer();
-        Check(waits.Wait(5000), "The end of the first Safe did not let the termination request go on");
+        Check(waits.Wait(5000) && waits.Result, "The end of the first Safe did not let the termination request go on");
         // Ten polls of both Safes while the link is free.
         Check(!SpinWait.SpinUntil(() => { lock (connection.Commands) { return connection.Commands.Count > 3; } }, 500),
             "A Safe took the free link before a termination request that waits");
@@ -754,5 +756,29 @@ internal static partial class PayloadTests
         WaitCommands(connection, 5, "Safe after the termination request");
         connection.Send = command => Task.FromResult(true);
         Answer(); Wait(first); Wait(second);
+    }
+
+    private static void TerminationRefused()
+    {
+        var fixture = Activated(); var connection = fixture.Connection;
+        Act(fixture.Owner, "other", "activate");
+        var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.Send = command => command.First == 8 ? held.Task : Task.FromResult(true);
+        var first = fixture.Owner.ActAsync("servo", "safe");
+        WaitCommands(connection, 3, "First Safe");
+        var second = fixture.Owner.ActAsync("other", "safe");
+        WaitDirect(connection, 1, 1000, "The second Safe did not go out directly");
+        Check(OutputController.BeginTermination(), "A termination request did not see the Safe that uses the link");
+        var watch = Stopwatch.StartNew();
+        var waits = OutputController.WaitForSafeAsync();
+        Check(waits.Wait(5000) && !waits.Result && watch.ElapsedMilliseconds >= 1950,
+            "The wait for a Safe without an answer did not end after its limit: " + watch.ElapsedMilliseconds + " ms");
+        WaitDirect(connection, 2, 3000, "The wait of a termination request stopped the direct Safe");
+        OutputController.EndTermination();
+        held.SetException(new TimeoutException("Timeout on read")); watch.Restart();
+        Check(SpinWait.SpinUntil(() => { lock (connection.Commands) { return connection.Commands.Count > 3; } }, 5000) &&
+            watch.ElapsedMilliseconds < 1000, "The second Safe did not go on after the refused termination: " + watch.ElapsedMilliseconds + " ms");
+        Wait(first); Wait(second);
+        Check(second.Result.Contains("Safe accepted"), "The refused termination changed the Safe: " + second.Result);
     }
 }

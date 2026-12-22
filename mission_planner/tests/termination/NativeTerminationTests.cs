@@ -142,6 +142,7 @@ internal static class NativeTerminationTests
             }
             NegativeScenarios();
             PayloadSafeScenarios();
+            TerminationWaitScenarios();
             IndexedDiscoveryScenarios();
             ConfigurationDiscoveryScenarios();
             ConnectionDiscoveryScenarios();
@@ -189,18 +190,118 @@ internal static class NativeTerminationTests
             Task<string> Safe(string id) => (Task<string>)payload.GetMethod("ActAsync", HiddenInstance)
                 .Invoke(owner, new object[] { id, "safe", null, "ui", null, null });
             var captured = peer.Capture();
+            var clock = Stopwatch.StartNew();
             var first = Safe("a");
             Require(peer.ServoSeen.Wait(5000), "The first Safe did not go out");
             var second = Safe("b");
-            string outcome = peer.Request(captured);
-            Require(outcome.Contains("Command accepted") && peer.ModeCommands == 1,
-                "Two payload Safes without an answer held the termination: " + outcome);
+            // One gesture after the other. The Safes get no answer, so the first one keeps the link for its native retries.
+            long refused = 0, started;
+            string outcome;
+            do
+            {
+                started = clock.ElapsedMilliseconds;
+                outcome = peer.Request(captured);
+                long elapsed = clock.ElapsedMilliseconds - started;
+                if (outcome.Contains("Command accepted")) { break; }
+                Require(outcome == "Mission Planner is busy; no termination sent." && elapsed < 4000 && peer.ModeCommands == 0,
+                    "A termination did not stop its wait after 2 s: " + elapsed + " ms, " + outcome);
+                refused = clock.ElapsedMilliseconds;
+            }
+            while (clock.ElapsedMilliseconds < 30000);
+            Require(refused > 0, "The first gesture did not wait for a Safe without an answer: " + outcome);
+            Require(peer.ModeCommands == 1, "Payload Safes without an answer held each termination: " + outcome);
+            Console.WriteLine("Safes without an answer: each gesture was refused for " + refused + " ms; the gesture at " +
+                started + " ms was accepted at " + clock.ElapsedMilliseconds + " ms");
             peer.AnswerServo = true;
             Require(peer.Complete(first).Contains("not confirmed") && peer.Complete(second).Contains("Safe accepted"),
                 "The termination changed the result of a payload Safe: " + first.Result + " | " + second.Result);
             payload.GetMethod("Shutdown", HiddenStatic).Invoke(null, null);
         }
         Console.WriteLine("PASS termination goes before payload Safes without an answer");
+    }
+
+    // The native request of a payload Safe uses the link while this is true.
+    private static void HoldForSafe(bool held)
+    {
+        foreach (string name in new[] { "_safeUsesLink", "_payloadBusy" }) { Output.GetField(name, HiddenStatic).SetValue(null, held); }
+    }
+
+    private static void TerminationWaitScenarios()
+    {
+        const string text = "Termination waits for a payload Safe, 2 s at most. Nothing sent yet.";
+        // The confirmation was for the state before the wait, so each change in the wait refuses the request.
+        var changes = new (string Name, Action<Peer> Change)[]
+        {
+            ("none", peer => { }),
+            ("aircraft", peer => peer.Connection.sysidcurrent = 202),
+            ("link", peer => peer.ReplaceStream()),
+            ("mode", peer => { peer.SendHeartbeat(29); peer.Pump(50); }),
+            ("advertised mode", peer => { peer.Mode = 30; peer.SendMode(); peer.Pump(50); }),
+            ("arm state", peer => { peer.SendHeartbeat(0, false); peer.Pump(50); }),
+            ("parameter", peer => { peer.SendParameter("AFS_ENABLE", 0); peer.Pump(50); }),
+            ("profile", peer => Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { peer.Config })),
+            ("binding", peer => Controller.GetMethod("RetireConfiguredSupport", HiddenInstance).Invoke(peer.ControllerInstance, null)),
+        };
+        foreach (var item in changes)
+        {
+            using var peer = new Peer();
+            var captured = peer.Capture();
+            HoldForSafe(true);
+            try
+            {
+                var clock = Stopwatch.StartNew();
+                var pending = peer.BeginRequest(captured);
+                Require(!pending.IsCompleted && peer.Status == text, "The status did not show the wait at once: " + peer.Status);
+                Require(!(bool)Controller.GetMethod("TryCaptureRequest", HiddenInstance).Invoke(peer.ControllerInstance,
+                    new object[] { 0L, 0U }), "A second gesture was possible during the wait");
+                Require(peer.Request(captured).Contains("no termination sent"), "A second request was queued during the wait");
+                Require(!pending.IsCompleted && peer.Status == text, "The second request changed the first: " + peer.Status);
+                item.Change(peer);
+                Require(clock.ElapsedMilliseconds < 1800, "The PC was too slow to change the " + item.Name + " in the wait");
+                HoldForSafe(false);
+                string outcome = peer.Complete(pending);
+                Require(item.Name == "none" ? outcome.Contains("Command accepted") && peer.ModeCommands == 1 :
+                    outcome == "Aircraft, support or input changed; no termination sent." && peer.ModeCommands == 0,
+                    "Wrong result after a change of " + item.Name + " in the wait: " + outcome);
+                Require(peer.Status != text, "The status kept the wait after its end");
+            }
+            finally { HoldForSafe(false); }
+        }
+        Console.WriteLine("PASS termination wait is busy, visible and ends on each change");
+
+        var widgetType = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.TerminationWidget", true);
+        using (var peer = new Peer())
+        {
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            int confirmations = 0;
+            using var widget = (IDisposable)Activator.CreateInstance(widgetType, HiddenInstance, null, new object[] { peer.ControllerInstance,
+                CancellationToken.None, (Func<bool>)(() => true),
+                (Func<IWin32Window, string, DialogResult>)((owner, target) => { confirmations++; return DialogResult.OK; }) }, null);
+            var status = (System.Windows.Controls.TextBlock)widgetType.GetField("_status", HiddenInstance).GetValue(widget);
+            void Update(bool left, bool right, long now) => widgetType.GetMethod("SampleState", HiddenInstance)
+                .Invoke(widget, new object[] { true, left, right, now });
+            void Gesture(long now) { Update(false, false, now); Update(true, false, now + 10); Update(true, true, now + 20); Update(false, false, now + 30); }
+            HoldForSafe(true);
+            try
+            {
+                Gesture(0);
+                var review = (Task)widgetType.GetProperty("PendingReview", HiddenInstance).GetValue(widget);
+                Require(!review.IsCompleted && status.Text == text, "The card did not show the wait: " + status.Text);
+                Gesture(100);
+                Require(confirmations == 1 && status.Text == text, "A second gesture opened a second confirmation during the wait");
+                // The Safe ends and the native termination request takes the link.
+                peer.HoldModeAck = true;
+                HoldForSafe(false);
+                Require(peer.ModeSeen.Wait(5000), "The termination did not follow the Safe");
+                widgetType.GetMethod("Sample", HiddenInstance).Invoke(widget, new object[] { null, EventArgs.Empty });
+                Require(status.Text == "Request pending", "The card said \"nothing sent\" after the write: " + status.Text);
+                peer.ReleaseModeAck.Set();
+                FinishWidget(peer, review);
+                Require(peer.ModeCommands == 1 && status.Text != text, "The card kept the wait after its end: " + status.Text);
+            }
+            finally { HoldForSafe(false); }
+        }
+        Console.WriteLine("PASS Dashboard card shows the termination wait and accepts no second gesture");
     }
 
     private static void NegativeScenarios()

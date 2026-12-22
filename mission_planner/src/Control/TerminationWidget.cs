@@ -25,7 +25,7 @@ namespace NOMAD.MissionPlanner
         private readonly Func<bool> _canInteract;
         private readonly Func<IWin32Window, string, DialogResult> _confirm;
         internal Task PendingReview { get; private set; } = Task.CompletedTask;
-        private bool _busy, _waitingForRelease, _reviewCancelled, _confirming;
+        private bool _busy, _waitingForRelease, _reviewCancelled, _confirming, _requesting;
         private long _generation;
         private uint _mode;
         private string _target, _error;
@@ -81,6 +81,7 @@ namespace NOMAD.MissionPlanner
 
         private void Sample(object sender, EventArgs args)
         {
+            if (_requesting) { ShowRequest(); }
             if (_confirming) { return; }
             bool eligible = _canInteract();
             bool left = eligible && (GetAsyncKeyState(0xA0) & 0x8000) != 0;
@@ -154,8 +155,10 @@ namespace NOMAD.MissionPlanner
                 if (_reviewCancelled || !_canInteract() || !_controller.CanRequest) { return; }
                 var result = _confirm(WpfUi.OwnerForm(this), _target);
                 if (result != DialogResult.OK || IsDisposed || _shutdown.IsCancellationRequested) { return; }
-                _status.Text = "Request pending";
-                string outcome = await _controller.RequestAsync(_generation, _mode);
+                var request = _controller.RequestAsync(_generation, _mode);
+                _requesting = true;
+                ShowRequest();
+                string outcome = await request;
                 var owner = WpfUi.OwnerForm(this);
                 if (!IsDisposed && !_shutdown.IsCancellationRequested && owner != null)
                 {
@@ -170,8 +173,12 @@ namespace NOMAD.MissionPlanner
                     "Termination outcome is uncertain. Inspect aircraft; do not replay.",
                     "Termination", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             }
-            finally { _confirming = _busy = false; RefreshStatus(); }
+            finally { _requesting = _confirming = _busy = false; RefreshStatus(); }
         }
+
+        // The other card updates stop until the request ends.
+        private void ShowRequest() =>
+            _status.Text = _controller.WaitsForSafe ? TerminationController.WaitText : "Request pending";
 
         private static DialogResult Confirm(IWin32Window owner, string target) => MessageBox.Show(owner,
             $"Activate TERMINATE on {target}?\n" +

@@ -26,15 +26,20 @@ namespace NOMAD.MissionPlanner
         }
         // The native request of a payload Safe uses the link now.
         private static bool _safeUsesLink;
-        // Longer than the four sends of doCommandAsync with 2 s each.
-        private const int SafeRequestLimitMs = 10000;
-        // A termination request waits only for a payload Safe that uses the link now. No other Safe goes before it.
-        internal static async Task BeginTerminationAsync()
+        // One native attempt: a normal ACK of the Safe comes in this time. A Safe without an ACK keeps the link for 8 s or more.
+        internal const int TerminationWaitMs = 2000;
+        // From here to EndTermination, no Safe takes the link. True: a payload Safe uses the link now.
+        internal static bool BeginTermination() { lock (Gate) { _terminations++; return _safeUsesLink; } }
+        // False: the Safe still uses the link after the limit.
+        internal static async Task<bool> WaitForSafeAsync()
         {
-            lock (Gate) { _terminations++; }
             var clock = Stopwatch.StartNew();
-            while (SafeUsesLink && clock.ElapsedMilliseconds < SafeRequestLimitMs)
-            { await Task.Delay(20).ConfigureAwait(false); }
+            while (SafeUsesLink)
+            {
+                if (clock.ElapsedMilliseconds >= TerminationWaitMs) { return false; }
+                await Task.Delay(20).ConfigureAwait(false);
+            }
+            return true;
         }
         internal static void EndTermination() { lock (Gate) { _terminations--; } }
         internal static bool SafeUsesLink { get { lock (Gate) { return _safeUsesLink; } } }

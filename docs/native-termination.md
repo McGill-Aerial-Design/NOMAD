@@ -128,7 +128,6 @@ aircraft IDs and profile generation are required. Aircraft entry checks remain o
 The action uses MP's native `DO_SET_MODE` helper with the advertised numeric ID.
 It has no command-185/disarm fallback or application retry. MP retains normal ACK
 waits/retries; a dispatched helper can finish after profile change or unload.
-The request goes before a [payload Safe](safety.md#payload-safe).
 Inspect an uncertain outcome before another deliberate request.
 
 ACK acceptance and observed mode are separate. NOMAD names TERMINATE only after
@@ -136,6 +135,20 @@ a fresh matching heartbeat; the Dashboard widget then shows the latch/reboot req
 Neither proves descent, touchdown, stopped motors or physical safe state. The
 radio path works without MP/NOMAD. USB ground-controller button integration,
 transmitter mixing and wiring remain separate aircraft integration work.
+
+### Request during a payload Safe
+
+A termination request goes before each [payload Safe](safety.md#payload-safe) that waits for the link.
+If a payload Safe uses the link at that moment, the request waits for it, 2 s at most. A normal ACK comes in that time.
+During the wait, the card shows "Termination waits for a payload Safe, 2 s at most. Nothing sent yet."
+
+- NOMAD accepts no second request during the wait.
+- If the aircraft, link, mode, arm state, profile or support changes, NOMAD sends no termination.
+- If the Safe still uses the link after 2 s, NOMAD refuses the request: "Mission Planner is busy; no termination sent."
+- If a different request uses the link, NOMAD refuses the termination at once with the same text.
+
+A Safe that gets no ACK keeps the link for approximately 8 s. During the first 6 s of that time, NOMAD refuses each request.
+Make the gesture again, or use the radio path.
 
 ## Build and reproduce
 
