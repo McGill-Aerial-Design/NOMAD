@@ -241,6 +241,7 @@ internal static partial class VideoLifetimeTests
             Run("observation retains selection-time model provenance after a swap", ObservationSelectionModelProvenance);
             Run("model-only selection preserves source and generic region ownership", ModelSwitchKeepsRegionAndSource);
             Run("model catalog publication follows a shared path across cameras", ModelCatalogSharedPath);
+            Run("a model selection that was not saved shows its cause", ModelSelectionFailure);
             Run("model construction cancellation joins and disposes during shutdown", ModelLoadShutdown);
             Run("detection targeting picks, confirms, re-acquires and auto-chooses boxes", DetectionTargetingRules);
             Run("built-in model classes persist for the built-in choice", BuiltinClassSelection);

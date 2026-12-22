@@ -474,6 +474,31 @@ internal static partial class VideoLifetimeTests
         CheckClean(pipeline);
     }
 
+    private static void ModelSelectionFailure()
+    {
+        var pipeline = new FakeVideoPipeline(); bool fail = true;
+        string model = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "external-model.json");
+        using (var host = new VideoInputPlayer(TwoInputs(), true, CancellationToken.None, () => pipeline, null,
+            (owner, name, change) =>
+            {
+                if (fail) { throw new IOException("Save cause"); }
+                change(owner.SelectedVideoInput); return Task.FromResult(true);
+            }))
+        {
+            var selector = GetField<System.Windows.Controls.ComboBox>(host, "_models");
+            var line = GetField<System.Windows.Controls.TextBlock>(host, "_selectionError");
+            WaitUi(() => selector.SelectedItem != null, "initial model dropdown catalog");
+            var choice = new VisionModelChoice(model, "External model"); selector.Items.Add(choice);
+            selector.SelectedItem = choice;
+            Check(((VisionModelChoice)selector.SelectedItem).Path == "" && line.Text.Contains("Save cause") &&
+                line.Visibility == System.Windows.Visibility.Visible,
+                "The list went back to the old model without a reason: " + line.Text);
+            fail = false; selector.SelectedItem = choice;
+            Check(line.Text == "" && line.Visibility == System.Windows.Visibility.Collapsed,
+                "A saved model selection kept the old error: " + line.Text);
+        }
+    }
+
     private static void ModelCatalogSharedPath()
     {
         var config = TwoInputs();

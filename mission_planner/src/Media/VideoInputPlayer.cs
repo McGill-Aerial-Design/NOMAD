@@ -108,15 +108,20 @@ namespace NOMAD.MissionPlanner
             {
                 const string error = "Video input was not changed or saved. Review the active profile and try again.";
                 _selector.ToolTip = error;
-                _selectionError.Text = error;
-                _selectionError.Visibility = System.Windows.Visibility.Visible;
+                ShowSelectionError(error);
             }
             else
             {
                 _selector.ToolTip = "Active input for HUD, Dashboard and Video. Configure inputs in Settings → Video.";
-                _selectionError.Text = ""; _selectionError.Visibility = System.Windows.Visibility.Collapsed;
+                ShowSelectionError("");
             }
             RefreshInput();
+        }
+
+        private void ShowSelectionError(string text)
+        {
+            _selectionError.Text = text;
+            _selectionError.Visibility = text == "" ? Visibility.Collapsed : Visibility.Visible;
         }
 
         internal void RefreshInput()
@@ -126,8 +131,7 @@ namespace NOMAD.MissionPlanner
             string fovWarning = SimulationSession.CameraFovWarning(SimulationSession.RunningCameraFov, input);
             if (_selectionError.Text == "" || _selectionError.Text == _fovWarning)
             {
-                _selectionError.Text = fovWarning ?? "";
-                _selectionError.Visibility = fovWarning != null ? Visibility.Visible : Visibility.Collapsed;
+                ShowSelectionError(fovWarning ?? "");
                 _fovWarning = fovWarning;
             }
             _loading = true;
@@ -172,25 +176,19 @@ namespace NOMAD.MissionPlanner
                 var input = _config.SelectedVideoInput;
                 if (input == null || VisionModelCatalog.SamePath(input.DetectorModelProfilePath, selected.Path)) { return; }
                 _savingModel = true; _models.IsEnabled = false;
-                try
+                string problem = "";
+                await Guard.TryAsync("Detection model selection", async () =>
                 {
                     if (_updateInput == null || !await _updateInput(_config, input.Name,
                         value => value.DetectorModelProfilePath = selected.Path))
-                    {
-                        if (!IsDisposed) { _models.ToolTip =
-                            "Model selection was not saved. Review the active aircraft and try again."; }
-                    }
-                }
-                catch (Exception error) { Log.Error("Detection model selection failed: " + error); }
-                finally
-                {
-                    _savingModel = false;
-                    if (!IsDisposed)
-                    {
-                        _models.IsEnabled = _updateInput != null && !_shutdown.IsCancellationRequested;
-                        RefreshModel(_config.SelectedVideoInput);
-                    }
-                }
+                    { problem = "Model selection was not saved. Review the active aircraft and try again."; }
+                }, (name, error) => problem = "Model selection was not saved: " + error.GetBaseException().Message);
+                _savingModel = false;
+                if (IsDisposed) { return; }
+                _models.IsEnabled = _updateInput != null && !_shutdown.IsCancellationRequested;
+                // The list goes back to the old model, so the reason must be on the page.
+                ShowSelectionError(problem);
+                RefreshModel(_config.SelectedVideoInput);
             };
         }
 
@@ -252,16 +250,12 @@ namespace NOMAD.MissionPlanner
         {
             List<VisionModelChoice> choices = null;
             string error = null;
-            try
-            {
-                await Task.Run(() => choices = new VisionModelCatalog().SelectionChoices(path, out error));
-            }
-            catch (Exception failure)
-            {
-                Log.Error("Detection model catalog failed: " + failure);
-                error = "Model catalog unavailable; current model selection is preserved.";
-                choices = new List<VisionModelChoice> { new VisionModelChoice(path, "Current model (catalog unavailable)") };
-            }
+            await Guard.TryAsync("Detection model catalog",
+                () => Task.Run(() => choices = new VisionModelCatalog().SelectionChoices(path, out error)), (name, failure) =>
+                {
+                    error = "Model catalog unavailable; current model selection is preserved.";
+                    choices = new List<VisionModelChoice> { new VisionModelChoice(path, "Current model (catalog unavailable)") };
+                });
             if (IsDisposed || _shutdown.IsCancellationRequested || revision != _modelRevision ||
                 !VisionModelCatalog.SamePath(_config.SelectedVideoInput?.DetectorModelProfilePath, path)) { return; }
             _loading = true;
