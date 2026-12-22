@@ -74,6 +74,7 @@ namespace NOMAD.MissionPlanner
         private static readonly TimeSpan SavePeriod = TimeSpan.FromSeconds(15);
         private const double RearmSeconds = 10, MaxStepSeconds = 5;
         internal const int ShortestFlightSeconds = 30;
+        internal const string NomadClosed = "NOMAD closed", HostClosed = "Mission Planner closed";
         private const double GroundAltitudeM = 2;
         private FlightItem _flight;
         // Another Mission Planner window can see that this flight is not finished.
@@ -104,7 +105,7 @@ namespace NOMAD.MissionPlanner
                         if (newest.State != FlightState.Recording) { continue; }
                         // The last save can be this old. The telemetry log has the rest.
                         newest.Record.End += SavePeriod;
-                        Close(newest, "Mission Planner closed", FlightState.Waiting);
+                        Close(newest, HostClosed, FlightState.Waiting);
                     }
                 }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is JsonException)

@@ -19,7 +19,7 @@ namespace NOMAD.MissionPlanner
         private readonly Func<bool, TeamRepository> _repository;
         private CancellationTokenSource _sendingStop;
         private DateTimeOffset _nextSend = DateTimeOffset.MinValue;
-        private bool _closed, _linkOpen = true, _armed;
+        private bool _started, _closed, _linkOpen = true, _armed;
 
         internal string Address { get; }
         internal Task Sending { get; private set; } = Task.CompletedTask;
@@ -36,8 +36,6 @@ namespace NOMAD.MissionPlanner
         internal FlightLogs(string address, Func<bool, TeamRepository> repository)
         {
             Address = address; _repository = repository;
-            FlightRecorder.CloseUnfinished();
-            FlightLog.DeleteDiscarded();
         }
 
         // Call about one time each second. It does not wait for Git.
@@ -54,17 +52,29 @@ namespace NOMAD.MissionPlanner
                 if (_linkOpen && !sample.LinkOpen) { _nextSend = sample.Now + (_armed ? RetryPeriod : AfterDisconnect); _armed = false; }
                 _linkOpen = sample.LinkOpen;
                 changed = before != (_recorder.Recording, Problem, _linkOpen);
-                if (_linkOpen || !Sending.IsCompleted && FlightLog.IsRecording()) { _sendingStop?.Cancel(); }
+                if (_linkOpen || !Sending.IsCompleted && Blocked() != null) { _sendingStop?.Cancel(); }
                 // The second check is for a clock that went back.
                 else if (sample.Now >= _nextSend || _nextSend - sample.Now > RetryPeriod) { BeginSend(sample.Now, false); }
             }
             if (changed) { Changed?.Invoke(); }
         }
 
+        // The flights of earlier runs. Not on the UI thread, because there can be many.
+        private void Start(DateTimeOffset now)
+        {
+            FlightRecorder.CloseUnfinished();
+            FlightLog.DeleteDiscarded();
+            // Mission Planner closed in flight: the aircraft can still fly, as after a disconnect.
+            var newest = FlightLog.List().FirstOrDefault()?.Record;
+            _armed = (newest?.EndReason == FlightRecorder.NomadClosed || newest?.EndReason == FlightRecorder.HostClosed) &&
+                now - newest.End < RetryPeriod;
+        }
+
         private void Record(FlightSample sample, NOMADConfig config)
         {
             try
             {
+                if (!_started) { Start(sample.Now); _started = true; }
                 bool recording = _recorder.Recording;
                 _recorder.Update(sample, config);
                 if (recording && !_recorder.Recording) { FlightLog.DeleteDiscarded(); }
@@ -82,14 +92,16 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // Why a flight waits.
+        // Why NOMAD must not send now, or null.
+        private string Blocked() => _linkOpen ? "NOMAD sends flights after you disconnect in Mission Planner."
+            : FlightLog.IsRecording() ? "Another Mission Planner window records a flight. NOMAD sends flights after it." : null;
+
+        // Why a flight waits. It reads the disk.
         internal string Hold()
         {
             lock (_gate)
             {
-                return _linkOpen ? "NOMAD sends it after you disconnect in Mission Planner."
-                    : FlightLog.IsRecording() ? "Another Mission Planner window records a flight. NOMAD sends it after that flight."
-                    : _nextSend > DateTimeOffset.Now ? "NOMAD sends it at " + _nextSend.ToString("HH:mm") + ", or click Send now." : "NOMAD sends it soon.";
+                return Blocked() ?? (_nextSend > DateTimeOffset.Now ? "NOMAD sends it at " + _nextSend.ToString("HH:mm") + ", or click Send now." : "NOMAD sends it soon.");
             }
         }
 
@@ -98,10 +110,8 @@ namespace NOMAD.MissionPlanner
         {
             lock (_gate)
             {
-                if (_closed || _linkOpen)
-                { throw new InvalidOperationException("Disconnect the aircraft in Mission Planner first. NOMAD sends flights only while it is not connected."); }
-                if (FlightLog.IsRecording())
-                { throw new InvalidOperationException("Another Mission Planner window records a flight. NOMAD sends flights after it."); }
+                string blocked = _closed ? "The flight log settings changed. Open this window again." : Blocked();
+                if (blocked != null) { throw new InvalidOperationException(blocked); }
                 BeginSend(DateTimeOffset.Now, true);
                 return Sending;
             }
@@ -193,7 +203,7 @@ namespace NOMAD.MissionPlanner
                 if (_closed) { return; }
                 _closed = true;
                 _closing.Cancel();
-                try { _recorder.Finish("NOMAD closed"); }
+                try { _recorder.Finish(FlightRecorder.NomadClosed); }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                 { Log.Error("The last flight record was not closed: " + error.Message); }
                 finally { _recorder.Dispose(); }

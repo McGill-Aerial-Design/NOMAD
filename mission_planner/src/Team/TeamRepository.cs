@@ -23,7 +23,7 @@ namespace NOMAD.MissionPlanner
 
         // `onlyNewFiles`: do not get the files of the team, because a log repository can be very large.
         internal TeamRepository(string address, bool canSignIn, bool onlyNewFiles = false)
-            : this(CheckAddress(address), CacheFolder(address), canSignIn, onlyNewFiles, null) { }
+            : this(CheckAddress(address), CacheFolder(address, onlyNewFiles), canSignIn, onlyNewFiles, null) { }
 
         // Tests give a local repository, which has no public or private state.
         internal TeamRepository(string address, string folder, bool canSignIn, bool onlyNewFiles,
@@ -41,13 +41,14 @@ namespace NOMAD.MissionPlanner
             return uri.AbsoluteUri.TrimEnd('/');
         }
 
-        private static string CacheFolder(string address)
+        // A copy with only new files does not show the aircraft of the team, so it must never be used for the profiles.
+        private static string CacheFolder(string address, bool onlyNewFiles)
         {
             using (var hash = SHA256.Create())
             {
                 var bytes = hash.ComputeHash(Encoding.UTF8.GetBytes(CheckAddress(address).ToLowerInvariant()));
                 return Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "team",
-                    BitConverter.ToString(bytes, 0, 8).Replace("-", "").ToLowerInvariant());
+                    BitConverter.ToString(bytes, 0, 8).Replace("-", "").ToLowerInvariant() + (onlyNewFiles ? "n" : ""));
             }
         }
 

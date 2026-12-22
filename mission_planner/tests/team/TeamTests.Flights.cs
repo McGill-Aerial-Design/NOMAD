@@ -256,6 +256,12 @@ internal static partial class TeamTests
         fly(old, 0, 40, true);
         using (new FileStream(Path.Combine(only().Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.Read)) { old.Dispose(); }
         Check(!FlightLog.IsRecording(), "A closed service keeps the record");
+        // Mission Planner starts again, and the aircraft can still fly.
+        using (var logs = new FlightLogs("test", canSignIn => computer("soon")))
+        {
+            closed(logs, 50); closed(logs, 70); closed(logs, 640);
+            Check(only().State == FlightState.Waiting && only().Message == "" && logs.Hold().Contains("Send now"), "A restart in flight sent the flight: " + only().State + only().Message);
+        }
         // One flight cannot be sent by Git. The next try starts with the other flight.
         int calls = 0;
         using (var logs = new FlightLogs("test", canSignIn => calls++ == 0 ? new TeamRepository("https://no-such-host.invalid/a/b", Path.Combine(_work, "bad"), false, true, null) : computer("soon")))

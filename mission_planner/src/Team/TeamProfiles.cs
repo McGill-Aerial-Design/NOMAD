@@ -28,6 +28,12 @@ namespace NOMAD.MissionPlanner
         [JsonIgnore] internal string Version, Parameters, Problem;
     }
 
+    // The team repository has a different version than the one that the operator compared.
+    internal sealed class TeamVersionException : InvalidOperationException
+    {
+        internal TeamVersionException() : base("The team version changed after you opened it. Read the differences, then save again.") { }
+    }
+
     internal static class TeamProfiles
     {
         internal const string ProfileFile = "nomad-profile.json", ParameterFile = "aircraft.param";
@@ -225,7 +231,7 @@ namespace NOMAD.MissionPlanner
                     .FirstOrDefault(name => string.Equals(name, config.AircraftName, StringComparison.OrdinalIgnoreCase)) ?? config.AircraftName);
                 string directory = Path.Combine(root, folder.Replace('/', Path.DirectorySeparatorChar));
                 var current = Directory.Exists(directory) ? Read(directory) : null;
-                if (current?.Version != seen) { throw new InvalidOperationException("Another person saved this aircraft. Compare again before you save."); }
+                if (current?.Version != seen) { throw new TeamVersionException(); }
                 Directory.CreateDirectory(directory);
                 var written = new List<string>();
                 bool newParameters = parameters != null && parameters != current?.Parameters;
