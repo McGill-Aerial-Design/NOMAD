@@ -66,7 +66,7 @@ namespace NOMAD.MissionPlanner
                     { return Stop("No scene change within 3 s; check that the gimbal moves this camera"); }
                     trials.Add((changed.Value - sent) / (double)Stopwatch.Frequency);
                 }
-                int delay = CameraDelayProbe.Estimate(trials);
+                int delay = CameraDelayProbe.Estimate(trials) - _input.LatencyMs;
                 if (delay > VideoInputProfile.MaximumCameraDelayMs)
                 {
                     return Stop("Camera delay not saved: " + delay + " ms is more than " +

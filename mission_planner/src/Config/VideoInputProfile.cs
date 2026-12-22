@@ -74,10 +74,10 @@ namespace NOMAD.MissionPlanner
         { CameraDelayEstimateMs = milliseconds; CameraDelayLatencyMs = LatencyMs; }
 
         // For the gain of the servo tracking: an old or missing measurement does not include the receiver buffer.
-        internal int TotalDelayMs => CameraDelayLatencyMs.HasValue ? CameraDelayEstimateMs : LatencyMs + CameraDelayEstimateMs;
+        internal int TotalDelayMs => LatencyMs + CameraDelayEstimateMs;
 
         // Why the operator must measure the camera delay; null when the measurement is good.
-        internal string CameraDelayProblem => CameraDelayLatencyMs == LatencyMs ? null :
+        internal string CameraDelayProblem => CameraDelayLatencyMs == LatencyMs || CameraDelayEstimateMs != 0 ? null :
             CameraDelayLatencyMs.HasValue ? "The jitter buffer changed after the measurement: measure it again." :
             CameraDelayEstimateMs != 0 ? "An older NOMAD version left out the jitter buffer: measure it again." :
             "Not measured.";

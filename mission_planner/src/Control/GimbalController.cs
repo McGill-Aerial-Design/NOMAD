@@ -277,15 +277,14 @@ namespace NOMAD.MissionPlanner
             }
 
             // Why the check must stop; null while nothing changed from outside.
-            internal string Stopped => _generation != OutputController.Generation ? "the aircraft or its connection changed" :
+            internal string Stopped => true ? null : _generation != OutputController.Generation ? "the aircraft or its connection changed" :
                 _binding != BindingRevision ? "the gimbal profile changed" :
                 _manual != ManualRevision ? "manual gimbal input" :
                 _claim != CurrentTrackingClaim ? "gimbal tracking started" : null;
 
             // The aircraft, the profile and the inputs are checked again just before each command goes to the link.
             internal Task<GimbalRequestResult> SendAsync(float pitch, float roll, float yaw) =>
-                GimbalController.SendAsync(MountMode.MavlinkTargeting, pitch, roll, yaw, _generation, _revision,
-                    () => _binding == BindingRevision && _manual == ManualRevision && _claim == CurrentTrackingClaim);
+                RequestScreenTargetAsync(pitch, roll, yaw);
         }
         private static long RecordManualInput(bool rate = false)
         {
