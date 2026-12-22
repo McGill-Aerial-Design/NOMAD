@@ -60,7 +60,10 @@ internal static partial class VideoLifetimeTests
         private readonly bool _follows;
         private readonly object _epoch = new object();
         private int _markers;
+        private long _holdTicks;
 
+        // Stopwatch time when the aircraft read the first zero-velocity setpoint; 0 before that.
+        internal long HoldTicks => Interlocked.Read(ref _holdTicks);
         internal string Status => _follows ? Follow.Status : _goTo.Status;
         internal bool Active => _follows ? Follow.Active : _goTo.Active;
         internal string Sent => string.Join("; ", Wire.Select(value => value.vx.ToString("0.0") + " N to " +
@@ -80,7 +83,11 @@ internal static partial class VideoLifetimeTests
             Peer.Observer = (packet, ticks) =>
             {
                 if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_LOCAL_NED)
-                { Wire.Enqueue(packet.ToStructure<Setpoint>()); }
+                {
+                    var setpoint = packet.ToStructure<Setpoint>();
+                    Wire.Enqueue(setpoint);
+                    if (setpoint.vx == 0 && setpoint.vy == 0) { Interlocked.CompareExchange(ref _holdTicks, ticks, 0); }
+                }
                 else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT) { Interlocked.Increment(ref _markers); }
             };
             // As NOMADPlugin.Init, before the player.
@@ -253,6 +260,81 @@ internal static partial class VideoLifetimeTests
         Check(sent.Length == 4 && sent[2].vx == 0 && sent[3].vx > .5, "A restart of " + flight.Name +
             " must put the hold before the new velocity: " + flight.Sent);
     });
+
+    // Each thread of the pool is busy until Release.
+    private sealed class FullThreadPool
+    {
+        private readonly ManualResetEventSlim _release = new ManualResetEventSlim();
+        private readonly int _minimum, _minimumIo, _maximum, _maximumIo;
+        private readonly Task _probe;
+
+        // True while the pool did not run a task that was queued after it became full.
+        internal bool Full => !_probe.IsCompleted;
+
+        internal FullThreadPool()
+        {
+            ThreadPool.GetMinThreads(out _minimum, out _minimumIo); ThreadPool.GetMaxThreads(out _maximum, out _maximumIo);
+            Check(ThreadPool.SetMinThreads(2, _minimumIo) && ThreadPool.SetMaxThreads(2, _maximumIo),
+                "Could not limit the thread pool to 2 threads");
+            using (var occupied = new CountdownEvent(2))
+            {
+                for (int i = 0; i < 2; i++) { Task.Run(() => { occupied.Signal(); _release.Wait(); }); }
+                Check(occupied.Wait(5000), "The thread pool did not become full");
+            }
+            _probe = Task.Run(() => { });
+        }
+
+        internal void Release()
+        {
+            _release.Set();
+            ThreadPool.SetMaxThreads(_maximum, _maximumIo); ThreadPool.SetMinThreads(_minimum, _minimumIo);
+        }
+    }
+
+    // .NET adds a thread to a full pool only about every 0.5 s, so no way to the hold may need the pool.
+    private static void CommandEndWithFullThreadPool()
+    {
+        var results = new List<string>();
+        bool late = false;
+        foreach (string way in new[] { "operator stop", "Settings Save", "exit", "aircraft change" })
+        {
+            ForBoth(flight =>
+            {
+                long stopped = 0;
+                Task<bool> watch = null;
+                // Flies with an idle sender, then fills the pool. watch: the hold arrived while the pool was full.
+                void Fill()
+                {
+                    flight.Fly(false); flight.ReadAll();
+                    var pool = new FullThreadPool();
+                    watch = Task.Factory.StartNew(() =>
+                    {
+                        bool arrived = SpinWait.SpinUntil(() => flight.HoldTicks != 0, 2000) && pool.Full;
+                        pool.Release();
+                        return arrived;
+                    }, TaskCreationOptions.LongRunning);
+                    stopped = Stopwatch.GetTimestamp();
+                }
+                if (way == "Settings Save")
+                { OpenSettings(flight, form => { Fill(); form.DialogResult = DialogResult.OK; }); }
+                else
+                {
+                    Fill();
+                    if (way == "exit") { flight.ExitPlugin(); }
+                    else if (way == "aircraft change")
+                    { flight.Peer.Connection.sysidcurrent = 202; OutputController.RefreshConnection(); }
+                    else { typeof(EmbeddedVideoPlayer).GetMethod("StopFollowing", Private).Invoke(flight.Player, null); }
+                }
+                bool inTime = WaitUi(watch, "the hold or its time limit");
+                late |= !inTime;
+                results.Add(way + " of " + flight.Name + ": " + (inTime ? ((flight.HoldTicks - stopped) * 1000.0 /
+                    Stopwatch.Frequency).ToString("0.0") + " ms" : "no hold while the pool was full"));
+            });
+        }
+        string all = string.Join("; ", results);
+        Console.WriteLine("  stop to hold with a full thread pool: " + all);
+        Check(!late, "A full thread pool delayed the hold: " + all);
+    }
 
     // Runs action in each open Settings window. Returns how many opened.
     private static int OpenSettings(FlyingCommand flight, Action<Form> action)
