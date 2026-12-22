@@ -16,7 +16,7 @@ internal static partial class PluginPerformance
 {
     // The Video page shows about 21 of 30 frames each second on the reference laptop. A frozen picture shows none.
     private const int InjectedMs = 200, MinimumShownFps = 15;
-    private static readonly string[] Pages = { "Boundaries", "Links", "Simulation", "Video" };
+    private static readonly string[] Pages = { "Boundaries", "Controls", "Links", "Simulation", "Video" };
 
     // The production media worker with GStreamer's test source in place of the camera: decoded 1920x1080 BGRA frames at
     // 30 FPS. The network receive and the H.264 decode in front of the appsink are the only parts of the path left out.

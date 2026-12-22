@@ -706,7 +706,7 @@ internal static class UiStates
             });
         TerminationController Live(bool armed, uint observed = 0) =>
             Terminator(config, Telemetry(config, "Auto", true, 6, 20, 24, 3000), armed, observed);
-        Shot("unavailable", () => null);
+        // Without termination on the aircraft, the card is hidden: there is nothing to draw.
         Shot("disarmed", () => Live(false));
         Shot("ready", () => Live(true));
         Shot("release-keys", () => Live(true), true);
