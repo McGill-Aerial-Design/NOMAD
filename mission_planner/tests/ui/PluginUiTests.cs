@@ -94,6 +94,7 @@ internal static class PluginUiTests
         SettingsInputPause();
         GimbalScreenAxes();
         GimbalPreferenceFailure(directory);
+        GimbalSelectedModeAtOpen();
         InputEditorInterpretation(directory);
         using (var form = new InactiveRenderForm { ClientSize = new Size(300, 120), StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), ShowInTaskbar = false })
@@ -459,6 +460,28 @@ internal static class PluginUiTests
             Capture(window, directory, "gimbal-save-recovered.png", window.Size);
         }
         finally { window.Close(); OutputController.Shutdown(); NotificationService.Shared = previous; }
+    }
+
+    // The window must name the mount mode that is selected when it opens.
+    private static void GimbalSelectedModeAtOpen()
+    {
+        foreach (var (mode, name) in new[] { (MountMode.Retract, "RETRACT"), (MountMode.Neutral, "NEUTRAL"),
+            (MountMode.RcTargeting, "RC"), (MountMode.MavlinkTargeting, "MAVLINK") })
+        {
+            var config = new NOMADConfig { AircraftName = "Mount mode fixture", GimbalMountMode = (int)mode };
+            OutputController.Initialize(config); GimbalController.ApplyProfile(config);
+            var type = typeof(GimbalJoystickWindow);
+            using var window = (Form)type.GetConstructor(Hidden, null, new[] { typeof(NOMADConfig) }, null)
+                .Invoke(new object[] { config });
+            try
+            {
+                ((System.Windows.Forms.Timer)type.GetField("_streamTimer", Hidden).GetValue(window)).Stop();
+                string shown = ((System.Windows.Controls.TextBlock)type.GetField("_lblMode", Hidden).GetValue(window)).Text;
+                Check(shown == "Selected mode: " + name,
+                    "Gimbal window opened in mode " + mode + " but shows '" + shown + "'.");
+            }
+            finally { window.Close(); OutputController.Shutdown(); }
+        }
     }
 
     private static void Gesture()
