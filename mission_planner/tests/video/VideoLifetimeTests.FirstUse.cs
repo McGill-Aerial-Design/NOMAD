@@ -11,9 +11,9 @@ using NOMAD.MissionPlanner;
 internal static partial class VideoLifetimeTests
 {
     private const string FirstUseArgument = "--first-use";
-    // Processor time of the UI thread for the first use, over a later one. Not wall time: a computer that stops does
-    // not change it. Measured on an idle machine on 2026-12-22: 0.1 to 0.4 ms, and 6 ms without the load.
-    private const double FirstUseLimitMs = 3;
+    // Processor time of the UI thread for the first use, as a multiple of a later one. Not wall time: a computer that
+    // stops does not change it, and a fast one changes both. Measured on 2026-12-22: 1.1 to 2.1, and 8 without the load.
+    private const double FirstUseLimit = 4;
 
     [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentThread();
     [DllImport("kernel32.dll")] private static extern bool QueryThreadCycleTime(IntPtr thread, out ulong cycles);
@@ -61,7 +61,7 @@ internal static partial class VideoLifetimeTests
             string line = "  first " + name + ": " + times[0].Wall.ToString("F1") + " ms, processor " +
                 times[0].Cpu.ToString("F1") + " ms; later " + later.ToString("F1") + " ms";
             Console.WriteLine(line);
-            if (times[0].Cpu - later > FirstUseLimitMs) { slow.Add(line.Trim()); }
+            if (times[0].Cpu > FirstUseLimit * later) { slow.Add(line.Trim()); }
         }
         // The compile of this method's own small parts is not a part of the measurement.
         Time(() => { });
@@ -94,7 +94,7 @@ internal static partial class VideoLifetimeTests
             FirstUse("fly to here badge and goal", scene.Refresh, Paint);
             SetField(goTo, "_target", null);
         }
-        Check(slow.Count == 0, "The first use costs the UI thread more than " + FirstUseLimitMs +
-            " ms over a later one:\n" + string.Join("\n", slow));
+        Check(slow.Count == 0, "The first use costs the UI thread more than " + FirstUseLimit +
+            " times a later one:\n" + string.Join("\n", slow));
     }
 }

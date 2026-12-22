@@ -429,6 +429,7 @@ internal static partial class VideoLifetimeTests
                 true, System.Threading.CancellationToken.None, () => new FakeVideoPipeline(), createTracker: (token, mode) => new FakeVisualTracker()))
             { Check(EmbeddedVideoPlayer.GoToHost == player, "A preview without an aircraft took the joystick actions"); }
             Check(EmbeddedVideoPlayer.GoToHost == player, "Closing a second Video page disconnected the first one");
+            WaitUi(() => EmbeddedVideoPlayer.FlightReady.IsCompleted, "the flight display");
             string refusal = player.GoToRefusal();
             Check(refusal == "Fly to here needs Depth on: NOMAD's planner avoids only the obstacles that Depth mapped.",
                 "The go-to refusal is not the first failing item: " + refusal);

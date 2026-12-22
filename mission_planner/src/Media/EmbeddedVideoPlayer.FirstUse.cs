@@ -14,8 +14,9 @@ namespace NOMAD.MissionPlanner
 {
     // The first use of code, a font or a drawing reads it from the disk and compiles it. On a busy disk the first
     // follow badge stopped the UI thread for 2.6 s, and fly follow then stopped itself (video limit 0.5 s). So the
-    // first player with controls draws all that a flight command draws one time, on its own thread, while the
-    // operator sets up the video. No command starts before that is complete. It changes no player.
+    // first player with controls draws all that a flight command draws one time, and compiles the code of the commands,
+    // on its own thread, while the operator sets up the video. No command starts before that is complete. It changes no
+    // player.
     public partial class EmbeddedVideoPlayer
     {
         private const string FlightLoading = "NOMAD still loads its flight display. Try again in some seconds.";
@@ -29,21 +30,34 @@ namespace NOMAD.MissionPlanner
             var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var thread = new Thread(() =>
             {
-                Guard.Try("Load of the flight display", () => { CompilePlayer(); RehearseDrawing(); }, Guard.Notify);
-                Dispatcher.CurrentDispatcher.InvokeShutdown();
+                // Each part has its own guard, so that a fault in one does not stop the others. The drawing comes first,
+                // because it stopped the UI thread for the longest time.
+                Guard.Try("Load of the flight display", RehearseDrawing, Guard.Notify);
+                foreach (var type in CommandTypes)
+                { Guard.Try("Load of " + type.Name, () => Compile(type), Guard.Notify); }
+                Guard.Try("End of the flight display load", Dispatcher.CurrentDispatcher.InvokeShutdown, Guard.LogOnly);
                 loaded.SetResult(true);
             }) { IsBackground = true, Name = "NOMAD first use" };
             thread.SetApartmentState(ApartmentState.STA); // WPF elements need it.
-            thread.Start();
+            if (!Guard.Try("Load of the flight display", () => thread.Start(), Guard.Notify)) { loaded.SetResult(true); }
             return loaded.Task;
         }
 
-        // Compiles the methods of the player, without a call.
-        private static void CompilePlayer()
+        // The code that runs between the start of a flight command and its end.
+        private static readonly Type[] CommandTypes =
+        {
+            typeof(EmbeddedVideoPlayer), typeof(TargetFollowController), typeof(TargetFollowLaw),
+            typeof(TargetVelocityEstimate), typeof(PlannedGoToController), typeof(PlannedGoToLaw), typeof(PathPlanner),
+            typeof(VelocityResponse), typeof(AircraftMotion), typeof(FollowRoute), typeof(FollowPreflight),
+            typeof(LatestSender), typeof(OutputController), typeof(ObstacleMemory), typeof(GroundProjection),
+        };
+
+        // Compiles the methods of a type and of its nested types, without a call.
+        private static void Compile(Type outer)
         {
             const BindingFlags Declared = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public |
                 BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
-            foreach (var type in typeof(EmbeddedVideoPlayer).GetNestedTypes(Declared).Append(typeof(EmbeddedVideoPlayer)))
+            foreach (var type in outer.GetNestedTypes(Declared).Append(outer))
             {
                 if (type.ContainsGenericParameters) { continue; }
                 foreach (var method in type.GetMethods(Declared).Cast<MethodBase>().Concat(type.GetConstructors(Declared)))
