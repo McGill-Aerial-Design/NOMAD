@@ -111,6 +111,18 @@ It fails when the p95 is more than about 1.5 times the measured value. Set `NOMA
 the report. Set `NOMAD_DEPTH_LOAD=1` to report the tracker update time while the real depth model runs at 0–30 Hz.
 `-DepthOnly` runs only the depth cases.
 
+`pixi run measure-plugin-performance` measures the built plugin on an idle Windows machine. It does not start Mission
+Planner. It reports the package size, the startup time on the UI thread, the media worker start and the UI stalls.
+It then plays 1080p test video for `-SoakMinutes` (default 2, maximum 180) and reports the growth of memory and handles.
+The JSON report in `build/tests/perf` names what each section leaves out. Use 30 minutes or more to judge growth.
+
+- UI stalls: five runs open each page. The report gives the median and the maximum of the largest gap in each phase.
+  Compare the medians. One run can differ from another by more than 200 ms.
+- `unexplained_ms` is the startup time that no step in the list explains. If its median is larger than the
+  differences between its runs, `Init` has a step that the list does not have. Add the step to the list.
+- The command sets no limits on the times. It fails when it cannot measure a section. It also fails when the Video
+  page shows less than 15 frames each second for 10 seconds, because the picture is then frozen or too slow.
+
 `python scripts/simulation/follow_avoidance_sitl.py --sitl "<Mission Planner>/sitl"` runs Mission Planner's
 ArduCopter SITL with the fly-follow message shapes. It checks avoidance, a clear-sector control and the guided timeout.
 It also checks LOITER avoidance with the pitch stick held forward (RC override), and its clear-sector control.
