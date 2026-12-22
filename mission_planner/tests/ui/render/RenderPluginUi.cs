@@ -226,6 +226,8 @@ internal static class RenderPluginUi
             Pump(40);
             Save(page, state, 100, part, control.Size, NOMAD.Testing.ControlRender.Capture(control), new List<Finding>());
         }
+        if (viewer.VerticalOffset < viewer.ScrollableHeight - 1)
+        { Console.WriteLine("  The images do not show the end of this page. index.json has the findings of the full page."); }
         viewer.ScrollToTop();
         Pump(40);
     }
