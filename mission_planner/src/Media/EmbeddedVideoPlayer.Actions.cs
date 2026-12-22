@@ -23,8 +23,8 @@ namespace NOMAD.MissionPlanner
             }
             switch (action)
             {
-                case "nomad:center": _ = ReportGimbalAsync(action, GimbalController.RequestScreenTargetAsync(0, 0, 0)); break;
-                case "nomad:down": _ = ReportGimbalAsync(action, GimbalController.LookDownAsync()); break;
+                case "nomad:center": _ = ReportGimbalAsync(action, () => GimbalController.RequestScreenTargetAsync(0, 0, 0)); break;
+                case "nomad:down": _ = ReportGimbalAsync(action, GimbalController.LookDownAsync); break;
                 default: Report(action, () => GoToHost == null ? OpenPage : GoToHost.RunVideoAction(action, on)); break;
             }
         }
@@ -39,11 +39,11 @@ namespace NOMAD.MissionPlanner
         }
 
         // The answer comes from the aircraft and can be late, so this does not wait for the UI thread.
-        private static async Task ReportGimbalAsync(string action, Task<GimbalRequestResult> request)
+        private static async Task ReportGimbalAsync(string action, Func<Task<GimbalRequestResult>> request)
         {
             try
             {
-                var result = await request.ConfigureAwait(false);
+                var result = await request().ConfigureAwait(false);
                 if (!result.Submitted) { Refuse(action, result.Message); }
             }
             catch (Exception error) { Refuse(action, "Failed: " + error.Message); }

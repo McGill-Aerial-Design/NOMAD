@@ -304,7 +304,8 @@ internal static partial class VideoLifetimeTests
                     Check(lastPoint != 0 && quiet >= TargetFollowController.QuietStartSeconds * 1000 - 50 &&
                         late <= TargetFollowController.QuietStartSeconds * 1000 + 500, "The first setpoint came " +
                         quiet.ToString("F0") + " ms after the last obstacle point and " + late.ToString("F0") +
-                        " ms after the start; the quiet start is " + TargetFollowController.QuietStartSeconds + " s");
+                        " ms after the start; the quiet start is " + TargetFollowController.QuietStartSeconds + " s. It was " +
+                        setpoints.First(value => value.Ticks == first).North + " N, and the status is: " + status());
                     quiets.Add(quiet);
                     return quiet;
                 }
