@@ -251,6 +251,7 @@ internal static partial class VideoLifetimeTests
             Run("bounded gimbal tracking angles", BoundedTrackingAngles);
             Run("generic visual worker selection, replacement, loss and retirement", GenericVisualWorker);
             Run("tracker and result failures reach the operator", TrackerFailures);
+            Run("the status bar and fly follow name a tracker failure", TrackerFailureInPlayer);
             Run("pending tracker initialization waits for a fresh result without control admission", PendingRegionInitialization);
             Run("tracking samples stay independent of newer plain display frames", TrackingSampleDisplayIndependence);
             Run("selection keeps the target until a valid release", SelectionKeepsTargetUntilRelease);

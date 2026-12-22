@@ -340,8 +340,20 @@ namespace NOMAD.MissionPlanner
             _displayedVideoFrame.Generation == _session.Generation && _session.State == VideoState.Streaming &&
             _session.HasRegion(_regionRevision);
 
+        // The tracker ended the target with an error. Its text is the reason for fly follow and for the operator, not one
+        // of the results of the error: "Video stale" or "Target lost".
+        private bool RetireFailedTarget()
+        {
+            string error = _session.TrackerError;
+            if (error == null || !SelectedRegion.HasValue || _session.HasRegion(_regionRevision)) { return false; }
+            StopFlyFollow(error.Replace("Tracking stopped: ", "").TrimEnd('.'));
+            RetireTracking(error);
+            return true;
+        }
+
         private void UpdateVisionSample(VideoTrackingSample sample)
         {
+            if (RetireFailedTarget()) { return; }
             lock (_visionGate)
             {
                 if (!_selectedRegion.HasValue) { return; }
@@ -468,6 +480,7 @@ namespace NOMAD.MissionPlanner
         private void UpdateVisionStatus()
         {
             if (!_showControls || _lblVisionStatus == null) { return; }
+            RetireFailedTarget();
             if (SelectedRegion.HasValue && _selectionTarget != null && (!_selectionTarget.IsCurrent ||
                 !ReferenceEquals(_selectionTarget.Connection.MAV, _selectionMav)))
             { RetireTracking("Aircraft or connection changed; select again"); }

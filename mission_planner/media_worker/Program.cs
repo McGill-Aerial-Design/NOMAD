@@ -137,9 +137,10 @@ namespace NOMAD.MissionPlanner
                         try { resource.Execute(request, reply); }
                         catch (Exception error)
                         {
-                            reply.Error = error is OperationCanceledException ? "canceled" :
-                                request.Operation == "initialize" && error is ArgumentException ? MediaWire.SelectionRefused :
+                            reply.Refused = error is SelectionRefusedException;
+                            reply.Error = error is OperationCanceledException ? "canceled" : reply.Refused ? error.Message :
                                 MediaWire.OperatorError(error.GetBaseException().Message);
+                            reply.Detail = Detail(request.Operation, error);
                         }
                         finally { Interlocked.Exchange(ref resource.Active, 0); NativeProgress.Current = null; }
                     }
@@ -160,6 +161,18 @@ namespace NOMAD.MissionPlanner
                     Resources.TryRemove(resource.Id, out _);
                 }
             }
+        }
+
+        // The text for the log of the parent. Only the operations on image data give the message: the messages of the
+        // others can contain a camera address or a path of the operator.
+        private static string Detail(string operation, Exception error)
+        {
+            var cause = error.GetBaseException();
+            string text = error.GetType().Name + (cause == error ? "" : " < " + cause.GetType().Name) + " 0x" +
+                cause.HResult.ToString("X8") + " in " + cause.TargetSite?.DeclaringType?.Name + "." + cause.TargetSite?.Name;
+            bool images = operation == "initialize" || operation == "track" || operation == "detect" ||
+                operation == "estimate" || operation == "estimate-airframe";
+            return images ? text + ": " + cause.Message : text;
         }
 
         private sealed class Resource : IDisposable
@@ -289,8 +302,8 @@ namespace NOMAD.MissionPlanner
                                 {
                                     _fixtureModel = request.Bounds?.X == 14 ? "fixture:hang-track" : "";
                                     if (request.Bounds?.X == 13) { HoldFixture(); }
-                                    if (request.Bounds?.X == 15) { throw new ArgumentException("No texture"); }
-                                    if (request.Bounds?.X == 16) { throw new InvalidOperationException("private tracker error"); }
+                                    if (request.Bounds?.X == 15) { throw new SelectionRefusedException("Drag a tighter outline."); }
+                                    if (request.Bounds?.X == 16) { throw new InvalidOperationException("Tracker fixture cause"); }
                                 }
                                 if (_fixtureTracker && request.Operation == "track" && _fixtureModel == "fixture:hang-track")
                                 { HoldFixture(); }

@@ -49,7 +49,7 @@ namespace NOMAD.MissionPlanner
             var selection = new RectangleF(bounds.X * scaleX, bounds.Y * scaleY,
                 bounds.Width * scaleX, bounds.Height * scaleY);
             if (selection.Width < 24 || selection.Height < 24)
-            { throw new ArgumentException("Select a larger, distinctive area with visible surface texture."); }
+            { throw new SelectionRefusedException("Select a larger, distinctive area with visible surface texture."); }
             _original.Selection = selection;
             _original.Point = new PointF(selection.X + selection.Width / 2, selection.Y + selection.Height / 2);
             _original.Corners = Corners(selection);
@@ -61,7 +61,7 @@ namespace NOMAD.MissionPlanner
             token.ThrowIfCancellationRequested();
             RemoveRepeatedDescriptors();
             if (_original.Descriptors.Rows < 24 || !DistributedSupport(_original, _original.Points))
-            { throw new ArgumentException("Area lacks distinctive local texture; select a marked surface."); }
+            { throw new SelectionRefusedException("Area lacks distinctive local texture; select a marked surface."); }
             _original.Appearance = Rectify(gray, _original.Corners);
             _localContinuity = true;
             _imageSize = frame.Size;

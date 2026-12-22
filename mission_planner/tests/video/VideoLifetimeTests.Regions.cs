@@ -323,16 +323,16 @@ internal static partial class VideoLifetimeTests
         internal PointF? AimPoint;
         internal VisualFrameContext LastContext;
         internal bool HoldUpdates;
-        internal Exception InitializeFault, UpdateFault, DisposeFault;
+        internal volatile Exception InitializeFault, UpdateFault, DisposeFault;
+        internal readonly ManualResetEventSlim Disposing = new ManualResetEventSlim();
+        internal volatile ManualResetEventSlim DisposeGate;
         internal readonly ManualResetEventSlim Entered = new ManualResetEventSlim();
         internal readonly ManualResetEventSlim Release = new ManualResetEventSlim();
         internal Bitmap InitializedImage;
         internal Color InitialColor;
         internal int Initializations, Updates, Disposals;
         private RectangleF _bounds;
-        private int _thread = Thread.CurrentThread.ManagedThreadId;
-        // For a tracker that the test makes before its worker thread.
-        internal void Own() { _thread = Thread.CurrentThread.ManagedThreadId; }
+        private readonly int _thread = Thread.CurrentThread.ManagedThreadId;
         public void Initialize(Bitmap frame, RectangleF bounds, CancellationToken token, VisualFrameContext context = default)
         {
             Check(Thread.CurrentThread.ManagedThreadId == _thread, "Tracker initialized outside its owner worker");
@@ -357,48 +357,59 @@ internal static partial class VideoLifetimeTests
         public void Dispose()
         {
             Check(Thread.CurrentThread.ManagedThreadId == _thread, "Tracker disposed outside its owner worker");
-            Disposals++;
+            Disposals++; Disposing.Set();
+            if (DisposeGate != null) { Wait(DisposeGate, "tracker release"); }
             if (DisposeFault != null) { throw DisposeFault; }
         }
     }
 
-    // Each failure of the tracker, its release and the result handler names itself. Only a refused region asks for a
-    // different region.
+    private const string TrackerFault = "Tracking stopped: the tracker failed. Select the target again.";
+    private const string Refusal = "Cannot separate the selected object; drag a tighter outline around it.";
+
+    // Each failure of the tracker, its release and the result handler names itself.
     private static void TrackerFailures()
     {
         var wrong = new List<string>();
-        void Session(FakeVisualTracker tracker, Action<VideoSession, Func<VideoRegionResult>> test)
+        void Session(Action<FakeVisualTracker> prepare, Action<VideoSession, Func<VideoRegionResult>> test)
         {
             var pipeline = new FakeVideoPipeline();
             using (var session = new VideoSession(() => pipeline, createTracker: (token, mode) =>
-                { var next = tracker ?? new FakeVisualTracker(); tracker = null; next.Own(); return next; }))
+                { var tracker = new FakeVisualTracker(); prepare?.Invoke(tracker); prepare = null; return tracker; }))
             {
                 session.Start("fake");
                 Check(SpinWait.SpinUntil(() => session.TrackerReady, TimeSpan.FromSeconds(5)), "Tracker warmup did not complete");
-                // Selects a region in one frame, and returns the result for the next frame.
+                // Selects a region in one frame, and waits for its result in the next one. Null: no result.
                 VideoRegionResult Select()
                 {
+                    long revision;
                     pipeline.Frames.Add(SolidVideoImage(Color.Red));
                     using (var source = NextVideoFrame(session))
-                    { Check(session.RequestRegion(source, new RectangleF(20, 20, 20, 20)) != 0, "The fixture refused a selection"); }
+                    { revision = session.RequestRegion(source, new RectangleF(20, 20, 20, 20)); }
+                    Check(revision != 0, "The fixture refused a selection");
                     pipeline.Frames.Add(SolidVideoImage(Color.Blue));
-                    using (var next = NextVideoFrame(session)) { return next.Region; }
+                    var clock = Stopwatch.StartNew();
+                    while (clock.ElapsedMilliseconds < 3000)
+                    {
+                        var region = session.TakeTrackingSample()?.Region;
+                        if (region?.Revision == revision) { return region; }
+                        Thread.Sleep(5);
+                    }
+                    return null;
                 }
                 test(session, Select);
             }
             CheckClean(pipeline);
         }
-        void Status(string name, FakeVisualTracker tracker, string expected) => Session(tracker, (session, select) =>
+        void Status(string name, Action<FakeVisualTracker> prepare, string expected) => Session(prepare, (session, select) =>
         {
             string status = select()?.Status;
-            if (status != expected) { wrong.Add(name + " shows: " + status); }
+            if (status != expected || session.TrackerError != expected)
+            { wrong.Add(name + " shows: " + status + " / " + session.TrackerError); }
         });
-        const string stopped = "Tracking stopped: tracker error (see the log)";
-        Status("A refused region", new FakeVisualTracker { InitializeFault = new ArgumentException("No texture") },
-            "Selection failed; choose a larger textured region");
-        Status("A tracker that fails at its start", new FakeVisualTracker { InitializeFault = new InvalidOperationException("GPU") }, stopped);
-        Status("A tracker that fails on a frame", new FakeVisualTracker { UpdateFault = new InvalidOperationException("GPU") }, stopped);
-        Session(new FakeVisualTracker { Found = false, DisposeFault = new System.IO.IOException("Release cause.") }, (session, select) =>
+        Status("A refused region", tracker => tracker.InitializeFault = new SelectionRefusedException(Refusal), "Selection failed: " + Refusal);
+        Status("A tracker that fails at its start", tracker => tracker.InitializeFault = new ArgumentException("GDI"), TrackerFault);
+        Status("A tracker that fails on a frame", tracker => tracker.UpdateFault = new InvalidOperationException("GPU"), TrackerFault);
+        Session(tracker => { tracker.Found = false; tracker.DisposeFault = new System.IO.IOException("Release cause."); }, (session, select) =>
         {
             select();
             SpinWait.SpinUntil(() => session.TrackerError != null, 2000);
@@ -421,6 +432,74 @@ internal static partial class VideoLifetimeTests
                 });
             }
             finally { NotificationService.Shared = previous; }
+        }
+        Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
+    // What the operator reads in the status bar, and why fly follow stopped.
+    private static void TrackerFailureInPlayer()
+    {
+        var wrong = new List<string>();
+        using (var peer = new TrackingPeer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), Size = new Size(800, 600) })
+        {
+            foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .5) })
+            { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32, null); }
+            void Player(Action<EmbeddedVideoPlayer, FakeVideoPipeline, List<FakeVisualTracker>, Func<string>> test)
+            {
+                var pipeline = new FakeVideoPipeline(); var trackers = new List<FakeVisualTracker>();
+                var profile = new VideoInputProfile { Name = "Tracker failure", Url = "udp://@:5600", TrackingCalibrated = true };
+                using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline, peer.Config,
+                    createTracker: (token, mode) => { var tracker = new FakeVisualTracker(); trackers.Add(tracker); return tracker; }))
+                {
+                    form.Controls.Clear(); form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
+                    Wait(pipeline.ReadEntered, "tracker failure source");
+                    PlayerVisionFrame(player, pipeline, Color.Blue);
+                    test(player, pipeline, trackers, () => GetField<System.Windows.Controls.TextBlock>(player, "_lblVisionStatus").Text);
+                    player.StopStream();
+                }
+            }
+            foreach (var (fault, expected) in new[] { ((Exception)new InvalidOperationException("GPU"), TrackerFault),
+                (new SelectionRefusedException(Refusal), "Selection failed: " + Refusal) })
+            {
+                Player((player, pipeline, trackers, bar) =>
+                {
+                    trackers[0].InitializeFault = fault;
+                    Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "The fixture refused a selection");
+                    PlayerVisionFrame(player, pipeline, Color.Blue);
+                    WaitUi(() => { Tick(player); return !player.SelectedRegion.HasValue; }, "failed selection");
+                    if (bar() != expected) { wrong.Add("After " + fault.GetType().Name + ", the bar shows: " + bar()); }
+                    PlayerVisionFrame(player, pipeline, Color.Blue);
+                    Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "The fixture refused the next selection");
+                    PlayerVisionFrame(player, pipeline, Color.Blue);
+                    Check(player.RegionReady && bar().StartsWith("Target selected"), "The next target kept the old error: " + bar());
+                });
+            }
+            Player((player, pipeline, trackers, bar) =>
+            {
+                Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "The fixture refused a selection");
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                var follow = GetField<TargetFollowController>(player, "_flightFollow");
+                Check(player.RegionReady && follow.Start() == null, "Fly follow did not start: " + follow.Status);
+                SetField(player, "_flyFollowRevision", GetField<long>(player, "_regionRevision"));
+                using (var gate = new ManualResetEventSlim())
+                {
+                    trackers[0].DisposeGate = gate; trackers[0].UpdateFault = new InvalidOperationException("GPU");
+                    try
+                    {
+                        pipeline.Frames.Add(SolidVideoImage(Color.Blue));
+                        Wait(trackers[0].Disposing, "release of the failed tracker");
+                        Tick(player); // The view runs while the tracker is not released.
+                        if (follow.Active || !follow.Status.StartsWith("Fly follow stopped: the tracker failed"))
+                        { wrong.Add("Fly follow says: " + follow.Status); }
+                        if (!bar().Contains("the tracker failed")) { wrong.Add("During the release, the bar shows: " + bar()); }
+                    }
+                    finally { gate.Set(); }
+                }
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                if (!bar().Contains("the tracker failed")) { wrong.Add("After the release, the bar shows: " + bar()); }
+            });
         }
         Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
     }

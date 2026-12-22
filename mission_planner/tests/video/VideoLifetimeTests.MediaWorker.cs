@@ -390,6 +390,46 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // The operator gets the text of a refused region, and the log gets the cause of a tracker error.
+    private static void CheckWorkerFailures(string directory)
+    {
+        var path = typeof(Log).GetField("_logPath", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        var previous = path.GetValue(null); string log = Path.Combine(directory, "worker-failures.log");
+        var wrong = new List<string>();
+        Log.Flush(5000); path.SetValue(null, log);
+        try
+        {
+            using (var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Object, false))
+            using (var image = new Bitmap(64, 48))
+            using (var canceled = new CancellationTokenSource())
+            {
+                Exception Initialize(float x, CancellationToken token)
+                {
+                    try { tracker.Initialize(image, new RectangleF(x, 8, 16, 16), token); return null; }
+                    catch (Exception error) { return error; }
+                }
+                var refused = Initialize(15, CancellationToken.None); var broken = Initialize(16, CancellationToken.None);
+                if (!(refused is SelectionRefusedException) || refused.Message != "Drag a tighter outline.")
+                { wrong.Add("The worker did not give the text of a refused region: " + refused); }
+                Check(broken is InvalidOperationException && broken.Message == MediaWire.OperationUnavailable,
+                    "The worker showed its own error to the operator: " + broken);
+                tracker.Dispose(); canceled.Cancel();
+                var late = Initialize(8, canceled.Token);
+                if (!(late is OperationCanceledException)) { wrong.Add("Canceled work on a closed channel is a fault: " + late); }
+            }
+            try { new MediaWorkerDetector("fixture:private-error", CancellationToken.None).Dispose(); }
+            catch (InvalidOperationException error) { Log.Info("Fixture: " + error.Message); }
+            Check(Log.Flush(30000), "The log did not finish.");
+            string text = File.ReadAllText(log);
+            if (!text.Contains("initialize failed: InvalidOperationException") || !text.Contains("Tracker fixture cause") ||
+                !text.Contains("detector failed: IOException"))
+            { wrong.Add("The log does not have the cause of a worker error: " + text); }
+            Check(!text.Contains("private model path"), "The log has a private text of the worker.");
+            Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+        }
+        finally { Log.Flush(5000); path.SetValue(null, previous); }
+    }
+
     private static void MediaWorkerIsolation()
     {
         VideoTrackingSample lastTracking = null;
@@ -418,20 +458,7 @@ internal static partial class VideoLifetimeTests
                 Check(diagnostic == prerequisite.Item2,
                     "Real media worker lost a safe prerequisite or exposed a private error: " + diagnostic);
             }
-            // Only a refused region is an ArgumentException. A tracker error keeps its private text in the worker.
-            using (var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Object, false))
-            using (var image = new Bitmap(64, 48))
-            {
-                Exception Refusal(float x)
-                {
-                    try { tracker.Initialize(image, new RectangleF(x, 8, 16, 16), CancellationToken.None); return null; }
-                    catch (Exception error) { return error; }
-                }
-                var refused = Refusal(15); var broken = Refusal(16);
-                Check(refused is ArgumentException && broken is InvalidOperationException &&
-                    broken.Message == MediaWire.OperationUnavailable,
-                    "The worker did not tell a refused region from a tracker error: " + refused + " / " + broken);
-            }
+            CheckWorkerFailures(directory);
             bool rejected = false;
             try { MediaWire.PixelBytes(16385, 1); } catch (InvalidDataException) { rejected = true; }
             Check(rejected, "Transport accepted an oversized frame");

@@ -37,6 +37,8 @@ namespace NOMAD.MissionPlanner
                 { Frame = retained, Bounds = bounds, Sequence = source.Sequence,
                     Generation = source.Generation, ReceivedTicks = source.ReceivedTicks, Mode = mode };
                 _selectionActive = true;
+                // The operator read the end of the last target. The error of a load stays until the next load.
+                if (_trackerReady) { _trackerError = null; }
                 ClearPendingFrame();
                 return _selectionRevision;
             }
@@ -170,11 +172,7 @@ namespace NOMAD.MissionPlanner
                             _owner._selectionCancellation = _cancellation;
                         }
                         try { _tracker.Initialize(selection.Image, selection.Bounds, _cancellation.Token); }
-                        catch (ArgumentException error)
-                        {
-                            Log.Info("The tracker refused the selection: " + error.Message);
-                            return Lost("Selection failed; choose a larger textured region");
-                        }
+                        catch (SelectionRefusedException error) { return End("Selection failed: " + error.Message); }
                         _shiftPose = selection.Frame.Motion?.IsCurrent == true ? selection.Frame.Motion.Orientation : null;
                         _shiftPoint = new PointF(selection.Bounds.X + selection.Bounds.Width / 2,
                             selection.Bounds.Y + selection.Bounds.Height / 2);
@@ -216,8 +214,16 @@ namespace NOMAD.MissionPlanner
                 { Clear(); _token.ThrowIfCancellationRequested(); return null; }
             }
 
-            // Ends the selection. The operator must select again.
-            internal VideoRegionResult Lost(string status, bool keepWarm = false)
+            // Ends the selection with a text that the status bar shows until the next load of a tracker. The text comes
+            // first: the release of the tracker can take seconds, and the view retires the target in that time.
+            internal VideoRegionResult End(string text)
+            {
+                lock (_owner._gate)
+                { if (_revision == _owner._selectionRevision) { _owner._trackerError = text; } }
+                return Lost(text);
+            }
+
+            private VideoRegionResult Lost(string status, bool keepWarm = false)
             {
                 bool current;
                 lock (_owner._gate)
@@ -273,7 +279,10 @@ namespace NOMAD.MissionPlanner
                 Guard.Try("Tracker release", () => tracker?.Dispose(), (name, error) =>
                 {
                     lock (_owner._gate)
-                    { _owner._trackerError = "Tracking stopped: " + error.GetBaseException().Message + " Video continues."; }
+                    {
+                        _owner._trackerError = _owner._trackerError ??
+                            "Tracking stopped: " + error.GetBaseException().Message + " Video continues.";
+                    }
                 });
             }
 

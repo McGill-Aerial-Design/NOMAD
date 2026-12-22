@@ -499,7 +499,8 @@ namespace NOMAD.MissionPlanner
                         token.ThrowIfCancellationRequested();
                         if (reply.Error != null)
                         { if (reply.Error == "canceled") { throw new OperationCanceledException(token); }
-                          if (reply.Error == MediaWire.SelectionRefused) { throw new ArgumentException(reply.Error); }
+                          if (reply.Refused) { throw new SelectionRefusedException(reply.Error); }
+                          Log.Error("Media worker operation " + request.Operation + " failed: " + reply.Detail);
                           throw new InvalidOperationException(MediaWire.OperatorError(reply.Error)); }
                         return reply;
                     }
@@ -536,6 +537,7 @@ namespace NOMAD.MissionPlanner
         {
             var message = new MediaMessage { Operation = operation, Bounds = bounds, Hint = context.SearchHint,
                 Discontinuous = context.Discontinuous, Ticks = MediaPixels.ReceivedTicks(image) };
+            token.ThrowIfCancellationRequested();
             if (_owner.IsFailed || Volatile.Read(ref _disposed) != 0) { throw new MediaWorkerException(); }
             try
             {

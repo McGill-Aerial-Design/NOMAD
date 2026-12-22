@@ -200,7 +200,7 @@ namespace NOMAD.MissionPlanner
                     }
                     RunWork("Tracking", () => source.IsCancellationRequested,
                         () => Show(tracking.Update(frame.Image, frame.ReceivedTicks, frame.Sequence, frame.Motion)),
-                        (name, error) => Show(tracking.Lost("Tracking stopped: tracker error (see the log)")));
+                        (name, error) => Show(tracking.End("Tracking stopped: the tracker failed. Select the target again.")));
                     lock (candidate.Gate) { candidate.TrackingDone = true; }
                 }, source.Token, tracking.Warm, tracking.Dispose);
                 try

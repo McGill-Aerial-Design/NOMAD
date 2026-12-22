@@ -44,7 +44,7 @@ namespace NOMAD.MissionPlanner
                 var box = new OpenCvSharp.Rect((int)(bounds.X * scaleX), (int)(bounds.Y * scaleY),
                     (int)(bounds.Width * scaleX), (int)(bounds.Height * scaleY));
                 if (box.Width < 8 || box.Height < 8 || !HasTexture(image, box))
-                { throw new ArgumentException("Select a larger region with visible texture or edges."); }
+                { throw new SelectionRefusedException("Select a larger region with visible texture or edges."); }
                 token.ThrowIfCancellationRequested();
                 InitializeObject(image, box, smallSelection, token);
                 _shiftCheck.Reset(image);
