@@ -132,7 +132,7 @@ namespace NOMAD.MissionPlanner
         private static string DescribeVersion(TeamProfile team, bool newer)
         {
             if (team == null) { return "The team repository does not have this aircraft."; }
-            if (team.Problem != null) { return team.Problem + " Save this aircraft again to replace the file."; }
+            if (team.Problem != null) { return team.Problem + " To replace the file, save this aircraft from a computer that has it."; }
             return "Team version: " + team.SavedAt + ", " + (team.SavedBy == "" ? "name not set" : team.SavedBy) +
                 ". Reason: " + team.Reason +
                 (newer ? "\nThis computer does not have the newest team version. Read the differences before you save." : "");
