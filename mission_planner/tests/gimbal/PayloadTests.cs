@@ -845,6 +845,8 @@ internal static partial class PayloadTests
                 for (int poll = 0; poll < 5; poll++) { Poll(service, samples, false); }
             }
             var drain = fixture.Owner.WaitForPendingAsync();
+            // The trim read uses the link until the direct Safe is out.
+            if (loseActiveDevice) { WaitDirect(fixture.Connection, 1, "The lost input sent no Safe during the trim read"); }
             trim.SetResult(1500); Wait(activation); Wait(drain);
             // The first normal Safe can get the ACK of the direct Safe during the trim read, so a second one follows.
             if (loseActiveDevice) { WaitStatus(fixture.Owner, "winch", "Safe accepted"); }

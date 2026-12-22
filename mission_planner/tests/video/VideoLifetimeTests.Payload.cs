@@ -56,7 +56,7 @@ internal static partial class VideoLifetimeTests
                     Check(peer.ServoTargets[0] == (14, 1800), "Slider sent intermediate or uncalibrated PWM");
                     safe.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                     peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1000 &&
-                        peer.ServoTargets.Length == 2 && status.Text == "Safe accepted.", "explicit Safe after slider movement");
+                        peer.ServoTargets.Length == 2 && status.Text == "Camera pitch: Safe accepted.", "explicit Safe after slider movement");
                     Check(pwm.Text.Contains("1000") && slider.Value == 1000 && peer.ServoTargets[1] == (14, 1000),
                         "Safe did not update the payload target and PWM readout");
                     // On a busy link, the direct Safe has no ACK, so nobody knows the target.
