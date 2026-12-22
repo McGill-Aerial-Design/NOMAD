@@ -733,9 +733,10 @@ internal static partial class VideoLifetimeTests
             };
             var follow = new TargetFollowController(peer.Config);
             Check(follow.Start() == null, "Fly follow did not start: " + follow.Status);
-            Check(follow.Stop("Fly follow stopped: test") && follow.Status.EndsWith("zero-velocity setpoint sent."),
-                "A stop with GUIDED and armed did not report its hold: " + follow.Status);
+            Check(follow.Stop("Fly follow stopped: test"), "A stop with GUIDED and armed queued no hold: " + follow.Status);
             peer.Until(() => System.Threading.Volatile.Read(ref setpoints) == 1, "the stop's zero-velocity setpoint");
+            peer.Until(() => follow.Status == "Fly follow stopped: test; zero-velocity setpoint written to the link.",
+                "the status of the written hold");
 
             Check(follow.Start() == null, "Fly follow did not restart: " + follow.Status);
             peer.Heartbeat(4, armed: false); peer.Receive(200);

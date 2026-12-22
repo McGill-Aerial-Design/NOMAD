@@ -424,6 +424,41 @@ internal static partial class TeamTests
         Check(FlightLog.List().Count == 1, "A closed service made a record");
     }
 
+    // The recorder holds its lock while it writes the disk. Runs action on this thread meanwhile.
+    private static void WhileTheRecorderWrites(FlightLogs logs, Action action, string name)
+    {
+        object recorder = Field<object>(logs, "_gate");
+        ManualResetEventSlim writes = new ManualResetEventSlim(), returned = new ManualResetEventSlim();
+        bool waited = false;
+        var disk = new Thread(() => { lock (recorder) { writes.Set(); waited = !returned.Wait(5000); } }) { IsBackground = true };
+        disk.Start(); Check(writes.Wait(5000), "The test does not hold the recorder");
+        action(); returned.Set();
+        Check(disk.Join(10000) && !waited, name + " holds the UI thread while the recorder writes the disk");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void SlowDiskDoesNotHoldTheWindow()
+    {
+        var logs = new FlightLogs("test", canSignIn => throw new InvalidOperationException("The test does not send"));
+        using (var form = new FlightsForm(logs))
+        {
+            ShowHidden(form);
+            Until(() => Field<string>(form, "_hold") != "", "The window did not read the flights");
+            WhileTheRecorderWrites(logs, () => Click(Field<Wpf.Button>(form, "_send")), "Send now");
+            Until(() => Field<Wpf.TextBlock>(form, "_status").Text.Contains("after you disconnect"), "Send now does not say why it waits");
+            form.Close();
+        }
+        // The operator removes the repository address in Settings.
+        new TeamSettings().Save();
+        var plugin = new NOMADPlugin();
+        typeof(NOMADPlugin).GetField("_flights", Hidden).SetValue(plugin, logs);
+        WhileTheRecorderWrites(logs, () => typeof(NOMADPlugin).GetMethod("ApplyFlightLogSettings", Hidden).Invoke(plugin, null), "Settings Save");
+        Check(Field<FlightLogs>(plugin, "_flights") == null, "Settings Save kept the old service");
+        // The next plugin loop.
+        Check(typeof(NOMADPlugin).GetMethod("CurrentFlights", Hidden).Invoke(plugin, null) == null && Field<bool>(logs, "_closed"),
+            "The plugin loop did not close the old service");
+    }
+
     private static string Files(string remote) => Git(remote, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", "main");
 
     // Heartbeats as Mission Planner has them after a real connection.

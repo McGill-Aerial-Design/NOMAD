@@ -50,7 +50,7 @@ namespace NOMAD.MissionPlanner
     // The fly follow or fly to here start checks, in refusal order. Items only fly to here has end in GoToMark; the
     // others are shared. NOMAD never writes an ArduPilot parameter: a fix names the value to set in the Mission
     // Planner parameter page. While NOMAD's planner commands, ArduPilot gets no NOMAD obstacle points
-    // (EmbeddedVideoPlayer.PlannerCommands): the proximity parameters are advice for flight NOMAD does not command.
+    // (FlightCommand.Commanding): the proximity parameters are advice for flight NOMAD does not command.
     internal static class FollowPreflight
     {
         internal const uint CopterGuided = 4;

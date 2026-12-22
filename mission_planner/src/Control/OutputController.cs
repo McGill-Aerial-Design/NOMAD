@@ -27,6 +27,11 @@ namespace NOMAD.MissionPlanner
     // The host owns the stream. NOMAD never opens, closes or reads it.
     internal static partial class OutputController
     {
+        // Lock order: PayloadController's lock, then this one, then each lock that an input check or a ConnectionChanged
+        // handler takes in it: the tracking lock of a player, termination, a parameter session. So code in those locks
+        // uses no member of OutputController that takes this lock, directly or through a call: for example IsCurrent,
+        // Generation, CaptureTarget, a send method or VideoMotionSnapshot.IsCurrent. The end of a flight command
+        // (FlightCommand.End) runs in the tracking lock too, so the same rule applies to it.
         private static readonly object Gate = new object();
         // MP 1.3.83 event logging dereferences Delegate.Target, so these handlers must have an instance target.
         private static readonly EventHandler ConnectionChangedHandler = new ConnectionEvents().OnChanged;

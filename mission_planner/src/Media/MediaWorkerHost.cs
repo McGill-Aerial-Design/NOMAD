@@ -26,6 +26,7 @@ namespace NOMAD.MissionPlanner
         private static bool _startRequested;
         private static Task _shutdownCompletion = Task.CompletedTask;
         private static volatile Worker _current;
+        private static FileStream _folderHold;
         private static int _failures, _shutdown;
         private static long _nextEpoch;
         internal static bool FixtureMode;
@@ -104,7 +105,15 @@ namespace NOMAD.MissionPlanner
 
         private static Worker StartWorker()
         {
-            string bundle = ExtractBundle();
+            string bundle;
+            try { bundle = ExtractBundle(); }
+            catch (Exception error) when (MediaWorkerFolders.IsFileError(error))
+            {
+                // Another Mission Planner can remove this folder just before the hold. Then extract the files again.
+                Log.Warn("Media worker files are not ready, NOMAD tries again: " + error.Message);
+                Thread.Sleep(200);
+                bundle = ExtractBundle();
+            }
             string secret;
             using (var random = RandomNumberGenerator.Create())
             { var bytes = new byte[24]; random.GetBytes(bytes); secret = BitConverter.ToString(bytes).Replace("-", ""); }
@@ -134,6 +143,8 @@ namespace NOMAD.MissionPlanner
                 // Native calls must not occupy the pool needed to keep their worker alive.
                 Task.Factory.StartNew(worker.Supervise, CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                Task.Factory.StartNew(() => RemoveOldFolders(worker, bundle, data), CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 return worker;
             }
             catch (Exception error)
@@ -155,6 +166,16 @@ namespace NOMAD.MissionPlanner
                 }
                 throw;
             }
+        }
+
+        // The worker owns the names of the vision folders that this version uses.
+        private static void RemoveOldFolders(Worker worker, string bundle, string data)
+        {
+            MediaWorkerFolders.RemoveOldVersions(bundle);
+            MediaMessage reply;
+            try { reply = worker.Control.Call(new MediaMessage { Operation = "vision-folders" }, CancellationToken.None); }
+            catch (IOException error) { Log.Warn("Old vision folders were not checked: " + error.Message); return; }
+            MediaWorkerFolders.RemoveOldVision(Path.Combine(data, "vision"), reply.Text.Split('|'));
         }
 
         private static string Quote(string value)
@@ -186,7 +207,7 @@ namespace NOMAD.MissionPlanner
                         if (!exited) { throw new InvalidOperationException("Owned media worker did not exit."); }
                         _current = null;
                     }
-                    finally { MediaPixels.ReleasePool(); Launch.Release(); }
+                    finally { MediaPixels.ReleasePool(); _folderHold?.Dispose(); Launch.Release(); }
                 });
             }
         }
@@ -265,13 +286,18 @@ namespace NOMAD.MissionPlanner
 
             internal void Supervise()
             {
+                string warning = null;
                 try
                 {
                     while (!IsFailed && Volatile.Read(ref _shutdown) == 0)
                     {
                         while (Cancellations.TryDequeue(out long resource))
                         { Control.Call(new MediaMessage { Operation = "cancel", Ticks = resource }, CancellationToken.None); }
-                        _lastPing = Control.Call(new MediaMessage { Operation = "ping" }, CancellationToken.None).Text;
+                        var reply = Control.Call(new MediaMessage { Operation = "ping" }, CancellationToken.None);
+                        _lastPing = reply.Text;
+                        // The worker has no log.
+                        if (reply.Warning != null && reply.Warning != warning) { Log.Warn(reply.Warning); }
+                        warning = reply.Warning;
                         Thread.Sleep(250);
                     }
                 }
@@ -329,16 +355,17 @@ namespace NOMAD.MissionPlanner
             var files = JsonConvert.DeserializeObject<Dictionary<string, string>>(text);
             if (files == null || files.Count != 7 || !files.ContainsKey("NOMADMediaWorker.exe"))
             { throw new IOException("Media bundle is invalid."); }
-            var allowed = new[] { "NOMADMediaWorker.exe", "NOMADMediaWorker.exe.config", "Newtonsoft.Json.dll",
-                "System.Memory.dll", "System.Buffers.dll", "System.Numerics.Vectors.dll", "System.Runtime.CompilerServices.Unsafe.dll" };
-            if (files.Keys.Any(name => !allowed.Contains(name)) || files.Values.Any(hash => hash == null ||
-                hash.Length != 64 || hash.Any(c => !Uri.IsHexDigit(c)))) { throw new IOException("Media bundle is invalid."); }
+            if (files.Keys.Any(name => !MediaWorkerFolders.BundleFiles.Contains(name)) || files.Values.Any(hash =>
+                hash == null || hash.Length != 64 || hash.Any(c => !Uri.IsHexDigit(c))))
+            { throw new IOException("Media bundle is invalid."); }
             string root = FixtureDirectory ?? Path.GetDirectoryName(NOMADStorage.PluginsDirectory);
             string identity;
             using (var sha = SHA256.Create())
             { identity = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(text))).Replace("-", ""); }
             string directory = Path.Combine(root, "media", identity);
             GuardPath(directory); Directory.CreateDirectory(directory); GuardPath(directory);
+            _folderHold?.Dispose(); _folderHold = MediaWorkerFolders.Hold(directory, out var failure);
+            if (failure != null) { Log.Warn("Media worker folder is not held: " + failure.Message); }
             foreach (var entry in files)
             {
                 if (Path.GetFileName(entry.Key) != entry.Key || entry.Value.Length != 64 ||
@@ -386,7 +413,7 @@ namespace NOMAD.MissionPlanner
             { return BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "").Equals(expected, StringComparison.OrdinalIgnoreCase); }
         }
 
-        private static void GuardPath(string path)
+        internal static void GuardPath(string path)
         {
             for (string current = Path.GetFullPath(path); current != null; current = Path.GetDirectoryName(current))
             { if ((File.Exists(current) || Directory.Exists(current)) &&

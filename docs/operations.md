@@ -126,8 +126,8 @@ NOMAD actions for a button or a switch:
 | Video: gimbal tracking, detection, auto follow, obstacle depth, depth overlay, play | Turns the function on or off |
 | Video: clear the target, freeze a geo snapshot, save a snapshot, full screen | Does the action one time |
 
-- Joystick controls do nothing while NOMAD Settings is open. This includes "Stop all following". Do not open Settings
-  during fly follow or fly to here.
+- Joystick controls do nothing while NOMAD Settings is open. This includes "Stop all following". Thus Settings does not
+  open during fly follow or fly to here. A message tells you to stop the command first.
 - A button changes an on/off function. A two-position switch sets it to the switch position when you move the switch.
   If you open the Video page after that, move the switch again.
 - A video action does the same as the button on the Video page, with the same conditions. If it is blocked, a warning
@@ -293,6 +293,8 @@ Limits:
 - When NOMAD stops, it sends the points again at once. ArduPilot avoidance then brakes in LOITER and for
   Mission Planner commands. This needs `PRX1_TYPE` = 2 and `AVOID_ENABLE` bit 1. The preflight shows a warning
   when they are not set.
+- When Mission Planner closes, NOMAD first sends the aircraft one zero-velocity hold. If you disconnect during a
+  command, NOMAD cannot send it.
 - If NOMAD or the link stops, `GUID_TIMEOUT` stops the aircraft. Set it to 0.5 s. In SITL at 5 m/s, the aircraft
   flew 9.7 m before it stopped (22.2 m with the default of 3 s).
 - ArduPilot failsafes stay active. NOMAD does not change ArduPilot parameters.

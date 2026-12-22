@@ -29,8 +29,6 @@ jobs:
             build/vision/*.onnx
             build/vision/*.txt
           key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1') }}
-      - name: Build-only isolation tests
-        run: powershell -NoProfile -File scripts/build/test_build_plugin_windows.ps1
       - name: Build product DLL (never install)
         run: powershell -NoProfile -File scripts/build/build_plugin_windows.ps1
       - name: Build offline Windows setup (never install)
@@ -49,6 +47,7 @@ jobs:
             build/installer/SHA256SUMS
           if-no-files-found: error
           retention-days: 1
+          compression-level: 1  # The models are compressed already: level 6 needs more time for the same size.
       - name: Dead-code lint (builds again)
         run: powershell -NoProfile -File scripts/build/lint_plugin_deadcode.ps1
 
@@ -59,19 +58,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Each group needs about the same time. More groups do not help: the video cases need their own five minutes.
         include:
-          - group: controls and pages
-            checks: >-
-              core gimbal payload config_validation team geometry fence native_preflight simulation audio version
-              gimbal_ui ui router_ui storage ground_router
+          # Only the video cases: some of them measure real time. path_planner is the video case that only calculates.
           - group: video
             checks: video
+          - group: controls, pages and path planner
+            checks: >-
+              build_isolation core gimbal payload config_validation team geometry native_preflight simulation audio
+              version gimbal_ui ui router_ui storage ground_router path_planner
           # The simulation host gate uses the vision files that the vision gate prepares.
-          - group: termination, setup and vision
-            checks: termination installer vision simulation_host
+          - group: termination, fence, setup and vision
+            checks: termination fence installer vision simulation_host
     steps:
       - uses: actions/checkout@v5
       - uses: microsoft/setup-msbuild@v3
+      - uses: ./.github/actions/quiet-runner
       - uses: ./.github/actions/stage-mission-planner
       - uses: actions/cache/restore@v5
         if: contains(matrix.checks, 'vision')
@@ -89,12 +91,20 @@ jobs:
           # The runner uses UTC. The clock checks need a local time that is different.
           tzutil /s 'Eastern Standard Time'
           if ($LASTEXITCODE -ne 0) { throw 'The time zone was not set.' }
+          $benchmark = 'path planner forest benchmark'
           foreach ($name in '${{ matrix.checks }}' -split '\s+') {
-            $check = if ($name -in 'simulation_host', 'ground_router') { "test_$name" } else { "test_plugin_$name" }
+            $check = switch ($name) {
+              'build_isolation' { , 'test_build_plugin_windows' }
+              'video' { 'test_plugin_video', '-Except', $benchmark }
+              'path_planner' { 'test_plugin_video', '-Exact', $benchmark }
+              { $_ -in 'simulation_host', 'ground_router' } { , "test_$name" }
+              default { , "test_plugin_$name" }
+            }
+            $script, $arguments = $check
             $watch = [Diagnostics.Stopwatch]::StartNew()
-            & powershell -NoProfile -File "scripts/build/$check.ps1"
-            if ($LASTEXITCODE -ne 0) { throw "$check failed with exit $LASTEXITCODE" }
-            "$check`: $([int]$watch.Elapsed.TotalSeconds) s" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+            & powershell -NoProfile -File "scripts/build/$script.ps1" @arguments
+            if ($LASTEXITCODE -ne 0) { throw "$name failed with exit $LASTEXITCODE" }
+            "$name`: $([int]$watch.Elapsed.TotalSeconds) s" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           }
 
   # The main branch requires this name. It fails unless the build and each gate passed.
@@ -109,6 +119,13 @@ jobs:
           BUILD: ${{ needs.build.result }}
           GATES: ${{ needs.gates.result }}
         run: if ($env:BUILD -ne 'success' -or $env:GATES -ne 'success') { throw "build $env:BUILD, gates $env:GATES" }
+
+  # Not in the required job: a pull request does not wait for these copies.
+  publish:
+    name: Publish the checked build
+    needs: plugin
+    runs-on: ubuntu-latest
+    steps:
       - uses: actions/download-artifact@v6
         with:
           name: unchecked-build

@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
 using System.Threading.Tasks;
 using NOMAD.MissionPlanner;
 
@@ -283,6 +284,77 @@ internal static partial class GroundRouterTests
 
         Check(new ConsumerConfig { Id = "mission_planner", RouterPort = port }.AllowOutbound,
             "Mission Planner consumers default to bidirectional routing");
+    }
+
+    // The user interface reads the status and stops the router while the driver of a port still opens it.
+    private static async Task SlowSerialPort()
+    {
+        var config = MultiConfig(32500);
+        config.Links = new List<LinkConfig>
+        {
+            new LinkConfig { Id = "cell", Port = 32501, Priority = 100 },
+            new LinkConfig { Id = "radio", Transport = "COM", Device = "COM-test", BaudRate = 57600, ReconnectSeconds = .1 },
+        };
+        const string late = "radio: COM-test still opens. The driver does not answer.";
+        var logged = new ConcurrentQueue<string>();
+        // The time of the router moves only with the test.
+        double seconds = 0;
+        long reads = 0;
+        var clock = new RouterClock(() => { Interlocked.Increment(ref reads); return Volatile.Read(ref seconds); });
+        async Task<int> LateMessagesAt(double time)
+        {
+            Volatile.Write(ref seconds, time);
+            long enough = Interlocked.Read(ref reads) + 100;
+            Check(await WaitUntil(() => Interlocked.Read(ref reads) > enough, 5000), "the router works at " + time + " s");
+            return logged.Count(message => message == late);
+        }
+        SemaphoreSlim entered = new SemaphoreSlim(0), release = new SemaphoreSlim(0);
+        using (var aircraft = UdpSink.ConnectedTo(32501))
+        using (var router = new GroundLinkRouter(config, clock))
+        {
+            int disposed = 0;
+            router.LogMessage += (sender, message) => logged.Enqueue(message);
+            TimingField<List<PhysicalLink>>(router, "_links")[1].OpenPort = port =>
+            {
+                port.Disposed += (sender, args) => Interlocked.Increment(ref disposed);
+                entered.Release();
+                release.Wait(30000);
+                throw new System.IO.IOException("the test port did not open");
+            };
+            var started = Task.Run(() => router.Start());
+            Check(await entered.WaitAsync(5000), "the router opens the port");
+            var status = Task.Run(() => router.Links);
+            bool answered = await Task.WhenAny(status, Task.Delay(5000)) == status;
+            Check(answered, "the status waits for the port");
+            if (!answered) { release.Release(100); return; }
+            await started;
+            Check(!status.Result[1].IsOpen, "a port that still opens is not open");
+            using (var pump = new Pump(aircraft.Send, 10))
+            {
+                Check(await WaitUntil(() =>
+                {
+                    Volatile.Write(ref seconds, Volatile.Read(ref seconds) + .04);
+                    return router.Links[0].IsConnected;
+                }, 3000), "the other link works while the port opens");
+            }
+            CheckEq(await LateMessagesAt(9.9), 0, "a port can take 10 s without a message");
+            CheckEq(await LateMessagesAt(10.1), 1, "the log names the port that does not open");
+            CheckEq(await LateMessagesAt(60), 1, "one open gives one message");
+            CheckEq(entered.CurrentCount, 0, "a port that still opens gets no second open");
+
+            release.Release();
+            Check(await WaitUntil(() => logged.Contains("radio: the test port did not open"), 3000), "the log gives the cause");
+            Check(await entered.WaitAsync(5000), "the router tries the port again");
+            Check(await WaitUntil(() => Volatile.Read(ref disposed) == 1, 3000), "the failed port is closed");
+            CheckEq(await LateMessagesAt(69.9), 1, "the next open has its own 10 s");
+            CheckEq(await LateMessagesAt(70.1), 2, "the next open has its own message");
+
+            var stopped = Task.Run(() => router.Stop());
+            Check(await Task.WhenAny(stopped, Task.Delay(5000)) == stopped, "the stop waits for the port");
+            CheckEq(Volatile.Read(ref disposed), 1, "a port closes only after its open ends");
+            release.Release();
+            Check(await WaitUntil(() => Volatile.Read(ref disposed) == 2, 3000), "a port that opens after the stop is closed");
+        }
     }
 
     private static bool HasLearnedConsumerEndpoint(GroundLinkRouter router, string consumerId)

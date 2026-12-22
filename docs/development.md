@@ -36,7 +36,25 @@ Detection uses the CPU provider; GPU Object tracking is explicit per camera.
 The worker also embeds the pinned 0.7 MB ViTTrack CPU template model and Apache license
 for small or poorly separated selections and box proposals on separated ones; this
 requires no GPU or additional runtime.
-The installed plugin extracts verified assets and performs no downloads.
+`prepare_vision.ps1` compresses each file for the worker with gzip into `build/vision/packed`. Equal inputs give equal
+bytes. The plugin and the installer do not compress the worker again, because that saves almost nothing.
+The build fails if the DLL is larger than `$maximumPluginBytes` in `scripts/build/build_plugin_windows.ps1`.
+Increase this limit only when the team accepts a larger download.
+The installed plugin extracts verified assets and performs no downloads. `VisionRuntime` unpacks a file when a feature
+first needs it, and checks the unpacked bytes against the pinned SHA-256. The file gets its final name only after this
+check. If an extraction stops, the next start extracts the file again. A cached file with a wrong hash is replaced, so
+the extraction does not force the bytes to the disk. If a vision file cannot be written, the operator sees its name.
+One load of vision files runs at a time. A load that waits for another load has no time limit, but a cancel stops it.
+Each plugin version extracts the worker to its own folder in `media`, in the Mission Planner data folder. The folder
+name is the hash of the bundle. The worker extracts each set of vision files to its own folder in `vision`. This
+folder name ends with the hash of one file of the set. When only another file changes, the folder stays the same.
+After the worker starts, `MediaWorkerFolders` removes the `media` and `vision` folders of other versions, and the parts
+of stopped extractions that are older than 10 minutes. It keeps a folder that a process uses, a folder with other files
+or another name, and each link. If the path to `media` or `vision` contains a link, it removes nothing there. The log
+has one line for each old folder, with the reason if the folder stays.
+An open file holds a folder against the cleanup of another version. From the first video start until it closes,
+Mission Planner holds the `media` folder of its version. The worker holds each `vision` folder from before its first
+file until the worker stops. If a folder refuses the hold, the log says so and the files in the folder still work.
 `VisionRuntime` retains native C-runtime isolation inside the child (GStreamer can
 also load a conflicting C runtime);
 it requires an installed System32 Visual C++ runtime 14.44 or later.
@@ -91,12 +109,15 @@ one summary line: passed, failed and skipped counts, and the primary failure.
 By default, the first failure skips all later cases. CI uses this default.
 `-KeepGoing` runs all cases after a failure. The exit code is still 1.
 In this mode, a later failure can come from the state of the primary failure.
-Examine the primary failure first. `-Exact <case name>` runs one case.
+Examine the primary failure first. `-Exact <case name>` runs one case, and
+`-Except <case name>` leaves one out. CI runs `path planner forest benchmark` in a different job than all other video
+cases. Both jobs fail if no case has that name.
 
 The video gate also measures what stopped while its cases ran. It changes no check. Each kind of gap has a witness:
 
 - `machine`: a second process of high priority. Only the computer can stop it.
-- `disk`: a write of 4 kB to the disk, four times each second.
+- `disk(C:)`: a write of 4 kB to this drive, four times each second. The system drive and the drive of the temporary
+  files each have a witness. If they are the same drive, there is one.
 - `program`: a thread of highest priority in the test host. A stop of the process or a garbage collection stops it.
 - `UI`: the UI thread runs no message.
 
@@ -112,6 +133,12 @@ The **soak** workflow finds cases that fail only sometimes. It runs the simulati
 `-KeepGoing` and the vision gate on 20 runners. Start it from the GitHub **Actions** tab, and select 1 to 40 runners.
 A pull request that changes the workflow also starts it. The run summary counts the failures of each gate and of each
 video case. A run with no result counts as a failure. A runner stops after 35 minutes.
+
+The gates of both workflows use the action `.github/actions/quiet-runner`. It moves the temporary files to drive D: and
+stops the start of Windows installations. The system drive of a GitHub machine is slow, and the video gate writes 3 GB of
+temporary files. The action refuses to run on a computer that is not a Windows machine of GitHub. It changes no limit of a
+test. It does not load files before the gates, because a slow first use is a fault of the plugin. If the machine has no
+second drive with NTFS, the action shows a warning and the temporary files stay on the system drive.
 
 **Re-run failed jobs** does not hide a failure. The summary reads all attempts of a run, and one failed attempt makes
 the run a failure. It also counts the runs with more than one attempt. To measure again, start a new soak.

@@ -5,9 +5,17 @@ $ErrorActionPreference = 'Stop'
 $project = Join-Path $RepoRoot 'mission_planner/media_worker/NOMADMediaWorker.csproj'
 & $MSBuild $project /t:Build /p:Configuration=Release "/p:MissionPlannerDir=$HostDirectory" /v:minimal /nologo
 if ($LASTEXITCODE -ne 0) { throw 'Media worker compilation failed.' }
+# MSBuild can move a resource to a satellite DLL, which NOMAD does not ship. A new process does not keep the file locked.
+$worker = Join-Path $RepoRoot 'mission_planner/media_worker/bin/Release/NOMADMediaWorker.exe'
+$list = "[Reflection.Assembly]::ReflectionOnlyLoadFrom('$($worker.Replace("'", "''"))').GetManifestResourceNames()"
+$embedded = @(& powershell -NoProfile -Command $list)
+$items = ([xml](Get-Content -LiteralPath $project -Raw)).Project.ItemGroup.EmbeddedResource.Include
+foreach ($name in $items -split ';' | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_.Trim()) }) {
+    if ("NOMAD.Vision.$name" -notin $embedded) { throw "The media worker does not contain $name." }
+}
 $output = Join-Path $RepoRoot 'build/media_worker'
 New-Item -ItemType Directory -Force -Path $output | Out-Null
-Copy-Item -LiteralPath (Join-Path $RepoRoot 'mission_planner/media_worker/bin/Release/NOMADMediaWorker.exe') -Destination $output -Force
+Copy-Item -LiteralPath $worker -Destination $output -Force
 $support = @('Newtonsoft.Json', 'System.Memory', 'System.Buffers', 'System.Numerics.Vectors',
     'System.Runtime.CompilerServices.Unsafe')
 foreach ($name in $support) { Copy-Item -LiteralPath (Join-Path $HostDirectory "$name.dll") -Destination $output -Force }

@@ -32,7 +32,7 @@ namespace NOMAD.MissionPlanner
             var root = new Wpf.DockPanel { Margin = new Thickness(12) };
             var bottom = new Wpf.StackPanel();
             _status = WpfUi.Text(""); bottom.Children.Add(_status);
-            _send = WpfUi.Action("Send now", () => Run("Send of flights", "Sending…", _logs.SendNow));
+            _send = WpfUi.Action("Send now", () => Run("Send of flights", "Sending…", () => Task.Run(() => _logs.SendNow())));
             _add = WpfUi.Action("Add aircraft log…", AddAircraftLog);
             _open = WpfUi.Action("Open folder", () => Process.Start("explorer.exe", "\"" + Selected.Folder + "\""));
             var close = WpfUi.Action("Close", Close); close.IsCancel = true;

@@ -48,6 +48,7 @@ internal static partial class VideoLifetimeTests
                 else if (args[index] == "--list") { _list = true; }
                 else if (args[index] == "--filter" && index + 1 < args.Length) { _filter = args[++index]; }
                 else if (args[index] == "--exact" && index + 1 < args.Length) { _exact.Add(args[++index]); }
+                else if (args[index] == "--except" && index + 1 < args.Length) { _except = args[++index]; }
                 else if (args[index] == "--capture-probe" && index + 1 < args.Length) { probe = args[++index]; }
                 else if (args[index] == FirstUseArgument) { firstUse = true; }
                 else { throw new ArgumentException("Unknown video test argument: " + args[index]); }
@@ -65,6 +66,13 @@ internal static partial class VideoLifetimeTests
             Run("native worker outlives a 3 s parent suspension", MediaWorkerSuspendedParent);
             Run("native worker shutdown retires process handles without a subsequent open", MediaWorkerShutdownHandles);
             Run("fixture directory delete fails on a live worker and waits for a held file", FixtureDirectoryCleanup);
+            Run("old media worker folders go; current, used, foreign and linked folders stay", OldWorkerFolders);
+            Run("old media worker folder removal beside a second Mission Planner", OldWorkerFoldersRace);
+            Run("old vision folders of the media worker go; current, used and foreign folders stay", OldVisionFolders);
+            Run("media worker folder cleanup does not go through a link", LinkedWorkerFolders);
+            Run("media worker start removes old folders and holds its own", OldWorkerFoldersAtStart);
+            Run("media worker holds the vision folders that it uses", HeldVisionFolders);
+            Run("media worker replaces a damaged vision file and names one that is in use", DamagedVisionFile);
             Run("native worker start that fails after launch stops the launched child", MediaWorkerFailedStart);
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
@@ -143,6 +151,26 @@ internal static partial class VideoLifetimeTests
             Run("fly to here start, yaw first, motion, pole, arrival and one command at a time", PlannedGoToFlight);
             Run("fly to here stop, pilot mode change, fault and missing map frame", PlannedGoToEnds);
             Run("a video view fault sends each hold before it logs, also after a failed stop", ViewFaultHolds);
+            Run("command end: plugin exit writes one hold before the link closes", () => CommandEndsAtExit(false));
+            Run("command end: plugin exit drops a queued velocity and writes one hold", () => CommandEndsAtExit(true));
+            Run("command end: the exit keeps the link open after the hold", () => CommandEndKeepsTheLinkOpen(false));
+            Run("command end: an exit right after a stop keeps the link open", () => CommandEndKeepsTheLinkOpen(true));
+            Run("command end: a blocked link does not block the exit, and the status waits", CommandEndOnBlockedLink);
+            Run("command end: a restart does not replace the hold", CommandRestartKeepsTheHold);
+            Run("command end: a failed thread start refuses the command and loses no hold", CommandWithoutThreadStart);
+            Run("command end: a full thread pool does not delay the hold", CommandEndWithFullThreadPool);
+            Run("command end: Settings Save writes one hold", CommandEndsAtSettingsSave);
+            Run("command end: another aircraft on the link; the hold goes to the old one", CommandEndsAtAircraftChange);
+            Run("command end: another link; the hold goes to the old aircraft", CommandEndsAtLinkChange);
+            Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);
+            Run("command end: a disconnect or a failed write says that no hold went out", CommandEndWithoutHold);
+            Run("command end: the hold is checked again when it is written", CommandEndChecksAtTheWrite);
+            Run("command end: another window sends no obstacle points during fly follow",
+                () => CommandWithholdsPointsOfAnotherPlayer(true));
+            Run("command end: another window sends no obstacle points during fly to here",
+                () => CommandWithholdsPointsOfAnotherPlayer(false));
+            Run("command end: exit with no command sends nothing", ExitWithoutCommandSendsNothing);
+            Run("command end: Settings opens only after the stop", SettingsWaitForTheCommandEnd);
             Run("fly to here preflight: shared items, go-to items, avoidance division", PlannedGoToPreflight);
             Run("fly to here in a live player: map menu host, refusal, button and badge", PlannedGoToInPlayer);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
@@ -157,6 +185,8 @@ internal static partial class VideoLifetimeTests
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);
             Run("delayed tracking stays centered through aircraft yaw and reversal", DelayedTrackingResponse);
+            Run("lock order: a lost target during a gimbal request ends fly follow", LostTargetDuringGimbalRequest);
+            Run("lock order: the end of a flight command does not wait for the output lock", CommandEndNeedsNoOutputLock);
             Run("busy native requests retain elapsed visual steering time", TrackingBusyVisualTime);
             Run("fresh 30 Hz tracking samples reach bounded native requests", TrackingRequestCadence);
             Run("Object orbit bounds sustained centering and delayed transients", ObjectOrbitResponse);
@@ -233,6 +263,8 @@ internal static partial class VideoLifetimeTests
             Run("servo tracking streams fresh native positions without ACK stalls and resets after loss", ServoGimbalStreaming);
             Run("zoom selection, manual override and observation ownership", VisionSelectionAndObservation);
             Run("natural EOF retires selection and calibration validates", VisionEndAndCalibration);
+            // Last: it writes 243 MB to the system drive, and no real-time case may follow.
+            Run("native worker runs from a short 8.3 path", MediaWorkerShortPath);
             return Summarize();
         }
         catch (Exception ex)
@@ -280,9 +312,9 @@ internal static partial class VideoLifetimeTests
         { Directory.Delete(metadata, true); }
     }
 
-    private static string _filter;
+    private static string _filter, _except;
     private static readonly List<string> _exact = new List<string>();
-    private static bool _keepGoing, _list;
+    private static bool _keepGoing, _list, _excepted;
     private static int _passed, _skipped;
     private static readonly List<string> _failed = new List<string>();
 
@@ -290,9 +322,10 @@ internal static partial class VideoLifetimeTests
     // cascade from state that the first failed case left, so the first one is marked as the primary failure.
     private static void Run(string name, Action test)
     {
-        if (_list) { Console.WriteLine(name); return; }
+        if (name == _except) { _excepted = true; return; }
         if ((_filter != null && name.IndexOf(_filter, StringComparison.OrdinalIgnoreCase) < 0) ||
             (_exact.Count > 0 && !_exact.Contains(name))) { return; }
+        if (_list) { Console.WriteLine(name); return; }
         if (_failed.Count > 0 && !_keepGoing) { _skipped++; return; }
         _stalls.Begin(name);
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -317,8 +350,12 @@ internal static partial class VideoLifetimeTests
 
     private static int Summarize()
     {
+        // A case with a new name must not run in two jobs, or in none.
+        if (_except != null && !_excepted)
+        { Console.Error.WriteLine("FAIL: no video case has the name of --except: " + _except); return 1; }
         if (_list) { return 0; }
         Console.WriteLine(_stalls.Summary());
+        if (_except != null) { Console.WriteLine("Not in this run: " + _except); }
         Console.WriteLine("Video cases: passed " + _passed + ", failed " + _failed.Count + ", skipped " + _skipped +
             (_failed.Count == 0 ? "" : "; primary failure: " + _failed[0]));
         for (int index = 1; index < _failed.Count; index++) { Console.WriteLine("  also failed: " + _failed[index]); }
