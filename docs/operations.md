@@ -156,8 +156,10 @@ anything.
 
 - A record starts when the aircraft arms. It ends 10 seconds after the aircraft disarms, or when the connection closes.
 - NOMAD records the selected aircraft. If you select a different aircraft in flight, the record of the first one continues.
+  NOMAD does not record the second aircraft at the same time.
 - NOMAD does not keep a record of less than 30 seconds armed, or of a simulated aircraft.
 - NOMAD sends nothing while Mission Planner is connected. Mission Planner also locks its telemetry log until then.
+- If an aircraft is armed when you disconnect, NOMAD waits. This is also true for an aircraft that it does not record.
 - If the connection closes in flight, NOMAD waits. It sends the flight after it sees this aircraft disarmed, or after you
   click **Send now** and confirm that the aircraft is on the ground. This is also true after a restart.
 - Without internet, the flight stays on this computer. NOMAD tries again each 10 minutes.

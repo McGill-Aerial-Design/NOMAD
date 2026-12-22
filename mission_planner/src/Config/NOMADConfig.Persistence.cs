@@ -38,7 +38,7 @@ namespace NOMAD.MissionPlanner
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     created = true;
-                    using (var writer = new StreamWriter(stream)) { writer.Write(json); }
+                    using (var writer = new StreamWriter(stream)) { writer.Write(json); writer.Flush(); stream.Flush(true); } // To the disk: a power loss must not leave an empty file.
                 }
 
                 if (File.Exists(path))

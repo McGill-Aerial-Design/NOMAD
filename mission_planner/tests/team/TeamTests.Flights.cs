@@ -93,6 +93,15 @@ internal static partial class TeamTests
         Fly(recorder, 0, 20); recorder.Update(Sample(21, false), Aircraft()); recorder.Finish("Test");
         Check(FlightLog.List().Count == 0, "A short arm on the bench made a flight");
         FlightLog.DeleteDiscarded(); Check(Directory.GetDirectories(FlightLog.Root).Length == 0, "A short arm left a folder");
+        // The file is in use at the end of a short arm. The aircraft arms again, and the save works again.
+        Fly(recorder, 0, 20); recorder.Update(Sample(21, false), Aircraft());
+        using (new FileStream(Path.Combine(FlightLog.List().Single().Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.Read))
+        { Throws<IOException>(() => recorder.Update(Sample(32, false), Aircraft()), ""); }
+        Fly(recorder, 33, 50);
+        Check(FlightLog.List().Single().State == FlightState.Recording && !FlightLog.List().Single().Landed, "The disk says that a flying aircraft landed");
+        // The simulator sends its parameters late.
+        var late = Sample(51); late.Simulated = true; recorder.Update(late, Aircraft());
+        Check(!recorder.Recording && FlightLog.List().Count == 0, "NOMAD kept the flight of a simulator"); FlightLog.DeleteDiscarded();
         // The connection closes soon after takeoff.
         Fly(recorder, 0, 20); recorder.Update(new FlightSample { Now = Noon.AddSeconds(21) }, Aircraft());
         item = FlightLog.List().Single(); Check(!item.Landed && item.Record.EndReason.Contains("connection"), "A flight with a lost connection was deleted or marked as landed");
@@ -199,6 +208,48 @@ internal static partial class TeamTests
             Check(FlightLog.List().All(entry => entry.State == FlightState.Waiting), "NOMAD sent a flight while it could not read a different one");
             foreach (var entry in FlightLog.List()) { Directory.Delete(entry.Folder, true); }
 
+            // Mission Planner moves the log after the disconnect. NOMAD can look too early.
+            string moved = LogFile("moved.tlog"), sorted = Path.Combine(_work, "QUADROTOR", "1"), hidden = Path.Combine(Path.GetTempPath(), "nomad-moved-" + Guid.NewGuid().ToString("N"));
+            for (int second = 0; second <= 40; second++) { logs.Update(Sample(second, log: moved), Aircraft()); }
+            logs.Update(Sample(41, false, log: moved), Aircraft());
+            File.Move(moved, hidden);
+            closed(logs, 42); closed(logs, 48);
+            Check(only().State == FlightState.Waiting && only().Message.Contains("not there yet"), "NOMAD sent a flight without its telemetry log: " + only().Message);
+            Directory.CreateDirectory(sorted); File.Move(hidden, Path.Combine(sorted, "moved.tlog"));
+            closed(logs, 48 + 601);
+            Check(only().State == FlightState.Sent && only().Record.Missing.Count == 0 && Files(remote).Contains(only().Record.Id + "/telemetry.tlog.zip"),
+                "NOMAD did not find the moved telemetry log: " + string.Join(";", only().Record.Missing));
+            Directory.Delete(only().Folder, true);
+
+            // A second window stops in flight, while this window stays open.
+            var stopped = new FlightRecorder(); Fly(stopped, 100, 140); stopped.Dispose();
+            Check(only().State == FlightState.Recording, "The test does not leave an open record");
+            closed(logs, 9000); closed(logs, 9700);
+            Check(only().State == FlightState.Waiting && !only().Landed && logs.NeedsLandingConfirmation, "The flight of a stopped window blocks without a reason");
+            Wait(logs.SendNow(true).ContinueWith(task => 0)); Check(only().State == FlightState.Sent, "Send now did not send the flight of a stopped window: " + only().Message);
+            Directory.Delete(only().Folder, true);
+
+            // The file of a flight is damaged by a power loss.
+            fly(logs, 100, 140, true); fly(logs, 141, 160, false); fly(logs, 200, 240, true); logs.Update(new FlightSample { Now = Noon.AddSeconds(241), AnyArmed = false }, Aircraft());
+            File.WriteAllBytes(Path.Combine(FlightLog.List()[0].Folder, FlightLog.ItemFile), new byte[300]);
+            closed(logs, 250); closed(logs, 9000);
+            var both = FlightLog.List();
+            Check(both.Count == 2 && both.All(entry => entry.State == FlightState.Waiting) && logs.NeedsLandingConfirmation && logs.Hold(both).Contains("different flight"),
+                "A damaged record released the flights, or it is hidden");
+            Wait(logs.SendNow(true).ContinueWith(task => 0)); closed(logs, 9700); closed(logs, 99999);
+            Check(FlightLog.List().All(entry => entry.State == FlightState.Sent) && FlightLog.List().Any(entry => entry.Record.Missing.Any(line => line.Contains("damaged"))),
+                "A damaged record was not sent after the confirmation");
+            foreach (var entry in FlightLog.List()) { Directory.Delete(entry.Folder, true); }
+
+            // A different aircraft is armed at the disconnect.
+            fly(logs, 100, 140, true); fly(logs, 141, 160, false);
+            var second2 = Sample(161, false, log: log); second2.AnyArmed = true; logs.Update(second2, Aircraft());
+            Check(logs.Hold(FlightLog.List()).Contains("after you disconnect"), "The window does not say what to do while it is connected");
+            closed(logs, 162); closed(logs, 9000);
+            Check(only().State == FlightState.Waiting && logs.Hold(FlightLog.List()).Contains("armed at the disconnect") && logs.NeedsLandingConfirmation, "The window does not say why it waits");
+            Wait(logs.SendNow(true).ContinueWith(task => 0)); Check(only().State == FlightState.Sent, "Send now did not send");
+            Directory.Delete(only().Folder, true);
+
             // One save fails, because another program reads the file. Then the first flight has a file that NOMAD cannot read.
             fly(logs, 30000, 30010, true);
             using (new FileStream(Path.Combine(only().Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -213,6 +264,22 @@ internal static partial class TeamTests
             Check(flights.Count == 2 && flights[0].State == FlightState.Sent && flights[1].State == FlightState.Waiting && flights[1].Message != "",
                 "A problem with one flight stopped another flight: " + flights[0].State + " " + flights[1].State);
             closed(logs, 31000); Check(FlightLog.List().All(entry => entry.State == FlightState.Sent), "The flight with the problem was not sent later");
+            foreach (var entry in FlightLog.List()) { Directory.Delete(entry.Folder, true); }
+        }
+        // The address changes in flight while the record is in use. The new service must not see a second window.
+        var old = new FlightLogs("test", canSignIn => computer("soon"));
+        fly(old, 0, 40, true);
+        using (new FileStream(Path.Combine(only().Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.Read)) { old.Dispose(); }
+        Check(!FlightLog.IsRecording(), "A closed service keeps the record");
+        // One flight cannot be sent by Git. The next try starts with the other flight.
+        int calls = 0;
+        using (var logs = new FlightLogs("test", canSignIn => calls++ == 0 ? new TeamRepository("https://no-such-host.invalid/a/b", Path.Combine(_work, "bad"), false, true, null) : computer("soon")))
+        {
+            fly(logs, 100, 140, true); fly(logs, 141, 160, false); closed(logs, 161); closed(logs, 167);
+            var flights = FlightLog.List(); Check(flights.Count == 2 && flights[1].Message != "" && flights[0].Message == "", "The first send did not stop at the oldest flight");
+            string order = ""; logs.Changed += () => { foreach (var entry in FlightLog.List().Where(entry => entry.State == FlightState.Sent && !order.Contains(entry.Record.Id))) { order += entry.Record.Id + " "; } };
+            closed(logs, 9000);
+            Check(order == flights[0].Record.Id + " " + flights[1].Record.Id + " ", "A flight that failed before blocks the other flights: " + order);
             foreach (var entry in FlightLog.List()) { Directory.Delete(entry.Folder, true); }
         }
         // The recorder saves while other parts read all the time.

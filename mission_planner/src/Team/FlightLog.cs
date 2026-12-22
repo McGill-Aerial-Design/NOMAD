@@ -71,10 +71,27 @@ namespace NOMAD.MissionPlanner
                     if (item.State != FlightState.Discarded) { items.Add(item); }
                 }
                 catch (FileNotFoundException) { Log.Warn("The folder " + folder + " has no flight record."); }
-                catch (Exception error) when (error is JsonException || !all && (error is IOException || error is UnauthorizedAccessException))
+                catch (JsonException error)
+                {
+                    Log.Error("Flight record " + folder + " is damaged: " + error.Message);
+                    items.Add(Damaged(folder));
+                }
+                catch (Exception error) when (!all && (error is IOException || error is UnauthorizedAccessException))
                 { Log.Error("Flight record " + folder + " cannot be read: " + error.Message); }
             }
             return items.OrderByDescending(item => item.Record.Start).ToList();
+        }
+
+        // For example after a power loss. The flight stays in the list, because the aircraft can still fly.
+        private static FlightItem Damaged(string folder)
+        {
+            string name = Path.GetFileName(folder);
+            var item = new FlightItem { Folder = folder, State = FlightState.Waiting };
+            item.Record.Id = name.Substring(name.LastIndexOf('-') + 1);
+            item.Record.Start = item.Record.End = DateTimeOffset.TryParseExact(name.Substring(0, Math.Min(15, name.Length)), "yyyyMMdd-HHmmss",
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var start) ? start : Directory.GetCreationTime(folder);
+            item.Record.Missing.Add("flight record: the file was damaged");
+            return item;
         }
 
         // A reader must not stop the recorder that replaces this file.
@@ -129,21 +146,37 @@ namespace NOMAD.MissionPlanner
             string target = Path.Combine(item.Folder, TelemetryFile);
             if (File.Exists(target)) { return; }
             string partial = target + ".tmp";
-            string problem = null;
-            if (!File.Exists(item.TelemetryLog)) { problem = "telemetry log: the file is not on this computer"; }
+            string problem = null, log = FindLog(item.TelemetryLog);
+            // Mission Planner moves its logs after a disconnect. If the log is not there, try one more time later.
+            if (log == null && item.TelemetryLog != "" && item.Message == "") { throw new FileNotFoundException("The telemetry log is not there yet."); }
+            if (log == null) { problem = "telemetry log: the file is not on this computer"; }
             else
             {
                 int packets;
-                using (var source = new FileStream(item.TelemetryLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var source = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (var archive = new ZipArchive(File.Create(partial), ZipArchiveMode.Create))
                 using (var entry = archive.CreateEntry("telemetry.tlog", CompressionLevel.Optimal).Open())
                 { packets = CopyTelemetry(source, entry, (item.Record.Start - BeforeStart).UtcDateTime, item.Record.End.UtcDateTime, token, out problem); }
                 if (packets == 0) { problem = problem ?? "telemetry log: no data from this flight"; File.Delete(partial); }
                 else if (new FileInfo(partial).Length > MaxFileBytes)
                 { problem = "telemetry log: larger than 95 MB after compression"; File.Delete(partial); }
-                else { File.Move(partial, target); }
+                else
+                {
+                    File.Move(partial, target);
+                    item.Record.Missing.RemoveAll(line => line.StartsWith("telemetry log: ") && line != problem);
+                }
             }
             if (problem != null && !item.Record.Missing.Contains(problem)) { item.Record.Missing.Add(problem); Save(item); }
+        }
+
+        // After a disconnect, Mission Planner moves a log to a folder for its aircraft, below the log folder. The name stays.
+        private static string FindLog(string path)
+        {
+            if (path == "") { return null; }
+            if (File.Exists(path)) { return path; }
+            string folder = Path.GetDirectoryName(path);
+            return Directory.Exists(folder)
+                ? Directory.GetFiles(folder, Path.GetFileName(path), SearchOption.AllDirectories).FirstOrDefault() : null;
         }
 
         // A Mission Planner log is a series of: 8 byte time (microseconds, high byte first), then one MAVLink packet.

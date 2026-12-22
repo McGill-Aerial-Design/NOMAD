@@ -100,11 +100,11 @@ namespace NOMAD.MissionPlanner
                 : Selected == null ? "" : Describe(Selected);
         }
 
-        internal static string Describe(FlightItem flight)
+        private string Describe(FlightItem flight)
         {
             string state = flight.State == FlightState.Recording ? "In flight" : flight.State == FlightState.Sent ? "Sent"
                 : !flight.Landed ? "Waiting. NOMAD did not see the aircraft land. Connect it while it is disarmed, or click Send now."
-                : flight.Message == "" ? "Waiting. NOMAD sends it after you disconnect in Mission Planner." : "Waiting. " + flight.Message;
+                : flight.Message == "" ? "Waiting. " + _logs.Hold(_flights) : "Waiting. " + flight.Message;
             return flight.Record.Missing.Count == 0 ? state : state + " Missing: " + string.Join("; ", flight.Record.Missing);
         }
 

@@ -204,7 +204,7 @@ namespace NOMAD.MissionPlanner
             OutputController.RefreshConnection();
             _termination?.UpdateBinding();
             var flights = _flights;
-            flights?.Update(FlightSample.Read(MainV2.Comports.ToArray(), MainV2.comPort, flights.Vehicle), _config);
+            flights?.Update(FlightSample.Read(MainV2.Comports.ToArray(), MainV2.comPort, flights.Recorded), _config);
             return true;
         }
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -26,8 +27,8 @@ namespace NOMAD.MissionPlanner
 
         internal string Address { get; }
         internal Task Sending { get; private set; } = Task.CompletedTask;
-        // The aircraft to read for the next sample. 0 is the selected aircraft.
-        internal int Vehicle { get { lock (_gate) { return _recorder.Vehicle; } } }
+        // The flight that NOMAD records now, or null.
+        internal FlightItem Recorded { get { lock (_gate) { return _recorder.Flight; } } }
         // Empty, or why NOMAD cannot record now.
         internal string Problem { get; private set; } = "";
         // Not on the UI thread.
@@ -50,13 +51,12 @@ namespace NOMAD.MissionPlanner
             lock (_gate)
             {
                 if (_closed) { return; }
-                bool recording = _recorder.Recording;
-                string problem = Problem;
+                var before = (_recorder.Recording, Problem, _linkOpen, _otherArmed);
                 Record(sample, config);
-                changed = recording != _recorder.Recording || problem != Problem;
                 if (sample.AnyArmed != null) { _otherArmed = sample.AnyArmed.Value; }
                 if (_linkOpen && !sample.LinkOpen) { _nextSend = sample.Now + AfterDisconnect; }
                 _linkOpen = sample.LinkOpen;
+                changed = before != (_recorder.Recording, Problem, _linkOpen, _otherArmed);
                 if (_linkOpen || !Sending.IsCompleted && FlightLog.IsRecording()) { _sendingStop?.Cancel(); }
                 // The second check is for a clock that went back.
                 else if (!_otherArmed && (sample.Now >= _nextSend || _nextSend - sample.Now > RetryPeriod)) { BeginSend(sample.Now, false, false); }
@@ -91,7 +91,26 @@ namespace NOMAD.MissionPlanner
 
         // NOMAD did not see the end of a flight, so only the operator knows if the aircraft is on the ground.
         internal bool NeedsLandingConfirmation
-        { get { lock (_gate) { return _otherArmed || FlightLog.List(all: true).Any(item => !item.Landed && item.State != FlightState.Recording); } } }
+        {
+            get
+            {
+                FlightRecorder.CloseUnfinished(); // Another window can have stopped.
+                lock (_gate) { return _otherArmed || FlightLog.List(all: true).Any(item => !item.Landed); }
+            }
+        }
+
+        // Why a landed flight waits.
+        internal string Hold(IEnumerable<FlightItem> flights)
+        {
+            lock (_gate)
+            {
+                return _linkOpen ? "NOMAD sends it after you disconnect in Mission Planner."
+                    : FlightLog.IsRecording() ? "Another Mission Planner window records a flight. NOMAD sends it after that flight."
+                    : _otherArmed ? "An aircraft was armed at the disconnect. If all aircraft are on the ground, click Send now."
+                    : flights.Any(flight => !flight.Landed) ? "NOMAD did not see the end of a different flight. If all aircraft are on the ground, click Send now."
+                    : "NOMAD sends it soon.";
+            }
+        }
 
         // The operator clicked: Git can open its sign-in window.
         internal Task SendNow(bool onGround)
@@ -128,12 +147,14 @@ namespace NOMAD.MissionPlanner
                 await _files.WaitAsync(token).ConfigureAwait(false);
                 try
                 {
-                    if (onGround) { MarkLanded(item => true); }
+                    FlightRecorder.CloseUnfinished(); // Another window can have stopped.
+                    if (onGround) { MarkLanded(flight => true); }
                     var flights = FlightLog.List(all: true);
                     // One aircraft that can still fly stops all flights. A restart or another window does not change that.
                     if (FlightLog.IsRecording() || flights.Any(flight => !flight.Landed)) { return; }
                     var repository = _repository(canSignIn);
-                    foreach (var next in flights.Where(flight => flight.State == FlightState.Waiting).Reverse())
+                    // The oldest flight first. A flight that failed before goes last, so that it does not block the others.
+                    foreach (var next in flights.Where(flight => flight.State == FlightState.Waiting).Reverse().OrderBy(flight => flight.Message != ""))
                     {
                         item = next;
                         // A problem with the files of one flight must not stop the other flights.
@@ -162,8 +183,7 @@ namespace NOMAD.MissionPlanner
             catch (OperationCanceledException) { lock (_gate) { _nextSend = DateTimeOffset.MinValue; } } // Send after this flight.
             catch (Exception error)
             {
-                // The flight stays on this computer, and the next try starts with it.
-                Report(item, error);
+                Report(item, error); // The flight stays on this computer.
             }
         }
 
@@ -205,6 +225,7 @@ namespace NOMAD.MissionPlanner
                 try { _recorder.Finish("NOMAD closed"); }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                 { Log.Error("The last flight record was not closed: " + error.Message); }
+                finally { _recorder.Dispose(); }
             }
         }
     }
