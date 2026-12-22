@@ -23,6 +23,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Security.AccessControl;
+using System.Text;
 using System.Threading;
 
 namespace NOMAD.MissionPlanner
@@ -32,6 +34,7 @@ namespace NOMAD.MissionPlanner
         private static readonly object _fileLock = new object();
         private static string _logPath;
         private static bool _fileFailed;
+        private static bool _consoleFailed;
         private const long MaxLogBytes = 5 * 1024 * 1024;
         // Lines that wait while the disk is blocked; more than this drops the oldest.
         private const int MaxWaiting = 2000;
@@ -39,6 +42,7 @@ namespace NOMAD.MissionPlanner
             new Queue<(DateTime Time, string Message)>();
         private static Thread _writer;
         private static bool _writing;
+        private static int _dropped;
 
         public static void Info(string message) => Write(message);
 
@@ -53,7 +57,7 @@ namespace NOMAD.MissionPlanner
         {
             lock (_waiting)
             {
-                if (_waiting.Count >= MaxWaiting) { _waiting.Dequeue(); }
+                if (_waiting.Count >= MaxWaiting) { _waiting.Dequeue(); _dropped++; }
                 _waiting.Enqueue((DateTime.Now, message));
                 if (_writer == null)
                 {
@@ -87,24 +91,36 @@ namespace NOMAD.MissionPlanner
             while (true)
             {
                 (DateTime Time, string Message) line;
+                int dropped;
                 lock (_waiting)
                 {
                     _writing = false; Monitor.PulseAll(_waiting);
                     while (_waiting.Count == 0) { Monitor.Wait(_waiting); }
                     line = _waiting.Dequeue(); _writing = true;
+                    dropped = _dropped; _dropped = 0;
                 }
-                WriteLine(line.Time, line.Message);
+                string text = $"{line.Time:yyyy-MM-dd HH:mm:ss.fff} {line.Message}{Environment.NewLine}";
+                // The dropped lines were between this line and the line before it.
+                if (dropped > 0) { text = $"WARNING — {dropped} log lines were lost.{Environment.NewLine}{text}"; }
+                // A different program can hold the file for a short time.
+                while (_fileFailed = !WriteFile(text)) { Thread.Sleep(1000); }
+                WriteConsole(line.Message);
             }
         }
 
-        private static void WriteLine(DateTime time, string message)
+        private static void WriteConsole(string message)
+        {
+            if (_consoleFailed) { return; }
+            try { Console.WriteLine($"NOMAD: {message}"); }
+            catch (Exception error) when (error is IOException || error is ObjectDisposedException) { _consoleFailed = true; }
+        }
+
+        private static bool WriteFile(string text)
         {
             try
             {
-                Console.WriteLine($"NOMAD: {message}");
                 lock (_fileLock)
                 {
-                    if (_fileFailed) return;
                     if (_logPath == null)
                     {
                         var dir = Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD");
@@ -112,6 +128,8 @@ namespace NOMAD.MissionPlanner
                         _logPath = Path.Combine(dir, "nomad.log");
                     }
                     // Check every write so a long-running session keeps only two bounded generations.
+                    // debt: two Mission Planner windows that reach 5 MB at the same moment lose one old log; revisit when
+                    // an operator needs two windows with full logs; then roll over under a named mutex
                     var info = new FileInfo(_logPath);
                     if (info.Exists && info.Length >= MaxLogBytes)
                     {
@@ -119,18 +137,17 @@ namespace NOMAD.MissionPlanner
                         if (File.Exists(old)) File.Delete(old);
                         File.Move(_logPath, old);
                     }
-                    // Others may read, move or delete the file while the writer has it open.
-                    using (var file = new FileStream(_logPath, FileMode.Append, FileAccess.Write,
-                        FileShare.ReadWrite | FileShare.Delete))
-                    using (var text = new StreamWriter(file))
-                    { text.WriteLine($"{time:yyyy-MM-dd HH:mm:ss.fff} {message}"); }
+                    // Others may read, move or delete the file while the writer has it open. A second Mission Planner
+                    // can write it: with AppendData, Windows puts each write at the end, so no line breaks.
+                    byte[] bytes = Encoding.UTF8.GetBytes(text);
+                    using (var file = new FileStream(_logPath, FileMode.Append, FileSystemRights.AppendData,
+                        FileShare.ReadWrite | FileShare.Delete, bytes.Length, FileOptions.None))
+                    { file.Write(bytes, 0, bytes.Length); }
                 }
+                return true;
             }
-            catch
-            {
-                // Never let logging take the plugin down; stop trying on failure.
-                _fileFailed = true;
-            }
+            // Never let logging take the plugin down; the writer tries again.
+            catch (Exception) { return false; }
         }
     }
 }

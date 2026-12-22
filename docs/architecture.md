@@ -164,8 +164,9 @@ Views refreshed by the main screen implement
 updates to an existing UI handle. `UiAsync` and the `WpfUi.Action` buttons use `Guard`. For a failure, `Guard` runs
 the report that the caller gives and then writes the full error to the log. The log shows an equal failure at most one
 time in 30 s. Use `Guard.NotifyClick` for a click: an equal cause shows again after 1 s, with a count. Use `Guard.Notify`
-for a timer or an update: an equal cause shows again after 30 s. Both show a new cause at once, up to 5 causes in 30 s.
-One failed action has one toast. The cooldown of the flight alerts is separate. Canceled work is not a failure.
+for a timer or an update: an equal cause shows again after 30 s. The log and the notifications show a new cause at once,
+up to 5 causes in 30 s. One failed action has one toast and one row. The cooldown of the flight alerts is separate.
+Canceled work is not a failure.
 Unsubscribe events and dispose timers, frames,
 capture leases and cancellation sources with their owner. Fence cached callbacks
 by the plugin session; hiding a view does not retire a shared owner.

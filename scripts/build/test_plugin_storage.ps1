@@ -96,7 +96,7 @@ if ($Case -eq 'invalid') {
     if (!$rejected) { throw 'Profiles accepted invalid custom storage.' }
     $log = $plugin.GetType('NOMAD.MissionPlanner.Log', $true)
     $log.GetMethod('Info').Invoke($null, [object[]]@('Rejected storage test')) | Out-Null
-    if (!$log.GetMethod('Flush', $flags).Invoke($null, [object[]]@(5000))) { throw 'Logger did not finish.' }
+    if ($log.GetMethod('Flush', $flags).Invoke($null, [object[]]@(1000))) { throw 'Logger wrote a line without a valid root.' }
     if (!$log.GetField('_fileFailed', $flags).GetValue($null) -or $null -ne $log.GetField('_logPath', $flags).GetValue($null)) {
         throw 'Logger did not stop before selecting an operator fallback.'
     }

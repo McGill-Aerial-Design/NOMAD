@@ -160,9 +160,7 @@ namespace NOMAD.MissionPlanner
                 long now = Stopwatch.GetTimestamp();
                 if (_lastNotificationTime.TryGetValue(key, out long last) &&
                     (now - last) / (double)Stopwatch.Frequency < NOTIFICATION_COOLDOWN_SECONDS) { return; }
-                _notifications.Add(notification);
-                while (_notifications.Count > MAX_NOTIFICATIONS)
-                    _notifications.RemoveAt(0);
+                AddRow(notification);
                 _lastNotificationTime[key] = now;
             }
 
