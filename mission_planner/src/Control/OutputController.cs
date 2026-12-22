@@ -171,19 +171,19 @@ namespace NOMAD.MissionPlanner
                 _planGeneration++;
             }
         }
-        // written gets each command after its write, before its ACK, and again with false when it was refused.
+        // The host helper writes before it returns its task, so record runs before the ACK. It returns how to take the record
+        // back after a refusal. A task that has already failed did not write. A command without an answer counts as sent.
+        private static async Task<bool> RecordAsync(Task<bool> sending, Func<Action> record)
+        {
+            var refused = sending.IsFaulted ? null : record();
+            bool accepted = await sending.ConfigureAwait(false);
+            if (!accepted) { refused?.Invoke(); }
+            return accepted;
+        }
         internal static async Task<GimbalRequestResult> SendGimbalTargetAsync(int mode, double? pitch, double? roll,
             double yaw, long generation, Func<bool> inputStillCurrent, string videoInputName = null,
-            long? trackingClaim = null, Action<GimbalDispatch, bool> written = null)
+            long? trackingClaim = null, Func<GimbalDispatch, Action> record = null)
         {
-            // The host helper writes before it returns its task. A task that has already failed did not write.
-            async Task<bool> WriteAsync(Task<bool> sending, GimbalDispatch command)
-            {
-                if (!sending.IsFaulted) { written?.Invoke(command, true); }
-                bool accepted = await sending.ConfigureAwait(false);
-                if (!accepted) { written?.Invoke(command, false); }
-                return accepted;
-            }
             RefreshConnection();
             MAVLinkInterface connection;
             byte system, component;
@@ -258,9 +258,10 @@ namespace NOMAD.MissionPlanner
                     {
                         if (generation != _generation || !BindingCurrent() || inputStillCurrent?.Invoke() == false ||
                             connection != _connection || connection != CurrentConnection() || connection.BaseStream != _stream ||
-                            connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode ||
-                            connection.giveComport)
+                            connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode)
                         { return Result(GimbalRequestOutcome.NotSent, "Gimbal input was retired; no command was sent."); }
+                        if (connection.giveComport)
+                        { return Result(GimbalRequestOutcome.Busy, "Mission Planner is busy; no gimbal command was sent."); }
                     }
                     if (axes.Length != 0)
                     {
@@ -272,16 +273,19 @@ namespace NOMAD.MissionPlanner
                             {
                                 if (generation != _generation || !BindingCurrent() || inputStillCurrent?.Invoke() == false ||
                                     connection != _connection || connection != CurrentConnection() || connection.BaseStream != _stream ||
-                                    connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode || connection.giveComport)
+                                    connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode)
                                 { return Result(dispatched ? GimbalRequestOutcome.Unknown : GimbalRequestOutcome.NotSent,
                                     "Servo gimbal input changed; already-dispatched commands may finish."); }
+                                if (connection.giveComport)
+                                { return Result(dispatched ? GimbalRequestOutcome.Unknown : GimbalRequestOutcome.Busy,
+                                    "Mission Planner is busy; the gimbal command did not go to each axis."); }
                             }
                             double angle = axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw;
                             axis.TryPwm(angle, out int pwm);
                             dispatched = true;
-                            if (!await WriteAsync(connection.doCommandAsync(system, component, MAVLink.MAV_CMD.DO_SET_SERVO,
+                            if (!await RecordAsync(connection.doCommandAsync(system, component, MAVLink.MAV_CMD.DO_SET_SERVO,
                                 axis.Channel, pwm, 0, 0, 0, 0, 0, acknowledgeServos),
-                                new GimbalDispatch(axis.Axis, angle)).ConfigureAwait(false))
+                                () => record?.Invoke(new GimbalDispatch(axis.Axis, angle))).ConfigureAwait(false))
                             { return Result(GimbalRequestOutcome.Unknown, "Servo target not confirmed; check before retrying."); }
                         }
                         lock (Gate)
@@ -299,9 +303,9 @@ namespace NOMAD.MissionPlanner
                             : "Servo targets sent; acceptance and physical position not observed.");
                     }
                     // Native helpers may emit before returning a Task; never invoke them on the UI or under Gate.
-                    if (configure && !await WriteAsync(connection.doCommandAsync(system, component,
+                    if (configure && !await RecordAsync(connection.doCommandAsync(system, component,
                         MAVLink.MAV_CMD.DO_MOUNT_CONFIGURE, mode, 1, 1, 0, 0, 0, 0, false),
-                        new GimbalDispatch(mode, null, null, null)).ConfigureAwait(false))
+                        () => record?.Invoke(new GimbalDispatch(mode, null, null, null))).ConfigureAwait(false))
                     { return Result(GimbalRequestOutcome.NotSent, "Mission Planner did not submit the mount command."); }
                     lock (Gate)
                     {
@@ -318,12 +322,14 @@ namespace NOMAD.MissionPlanner
                         {
                             if (generation != _generation || !BindingCurrent() || inputStillCurrent?.Invoke() == false ||
                                 connection != _connection || connection != CurrentConnection() || connection.BaseStream != _stream ||
-                                connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode ||
-                                connection.giveComport)
+                                connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode)
                             { return Result(GimbalRequestOutcome.Unknown, "Mount mode may have been sent; target input was retired."); }
+                            if (connection.giveComport)
+                            { return Result(GimbalRequestOutcome.Unknown,
+                                "Mission Planner is busy; the mount mode may have been sent, but not the angles."); }
                         }
                         connection.setMountControl(system, component, pitch.Value * 100, roll.Value * 100, yaw * 100, false);
-                        written?.Invoke(new GimbalDispatch(mode, pitch, roll, yaw), true);
+                        record?.Invoke(new GimbalDispatch(mode, pitch, roll, yaw));
                     }
                     return Result(GimbalRequestOutcome.Submitted, "Command sent; acceptance not confirmed.");
                 }).ConfigureAwait(false);

@@ -273,7 +273,12 @@ namespace NOMAD.MissionPlanner
             // First, so that the status says why the flight command ended.
             OutputController.ConnectionChanged += FlightCommand.OnConnectionChanged;
             OutputController.ConnectionChanged += GimbalController.InvalidateInput;
+            GimbalController.InputRefused += OnGimbalRefused;
         }
+
+        // Shows each time: the notification of the last click replaces the one before.
+        private static void OnGimbalRefused(string reason) =>
+            NotificationService.Shared?.ShowFailure("Gimbal", "Check the gimbal", reason);
 
         private void StopCustomControls()
         {
@@ -295,6 +300,7 @@ namespace NOMAD.MissionPlanner
             NomadActions.Run = null;
             OutputController.ConnectionChanged -= FlightCommand.OnConnectionChanged;
             OutputController.ConnectionChanged -= GimbalController.InvalidateInput;
+            GimbalController.InputRefused -= OnGimbalRefused;
             OutputController.Shutdown();
             PayloadController.Shutdown();
         }

@@ -184,8 +184,9 @@ namespace NOMAD.MissionPlanner
             { SetTrackingStatus("Calibrate this input in Settings → Video before tracking"); return false; }
             if (_input.ServoGimbalAxes.Count > 0 && !_input.ServoGimbalAxes.Any(axis => axis.Axis == "Pitch" || axis.Axis == "Yaw"))
             { SetTrackingStatus("Automatic tracking needs a pitch or yaw gimbal axis"); return false; }
-            if (!GimbalController.TryWrittenTarget(out float currentPitch, out float currentRoll, out float currentYaw))
-            { SetTrackingStatus("Wait for the end of the gimbal command, then start tracking"); return false; }
+            if (!GimbalController.TryWrittenTarget(out float currentPitch, out float currentRoll, out float currentYaw,
+                out string refusal))
+            { SetTrackingStatus(refusal); return false; }
             if (_input.ServoGimbalAxes.Any(axis => axis.Axis == "Roll") && Math.Abs(currentRoll) > .1)
             { SetTrackingStatus("Level the gimbal roll before automatic tracking"); return false; }
             if (!_input.DropOldFrames || _input.QueueMaxBuffers != 1)

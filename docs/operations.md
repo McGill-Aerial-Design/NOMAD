@@ -317,16 +317,24 @@ Failed saves keep the draft open for correction. Physical HID controls retain th
 and existing pitch/roll convention.
 
 The gimbal window shows the target of NOMAD, not a measured angle or mode. The line below the angles shows the result
-of the last click or movement, or why NOMAD did not send it. A command without an answer counts as sent.
+of the last click or movement, or why NOMAD did not send it. A command without an answer counts as sent. A command that
+the aircraft refuses does not count. NOMAD also shows a notification for each click or key without a good result, and one
+notification for each held stick.
 
 - Each click on a mode button sends the mode, also if it is already selected.
 - The pad and the stick move the gimbal only in the mode **MAVLink Tgt**. In the other modes the angles do not change.
 - After a change of aircraft or connection, the window shows the mode of the profile and 0°. NOMAD has not sent them.
 - A click or movement during a gimbal command waits for the end of that command. Only the newest one waits.
 - A movement does not replace a click that has not ended. The pad and the stick move the gimbal again after the click.
-- NOMAD does not send a click or movement that waited more than 3 s, or that came while Mission Planner was busy.
-  The angles then go back to the last command that NOMAD sent.
+- While Mission Planner is busy, a click or an arrow key waits. The pad and the stick do not wait.
+- NOMAD does not send a click or movement that waited more than 3 s. The angles then go back to the last command that
+  NOMAD sent.
 - **Start tracking** is refused while a click or movement is in progress.
+- A payload control on a gimbal output stops each gimbal command and tracking at once. The angle changes when the payload
+  command is sent.
+- A payload can move a shared output outside the calibration of the gimbal axis, for example with Safe. This stops
+  tracking. The angle is then not known, and the window shows a dash. NOMAD refuses each movement and **Start tracking**
+  until you click **Center** or **Look Down**. **Look Down** sends 0° for a roll or yaw that is not known.
 
 Select explicit HID devices; missing or ambiguously named devices are never substituted.
 After reconnect/input loss, center analog controls and release buttons before fresh

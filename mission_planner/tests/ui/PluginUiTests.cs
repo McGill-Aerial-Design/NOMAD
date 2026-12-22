@@ -102,6 +102,7 @@ internal static partial class PluginUiTests
         GimbalScreenAxes();
         GimbalPreferenceFailure(directory);
         GimbalSelectedModeAtOpen();
+        RefusedGimbalClickNotifies();
         TerminationInstructionFits();
         InputEditorInterpretation(directory);
         using (var form = new InactiveRenderForm { ClientSize = new Size(300, 120), StartPosition = FormStartPosition.Manual,
@@ -562,6 +563,33 @@ internal static partial class PluginUiTests
             Capture(window, directory, "gimbal-save-recovered.png", window.Size);
         }
         finally { window.Close(); OutputController.Shutdown(); NotificationService.Shared = previous; }
+    }
+
+    // Two refused clicks in one second: each one shows, and the list keeps the last one.
+    private static void RefusedGimbalClickNotifies()
+    {
+        var config = new NOMADConfig { AircraftName = "Refused gimbal fixture" };
+        OutputController.Initialize(config); GimbalController.ApplyProfile(config);
+        var handler = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>),
+            typeof(NOMADPlugin).GetMethod("OnGimbalRefused", BindingFlags.Static | BindingFlags.NonPublic));
+        var previous = NotificationService.Shared;
+        using var service = new NotificationService();
+        NotificationService.Shared = service;
+        GimbalController.InputRefused += handler;
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        try
+        {
+            for (int click = 0; click < 2; click++)
+            { Check(!GimbalController.SetModeAsync(MountMode.Neutral).GetAwaiter().GetResult().Submitted, "The fixture sent a mode."); }
+            Check(shown == 2 && service.Notifications.Count == 1 && service.Notifications[0].Message.StartsWith("Select a live"),
+                "Two refused gimbal clicks showed " + shown + " notifications.");
+        }
+        finally
+        {
+            GimbalController.InputRefused -= handler;
+            NotificationService.Shared = previous; OutputController.Shutdown();
+        }
     }
 
     // The window must name the mount mode that is selected when it opens.

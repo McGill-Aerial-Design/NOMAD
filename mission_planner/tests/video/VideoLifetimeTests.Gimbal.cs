@@ -215,12 +215,19 @@ internal static partial class VideoLifetimeTests
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(60, 10, 20, 20)), "Servo camera selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
-                peer.ServoAckDelayMs = 80;
-                var center = GimbalController.RequestScreenTargetAsync(0, 0, 0);
-                Check(!player.StartTracking() && player.TrackingStatus.Contains("Wait for the end of the gimbal command"),
-                    "Tracking started from a target that was not sent: " + player.TrackingStatus);
-                peer.Until(() => center.IsCompleted, "the gimbal click before tracking");
-                peer.ServoAckDelayMs = 0;
+                using (var ack = new ManualResetEventSlim())
+                {
+                    peer.HeldServoAck = ack;
+                    var center = GimbalController.RequestScreenTargetAsync(0, 0, 0);
+                    try
+                    {
+                        Check(!player.StartTracking() && player.TrackingStatus.Contains("Wait for the end of the gimbal command"),
+                            "Tracking started from a target that was not sent: " + player.TrackingStatus);
+                    }
+                    finally { peer.HeldServoAck = null; ack.Set(); }
+                    peer.Until(() => center.IsCompleted, "the gimbal click before tracking");
+                    Check(center.Result.Submitted, "The gimbal click before tracking was lost: " + center.Result.Message);
+                }
                 int before = peer.ServoTargets.Length;
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.StartTracking(), "Calibrated servo gimbal refused tracking: " + player.TrackingStatus);
@@ -232,6 +239,8 @@ internal static partial class VideoLifetimeTests
                 slider.Value = 1700;
                 Check(!player.IsTracking, "Shared payload slider did not retire automatic gimbal tracking immediately");
                 peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1700, "manual shared-servo target");
+                Check(Math.Abs(GimbalController.TargetPitchDeg - 36) < .1, "The gimbal target did not follow the payload slider: " +
+                    GimbalController.TargetPitchDeg);
                 int commands = peer.ServoTargets.Length;
                 Thread.Sleep(60); PlayerVisionFrame(player, pipeline, Color.Blue); peer.Pump(100);
                 Check(peer.ServoTargets.Length == commands && !player.IsTracking,

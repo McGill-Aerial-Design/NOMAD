@@ -71,6 +71,8 @@ internal static partial class VideoLifetimeTests
         // Optional: sees each packet NOMAD sent, with the Stopwatch time the peer decoded it (on the peer thread).
         internal volatile Action<MAVLink.MAVLinkMessage, long> Observer;
         internal int ServoAckLimit = int.MaxValue, ServoAckDelayMs;
+        // Optional: the peer gives no servo ACK before this event.
+        internal volatile ManualResetEventSlim HeldServoAck;
         private float _heading;
         private uint _boot = 1, _marker;
         private long _attitudeTicks, _heartbeatTicks;
@@ -291,6 +293,7 @@ internal static partial class VideoLifetimeTests
                             if (acknowledge)
                             {
                                 if (ServoAckDelayMs > 0) { Thread.Sleep(ServoAckDelayMs); }
+                                HeldServoAck?.Wait(1500);
                                 Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t
                                 { command = command.command, result = (byte)MAVLink.MAV_RESULT.ACCEPTED });
                             }

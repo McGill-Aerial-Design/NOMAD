@@ -149,9 +149,9 @@ namespace NOMAD.MissionPlanner
                 _targetPitch = pitch;
                 _targetRoll = roll;
                 _targetYaw = GimbalController.TargetYawDeg;
-                if (_lblPitch != null) _lblPitch.Text = $"Pitch: {_targetPitch,+6:0.0}°";
-                if (_lblRoll != null) _lblRoll.Text = $"Roll: {_targetRoll,+6:0.0}°";
-                if (_lblYaw != null) _lblYaw.Text = $"Yaw: {_targetYaw,+6:0.0}°";
+                if (_lblPitch != null) _lblPitch.Text = Readout("Pitch", _targetPitch);
+                if (_lblRoll != null) _lblRoll.Text = Readout("Roll", _targetRoll);
+                if (_lblYaw != null) _lblYaw.Text = Readout("Yaw", _targetYaw);
             }, "Gimbal angle display");
         }
 
@@ -172,13 +172,16 @@ namespace NOMAD.MissionPlanner
         private void OnExternalModeChanged(MountMode mode)
         {
             if (IsDisposed) return;
-            UiAsync.RunSync(this, () =>
-            {
-                _mountMode = mode;
-                _modeLabel = ModeLabel(mode);
-                UpdateModeLabel();
-                HighlightModeButtons();
-            }, "Gimbal mode display");
+            UiAsync.RunSync(this, ShowMode, "Gimbal mode display");
+        }
+
+        // Reads the mode here, because two events from different threads can come in the wrong order.
+        private void ShowMode()
+        {
+            _mountMode = GimbalController.SelectedMode;
+            _modeLabel = ModeLabel(_mountMode);
+            UpdateModeLabel();
+            HighlightModeButtons();
         }
 
         private void OnArrowKeysEnabledChanged(bool enabled)
@@ -230,8 +233,7 @@ namespace NOMAD.MissionPlanner
             _btnNeutral = WpfUi.Action("Neutral", () => GimbalController.SetMode(MountMode.Neutral));
             _btnRetract = WpfUi.Action("Retract", () => GimbalController.SetMode(MountMode.Retract));
             _btnCenter = WpfUi.Action("Center", () => SnapAngles(0, 0, 0));
-            _btnLevel = WpfUi.Action("Look Down −90°", () => SnapAngles(-90,
-                GimbalController.TargetRollDeg, GimbalController.TargetYawDeg));
+            _btnLevel = WpfUi.Action("Look Down −90°", () => { _ = GimbalController.LookDownAsync(); });
             buttons.Children.Add(_btnMavTgt); buttons.Children.Add(_btnRcTgt); buttons.Children.Add(_btnNeutral);
             buttons.Children.Add(_btnRetract); buttons.Children.Add(_btnCenter); buttons.Children.Add(_btnLevel);
             _chkTopMost = new System.Windows.Controls.CheckBox { Content = "Always on top" };
@@ -311,16 +313,20 @@ namespace NOMAD.MissionPlanner
             _targetPitch = GimbalController.TargetPitchDeg;
             _targetRoll = GimbalController.TargetRollDeg;
             _targetYaw = GimbalController.TargetYawDeg;
-            if (_lblPitch != null) _lblPitch.Text = $"Pitch: {_targetPitch,+6:0.0}°";
-            if (_lblRoll != null) _lblRoll.Text = $"Roll: {_targetRoll,+6:0.0}°";
-            if (_lblYaw != null) _lblYaw.Text = $"Yaw: {_targetYaw,+6:0.0}°";
+            if (_lblPitch != null) _lblPitch.Text = Readout("Pitch", _targetPitch);
+            if (_lblRoll != null) _lblRoll.Text = Readout("Roll", _targetRoll);
+            if (_lblYaw != null) _lblYaw.Text = Readout("Yaw", _targetYaw);
             // The result of the last click or movement, or why it was not sent.
             if (_lblStatus != null) _lblStatus.Text = GimbalController.LastInputStatus;
             if (_lblTarget != null) _lblTarget.Text = TargetCaption();
+            if (_mountMode != GimbalController.SelectedMode) ShowMode();
         }
 
-        private static string TargetCaption() => GimbalController.AnglesWritten ? "Gimbal target, not measured:" :
-            "No target was sent yet. A movement starts from:";
+        private static string Readout(string axis, float angle) =>
+            float.IsNaN(angle) ? axis + ": —" : $"{axis}: {angle,+6:0.0}°";
+        private string TargetCaption() =>
+            float.IsNaN(_targetPitch + _targetRoll + _targetYaw) ? GimbalController.UnknownAngle :
+            GimbalController.AnglesWritten ? "Gimbal target, not measured:" : "No target was sent yet. A movement starts from:";
 
         private static string ModeLabel(MountMode mode)
         {

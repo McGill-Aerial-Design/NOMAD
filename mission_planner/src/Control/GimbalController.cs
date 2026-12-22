@@ -35,20 +35,30 @@ namespace NOMAD.MissionPlanner
         // One lock holds all that NOMAD knows about the gimbal. It is the innermost lock: no event, no input check and
         // no call to OutputController in it.
         private static readonly object StateGate = new object();
-        // What NOMAD wrote last on this binding. The aircraft can have refused it or lost it, and it is never measured.
+        // What NOMAD wrote last on this binding. The aircraft can have lost it, and it is never measured. An angle is NaN
+        // while nobody knows it: a payload moved the output outside the calibration of the gimbal axis.
         private sealed class Written
         {
-            internal readonly MountMode Mode;
-            internal readonly float Pitch, Roll, Yaw;
-            internal readonly bool Angles;
-            internal Written(MountMode mode, float pitch, float roll, float yaw, bool angles)
-            { Mode = mode; Pitch = pitch; Roll = roll; Yaw = yaw; Angles = angles; }
-            internal Written With(GimbalDispatch sent) => new Written((MountMode)(sent.Mode ?? (int)Mode),
-                (float)(sent.Pitch ?? Pitch), (float)(sent.Roll ?? Roll), (float)(sent.Yaw ?? Yaw),
-                Angles || sent.Pitch.HasValue || sent.Roll.HasValue || sent.Yaw.HasValue);
+            private readonly MountMode _preset;
+            // The last command for the mode and for each axis. Null before the first one.
+            private readonly GimbalDispatch _mode, _pitch, _roll, _yaw;
+            internal MountMode Mode => (MountMode)(_mode?.Mode ?? (int)_preset);
+            internal float? Pitch => (float?)_pitch?.Pitch;
+            internal float? Roll => (float?)_roll?.Roll;
+            internal float? Yaw => (float?)_yaw?.Yaw;
+            internal bool Angles => _pitch != null || _roll != null || _yaw != null;
+            internal Written(MountMode preset, GimbalDispatch mode = null, GimbalDispatch pitch = null,
+                GimbalDispatch roll = null, GimbalDispatch yaw = null)
+            { _preset = preset; _mode = mode; _pitch = pitch; _roll = roll; _yaw = yaw; }
+            internal Written With(GimbalDispatch sent) => new Written(_preset, sent.Mode.HasValue ? sent : _mode,
+                sent.Pitch.HasValue ? sent : _pitch, sent.Roll.HasValue ? sent : _roll, sent.Yaw.HasValue ? sent : _yaw);
+            // Takes back a refused command, but not an axis that a different command wrote after it.
+            internal Written Without(GimbalDispatch sent, Written before) => new Written(_preset,
+                _mode == sent ? before._mode : _mode, _pitch == sent ? before._pitch : _pitch,
+                _roll == sent ? before._roll : _roll, _yaw == sent ? before._yaw : _yaw);
         }
         // Before the first command, the mode is the preset of the profile.
-        private static Written _written = new Written(MountMode.MavlinkTargeting, 0, 0, 0, false);
+        private static Written _written = new Written(MountMode.MavlinkTargeting);
         private static MountMode _presetMode = MountMode.MavlinkTargeting;
         // The request that is being sent, and the newest operator request that waits for its end.
         private static Request _running, _waiting;
@@ -61,13 +71,16 @@ namespace NOMAD.MissionPlanner
             internal float? Pitch, Roll;
             internal float Yaw;
             internal long Generation, Revision, Binding;
-            // A click is a mode, Center or Look Down. A movement (stick or arrow key) never replaces it.
-            internal bool Click, Stick;
+            // A click is a mode, Center or Look Down. A movement (stick or arrow key) never replaces it. Automatic is
+            // tracking or an OperatorCheck: it never waits.
+            internal bool Click, Stick, Automatic;
             internal Func<bool> InputStillCurrent;
             internal string VideoInputName;
             internal long? TrackingClaim;
-            // The state around the last write, to take it back if the aircraft refuses it.
-            internal Written Before, After;
+            // Sent, and nothing changed before the answer.
+            internal bool Accepted;
+            internal SubmittedPose PoseBefore;
+            internal readonly Stopwatch Age = Stopwatch.StartNew();
             internal readonly TaskCompletionSource<GimbalRequestResult> Result =
                 new TaskCompletionSource<GimbalRequestResult>(TaskCreationOptions.RunContinuationsAsynchronously);
             internal bool Current() => Revision == Interlocked.Read(ref _modeRevision) &&
@@ -83,22 +96,29 @@ namespace NOMAD.MissionPlanner
         // The mode that NOMAD wrote last, or the preset of the profile. It is never an observed mode.
         public static MountMode SelectedMode { get { lock (StateGate) { return _written.Mode; } } }
 
-        // The last angles that NOMAD wrote, for work that starts from them. False while an operator request runs or waits.
-        internal static bool TryWrittenTarget(out float pitch, out float roll, out float yaw)
+        internal const string UnknownAngle = "The gimbal angle is not known. Click Center or Look Down first.";
+        // The last angles that NOMAD wrote, for work that starts from them. Returns false with the reason while an operator
+        // request runs or waits, and while an angle is not known.
+        internal static bool TryWrittenTarget(out float pitch, out float roll, out float yaw, out string refusal)
         {
             lock (StateGate)
             {
-                pitch = _written.Pitch; roll = _written.Roll; yaw = _written.Yaw;
-                return _waiting == null && (_running == null || _running.TrackingClaim.HasValue);
+                pitch = _written.Pitch ?? 0; roll = _written.Roll ?? 0; yaw = _written.Yaw ?? 0;
+                bool input = _waiting != null || (_running != null && !_running.Automatic);
+                refusal = input ? "Wait for the end of the gimbal command, then try again." :
+                    float.IsNaN(pitch + roll + yaw) ? UnknownAngle : null;
+                return refusal == null;
             }
         }
-        private static bool LiveInput(Request request) => request != null && !request.TrackingClaim.HasValue &&
+        private static bool LiveInput(Request request) => request != null && !request.Automatic &&
             request.Revision == _modeRevision;
+        // In StateGate. A click or an arrow key that has no answer yet.
+        private static bool LivePress() => (LiveInput(_waiting) && !_waiting.Stick) || (LiveInput(_running) && !_running.Stick);
         private static (float Pitch, float Roll, float Yaw) Target()
         {
             var newest = LiveInput(_waiting) ? _waiting : LiveInput(_running) ? _running : null;
             return newest?.Pitch != null ? (newest.Pitch.Value, newest.Roll.Value, newest.Yaw) :
-                (_written.Pitch, _written.Roll, _written.Yaw);
+                (_written.Pitch ?? 0, _written.Roll ?? 0, _written.Yaw ?? 0);
         }
 
         // Shared rate limit for ALL stick-driven inputs (floating window + physical
@@ -179,6 +199,18 @@ namespace NOMAD.MissionPlanner
             get; private set;
         } = "Idle";
         private static void SetInputStatus(string status) => LastCommandStatus = LastInputStatus = status;
+        // The reason when a click or a key was not sent or has no good answer, and one time for each held stick.
+        internal static event Action<string> InputRefused;
+        private static long _stickTicks;
+        private static bool _stickReported;
+        // In StateGate. True when the operator gets a notification.
+        private static bool MustReport(bool stick)
+        {
+            if (!stick) { return true; }
+            bool first = !_stickReported;
+            _stickReported = true;
+            return first;
+        }
         internal static void ApplyProfile(NOMADConfig config)
         {
             _presetMode = config.SelectedGimbalAxes?.Count > 0 ? MountMode.MavlinkTargeting : (MountMode)config.GimbalMountMode;
@@ -193,28 +225,38 @@ namespace NOMAD.MissionPlanner
         internal static void InvalidateInput()
         {
             Request retired;
+            bool lost;
             lock (StateGate)
             {
+                lost = LivePress();
                 Interlocked.Increment(ref _bindingRevision);
                 Interlocked.Exchange(ref _lastSubmittedPose, null);
                 Interlocked.Increment(ref _modeRevision);
-                _written = new Written(_presetMode, 0, 0, 0, false);
+                _written = new Written(_presetMode);
                 retired = _waiting; _waiting = null;
                 SetInputStatus("Idle");
             }
             Retire(retired);
-            ModeChanged?.Invoke(SelectedMode);
+            RaiseModeChanged();
             RaiseTargetChanged();
+            if (lost) { RaiseRefused("The aircraft, connection or settings changed during a gimbal command. Check the gimbal."); }
             ManualInput?.Invoke();
         }
         private static void Retire(Request request) => request?.Result.TrySetResult(new GimbalRequestResult(
             GimbalRequestOutcome.NotSent, "Gimbal input was retired; no command was sent."));
-        private static void RaiseTargetChanged()
+        private static void RaiseRefused(string reason) => Raise(() => InputRefused?.Invoke(reason));
+        private static void RaiseTargetChanged() => Raise(() =>
         {
-            if (TargetChanged == null) { return; }
             float pitch, roll;
             lock (StateGate) { var target = Target(); pitch = target.Pitch; roll = target.Roll; }
             TargetChanged?.Invoke(pitch, roll);
+        });
+        private static void RaiseModeChanged() => Raise(() => ModeChanged?.Invoke(SelectedMode));
+        // A subscriber that fails must not stop the requests that wait, or change the result of a command that was sent.
+        private static void Raise(Action raise)
+        {
+            try { raise(); }
+            catch (Exception error) { Log.Warn("A gimbal event failed: " + error.Message); }
         }
         private static float ClampTarget(string name, float value) => ClampTarget(OutputController.GimbalAxes, name, value);
         private static float ClampTarget(IReadOnlyList<ServoGimbalAxis> axes, string name, float value)
@@ -227,12 +269,28 @@ namespace NOMAD.MissionPlanner
             return name == "Pitch" ? GimbalCommand.ClampPitch(value) : name == "Roll" ? GimbalCommand.ClampRoll(value) :
                 GimbalCommand.Clamp(value, YAW_MIN_DEG, YAW_MAX_DEG);
         }
+        // The operator used a payload control on a gimbal output. This ends each gimbal request at once. The angle on the
+        // screen changes when the command goes out (RecordServoWrite), because it can still be refused.
         internal static void NotifyServoInput(NOMADConfig config, int channel, int pwm)
         {
-            if (!OutputController.IsCurrentProfile(config)) { return; }
+            if (!OutputController.IsCurrentProfile(config) ||
+                config.SelectedGimbalAxes?.Any(item => item.Channel == channel) != true) { return; }
+            EndInput(null);
+        }
+        // A payload command went out. The result takes it back, for a command that the aircraft refuses.
+        internal static Action RecordServoWrite(NOMADConfig config, long binding, int channel, int pwm)
+        {
             var axis = config.SelectedGimbalAxes?.FirstOrDefault(item => item.Channel == channel);
-            if (axis == null || !axis.TryAngle(pwm, out float angle)) { return; }
-            SetWrittenAngles(new GimbalDispatch(axis.Axis, angle));
+            if (axis == null) { return null; }
+            // A payload Safe can be outside the calibration of the axis. It still moves the gimbal.
+            var refused = Record(binding, new GimbalDispatch(axis.Axis, axis.TryAngle(pwm, out float angle) ? angle : double.NaN));
+            if (refused == null) { return null; }
+            // Tracking that started after the click on the payload started from the angle before this command.
+            Interlocked.Increment(ref _manualRevision);
+            Interlocked.Exchange(ref _lastSubmittedPose, null);
+            Raise(() => ManualInput?.Invoke());
+            RaiseTargetChanged();
+            return () => { refused(); RaiseTargetChanged(); };
         }
         public static void SetTargetAngles(float pitchDeg, float rollDeg)
         {
@@ -240,21 +298,26 @@ namespace NOMAD.MissionPlanner
             {
                 return;
             }
-            SetWrittenAngles(new GimbalDispatch(null, ClampTarget("Pitch", pitchDeg), ClampTarget("Roll", rollDeg), 0));
+            EndInput(new GimbalDispatch(null, ClampTarget("Pitch", pitchDeg), ClampTarget("Roll", rollDeg), 0));
         }
-        // A command of a different NOMAD control moves these axes. It ends each gimbal request before it.
-        private static void SetWrittenAngles(GimbalDispatch angles)
+        // A different control takes the gimbal. angles: what it wrote, or null.
+        internal static void EndInput(GimbalDispatch angles)
         {
+            const string taken = "A payload control took a gimbal output. The gimbal command before it was stopped.";
             Request retired;
+            bool lost;
             lock (StateGate)
             {
+                lost = LivePress();
+                if (lost) { SetInputStatus(taken); }
                 Interlocked.Increment(ref _manualRevision);
                 NextRevision(false);
-                _written = _written.With(angles);
+                if (angles != null) { _written = _written.With(angles); }
                 retired = _waiting; _waiting = null;
             }
             Retire(retired);
             ManualInput?.Invoke();
+            if (lost) { RaiseRefused(taken); }
             RaiseTargetChanged();
         }
         public static void NudgeTarget(float pitchDeltaDeg, float rollDeltaDeg)
@@ -317,33 +380,51 @@ namespace NOMAD.MissionPlanner
             bool stick, bool servo, bool send, long generation, long binding)
         {
             Request request = null, replaced = null;
-            bool start = false;
+            bool start = false, report = false;
+            string refusal = null;
             lock (StateGate)
             {
                 if (binding != _bindingRevision) { return; }
                 Interlocked.Increment(ref _manualRevision);
                 var from = Target();
                 var to = step(from);
-                if (!send) { }
-                else if ((LiveInput(_waiting) && _waiting.Click) || (LiveInput(_running) && _running.Click))
-                { SetInputStatus("A gimbal click is in progress; the movement was not sent."); }
-                else if (stick && _written.Mode != MountMode.MavlinkTargeting)
-                { SetInputStatus("Select MAVLink Tgt first; the gimbal was not moved."); }
-                // A servo gimbal at its limit has the command already.
-                else if (!servo || !to.Equals(from))
+                if (stick)
                 {
-                    request = new Request { Pitch = to.Pitch, Roll = to.Roll, Yaw = to.Yaw, Stick = stick,
-                        Generation = generation, Binding = binding, Revision = NextRevision(stick) };
-                    start = Enqueue(request, out replaced);
+                    // A stick that was still for 0.5 s starts a new movement.
+                    long now = Stopwatch.GetTimestamp();
+                    if (now - _stickTicks > Stopwatch.Frequency / 2) { _stickReported = false; }
+                    _stickTicks = now;
+                }
+                if (send)
+                {
+                    refusal = (LiveInput(_waiting) && _waiting.Click) || (LiveInput(_running) && _running.Click)
+                        ? "A gimbal click is in progress; the movement was not sent."
+                        : stick && _written.Mode != MountMode.MavlinkTargeting
+                        ? "Select MAVLink Tgt first; the gimbal was not moved."
+                        : float.IsNaN(to.Pitch + to.Roll + to.Yaw) ? UnknownAngle : null;
+                    if (refusal != null) { SetInputStatus(refusal); report = MustReport(stick); }
+                    // A servo gimbal at its limit has the command already.
+                    else if (servo && _written.Angles && to.Equals(from))
+                    { SetInputStatus("The gimbal is at the limit of its calibration."); }
+                    else
+                    {
+                        request = new Request { Pitch = to.Pitch, Roll = to.Roll, Yaw = to.Yaw, Stick = stick,
+                            Generation = generation, Binding = binding };
+                        start = Enqueue(request, out replaced);
+                    }
                 }
             }
             Begin(request, replaced, start);
+            if (report) { RaiseRefused(refusal); }
         }
         internal static Task<GimbalRequestResult> RequestScreenTargetAsync(float pitch, float roll, float yaw) =>
             SendManualAsync(MountMode.MavlinkTargeting, pitch, roll, yaw);
-        // Straight down, or as far down as this gimbal goes. Roll and yaw stay.
-        internal static Task<GimbalRequestResult> LookDownAsync() =>
-            RequestScreenTargetAsync(ClampTarget("Pitch", -90), TargetRollDeg, TargetYawDeg);
+        // Straight down, or as far down as this gimbal goes. Roll and yaw stay; one that is not known goes to 0.
+        internal static Task<GimbalRequestResult> LookDownAsync()
+        {
+            float roll = TargetRollDeg, yaw = TargetYawDeg;
+            return RequestScreenTargetAsync(ClampTarget("Pitch", -90), float.IsNaN(roll) ? 0 : roll, float.IsNaN(yaw) ? 0 : yaw);
+        }
         internal static Task<GimbalRequestResult> SetModeAsync(MountMode mode) => SendManualAsync(mode, null, null);
         public static void RequestPitchRollTarget(float pitchDeg, float rollDeg)
         {
@@ -356,13 +437,74 @@ namespace NOMAD.MissionPlanner
         internal static Task<GimbalRequestResult> RequestTrackingTargetAsync(float pitch, float yaw,
             long generation, long manualRevision, Func<bool> inputStillCurrent, string videoInputName = null)
         {
-            var request = new Request { Pitch = pitch, Roll = 0, Yaw = yaw, Generation = generation, Binding = BindingRevision,
-                Revision = Interlocked.Read(ref _modeRevision), VideoInputName = videoInputName, TrackingClaim = CurrentTrackingClaim,
-                InputStillCurrent = () => manualRevision == ManualRevision && inputStillCurrent?.Invoke() == true };
+            return SendIfIdle(new Request { Pitch = pitch, Roll = 0, Yaw = yaw, Automatic = true, Generation = generation,
+                Binding = BindingRevision, Revision = Interlocked.Read(ref _modeRevision), VideoInputName = videoInputName,
+                TrackingClaim = CurrentTrackingClaim,
+                InputStillCurrent = () => manualRevision == ManualRevision && inputStillCurrent?.Invoke() == true });
+        }
+        // A movement that the operator starts and NOMAD drives in steps: the camera delay check and the airframe learning.
+        // Its start is an operator input, so tracking stops. A later gimbal input, or a new aircraft, camera or tracking,
+        // ends it: then it sends nothing more.
+        internal sealed class OperatorCheck
+        {
+            private readonly long _generation, _binding, _claim, _revision, _manual;
+            private readonly Func<string> _outside;
+            private string _first;
+            // The last target before the start, to go back to it.
+            internal float Pitch { get; }
+            internal float Roll { get; }
+            internal float Yaw { get; }
+
+            // outside: one more reason to stop, or null. Any thread calls it.
+            // Returns null with the reason while a click or movement runs or waits, or while an angle is not known.
+            internal static OperatorCheck TryStart(Func<string> outside, out string refusal)
+            {
+                long generation = OutputController.Generation;
+                OperatorCheck check;
+                lock (StateGate)
+                {
+                    if (!TryWrittenTarget(out float pitch, out float roll, out float yaw, out refusal)) { return null; }
+                    check = new OperatorCheck(generation, pitch, roll, yaw, outside);
+                }
+                ManualInput?.Invoke();
+                return check;
+            }
+            private OperatorCheck(long generation, float pitch, float roll, float yaw, Func<string> outside)
+            {
+                Pitch = pitch; Roll = roll; Yaw = yaw; _outside = outside; _generation = generation;
+                _binding = _bindingRevision; _claim = CurrentTrackingClaim;
+                _manual = Interlocked.Increment(ref _manualRevision);
+                _revision = NextRevision(false);
+            }
+
+            // The first reason that ended the movement, or null.
+            internal string Stopped
+            {
+                get
+                {
+                    string reason = Volatile.Read(ref _first) ?? Reason();
+                    return reason == null ? null : Interlocked.CompareExchange(ref _first, reason, null) ?? reason;
+                }
+            }
+            private string Reason() => _generation != OutputController.Generation ?
+                "the aircraft, its connection or the saved settings changed" :
+                _binding != BindingRevision ? "the gimbal profile changed" :
+                _manual != ManualRevision ? "manual gimbal input" :
+                _claim != CurrentTrackingClaim ? "gimbal tracking started" : _outside?.Invoke();
+
+            // Never waits. NotSent after the end of the movement, Busy during a different command.
+            internal Task<GimbalRequestResult> SendAsync(float pitch, float roll, float yaw) => SendIfIdle(new Request
+            {
+                Pitch = pitch, Roll = roll, Yaw = yaw, Automatic = true, Generation = _generation, Binding = _binding,
+                Revision = _revision, InputStillCurrent = () => Stopped == null,
+            });
+        }
+        private static Task<GimbalRequestResult> SendIfIdle(Request request)
+        {
             if (!request.Current()) { Retire(request); return request.Result.Task; }
             lock (StateGate)
             {
-                // The next video frame makes a better target, so this one does not wait.
+                // The next video frame or step makes a better target, so this one does not wait.
                 if (_inflight != 0)
                 {
                     return Task.FromResult(new GimbalRequestResult(GimbalRequestOutcome.Busy,
@@ -392,9 +534,7 @@ namespace NOMAD.MissionPlanner
             {
                 Interlocked.Increment(ref _manualRevision);
                 request.Binding = _bindingRevision;
-                request.Revision = NextRevision(false);
                 start = Enqueue(request, out replaced);
-                if (!start) { SetInputStatus("Waiting for the gimbal command in progress."); }
             }
             Begin(request, replaced, start);
             return request.Result.Task;
@@ -402,11 +542,16 @@ namespace NOMAD.MissionPlanner
         // In StateGate. One request at a time: during it, only the newest operator request waits.
         private static bool Enqueue(Request request, out Request replaced)
         {
+            long before = _modeRevision;
+            request.Revision = NextRevision(request.Stick);
             replaced = _waiting;
-            if (_inflight != 0) { _waiting = request; return false; }
-            _inflight = 1; _running = request;
-            return true;
+            bool start = _inflight == 0;
+            // The later samples of a held stick keep the result of the sample before them.
+            if (request.Revision != before) { SetInputStatus(start ? Sending : "Waiting for the gimbal command in progress."); }
+            if (start) { _inflight = 1; _running = request; } else { _waiting = request; }
+            return start;
         }
+        private const string Sending = "Sending the gimbal command.";
         private static void Begin(Request request, Request replaced, bool start)
         {
             replaced?.Result.TrySetResult(new GimbalRequestResult(GimbalRequestOutcome.NotSent,
@@ -426,84 +571,120 @@ namespace NOMAD.MissionPlanner
             await Task.Delay(MaximumWaitMilliseconds).ConfigureAwait(false);
             var result = new GimbalRequestResult(GimbalRequestOutcome.NotSent,
                 "The gimbal command before this one took more than 3 s; this one was not sent.");
+            bool report;
             lock (StateGate)
             {
                 if (!ReferenceEquals(_waiting, request)) { return; }
                 _waiting = null;
                 SetInputStatus(result.Message);
+                report = MustReport(request.Stick);
             }
             Log.Warn(result.Message);
             request.Result.TrySetResult(result);
+            if (report) { RaiseRefused(result.Message); }
             RaiseTargetChanged();
         }
         // A pause of one joystick sample, so that a payload command can use the link while the stick is held.
-        private const int StickPauseMilliseconds = 50;
+        private const int PauseMilliseconds = 50;
+        // A click or an arrow key waits for a free link. After a stick sample comes the next one, so it does not wait.
+        private static async Task<GimbalRequestResult> SendAsync(Request request)
+        {
+            while (true)
+            {
+                try
+                {
+                    var result = request.Pitch.HasValue && request.Mode != MountMode.MavlinkTargeting
+                        ? new GimbalRequestResult(GimbalRequestOutcome.NotSent, "Angle targets require MAVLink targeting.")
+                        : await OutputController.SendGimbalTargetAsync((int)request.Mode, request.Pitch, request.Roll, request.Yaw,
+                            request.Generation, request.Current, request.VideoInputName, request.TrackingClaim,
+                            sent => Record(request.Binding, sent)).ConfigureAwait(false);
+                    request.Accepted = result.Submitted && request.Generation == OutputController.Generation && request.Current();
+                    if (result.Outcome != GimbalRequestOutcome.Busy || request.Stick || request.Automatic || !request.Current())
+                    { return result; }
+                }
+                catch (Exception error)
+                { return new GimbalRequestResult(GimbalRequestOutcome.Unknown, "Gimbal request failed: " + error.Message); }
+                if (request.Age.ElapsedMilliseconds >= MaximumWaitMilliseconds)
+                {
+                    return new GimbalRequestResult(GimbalRequestOutcome.Busy,
+                        "Mission Planner was busy for 3 s; the gimbal command was not sent.");
+                }
+                lock (StateGate)
+                { if (LiveInput(request)) { SetInputStatus("Mission Planner is busy; the gimbal command waits."); } }
+                await Task.Delay(PauseMilliseconds).ConfigureAwait(false);
+            }
+        }
         private static async Task RunAsync(Request request)
         {
             while (request != null)
             {
-                GimbalRequestResult result;
-                bool accepted = false;
-                try
-                {
-                    result = request.Pitch.HasValue && request.Mode != MountMode.MavlinkTargeting
-                        ? new GimbalRequestResult(GimbalRequestOutcome.NotSent, "Angle targets require MAVLink targeting.")
-                        : await OutputController.SendGimbalTargetAsync((int)request.Mode, request.Pitch, request.Roll, request.Yaw,
-                            request.Generation, request.Current, request.VideoInputName, request.TrackingClaim,
-                            (sent, written) => OnWritten(request, sent, written)).ConfigureAwait(false);
-                    accepted = result.Submitted && request.Generation == OutputController.Generation && request.Current();
-                }
-                catch (Exception error)
-                { result = new GimbalRequestResult(GimbalRequestOutcome.Unknown, "Gimbal request failed: " + error.Message); }
+                // From here to the answer nobody knows the pose. Tracking makes small steps without an answer, so its last
+                // pose stays.
+                if (!request.TrackingClaim.HasValue)
+                { request.PoseBefore = Interlocked.Exchange(ref _lastSubmittedPose, null); }
+                var result = await SendAsync(request).ConfigureAwait(false);
                 if (!result.Submitted && result.Outcome != GimbalRequestOutcome.Busy) { Log.Warn(result.Message); }
-                bool more, pause;
+                bool more, pause, report;
                 lock (StateGate)
                 {
                     // An answer about the aircraft or camera before a change says nothing about the new one.
-                    if (request.Binding == _bindingRevision) { Finish(request, result, accepted); }
+                    report = request.Binding == _bindingRevision && Finish(request, result);
                     _running = null;
                     more = _waiting != null;
                     pause = _waiting?.Stick == true;
                     if (!more) { _inflight = 0; }
                 }
                 request.Result.TrySetResult(result);
+                if (report) { RaiseRefused(result.Message); }
                 RaiseTargetChanged();
                 if (!more) { return; }
-                if (pause) { await Task.Delay(StickPauseMilliseconds).ConfigureAwait(false); }
+                if (pause) { await Task.Delay(PauseMilliseconds).ConfigureAwait(false); }
                 lock (StateGate)
                 {
                     request = _running = _waiting;
                     _waiting = null;
                     if (request == null) { _inflight = 0; }
+                    else if (LiveInput(request) && !request.Stick) { SetInputStatus(Sending); }
                 }
             }
         }
-        // In StateGate.
-        private static void Finish(Request request, GimbalRequestResult result, bool accepted)
+        // In StateGate. True when the operator gets a notification.
+        private static bool Finish(Request request, GimbalRequestResult result)
         {
             if (result.Outcome != GimbalRequestOutcome.Busy)
             {
-                Interlocked.Exchange(ref _lastSubmittedPose, accepted && request.Pitch.HasValue
+                Interlocked.Exchange(ref _lastSubmittedPose, request.Accepted && request.Pitch.HasValue
                     ? new SubmittedPose(request.Generation, request.Pitch.Value, request.Roll.Value, request.Yaw,
                         Stopwatch.GetTimestamp(), request.Revision) : null);
             }
+            // Nothing went out, so the pose before it is still true.
+            else if (request.PoseBefore != null)
+            { Interlocked.CompareExchange(ref _lastSubmittedPose, request.PoseBefore, null); }
             LastCommandStatus = result.Message;
-            // A newer click or movement has its own answer.
-            if (LiveInput(request) && _waiting == null) { LastInputStatus = result.Message; }
+            // A newer input has its own answer.
+            if (!LiveInput(request)) { return false; }
+            LastInputStatus = result.Message;
+            return !result.Submitted && MustReport(request.Stick);
         }
-        // written is false when the aircraft or Mission Planner refused the command that was written just before.
-        private static void OnWritten(Request request, GimbalDispatch sent, bool written)
+        // Records a command that went out. The result takes it back, for a command that was refused.
+        private static Action Record(long binding, GimbalDispatch sent)
         {
-            bool modeChanged;
-            lock (StateGate)
+            Written before = null;
+            void Change(Func<Written, Written> next)
             {
-                if (request.Binding != _bindingRevision) { return; }
-                var before = _written;
-                if (written) { request.Before = before; request.After = _written = before.With(sent); }
-                else if (ReferenceEquals(before, request.After)) { _written = request.Before; }
-                modeChanged = before.Mode != _written.Mode;
+                bool modeChanged;
+                lock (StateGate)
+                {
+                    if (binding != _bindingRevision) { return; }
+                    before = before ?? _written;
+                    var changed = next(_written);
+                    modeChanged = changed.Mode != _written.Mode;
+                    _written = changed;
+                }
+                if (modeChanged) { RaiseModeChanged(); }
             }
-            if (modeChanged) { ModeChanged?.Invoke(SelectedMode); }
+            Change(written => written.With(sent));
+            return before == null ? (Action)null : () => Change(written => written.Without(sent, before));
         }
         private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
     }

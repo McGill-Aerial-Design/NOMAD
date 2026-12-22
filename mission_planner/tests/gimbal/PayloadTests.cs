@@ -928,11 +928,45 @@ internal static class PayloadTests
             "HID discovery stayed suppressed after its reacquisition interval");
     }
 
+    // A payload on a gimbal output changes the gimbal angle only with a command that went out.
+    private static void GimbalAngleFollowsTheSentPayload()
+    {
+        foreach (string answer in new[] { "accepted", "refused", "timed out", "busy", "not confirmed", "safe" })
+        {
+            int confirmations = answer == "not confirmed" ? 2 : 0;
+            var fixture = Reset(Definition("camera", confirmations > 0 ? "ServoToggle" : "ServoPosition", 14, 1000, confirmations));
+            // The Safe of the payload is outside the calibration of the gimbal axis.
+            fixture.Config.SelectedGimbalAxes = new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 14, MinimumPwm = 1100 },
+                new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } };
+            GimbalController.ApplyProfile(fixture.Config);
+            Check(GimbalController.RequestScreenTargetAsync(10, 0, 20).GetAwaiter().GetResult().Submitted,
+                "The fixture gimbal target was refused");
+            int before = fixture.Connection.Commands.Count;
+            if (answer == "refused") { fixture.Connection.Send = async command => { await Task.Yield(); return false; }; }
+            if (answer == "timed out")
+            { fixture.Connection.Send = async command => { await Task.Yield(); throw new TimeoutException("Timeout on read - doCommand"); }; }
+            fixture.Connection.giveComport = answer == "busy";
+            if (answer == "not confirmed")
+            {
+                GimbalController.NotifyServoInput(fixture.Config, 14, 2000);  // As the button of the payload page.
+                Act(fixture.Owner, "camera", "activate");
+            }
+            else if (answer == "safe") { Act(fixture.Owner, "camera", "safe"); }
+            else { Act(fixture.Owner, "camera", "position", 1); }
+            Check(fixture.Connection.Commands.Count == before + (answer == "busy" || answer == "not confirmed" ? 0 : 1),
+                answer + ": the fixture sent an unexpected number of commands");
+            float pitch = GimbalController.TargetPitchDeg;
+            Check(GimbalController.TargetYawDeg == 20 && (answer == "safe" ? float.IsNaN(pitch) :
+                pitch == (answer == "accepted" || answer == "timed out" ? 90 : 10)),
+                "Payload command " + answer + ": the gimbal angle on the screen is " + pitch);
+        }
+    }
     private static int Main()
     {
         HidReacquisitionClock(); BusyActivationKeepsInputAvailable(); BusyPositionRetriesFreshSamples();
         BlockingNativeRequests();
         StableConflictDoesNotRetireOtherInput(); PreflightTestShowsInputsWithoutActing(); NomadActionsRunOncePerPress(); AbsentDeviceDoesNotRetireOtherInput(); MixedInputArbitration(); NamedInputSafety(); InvalidDefinitions(); NativeMappings(); TrimAndTargetFences(); StopAndFaults(); SequentialSafeDrain(); SafeRejectionOutcomes(); ConfirmationAndHid(); ConflictSafetySurvivesNewInput(); RepeatSurvivesRetirement(); MixedBatchRetiresAcrossAircraftChange();
+        GimbalAngleFollowsTheSentPayload();
         Console.WriteLine("Payload tests passed (native mappings, strict calibration, ACK faults, HID edges, stale targets and repeat lifetime).");
         return 0;
     }
