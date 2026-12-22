@@ -369,7 +369,10 @@ internal static partial class VideoLifetimeTests
             { Release(); Check(false, "Could not limit the thread pool to 2 threads"); }
             var occupied = new CountdownEvent(2);
             for (int i = 0; i < 2; i++) { Task.Run(() => { occupied.Signal(); _release.Wait(); }); }
-            if (!occupied.Wait(5000)) { Release(); Check(false, "The thread pool did not become full"); }
+            // The two tasks run after the work that the pool already has. In the Settings window that work reads the
+            // disk: it took more than 5 s on a slow computer. The limit only ends a test that hangs.
+            if (!occupied.Wait(60000))
+            { Release(); Check(false, "Other work kept the thread pool for 60 s; tasks waiting: " + occupied.CurrentCount); }
             _probe = Task.Run(() => { });
         }
 
