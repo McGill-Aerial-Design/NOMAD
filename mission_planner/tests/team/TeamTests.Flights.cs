@@ -169,7 +169,7 @@ internal static partial class TeamTests
                 fly(logs, 0, 40, true); fly(logs, 41, 60, false);
                 Check(logs.Sending.IsCompleted && only().State == FlightState.Waiting && only().Message == "",
                     "NOMAD tried to send while Mission Planner was connected: " + only().Message);
-                Throws<InvalidOperationException>(() => logs.SendNow(), "Disconnect");
+                Throws<InvalidOperationException>(() => logs.SendNow(), "after you disconnect");
                 Check(logs.Hold().Contains("after you disconnect"), "The window does not say what to do while it is connected");
             }
             closed(logs, 61); Check(only().State == FlightState.Waiting, "NOMAD did not wait for the log file to close");
