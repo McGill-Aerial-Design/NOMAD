@@ -118,7 +118,8 @@ internal static partial class PluginPerformance
     }
 
     // The statements of Init and Loaded in their order, timed one group at a time in a process of their own (the first
-    // caller pays the JIT). Compare total_ms with init_and_loaded_ms: a gap means that this list no longer matches Init.
+    // caller pays the JIT). This list is a copy: the parent reports init_and_loaded_ms minus total_ms as unexplained_ms,
+    // which grows when Init gets a step that is not here.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void MeasureStartupSteps(JObject result)
     {

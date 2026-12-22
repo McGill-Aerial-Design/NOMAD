@@ -17,7 +17,8 @@ using NOMAD.MissionPlanner;
 // and makes the exit code 1; it never becomes a zero.
 internal static partial class PluginPerformance
 {
-    private const int WarmRuns = 10, ColdRuns = 3;
+    // The heartbeat buffer of the soak child has the size for MaxSoakMinutes.
+    private const int WarmRuns = 10, ColdRuns = 3, StallRuns = 5, MaxSoakMinutes = 180;
     private const string AppName = "NOMAD-Perf";
     // VideoLifetimeTests is the assembly name that the plugin gives access to its internals.
     private static string _hostDirectory, _pluginPath, _userData;
@@ -99,7 +100,14 @@ internal static partial class PluginPerformance
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int Report(string path, double soakMinutes)
     {
-        Console.WriteLine("Warm runs: " + WarmRuns + ", cold runs: " + ColdRuns + ", soak: " + soakMinutes + " min");
+        if (!(soakMinutes <= MaxSoakMinutes))
+        {
+            Console.Error.WriteLine("ERROR: -SoakMinutes " + soakMinutes + " is more than the limit of " + MaxSoakMinutes +
+                " minutes. Nothing was measured.");
+            return 1;
+        }
+        Console.WriteLine("Warm runs: " + WarmRuns + ", cold runs: " + ColdRuns + ", UI stall runs: " + StallRuns +
+            ", soak: " + soakMinutes + " min");
         string warm = NewUserData("warm");
         var report = new JObject
         {
@@ -122,7 +130,7 @@ internal static partial class PluginPerformance
         Section("package", MeasurePackage);
         Section("startup", () => StartupSection(warm));
         Section("worker", () => WorkerSection(warm));
-        Section("ui_stalls", () => RunChild("stalls", _pluginPath, warm, 180));
+        Section("ui_stalls", () => StallsSection(warm));
         Section("soak", () => MeasureSoak(warm, soakMinutes));
         File.WriteAllText(path, report.ToString());
         PrintTable(report);
@@ -211,6 +219,7 @@ internal static partial class PluginPerformance
         {
             runs.Add(RunChild("startup", _pluginPath, warm, 60));
             steps.Add(RunChild("steps", _pluginPath, warm, 60));
+            steps[run]["unexplained_ms"] = (double)runs[run]["init_and_loaded_ms"] - (double)steps[run]["total_ms"];
         }
         return new JObject { ["cold"] = Merge(cold), ["warm"] = Merge(runs), ["warm_steps"] = Merge(steps),
             ["excluded"] = FakeHost.Excluded };
@@ -225,6 +234,36 @@ internal static partial class PluginPerformance
         return new JObject { ["cold"] = Merge(cold), ["warm"] = Merge(runs), ["excluded"] = "Cold has no extracted files " +
             "and no GStreamer plugin list, but the Windows file cache can hold the DLL. The first frame is the test " +
             "source's: no network receive and no H.264 decode." };
+    }
+
+    // One opening of a page gives one largest gap, which changes much from run to run. Compare the medians.
+    private static JObject StallsSection(string warm)
+    {
+        var runs = Enumerable.Range(0, StallRuns).Select(run => RunChild("stalls", _pluginPath, warm, 180)).ToList();
+        return new JObject
+        {
+            ["runs"] = StallRuns,
+            ["detector_check"] = new JArray(runs.Select(run => run["detector_check"])),
+            ["video"] = new JArray(runs.Select(run => run["video"])),
+            ["all_pages_and_video"] = MergeGaps(runs.Select(run => run["all_pages_and_video"])),
+            ["phases"] = new JObject(((JObject)runs[0]["phases"]).Properties().Select(phase =>
+                new JProperty(phase.Name, MergeGaps(runs.Select(run => run["phases"][phase.Name]))))),
+            ["excluded"] = runs[0]["excluded"],
+        };
+    }
+
+    // The stacks come from the run with the largest gap.
+    private static JObject MergeGaps(IEnumerable<JToken> phaseOfEachRun)
+    {
+        var runs = phaseOfEachRun.OrderByDescending(run => (double)run["gap_ms"]["max"]).ToList();
+        return new JObject { ["largest_gap_ms"] = Spread(runs.Select(run => (double)run["gap_ms"]["max"])),
+            ["over_50_ms"] = Spread(runs.Select(run => (double)run["over_50_ms"])), ["worst"] = runs[0]["worst"] };
+    }
+
+    internal static JObject Spread(IEnumerable<double> values)
+    {
+        var sorted = values.OrderBy(value => value).ToArray();
+        return new JObject { ["median"] = Percentile(sorted, .5), ["max"] = sorted.Last(), ["runs"] = new JArray(sorted) };
     }
 
     // The numbers of each run as statistics; anything else is a fact that must be the same in every run.

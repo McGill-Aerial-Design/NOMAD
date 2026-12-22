@@ -154,6 +154,8 @@ internal static partial class PluginPerformance
             stats["max"] + "  (n=" + stats["n"] + ")");
         void Gaps(string name, JToken ui) => Row(name, "p50 " + ui["gap_ms"]["p50"] + "  p95 " + ui["gap_ms"]["p95"] +
             "  p99 " + ui["gap_ms"]["p99"] + "  max " + ui["gap_ms"]["max"] + "  over 50 ms: " + ui["over_50_ms"]);
+        void Largest(string name, JToken merged) => Row(name, "largest gap: median " + merged["largest_gap_ms"]["median"] +
+            "  max " + merged["largest_gap_ms"]["max"] + "  over 50 ms: median " + merged["over_50_ms"]["median"]);
         void Size(string name, JToken bytes) =>
             Row(name, ((long)bytes / 1048576.0).ToString("F1", Invariant));
         var sections = report["sections"];
@@ -178,11 +180,12 @@ internal static partial class PluginPerformance
         if (Measured("ui_stalls"))
         {
             var stalls = sections["ui_stalls"];
-            Console.WriteLine("UI thread gaps (ms); the detector reported the injected " +
-                stalls["detector_check"]["injected_ms"] + " ms stall as " + stalls["detector_check"]["reported_ms"] + " ms");
-            foreach (var phase in ((JObject)stalls["phases"]).Properties()) { Gaps(phase.Name, phase.Value); }
-            Gaps("all pages and video", stalls["all_pages_and_video"]);
-            Row("video received / shown (FPS)", stalls["video"]["received_fps"] + " / " + stalls["video"]["shown_fps"]);
+            Console.WriteLine("UI thread gaps (ms) of " + stalls["runs"] + " runs; the detector reported the injected " +
+                InjectedMs + " ms stalls as " + string.Join(", ", stalls["detector_check"].Select(run => run["reported_ms"])));
+            foreach (var phase in ((JObject)stalls["phases"]).Properties()) { Largest(phase.Name, phase.Value); }
+            Largest("all pages and video", stalls["all_pages_and_video"]);
+            Row("video received / shown (FPS), each run", string.Join(", ",
+                stalls["video"].Select(run => run["received_fps"] + " / " + run["shown_fps"])));
         }
         if (Measured("soak"))
         {

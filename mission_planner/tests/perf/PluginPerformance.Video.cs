@@ -14,7 +14,8 @@ using NOMAD.MissionPlanner;
 
 internal static partial class PluginPerformance
 {
-    private const int InjectedMs = 200;
+    // The Video page shows about 21 of 30 frames each second on the reference laptop. A frozen picture shows none.
+    private const int InjectedMs = 200, MinimumShownFps = 15;
     private static readonly string[] Pages = { "Boundaries", "Links", "Simulation", "Video" };
 
     // The production media worker with GStreamer's test source in place of the camera: decoded 1920x1080 BGRA frames at
@@ -87,7 +88,7 @@ internal static partial class PluginPerformance
 
     // The parent samples this process and its worker from outside until it sends a line.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void RunSoak(JObject result) => RunScenario(3 * 3600, async (scenario, beat) =>
+    private static void RunSoak(JObject result) => RunScenario(MaxSoakMinutes * 60, async (scenario, beat) =>
     {
         beat.Phase("soak");
         var worker = (MediaWorkerHost.Worker)typeof(MediaWorkerHost).GetField("_current", Hidden).GetValue(null);
@@ -197,14 +198,27 @@ internal static partial class PluginPerformance
         internal async Task<JObject> VideoRate(Task until)
         {
             long shown = _shown, received = Interlocked.Read(ref SyntheticPipeline.Frames);
+            double lowest = double.MaxValue;
             var clock = Stopwatch.StartNew();
+            // In windows of 10 s, so that a long soak cannot hide a picture that freezes near its end.
+            while (!until.IsCompleted)
+            {
+                long before = _shown;
+                var window = Stopwatch.StartNew();
+                await Task.WhenAny(until, Task.Delay(10000));
+                if (window.Elapsed.TotalSeconds >= 5)
+                { lowest = Math.Min(lowest, (_shown - before) / window.Elapsed.TotalSeconds); }
+            }
             await until;
             double seconds = clock.Elapsed.TotalSeconds;
             double receivedRate = (Interlocked.Read(ref SyntheticPipeline.Frames) - received) / seconds;
             Check(receivedRate > 27, "The source gave only " + receivedRate.ToString("F1") + " of 30 FPS");
-            Check(_shown > shown, "The Video page stopped showing frames");
+            double shownRate = (_shown - shown) / seconds;
+            lowest = Math.Min(lowest, shownRate);
+            Check(lowest >= MinimumShownFps, "The Video page showed only " + lowest.ToString("F1", Invariant) +
+                " FPS for 10 s. The minimum is " + MinimumShownFps);
             return new JObject { ["seconds"] = Math.Round(seconds, 1), ["received_fps"] = Math.Round(receivedRate, 1),
-                ["shown_fps"] = Math.Round((_shown - shown) / seconds, 1) };
+                ["shown_fps"] = Math.Round(shownRate, 1), ["lowest_shown_fps"] = Math.Round(lowest, 1) };
         }
 
         internal async Task Close()
