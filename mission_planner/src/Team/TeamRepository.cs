@@ -95,7 +95,8 @@ namespace NOMAD.MissionPlanner
                     await RefreshAsync(token).ConfigureAwait(false);
                     var paths = change(Folder);
                     if (paths.Count == 0) { return false; }
-                    await GitAsync(QueryLimit, token, new[] { "add", "--sparse", "--" }.Concat(paths).ToArray()).ConfigureAwait(false);
+                    // A .gitignore of the team or of this computer must not stop these files.
+                    await GitAsync(QueryLimit, token, new[] { "add", "--force", "--sparse", "--" }.Concat(paths).ToArray()).ConfigureAwait(false);
                     var difference = await TeamGit.RunAsync(Folder, false, QueryLimit, token, "diff", "--cached", "--quiet").ConfigureAwait(false);
                     if (difference.Ok) { return false; }
                     if (difference.ExitCode != 1) { throw new IOException(Explain(difference)); }
@@ -132,7 +133,7 @@ namespace NOMAD.MissionPlanner
             if (!fetch.Ok && fetch.Error.Contains("couldn't find remote ref")) { Delete(Folder); }
             if (!fetch.Ok) { throw new IOException(Explain(fetch)); }
             await GitAsync(TransferLimit, token, "reset", "--quiet", "--hard", "FETCH_HEAD").ConfigureAwait(false);
-            await GitAsync(QueryLimit, token, "clean", "--quiet", "-ffd").ConfigureAwait(false);
+            await GitAsync(QueryLimit, token, "clean", "--quiet", "-ffdx").ConfigureAwait(false);
         }
 
         private async Task CloneAsync(string folder, CancellationToken token)
@@ -177,7 +178,10 @@ namespace NOMAD.MissionPlanner
             if (error.Contains("couldn't find remote ref")) { return "The main branch of the team repository changed. Try again."; }
             if (error.Contains("Please tell me who you are") || error.Contains("empty ident name"))
             { return "Git does not know your name. Set user.name and user.email in Git first."; }
-            var line = error.Split('\n').Select(text => text.Trim()).FirstOrDefault(text => text.StartsWith("fatal:") || text.StartsWith("error:"));
+            // The line of the server tells more than "failed to push some refs".
+            var lines = error.Split('\n').Select(text => text.Trim()).ToList();
+            var line = lines.FirstOrDefault(text => text.StartsWith("remote: error:")) ?? lines.FirstOrDefault(text => text.Contains("[remote rejected]")) ??
+                lines.FirstOrDefault(text => text.StartsWith("fatal:") || text.StartsWith("error:"));
             return "Git stopped: " + (line ?? "exit " + result.ExitCode);
         }
 

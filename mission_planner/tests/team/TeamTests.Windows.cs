@@ -86,6 +86,10 @@ internal static partial class TeamTests
             Until(() => save.IsEnabled && status.Text != "Saving…", "The save did not end");
             Check(status.Text.Contains("reason"), "A save without a reason was accepted: " + status.Text);
             reason.Text = "More latency"; withParameters.IsChecked = true;
+            form.BeforeSave = () => throw new InvalidOperationException("Disarm first");
+            Click(save); Until(() => status.Text == "Disarm first", "The save was not refused");
+            Check(save.IsEnabled && reason.Text == "More latency", "A save that was refused lost the text of the operator");
+            form.BeforeSave = () => { };
             Click(save); Click(replace);
             Check(!save.IsEnabled && !Field<Wpf.Button>(form, "_load").IsEnabled, "A button worked during the save");
             Until(() => status.Text != "Saving…" && save.IsEnabled, "The save did not end");
