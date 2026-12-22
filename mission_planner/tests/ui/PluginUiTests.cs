@@ -529,9 +529,10 @@ internal static partial class PluginUiTests
         {
             var checkbox = (System.Windows.Controls.CheckBox)typeof(GimbalJoystickWindow).GetField("_chkArrowKeys", Hidden).GetValue(window);
             checkbox.IsChecked = true;
-            Check(checkbox.IsChecked != true && !GimbalArrowKeyFilter.Enabled && !profiles.Selected.Config.GimbalArrowKeysEnabled &&
-                service.Notifications.Count == 1 && service.Notifications[0].Severity == NotificationSeverity.Warning,
-                "Failed keyboard-preference save escaped the UI, retained a false checkbox, or hid its warning.");
+            Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
+                service.Notifications.Count == 1 && service.Notifications[0].Severity == NotificationSeverity.Warning &&
+                service.Notifications[0].Message.StartsWith("Arrow keys changed. It is not saved: "),
+                "A failed save refused the arrow keys, or hid its warning.");
             Capture(window, directory, "gimbal-save-failure.png", window.Size);
             using var notifications = new NotificationPanel(service);
             Capture(notifications, directory, "gimbal-save-warning.png", new Size(450, 260));
@@ -539,14 +540,16 @@ internal static partial class PluginUiTests
             typeof(NOMADProfiles).GetField("_path", Hidden).SetValue(profiles, validPath);
             bool saving = true;
             filter.CanSave = () => !saving;
-            checkbox.IsChecked = true;
-            Check(checkbox.IsChecked != true && !GimbalArrowKeyFilter.Enabled && !profiles.Selected.Config.GimbalArrowKeysEnabled &&
+            checkbox.IsChecked = false;
+            Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
                 !File.Exists(validPath), "A concurrent save admitted a keyboard preference or changed its UI state.");
             saving = false;
-            checkbox.IsChecked = true;
-            Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled &&
-                NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.GimbalArrowKeysEnabled,
+            checkbox.IsChecked = false;
+            Check(checkbox.IsChecked == false && !GimbalArrowKeyFilter.Enabled &&
+                !NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.GimbalArrowKeysEnabled,
                 "Keyboard preference could not be retried after the other save completed.");
+            Check(!service.Notifications.Any(item => item.Message.StartsWith("Arrow keys changed.")),
+                "The warning stayed after the save.");
             Capture(window, directory, "gimbal-save-recovered.png", window.Size);
         }
         finally { window.Close(); OutputController.Shutdown(); NotificationService.Shared = previous; }

@@ -44,18 +44,9 @@ namespace NOMAD.MissionPlanner
             if (s_current.CanSave?.Invoke() == false)
             { throw new InvalidOperationException("Wait for the current profile save to finish, then try again."); }
 
-            bool previous = s_current._config.GimbalArrowKeysEnabled;
             s_current._config.GimbalArrowKeysEnabled = enabled;
-            try
-            {
-                s_current._profiles.Save();
-            }
-            catch
-            {
-                s_current._config.GimbalArrowKeysEnabled = previous;
-                throw;
-            }
             s_current._enabled = enabled;
+            s_current._profiles.SaveChoice("Gimbal arrow keys", "Arrow keys changed.");
             EnabledChanged?.Invoke(enabled);
         }
 

@@ -147,7 +147,8 @@ internal static partial class VideoLifetimeTests
         long generation = (long)generationField.GetValue(null);
         var first = new FakeVideoPipeline();
         var second = new FakeVideoPipeline();
-        var sources = new Queue<FakeVideoPipeline>(new[] { first, second });
+        var third = new FakeVideoPipeline();
+        var sources = new Queue<FakeVideoPipeline>(new[] { first, second, third });
         using var hud = new PictureBox();
         using var video = new HudVideoPlayer(hud, frame => hud.Image = frame, () => hud.Image, () => sources.Dequeue());
         SetField(plugin, "_hudVideo", video);
@@ -179,9 +180,9 @@ internal static partial class VideoLifetimeTests
         Check(!saveModel(config, "Alternate", "") &&
             config.SelectedVideoInput.DetectorModelProfilePath == modelPath && second.Starts == 1,
             "Failed model persistence changed the selected default or source");
-        Check(!(bool)select.Invoke(plugin, new object[] { config, "Synthetic" }) &&
-            config.SelectedVideoInputName == "Alternate" && second.Starts == 1,
-            "Failed profile persistence changed the active source/HUD.");
+        Check((bool)select.Invoke(plugin, new object[] { config, "Synthetic" }) &&
+            config.SelectedVideoInputName == "Synthetic", "Failed profile persistence refused a camera change.");
+        WaitUi(() => third.ReadEntered.IsSet, "HUD input after a failed save");
         Check(!(bool)select.Invoke(plugin, new object[] { TwoInputs(), "Synthetic" }), "A stale profile selected video.");
         SetField(plugin, "_savingSettings", true);
         Check(!saveModel(config, "Alternate", ""),

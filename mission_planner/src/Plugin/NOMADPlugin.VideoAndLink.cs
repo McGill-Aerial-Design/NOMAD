@@ -150,13 +150,8 @@ namespace NOMAD.MissionPlanner
             if (!IsActiveSession(_videoShutdown) || _savingSettings || !ReferenceEquals(config, _config) ||
                 !config.VideoInputs.Exists(input => string.Equals(input.Name, name, StringComparison.OrdinalIgnoreCase)))
             { return false; }
-            string previous = config.SelectedVideoInputName;
             config.SelectedVideoInputName = name;
-            if (!Guard.Try("Video input selection", _profiles.Save, (work, error) =>
-            {
-                config.SelectedVideoInputName = previous;
-                Guard.NotifyClick(work, error);
-            })) { return false; }
+            _profiles.SaveChoice("Video input selection", "Camera changed.");
             GimbalJoystickWindow.CloseSingleton();
             GimbalController.ApplyProfile(config);
             bool changed = Guard.Try("HUD video", () => _hudVideo?.UpdateInput(

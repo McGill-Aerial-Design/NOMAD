@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -35,7 +37,7 @@ namespace NOMAD.MissionPlanner
             Validate();
             // debt: this name is for one Windows session; revisit when two Windows users share one custom data folder; then
             // use a lock file
-            using (var writer = new Mutex(false, "Local\\NOMAD.AircraftProfiles"))
+            using (var writer = new Mutex(false, WriterName))
             {
                 if (!Take(writer))
                 {
@@ -47,10 +49,34 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        // One name for each file. A name cannot have the backslashes of a path.
+        private string WriterName
+        {
+            get
+            {
+                using (var hash = SHA256.Create())
+                {
+                    return "Local\\NOMAD.AircraftProfiles." + BitConverter.ToString(
+                        hash.ComputeHash(Encoding.UTF8.GetBytes(Path.GetFullPath(_path).ToUpperInvariant())));
+                }
+            }
+        }
+
+        // For a change of the camera or of the arrow keys. The choice works in this window in each case, also in flight. If
+        // the file cannot have it now, it goes into the file with the next save.
+        internal void SaveChoice(string work, string done)
+        {
+            bool saved = Guard.Try(work, Save, (name, error) => NotificationService.Shared?.ShowFailure(name,
+                done + " Not saved", done + " It is not saved: " + error.GetBaseException().Message));
+            if (saved) { NotificationService.Shared?.RemoveFailure(work); }
+        }
+
         // A click can save, so the wait is short.
+        private const int WaitMilliseconds = 500;
+
         private static bool Take(Mutex writer)
         {
-            try { return writer.WaitOne(500); }
+            try { return writer.WaitOne(WaitMilliseconds); }
             // The other window ended during its save. The file is complete, because a save replaces it in one step.
             catch (AbandonedMutexException) { return true; }
         }
@@ -60,6 +86,7 @@ namespace NOMAD.MissionPlanner
             var mine = Document();
             var result = this;
             var file = File.Exists(_path) ? ReadFile(_path).Document() : null;
+            bool missing = file == null && _stored.Content != null;
             bool changed = file != null && !JToken.DeepEquals(file, _stored.Content);
             if (changed)
             {
@@ -71,6 +98,13 @@ namespace NOMAD.MissionPlanner
             }
             NOMADConfig.WriteAtomically(_path, JsonConvert.SerializeObject(result, Formatting.Indented));
             _stored.Content = mine;
+            if (missing)
+            {
+                NotificationService.Shared?.ShowFailure("Aircraft profile file", "The aircraft profile file was missing",
+                    "NOMAD made it again from the profiles of this window. A later change of a different window is not in it. " +
+                    "Check the aircraft profiles after landing.");
+                Log.Warn("The aircraft profile file was missing. NOMAD made it again from the profiles of this window.");
+            }
             Tell(changed ? Differences(result.Document(), mine) : "");
         }
 
@@ -79,7 +113,7 @@ namespace NOMAD.MissionPlanner
         {
             if (differences == _stored.Told) { return; }
             _stored.Told = differences;
-            if (differences == "") { return; }
+            if (differences == "") { NotificationService.Shared?.RemoveFailure("Aircraft profiles"); return; }
             NotificationService.Shared?.ShowFailure("Aircraft profiles", "This window uses old aircraft settings",
                 OtherWindow + "Different: " + differences + ". Your change is saved. This window keeps its old values until " +
                 "you restart this Mission Planner. Do that after landing.");
@@ -93,7 +127,7 @@ namespace NOMAD.MissionPlanner
             Links,
             // A setting that has no effect on a different one.
             Single,
-            // What this window shows now. The last save is good.
+            // What this window shows now. The last save is good, and a choice never refuses a save.
             Choice,
         }
 
@@ -129,16 +163,18 @@ namespace NOMAD.MissionPlanner
         // Puts into "file" what is different between "before" and "mine".
         private static void Merge(JObject before, JObject mine, JObject file)
         {
+            var original = (JObject)file.DeepClone();
             // Each window can use a different aircraft. The file only has the one for the next start.
             if (!JToken.DeepEquals(before[nameof(SelectedId)], mine[nameof(SelectedId)]))
             { file[nameof(SelectedId)] = mine[nameof(SelectedId)]; }
             foreach (string id in Ids(before, mine))
             {
                 JToken old = Find(before, id), now = Find(mine, id), other = Find(file, id);
+                if (old != null && now != null && other != null)
+                { MergeAircraft(Config(old), Config(now), Config(other)); continue; }
                 // Not changed here, or both windows made the same change, for example removed the same aircraft.
-                if (JToken.DeepEquals(old, now) || JToken.DeepEquals(now, other)) { continue; }
-                if (old != null && now != null && other != null) { MergeAircraft(Config(old), Config(now), Config(other)); }
-                else if (JToken.DeepEquals(old, other))
+                if (SameSettings(old, now) || SameSettings(now, other)) { continue; }
+                if (SameSettings(old, other))
                 {
                     other?.Remove();
                     if (now != null) { ((JArray)file[nameof(Aircraft)]).Add(now.DeepClone()); }
@@ -148,6 +184,40 @@ namespace NOMAD.MissionPlanner
                     throw new IOException(OtherWindow + "One window removed \"" + Name(old ?? now) +
                         "\" and the other changed it. " + NotSaved);
                 }
+            }
+            KeepValidChoices(original, mine, file);
+        }
+
+        // Without the choices: the last camera of an aircraft is not a reason to keep it.
+        private static bool SameSettings(JToken one, JToken two)
+        {
+            if (one == null || two == null) { return one == two; }
+            JObject a = (JObject)Config(one).DeepClone(), b = (JObject)Config(two).DeepClone();
+            foreach (string field in a.Properties().Select(property => property.Name)
+                .Where(name => RuleOf(name).Key == Rule.Choice).ToList()) { a.Remove(field); b.Remove(field); }
+            return JToken.DeepEquals(a, b);
+        }
+
+        // One window can select what the other window removed or renamed. Then the next start uses the selection that the file
+        // had, or that of this window, or the first entry.
+        private static void KeepValidChoices(JObject original, JObject mine, JObject file)
+        {
+            string Valid(IReadOnlyCollection<string> entries, params string[] choices) => choices.FirstOrDefault(choice =>
+                entries.Contains(choice, StringComparer.OrdinalIgnoreCase)) ?? entries.FirstOrDefault() ?? "";
+            var ids = file[nameof(Aircraft)].Select(aircraft => (string)aircraft[nameof(AircraftProfile.Id)]).ToList();
+            file[nameof(SelectedId)] = Valid(ids, (string)file[nameof(SelectedId)], (string)original[nameof(SelectedId)],
+                (string)mine[nameof(SelectedId)]);
+            foreach (string id in ids)
+            {
+                string Camera(JObject profiles)
+                {
+                    var aircraft = Find(profiles, id);
+                    return aircraft == null ? null : (string)Config(aircraft)[nameof(NOMADConfig.SelectedVideoInputName)];
+                }
+                var config = Config(Find(file, id));
+                var cameras = config[nameof(NOMADConfig.VideoInputs)]
+                    .Select(input => (string)input[nameof(VideoInputProfile.Name)]).ToList();
+                config[nameof(NOMADConfig.SelectedVideoInputName)] = Valid(cameras, Camera(file), Camera(original), Camera(mine));
             }
         }
 

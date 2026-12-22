@@ -72,8 +72,12 @@ previous saved collection. If two Mission Planner windows are open, a save chang
 settings that you changed in that window. NOMAD tells you which settings the other window
 changed; restart this window after landing to use them. Payloads, control inputs, cameras and
 the gimbal settings of an aircraft belong together, and also all its link settings. If both
-windows changed one of these two groups, NOMAD refuses the second save. Each window keeps its
-own selected aircraft and camera. The next start uses the last saved selection. Keep profiles private: connection URLs can contain sensitive
+windows changed one of these two groups, or the same other setting, NOMAD refuses the second save.
+The selected aircraft, the selected camera and the gimbal arrow keys never refuse a save. Each window
+keeps its own, also when the file cannot be written: NOMAD then says that the choice is not saved.
+The next start uses the choice that was changed last. If the other window removed it, the next start
+uses a different aircraft or camera of the file.
+Keep profiles private: connection URLs can contain sensitive
 details and credentials. Review exports before sharing them.
 
 Each profile owns optional aircraft notes, gimbal mode/rate, calibrated payload

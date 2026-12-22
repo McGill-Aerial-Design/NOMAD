@@ -105,9 +105,14 @@ namespace NOMAD.MissionPlanner
                     throw new JsonSerializationException("Aircraft profile IDs must be unique valid IDs.");
                 }
                 if (profile.Config == null || string.IsNullOrWhiteSpace(profile.Name) ||
-                    profile.Name != profile.Name.Trim() || !names.Add(profile.Name))
+                    profile.Name != profile.Name.Trim())
                 {
-                    throw new JsonSerializationException("Profile names must be nonempty, trimmed and unique.");
+                    throw new JsonSerializationException("Profile names must be nonempty and trimmed.");
+                }
+                if (!names.Add(profile.Name))
+                {
+                    throw new JsonSerializationException("Two aircraft have the name \"" + profile.Name +
+                        "\". Give each aircraft a different name.");
                 }
                 CheckAircraft(profile.Name, profile.Config.Validate);
             }

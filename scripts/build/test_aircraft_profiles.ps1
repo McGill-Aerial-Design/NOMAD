@@ -226,17 +226,20 @@ function Invoke-AircraftProfileTests {
         try { $filterType.GetMethod('SetEnabled').Invoke($null, [object[]]@($false)) | Out-Null }
         catch { $rejected = $true }
         finally { $heldPrimary.Dispose() }
-        if (-not $rejected -or -not $filterType.GetProperty('Enabled').GetValue($null, $null) -or
+        if ($rejected -or $filterType.GetProperty('Enabled').GetValue($null, $null) -or
             -not (Load-Profiles).Selected.Config.GimbalArrowKeysEnabled) {
-            throw 'A failed keyboard-toggle save changed live or persisted aircraft settings.'
+            throw 'A failed save refused the change of the arrow keys, or changed the file.'
         }
+        $selectedAlpha.Save()
+        if ((Load-Profiles).Selected.Config.GimbalArrowKeysEnabled) { throw 'The next save did not write the arrow keys.' }
     } finally { $filter.Dispose() }
     # Each case starts from the same valid file, and one failure does not stop the next case.
     $failed = @()
     foreach ($case in @('Test-OldProfile', 'Test-UnknownFieldError', 'Test-SaveRules', 'Test-SecondWindow',
         'Test-OutputsBelongTogether', 'Test-LinksBelongTogether', 'Test-SingleSettingTwice', 'Test-SelectedAircraft',
-        'Test-SelectedCamera', 'Test-RemovedAircraft', 'Test-RemovedTwice', 'Test-FirstSaves', 'Test-BackupOnly', 'Test-BusyFile',
-        'Test-DamagedFileAtSave', 'Test-RefusedFileCause')) {
+        'Test-SelectedCamera', 'Test-ChoiceWithoutTarget', 'Test-RemovedAircraft', 'Test-RemovedTwice', 'Test-ThreeWindows',
+        'Test-SameName', 'Test-NoticeEnds', 'Test-FirstSaves', 'Test-BackupOnly', 'Test-MissingFile', 'Test-BusyFile',
+        'Test-AbandonedSave', 'Test-DamagedFileAtSave', 'Test-RefusedFileCause')) {
         [IO.File]::WriteAllText($primary, $validPrimary)
         try { & $case } catch { $failed += $case + ': ' + $_.Exception.Message }
     }
@@ -470,13 +473,87 @@ function Test-RemovedAircraft {
     Assert-SaveRefused $second @('One window removed "Profile Beta" and the other changed it.')
 }
 
+# The first window also corrects a payload of the other aircraft, and that must stay.
 function Test-RemovedTwice {
     $first = Load-Profiles; $second = Load-Profiles
+    Set-Channel $first 3
     foreach ($window in @($first, $second)) { $window.SelectedId = $added.Id; $window.RemoveSelected() }
     $first.Save()
     $message = Get-SaveError $second
     if ($message -ne '') { throw ('The same removal in two windows was refused: ' + $message) }
-    if ((Load-Profiles).Aircraft.Count -ne 1) { throw 'The removed aircraft is in the file.' }
+    $file = Load-Profiles
+    if ($file.Aircraft.Count -ne 1 -or $file.Selected.Config.ActuatorDefinitions[0]['channel'].ToObject([int]) -ne 3) {
+        throw 'The removed aircraft is in the file, or the correction of the other aircraft is lost.'
+    }
+}
+
+# A selection of what the other window removed. It must not refuse the save, and the next start needs a valid selection.
+function Test-ChoiceWithoutTarget {
+    # The second window selects the aircraft that the first window removes.
+    $first = Load-Profiles; $second = Load-Profiles
+    $first.SelectedId = $added.Id; $first.RemoveSelected(); $first.Save()
+    $second.SelectedId = $added.Id; $second.Save()
+    $file = Load-Profiles
+    if ($file.Aircraft.Count -ne 1 -or $file.Selected.Name -ne 'Profile Alpha') { throw 'A removed aircraft is selected.' }
+    # The same, but the removal comes last.
+    [IO.File]::WriteAllText($primary, $validPrimary)
+    $first = Load-Profiles; $second = Load-Profiles
+    $second.SelectedId = $added.Id; $second.Save()
+    $first.SelectedId = $added.Id; $first.RemoveSelected(); $first.Save()
+    if ((Load-Profiles).Selected.Name -ne 'Profile Alpha') { throw 'The selection of a removed aircraft stayed.' }
+    # Only a choice of the removed aircraft changed. It does not bring the aircraft back, in either order.
+    foreach ($removeFirst in @($true, $false)) {
+        [IO.File]::WriteAllText($primary, $validPrimary)
+        $first = Load-Profiles; $second = Load-Profiles
+        $first.SelectedId = $added.Id; $first.RemoveSelected()
+        $second.Aircraft[1].Config.GimbalArrowKeysEnabled = -not $second.Aircraft[1].Config.GimbalArrowKeysEnabled
+        if ($removeFirst) { $first.Save(); $second.Save() } else { $second.Save(); $first.Save() }
+        if ((Load-Profiles).Aircraft.Count -ne 1) { throw 'A choice kept a removed aircraft.' }
+    }
+    # One window selects camera B, the other one removes it.
+    [IO.File]::WriteAllText($primary, $validPrimary)
+    $cameras = '{"VideoInputs":[{"Name":"A","Url":"rtsp://a.invalid/live"},{"Name":"B","Url":"rtsp://b.invalid/live"}],"SelectedVideoInputName":"A"}'
+    $profiles = Load-Profiles
+    $profiles.Selected.Config.VideoInputs = (Load-Config $cameras).VideoInputs
+    $profiles.Selected.Config.SelectedVideoInputName = 'A'; $profiles.Save()
+    $first = Load-Profiles; $second = Load-Profiles
+    $first.Selected.Config.SelectedVideoInputName = 'B'; $first.Save()
+    $second.Selected.Config.VideoInputs.RemoveAt(1); $second.Save()
+    $file = (Load-Profiles).Selected.Config
+    if ($file.VideoInputs.Count -ne 1 -or $file.SelectedVideoInputName -ne 'A') { throw 'A removed camera is selected or came back.' }
+}
+
+function Test-ThreeWindows {
+    $first = Load-Profiles; $second = Load-Profiles; $third = Load-Profiles
+    Set-Channel $first 3; $first.Save()
+    Set-Channel $second 4; Assert-SaveRefused $second @('payload outputs')
+    $third.Selected.Config.GimbalMountMode = 1; Assert-SaveRefused $third @('payload outputs', 'gimbal control')
+    # A refused window stays refused. A second click must not get through.
+    Assert-SaveRefused $second @('payload outputs')
+}
+
+function Test-SameName {
+    $first = Load-Profiles; $second = Load-Profiles
+    foreach ($window in @($first, $second)) {
+        $selected = $window.SelectedId
+        $window.Add((Load-Config '{"AircraftName":"Profile Gamma"}')) | Out-Null; $window.SelectedId = $selected
+    }
+    $first.Save()
+    Assert-SaveRefused $second @('Two aircraft have the name "Profile Gamma"', 'Nothing was saved')
+}
+
+# The warning about old values goes away when the windows have the same values again.
+function Test-NoticeEnds {
+    Invoke-WithNotifications {
+        $first = Load-Profiles; $second = Load-Profiles
+        $channel = $first.Selected.Config.ActuatorDefinitions[0]['channel'].ToObject([int])
+        Set-Channel $first 3; $first.Save()
+        $second.Selected.Config.GimbalArrowKeysEnabled = $true; $second.Save()
+        if ((Get-OldValuesNotice) -eq '') { throw 'The fixture gave no warning.' }
+        Set-Channel $first $channel; $first.Save()
+        $second.Selected.Config.GimbalArrowKeysEnabled = $false; $second.Save()
+        if ((Get-OldValuesNotice) -ne '') { throw ('The warning stayed: ' + (Get-OldValuesNotice)) }
+    }
 }
 
 # Two windows start before there is a file. Each made its own first aircraft.
@@ -509,21 +586,55 @@ function Test-BackupOnly {
     } finally { [IO.File]::WriteAllText($backup, $keptBackup) }
 }
 
+# Somebody removed the file while the window is open. Only this window has the profiles now, and the operator must know it.
+function Test-MissingFile {
+    Invoke-WithNotifications {
+        $profiles = Load-Profiles
+        [IO.File]::Delete($primary)
+        $profiles.Selected.Config.ReceiverType = 'After'; $profiles.Save()
+        if ((Load-Profiles).Selected.Config.ReceiverType -ne 'After') { throw 'The save did not make the file again.' }
+        $titles = [string]($service.Notifications | ForEach-Object { $_.Title })
+        if ($titles -ne 'The aircraft profile file was missing') { throw ('The operator does not know it: ' + $titles) }
+    }
+}
+
+# The name is for the file of this test, so a running Mission Planner does not disturb it.
+function Get-WriterName($Profiles) {
+    return [string]$profilesType.GetProperty('WriterName', [Reflection.BindingFlags]'Instance,NonPublic').GetValue($Profiles, $null)
+}
+
+# The other window ended in the middle of its save.
+function Test-AbandonedSave {
+    $profiles = Load-Profiles
+    $name = Get-WriterName $profiles
+    # Without this handle, Windows deletes the name with the thread that has it.
+    $kept = [Threading.Mutex]::new($false, $name)
+    try {
+        $holder = [PowerShell]::Create()
+        [void]$holder.AddScript('param($name) $mutex = [Threading.Mutex]::new($false, $name); $mutex.WaitOne(0)').AddArgument($name)
+        $taken = $holder.Invoke()
+        $holder.Runspace.Dispose(); $holder.Dispose()
+        if (-not $taken[0]) { throw 'The fixture did not take the file.' }
+        $profiles.Selected.Config.ReceiverType = 'After'; $profiles.Save()
+    } finally { $kept.Dispose() }
+    if ((Load-Profiles).Selected.Config.ReceiverType -ne 'After') { throw 'A window that ended keeps the file.' }
+}
+
 # The other window stops in the middle of its save. The wait must not stop the window of the operator for seconds.
 function Test-BusyFile {
     $profiles = Load-Profiles
+    $wait = $profilesType.GetField('WaitMilliseconds', [Reflection.BindingFlags]'Static,NonPublic')
+    if ($null -eq $wait -or $wait.GetRawConstantValue() -gt 500) { throw 'A save can stop the window of the operator too long.' }
     $holder = [PowerShell]::Create()
     $taken = [Threading.ManualResetEvent]::new($false); $done = [Threading.ManualResetEvent]::new($false)
-    [void]$holder.AddScript({ param($taken, $done)
-        $mutex = [Threading.Mutex]::new($false, 'Local\NOMAD.AircraftProfiles')
+    [void]$holder.AddScript({ param($taken, $done, $name)
+        $mutex = [Threading.Mutex]::new($false, $name)
         [void]$mutex.WaitOne(); [void]$taken.Set(); [void]$done.WaitOne(60000); $mutex.ReleaseMutex(); $mutex.Dispose()
-    }).AddArgument($taken).AddArgument($done)
+    }).AddArgument($taken).AddArgument($done).AddArgument((Get-WriterName $profiles))
     $running = $holder.BeginInvoke()
     try {
         if (-not $taken.WaitOne(30000)) { throw 'The fixture did not hold the file.' }
-        $clock = [Diagnostics.Stopwatch]::StartNew()
         Assert-SaveRefused $profiles @('saves the profiles now', 'Try again')
-        if ($clock.ElapsedMilliseconds -gt 3000) { throw ('The save waited ' + $clock.ElapsedMilliseconds + ' ms.') }
     } finally { [void]$done.Set(); [void]$holder.EndInvoke($running); $holder.Dispose() }
     $profiles.Save()
 }

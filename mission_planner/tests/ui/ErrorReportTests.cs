@@ -77,6 +77,7 @@ internal static partial class PluginUiTests
         Case("HUD video failure", HudVideoFailure);
         Case("no HUD video input", NoHudVideoInput);
         Case("video selection failure", VideoSelectionFailure);
+        Case("camera change with two windows", CameraChangeWithTwoWindows);
         Case("link sequences", LinkSequences);
         Case("link toasts", LinkToasts);
         Case("link rows", LinkRows);
@@ -868,15 +869,59 @@ internal static partial class PluginUiTests
             Check(Shows(service, "HUD video failed", "HUD cause"), "A HUD that keeps the old camera gave no notification.");
             Check(HiddenField(plugin, "_hudVideo") == null, "The HUD video of the old camera did not stop.");
             SetHidden(profiles, "_path", Path.Combine(log, "profiles.json")); // The log is a file, not a folder.
-            Check(!(bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Front") && config.SelectedVideoInputName == "Down",
-                "A selection that was not saved is active.");
-            Check(Shows(service, "Video input selection failed"), "A selection that was not saved gave no cause.");
-            var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Down",
+            Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Front") && config.SelectedVideoInputName == "Front",
+                "A camera did not change, because the file cannot have it.");
+            Check(Shows(service, "Camera changed. Not saved", "It is not saved: Configuration was not saved. ") &&
+                !service.Notifications.Any(item => item.Message.Contains(Path.GetDirectoryName(log))),
+                "A selection that was not saved gave no cause, or gave a path.");
+            var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
                 (Action<VideoInputProfile>)(input => input.CameraDelayEstimateMs = 50));
             Pump(() => change.IsCompleted);
             Check(change.IsCompleted && !change.Result && Shows(service, "Video input change failed"),
                 "A camera setting that was not saved gave no cause.");
             Check(!(bool)HiddenField(plugin, "_savingSettings"), "A failed save blocks the settings.");
+        }
+        finally { GimbalController.ApplyProfile(new NOMADConfig()); }
+    }
+
+    // The other window renames, removes or damages what this window selects. The camera must change in this window each time.
+    private static void CameraChangeWithTwoWindows(NotificationService service, string log)
+    {
+        string path = log + ".windows.json";
+        NOMADProfiles Window() => NOMADProfiles.LoadFromPaths(path, path + ".bak");
+        VideoInputProfile Camera(string name) => new VideoInputProfile { Name = name, Url = "rtsp://" + name + ".invalid/live" };
+        var start = new NOMADProfiles(new NOMADConfig { AircraftName = "Kept", SelectedVideoInputName = "A",
+            VideoInputs = new List<VideoInputProfile> { Camera("A"), Camera("B") } });
+        start.Add(new NOMADConfig { AircraftName = "Removed", SelectedVideoInputName = "A",
+            VideoInputs = new List<VideoInputProfile> { Camera("A"), Camera("B") } });
+        SetHidden(start, "_path", path);
+        start.Save();
+        using var session = new CancellationTokenSource();
+        var profiles = Window();
+        var plugin = new NOMADPlugin();
+        SetHidden(plugin, "_videoShutdown", session); SetHidden(plugin, "_profiles", profiles);
+        SetHidden(plugin, "_config", profiles.Selected.Config);
+        var config = profiles.Selected.Config;
+        void Select(string name, bool saved, string step)
+        {
+            Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, name) && config.SelectedVideoInputName == name,
+                step + ": the camera did not change.");
+            Check(Shows(service, "Camera changed. Not saved") != saved, step + (saved ? ": the save failed." : ": no notice."));
+        }
+        try
+        {
+            var other = Window();
+            other.Selected.Config.VideoInputs[0].Name = "Renamed"; other.Selected.Config.SelectedVideoInputName = "Renamed";
+            other.Save();
+            Select("B", true, "after a new name of camera A"); Select("A", true, "back to the old name of camera A");
+            Check(Window().Selected.Config.SelectedVideoInputName == "B", "The file has no valid camera for the next start.");
+            other = Window(); other.RemoveSelected(); other.Save();
+            Select("B", true, "after the removal of the aircraft");
+            Check(Window().Aircraft.Count == 1 && Window().Selected.Name == "Kept", "A camera change brought the aircraft back.");
+            File.WriteAllText(path, "{");
+            Select("A", false, "with a damaged file");
+            File.WriteAllText(path, File.ReadAllText(path + ".bak"));
+            Select("B", true, "after the repair of the file");
         }
         finally { GimbalController.ApplyProfile(new NOMADConfig()); }
     }

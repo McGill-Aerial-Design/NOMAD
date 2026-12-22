@@ -106,7 +106,7 @@ namespace NOMAD.MissionPlanner
             { return; }
             if (_selectInput?.Invoke(_config, name) != true)
             {
-                const string error = "Video input was not changed or saved. Review the active profile and try again.";
+                const string error = "The camera was not changed. Close Settings or wait for the save to end, then try again.";
                 _selector.ToolTip = error;
                 ShowSelectionError(error);
             }
