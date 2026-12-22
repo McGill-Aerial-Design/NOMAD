@@ -89,7 +89,7 @@ internal static partial class VideoLifetimeTests
             SetField(follow, "_command", null);
             var goal = GoToGoal(25, 2);
             SetField(goTo, "_goalLatitude", goal.Latitude); SetField(goTo, "_goalLongitude", goal.Longitude);
-            SetField(goTo, "<Status>k__BackingField", "GO TO: yawing to course, 40° to turn, 25 m");
+            SetField(goTo, "_status", "GO TO: yawing to course, 40° to turn, 25 m");
             SetField(goTo, "_command", command);
             FirstUse("fly to here badge and goal", scene.Refresh, Paint);
             SetField(goTo, "_command", null);
