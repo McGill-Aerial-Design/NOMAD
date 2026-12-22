@@ -56,7 +56,7 @@ jobs:
   repeat:
     needs: build
     runs-on: windows-latest
-    timeout-minutes: 35  # A normal repeat needs about 15.
+    timeout-minutes: 35  # A normal repeat needs 13 to 23.
     strategy:
       fail-fast: false
       matrix:
