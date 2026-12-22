@@ -141,7 +141,10 @@ internal static partial class VideoLifetimeTests
                 while (!_stopping)
                 {
                     Stream();
-                    if (!Connection.giveComport && _serial.BytesToRead > 0) { Connection.readPacket(); }
+                    // Not readPacket(): it waits for a free thread of the pool. With all of them busy, .NET adds one
+                    // each 0.5 s, which stopped this link, and before it the UI thread, on computers with few cores.
+                    if (!Connection.giveComport && _serial.BytesToRead > 0)
+                    { Connection.readPacketAsync().GetAwaiter().GetResult(); }
                     else { Thread.Sleep(1); }
                 }
             }

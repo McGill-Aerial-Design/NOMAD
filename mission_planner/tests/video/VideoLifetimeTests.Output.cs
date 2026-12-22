@@ -6,9 +6,9 @@ using System.Threading;
 internal static partial class VideoLifetimeTests
 {
     // Mission Planner's packet reader prints its link statistics each second in small unbuffered writes. In Mission
-    // Planner that reader has its own thread; here the test's UI thread reads the packets, so a slow console (0.1 s to
-    // 7 s measured with the output in a file) also stopped the video, the telemetry and the aircraft. Writes only
-    // append to a queue, and one background thread prints it.
+    // Planner a slow console only delays that reader. Here it also stops the synthetic aircraft (up to 37 s measured on
+    // a busy disk), and tracking then stops, as it must. Writes only append to a queue, and one background thread
+    // prints it.
     private sealed class QueuedOutput : TextWriter
     {
         private readonly TextWriter _console;
