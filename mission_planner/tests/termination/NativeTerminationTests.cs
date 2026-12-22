@@ -566,8 +566,8 @@ internal static class NativeTerminationTests
                 peer.SendHeartbeat(0, false); peer.Pump(100);
                 widgetType.GetMethod("RefreshStatus", HiddenInstance).Invoke(widget, null);
                 var status = (System.Windows.Controls.TextBlock)widgetType.GetField("_status", HiddenInstance).GetValue(widget);
-                Require(status.Text.Contains("Supported") && status.Text.Contains("disarmed"),
-                    "Verified disarmed support still looked unavailable in the Dashboard widget");
+                Require(status.Text == "Supported · only while armed",
+                    "Verified disarmed support still looked unavailable in the Dashboard widget: " + status.Text);
             }
         }
         Console.WriteLine("PASS Dashboard cached support only; unknown/unsupported/disarmed/stale, release/focus/target/session gates");
