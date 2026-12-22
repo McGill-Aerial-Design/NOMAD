@@ -606,8 +606,7 @@ function Get-WriterName($Profiles) {
 }
 
 # Has the file from the return of this function until Dispose. Without a release, the thread ends like a window that ended.
-# Not a second PowerShell runspace: the assembly resolver of these checks is a script block. On a thread without a runspace
-# it calls itself without an end, and the process stops with a stack overflow.
+# A thread owns a mutex, so this is a real thread. It needs no second PowerShell runspace.
 function New-WriterHolder([string]$Name, [bool]$Release) {
     if (-not ('NomadWriterHolder' -as [type])) {
         Add-Type @'
