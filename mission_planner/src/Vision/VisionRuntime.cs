@@ -46,50 +46,69 @@ namespace NOMAD.MissionPlanner
         // The plugin logs it. Without a hold, vision still works from the files that are in the folder.
         internal static volatile string HoldWarning;
 
+        // Each folder that refused the hold, with its Windows error.
+        private static readonly Dictionary<string, int> NotHeld = new Dictionary<string, int>();
+
         // Holds the folder before its first file, so that no other version removes it between two files or later.
-        private static string CacheFolder(string name)
+        private static string CacheFolder(string name, FileTries tries)
         {
             string path = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory), "vision", name);
-            EnsureDirectory(path);
+            EnsureDirectory(path, tries);
             if (Holds.ContainsKey(name)) { return path; }
-            FileStep(name, () =>
+            tries.Run(name, () =>
             {
                 // The cleanup of another version can remove the folder just before the hold.
                 Directory.CreateDirectory(path);
                 var hold = MediaWorkerFolders.Hold(path, out var failure);
                 if (hold != null) { Holds[name] = hold; return; }
                 if (!Directory.Exists(path)) { throw failure; }
-                HoldWarning = "Vision folder " + name + " is not held (Windows error " + (failure.HResult & 0xFFFF) +
-                    "). Another NOMAD version can remove it.";
+                NotHeld[name] = failure.HResult & 0xFFFF;
+                HoldWarning = "Another NOMAD version can remove these vision folders, because they are not held: " +
+                    string.Join(", ", NotHeld.Select(folder => folder.Key + " (Windows error " + folder.Value + ")"));
             });
             return path;
         }
 
-        // Tries a file step for 2 s: the cleanup of another version or an antivirus can have a file open for a moment.
-        // The worker has no log and sends only the text of the innermost error, so this error has no inner one.
-        private static void FileStep(string name, Action step)
+        // The file steps of one load. The cleanup of another version or an antivirus can have a file open for a moment, so
+        // a step tries again. All steps together wait 2 s, because a first selection has 5 s for its load. A cancel ends
+        // the wait: the worker stops when a cancel takes more than 2 s.
+        internal sealed class FileTries
         {
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (true)
+            private readonly System.Diagnostics.Stopwatch _blocked = new System.Diagnostics.Stopwatch();
+            internal CancellationToken Token { get; }
+            internal FileTries(CancellationToken token) { Token = token; }
+
+            // The worker has no log and sends only the text of the innermost error, so this error has no inner one.
+            internal void Run(string name, Action step)
             {
-                try { step(); return; }
-                catch (Exception error) when (MediaWorkerFolders.IsFileError(error))
+                try
                 {
-                    if (clock.ElapsedMilliseconds > 2000)
-                    { throw new InvalidOperationException(MediaWire.VisionFileNotWritten(name, error)); }
+                    while (true)
+                    {
+                        Token.ThrowIfCancellationRequested();
+                        try { step(); return; }
+                        catch (Exception error) when (MediaWorkerFolders.IsFileError(error))
+                        {
+                            _blocked.Start();
+                            if (_blocked.ElapsedMilliseconds > 2000)
+                            { throw new InvalidOperationException(MediaWire.VisionFileNotWritten(name, error)); }
+                        }
+                        Token.WaitHandle.WaitOne(100);
+                    }
                 }
-                Thread.Sleep(100);
+                finally { _blocked.Stop(); }
             }
         }
 
         internal static string EnsureCpuTemplateModel(CancellationToken token)
         {
-            EnsureLoaded(token);
+            var tries = new FileTries(token);
+            EnsureLoaded(tries);
             lock (Gate)
             {
-                string cache = CacheFolder(CpuTemplateFolder);
-                Extract(cache, "ViTTrack-LICENSE.txt", "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", token);
-                return Extract(cache, "vittrack.onnx", "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d", token);
+                string cache = CacheFolder(CpuTemplateFolder, tries);
+                Extract(cache, "ViTTrack-LICENSE.txt", "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", tries);
+                return Extract(cache, "vittrack.onnx", "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d", tries);
             }
         }
 
@@ -105,37 +124,40 @@ namespace NOMAD.MissionPlanner
         private static string EnsureModel(string folder, string notice, string noticeHash, string model,
             string modelHash, CancellationToken token)
         {
-            EnsureLoaded(token);
+            var tries = new FileTries(token);
+            EnsureLoaded(tries);
             lock (Gate)
             {
-                string cache = CacheFolder(folder);
-                Extract(cache, notice, noticeHash, token);
-                return Extract(cache, model, modelHash, token);
+                string cache = CacheFolder(folder, tries);
+                Extract(cache, notice, noticeHash, tries);
+                return Extract(cache, model, modelHash, tries);
             }
         }
 
         static VisionRuntime() { AppDomain.CurrentDomain.AssemblyResolve += ResolveManaged; }
 
-        internal static void EnsureLoaded(CancellationToken token)
+        internal static void EnsureLoaded(CancellationToken token) => EnsureLoaded(new FileTries(token));
+
+        private static void EnsureLoaded(FileTries tries)
         {
             lock (Gate)
             {
-                token.ThrowIfCancellationRequested();
+                tries.Token.ThrowIfCancellationRequested();
                 if (_managed != null && _native != IntPtr.Zero) { return; }
                 if (Environment.OSVersion.Platform != PlatformID.Win32NT || !Environment.Is64BitProcess)
                 { throw new PlatformNotSupportedException("Vision requires Windows x64."); }
-                string cache = CacheFolder(RuntimeFolder);
-                string managed = Extract(cache, "Microsoft.ML.OnnxRuntime.dll", ManagedHash, token);
-                string native = Extract(cache, "onnxruntime.dll", NativeHash, token);
-                string providers = Extract(cache, "onnxruntime_providers_shared.dll", ProvidersHash, token);
-                BuiltinModelPath = Extract(cache, "yolox_nano.onnx", VisionModelProfile.BuiltinHash, token);
+                string cache = CacheFolder(RuntimeFolder, tries);
+                string managed = Extract(cache, "Microsoft.ML.OnnxRuntime.dll", ManagedHash, tries);
+                string native = Extract(cache, "onnxruntime.dll", NativeHash, tries);
+                string providers = Extract(cache, "onnxruntime_providers_shared.dll", ProvidersHash, tries);
+                BuiltinModelPath = Extract(cache, "yolox_nano.onnx", VisionModelProfile.BuiltinHash, tries);
                 Extract(cache, "ONNX-RUNTIME-LICENSE.txt",
-                    "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674", token);
+                    "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674", tries);
                 Extract(cache, "ONNX-RUNTIME-NOTICES.txt",
-                    "fb0af774b4d7cffc5b9d046f2aaeade2f37df2f80abf8033c95dfffcc77a8866", token);
+                    "fb0af774b4d7cffc5b9d046f2aaeade2f37df2f80abf8033c95dfffcc77a8866", tries);
                 Extract(cache, "YOLOX-LICENSE.txt",
-                    "577c03d505ec80f667ebf96ebd0cc4f6825c817ca1088ee348c48aaabd51bd92", token);
-                IntPtr context = CRuntimeContext(cache);
+                    "577c03d505ec80f667ebf96ebd0cc4f6825c817ca1088ee348c48aaabd51bd92", tries);
+                IntPtr context = CRuntimeContext(cache, tries);
                 if (!ActivateActCtx(context, out IntPtr cookie))
                 { throw new InvalidOperationException("Vision runtime context could not activate."); }
                 try
@@ -157,17 +179,18 @@ namespace NOMAD.MissionPlanner
         // the operating system's copy. Only the GPU tracker calls this; a conflict cannot disable the CPU detector.
         internal static void EnsureDirectMlLoaded(CancellationToken token)
         {
-            EnsureLoaded(token);
+            var tries = new FileTries(token);
+            EnsureLoaded(tries);
             lock (Gate)
             {
                 token.ThrowIfCancellationRequested();
                 if (_directMl != IntPtr.Zero) { return; }
-                string cache = CacheFolder(DirectMlFolder);
-                string native = Extract(cache, "DirectML.dll", DirectMlHash, token);
+                string cache = CacheFolder(DirectMlFolder, tries);
+                string native = Extract(cache, "DirectML.dll", DirectMlHash, tries);
                 Extract(cache, "DirectML-LICENSE.txt",
-                    "a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d", token);
+                    "a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d", tries);
                 Extract(cache, "DirectML-NOTICES.txt",
-                    "2c95795c13ff48a58b6ed916f37901c23d964b5d9d601af422f17ad2172e7950", token);
+                    "2c95795c13ff48a58b6ed916f37901c23d964b5d9d601af422f17ad2172e7950", tries);
                 _directMl = LoadNative(native, "DirectML.dll", DirectMlHash);
             }
         }
@@ -175,12 +198,13 @@ namespace NOMAD.MissionPlanner
         // Extracts the embedded, tested EfficientTAM export (and its licence) to the hash-checked vision cache.
         internal static string EnsureTrackerModel(CancellationToken token)
         {
+            var tries = new FileTries(token);
             lock (Gate)
             {
-                string cache = CacheFolder(TrackerFolder);
-                foreach (var file in EfficientTamCore.Hashes) { Extract(cache, file.Key, file.Value, token); }
+                string cache = CacheFolder(TrackerFolder, tries);
+                foreach (var file in EfficientTamCore.Hashes) { Extract(cache, file.Key, file.Value, tries); }
                 Extract(cache, "EfficientTAM-LICENSE.txt",
-                    "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4", token);
+                    "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4", tries);
                 return cache;
             }
         }
@@ -188,19 +212,20 @@ namespace NOMAD.MissionPlanner
         internal static void EnsureOpenCvLoaded(CancellationToken token)
         {
             const string managedHash = "7e591871b2eaaa045c22b7d720bde3adceab2e19d64047135ad39ade03f8c045";
+            var tries = new FileTries(token);
             lock (Gate)
             {
                 token.ThrowIfCancellationRequested();
                 if (_openCvManaged != null && _openCvNative != IntPtr.Zero) { return; }
                 if (Environment.OSVersion.Platform != PlatformID.Win32NT || !Environment.Is64BitProcess)
                 { throw new PlatformNotSupportedException("Visual tracking requires Windows x64."); }
-                string cache = CacheFolder(OpenCvFolder);
-                string managed = Extract(cache, "OpenCvSharp.dll", managedHash, token);
-                string native = Extract(cache, "OpenCvSharpExtern.dll", OpenCvNativeHash, token);
+                string cache = CacheFolder(OpenCvFolder, tries);
+                string managed = Extract(cache, "OpenCvSharp.dll", managedHash, tries);
+                string native = Extract(cache, "OpenCvSharpExtern.dll", OpenCvNativeHash, tries);
                 Extract(cache, "OpenCvSharp-NOTICES.txt",
-                    "d4285e08e9c5102812e64cac179f30549eec7436c5816e0c085330c205906a53", token);
+                    "d4285e08e9c5102812e64cac179f30549eec7436c5816e0c085330c205906a53", tries);
                 Extract(cache, "OPENCV-IPP-EULA.rtf",
-                    "37f11c79f36fb5e1b00aca31c1234a7435c2929d83e181ee802a349ca8571749", token);
+                    "37f11c79f36fb5e1b00aca31c1234a7435c2929d83e181ee802a349ca8571749", tries);
                 _openCvNative = LoadNative(native, "OpenCvSharpExtern.dll", OpenCvNativeHash);
                 var existing = AppDomain.CurrentDomain.GetAssemblies()
                     .FirstOrDefault(assembly => assembly.GetName().Name == "OpenCvSharp");
@@ -223,10 +248,10 @@ namespace NOMAD.MissionPlanner
         // name, so ONNX Runtime (built with toolset 14.44) failed with error 1114. ORT therefore loads inside this
         // activation context, which redirects its C++ runtime to a private copy of the installed runtime. GDAL keeps
         // its own; ORT's C API shares no C++ runtime objects with either side.
-        private static IntPtr CRuntimeContext(string cache)
+        private static IntPtr CRuntimeContext(string cache, FileTries tries)
         {
             string assembly = Path.Combine(cache, "NOMAD.VisionCrt");
-            EnsureDirectory(assembly);
+            EnsureDirectory(assembly, tries);
             string system = Environment.GetFolderPath(Environment.SpecialFolder.System);
             foreach (string name in CRuntime)
             {
@@ -238,27 +263,18 @@ namespace NOMAD.MissionPlanner
                         "Redistributable (x64) 14.44 or later. Install the latest version from Microsoft.");
                 }
                 GuardReparse(target);
-                if (!File.Exists(target) || new FileInfo(target).Length != new FileInfo(source).Length ||
-                    System.Diagnostics.FileVersionInfo.GetVersionInfo(target).FileVersion != version.FileVersion)
-                {
-                    FileStep(name, () =>
-                    {
-                        string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                        try { File.Copy(source, temporary); File.Copy(temporary, target, true); }
-                        finally { if (File.Exists(temporary)) { File.Delete(temporary); } }
-                    });
-                }
+                CopyRuntimeFile(source, target, tries);
             }
             const string head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
                 "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">";
             const string identity = "<assemblyIdentity type=\"win32\" name=\"NOMAD.VisionCrt\" version=\"1.0.0.0\" " +
                 "processorArchitecture=\"amd64\"/>";
             WriteText(Path.Combine(assembly, "NOMAD.VisionCrt.manifest"), head + identity +
-                string.Concat(CRuntime.Select(name => "<file name=\"" + name + "\"/>")) + "</assembly>");
+                string.Concat(CRuntime.Select(name => "<file name=\"" + name + "\"/>")) + "</assembly>", tries);
             string root = Path.Combine(cache, "vision.manifest");
             WriteText(root, head + "<assemblyIdentity type=\"win32\" name=\"NOMAD.Vision\" version=\"1.0.0.0\" " +
                 "processorArchitecture=\"amd64\"/><dependency><dependentAssembly>" + identity +
-                "</dependentAssembly></dependency></assembly>");
+                "</dependentAssembly></dependency></assembly>", tries);
             var request = new ActivationContextRequest
             {
                 Size = Marshal.SizeOf(typeof(ActivationContextRequest)), Flags = 0x4, // ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID
@@ -273,10 +289,24 @@ namespace NOMAD.MissionPlanner
             return context; // Kept for the process, like the native runtime it served.
         }
 
-        private static void WriteText(string path, string text)
+        internal static void CopyRuntimeFile(string source, string target, FileTries tries)
+        {
+            tries.Run(Path.GetFileName(target), () =>
+            {
+                // In the step: a second Mission Planner can copy the same file between two tries and then use it.
+                if (File.Exists(target) && new FileInfo(target).Length == new FileInfo(source).Length &&
+                    System.Diagnostics.FileVersionInfo.GetVersionInfo(target).FileVersion ==
+                    System.Diagnostics.FileVersionInfo.GetVersionInfo(source).FileVersion) { return; }
+                string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try { File.Copy(source, temporary); File.Copy(temporary, target, true); }
+                finally { if (File.Exists(temporary)) { File.Delete(temporary); } }
+            });
+        }
+
+        private static void WriteText(string path, string text, FileTries tries)
         {
             GuardReparse(path);
-            FileStep(Path.GetFileName(path), () =>
+            tries.Run(Path.GetFileName(path), () =>
             {
                 if (!File.Exists(path) || File.ReadAllText(path) != text) { File.WriteAllText(path, text); }
             });
@@ -315,32 +345,32 @@ namespace NOMAD.MissionPlanner
             return native;
         }
 
-        internal static string Extract(string directory, string name, string expectedHash, CancellationToken token)
+        internal static string Extract(string directory, string name, string expectedHash, FileTries tries)
         {
             using (var resource = typeof(VisionRuntime).Assembly.GetManifestResourceStream("NOMAD.Vision." + name))
             {
                 if (resource == null) { throw new IOException("Embedded vision asset is missing: " + name); }
-                return Extract(resource, directory, name, expectedHash, token);
+                return Extract(resource, directory, name, expectedHash, tries);
             }
         }
 
         // The final name gets only a file that passed its check. A stopped extraction leaves only a .tmp file.
         internal static string Extract(Stream packed, string directory, string name, string expectedHash,
-            CancellationToken token)
+            FileTries tries)
         {
-            token.ThrowIfCancellationRequested();
+            tries.Token.ThrowIfCancellationRequested();
             string path = Path.Combine(directory, name);
             GuardReparse(path);
-            FileStep(name, () =>
+            tries.Run(name, () =>
             {
                 if (Matches(path, expectedHash)) { return; }
                 string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
                 try
                 {
                     packed.Position = 0;
-                    if (Unpack(packed, temporary, name, token) != expectedHash)
+                    if (Unpack(packed, temporary, name, tries.Token) != expectedHash)
                     { throw new InvalidDataException(MediaWire.VisionFileDamaged(name)); }
-                    token.ThrowIfCancellationRequested();
+                    tries.Token.ThrowIfCancellationRequested();
                     GuardReparse(path);
                     Replace(temporary, path, expectedHash);
                 }
@@ -399,10 +429,10 @@ namespace NOMAD.MissionPlanner
             { return VisionModelProfile.Hex(hash.ComputeHash(input)); }
         }
 
-        private static void EnsureDirectory(string path)
+        private static void EnsureDirectory(string path, FileTries tries)
         {
             GuardReparse(path);
-            FileStep(Path.GetFileName(path), () => Directory.CreateDirectory(path));
+            tries.Run(Path.GetFileName(path), () => Directory.CreateDirectory(path));
             GuardReparse(path);
         }
 

@@ -24,7 +24,9 @@ internal static class VisionExtractionTests
             DamagedCacheIsReplaced(NewDirectory(root, "cache"));
             DamagedCacheInUseIsReported(NewDirectory(root, "used"));
             KilledExtractionRecovers(NewDirectory(root, "killed"));
+            RuntimeFileOfAnotherProcessIsAccepted(NewDirectory(root, "runtime"));
             BlockedWritesAreReported(NewDirectory(root, "blocked"));
+            BlockedWritesShareOneLimit(NewDirectory(root, "limit"));
         }
         finally { Directory.Delete(root, true); }
         Console.WriteLine("PASS: vision file extraction.");
@@ -40,7 +42,7 @@ internal static class VisionExtractionTests
         foreach (string name in names)
         {
             string pinned = Hash(Path.Combine(source, name));
-            string path = VisionRuntime.Extract(directory, name, pinned, CancellationToken.None);
+            string path = VisionRuntime.Extract(directory, name, pinned, Tries());
             Check(Hash(path) == pinned, name + " differs from its pinned bytes after extraction");
         }
         Check(Directory.GetFiles(directory).Length == names.Length, "The extraction left other files");
@@ -59,7 +61,7 @@ internal static class VisionExtractionTests
         { Refused(directory, packed.Take(length).ToArray(), "truncated to " + length + " bytes"); }
         // The same call accepts the undamaged bytes.
         VisionRuntime.Extract(new MemoryStream(packed), directory, Model, VisionModelProfile.BuiltinHash,
-            CancellationToken.None);
+            Tries());
     }
 
     private static void Refused(string directory, byte[] packed, string damage)
@@ -68,7 +70,7 @@ internal static class VisionExtractionTests
         try
         {
             VisionRuntime.Extract(new MemoryStream(packed), directory, Model, VisionModelProfile.BuiltinHash,
-                CancellationToken.None);
+                Tries());
         }
         catch (Exception error) { failure = error; }
         Check(failure is InvalidDataException && OperatorText(failure) == MediaWire.VisionFileDamaged(Model),
@@ -79,14 +81,14 @@ internal static class VisionExtractionTests
     // A power loss can damage a cached file, and another version can use the same folder for another file.
     private static void DamagedCacheIsReplaced(string directory)
     {
-        string path = VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None);
+        string path = VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, Tries());
         var good = File.ReadAllBytes(path);
         var flipped = (byte[])good.Clone(); flipped[good.Length / 2] ^= 1;
         foreach (var damaged in new[] { new byte[0], good.Take(good.Length / 2).ToArray(), flipped })
         {
             File.WriteAllBytes(path, damaged);
             if (damaged == flipped) { File.SetAttributes(path, FileAttributes.ReadOnly); }
-            try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None); }
+            try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, Tries()); }
             finally { File.SetAttributes(path, FileAttributes.Normal); }
             Check(Hash(path) == VisionModelProfile.BuiltinHash && Directory.GetFiles(directory).Length == 1,
                 "A damaged cached file of " + damaged.Length + " bytes was not replaced");
@@ -100,7 +102,7 @@ internal static class VisionExtractionTests
         Exception failure = null;
         using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None); }
+            try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, Tries()); }
             catch (Exception error) { failure = error; }
         }
         Check(failure != null && OperatorText(failure).Contains(Model + " could not be written (Windows error 32)"),
@@ -110,7 +112,7 @@ internal static class VisionExtractionTests
         var brief = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         var release = new Thread(() => { Thread.Sleep(300); brief.Dispose(); });
         release.Start();
-        try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None); }
+        try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, Tries()); }
         finally { release.Join(); }
         Check(Hash(path) == VisionModelProfile.BuiltinHash, "The damaged file was not replaced after a short use");
     }
@@ -127,44 +129,112 @@ internal static class VisionExtractionTests
             bool folder = path == runtime || path == crt;
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             if (folder) { File.WriteAllText(path, "blocked"); } else { Directory.CreateDirectory(path); }
-            string text = LoadInChild(data);
+            string text = LoadInChild(data, "runtime");
             Check(text.StartsWith("NOMAD vision file " + Path.GetFileName(path) + " could not be written (Windows error "),
                 "A blocked write of " + Path.GetFileName(path) + " gave no clear error: " + text);
+            // The worker stops, and all video with it, when a cancel takes more than 2 s.
+            Check(path != runtime || LoadInChild(data, "canceled") == "canceled", "A cancel did not stop a blocked write");
             if (folder) { File.Delete(path); } else { Directory.Delete(path); }
         }
-        Check(LoadInChild(data) == "loaded", "Vision did not load after the blocked writes");
+        Check(LoadInChild(data, "template") == "loaded", "Vision did not load after the blocked writes");
         // A folder that refuses new files gives no hold. Its good files must still work.
-        var deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User, FileSystemRights.CreateFiles,
-            AccessControlType.Deny);
-        var access = Directory.GetAccessControl(runtime, AccessControlSections.Access);
-        access.AddAccessRule(deny); Directory.SetAccessControl(runtime, access);
+        var folders = Directory.GetDirectories(Path.Combine(data, "vision"));
+        foreach (string folder in folders) { DenyNewFiles(folder, true); }
         try
         {
-            string text = LoadInChild(data);
-            Check(text.StartsWith("loaded") && text.Contains("is not held (Windows error 5)"),
-                "Vision in a folder without write access must load and report the missing hold: " + text);
+            string text = LoadInChild(data, "template");
+            Check(folders.Length == 2 && text.StartsWith("loaded") && folders.All(folder => text.Split(new[]
+                { Path.GetFileName(folder) + " (Windows error 5)" }, StringSplitOptions.None).Length == 2),
+                "Vision without write access must load and name each folder that is not held one time: " + text);
         }
-        finally { access.RemoveAccessRule(deny); Directory.SetAccessControl(runtime, access); }
+        finally { foreach (string folder in folders) { DenyNewFiles(folder, false); } }
+    }
+
+    // A second Mission Planner copies the same good file between two tries and then uses it.
+    private static void RuntimeFileOfAnotherProcessIsAccepted(string directory)
+    {
+        string source = Path.Combine(Environment.SystemDirectory, "vcruntime140.dll");
+        string target = Path.Combine(directory, "vcruntime140.dll"), good = Path.Combine(directory, "good.dll");
+        File.Copy(source, good); Directory.CreateDirectory(target);
+        using (new FileStream(good, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        {
+            Exception failure = null;
+            var other = new Thread(() =>
+            {
+                Thread.Sleep(300);
+                try { Directory.Delete(target); File.Move(good, target); } catch (Exception error) { failure = error; }
+            });
+            other.Start();
+            try { VisionRuntime.CopyRuntimeFile(source, target, Tries()); }
+            finally { other.Join(); }
+            Check(failure == null, "The other process did not write its file: " + failure);
+        }
+        Check(Hash(target) == Hash(source) && Directory.GetFiles(directory).Length == 1, "The C runtime file is wrong");
+    }
+
+    private static void DenyNewFiles(string folder, bool deny)
+    {
+        var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User, FileSystemRights.CreateFiles,
+            AccessControlType.Deny);
+        var access = Directory.GetAccessControl(folder, AccessControlSections.Access);
+        if (deny) { access.AddAccessRule(rule); } else { access.RemoveAccessRule(rule); }
+        Directory.SetAccessControl(folder, access);
+    }
+
+    // Two files of one load are blocked, for 1.2 s and 1.4 s. One load waits 2 s in all, so the second one stops it.
+    private static void BlockedWritesShareOneLimit(string data)
+    {
+        string folder = Path.Combine(data, "vision", VisionRuntime.Folders.Single(name => name.StartsWith("efficienttam-")));
+        string notice = Path.Combine(folder, "EfficientTAM-LICENSE.txt"); // The last file of the load.
+        Directory.CreateDirectory(Path.GetDirectoryName(folder));
+        File.WriteAllText(folder, "blocked");
+        string text = LoadInChild(data, "tracker", () =>
+        {
+            Thread.Sleep(1200);
+            File.Delete(folder); Directory.CreateDirectory(notice);
+            SpinWait.SpinUntil(() => EfficientTamCore.Hashes.Keys.All(name => File.Exists(Path.Combine(folder, name))), 30000);
+            Thread.Sleep(1400);
+            Directory.Delete(notice);
+        });
+        Check(text.Contains("could not be written"), "Two blocked files of one load waited longer than one limit: " + text);
     }
 
     // The native runtime loads one time in a process, so each load needs its own.
-    private static string LoadInChild(string data)
+    private static string LoadInChild(string data, string load, Action whileItRuns = null)
     {
-        var start = new ProcessStartInfo(typeof(VisionExtractionTests).Assembly.Location, "--load-vision")
+        var start = new ProcessStartInfo(typeof(VisionExtractionTests).Assembly.Location, "--load-vision " + load)
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
         start.EnvironmentVariables["NOMAD_VISION_TEST_DATA"] = data;
         using (var child = Process.Start(start))
         {
-            var output = child.StandardOutput.ReadToEndAsync();
-            if (!child.WaitForExit(60000)) { child.Kill(); Check(false, "The vision load did not end in 60 s"); }
-            return output.Result.Trim();
+            try
+            {
+                var output = child.StandardOutput.ReadToEndAsync();
+                whileItRuns?.Invoke();
+                Check(child.WaitForExit(60000), "The vision load did not end in 60 s");
+                return output.Result.Trim();
+            }
+            finally { if (!child.HasExited) { child.Kill(); child.WaitForExit(5000); } }
         }
     }
 
-    // The child of BlockedWritesAreReported.
-    internal static int LoadVision()
+    // The child of LoadInChild.
+    internal static int LoadVision(string load)
     {
-        try { VisionRuntime.EnsureLoaded(CancellationToken.None); Console.WriteLine("loaded " + VisionRuntime.HoldWarning); }
+        try
+        {
+            if (load == "tracker") { VisionRuntime.EnsureTrackerModel(CancellationToken.None); }
+            else if (load == "canceled")
+            { using (var cancel = new CancellationTokenSource(300)) { VisionRuntime.EnsureLoaded(cancel.Token); } }
+            else if (load == "runtime") { VisionRuntime.EnsureLoaded(CancellationToken.None); }
+            else
+            {
+                VisionRuntime.EnsureCpuTemplateModel(CancellationToken.None);
+                VisionRuntime.EnsureCpuTemplateModel(CancellationToken.None);
+            }
+            Console.WriteLine("loaded " + VisionRuntime.HoldWarning);
+        }
+        catch (OperationCanceledException) { Console.WriteLine("canceled"); }
         catch (Exception error) { Console.WriteLine(OperatorText(error)); }
         return 0;
     }
@@ -180,6 +250,8 @@ internal static class VisionExtractionTests
         Check(VisionRuntime.Folders.Contains("efficienttam-ti512-" +
             EfficientTamCore.Hashes["encoder.onnx"].Substring(0, 12)), "The tracker folder does not name its encoder");
     }
+
+    private static VisionRuntime.FileTries Tries() => new VisionRuntime.FileTries(CancellationToken.None);
 
     // The text that the operator sees: the worker sends the text of the innermost error through this filter.
     private static string OperatorText(Exception error) => MediaWire.OperatorError(error.GetBaseException().Message);
@@ -201,15 +273,14 @@ internal static class VisionExtractionTests
         var left = Directory.GetFiles(directory).Select(path => new FileInfo(path)).ToArray();
         Check(left.Length == 1 && left[0].Extension == ".tmp" && left[0].Length > 0,
             "A killed extraction must leave one part under a temporary name: " + string.Join(", ", left.Select(f => f.Name)));
-        string result = VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None);
+        string result = VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, Tries());
         Check(Hash(result) == VisionModelProfile.BuiltinHash, "The start after a killed extraction did not recover");
     }
 
     // The child of KilledExtractionRecovers: unpacks half of a model, says so and waits for the kill.
     internal static int HoldExtraction(string directory)
     {
-        VisionRuntime.Extract(new HeldStream(Packed()), directory, Model, VisionModelProfile.BuiltinHash,
-            CancellationToken.None);
+        VisionRuntime.Extract(new HeldStream(Packed()), directory, Model, VisionModelProfile.BuiltinHash, Tries());
         return 1;
     }
 
