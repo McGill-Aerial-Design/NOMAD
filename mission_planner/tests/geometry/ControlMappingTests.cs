@@ -190,7 +190,9 @@ internal static partial class NativeFenceParametersTests
             Finish((Task)Call(view, "FixAsync"));
             Check(peer.Writes == writes && !Button("_fix").IsEnabled && Text("_hint").Contains("Disarm"), "An armed aircraft is not changed");
             peer.Heartbeat(false); peer.Pump(40); Update(); peer.Written.Clear();
-            Finish((Task)Call(view, "FixAsync"));
+            peer.Connection.giveComport = true;
+            var busy = Task.Run(() => { Thread.Sleep(400); peer.Connection.giveComport = false; });
+            Finish((Task)Call(view, "FixAsync")); busy.GetAwaiter().GetResult();
             Check(peer.Values["FLTMODE1"] == 11 && peer.Values["Q_RTL_MODE"] == 1 && peer.Values["RC5_OPTION"] == 153 && peer.Values["RC7_OPTION"] == 0 &&
                 peer.Values["RC10_OPTION"] == 28 && peer.Writes == writes + 4, "Fix corrects the clear values and leaves the choice");
             Check(peer.Written.IndexOf("RC5_OPTION") < peer.Written.IndexOf("RC7_OPTION"), "The arm function is never missing while it moves");

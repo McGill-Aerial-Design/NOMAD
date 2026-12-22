@@ -63,19 +63,28 @@ namespace NOMAD.MissionPlanner
             if (!_target.IsCurrent) { throw new InvalidOperationException("Aircraft changed; read again."); }
         }
 
+        // Mission Planner and NOMAD share one request at a time. Wait a short time for the present one.
+        private async Task WaitForRequestAsync()
+        {
+            for (int index = 0; index < 60 && _target.NativeRequestBusy; index++) { await Task.Delay(50).ConfigureAwait(false); }
+        }
+
         // The operator reviewed "expected"; stop if the aircraft no longer has it.
         protected async Task RequireUnchangedAsync(string name, float expected, Func<bool> active)
         {
             if (!CanApply || active?.Invoke() != true) { throw new InvalidOperationException("Fresh disarmed aircraft required."); }
+            await WaitForRequestAsync().ConfigureAwait(false);
             float before = await _target.ReadParameterAsync(name).ConfigureAwait(false);
             if (before != expected) { throw new InvalidOperationException("Aircraft setting changed; read again."); }
         }
 
         protected async Task WriteVerifiedAsync(string name, float value, Func<bool> active, Func<bool> allowed = null)
         {
+            await WaitForRequestAsync().ConfigureAwait(false);
             bool accepted = await _target.WriteParameterAsync(name, value,
                 () => CanApply && active?.Invoke() == true && allowed?.Invoke() != false).ConfigureAwait(false);
             if (!accepted) { throw new InvalidOperationException("Mission Planner did not accept the setting."); }
+            await WaitForRequestAsync().ConfigureAwait(false);
             float observed = await _target.ReadParameterAsync(name).ConfigureAwait(false);
             if (!CanApply || active?.Invoke() != true || observed != value)
             { throw new InvalidOperationException("Requested value was not verified on the current disarmed aircraft."); }
