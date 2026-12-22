@@ -17,13 +17,13 @@ namespace NOMAD.MissionPlanner
         private const int SpatialMemories = 6, Pointers = 15;
         private const float NoObjectScore = -1024f;
         private static readonly float[] Mean = { .485f, .456f, .406f }, Deviation = { .229f, .224f, .225f };
-        internal static readonly IReadOnlyDictionary<string, string> Hashes = new Dictionary<string, string>
+        internal static readonly (string Name, int Size, string Hash)[] Files =
         {
-            ["encoder.onnx"] = "9f1322591497f2cbf53eea72bbcc14fc1e0aef9803a3e65b5e02f7015910e901",
-            ["memory_attention.onnx"] = "eddb65f3c0e8d4e1d3bbadc64748e4bbda37d97848cbd5d86837c6810a86a4db",
-            ["decoder.onnx"] = "36ccefadc3922c66188e14d6ee91656e6699016f26d30b4d5ed4c08674f68980",
-            ["memory_encoder.onnx"] = "a2a2969f2437457ee009c2ede7f5a1e07708c4918f98973cc939a7020e1401a5",
-            ["constants.bin"] = "44dbb6dadb89d28a6467776c5c2fb596b22e8da21289ff7df6e4dee5d1631565",
+            ("encoder.onnx", 27882194, "9f1322591497f2cbf53eea72bbcc14fc1e0aef9803a3e65b5e02f7015910e901"),
+            ("memory_attention.onnx", 33688876, "eddb65f3c0e8d4e1d3bbadc64748e4bbda37d97848cbd5d86837c6810a86a4db"),
+            ("decoder.onnx", 20320233, "36ccefadc3922c66188e14d6ee91656e6699016f26d30b4d5ed4c08674f68980"),
+            ("memory_encoder.onnx", 6308889, "a2a2969f2437457ee009c2ede7f5a1e07708c4918f98973cc939a7020e1401a5"),
+            ("constants.bin", 2816, "44dbb6dadb89d28a6467776c5c2fb596b22e8da21289ff7df6e4dee5d1631565"),
         };
 
         internal sealed class Prediction
@@ -71,11 +71,11 @@ namespace NOMAD.MissionPlanner
 
         private static Model Load(string directory, bool directMl)
         {
-            foreach (var file in Hashes)
+            foreach (var file in Files)
             {
-                string path = Path.Combine(directory, file.Key);
-                if (Hash(path) != file.Value)
-                { throw new InvalidDataException("EfficientTAM model file checksum mismatch: " + file.Key); }
+                string path = Path.Combine(directory, file.Name);
+                if (Hash(path) != file.Hash)
+                { throw new InvalidDataException("EfficientTAM model file checksum mismatch: " + file.Name); }
             }
             var model = new Model();
             byte[] constants = File.ReadAllBytes(Path.Combine(directory, "constants.bin"));

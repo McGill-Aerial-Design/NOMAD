@@ -103,7 +103,7 @@ $references += Get-WpfTestReferences
 # Native trackers live in the media worker, not the plugin DLL; the fixtures build them in-process
 # (through the plugin's InternalsVisibleTo("VideoLifetimeTests")), as test_plugin_vision.ps1 does.
 # MEDIA_WORKER selects VisionRuntime's native implementation; this copy shadows the plugin's stub (CS0436).
-$trackers = @('VisionRuntime', 'AreaVisualTracker', 'AreaVisualTracker.Matching', 'ObjectVisualTracker',
+$trackers = @('VisionRuntime', 'VisionUnpacker', 'AreaVisualTracker', 'AreaVisualTracker.Matching', 'ObjectVisualTracker',
     'ObjectVisualTracker.Appearance', 'ObjectVisualTracker.Motion', 'CpuTemplateTracker', 'VisualFeatureMatching',
     'EfficientTamVisualTracker', 'EfficientTamCore', 'FrozenAppearance',
     'VisualTrackingImage', 'ObjectRecoveryReference', 'ObjectForeground', 'GpuAdapter', 'MonocularDepth',

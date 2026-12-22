@@ -4,12 +4,18 @@ param([string]$FixtureImage = (Join-Path $PSScriptRoot '../../mission_planner/te
     [switch]$BenchmarkCpuDepth)
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
-# Two runs must pack equal bytes, so that equal inputs give an equal plugin.
-$packs = foreach ($run in 1, 2) {
+# The second run must pack only the file that changed, and equal inputs must give equal bytes.
+$packed = Join-Path $repoRoot 'build\vision\packed'
+$damaged = Join-Path $packed 'yolox_nano.onnx.lzms'
+$runs = foreach ($run in 1, 2) {
     & (Join-Path $PSScriptRoot 'prepare_vision.ps1')
-    (Get-ChildItem -LiteralPath (Join-Path $repoRoot 'build\vision\packed') -File | Get-FileHash).Hash -join ' '
+    $files = Get-ChildItem -LiteralPath $packed -File
+    [pscustomobject]@{ Hashes = ($files | Get-FileHash).Hash -join ' '
+        Times = ($files | Where-Object FullName -ne $damaged).LastWriteTimeUtc.Ticks -join ' ' }
+    if ($run -eq 1) { [IO.File]::WriteAllText($damaged, 'damaged') }
 }
-if ($packs[0] -ne $packs[1]) { throw 'Two runs of prepare_vision.ps1 packed different bytes.' }
+if ($runs[0].Hashes -ne $runs[1].Hashes) { throw 'Two runs of prepare_vision.ps1 packed different bytes.' }
+if ($runs[0].Times -ne $runs[1].Times) { throw 'prepare_vision.ps1 packed a file again that did not change.' }
 . (Join-Path $PSScriptRoot 'windows_build_tools.ps1')
 $compiler = Find-RoslynCompiler
 $mpDir = 'C:\Program Files (x86)\Mission Planner'
@@ -37,8 +43,8 @@ try {
     Remove-Item -LiteralPath $loadDir -Recurse -Force
 }
 $exe = Join-Path $outDir 'VisionDetectorTests.exe'
-$sources = @('VideoDetection', 'VisionDetectorFactory', 'VisionModelProfile', 'VisionRuntime', 'YoloXVideoDetector',
-    'IVisualTracker', 'VisualTrackerFactory', 'ObjectVisualTracker', 'FrozenAppearance', 'VisualTrackingImage',
+$sources = @('VideoDetection', 'VisionDetectorFactory', 'VisionModelProfile', 'VisionRuntime', 'VisionUnpacker',
+    'YoloXVideoDetector', 'IVisualTracker', 'VisualTrackerFactory', 'ObjectVisualTracker', 'FrozenAppearance', 'VisualTrackingImage',
     'AreaVisualTracker', 'AreaVisualTracker.Matching', 'ObjectRecoveryReference', 'ObjectForeground',
     'ObjectVisualTracker.Appearance', 'ObjectVisualTracker.Motion', 'CpuTemplateTracker', 'VisualFeatureMatching',
     'EfficientTamVisualTracker', 'EfficientTamCore', 'MonocularDepth', 'DepthInput', 'AirframeSegmenter',

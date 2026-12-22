@@ -8,10 +8,15 @@ using System.Security.Principal;
 using System.Threading;
 using NOMAD.MissionPlanner;
 
-// The worker embeds gzip files. Each file must unpack to its pinned bytes, or not at all.
+// The worker embeds the files that scripts/build/VisionPacker.cs packs. Each one must unpack to its pinned bytes, or not
+// at all.
 internal static class VisionExtractionTests
 {
     private const string Prefix = "NOMAD.Vision.", Model = "yolox_nano.onnx";
+    private const int ModelSize = 3659407;
+    // A file of more than one part.
+    private static readonly (string Name, int Size, string Hash) Large =
+        EfficientTamCore.Files.Single(file => file.Name == "memory_attention.onnx");
 
     internal static void Run()
     {
@@ -21,6 +26,10 @@ internal static class VisionExtractionTests
         {
             AllFilesMatchTheirPins(NewDirectory(root, "all"));
             DamagedResourcesAreRefused(NewDirectory(root, "damaged"));
+            WrongSizesAreRefused(NewDirectory(root, "size"));
+            CanceledExtractionStops(NewDirectory(root, "cancel"));
+            TwoProcessesLoadTheSameFiles(NewDirectory(root, "two"));
+            OnlyTheWindowsUnpackerIsUsed(NewDirectory(root, "system"));
             DamagedCacheIsReplaced(NewDirectory(root, "cache"));
             DamagedCacheInUseIsReported(NewDirectory(root, "used"));
             KilledExtractionRecovers(NewDirectory(root, "killed"));
@@ -43,7 +52,8 @@ internal static class VisionExtractionTests
         foreach (string name in names)
         {
             string pinned = Hash(Path.Combine(source, name));
-            string path = VisionRuntime.Extract(directory, name, pinned, Tries());
+            int size = (int)new FileInfo(Path.Combine(source, name)).Length;
+            string path = VisionRuntime.Extract(directory, name, size, pinned, Tries());
             Check(Hash(path) == pinned, name + " differs from its pinned bytes after extraction");
         }
         Check(Directory.GetFiles(directory).Length == names.Length, "The extraction left other files");
@@ -51,26 +61,85 @@ internal static class VisionExtractionTests
 
     private static void DamagedResourcesAreRefused(string directory)
     {
-        byte[] packed = Packed();
-        foreach (int offset in new[] { 0, packed.Length / 3, packed.Length / 2, packed.Length - 5 })
+        byte[] packed = Packed(Model);
+        // Bytes 0 to 3 are the length of the first part, byte 4 is its stride.
+        foreach (int offset in new[] { 0, 3, 4, packed.Length / 3, packed.Length / 2, packed.Length - 5 })
         {
             var flipped = (byte[])packed.Clone();
             flipped[offset] ^= 0x10;
-            Refused(directory, flipped, "byte " + offset + " flipped");
+            Refused(directory, flipped, ModelSize, "byte " + offset + " flipped");
         }
         foreach (int length in new[] { 0, 5, packed.Length / 2, packed.Length - 1000 })
-        { Refused(directory, packed.Take(length).ToArray(), "truncated to " + length + " bytes"); }
+        { Refused(directory, packed.Take(length).ToArray(), ModelSize, "truncated to " + length + " bytes"); }
+        Refused(directory, packed.Concat(new byte[1]).ToArray(), ModelSize, "one more byte");
         // The same call accepts the undamaged bytes.
-        VisionRuntime.Extract(new MemoryStream(packed), directory, Model, VisionModelProfile.BuiltinHash,
+        VisionRuntime.Extract(new MemoryStream(packed), directory, Model, ModelSize, VisionModelProfile.BuiltinHash,
             Tries());
     }
 
-    private static void Refused(string directory, byte[] packed, string damage)
+    // The pinned size decides how much memory the extraction takes, so a wrong one must not pass.
+    private static void WrongSizesAreRefused(string directory)
+    {
+        foreach (int size in new[] { 0, 1, ModelSize - 1, ModelSize + 1, ModelSize + (32 << 20) })
+        { Refused(directory, Packed(Model), size, "the size " + size); }
+    }
+
+    // The operator can stop a load at each time. The cancel comes at the start of the second part of a file.
+    private static void CanceledExtractionStops(string directory)
+    {
+        using (var cancel = new CancellationTokenSource())
+        {
+            var packed = new CanceledStream(Packed(Large.Name), cancel);
+            Exception failure = null;
+            try
+            {
+                VisionRuntime.Extract(packed, directory, Large.Name, Large.Size, Large.Hash,
+                    new VisionRuntime.FileTries(cancel.Token));
+            }
+            catch (Exception error) { failure = error; }
+            long late = packed.SinceCancel.ElapsedMilliseconds;
+            Check(failure is OperationCanceledException && late < 1000 && packed.Position < packed.Length,
+                "A cancel in the middle of a file did not stop it: " + late + " ms, position " + packed.Position +
+                " of " + packed.Length + ", " + failure);
+        }
+        Check(Directory.GetFiles(directory).Length == 0, "A canceled extraction left a file");
+    }
+
+    // Two Mission Planners can start after an update at the same time.
+    private static void TwoProcessesLoadTheSameFiles(string data)
+    {
+        string other = null;
+        var second = new Thread(() => other = LoadInChild(data, "tracker"));
+        second.Start();
+        string text = LoadInChild(data, "tracker");
+        second.Join();
+        Check(text == "loaded" && other == "loaded", "Two loads at the same time: " + text + " / " + other);
+        string folder = Directory.GetDirectories(Path.Combine(data, "vision")).Single();
+        Check(EfficientTamCore.Files.All(file => Hash(Path.Combine(folder, file.Name)) == file.Hash) &&
+            Directory.GetFiles(folder, "*.tmp").Length == 0, "Two loads at the same time left wrong files");
+    }
+
+    // Windows searches the folder of the program before System32, so a file there could replace the unpacker.
+    private static void OnlyTheWindowsUnpackerIsUsed(string data)
+    {
+        string planted = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cabinet.dll");
+        File.WriteAllText(planted, "not a library");
+        try
+        {
+            string text = LoadInChild(data, "tracker");
+            Check(text == "loaded", "A cabinet.dll beside the program was used: " + text);
+        }
+        finally { File.Delete(planted); }
+        Check(MediaWire.OperatorError(MediaWire.LzmsRequired) == MediaWire.LzmsRequired,
+            "The operator does not see why the files cannot be unpacked");
+    }
+
+    private static void Refused(string directory, byte[] packed, int size, string damage)
     {
         Exception failure = null;
         try
         {
-            VisionRuntime.Extract(new MemoryStream(packed), directory, Model, VisionModelProfile.BuiltinHash,
+            VisionRuntime.Extract(new MemoryStream(packed), directory, Model, size, VisionModelProfile.BuiltinHash,
                 Tries());
         }
         catch (Exception error) { failure = error; }
@@ -82,14 +151,14 @@ internal static class VisionExtractionTests
     // A power loss can damage a cached file, and another version can use the same folder for another file.
     private static void DamagedCacheIsReplaced(string directory)
     {
-        string path = VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, Tries());
+        string path = VisionRuntime.Extract(directory, Model, ModelSize, VisionModelProfile.BuiltinHash, Tries());
         var good = File.ReadAllBytes(path);
         var flipped = (byte[])good.Clone(); flipped[good.Length / 2] ^= 1;
         foreach (var damaged in new[] { new byte[0], good.Take(good.Length / 2).ToArray(), flipped })
         {
             File.WriteAllBytes(path, damaged);
             if (damaged == flipped) { File.SetAttributes(path, FileAttributes.ReadOnly); }
-            try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, Tries()); }
+            try { VisionRuntime.Extract(directory, Model, ModelSize, VisionModelProfile.BuiltinHash, Tries()); }
             finally { File.SetAttributes(path, FileAttributes.Normal); }
             Check(Hash(path) == VisionModelProfile.BuiltinHash && Directory.GetFiles(directory).Length == 1,
                 "A damaged cached file of " + damaged.Length + " bytes was not replaced");
@@ -103,7 +172,7 @@ internal static class VisionExtractionTests
         Exception failure = null;
         using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, Tries()); }
+            try { VisionRuntime.Extract(directory, Model, ModelSize, VisionModelProfile.BuiltinHash, Tries()); }
             catch (Exception error) { failure = error; }
         }
         Check(failure != null && OperatorText(failure).Contains(Model + " could not be written (Windows error 32)"),
@@ -113,7 +182,7 @@ internal static class VisionExtractionTests
         var brief = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         var release = new Thread(() => { Thread.Sleep(300); brief.Dispose(); });
         release.Start();
-        try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, Tries()); }
+        try { VisionRuntime.Extract(directory, Model, ModelSize, VisionModelProfile.BuiltinHash, Tries()); }
         finally { release.Join(); }
         Check(Hash(path) == VisionModelProfile.BuiltinHash, "The damaged file was not replaced after a short use");
     }
@@ -194,7 +263,7 @@ internal static class VisionExtractionTests
         string notice = Path.Combine(folder, "EfficientTAM-LICENSE.txt"); // The last file of the load.
         Directory.CreateDirectory(Path.GetDirectoryName(folder));
         File.WriteAllText(folder, "blocked");
-        string model = Path.Combine(folder, EfficientTamCore.Hashes.Keys.First()), text;
+        string model = Path.Combine(folder, EfficientTamCore.Files[0].Name), text;
         using (var refused = RefusedTry(data))
         {
             text = LoadInChild(data, "tracker", () =>
@@ -314,7 +383,7 @@ internal static class VisionExtractionTests
         Check(written.Length >= 6 && written.All(VisionRuntime.Folders.Contains), "The cleanup would remove a folder in " +
             "use: " + string.Join(", ", written.Except(VisionRuntime.Folders)) + "; " + written.Length + " written");
         Check(VisionRuntime.Folders.Contains("efficienttam-ti512-" +
-            EfficientTamCore.Hashes["encoder.onnx"].Substring(0, 12)), "The tracker folder does not name its encoder");
+            EfficientTamCore.Files[0].Hash.Substring(0, 12)), "The tracker folder does not name its encoder");
     }
 
     private static VisionRuntime.FileTries Tries() => new VisionRuntime.FileTries(CancellationToken.None);
@@ -332,27 +401,28 @@ internal static class VisionExtractionTests
             try
             {
                 var line = child.StandardOutput.ReadLineAsync();
-                Check(line.Wait(20000) && line.Result == "half", "The child did not reach half of the file");
+                Check(line.Wait(20000) && line.Result == "part", "The child did not unpack one part");
             }
             finally { child.Kill(); Check(child.WaitForExit(5000), "The killed child did not exit"); }
         }
         var left = Directory.GetFiles(directory).Select(path => new FileInfo(path)).ToArray();
         Check(left.Length == 1 && left[0].Extension == ".tmp" && left[0].Length > 0,
             "A killed extraction must leave one part under a temporary name: " + string.Join(", ", left.Select(f => f.Name)));
-        string result = VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, Tries());
-        Check(Hash(result) == VisionModelProfile.BuiltinHash, "The start after a killed extraction did not recover");
+        string result = VisionRuntime.Extract(directory, Large.Name, Large.Size, Large.Hash, Tries());
+        Check(Hash(result) == Large.Hash, "The start after a killed extraction did not recover");
     }
 
-    // The child of KilledExtractionRecovers: unpacks half of a model, says so and waits for the kill.
+    // The child of KilledExtractionRecovers: unpacks one part of a model, says so and waits for the kill.
     internal static int HoldExtraction(string directory)
     {
-        VisionRuntime.Extract(new HeldStream(Packed()), directory, Model, VisionModelProfile.BuiltinHash, Tries());
+        VisionRuntime.Extract(new HeldStream(Packed(Large.Name)), directory, Large.Name, Large.Size, Large.Hash,
+            Tries());
         return 1;
     }
 
-    private static byte[] Packed()
+    private static byte[] Packed(string name)
     {
-        using (var resource = typeof(VisionRuntime).Assembly.GetManifestResourceStream(Prefix + Model))
+        using (var resource = typeof(VisionRuntime).Assembly.GetManifestResourceStream(Prefix + name))
         using (var bytes = new MemoryStream()) { resource.CopyTo(bytes); return bytes.ToArray(); }
     }
 
@@ -363,12 +433,32 @@ internal static class VisionExtractionTests
 
     private static void Check(bool condition, string message) { if (!condition) { throw new Exception(message); } }
 
-    private sealed class HeldStream : MemoryStream
+    private class PartStream : MemoryStream
+    {
+        private int _parts;
+        internal PartStream(byte[] bytes) : base(bytes) { }
+        // Each part starts with 5 bytes that are read alone.
+        protected bool SecondPart(int count) => count == 5 && ++_parts == 2;
+    }
+
+    private sealed class CanceledStream : PartStream
+    {
+        internal readonly Stopwatch SinceCancel = new Stopwatch();
+        private readonly CancellationTokenSource _cancel;
+        internal CanceledStream(byte[] bytes, CancellationTokenSource cancel) : base(bytes) { _cancel = cancel; }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (SecondPart(count)) { SinceCancel.Start(); _cancel.Cancel(); }
+            return base.Read(buffer, offset, count);
+        }
+    }
+
+    private sealed class HeldStream : PartStream
     {
         internal HeldStream(byte[] bytes) : base(bytes) { }
         public override int Read(byte[] buffer, int offset, int count)
         {
-            if (Position > Length / 2) { Console.WriteLine("half"); Thread.Sleep(Timeout.Infinite); }
+            if (SecondPart(count)) { Console.WriteLine("part"); Thread.Sleep(Timeout.Infinite); }
             return base.Read(buffer, offset, count);
         }
     }

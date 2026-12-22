@@ -191,17 +191,27 @@ foreach ($entry in @(
     @('constants.bin', '44dbb6dadb89d28a6467776c5c2fb596b22e8da21289ff7df6e4dee5d1631565'),
     @('EfficientTAM-LICENSE.txt', 'c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4')
 )) { Copy-PinnedEntry $tracker $entry[0] $entry[0] $entry[1] }
-# The worker embeds gzip files. The framework writes no time stamp in them, so equal inputs give equal bytes.
-# Optimal takes about 3 s more than Fastest for all files and saves 4 MB. The framework has no smaller level.
+# The worker embeds each file as VisionPacker.cs packs it. This takes minutes, so a packed file stays until its input, the
+# packer or the packed file itself changes. The key of a packed file has the hashes of these three.
+$packer = Join-Path $PSScriptRoot 'VisionPacker.cs'
+$packerHash = (Get-FileHash -LiteralPath $packer -Algorithm SHA256).Hash
+Add-Type -TypeDefinition ([IO.File]::ReadAllText($packer)) -ReferencedAssemblies System.Core
 $packed = Join-Path $cache 'packed'
-New-Item -ItemType Directory -Force -Path $packed | Out-Null
-foreach ($file in Get-ChildItem -LiteralPath $runtime -File) {
-    $inputStream = [IO.File]::OpenRead($file.FullName)
-    try {
-        $gzip = New-Object IO.Compression.GZipStream([IO.File]::Create((Join-Path $packed "$($file.Name).gz")),
-            [IO.Compression.CompressionLevel]::Optimal)
-        try { $inputStream.CopyTo($gzip) } finally { $gzip.Dispose() }
-    } finally { $inputStream.Dispose() }
+$keys = Join-Path $cache 'packed-keys'
+New-Item -ItemType Directory -Force -Path $packed, $keys | Out-Null
+$files = Get-ChildItem -LiteralPath $runtime -File
+Get-ChildItem -LiteralPath $packed -File | Where-Object Name -NotIn ($files | ForEach-Object { "$($_.Name).lzms" }) |
+    Remove-Item
+foreach ($file in $files) {
+    $target = Join-Path $packed "$($file.Name).lzms"
+    $key = Join-Path $keys "$($file.Name).txt"
+    $inputs = "$((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash) $packerHash"
+    if ((Test-Path -LiteralPath $target) -and (Test-Path -LiteralPath $key) -and [IO.File]::ReadAllText($key) -eq
+        "$inputs $((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash)") { continue }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    [VisionPacker]::Pack($file.FullName, $target)
+    [IO.File]::WriteAllText($key, "$inputs $((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash)")
+    Write-Host "Packed $($file.Name) in $([int]$watch.Elapsed.TotalSeconds) s."
 }
 Write-Host 'Pinned ONNX Runtime 1.24.4 DirectML build, DirectML 1.15.4 and YOLOX Nano build inputs verified.'
 Write-Host 'Pinned OpenCvSharp 4.10.0.20241108 tracker inputs and notices verified.'

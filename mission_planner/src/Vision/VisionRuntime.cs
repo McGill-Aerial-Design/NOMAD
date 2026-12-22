@@ -3,7 +3,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -127,30 +126,32 @@ namespace NOMAD.MissionPlanner
             using (EnterGate(tries.Token))
             {
                 string cache = CacheFolder(CpuTemplateFolder, tries);
-                Extract(cache, "ViTTrack-LICENSE.txt", "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", tries);
-                return Extract(cache, "vittrack.onnx", "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d", tries);
+                Extract(cache, "ViTTrack-LICENSE.txt", 11358,
+                    "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", tries);
+                return Extract(cache, "vittrack.onnx", 714726,
+                    "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d", tries);
             }
         }
 
         internal static string EnsureDepthModel(CancellationToken token) => EnsureModel(DepthFolder,
-            "DepthAnythingV2-LICENSE.txt", "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-            "depth_anything_v2_small_fp16.onnx", MonocularDepth.ModelHash, token);
+            "DepthAnythingV2-LICENSE.txt", 11357, "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+            "depth_anything_v2_small_fp16.onnx", 49642442, MonocularDepth.ModelHash, token);
 
         internal static string EnsureAirframeModel(CancellationToken token) => EnsureModel(AirframeFolder,
-            "AirframeSegmenter-NOTICES.txt", "38cb2b411047155cf745fb81ee5c6a77e3d2b854cc04c2395a02302af6ab1e73",
-            "airframe_segmenter.onnx", AirframeSegmenter.ModelHash, token);
+            "AirframeSegmenter-NOTICES.txt", 1788, "38cb2b411047155cf745fb81ee5c6a77e3d2b854cc04c2395a02302af6ab1e73",
+            "airframe_segmenter.onnx", 12868692, AirframeSegmenter.ModelHash, token);
 
         // A pinned model and its notice in their own cache folder, named after the model hash.
-        private static string EnsureModel(string folder, string notice, string noticeHash, string model,
-            string modelHash, CancellationToken token)
+        private static string EnsureModel(string folder, string notice, int noticeSize, string noticeHash, string model,
+            int modelSize, string modelHash, CancellationToken token)
         {
             var tries = new FileTries(token);
             EnsureLoaded(tries);
             using (EnterGate(tries.Token))
             {
                 string cache = CacheFolder(folder, tries);
-                Extract(cache, notice, noticeHash, tries);
-                return Extract(cache, model, modelHash, tries);
+                Extract(cache, notice, noticeSize, noticeHash, tries);
+                return Extract(cache, model, modelSize, modelHash, tries);
             }
         }
 
@@ -167,15 +168,15 @@ namespace NOMAD.MissionPlanner
                 if (Environment.OSVersion.Platform != PlatformID.Win32NT || !Environment.Is64BitProcess)
                 { throw new PlatformNotSupportedException("Vision requires Windows x64."); }
                 string cache = CacheFolder(RuntimeFolder, tries);
-                string managed = Extract(cache, "Microsoft.ML.OnnxRuntime.dll", ManagedHash, tries);
-                string native = Extract(cache, "onnxruntime.dll", NativeHash, tries);
-                string providers = Extract(cache, "onnxruntime_providers_shared.dll", ProvidersHash, tries);
-                BuiltinModelPath = Extract(cache, "yolox_nano.onnx", VisionModelProfile.BuiltinHash, tries);
-                Extract(cache, "ONNX-RUNTIME-LICENSE.txt",
+                string managed = Extract(cache, "Microsoft.ML.OnnxRuntime.dll", 228376, ManagedHash, tries);
+                string native = Extract(cache, "onnxruntime.dll", 17328152, NativeHash, tries);
+                string providers = Extract(cache, "onnxruntime_providers_shared.dll", 22040, ProvidersHash, tries);
+                BuiltinModelPath = Extract(cache, "yolox_nano.onnx", 3659407, VisionModelProfile.BuiltinHash, tries);
+                Extract(cache, "ONNX-RUNTIME-LICENSE.txt", 1094,
                     "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674", tries);
-                Extract(cache, "ONNX-RUNTIME-NOTICES.txt",
+                Extract(cache, "ONNX-RUNTIME-NOTICES.txt", 331175,
                     "fb0af774b4d7cffc5b9d046f2aaeade2f37df2f80abf8033c95dfffcc77a8866", tries);
-                Extract(cache, "YOLOX-LICENSE.txt",
+                Extract(cache, "YOLOX-LICENSE.txt", 11352,
                     "577c03d505ec80f667ebf96ebd0cc4f6825c817ca1088ee348c48aaabd51bd92", tries);
                 IntPtr context = CRuntimeContext(cache, tries);
                 if (!ActivateActCtx(context, out IntPtr cookie))
@@ -206,10 +207,10 @@ namespace NOMAD.MissionPlanner
                 token.ThrowIfCancellationRequested();
                 if (_directMl != IntPtr.Zero) { return; }
                 string cache = CacheFolder(DirectMlFolder, tries);
-                string native = Extract(cache, "DirectML.dll", DirectMlHash, tries);
-                Extract(cache, "DirectML-LICENSE.txt",
+                string native = Extract(cache, "DirectML.dll", 18527776, DirectMlHash, tries);
+                Extract(cache, "DirectML-LICENSE.txt", 10439,
                     "a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d", tries);
-                Extract(cache, "DirectML-NOTICES.txt",
+                Extract(cache, "DirectML-NOTICES.txt", 4577,
                     "2c95795c13ff48a58b6ed916f37901c23d964b5d9d601af422f17ad2172e7950", tries);
                 _directMl = LoadNative(native, "DirectML.dll", DirectMlHash);
             }
@@ -222,8 +223,8 @@ namespace NOMAD.MissionPlanner
             using (EnterGate(tries.Token))
             {
                 string cache = CacheFolder(TrackerFolder, tries);
-                foreach (var file in EfficientTamCore.Hashes) { Extract(cache, file.Key, file.Value, tries); }
-                Extract(cache, "EfficientTAM-LICENSE.txt",
+                foreach (var file in EfficientTamCore.Files) { Extract(cache, file.Name, file.Size, file.Hash, tries); }
+                Extract(cache, "EfficientTAM-LICENSE.txt", 11357,
                     "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4", tries);
                 return cache;
             }
@@ -240,11 +241,11 @@ namespace NOMAD.MissionPlanner
                 if (Environment.OSVersion.Platform != PlatformID.Win32NT || !Environment.Is64BitProcess)
                 { throw new PlatformNotSupportedException("Visual tracking requires Windows x64."); }
                 string cache = CacheFolder(OpenCvFolder, tries);
-                string managed = Extract(cache, "OpenCvSharp.dll", managedHash, tries);
-                string native = Extract(cache, "OpenCvSharpExtern.dll", OpenCvNativeHash, tries);
-                Extract(cache, "OpenCvSharp-NOTICES.txt",
+                string managed = Extract(cache, "OpenCvSharp.dll", 952832, managedHash, tries);
+                string native = Extract(cache, "OpenCvSharpExtern.dll", 61745664, OpenCvNativeHash, tries);
+                Extract(cache, "OpenCvSharp-NOTICES.txt", 123053,
                     "d4285e08e9c5102812e64cac179f30549eec7436c5816e0c085330c205906a53", tries);
-                Extract(cache, "OPENCV-IPP-EULA.rtf",
+                Extract(cache, "OPENCV-IPP-EULA.rtf", 68409,
                     "37f11c79f36fb5e1b00aca31c1234a7435c2929d83e181ee802a349ca8571749", tries);
                 _openCvNative = LoadNative(native, "OpenCvSharpExtern.dll", OpenCvNativeHash);
                 var existing = AppDomain.CurrentDomain.GetAssemblies()
@@ -365,17 +366,18 @@ namespace NOMAD.MissionPlanner
             return native;
         }
 
-        internal static string Extract(string directory, string name, string expectedHash, FileTries tries)
+        internal static string Extract(string directory, string name, int size, string expectedHash, FileTries tries)
         {
             using (var resource = typeof(VisionRuntime).Assembly.GetManifestResourceStream("NOMAD.Vision." + name))
             {
                 if (resource == null) { throw new IOException("Embedded vision asset is missing: " + name); }
-                return Extract(resource, directory, name, expectedHash, tries);
+                return Extract(resource, directory, name, size, expectedHash, tries);
             }
         }
 
-        // The final name gets only a file that passed its check. A stopped extraction leaves only a .tmp file.
-        internal static string Extract(Stream packed, string directory, string name, string expectedHash,
+        // The final name gets only a file that passed its check. A stopped extraction leaves only a .tmp file. The bytes
+        // are not forced to the disk: each start checks the hash and replaces a file that a power loss damaged.
+        internal static string Extract(Stream packed, string directory, string name, int size, string expectedHash,
             FileTries tries)
         {
             tries.Token.ThrowIfCancellationRequested();
@@ -388,7 +390,7 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     packed.Position = 0;
-                    if (Unpack(packed, temporary, name, tries.Token) != expectedHash)
+                    if (VisionUnpacker.Unpack(packed, temporary, name, size, tries.Token) != expectedHash)
                     { throw new InvalidDataException(MediaWire.VisionFileDamaged(name)); }
                     tries.Token.ThrowIfCancellationRequested();
                     GuardReparse(path);
@@ -417,30 +419,6 @@ namespace NOMAD.MissionPlanner
 
         private static bool Matches(string path, string expectedHash) =>
             File.Exists(path) && FileHash(path) == expectedHash;
-
-        // Writes the unpacked bytes in small parts, so that a large model is never in memory, and returns their SHA-256.
-        // It does not force them to the disk: each start checks the hash and replaces a file that a power loss damaged.
-        private static string Unpack(Stream packed, string path, string name, CancellationToken token)
-        {
-            using (var hash = SHA256.Create())
-            using (var input = new GZipStream(packed, CompressionMode.Decompress, true))
-            using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                var part = new byte[81920];
-                try
-                {
-                    for (int count; (count = input.Read(part, 0, part.Length)) > 0;)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        hash.TransformBlock(part, 0, count, null, 0);
-                        output.Write(part, 0, count);
-                    }
-                }
-                catch (InvalidDataException) { throw new InvalidDataException(MediaWire.VisionFileDamaged(name)); }
-                hash.TransformFinalBlock(part, 0, 0);
-                return VisionModelProfile.Hex(hash.Hash);
-            }
-        }
 
         private static string FileHash(string path)
         {
