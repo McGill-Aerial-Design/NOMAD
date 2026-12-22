@@ -41,6 +41,7 @@ jobs:
           path: |
             mission_planner/src/bin/Release/NOMADPlugin.dll
             mission_planner/media_worker/bin/Release/NOMADMediaWorker.exe
+            build/release/plugin-build.json
             build/installer/NOMAD-*-Setup.exe
             build/installer/installer-manifest.json
             build/installer/SHA256SUMS
