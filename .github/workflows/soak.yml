@@ -56,6 +56,7 @@ jobs:
   repeat:
     needs: build
     runs-on: windows-latest
+    timeout-minutes: 35  # A normal repeat needs about 15.
     strategy:
       fail-fast: false
       matrix:
@@ -70,19 +71,23 @@ jobs:
           path: mission_planner
       - name: Run the gates
         run: |
-          $run = 'soak/soak-${{ matrix.run }}'  # The report finds each run by this folder.
+          # The report finds each run and attempt by this folder.
+          $run = 'soak/soak-${{ matrix.run }}-attempt-${{ github.run_attempt }}'
           New-Item -ItemType Directory $run | Out-Null
           $failed = @()
           & powershell -NoProfile -File scripts/build/test_plugin_simulation.ps1 2>&1 | ForEach-Object { "$_" } | Tee-Object "$run/simulation.log"
           if ($LASTEXITCODE -ne 0) { $failed += 'simulation' }
           & powershell -NoProfile -File scripts/build/test_plugin_video.ps1 -KeepGoing 2>&1 | ForEach-Object { "$_" } | Tee-Object "$run/video.log"
           if ($LASTEXITCODE -ne 0) { $failed += 'video' }
+          & powershell -NoProfile -File scripts/build/test_plugin_vision.ps1 2>&1 | ForEach-Object { "$_" } | Tee-Object "$run/vision.log"
+          if ($LASTEXITCODE -ne 0) { $failed += 'vision' }
           @{ run = ${{ matrix.run }}; failed = $failed } | ConvertTo-Json | Set-Content "$run/result.json"
           if ($failed) { throw "Failed gates: $($failed -join ', ')" }
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: soak-${{ matrix.run }}
+          # One artifact for each attempt: "Re-run failed jobs" must not replace a failed result.
+          name: soak-${{ matrix.run }}-attempt-${{ github.run_attempt }}
           path: soak
           if-no-files-found: error
 

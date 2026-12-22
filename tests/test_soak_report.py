@@ -10,8 +10,8 @@ from scripts.build import soak_report
 from scripts.build.soak_report import summarize
 
 
-def write_run(folder, run, failed, video=""):
-    target = folder / f"soak-{run}"
+def write_run(folder, run, failed, video="", attempt=1):
+    target = folder / f"soak-{run}-attempt-{attempt}"
     target.mkdir()
     (target / "result.json").write_text(json.dumps({"run": run, "failed": failed}), encoding="utf-8")
     (target / "video.log").write_text(video, encoding="utf-8")
@@ -45,7 +45,7 @@ def test_primary_and_later_failures_are_separate(tmp_path):
 )
 def test_unreadable_result_is_missing_and_other_runs_are_counted(tmp_path, content):
     write_run(tmp_path, 1, [])
-    (tmp_path / "soak-1" / "result.json").write_text(content, encoding="utf-8")
+    (tmp_path / "soak-1-attempt-1" / "result.json").write_text(content, encoding="utf-8")
     write_run(tmp_path, 2, ["video"])
     text, passed = summarize(tmp_path, [1, 2])
     assert not passed
@@ -57,6 +57,24 @@ def test_failed_case_is_never_a_clean_run(tmp_path):
     write_run(tmp_path, 1, [], "FAIL: case A (primary, after 10 ms)\n")
     text, passed = summarize(tmp_path, [1])
     assert not passed and "Clean runs: 0/1" in text
+
+
+def test_a_clean_attempt_does_not_hide_a_failed_one(tmp_path):
+    write_run(tmp_path, 1, ["vision"])
+    write_run(tmp_path, 1, [], attempt=2)
+    write_run(tmp_path, 11, [])
+    text, passed = summarize(tmp_path, [1, 11])
+    assert not passed
+    assert "Clean runs: 1/2. Runs with no result: 0. Runs with more than one attempt: 1" in text
+    assert "| gate: vision | 1 |" in text
+
+
+def test_a_clean_attempt_does_not_hide_one_with_no_result(tmp_path):
+    write_run(tmp_path, 1, [])
+    (tmp_path / "soak-1-attempt-1" / "result.json").unlink()
+    write_run(tmp_path, 1, [], attempt=2)
+    text, passed = summarize(tmp_path, [1])
+    assert not passed and "Clean runs: 0/1. Runs with no result: 1" in text
 
 
 def test_a_case_counts_once_in_each_run(tmp_path):

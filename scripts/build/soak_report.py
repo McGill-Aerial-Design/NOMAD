@@ -25,21 +25,25 @@ def failed_gates(path):
 
 
 def summarize(folder, runs):
-    """Return (markdown, passed) for the soak-<n> folders of the requested runs."""
-    clean, missing, gates, primary, later = 0, [], Counter(), Counter(), Counter()
+    """Return (markdown, passed) for the soak-<run>-attempt-<n> folders. A run is clean only if every attempt is."""
+    clean, missing, repeated, gates, primary, later = 0, [], [], Counter(), Counter(), Counter()
     for run in runs:
-        result = folder / f"soak-{run}" / "result.json"
-        failed = failed_gates(result)
-        if failed is None:
+        attempts = sorted(folder.glob(f"soak-{run}-attempt-*"))
+        results = [failed_gates(attempt / "result.json") for attempt in attempts]
+        if len(attempts) > 1:
+            repeated.append(run)
+        if not results or None in results:
             missing.append(run)
-            continue
-        video = result.with_name("video.log")
-        cases = set(FAIL.findall(read_text(video))) if video.is_file() else set()
+        failed = {gate for result in results for gate in result or []}
+        logs = [attempt / "video.log" for attempt in attempts if (attempt / "video.log").is_file()]
+        cases = {match for log in logs for match in FAIL.findall(read_text(log))}
         gates.update(failed)
         primary.update(case for case, role in cases if role == "primary")
         later.update(case for case, role in cases if role != "primary")
-        clean += not failed and not cases
-    lines = ["## Soak result", "", f"Clean runs: {clean}/{len(runs)}. Runs with no result: {len(missing)}", ""]
+        clean += run not in missing and not failed and not cases
+    totals = f"Clean runs: {clean}/{len(runs)}. Runs with no result: {len(missing)}. "
+    totals += f"Runs with more than one attempt: {len(repeated)}"
+    lines = ["## Soak result", "", totals, ""]
     lines += ["| Failed gate or case | Runs |", "|---|---|"]
     lines += [f"| gate: {name} | {count} |" for name, count in gates.most_common()]
     lines += [f"| {name} | {count} |" for name, count in primary.most_common()]
