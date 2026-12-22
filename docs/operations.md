@@ -202,6 +202,8 @@ anything.
 - Without internet, the flight stays on this computer. NOMAD tries again each 10 minutes.
 - If NOMAD cannot send a flight, a notification gives the reason one time. **Flights…** shows the reason until the flight
   is sent.
+- If the team has a flight but NOMAD cannot save its state, a notification and **Flights…** tell this. NOMAD tries the save
+  again at the next send.
 - If NOMAD cannot read a flight record, it cannot send that flight. A notification and **Flights…** name the record. NOMAD
   sends the other flights.
 

@@ -15,12 +15,15 @@ namespace NOMAD.MissionPlanner
             @"(?:(?:[^\\/:*?""<>|\r\n']|'(?=\w))*\\|(?:[^\\/:*?""<>|\s']|'(?=\w))*/)*", RegexOptions.CultureInvariant);
         private static readonly Regex RandomName = new Regex("[0-9a-fA-F]{8,}", RegexOptions.CultureInvariant);
         private static readonly string UserFolder = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        private static readonly Regex User = new Regex(string.Join(@"[\\/]+", UserFolder.Split('\\', '/')
-            .Select(Root)) + @"(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly string[] UserNames = UserFolder.Split('\\', '/');
+        private static readonly Regex User = new Regex(string.Join(@"[\\/]+", UserNames.Select(Name)) + @"(?!\w)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        // WSL shows the drive C: as /mnt/c.
-        private static string Root(string name, int index) => index == 0 && name.EndsWith(":")
-            ? "(?:" + name + "|/mnt/" + name.TrimEnd(':') + ")" : Regex.Escape(name);
+        // WSL shows the drive C: as /mnt/c. Windows can give the name of the user as a short name, for example PATONE~1.
+        private static string Name(string name, int index) => index == 0 && name.EndsWith(":")
+            ? "(?:" + name + "|/mnt/" + name.TrimEnd(':') + ")"
+            : index < UserNames.Length - 1 ? Regex.Escape(name)
+            : "(?:" + Regex.Escape(name) + @"|[^\\/:*?""<>|\s~]{1,6}~\d+(?:\.\w{1,3})?)";
 
         // For a notification or a window: each path keeps only its last name. The folder of the user goes first, because
         // its name can have a space.

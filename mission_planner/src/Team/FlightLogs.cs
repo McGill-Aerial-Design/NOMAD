@@ -140,7 +140,7 @@ namespace NOMAD.MissionPlanner
         private async Task SendAsync(DateTimeOffset now, bool clicked, CancellationToken token)
         {
             FlightItem item = null;
-            bool failed = false;
+            bool failed = false, unsaved = false;
             try
             {
                 using (await FlightLog.OwnAsync(token).ConfigureAwait(false))
@@ -149,7 +149,8 @@ namespace NOMAD.MissionPlanner
                     if (FlightLog.IsRecording()) { return; }
                     var unreadable = new List<string>();
                     var flights = FlightLog.List(unreadable);
-                    SendProblem = "";
+                    if (SendProblem != "") { SendProblem = ""; Changed?.Invoke(); }
+                    var causes = new HashSet<string>(unreadable.Select(ErrorText.Key));
                     TellUnreadable(unreadable);
                     // The records are for all windows, also after a restart. The aircraft of such
                     // a flight can still fly.
@@ -187,15 +188,21 @@ namespace NOMAD.MissionPlanner
                         {
                             failed = true;
                             // The next try is the usual end of a first problem: Mission Planner still moves its log.
-                            Report(next, error, tell: next.Message != "");
+                            causes.Add(Report(next, error, tell: next.Message != ""));
                             continue;
                         }
                         item.State = FlightState.Sent; item.Message = "";
-                        FlightLog.Save(item);
+                        try { FlightLog.Save(item); }
+                        // The next send finds this flight at the team and tries only the save again.
+                        catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                        { unsaved = true; causes.Add(ReportUnsaved(next, error)); }
                         Changed?.Invoke();
                     }
-                    // A record that still cannot be read is not a new cause at the next send.
-                    if (!failed) { _told.IntersectWith(unreadable.Select(ErrorText.Key)); }
+                    // This send tried each flight, so a cause that did not occur is over. If it comes again, it is new.
+                    _told.IntersectWith(causes);
+                    if (!failed) { RemoveRow("Flights"); }
+                    if (!unsaved) { RemoveRow("Flight state"); }
+                    if (unreadable.Count == 0) { RemoveRow("Flight records"); }
                 }
             }
             // Send after this flight.
@@ -205,7 +212,8 @@ namespace NOMAD.MissionPlanner
             catch (Exception error) { Report(item, error, tell: true); }
         }
 
-        private void Report(FlightItem item, Exception problem, bool tell)
+        // Returns the cause as it is in _told.
+        private string Report(FlightItem item, Exception problem, bool tell)
         {
             Log.Error("Flights were not sent", problem);
             string cause = ErrorText.WithoutFolders(problem.Message);
@@ -224,6 +232,20 @@ namespace NOMAD.MissionPlanner
             }
             if (tell && _told.Add(ErrorText.Key(cause))) { Tell("Flights", "Flights wait on this computer", cause); }
             Changed?.Invoke();
+            return ErrorText.Key(cause);
+        }
+
+        // The team has the flight, but its file still says that it waits.
+        private string ReportUnsaved(FlightItem item, Exception problem)
+        {
+            Log.Error("The state of a sent flight was not saved", problem);
+            string cause = ErrorText.WithoutFolders(problem.Message);
+            item.State = FlightState.Waiting;
+            FlightLog.SetProblem(item, "Sent, but its state was not saved. " + cause);
+            string text = "Record " + Path.GetFileName(item.Folder) + ": " + cause;
+            if (_told.Add(ErrorText.Key(text)))
+            { Tell("Flight state", "A flight was sent, but its state was not saved", text); }
+            return ErrorText.Key(text);
         }
 
         // These flights are not in the list, so the send does not stop at them. The text has each of them.
@@ -239,12 +261,15 @@ namespace NOMAD.MissionPlanner
         private static void Tell(string work, string title, string message) => Guard.Try("Flight notification",
             () => NotificationService.Shared?.ShowFailure(work, title, message), Guard.LogOnly);
 
+        private static void RemoveRow(string work) => Guard.Try("Flight notification",
+            () => NotificationService.Shared?.RemoveFailure(work), Guard.LogOnly);
+
         internal async Task AddAircraftLogAsync(FlightItem flight, string path)
         {
             using (await FlightLog.OwnAsync(_closing.Token).ConfigureAwait(false))
             {
                 // A send can end between the click and this line, so read the newest state.
-                var item = FlightLog.List().Single(other => other.Record.Id == flight.Record.Id);
+                var item = FlightLog.LoadOrDamaged(flight.Folder);
                 if (item.State == FlightState.Recording)
                 { throw new InvalidOperationException("Wait until the flight ends."); }
                 FlightLog.AddAircraftLog(item, path);

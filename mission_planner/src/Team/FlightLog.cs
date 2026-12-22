@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -60,6 +61,12 @@ namespace NOMAD.MissionPlanner
         private static readonly TimeSpan BeforeStart = TimeSpan.FromSeconds(30);
         private const int OwnPauseMs = 200, DeniedTries = 25;
 
+        // Folders with a lock file that Windows does not let NOMAD open. A lock that another window holds is not here.
+        internal static readonly ConcurrentDictionary<string, bool> DeniedLocks = new ConcurrentDictionary<string, bool>();
+        // By folder: the old state that is still in the file, and why.
+        private static readonly ConcurrentDictionary<string, (FlightState Saved, string Text)> _problems =
+            new ConcurrentDictionary<string, (FlightState Saved, string Text)>();
+
         internal static string Root => Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "flights");
 
         // One user of the flight files at a time, also if two Mission Planner windows are open: a send, or a log that
@@ -102,17 +109,12 @@ namespace NOMAD.MissionPlanner
                 string name = Path.GetFileName(folder);
                 try
                 {
-                    var item = Load(folder);
+                    var item = LoadOrDamaged(folder);
                     if (item.State != FlightState.Discarded) { items.Add(item); }
                 }
                 // A start that failed, or a short arm that NOMAD deletes now.
                 catch (Exception error) when (error is FileNotFoundException || error is DirectoryNotFoundException)
                 { Log.Warn("The folder " + name + " has no flight record."); }
-                catch (JsonException error)
-                {
-                    Log.Error("Flight record " + name + " is damaged", error);
-                    items.Add(Damaged(folder));
-                }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                 {
                     Log.Error("Flight record " + name + " cannot be read", error);
@@ -128,6 +130,16 @@ namespace NOMAD.MissionPlanner
             if (item?.Record == null) { throw new JsonException("The file is empty."); }
             item.Folder = folder;
             return item;
+        }
+
+        internal static FlightItem LoadOrDamaged(string folder)
+        {
+            try { return Load(folder); }
+            catch (JsonException error)
+            {
+                Log.Error("Flight record " + Path.GetFileName(folder) + " is damaged", error);
+                return Damaged(folder);
+            }
         }
 
         // For example after a power loss. The telemetry log of the flight can still be good.
@@ -161,7 +173,7 @@ namespace NOMAD.MissionPlanner
         }
 
         // A Mission Planner window on this computer records now.
-        internal static bool IsRecording() => LockedFolders().Any();
+        internal static bool IsRecording() => LockedFolders().Any(folder => !DeniedLocks.ContainsKey(folder));
 
         internal static IEnumerable<string> LockedFolders() => !Directory.Exists(Root) ? Enumerable.Empty<string>()
             : Directory.GetDirectories(Root).Where(folder => File.Exists(Path.Combine(folder, LockFile)));
@@ -191,6 +203,7 @@ namespace NOMAD.MissionPlanner
             {
                 NOMADConfig.WriteAtomically(Path.Combine(item.Folder, ItemFile),
                     JsonConvert.SerializeObject(item, Formatting.Indented), keepBackup: false);
+                _problems.TryRemove(item.Folder, out _);
             }
             catch (IOException error)
             {
@@ -198,6 +211,13 @@ namespace NOMAD.MissionPlanner
                     error);
             }
         }
+
+        // item: with the state that its file still has.
+        internal static void SetProblem(FlightItem item, string text) => _problems[item.Folder] = (item.State, text);
+
+        // Null, or why the file has an old state. A different window can have saved the file since then.
+        internal static string Problem(FlightItem item) =>
+            _problems.TryGetValue(item.Folder, out var problem) && problem.Saved == item.State ? problem.Text : null;
 
         internal static string TeamFolder(FlightRecord record)
         {

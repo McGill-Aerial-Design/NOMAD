@@ -24,7 +24,8 @@ internal static partial class TeamTests
     {
         var failures = new List<string>();
         foreach (var test in new Action[] { PrivateText, DamagedSettings, OneSendAtATime, DeniedSend, DeniedFolder, DeniedRecordEnd,
-            UnreadableRecord, SendBesideUnreadable, FailureAfterClose, TimedOutSave, ClosedDuringSave })
+            HeldRecordEnd, DeniedLock, UnreadableRecord, SendBesideUnreadable, SentButNotSaved, SameCauseAgain, ProblemEnds, LogForHeldRecord,
+            FailureAfterClose, TimedOutSave, ClosedDuringSave })
         {
             var previous = NotificationService.Shared;
             _notes = new List<Notification>(); var notes = _notes;
@@ -77,9 +78,9 @@ internal static partial class TeamTests
             "The folder of the user stays: " + ErrorText.WithoutFolders("Move '" + user + "/.git/item.json' and/or its folder."));
         string linux = "/mnt/" + char.ToLowerInvariant(user[0]) + user.Substring(2).Replace('\\', '/');
         Log.Error("Private fixture", new IOException(user.ToUpperInvariant() + @"\one.json " + user.Replace('\\', '/') +
-            "/two.json " + linux + "/three.json"));
+            "/two.json " + linux + "/three.json " + Path.GetDirectoryName(user) + @"\PATONE~1\four.json"));
         string line = ReadLog().Split('\n').Single(item => item.Contains("Private fixture"));
-        Check(line.Contains(@"%USERPROFILE%\one.json %USERPROFILE%/two.json %USERPROFILE%/three.json"), "The log has the name of the user: " + line);
+        Check(line.Contains(@"%USERPROFILE%\one.json %USERPROFILE%/two.json %USERPROFILE%/three.json %USERPROFILE%\four.json"), "The log has the name of the user: " + line);
     }
 
     private static void DamagedSettings()
@@ -182,10 +183,164 @@ internal static partial class TeamTests
             NewService();
             FlightRecorder.CloseUnfinished();
             Check(Toasts("End of flight record") == 1, "The next send told the same record again");
+            Check(ShownStates()[1].StartsWith("The flight ended, but NOMAD cannot save this."), "The window hides the reason: " + ShownStates()[1]);
         }
         finally { File.SetAttributes(file, FileAttributes.Normal); }
         FlightRecorder.CloseUnfinished();
         Check(FlightLog.List().All(item => item.State == FlightState.Waiting), "The record did not close later");
+    }
+
+    // The same, but a different program reads the record. NOMAD must not take that for a window that records.
+    private static void HeldRecordEnd()
+    {
+        var recorder = new FlightRecorder(); Fly(recorder, 0, 40); recorder.Dispose();
+        string folder = FlightLog.List().Single().Folder;
+        using (new FileStream(Path.Combine(folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            FlightRecorder.CloseUnfinished();
+            Check(FlightLog.List().Single().State == FlightState.Recording, "The test does not stop the save");
+            Check(Told("End of flight record " + Path.GetFileName(folder) + " failed"), "A record that a program holds stays \"In flight\" with no reason");
+        }
+        FlightRecorder.CloseUnfinished();
+        Check(FlightLog.List().Single().State == FlightState.Waiting, "The record did not close later");
+    }
+
+    // The state column of the flight window, with the newest flight first.
+    private static string[] ShownStates()
+    {
+        int count = FlightLog.List().Count;
+        using (var logs = new FlightLogs("test", canSignIn => null))
+        using (var form = new FlightsForm(logs))
+        {
+            ShowHidden(form);
+            var list = Field<Wpf.DataGrid>(form, "_list");
+            Until(() => list.Items.Count == count, "The window does not show the flights");
+            var states = list.Items.Cast<string[]>().Select(row => row[3]).ToArray();
+            form.Close();
+            return states;
+        }
+    }
+
+    // Two flights, from 0 s and from 100 s. The records close at 151 s.
+    private static List<FlightItem> TwoFlights(FlightLogs logs, string log)
+    {
+        foreach (int start in new[] { 0, 100 })
+        {
+            for (int second = start; second <= start + 60; second++)
+            { logs.Update(Sample(second, second <= start + 40, log: log), Aircraft()); }
+        }
+        var flights = FlightLog.List();
+        Check(flights.Count == 2 && flights.All(item => item.State == FlightState.Waiting), "The test does not have two flights that wait");
+        return flights;
+    }
+
+    private static void Closed(FlightLogs logs, double second)
+    {
+        logs.Update(new FlightSample { Now = Noon.AddSeconds(second) }, Aircraft());
+        Check(logs.Sending.Wait(60000), "The send did not end");
+    }
+
+    private static bool HasRow(string title) => NotificationService.Shared.Notifications.Any(note => note.Title == title);
+
+    // A lock file without an owner that Windows does not let NOMAD open or delete.
+    private static void DeniedLock()
+    {
+        string remote = NewRemote();
+        using (var logs = new FlightLogs("test", canSignIn => Computer(remote, "lock", onlyNewFiles: true)))
+        {
+            string file = Path.Combine(TwoFlights(logs, LogFile("lock.tlog"))[1].Folder, FlightLog.LockFile);
+            File.WriteAllText(file, ""); File.SetAttributes(file, FileAttributes.ReadOnly);
+            try
+            {
+                Closed(logs, 161); Closed(logs, 167); Closed(logs, 768);
+                Check(FlightLog.List().All(item => item.State == FlightState.Sent), "One lock file stopped all flights: " + logs.SendProblem);
+                Check(Toasts("Lock of flight record") == 1, "The lock file gave " + Toasts("Lock of flight record") + " notifications, not 1");
+            }
+            finally { File.SetAttributes(file, FileAttributes.Normal); }
+        }
+    }
+
+    // The team gets the older flight, but Windows denies the write of its record.
+    private static void SentButNotSaved()
+    {
+        const string title = "A flight was sent, but its state was not saved";
+        string remote = NewRemote();
+        using (var logs = new FlightLogs("test", canSignIn => Computer(remote, "unsaved", onlyNewFiles: true)))
+        {
+            var flights = TwoFlights(logs, LogFile("unsaved.tlog"));
+            string file = Path.Combine(flights[1].Folder, FlightLog.ItemFile);
+            File.SetAttributes(file, FileAttributes.ReadOnly);
+            try
+            {
+                Closed(logs, 161); Closed(logs, 167);
+                Check(Files(remote).Contains(flights[1].Record.Id), "The test did not send the older flight");
+                Check(FlightLog.Load(flights[0].Folder).State == FlightState.Sent, "A state that was not saved stopped the newer flight");
+                Check(Toasts(title) == 1 && !Told("Flights wait on this computer"), "The notification of a sent flight is wrong");
+                Check(ShownStates()[1].StartsWith("Sent, but its state was not saved."), "The window says that a sent flight waits: " + ShownStates()[1]);
+                string commits = Git(remote, "rev-list", "--count", "main");
+                Closed(logs, 768);
+                Check(Toasts(title) == 1 && Git(remote, "rev-list", "--count", "main") == commits, "The next send told or sent the same flight again");
+            }
+            finally { File.SetAttributes(file, FileAttributes.Normal); }
+            Closed(logs, 1400);
+            Check(FlightLog.List().All(item => item.State == FlightState.Sent) && !HasRow(title), "The state was not saved later, or its notification stays");
+        }
+    }
+
+    // The internet fails, comes back and fails again. A different program holds a file of one flight in the good send.
+    private static void SameCauseAgain()
+    {
+        string remote = NewRemote(); bool offline = true;
+        using (var logs = new FlightLogs("test", canSignIn => offline
+            ? new TeamRepository("https://no-such-host.invalid/a/b", Path.Combine(_work, "again"), false, true, null)
+            : Computer(remote, "again", onlyNewFiles: true)))
+        {
+            var flights = TwoFlights(logs, LogFile("again.tlog"));
+            Closed(logs, 161); Closed(logs, 167);
+            Check(Toasts("cannot be reached") == 1, "The first failure gave " + Toasts("cannot be reached") + " notifications, not 1");
+            offline = false;
+            using (new FileStream(Path.Combine(flights[1].Folder, FlightLog.ProfileFile), FileMode.Open, FileAccess.Read, FileShare.None))
+            { Closed(logs, 768); }
+            Check(FlightLog.Load(flights[0].Folder).State == FlightState.Sent && FlightLog.Load(flights[1].Folder).State == FlightState.Waiting,
+                "The test does not have one sent flight and one that waits");
+            offline = true; Closed(logs, 1400);
+            Check(Toasts("cannot be reached") == 2, "A cause that came back gave no notification");
+            Check(HasRow("Flights wait on this computer"), "The test has no notification to remove");
+            offline = false; Closed(logs, 2100);
+            Check(FlightLog.List().All(item => item.State == FlightState.Sent), "The flight was not sent later");
+            Check(!HasRow("Flights wait on this computer"), "The notification of a flight that waits stays after the send");
+        }
+    }
+
+    // The open window must remove the reason of a send that failed, also when no flight waits any more.
+    private static void ProblemEnds()
+    {
+        string blocked = Path.Combine(FlightLog.Root, "send.lock"); Directory.CreateDirectory(blocked);
+        using (var logs = new FlightLogs("test", canSignIn => null))
+        {
+            Closed(logs, 0); Closed(logs, 6);
+            Check(logs.SendProblem != "", "The test did not stop the send");
+            Directory.Delete(blocked);
+            int changes = 0; logs.Changed += () => changes++;
+            Closed(logs, 607);
+            Check(logs.SendProblem == "" && changes > 0, "The window does not know that the problem ended: " + logs.SendProblem);
+        }
+    }
+
+    private static void LogForHeldRecord()
+    {
+        var recorder = new FlightRecorder(); Fly(recorder, 0, 40); recorder.Finish("Test");
+        var flight = FlightLog.List().Single();
+        string file = Path.Combine(flight.Folder, FlightLog.ItemFile), bin = Path.Combine(_work, "00000013.BIN");
+        File.WriteAllBytes(bin, new byte[100]);
+        using (var logs = new FlightLogs("test", canSignIn => null))
+        {
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            { Throws<IOException>(() => logs.AddAircraftLogAsync(flight, bin).GetAwaiter().GetResult(), "another process"); }
+            File.WriteAllText(file, "{");
+            logs.AddAircraftLogAsync(flight, bin).GetAwaiter().GetResult();
+            Check(FlightLog.Load(flight.Folder).State == FlightState.Waiting, "A damaged record does not take an aircraft log");
+        }
     }
 
     private static void UnreadableRecord()

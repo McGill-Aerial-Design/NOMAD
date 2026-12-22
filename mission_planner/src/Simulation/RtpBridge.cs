@@ -16,8 +16,7 @@ namespace NOMAD.Simulation
         private volatile bool _stopping;
         private volatile Exception _error;
         internal Exception Error => _error;
-        // Undelivered: no local player listened yet.
-        internal int Packets, Undelivered;
+        internal int Packets;
 
         private readonly int _udpPort;
 
@@ -56,8 +55,8 @@ namespace NOMAD.Simulation
                         _udp.Send(packet, packet.Length, new IPEndPoint(IPAddress.Loopback, _udpPort));
                         Interlocked.Increment(ref Packets);
                     }
-                    catch (SocketException error) when (error.SocketErrorCode == SocketError.ConnectionReset)
-                    { Interlocked.Increment(ref Undelivered); }
+                    // No local player listens yet.
+                    catch (SocketException error) when (error.SocketErrorCode == SocketError.ConnectionReset) { }
                 }
             }
             // An error that leaves this thread ends Mission Planner. The simulation page shows Error.
