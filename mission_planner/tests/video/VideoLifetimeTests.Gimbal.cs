@@ -150,7 +150,10 @@ internal static partial class VideoLifetimeTests
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 float heldPitch = player.CommandedPitchDeg, heldYaw = player.CommandedYawDeg;
                 peer.Pump(34); PlayerVisionFrame(player, pipeline, Color.Blue);
-                peer.Until(() => peer.ServoTargets.Length > commands, "fresh centered pose after servo recovery");
+                // The aircraft has both axes of each request, so no packet of before can arrive after the stop.
+                peer.Until(() => peer.ServoTargets.Length > commands && (peer.ServoTargets.Length - commands) % 2 == 0,
+                    "fresh centered pose after servo recovery");
+                GimbalReady(peer);
                 Check(player.CommandedPitchDeg == heldPitch && player.CommandedYawDeg == heldYaw,
                     "Servo recovery released a stored PID correction on a centered target");
                 player.StopTracking(); commands = peer.ServoTargets.Length;
@@ -160,6 +163,13 @@ internal static partial class VideoLifetimeTests
                 player.StopStream();
             }
         }
+    }
+
+    // The aircraft has the packet of a gimbal request before the request ends. NOMAD refuses the next one until then.
+    private static void GimbalReady(TrackingPeer peer)
+    {
+        var inflight = typeof(GimbalController).GetField("_inflight", BindingFlags.NonPublic | BindingFlags.Static);
+        peer.Until(() => (int)inflight.GetValue(null) == 0, "the end of the last gimbal request");
     }
 
     private static void ServoGimbalTracking()

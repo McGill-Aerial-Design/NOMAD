@@ -501,7 +501,7 @@ internal static partial class VideoLifetimeTests
             var follow = new TargetFollowController(peer.Config) { Map = new ObstacleMemory() };
             string refusal = follow.Start();
             Check(refusal == null, "Fly follow did not start: " + refusal);
-            peer.MotionPosition(45, 0, 150, 100); peer.Pump(100);
+            peer.MotionPosition(45, 0, 150, 100); peer.Receive(100);
             follow.ObstacleTicks = Stopwatch.GetTimestamp();
             // 50 m up, looking north and 30 degrees down: the box bottom lands on the ground about 50 m ahead.
             var camera = new GroundCameraEstimate(new object(), 45, 0, 150, 100, -30, 0, 0, Stopwatch.GetTimestamp(),
@@ -536,7 +536,7 @@ internal static partial class VideoLifetimeTests
         var follow = new TargetFollowController(peer.Config) { Map = map };
         string refusal = follow.Start();
         Check(refusal == null, "Fly follow did not start: " + refusal);
-        peer.MotionPosition(45, 0, 150, 100); peer.Pump(100);
+        peer.MotionPosition(45, 0, 150, 100); peer.Receive(100);
         return follow;
     }
 
@@ -594,7 +594,7 @@ internal static partial class VideoLifetimeTests
                 var camera = FollowCamera(epoch, Stopwatch.GetTimestamp());
                 follow.ObstacleTicks = Stopwatch.GetTimestamp();
                 follow.Update(true, 0, FollowLens, image, ContactNorth(camera, 20), camera);
-                peer.Pump(100);
+                peer.Receive(100);
             }
             Check(follow.Active && follow.Status.StartsWith("Following"), "A still target was not followed: " +
                 follow.Status);
@@ -610,7 +610,7 @@ internal static partial class VideoLifetimeTests
                 follow.ObstacleTicks = Stopwatch.GetTimestamp();
                 follow.Update(true, 0, FollowLens, image, ContactNorth(camera, 120), camera);
                 firstStatus = firstStatus ?? follow.Status;
-                peer.Pump(100);
+                peer.Receive(100);
             }
             Check(firstStatus.Contains("target position jumped 100 m: not followed"),
                 "A 100 m jump was not reported as refused: " + firstStatus);
@@ -633,7 +633,7 @@ internal static partial class VideoLifetimeTests
             var setpoints = new System.Collections.Concurrent.ConcurrentQueue<MAVLink.mavlink_set_position_target_local_ned_t>();
             var epoch = new object();
             var follow = StartedFollow(peer, epoch, setpoints);
-            peer.Attitude((float)(-60 * Math.PI / 180)); peer.MotionPosition(45, 0, 150, 100); peer.Pump(100);
+            peer.Attitude((float)(-60 * Math.PI / 180)); peer.MotionPosition(45, 0, 150, 100); peer.Receive(100);
             var camera = FollowCamera(epoch, Stopwatch.GetTimestamp());
             follow.ObstacleTicks = Stopwatch.GetTimestamp();
             follow.Update(true, 0, FollowLens, new Size(640, 480), ContactNorth(camera, 40), camera);
@@ -739,7 +739,7 @@ internal static partial class VideoLifetimeTests
                 "the status of the written hold");
 
             Check(follow.Start() == null, "Fly follow did not restart: " + follow.Status);
-            peer.Heartbeat(4, armed: false); peer.Pump(200);
+            peer.Heartbeat(4, armed: false); peer.Receive(200);
             Check(!follow.Stop("Fly follow stopped: test") && follow.Status.EndsWith("no command sent."),
                 "A stop after disarm claimed a hold: " + follow.Status);
             peer.Pump(300);

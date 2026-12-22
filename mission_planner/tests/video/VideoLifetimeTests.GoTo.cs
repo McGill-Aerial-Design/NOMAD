@@ -113,7 +113,7 @@ internal static partial class VideoLifetimeTests
         { map.Integrate(FollowCamera(epoch, Stopwatch.GetTimestamp()), PointScan(scene), now - 1 + scan * .3); }
         follow = new TargetFollowController(peer.Config) { Map = map, ObstacleTicks = Stopwatch.GetTimestamp() };
         var goTo = new PlannedGoToController(peer.Config, follow);
-        peer.MotionPosition(45, 0, 150, 100); peer.Pump(100);
+        peer.MotionPosition(45, 0, 150, 100); peer.Receive(100);
         var goal = GoToGoal(goalNorth, goalEast);
         string refusal = goTo.Start(goal.Latitude, goal.Longitude, FollowCamera(epoch, Stopwatch.GetTimestamp()), false,
             true, .1);
@@ -125,7 +125,7 @@ internal static partial class VideoLifetimeTests
     private static void GoToStep(TrackingPeer peer, PlannedGoToController goTo, TargetFollowController follow,
         object epoch, VideoInputProfile lens = null, double north = 0)
     {
-        peer.MotionPosition(45 + north / (6378137 * Math.PI / 180), 0, 150, 100); peer.Pump(120);
+        peer.MotionPosition(45 + north / (6378137 * Math.PI / 180), 0, 150, 100); peer.Receive(120);
         follow.ObstacleTicks = Stopwatch.GetTimestamp();
         var camera = new GroundCameraEstimate(epoch, 45 + north / (6378137 * Math.PI / 180), 0, 150, 100, -45, 0, 0,
             Stopwatch.GetTimestamp(), "test", 0, 45, 0);
@@ -143,7 +143,7 @@ internal static partial class VideoLifetimeTests
         {
             var setpoints = new ConcurrentQueue<Setpoint>();
             var epoch = new object();
-            peer.Attitude(0); peer.Pump(50);
+            peer.Attitude(0); peer.Receive(50);
             var goTo = StartedGoTo(peer, epoch, setpoints, -50, 0, new List<double[]>(), out var follow);
             GoToStep(peer, goTo, follow, epoch);
             peer.Until(() => setpoints.Count > 0, "a setpoint after the go-to update");
@@ -238,7 +238,7 @@ internal static partial class VideoLifetimeTests
 
             setpoints = new ConcurrentQueue<Setpoint>();
             goTo = StartedGoTo(peer, epoch, setpoints, 50, 0, new List<double[]>(), out follow);
-            peer.Heartbeat(5); peer.Pump(100);
+            peer.Heartbeat(5); peer.Receive(100);
             GoToStep(peer, goTo, follow, epoch);
             peer.Pump(150);
             Check(!goTo.Active && setpoints.Count == 0 &&
@@ -246,11 +246,11 @@ internal static partial class VideoLifetimeTests
                 "A pilot mode change must end the go-to without a command: " + goTo.Status + "; " + Show(setpoints));
             Check(!goTo.Stop("GO TO stopped: operator stop") && goTo.Status.EndsWith(" No command sent.",
                 StringComparison.Ordinal), "Stop after a mode change must not claim a hold: " + goTo.Status);
-            peer.Heartbeat(4); peer.Pump(100);
+            peer.Heartbeat(4); peer.Receive(100);
 
             setpoints = new ConcurrentQueue<Setpoint>();
             goTo = StartedGoTo(peer, epoch, setpoints, 50, 0, new List<double[]>(), out follow);
-            peer.MotionPosition(45, 0, 150, 100); peer.Pump(100);
+            peer.MotionPosition(45, 0, 150, 100); peer.Receive(100);
             follow.ObstacleTicks = Stopwatch.GetTimestamp();
             goTo.Update(FollowCamera(epoch, Stopwatch.GetTimestamp()), 0, 0, null);
             peer.Until(() => setpoints.Count > 0 && !FlightCommand.Commanding, "the fault hold");
