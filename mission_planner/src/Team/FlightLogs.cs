@@ -147,8 +147,10 @@ namespace NOMAD.MissionPlanner
                 {
                     FlightRecorder.CloseUnfinished(); // Another window can have stopped.
                     if (FlightLog.IsRecording()) { return; }
-                    var flights = FlightLog.List();
+                    var unreadable = new List<string>();
+                    var flights = FlightLog.List(unreadable);
                     SendProblem = "";
+                    TellUnreadable(unreadable);
                     // The records are for all windows, also after a restart. The aircraft of such
                     // a flight can still fly.
                     var open = flights.FirstOrDefault(flight => flight.Record.EndReason != FlightRecorder.Disarmed &&
@@ -192,7 +194,8 @@ namespace NOMAD.MissionPlanner
                         FlightLog.Save(item);
                         Changed?.Invoke();
                     }
-                    if (!failed) { _told.Clear(); }
+                    // A record that still cannot be read is not a new cause at the next send.
+                    if (!failed) { _told.IntersectWith(unreadable); }
                 }
             }
             // Send after this flight.
@@ -214,14 +217,22 @@ namespace NOMAD.MissionPlanner
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                 { Log.Error("The state of a flight was not saved", error); }
             }
-            if (tell && _told.Add(cause))
-            {
-                // An error here must not stop the send of the other flights.
-                Guard.Try("Flight notification", () => NotificationService.Shared?.ShowFailure("Flights",
-                    "Flights wait on this computer", cause), Guard.LogOnly);
-            }
+            if (tell && _told.Add(cause)) { Tell("Flights", "Flights wait on this computer", cause); }
             Changed?.Invoke();
         }
+
+        // These flights are not in the list, so the send does not stop at them. The text has each of them.
+        private void TellUnreadable(List<string> unreadable)
+        {
+            int added = unreadable.Count(text => _told.Add(text));
+            if (added == 0) { return; }
+            Tell("Flight records", "NOMAD cannot read a flight record",
+                "The team possibly does not have this flight. " + string.Join("; ", unreadable));
+        }
+
+        // An error here must not stop the send of the other flights.
+        private static void Tell(string work, string title, string message) => Guard.Try("Flight notification",
+            () => NotificationService.Shared?.ShowFailure(work, title, message), Guard.LogOnly);
 
         internal async Task AddAircraftLogAsync(FlightItem flight, string path)
         {

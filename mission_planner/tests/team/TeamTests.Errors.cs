@@ -22,7 +22,7 @@ internal static partial class TeamTests
     {
         var failures = new List<string>();
         foreach (var test in new Action[] { PrivateText, DamagedSettings, OneSendAtATime, DeniedSend, DeniedRecordEnd,
-            UnreadableRecord, FailureAfterClose, TimedOutSave, ClosedDuringSave })
+            UnreadableRecord, SendBesideUnreadable, FailureAfterClose, TimedOutSave, ClosedDuringSave })
         {
             var previous = NotificationService.Shared;
             _notes = new List<Notification>(); var notes = _notes;
@@ -151,6 +151,39 @@ internal static partial class TeamTests
                 "The window hides a flight: " + status.Text);
             Check(!status.Text.Contains("No flights yet") && !status.Text.Contains(_work), "The window text is wrong: " + status.Text);
             form.Close();
+        }
+    }
+
+    // A different program holds the older of two flights. The window is not open, so only a notification can name it.
+    private static void SendBesideUnreadable()
+    {
+        string remote = NewRemote(), log = LogFile("held.tlog");
+        using (var logs = new FlightLogs("test", canSignIn => Computer(remote, "held", onlyNewFiles: true)))
+        {
+            Action<double> closed = second =>
+            { logs.Update(new FlightSample { Now = Noon.AddSeconds(second) }, Aircraft()); Wait(logs.Sending.ContinueWith(task => 0)); };
+            foreach (int start in new[] { 0, 100 })
+            {
+                for (int second = start; second <= start + 60; second++)
+                { logs.Update(Sample(second, second <= start + 40, log: log), Aircraft()); }
+            }
+            var flights = FlightLog.List();
+            Check(flights.Count == 2 && flights.All(item => item.State == FlightState.Waiting), "The test does not have two flights that wait");
+            string bad = Path.GetFileName(flights[1].Folder);
+            Func<int> toasts = () => { lock (_notes) { return _notes.Count(note => note.Message.Contains(bad)); } };
+            using (new FileStream(Path.Combine(flights[1].Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                closed(161); closed(167);
+                Check(FlightLog.Load(flights[0].Folder).State == FlightState.Sent, "The good flight was not sent: " + logs.SendProblem);
+                Check(toasts() == 1, "A flight that cannot be read gave " + toasts() + " notifications, not 1");
+                int calls = 0; logs.Changed += () => calls++;
+                var good = FlightLog.Load(flights[0].Folder); good.State = FlightState.Waiting; FlightLog.Save(good);
+                closed(167 + 601);
+                Check(calls > 0 && FlightLog.Load(flights[0].Folder).State == FlightState.Sent, "The second send did not run");
+                Check(toasts() == 1, "The second send gave notification " + toasts() + " for the same record");
+            }
+            closed(167 + 1300);
+            Check(FlightLog.List().All(item => item.State == FlightState.Sent), "The record was not sent after its release");
         }
     }
 
