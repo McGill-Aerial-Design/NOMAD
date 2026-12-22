@@ -201,7 +201,8 @@ internal static partial class NativeFenceParametersTests
             busy.Start();
             Finish((Task)Call(view, "FixAsync")); busy.Join();
             Check(peer.Values["FLTMODE1"] == 11 && peer.Values["Q_RTL_MODE"] == 1 && peer.Values["RC5_OPTION"] == 153 && peer.Values["RC7_OPTION"] == 0 &&
-                peer.Values["RC10_OPTION"] == 28 && peer.Writes == writes + 4, "Fix corrects the clear values and leaves the choice");
+                peer.Values["RC10_OPTION"] == 28 && peer.Writes == writes + 4, "Fix corrects the clear values and leaves the choice: " + Text("_result") +
+                $" nativeBusy={peer.Connection.giveComport}, payloadBusy={Output.GetField("_payloadBusy", Static).GetValue(null)}, writes={string.Join(",", peer.Written)}");
             Check(peer.Written.IndexOf("RC5_OPTION") < peer.Written.IndexOf("RC7_OPTION"), "The arm function is never missing while it moves");
             Check(Text("_result").StartsWith("Fixed and verified 4 settings") && Text("_status").StartsWith("1 control is different"), Text("_result"));
             Check(Button("_fix").Visibility == System.Windows.Visibility.Collapsed && Button("_undoButton").IsEnabled, "Undo is offered after a fix");
