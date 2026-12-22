@@ -11,8 +11,8 @@ namespace NOMAD.MissionPlanner
 {
     public partial class NOMADDashboardView
     {
-        // Below this width, a third of the page is too narrow for the termination instruction.
-        private const double NarrowPage = 320;
+        // Below this width, a third of the page is too narrow for the title, the button and the instruction of the termination card.
+        private const double NarrowPage = 500;
 
         // One WPF grid of cards in one host: flight state, then links and safety, then video and notifications.
         private void InitializeUI()

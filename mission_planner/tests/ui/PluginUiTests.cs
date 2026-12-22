@@ -660,6 +660,17 @@ internal static partial class PluginUiTests
                     $"The termination text '{words}' is cut at {scale} %: shows {shown.Width:0} x {shown.Height:0} of " +
                     $"{full.Width:0} x {full.Height:0}.");
             }
+            // The button must not cover the title at any width: the card changes its place between two of them.
+            var title = Texts(widget).Single(block => block.Text == "Terminate");
+            for (int width = 400; width <= 1400; width += 20)
+            {
+                host.ClientSize = new Size(width, 600);
+                host.PerformLayout(); Application.DoEvents(); timer.Stop(); widget.UpdateLayout();
+                var root = (System.Windows.Media.Visual)System.Windows.PresentationSource.FromVisual(widget).RootVisual;
+                var shown = VisibleBounds(title, root);
+                Check(title.ActualWidth > 0 && title.ActualWidth - shown.Width < 1,
+                    $"The title of the termination card is cut in a window of {width}: shows {shown.Width:0} of {title.ActualWidth:0}.");
+            }
             // A text change must not take the card away from the cursor: that cancels the gesture.
             host.ClientSize = new Size(900, 600);
             host.PerformLayout(); Application.DoEvents(); timer.Stop();
@@ -1180,7 +1191,7 @@ internal static partial class PluginUiTests
                 { Dock = DockStyle.Fill };
             host.Controls.Add(screen); host.Show(); screen.Activate(); Application.DoEvents();
             var bar = (Control)typeof(NOMADMainScreen).GetField("_pageHeaderHost", Hidden).GetValue(screen);
-            string Header() => string.Join(" | ", Texts(((System.Windows.Forms.Integration.ElementHost)bar).Child));
+            string Header() => string.Join(" | ", Texts(((System.Windows.Forms.Integration.ElementHost)bar).Child).Select(block => block.Text));
             // The name of the NOMAD profile would look like the live aircraft.
             Check(Header() == "Dashboard | System 2", "The header does not name the selected system: " + Header());
             void Expect(string words, string reason)
@@ -1197,12 +1208,12 @@ internal static partial class PluginUiTests
         finally { NotificationService.Shared = previous; }
     }
 
-    private static IEnumerable<string> Texts(System.Windows.DependencyObject part)
+    private static IEnumerable<System.Windows.Controls.TextBlock> Texts(System.Windows.DependencyObject part)
     {
         if (part is System.Windows.UIElement element && element.Visibility != System.Windows.Visibility.Visible) { yield break; }
-        if (part is System.Windows.Controls.TextBlock text && text.Text != "") { yield return text.Text; }
+        if (part is System.Windows.Controls.TextBlock text && text.Text != "") { yield return text; }
         for (int index = 0; index < System.Windows.Media.VisualTreeHelper.GetChildrenCount(part); index++)
-        { foreach (string below in Texts(System.Windows.Media.VisualTreeHelper.GetChild(part, index))) { yield return below; } }
+        { foreach (var below in Texts(System.Windows.Media.VisualTreeHelper.GetChild(part, index))) { yield return below; } }
     }
 
     // The oldest tracking events are at the end of a menu that is higher than the screen.
