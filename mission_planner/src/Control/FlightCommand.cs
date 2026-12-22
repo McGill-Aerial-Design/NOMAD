@@ -69,8 +69,8 @@ namespace NOMAD.MissionPlanner
                 if (_closed != null && Target.Profile == _closed) { return "NOMAD is closing."; }
                 if (_current?.Active == true)
                 { return "Stop " + _current._name + " first: one NOMAD flight command runs at a time."; }
-                // The command keeps the sender thread until Finish, so the stop never has to start a thread.
-                try { _output.Keep(); }
+                // The sender thread lives until the player closes, so the stop never has to start a thread.
+                try { _output.Start(); }
                 catch (Exception error)
                 { return "NOMAD could not start its setpoint sender (" + error.GetType().Name + "). Try again."; }
                 _current = this; _started = true; _unfinished++;
@@ -157,7 +157,7 @@ namespace NOMAD.MissionPlanner
             {
                 _outcome = outcome;
                 if (_current == this) { _current = null; }
-                if (_started) { _unfinished--; _output.Release(); }
+                if (_started) { _unfinished--; }
             }
             _finished.Set();
             Log.Info(EndText);
