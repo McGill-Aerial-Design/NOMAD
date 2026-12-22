@@ -22,7 +22,8 @@ internal static partial class VideoLifetimeTests
     {
         private readonly ICommsSerial _link;
         internal readonly ManualResetEventSlim Entered = new ManualResetEventSlim(), Release = new ManualResetEventSlim();
-        internal volatile bool Stall;
+        // CloseInWrite: the link closes and the write says nothing, as Mission Planner's TCP link does.
+        internal volatile bool Stall, CloseInWrite;
         internal volatile Exception Fault;
         // IsOpen throws on this thread only: the peer reads the same link on its own thread.
         internal volatile Thread StateFault;
@@ -38,6 +39,11 @@ internal static partial class VideoLifetimeTests
                 {
                     if (Stall) { Entered.Set(); Release.Wait(); }  // Dispose of the flight releases it.
                     if (Fault != null) { throw Fault; }
+                    if (CloseInWrite)
+                    {
+                        _link.Close();
+                        return new ReturnMessage(null, null, 0, call.LogicalCallContext, call);
+                    }
                 }
                 if (call.MethodName == "get_IsOpen" && StateFault == Thread.CurrentThread)
                 { throw new ObjectDisposedException("Injected link state fault"); }
@@ -249,6 +255,22 @@ internal static partial class VideoLifetimeTests
         flight.CheckHold(queued ? 2 : 1, "Exit");
     });
 
+    // Mission Planner closes the link after the exit, and a link that closes at once can lose the hold.
+    private static void CommandEndKeepsTheLinkOpen() => ForBoth(flight =>
+    {
+        flight.Fly(false);
+        long closed = 0;
+        WaitUi(Task.Factory.StartNew(() =>
+        {
+            FlightCommand.Close(flight.Peer.Config, 500);
+            Interlocked.Exchange(ref closed, Stopwatch.GetTimestamp());
+        }, TaskCreationOptions.LongRunning), "the end of " + flight.Name);
+        flight.ReadAll();
+        flight.CheckHold(1, "Close");
+        double open = (closed - flight.HoldTicks) * 1000.0 / Stopwatch.Frequency;
+        Check(open >= 80, "The link could close " + open.ToString("0") + " ms after the hold of " + flight.Name);
+    });
+
     // A TCP write has no timeout: the close goes on, and the status claims nothing until the write returned.
     private static void CommandEndOnBlockedLink() => ForBoth(flight =>
     {
@@ -432,6 +454,8 @@ internal static partial class VideoLifetimeTests
     {
         flight.Fly(true);
         flight.Peer.Connection.sysidcurrent = 202;
+        OutputController.RefreshConnection();  // As each reader of the selection does, for example the gimbal.
+        Check(!flight.Active, "Another aircraft was selected, and NOMAD did not end " + flight.Name);
         flight.Update();
         flight.EndStall();
         flight.ReadAll();
@@ -455,6 +479,8 @@ internal static partial class VideoLifetimeTests
                 };
                 flight.Fly(true);
                 OutputController.CurrentConnection = () => other.Connection;
+                OutputController.RefreshConnection();
+                Check(!flight.Active, "Another link was selected, and NOMAD did not end " + flight.Name);
                 flight.Update();
                 flight.EndStall();
                 flight.ReadAll();
@@ -538,10 +564,7 @@ internal static partial class VideoLifetimeTests
         ForBoth(flight =>
         {
             flight.Fly(false); flight.ReadAll();
-            flight.Link.Stall = true; flight.Stop();
-            Check(flight.Link.Entered.Wait(5000), "The hold did not reach the link: " + flight.Status);
-            GetField<TcpSerial>(flight.Peer, "_serial").Close();
-            flight.EndStall();
+            flight.Link.CloseInWrite = true; flight.Stop();
             WaitUi(() => flight.Follow.PendingSends == 0, "the end of the hold write");
             Check(flight.Status.EndsWith("; no hold sent: the link closed during the write. The aircraft stops after " +
                 "GUID_TIMEOUT (0.5 s).", StringComparison.Ordinal), "The link closed during the hold write: " + flight.Status);

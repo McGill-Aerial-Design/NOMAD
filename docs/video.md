@@ -856,6 +856,7 @@ It does this only while the aircraft is still an armed ArduCopter in GUIDED with
 The operator stop, a lost target, a video end, a fault, **Save** in Settings and the exit of Mission Planner all do this.
 
 - **Exit:** Mission Planner closes the link after NOMAD exits. NOMAD waits up to 500 ms for the hold.
+  In this time, it keeps the link open for 100 ms after the write, because a link that closes at once can lose the hold.
 - **Another aircraft or link:** the hold goes to the aircraft that NOMAD commanded, if its own link is still open.
 - **Pilot mode change or disarm:** NOMAD sends nothing.
 - **Disconnect or lost link:** a hold is not possible. The aircraft stops after `GUID_TIMEOUT`.

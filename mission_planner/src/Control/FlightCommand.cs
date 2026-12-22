@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.Threading;
 
@@ -170,15 +171,23 @@ namespace NOMAD.MissionPlanner
         // OutputController.ConnectionChanged. It can run in the output lock, so it must not wait for the link.
         internal static void OnConnectionChanged() { EndCurrent("aircraft or link changed"); }
 
+        // A written hold can still be lost when the link closes at once: 2 of 3 SITL flights (TCP) then flew on until
+        // GUID_TIMEOUT. A wait of 20 ms was sufficient there. At 57600 baud the hold takes about 10 ms.
+        private const int SettleMilliseconds = 100;
+
         // Plugin exit, on Mission Planner's plugin thread: Mission Planner closes the link after it. The sender thread
         // writes the hold, so the wait has a limit: a stalled TCP write has none and must not stop the close.
+        // milliseconds: the limit for the write and the time after it, together.
         internal static void Close(NOMADConfig profile, int milliseconds)
         {
             FlightCommand command;
             lock (Gate) { _closed = profile; command = _current; }
             if (command == null) { return; }
+            var clock = Stopwatch.StartNew();
             command.End(command._stopped + "NOMAD closed");
-            command._finished.Wait(milliseconds);
+            if (!command._finished.Wait(milliseconds) || command._outcome != HoldWritten + ".") { return; }
+            int left = milliseconds - (int)clock.ElapsedMilliseconds;
+            if (left > 0) { Thread.Sleep(Math.Min(SettleMilliseconds, left)); }
         }
     }
 }
