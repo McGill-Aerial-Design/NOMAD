@@ -137,8 +137,9 @@ and from the active NOMAD profile.
 - A stick gets a check mark only when it gets near its two calibrated ends (within 10%). If it does not, calibrate the
   radio in Mission Planner.
 - The transmitter still controls the aircraft during the test. A mode button changes the mode.
-- Ground station controls do nothing during the test. If a control holds a payload when the test starts, that payload goes
-  to Safe. If the joystick is lost during the test, each payload that it moved goes to Safe.
+- Ground station controls do nothing until the test stops or the aircraft arms. If a control holds a payload when the
+  test starts, that payload goes to Safe. If the joystick is lost during the test, each payload that it moved goes to
+  Safe.
 - This is only for the controls in NOMAD Settings, **Inputs**. The gimbal arrow keys and the Mission Planner joystick
   continue to work.
 - When the aircraft arms, the ground station controls work again. Put each one in its center position first. When it

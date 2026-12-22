@@ -215,7 +215,8 @@ Start a new repository each season, because Git keeps each log permanently.
 
 The **Controls** page compares the connected aircraft with the [team control mapping](control-mapping.md) and corrects a
 disarmed aircraft after a confirmation. The preflight test on the same page shows each transmitter and ground station
-control with its function while you move it. Ground station controls do nothing during the test.
+control with its function while you move it. Ground station controls do nothing until the test stops or the
+aircraft arms.
 
 ## Native fence setup
 
