@@ -246,6 +246,9 @@ namespace NOMAD.MissionPlanner
         }
         internal static Task<GimbalRequestResult> RequestScreenTargetAsync(float pitch, float roll, float yaw) =>
             SendManualAsync(MountMode.MavlinkTargeting, pitch, roll, yaw);
+        // Straight down, or as far down as this gimbal goes. Roll and yaw stay.
+        internal static Task<GimbalRequestResult> LookDownAsync() =>
+            RequestScreenTargetAsync(ClampTarget("Pitch", -90), TargetRollDeg, TargetYawDeg);
         internal static Task<GimbalRequestResult> SetModeAsync(MountMode mode) => SendManualAsync(mode, null, null);
         public static void RequestPitchRollTarget(float pitchDeg, float rollDeg)
         {

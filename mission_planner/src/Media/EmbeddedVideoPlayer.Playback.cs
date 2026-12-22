@@ -68,7 +68,7 @@ namespace NOMAD.MissionPlanner
             }
             finally
             {
-                _frameTimer.Stop();
+                StopFrameUpdates("the video stopped");
                 ClearVideoDisplayAndDisposeBuffers();
             }
             if (!IsDisposed)

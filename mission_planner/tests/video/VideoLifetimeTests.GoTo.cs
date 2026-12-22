@@ -202,6 +202,33 @@ internal static partial class VideoLifetimeTests
                 goTo.Status == "GO TO stopped: operator stop; zero-velocity setpoint sent.", "Stop: " + goTo.Status);
             peer.Until(() => setpoints.Last().vx == 0 && setpoints.Last().vy == 0, "the Stop hold");
 
+            // Without frames there are no updates, so the last setpoint must be a hold.
+            foreach (bool failed in new[] { true, false })
+            {
+                setpoints = new ConcurrentQueue<Setpoint>();
+                goTo = StartedGoTo(peer, epoch, setpoints, 50, 0, new List<double[]>(), out follow);
+                GoToStep(peer, goTo, follow, epoch);
+                peer.Until(() => setpoints.Count > 0, "a setpoint before the video ends");
+                var pipeline = new FakeVideoPipeline();
+                using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "End", Url = "udp://@:5600" }, true,
+                    System.Threading.CancellationToken.None, () => pipeline, peer.Config,
+                    createTracker: (token, mode) => new FakeVisualTracker()))
+                {
+                    player.StartStream(); Wait(pipeline.ReadEntered, "the source of the go-to");
+                    SetField(player, "_goTo", goTo);
+                    if (failed)
+                    {
+                        typeof(EmbeddedVideoPlayer).GetMethod("Guarded", Private).Invoke(player,
+                            new object[] { new Action(() => throw new InvalidOperationException("Injected view fault")) });
+                    }
+                    else { pipeline.Frames.CompleteAdding(); WaitUi(() => { Tick(player); return !goTo.Active; }, "the video end"); }
+                    string reason = failed ? "the video view failed" : "the video ended";
+                    Check(!goTo.Active && goTo.Status == "GO TO stopped: " + reason + "; zero-velocity setpoint sent.",
+                        "The go-to did not stop because " + reason + ": " + goTo.Status);
+                    peer.Until(() => setpoints.Last().vx == 0 && setpoints.Last().vy == 0, "the hold because " + reason);
+                }
+            }
+
             setpoints = new ConcurrentQueue<Setpoint>();
             goTo = StartedGoTo(peer, epoch, setpoints, 50, 0, new List<double[]>(), out follow);
             peer.Heartbeat(5); peer.Pump(100);
@@ -278,12 +305,20 @@ internal static partial class VideoLifetimeTests
             StartPosition = System.Windows.Forms.FormStartPosition.Manual, Location = new System.Drawing.Point(-2000, -2000),
             ClientSize = new System.Drawing.Size(900, 600) })
         using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "GoTo", Url = "udp://@:5600" },
-            true, System.Threading.CancellationToken.None, () => pipeline,
+            true, System.Threading.CancellationToken.None, () => pipeline, new NOMADConfig(),
             createTracker: (token, mode) => new FakeVisualTracker()))
         {
             form.Controls.Add(WpfUi.Host(player)); form.Show(); System.Windows.Forms.Application.DoEvents();
             reached = EmbeddedVideoPlayer.GoToHost;
             Check(reached == player, "The map menu does not reach the player with controls");
+            using (var second = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Second", Url = "udp://@:5601" },
+                true, System.Threading.CancellationToken.None, () => new FakeVideoPipeline(), new NOMADConfig(),
+                createTracker: (token, mode) => new FakeVisualTracker()))
+            { Check(EmbeddedVideoPlayer.GoToHost == second, "A second Video page is not reached"); }
+            using (new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Simulation", Url = "udp://@:5602" },
+                true, System.Threading.CancellationToken.None, () => new FakeVideoPipeline(), createTracker: (token, mode) => new FakeVisualTracker()))
+            { Check(EmbeddedVideoPlayer.GoToHost == player, "A preview without an aircraft took the joystick actions"); }
+            Check(EmbeddedVideoPlayer.GoToHost == player, "Closing a second Video page disconnected the first one");
             string refusal = player.GoToRefusal();
             Check(refusal == "Fly to here needs Depth on: NOMAD's planner avoids only the obstacles that Depth mapped.",
                 "The go-to refusal is not the first failing item: " + refusal);

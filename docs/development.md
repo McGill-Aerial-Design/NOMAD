@@ -69,6 +69,14 @@ with deadlines and diagnostic failures. Retain invalid, boundary and fault cases
 Use temporary storage and owned resources; no test should rewrite real profiles.
 Report passed, failed, skipped and unavailable separately.
 
+To review the UI, build the plugin and run `render-plugin-ui`. It draws each page and state off screen
+in `build/ui-render/`. Open the `sheet-*.png` files first. `index.json` lists the images, layout and
+accessibility findings, exclusions and unavailable states. `by_type` counts a defect in each image.
+`distinct_by_type` counts it one time for each element, for all states, sizes and pages that show the element. A widget
+that a page shows and that also has its own image counts two times. Findings do not fail the run. The run fails if a
+new UI class has no image and no exclusion reason. A class that is collapsed in all states has no image.
+`-Only <page text>` draws some pages only, and it deletes the images of the other pages. If no page matches, the run fails and keeps the images of the last run.
+
 The video gate also starts the real embedded child with synthetic capture/inference
 fixtures. It holds constructors, initialization, update, capture and teardown, checks
 UI/preview deadlines at 30/60/120 FPS, injects process loss and verifies one plain-only
@@ -84,6 +92,14 @@ By default, the first failure skips all later cases. CI uses this default.
 In this mode, a later failure can come from the state of the primary failure.
 Examine the primary failure first. `-Exact <case name>` runs one case.
 
+The **soak** workflow finds cases that fail only sometimes. It runs the simulation gate, the video gate with
+`-KeepGoing` and the vision gate on 20 runners. Start it from the GitHub **Actions** tab, and select 1 to 40 runners.
+A pull request that changes the workflow also starts it. The run summary counts the failures of each gate and of each
+video case. A run with no result counts as a failure. A runner stops after 35 minutes.
+
+**Re-run failed jobs** does not hide a failure. The summary reads all attempts of a run, and one failed attempt makes
+the run a failure. It also counts the runs with more than one attempt. To measure again, start a new soak.
+
 Each video case must pass alone. A case sets up the workers, selections and
 frames that it needs. It does not use the state of an earlier case.
 `scripts/build/test_plugin_video_alone.ps1` runs each case alone and lists the
@@ -94,6 +110,20 @@ The video case `obstacle pipeline latency` measures each stage from a camera fra
 It fails when the p95 is more than about 1.5 times the measured value. Set `NOMAD_LATENCY_REPORT` to a file to keep
 the report. Set `NOMAD_DEPTH_LOAD=1` to report the tracker update time while the real depth model runs at 0–30 Hz.
 `-DepthOnly` runs only the depth cases.
+
+`pixi run measure-plugin-performance` measures the built plugin on an idle Windows machine. It does not start Mission
+Planner. It reports the package size, the startup time on the UI thread, the media worker start and the UI stalls.
+It then plays 1080p test video for `-SoakMinutes` (default 2, maximum 180) and reports the growth of memory and handles.
+The JSON report in `build/tests/perf` names what each section leaves out. Use 30 minutes or more to judge growth.
+
+- UI stalls: five runs open each page. The report gives the median and the maximum of the largest gap in each phase.
+  Compare the medians. One run can differ from another by more than 200 ms.
+- `unexplained_ms` is the startup time that no step in the list explains. If its median is larger than the
+  differences between its runs, `Init` has a step that the list does not have. Add the step to the list.
+- If other programs use more than 15% of the CPU before the run, the report has `idle: false` and the command shows a
+  warning. Do not compare those times.
+- The command sets no limits on the times. It fails when it cannot measure a section. It also fails when the Video
+  page shows less than 15 frames each second for 10 seconds, because the picture is then frozen or too slow.
 
 `python scripts/simulation/follow_avoidance_sitl.py --sitl "<Mission Planner>/sitl"` runs Mission Planner's
 ArduCopter SITL with the fly-follow message shapes. It checks avoidance, a clear-sector control and the guided timeout.

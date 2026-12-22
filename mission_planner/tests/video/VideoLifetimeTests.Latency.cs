@@ -304,7 +304,8 @@ internal static partial class VideoLifetimeTests
                     Check(lastPoint != 0 && quiet >= TargetFollowController.QuietStartSeconds * 1000 - 50 &&
                         late <= TargetFollowController.QuietStartSeconds * 1000 + 500, "The first setpoint came " +
                         quiet.ToString("F0") + " ms after the last obstacle point and " + late.ToString("F0") +
-                        " ms after the start; the quiet start is " + TargetFollowController.QuietStartSeconds + " s");
+                        " ms after the start; the quiet start is " + TargetFollowController.QuietStartSeconds + " s. It was " +
+                        setpoints.First(value => value.Ticks == first).North + " N, and the status is: " + status());
                     quiets.Add(quiet);
                     return quiet;
                 }
@@ -361,12 +362,18 @@ internal static partial class VideoLifetimeTests
                 var goToController = GetField<PlannedGoToController>(player, "_goTo");
                 void WayOut(string way, long started, Func<bool> stopped, Action stop)
                 {
-                    stop();
-                    PumpUntil(stopped, 3, () => way + " to end NOMAD's command: " + follow.Status + "; " +
-                        goToController.Status);
+                    // The end is the last time that the command was active, not the time that this loop saw the stop.
                     long ended = Stopwatch.GetTimestamp();
+                    stop();
+                    PumpUntil(() =>
+                    {
+                        long now = Stopwatch.GetTimestamp();
+                        if (stopped()) { return true; }
+                        ended = now; return false;
+                    }, 3, () => way + " to end NOMAD's command: " + follow.Status + "; " + goToController.Status);
                     ways.Add((way, Withheld(started, ended), Resumed(ended)));
                 }
+                bool Holds() => setpoints.Last().North == 0 && setpoints.Last().East == 0;
                 WayOut("fly follow operator stop", followStarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
                     .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
                 // A stop in the quiet start sends its one zero-velocity hold and no motion setpoint.
@@ -385,8 +392,14 @@ internal static partial class VideoLifetimeTests
                 QuietStart(restarted, () => follow.Status);
                 WayOut("fly follow pilot mode change", restarted, () => !follow.Active, () => peer.Heartbeat(5));
                 peer.Heartbeat(4); peer.Pump(100);
-                // Fly to here 30 m north: stop, a fault and arrival.
-                player.StopTracking();
+                start.Invoke(player, null);
+                restarted = Stopwatch.GetTimestamp();
+                QuietStart(restarted, () => follow.Status);
+                WayOut("fly follow joystick stop", restarted, () => !follow.Active,
+                    () => EmbeddedVideoPlayer.RunInputAction(NomadActions.StopFollowing, null));
+                PumpUntil(Holds, 3, () => "the hold of the joystick stop");
+                Check(!player.IsTracking, "The joystick stop left gimbal tracking on");
+                // Fly to here 30 m north: stop, a fault, arrival and the end of the video.
                 long GoTo()
                 {
                     PumpUntil(() => player.GoToRefusal() == null, 3, () => "fly to here ready: " + player.GoToRefusal());
@@ -399,8 +412,14 @@ internal static partial class VideoLifetimeTests
                     Check(goToController.Active, "Fly to here ended early: " + goToController.Status);
                     return started;
                 }
-                WayOut("fly to here operator stop", GoTo(), () => !goToController.Active, () => typeof(EmbeddedVideoPlayer)
-                    .GetMethod("StopGoTo", Private).Invoke(player, new object[] { "test" }));
+                // A newer Video page must not hide the page that flies the aircraft.
+                using (new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Second", Url = "udp://@:5601" }, true,
+                    CancellationToken.None, () => new FakeVideoPipeline(), peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
+                {
+                    WayOut("fly to here joystick stop", GoTo(), () => !goToController.Active,
+                        () => EmbeddedVideoPlayer.RunInputAction(NomadActions.StopFollowing, null));
+                    PumpUntil(Holds, 3, () => "the hold of the joystick stop");
+                }
                 // The fault of the fly follow fault case: a map in the same frame whose cells are gone.
                 var emptied = new ObstacleMemory();
                 var epochField = typeof(ObstacleMemory).GetField("_epoch", Private);
@@ -414,6 +433,11 @@ internal static partial class VideoLifetimeTests
                 WayOut("fly to here arrival", GoTo(), () => !goToController.Active, () => latitude = 45 + 30 / 111132.0);
                 Check(goToController.Status.StartsWith("GO TO: arrived", StringComparison.Ordinal),
                     "The go-to did not arrive: " + goToController.Status);
+                // Without video there are no updates, so the last setpoint must be a hold.
+                latitude = 45; PumpUntil(() => player.GoToSummary(45 + 30 / 111132.0, 0)?.StartsWith("30 m") == true, 3, () => "the return to the start");
+                GoTo(); Check(!Holds(), "The aircraft did not move before the video stopped");
+                EmbeddedVideoPlayer.RunInputAction("nomad:play", false);
+                PumpUntil(() => !goToController.Active && Holds(), 3, () => "a hold after the video stopped: " + goToController.Status);
                 var transfer = Task.Run(PixelRoundTrips);
                 PumpUntil(() => transfer.IsCompleted, 30, () => "the pixel round trips");
                 probe.Stop(); camera.Stop();
