@@ -210,7 +210,13 @@ internal static partial class VideoLifetimeTests
             // On a slow computer the 500 ms can end before this test releases the link.
             WaitUi(() => flight.Follow.PendingSends == 0, "the end of the queued sends");
         }
-        else { flight.ExitPlugin(); }
+        else
+        {
+            flight.ExitPlugin();
+            // Mission Planner closes the link when Exit returns, so the write must be complete then.
+            Check(flight.Status.EndsWith(" stopped: NOMAD closed; zero-velocity setpoint sent.", StringComparison.Ordinal),
+                "Exit returned before the hold: " + flight.Status);
+        }
         flight.Update();
         flight.CloseLinkAndReadAll();
         flight.CheckHold(queued ? 2 : 1, "Exit");
