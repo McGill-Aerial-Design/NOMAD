@@ -527,6 +527,18 @@ internal static class PluginUiTests
                     $"Termination instruction is cut at {scale} %: shows {shown.Width:0} x {shown.Height:0} of " +
                     $"{full.Width:0} x {full.Height:0}.");
             }
+            // A text change must not take the card away from the cursor: that cancels the gesture.
+            host.ClientSize = new Size(900, 600);
+            status.Text = instruction;
+            host.PerformLayout(); Application.DoEvents(); widget.UpdateLayout();
+            double hovered = widget.ActualHeight;
+            widget.SampleState(true, false, false, 0);
+            Application.DoEvents(); widget.UpdateLayout();
+            Check(status.Text != instruction && widget.ActualHeight >= hovered,
+                $"The termination card shrank under the cursor: {hovered:0} to {widget.ActualHeight:0}.");
+            widget.SampleState(false, false, false, 50);
+            Application.DoEvents(); widget.UpdateLayout();
+            Check(widget.ActualHeight < hovered, "The card kept its height after the cursor left.");
         }
         finally { NOMADMainScreen.SetTerminationController(null); NotificationService.Shared = previous; }
     }

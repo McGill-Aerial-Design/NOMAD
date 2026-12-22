@@ -91,6 +91,8 @@ namespace NOMAD.MissionPlanner
         internal void SampleState(bool eligible, bool left, bool right, long milliseconds)
         {
             if (_confirming) { return; }
+            // A shorter text here or in a card beside this one must not move the edge past the cursor: that cancels the gesture.
+            MinHeight = eligible ? ActualHeight : 0;
             if (!eligible)
             {
                 _gesture.Reset();

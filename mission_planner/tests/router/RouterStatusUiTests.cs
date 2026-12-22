@@ -114,6 +114,8 @@ internal static class RouterStatusUiTests
         var utc = new DateTime(2026, 6, 15, 12, 0, 0, DateTimeKind.Utc);
         failover(manager, new FailoverEventArgs { FromLink = "radio", ToLink = "lte", Reason = "poor", Timestamp = utc });
         string expected = "[" + utc.ToLocalTime().ToString("HH:mm:ss") + "] radio";
+        if (utc.ToLocalTime().Hour == utc.Hour)
+        { Console.WriteLine("NOT PROVEN: this computer uses UTC, so the log clock check cannot find a UTC line."); }
         Check(log.Items.Count == 1 && log.Items[0].ToString().StartsWith(expected),
             "Failover line must start with '" + expected + "' but is '" + log.Items[0] + "'.");
     }
