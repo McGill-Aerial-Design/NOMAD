@@ -26,7 +26,7 @@ namespace NOMAD.MissionPlanner
             if (pitchAxis == null && yawAxis == null) { return false; }
             // A late frame cannot release a large catch-up position step.
             double elapsed = Math.Min(dt, .1);
-            double delay = (calibration.LatencyMs + calibration.CameraDelayEstimateMs) / 1000.0;
+            double delay = calibration.TotalDelayMs / 1000.0;
             double gain = Math.Min(3, .6 / (Math.Max(0, delay) + .15));
             double deadband = Math.Min(.2, Math.Atan(2 * Math.Tan(calibration.HorizontalFovDeg * Math.PI / 360) *
                 .003 * Math.Min(1, (double)image.Height / image.Width)) * 180 / Math.PI);

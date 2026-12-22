@@ -41,13 +41,13 @@ namespace NOMAD.MissionPlanner
         internal static float ChangeThreshold(IReadOnlyList<float> stillDifferences) =>
             Math.Max(4, Math.Max(2 * stillDifferences.Max(), stillDifferences.Average() + 6));
 
-        // Median of the trials, less the receiver jitter buffer that the profile already counts separately.
-        internal static int Estimate(IReadOnlyList<double> trialSeconds, int receiverLatencyMs)
+        // Median of the trials in milliseconds: the full time from the command to the receipt of the picture.
+        internal static int Estimate(IReadOnlyList<double> trialSeconds)
         {
             var ordered = trialSeconds.OrderBy(value => value).ToArray();
             double median = ordered.Length % 2 == 1 ? ordered[ordered.Length / 2]
                 : (ordered[ordered.Length / 2 - 1] + ordered[ordered.Length / 2]) / 2;
-            return (int)Math.Round(Math.Max(0, Math.Min(2000, median * 1000 - receiverLatencyMs)));
+            return (int)Math.Round(median * 1000);
         }
 
         // Tilt toward the middle of the calibrated range so the step never hits a limit.

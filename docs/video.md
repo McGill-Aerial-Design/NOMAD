@@ -139,8 +139,9 @@ These calibrations support normal position servos: PWM selects an angle.
 Continuous-rotation servos need a neutral/speed calibration and are not supported
 by this position mapping. Servo tracking uses image-error PID feedback, a filtered
 derivative, limited acceleration and anti-windup to move the requested position.
-The servo's own controller still drives its motor. The camera delay estimate and
-receiver buffering reduce feedback gain for delayed imagery. Measure the camera delay
+The servo's own controller still drives its motor. A longer camera delay gives a lower
+feedback gain. A measured delay includes the receiver buffer. Without a new measurement, NOMAD adds
+the buffer to the stored value. Measure the camera delay
 on the Video page; wrong delay or angle calibration can still cause poor tracking.
 The tracking rate setting limits requested angle change, not measured shaft speed.
 NOMAD also uses the tracking rate as the slowest speed of the gimbal. Set it at or below the real gimbal speed.
@@ -318,9 +319,26 @@ unseen-target steering. A contradictory unique visual match disables the prior.
 
 **Camera delay** is measured, not typed. Point the camera at a still scene, play live
 video and choose **⋯ → Measure delay**. NOMAD tilts the gimbal 10° four times, times
-the first changed frame after each command, saves the median less receiver buffering
-(0-2000 ms) to this camera and restores the gimbal angle. Settings shows the saved
-value. The hint requires bracketing telemetry history. Stale/missing data, changed
+the first changed frame after each command, saves the median to this camera and restores the
+gimbal angle. The value is the full time from the command to the receipt of the picture. It
+includes the command link, the mount response, the camera, the link and the RTSP jitter buffer.
+NOMAD subtracts it from the receipt time to get the capture time. NOMAD does not save a value
+above 2000 ms.
+
+**Measure the delay again** in these cases. Settings and the fly follow preflight then say so:
+
+- An older NOMAD version measured the value. It left out the jitter buffer, so the value can be too small.
+  NOMAD keeps the value and does not correct it.
+- You changed the jitter buffer after the measurement.
+
+The profile keeps the jitter buffer of the measurement in `CameraDelayLatencyMs`. NOMAD writes this field only
+after a new measurement. An older NOMAD version refuses a profile that has it.
+
+The check stops when the aircraft, its connection or the gimbal profile changes, or when gimbal tracking starts.
+It also stops at the first joystick or mouse command to the gimbal. A notification gives the reason. The check then
+sends nothing more, also no return to the start angle. The stored delay stays the same.
+
+The ground hint requires bracketing telemetry history. Stale/missing data, changed
 HOME/binding, shallow rays and unsupported ranges disable the hint. Visual tracking
 remains independent. No measured target coordinate is produced.
 
@@ -960,6 +978,7 @@ Then come warnings, marked ! (amber). A warning never blocks the start:
   ArduPilot avoidance acts when NOMAD does not command." This warning is always there.
 - `PRX1_TYPE` (2) and `AVOID_ENABLE` (bit 1, value 2), when not set: ArduPilot brakes for NOMAD's obstacle points
   when you fly manually only with these values.
+- Camera delay, when it is not measured, or when you must [measure it again](#gps-and-altitude-search-prediction).
 - Other proximity sensor, when a `PRX*_TYPE` is not 0 or 2: ArduPilot also brakes at its own margin during NOMAD
   commands, and narrow gaps will hold.
 
@@ -1228,7 +1247,7 @@ Start checks (the fly follow checks, with these changes):
 | Obstacle scan (fly to here) | A scan in the last 1 s. Fly where Depth sees the ground ahead. |
 | Aircraft link, vehicle, armed, flight mode | ArduCopter, armed, GUIDED. |
 | `GUID_TIMEOUT` | As for fly follow. |
-| Warnings | As for fly follow: the avoidance division, `PRX1_TYPE`, `AVOID_ENABLE` and another proximity sensor. |
+| Warnings | As for fly follow: the avoidance division, camera delay, `PRX1_TYPE`, `AVOID_ENABLE` and another proximity sensor. |
 | Goal | 2 m to 300 m from the aircraft, and not within 1 m of a mapped obstacle point. |
 
 Fly follow and fly to here do not run at the same time. NOMAD refuses the second command.

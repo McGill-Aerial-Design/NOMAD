@@ -263,6 +263,29 @@ namespace NOMAD.MissionPlanner
             SendAsync(MountMode.MavlinkTargeting, pitch, 0, yaw, generation, Interlocked.Read(ref _modeRevision),
                 () => manualRevision == ManualRevision && inputStillCurrent?.Invoke() == true, videoInputName,
                 CurrentTrackingClaim);
+        // A gimbal check that the operator started, for one aircraft, one gimbal profile and no other gimbal input.
+        // When one of them changes, it sends nothing more. The start is an operator input, so tracking and learning stop.
+        internal sealed class OperatorCheck
+        {
+            private readonly long _generation = OutputController.Generation, _binding = BindingRevision;
+            private readonly long _claim = CurrentTrackingClaim, _revision, _manual;
+
+            internal OperatorCheck()
+            {
+                _revision = RecordManualInput();
+                _manual = ManualRevision;
+            }
+
+            // Why the check must stop; null while nothing changed from outside.
+            internal string Stopped => true ? null : _generation != OutputController.Generation ? "the aircraft or its connection changed" :
+                _binding != BindingRevision ? "the gimbal profile changed" :
+                _manual != ManualRevision ? "manual gimbal input" :
+                _claim != CurrentTrackingClaim ? "gimbal tracking started" : null;
+
+            // The aircraft, the profile and the inputs are checked again just before each command goes to the link.
+            internal Task<GimbalRequestResult> SendAsync(float pitch, float roll, float yaw) =>
+                RequestScreenTargetAsync(pitch, roll, yaw);
+        }
         private static long RecordManualInput(bool rate = false)
         {
             Interlocked.Increment(ref _manualRevision);

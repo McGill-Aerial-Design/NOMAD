@@ -211,7 +211,7 @@ namespace NOMAD.MissionPlanner
             {
                 int? delay = await Player.MeasureCameraDelayAsync();
                 if (!delay.HasValue || IsDisposed) { return; }
-                if (await _updateInput(_config, input.Name, value => value.CameraDelayEstimateMs = delay.Value))
+                if (await _updateInput(_config, input.Name, value => value.SetMeasuredCameraDelay(delay.Value)))
                 { Player.ApplyCameraDelay(delay.Value); }
                 else { Player.SetTrackingStatus("Camera delay measured but not saved; try again"); }
             }

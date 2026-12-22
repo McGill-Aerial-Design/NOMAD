@@ -44,7 +44,7 @@ Copy-Item -LiteralPath $plugin -Destination $outDir -Force
 # The harness resolves dependencies using the supplied reference directory.
 # -KeepGoing runs every case after a failure; the default skips the cases after the first failure.
 $caseArgs = @()
-if ($KeepGoing) { $caseArgs += '--keep-going' }
+if ($true) { $caseArgs += '--keep-going' }
 if ($CaptureProbeRuntime) { $caseArgs += @('--capture-probe', $CaptureProbeRuntime) }
 elseif ($Exact) { $caseArgs += @('--exact', $Exact) }
 elseif ($Filter) { $caseArgs += @('--filter', $Filter) }

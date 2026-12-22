@@ -20,9 +20,7 @@ internal static partial class VideoLifetimeTests
         }
         Check(CameraDelayProbe.ChangeThreshold(new[] { 0f, .5f }) == 6.25f, "Quiet scene threshold wrong");
         Check(CameraDelayProbe.ChangeThreshold(new[] { 5f, 7f }) == 14, "Noisy scene threshold not 2× max");
-        Check(CameraDelayProbe.Estimate(new[] { .30, .10, .20, .90 }, 50) == 200, "Median less latency wrong");
-        Check(CameraDelayProbe.Estimate(new[] { .01 }, 200) == 0, "Negative delay not clamped");
-        Check(CameraDelayProbe.Estimate(new[] { 5.0 }, 0) == 2000, "Large delay not clamped");
+        Check(CameraDelayProbe.Estimate(new[] { .30, .10, .20, .90 }) == 250, "Median wrong");
         Check(CameraDelayProbe.StepTarget(-45, -90, 30) == -35, "Step not toward range");
         Check(CameraDelayProbe.StepTarget(25, -90, 30) == 15, "Step at upper limit not reversed");
         Check(CameraDelayProbe.StepTarget(-85, -90, -80) == -90, "Narrow range step not clamped");

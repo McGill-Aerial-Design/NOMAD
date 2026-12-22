@@ -245,6 +245,18 @@ internal static partial class VideoLifetimeTests
             Run("detection targeting picks, confirms, re-acquires and auto-chooses boxes", DetectionTargetingRules);
             Run("built-in model classes persist for the built-in choice", BuiltinClassSelection);
             Run("camera delay probe samples, thresholds, estimates and steps", CameraDelayProbeRules);
+            Run("camera delay is the full time to the receipt of the picture", CameraDelayIsMeasuredToTheReceipt);
+            Run("camera delay check: another aircraft gets no gimbal command",
+                () => CameraDelayCheckStopsFor("aircraft", "the aircraft or its connection changed"));
+            Run("camera delay check: another gimbal profile stops it",
+                () => CameraDelayCheckStopsFor("gimbal profile", "the gimbal profile changed"));
+            Run("camera delay check: the joystick wins", () => CameraDelayCheckStopsFor("stick", "manual gimbal input"));
+            Run("camera delay check: a mouse command wins", () => CameraDelayCheckStopsFor("mouse", "manual gimbal input"));
+            Run("camera delay check: gimbal tracking elsewhere stops it",
+                () => CameraDelayCheckStopsFor("tracking", "gimbal tracking started"));
+            Run("camera delay check that fails puts the gimbal back", FailedCameraDelayCheckPutsTheGimbalBack);
+            Run("camera delay of an older version must be measured again", OldCameraDelayMustBeMeasuredAgain);
+            Run("servo gain counts the receiver buffer once", ServoGainCountsTheBufferOnce);
             Run("ground height comes from rangefinder, terrain or HOME", GroundHeightFromTelemetry);
             Run("clicked and automatic detections follow with the gimbal until Stop", DetectionFollowsGimbal);
             Run("bounded gimbal tracking angles", BoundedTrackingAngles);
