@@ -17,10 +17,11 @@ namespace NOMAD.MissionPlanner
         private const uint Lzms = 5;
 
         // Writes the file and returns its SHA-256. It looks for a cancel before it unpacks a part and before
-        // each MB that it reads or writes, because the worker stops when a cancel takes more than 2 s.
+        // each MB that it reads or writes, because the worker stops when a cancel takes more than 2 s. Each part starts
+        // the budget of the operation again: the first selection after an update has 5 s, and a slow PC can need more.
         internal static string Unpack(Stream packed, string path, string name, int size, CancellationToken token)
         {
-            IntPtr decompressor = Open();
+            IntPtr decompressor = Open(name, Lzms);
             try
             {
                 using (var hash = SHA256.Create())
@@ -46,6 +47,7 @@ namespace NOMAD.MissionPlanner
                             hash.TransformBlock(joined, offset, some, null, 0);
                             output.Write(joined, offset, some);
                         }
+                        NativeProgress.Touch();
                     }
                     if (packed.Position < packed.Length) { throw new InvalidDataException(MediaWire.VisionFileDamaged(name)); }
                     hash.TransformFinalBlock(data, 0, 0);
@@ -55,12 +57,13 @@ namespace NOMAD.MissionPlanner
             finally { CloseDecompressor(decompressor); }
         }
 
-        private static IntPtr Open()
+        internal static IntPtr Open(string name, uint algorithm)
         {
-            try { if (CreateDecompressor(Lzms, IntPtr.Zero, out var decompressor)) { return decompressor; } }
+            try { if (CreateDecompressor(algorithm, IntPtr.Zero, out var decompressor)) { return decompressor; } }
             // Windows 7 has a cabinet.dll without these functions.
-            catch (Exception error) when (error is DllNotFoundException || error is EntryPointNotFoundException) { }
-            throw new InvalidOperationException(MediaWire.LzmsRequired);
+            catch (Exception error) when (error is DllNotFoundException || error is EntryPointNotFoundException)
+            { throw new InvalidOperationException(MediaWire.LzmsRequired); }
+            throw new InvalidOperationException(MediaWire.VisionFileNotUnpacked(name, Marshal.GetLastWin32Error()));
         }
 
         // The packed file is a resource, thus a mapped file: a read can wait for the disk. .NET copies more than 2 KB with
@@ -85,7 +88,7 @@ namespace NOMAD.MissionPlanner
             Buffer.BlockCopy(split, whole, part, whole, count - whole);
         }
 
-        [DllImport("cabinet.dll"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("cabinet.dll", SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern bool CreateDecompressor(uint algorithm, IntPtr allocation, out IntPtr decompressor);
         [DllImport("cabinet.dll"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern bool Decompress(IntPtr decompressor, byte[] data, UIntPtr size, byte[] unpacked,

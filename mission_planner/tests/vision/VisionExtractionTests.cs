@@ -3,6 +3,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading;
@@ -28,6 +29,8 @@ internal static class VisionExtractionTests
             DamagedResourcesAreRefused(NewDirectory(root, "damaged"));
             WrongSizesAreRefused(NewDirectory(root, "size"));
             CanceledExtractionStops(NewDirectory(root, "cancel"));
+            ASlowExtractionKeepsTheWorker(NewDirectory(root, "slow"));
+            FailedUnpackerIsReported();
             TwoProcessesLoadTheSameFiles(NewDirectory(root, "two"));
             OnlyTheWindowsUnpackerIsUsed(NewDirectory(root, "system"));
             DamagedCacheIsReplaced(NewDirectory(root, "cache"));
@@ -42,19 +45,22 @@ internal static class VisionExtractionTests
         Console.WriteLine("PASS: vision file extraction.");
     }
 
-    // prepare_vision.ps1 checked each file in build/vision/runtime against its pinned hash.
+    // Unpacks the files of the worker in the built plugin. This program embeds its own copies, and in GitHub these can
+    // come from another build.
     private static void AllFilesMatchTheirPins(string directory)
     {
-        string source = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "../../vision/runtime"));
-        var names = typeof(VisionRuntime).Assembly.GetManifestResourceNames()
-            .Where(name => name.StartsWith(Prefix)).Select(name => name.Substring(Prefix.Length)).ToArray();
-        Check(names.Length == 26, "The worker must embed 26 vision files, not " + names.Length);
-        foreach (string name in names)
+        var plugin = Assembly.ReflectionOnlyLoadFrom(Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+            "../../../mission_planner/src/bin/Release/NOMADPlugin.dll")));
+        var worker = Assembly.ReflectionOnlyLoad(Resource(plugin, "NOMAD.Media.NOMADMediaWorker.exe"));
+        var names = worker.GetManifestResourceNames().Where(name => name.StartsWith(Prefix)).ToArray();
+        Check(names.Length == VisionRuntime.Files.Length, "The worker must embed " + VisionRuntime.Files.Length +
+            " vision files, not " + names.Length);
+        foreach (var file in VisionRuntime.Files)
         {
-            string pinned = Hash(Path.Combine(source, name));
-            int size = (int)new FileInfo(Path.Combine(source, name)).Length;
-            string path = VisionRuntime.Extract(directory, name, size, pinned, Tries());
-            Check(Hash(path) == pinned, name + " differs from its pinned bytes after extraction");
+            string path;
+            using (var packed = worker.GetManifestResourceStream(Prefix + file.Name))
+            { path = VisionRuntime.Extract(packed, directory, file.Name, file.Size, file.Hash, Tries()); }
+            Check(Hash(path) == file.Hash, file.Name + " differs from its pinned bytes after extraction");
         }
         Check(Directory.GetFiles(directory).Length == names.Length, "The extraction left other files");
     }
@@ -103,6 +109,36 @@ internal static class VisionExtractionTests
                 " of " + packed.Length + ", " + failure);
         }
         Check(Directory.GetFiles(directory).Length == 0, "A canceled extraction left a file");
+    }
+
+    // The watchdog of the worker stops an operation that is longer than its budget without progress. The first selection
+    // after an update unpacks OpenCV, and a slow PC can need more than the budget for all parts.
+    private static void ASlowExtractionKeepsTheWorker(string directory)
+    {
+        const int budget = 3000;
+        long longest = 0, last = 0;
+        var clock = Stopwatch.StartNew();
+        NativeProgress.Current = () =>
+        { long now = clock.ElapsedMilliseconds; longest = Math.Max(longest, now - last); last = now; };
+        try
+        {
+            VisionRuntime.Extract(new SlowStream(Packed(Large.Name)), directory, Large.Name, Large.Size, Large.Hash,
+                Tries());
+        }
+        finally { NativeProgress.Current = null; }
+        long total = clock.ElapsedMilliseconds;
+        longest = Math.Max(longest, total - last);
+        Check(total > budget && longest < budget, "The watchdog would stop the worker: " + total + " ms, of these " +
+            longest + " ms without progress");
+    }
+
+    // Windows can refuse the unpacker, for example without free memory. An unknown algorithm gives such an error.
+    private static void FailedUnpackerIsReported()
+    {
+        Exception failure = null;
+        try { VisionUnpacker.Open(Model, 99); } catch (Exception error) { failure = error; }
+        Check(failure != null && OperatorText(failure).Contains(Model + " could not be unpacked (Windows error 87)"),
+            "A refused unpacker gave no clear error: " + failure);
     }
 
     // Two Mission Planners can start after an update at the same time.
@@ -374,13 +410,15 @@ internal static class VisionExtractionTests
         return 0;
     }
 
-    // The plugin removes the vision folders that are not in VisionRuntime.Folders, so each folder must be in it.
+    // The plugin removes the vision folders that are not in VisionRuntime.Folders, so each folder must be in it. The
+    // tests before this one loaded what this PC can load. Without an NVIDIA GPU, that is not each folder.
     internal static void FoldersAreListed()
     {
-        VisionRuntime.EnsureTrackerModel(CancellationToken.None);
+        using (VisionRuntime.EnterGate(CancellationToken.None))
+        { foreach (string folder in VisionRuntime.Folders) { VisionRuntime.ExtractFolder(folder, Tries()); } }
         string cache = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory), "vision");
         var written = Directory.GetDirectories(cache).Select(Path.GetFileName).ToArray();
-        Check(written.Length >= 6 && written.All(VisionRuntime.Folders.Contains), "The cleanup would remove a folder in " +
+        Check(written.Length == 7 && written.All(VisionRuntime.Folders.Contains), "The cleanup would remove a folder in " +
             "use: " + string.Join(", ", written.Except(VisionRuntime.Folders)) + "; " + written.Length + " written");
         Check(VisionRuntime.Folders.Contains("efficienttam-ti512-" +
             EfficientTamCore.Files[0].Hash.Substring(0, 12)), "The tracker folder does not name its encoder");
@@ -420,10 +458,12 @@ internal static class VisionExtractionTests
         return 1;
     }
 
-    private static byte[] Packed(string name)
+    private static byte[] Packed(string name) => Resource(typeof(VisionRuntime).Assembly, Prefix + name);
+
+    private static byte[] Resource(Assembly assembly, string name)
     {
-        using (var resource = typeof(VisionRuntime).Assembly.GetManifestResourceStream(Prefix + name))
-        using (var bytes = new MemoryStream()) { resource.CopyTo(bytes); return bytes.ToArray(); }
+        using (var resource = assembly.GetManifestResourceStream(name))
+        using (var bytes = new MemoryStream((int)resource.Length)) { resource.CopyTo(bytes); return bytes.ToArray(); }
     }
 
     private static string NewDirectory(string root, string name) =>
@@ -439,6 +479,16 @@ internal static class VisionExtractionTests
         internal PartStream(byte[] bytes) : base(bytes) { }
         // Each part starts with 5 bytes that are read alone.
         protected bool SecondPart(int count) => count == 5 && ++_parts == 2;
+    }
+
+    private sealed class SlowStream : PartStream
+    {
+        internal SlowStream(byte[] bytes) : base(bytes) { }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (count == 5) { Thread.Sleep(800); }
+            return base.Read(buffer, offset, count);
+        }
     }
 
     private sealed class CanceledStream : PartStream

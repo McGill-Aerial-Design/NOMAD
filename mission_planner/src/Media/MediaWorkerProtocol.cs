@@ -61,10 +61,12 @@ namespace NOMAD.MissionPlanner
         internal const string LensAspectMismatch = "The video frame aspect ratio is not the lens calibration " +
             "aspect ratio. Select the lens for this video mode, or Pinhole.";
         internal const string OperationUnavailable = "Media operation unavailable; review the model or source.";
-        // Only the two methods below write texts with this start. They name a NOMAD file, never an operator path.
+        // Only the three methods below write texts with this start. They name a NOMAD file, never an operator path.
         private const string VisionFile = "NOMAD vision file ";
         internal static string VisionFileDamaged(string name) =>
             VisionFile + name + " is damaged in the plugin. Install the plugin again.";
+        internal static string VisionFileNotUnpacked(string name, int error) => VisionFile + name +
+            " could not be unpacked (Windows error " + error + "). Close other programs, then try again.";
         internal static string VisionFileNotWritten(string name, Exception error) => VisionFile + name +
             " could not be written (Windows error " + (error.HResult & 0xFFFF) + "). Close any other Mission Planner, " +
             "check the disk space, then try again.";

@@ -38,8 +38,12 @@ public static class VisionPacker
             Parallel.For(0, tries.Length, block => tries[block] = Compress(split, Blocks[block]));
             parts[index] = new Part { Stride = (byte)stride, Data = tries.OrderBy(packed => packed.Length).First() };
         });
-        using (var output = new BinaryWriter(File.Create(target)))
+        // A stopped build must not leave a part of a file under the final name.
+        string temporary = target + ".tmp";
+        using (var output = new BinaryWriter(File.Create(temporary)))
         { foreach (Part part in parts) { output.Write(part.Data.Length); output.Write(part.Stride); output.Write(part.Data); } }
+        File.Delete(target);
+        File.Move(temporary, target);
     }
 
     private struct Part { internal byte Stride; internal byte[] Data; }

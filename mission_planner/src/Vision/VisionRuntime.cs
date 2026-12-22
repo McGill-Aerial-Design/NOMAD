@@ -27,6 +27,7 @@ namespace NOMAD.MissionPlanner
         private const string NativeHash = "35d9ffb1351e4151e1b147a06750c4a66ac17ebd6d16c11be60a05d5ed8d6c9d";
         private const string ProvidersHash = "fc74b2954f44e618c60194ba788d918681fe7571132efcaa7ea39b32791d7e89";
         private const string DirectMlHash = "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1";
+        private const string OpenCvManagedHash = "7e591871b2eaaa045c22b7d720bde3adceab2e19d64047135ad39ade03f8c045";
         private const string OpenCvNativeHash = "c812d49897b29c20be941c0c2aff7768e34d959611829971e6fe8021d6bace69";
         private static readonly object Gate = new object();
         private static Assembly _managed;
@@ -44,9 +45,47 @@ namespace NOMAD.MissionPlanner
             OpenCvFolder = "opencv-4.10.0-" + OpenCvNativeHash.Substring(0, 12),
             DepthFolder = "depth-anything-v2-small-" + MonocularDepth.ModelHash.Substring(0, 12),
             AirframeFolder = "airframe-segmenter-" + AirframeSegmenter.ModelHash.Substring(0, 12);
+        // The folder, the name, the size and the SHA-256 of each file that the worker embeds.
+        internal static readonly (string Folder, string Name, int Size, string Hash)[] Files = new[]
+        {
+            (CpuTemplateFolder, "ViTTrack-LICENSE.txt", 11358,
+                "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"),
+            (CpuTemplateFolder, "vittrack.onnx", 714726,
+                "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d"),
+            (DepthFolder, "DepthAnythingV2-LICENSE.txt", 11357,
+                "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"),
+            (DepthFolder, "depth_anything_v2_small_fp16.onnx", 49642442, MonocularDepth.ModelHash),
+            (AirframeFolder, "AirframeSegmenter-NOTICES.txt", 1788,
+                "38cb2b411047155cf745fb81ee5c6a77e3d2b854cc04c2395a02302af6ab1e73"),
+            (AirframeFolder, "airframe_segmenter.onnx", 12868692, AirframeSegmenter.ModelHash),
+            (RuntimeFolder, "Microsoft.ML.OnnxRuntime.dll", 228376, ManagedHash),
+            (RuntimeFolder, "onnxruntime.dll", 17328152, NativeHash),
+            (RuntimeFolder, "onnxruntime_providers_shared.dll", 22040, ProvidersHash),
+            (RuntimeFolder, "yolox_nano.onnx", 3659407, VisionModelProfile.BuiltinHash),
+            (RuntimeFolder, "ONNX-RUNTIME-LICENSE.txt", 1094,
+                "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"),
+            (RuntimeFolder, "ONNX-RUNTIME-NOTICES.txt", 331175,
+                "fb0af774b4d7cffc5b9d046f2aaeade2f37df2f80abf8033c95dfffcc77a8866"),
+            (RuntimeFolder, "YOLOX-LICENSE.txt", 11352,
+                "577c03d505ec80f667ebf96ebd0cc4f6825c817ca1088ee348c48aaabd51bd92"),
+            (DirectMlFolder, "DirectML.dll", 18527776, DirectMlHash),
+            (DirectMlFolder, "DirectML-LICENSE.txt", 10439,
+                "a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d"),
+            (DirectMlFolder, "DirectML-NOTICES.txt", 4577,
+                "2c95795c13ff48a58b6ed916f37901c23d964b5d9d601af422f17ad2172e7950"),
+            (OpenCvFolder, "OpenCvSharp.dll", 952832, OpenCvManagedHash),
+            (OpenCvFolder, "OpenCvSharpExtern.dll", 61745664, OpenCvNativeHash),
+            (OpenCvFolder, "OpenCvSharp-NOTICES.txt", 123053,
+                "d4285e08e9c5102812e64cac179f30549eec7436c5816e0c085330c205906a53"),
+            (OpenCvFolder, "OPENCV-IPP-EULA.rtf", 68409,
+                "37f11c79f36fb5e1b00aca31c1234a7435c2929d83e181ee802a349ca8571749"),
+        }.Concat(EfficientTamCore.Files.Select(file => (TrackerFolder, file.Name, file.Size, file.Hash))).Concat(new[]
+        {
+            (TrackerFolder, "EfficientTAM-LICENSE.txt", 11357,
+                "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"),
+        }).ToArray();
         // The plugin removes the vision folders that are not in this list (MediaWorkerFolders).
-        internal static readonly string[] Folders = { CpuTemplateFolder, TrackerFolder, RuntimeFolder, DirectMlFolder,
-            OpenCvFolder, DepthFolder, AirframeFolder };
+        internal static readonly string[] Folders = Files.Select(file => file.Folder).Distinct().ToArray();
 
         // One open file in each vision folder that this process uses, until the process ends.
         private static readonly Dictionary<string, FileStream> Holds = new Dictionary<string, FileStream>();
@@ -119,40 +158,20 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        internal static string EnsureCpuTemplateModel(CancellationToken token)
+        internal static string EnsureCpuTemplateModel(CancellationToken token) =>
+            EnsureModel(CpuTemplateFolder, "vittrack.onnx", token);
+
+        internal static string EnsureDepthModel(CancellationToken token) =>
+            EnsureModel(DepthFolder, "depth_anything_v2_small_fp16.onnx", token);
+
+        internal static string EnsureAirframeModel(CancellationToken token) =>
+            EnsureModel(AirframeFolder, "airframe_segmenter.onnx", token);
+
+        private static string EnsureModel(string folder, string model, CancellationToken token)
         {
             var tries = new FileTries(token);
             EnsureLoaded(tries);
-            using (EnterGate(tries.Token))
-            {
-                string cache = CacheFolder(CpuTemplateFolder, tries);
-                Extract(cache, "ViTTrack-LICENSE.txt", 11358,
-                    "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", tries);
-                return Extract(cache, "vittrack.onnx", 714726,
-                    "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d", tries);
-            }
-        }
-
-        internal static string EnsureDepthModel(CancellationToken token) => EnsureModel(DepthFolder,
-            "DepthAnythingV2-LICENSE.txt", 11357, "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-            "depth_anything_v2_small_fp16.onnx", 49642442, MonocularDepth.ModelHash, token);
-
-        internal static string EnsureAirframeModel(CancellationToken token) => EnsureModel(AirframeFolder,
-            "AirframeSegmenter-NOTICES.txt", 1788, "38cb2b411047155cf745fb81ee5c6a77e3d2b854cc04c2395a02302af6ab1e73",
-            "airframe_segmenter.onnx", 12868692, AirframeSegmenter.ModelHash, token);
-
-        // A pinned model and its notice in their own cache folder, named after the model hash.
-        private static string EnsureModel(string folder, string notice, int noticeSize, string noticeHash, string model,
-            int modelSize, string modelHash, CancellationToken token)
-        {
-            var tries = new FileTries(token);
-            EnsureLoaded(tries);
-            using (EnterGate(tries.Token))
-            {
-                string cache = CacheFolder(folder, tries);
-                Extract(cache, notice, noticeSize, noticeHash, tries);
-                return Extract(cache, model, modelSize, modelHash, tries);
-            }
+            using (EnterGate(tries.Token)) { return Path.Combine(ExtractFolder(folder, tries), model); }
         }
 
         static VisionRuntime() { AppDomain.CurrentDomain.AssemblyResolve += ResolveManaged; }
@@ -167,24 +186,15 @@ namespace NOMAD.MissionPlanner
                 if (_managed != null && _native != IntPtr.Zero) { return; }
                 if (Environment.OSVersion.Platform != PlatformID.Win32NT || !Environment.Is64BitProcess)
                 { throw new PlatformNotSupportedException("Vision requires Windows x64."); }
-                string cache = CacheFolder(RuntimeFolder, tries);
-                string managed = Extract(cache, "Microsoft.ML.OnnxRuntime.dll", 228376, ManagedHash, tries);
-                string native = Extract(cache, "onnxruntime.dll", 17328152, NativeHash, tries);
-                string providers = Extract(cache, "onnxruntime_providers_shared.dll", 22040, ProvidersHash, tries);
-                BuiltinModelPath = Extract(cache, "yolox_nano.onnx", 3659407, VisionModelProfile.BuiltinHash, tries);
-                Extract(cache, "ONNX-RUNTIME-LICENSE.txt", 1094,
-                    "c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674", tries);
-                Extract(cache, "ONNX-RUNTIME-NOTICES.txt", 331175,
-                    "fb0af774b4d7cffc5b9d046f2aaeade2f37df2f80abf8033c95dfffcc77a8866", tries);
-                Extract(cache, "YOLOX-LICENSE.txt", 11352,
-                    "577c03d505ec80f667ebf96ebd0cc4f6825c817ca1088ee348c48aaabd51bd92", tries);
+                string cache = ExtractFolder(RuntimeFolder, tries);
+                BuiltinModelPath = Path.Combine(cache, "yolox_nano.onnx");
                 IntPtr context = CRuntimeContext(cache, tries);
                 if (!ActivateActCtx(context, out IntPtr cookie))
                 { throw new InvalidOperationException("Vision runtime context could not activate."); }
                 try
                 {
-                    _native = LoadNative(native, "onnxruntime.dll", NativeHash);
-                    LoadNative(providers, "onnxruntime_providers_shared.dll", ProvidersHash);
+                    _native = LoadNative(cache, "onnxruntime.dll", NativeHash);
+                    LoadNative(cache, "onnxruntime_providers_shared.dll", ProvidersHash);
                 }
                 finally { DeactivateActCtx(0, cookie); }
                 var existing = AppDomain.CurrentDomain.GetAssemblies()
@@ -192,7 +202,8 @@ namespace NOMAD.MissionPlanner
                 if (existing != null && (string.IsNullOrEmpty(existing.Location) ||
                     VisionModelProfile.Hash(File.ReadAllBytes(existing.Location)) != ManagedHash))
                 { throw new InvalidOperationException("A different ONNX Runtime is already loaded."); }
-                _managed = existing ?? Assembly.Load(File.ReadAllBytes(managed));
+                _managed = existing ??
+                    Assembly.Load(File.ReadAllBytes(Path.Combine(cache, "Microsoft.ML.OnnxRuntime.dll")));
             }
         }
 
@@ -206,13 +217,7 @@ namespace NOMAD.MissionPlanner
             {
                 token.ThrowIfCancellationRequested();
                 if (_directMl != IntPtr.Zero) { return; }
-                string cache = CacheFolder(DirectMlFolder, tries);
-                string native = Extract(cache, "DirectML.dll", 18527776, DirectMlHash, tries);
-                Extract(cache, "DirectML-LICENSE.txt", 10439,
-                    "a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d", tries);
-                Extract(cache, "DirectML-NOTICES.txt", 4577,
-                    "2c95795c13ff48a58b6ed916f37901c23d964b5d9d601af422f17ad2172e7950", tries);
-                _directMl = LoadNative(native, "DirectML.dll", DirectMlHash);
+                _directMl = LoadNative(ExtractFolder(DirectMlFolder, tries), "DirectML.dll", DirectMlHash);
             }
         }
 
@@ -220,19 +225,11 @@ namespace NOMAD.MissionPlanner
         internal static string EnsureTrackerModel(CancellationToken token)
         {
             var tries = new FileTries(token);
-            using (EnterGate(tries.Token))
-            {
-                string cache = CacheFolder(TrackerFolder, tries);
-                foreach (var file in EfficientTamCore.Files) { Extract(cache, file.Name, file.Size, file.Hash, tries); }
-                Extract(cache, "EfficientTAM-LICENSE.txt", 11357,
-                    "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4", tries);
-                return cache;
-            }
+            using (EnterGate(tries.Token)) { return ExtractFolder(TrackerFolder, tries); }
         }
 
         internal static void EnsureOpenCvLoaded(CancellationToken token)
         {
-            const string managedHash = "7e591871b2eaaa045c22b7d720bde3adceab2e19d64047135ad39ade03f8c045";
             var tries = new FileTries(token);
             using (EnterGate(tries.Token))
             {
@@ -240,20 +237,14 @@ namespace NOMAD.MissionPlanner
                 if (_openCvManaged != null && _openCvNative != IntPtr.Zero) { return; }
                 if (Environment.OSVersion.Platform != PlatformID.Win32NT || !Environment.Is64BitProcess)
                 { throw new PlatformNotSupportedException("Visual tracking requires Windows x64."); }
-                string cache = CacheFolder(OpenCvFolder, tries);
-                string managed = Extract(cache, "OpenCvSharp.dll", 952832, managedHash, tries);
-                string native = Extract(cache, "OpenCvSharpExtern.dll", 61745664, OpenCvNativeHash, tries);
-                Extract(cache, "OpenCvSharp-NOTICES.txt", 123053,
-                    "d4285e08e9c5102812e64cac179f30549eec7436c5816e0c085330c205906a53", tries);
-                Extract(cache, "OPENCV-IPP-EULA.rtf", 68409,
-                    "37f11c79f36fb5e1b00aca31c1234a7435c2929d83e181ee802a349ca8571749", tries);
-                _openCvNative = LoadNative(native, "OpenCvSharpExtern.dll", OpenCvNativeHash);
+                string cache = ExtractFolder(OpenCvFolder, tries);
+                _openCvNative = LoadNative(cache, "OpenCvSharpExtern.dll", OpenCvNativeHash);
                 var existing = AppDomain.CurrentDomain.GetAssemblies()
                     .FirstOrDefault(assembly => assembly.GetName().Name == "OpenCvSharp");
                 if (existing != null && (string.IsNullOrEmpty(existing.Location) ||
-                    VisionModelProfile.Hash(File.ReadAllBytes(existing.Location)) != managedHash))
+                    VisionModelProfile.Hash(File.ReadAllBytes(existing.Location)) != OpenCvManagedHash))
                 { throw new InvalidOperationException("A different OpenCvSharp is already loaded."); }
-                _openCvManaged = existing ?? Assembly.Load(File.ReadAllBytes(managed));
+                _openCvManaged = existing ?? Assembly.Load(File.ReadAllBytes(Path.Combine(cache, "OpenCvSharp.dll")));
             }
         }
 
@@ -344,7 +335,7 @@ namespace NOMAD.MissionPlanner
             internal IntPtr Module;
         }
 
-        private static IntPtr LoadNative(string path, string moduleName, string expectedHash)
+        private static IntPtr LoadNative(string directory, string moduleName, string expectedHash)
         {
             IntPtr existing = GetModuleHandle(moduleName);
             if (existing != IntPtr.Zero)
@@ -356,7 +347,7 @@ namespace NOMAD.MissionPlanner
                 return existing;
             }
             // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS avoids current-directory lookup.
-            IntPtr native = LoadLibraryEx(path, IntPtr.Zero, 0x100 | 0x1000);
+            IntPtr native = LoadLibraryEx(Path.Combine(directory, moduleName), IntPtr.Zero, 0x100 | 0x1000);
             if (native == IntPtr.Zero)
             {
                 int error = Marshal.GetLastWin32Error();
@@ -364,6 +355,15 @@ namespace NOMAD.MissionPlanner
             }
             // The process owns this library; unloading can invalidate other managed sessions.
             return native;
+        }
+
+        // The caller holds the gate.
+        internal static string ExtractFolder(string folder, FileTries tries)
+        {
+            string cache = CacheFolder(folder, tries);
+            foreach (var file in Files.Where(file => file.Folder == folder))
+            { Extract(cache, file.Name, file.Size, file.Hash, tries); }
+            return cache;
         }
 
         internal static string Extract(string directory, string name, int size, string expectedHash, FileTries tries)

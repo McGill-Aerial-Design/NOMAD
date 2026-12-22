@@ -4,15 +4,17 @@ param([string]$FixtureImage = (Join-Path $PSScriptRoot '../../mission_planner/te
     [switch]$BenchmarkCpuDepth)
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
-# The second run must pack only the file that changed, and equal inputs must give equal bytes.
+# Equal inputs must give equal bytes, and the second run must pack only the file that changed. Both runs pack this file
+# here, because the packed files can come from another PC (the cache of GitHub), and its Windows can pack other bytes.
 $packed = Join-Path $repoRoot 'build\vision\packed'
 $damaged = Join-Path $packed 'yolox_nano.onnx.lzms'
+New-Item -ItemType Directory -Force -Path $packed | Out-Null
 $runs = foreach ($run in 1, 2) {
+    [IO.File]::WriteAllText($damaged, 'damaged')
     & (Join-Path $PSScriptRoot 'prepare_vision.ps1')
     $files = Get-ChildItem -LiteralPath $packed -File
     [pscustomobject]@{ Hashes = ($files | Get-FileHash).Hash -join ' '
         Times = ($files | Where-Object FullName -ne $damaged).LastWriteTimeUtc.Ticks -join ' ' }
-    if ($run -eq 1) { [IO.File]::WriteAllText($damaged, 'damaged') }
 }
 if ($runs[0].Hashes -ne $runs[1].Hashes) { throw 'Two runs of prepare_vision.ps1 packed different bytes.' }
 if ($runs[0].Times -ne $runs[1].Times) { throw 'prepare_vision.ps1 packed a file again that did not change.' }
