@@ -47,6 +47,49 @@ internal static partial class VideoLifetimeTests
         CheckClean(pipeline);
     }
 
+    // The first start in a new folder also writes and scans the 255 MB worker file. It must not need a pool thread for
+    // any of this. A start that needs one never ends while the pool is occupied, so the limit only has to be far above
+    // the slowest disk and scan (56 s measured). It is not a limit for the speed of a start: the warm case has that.
+    private static void MediaWorkerColdStartWithoutPool()
+    {
+        ThreadPool.GetMinThreads(out int minimum, out int minimumIo);
+        ThreadPool.GetMaxThreads(out int maximum, out int maximumIo);
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-cold-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+        using (var occupied = new CountdownEvent(2))
+        using (var release = new ManualResetEventSlim())
+        {
+            Task<MediaWorkerDetector> startup = null;
+            var workers = new Task[0];
+            try
+            {
+                Check(ThreadPool.SetMinThreads(2, minimumIo) && ThreadPool.SetMaxThreads(2, maximumIo),
+                    "Could not limit the pool to two workers");
+                workers = new[] { Task.Run(() => { occupied.Signal(); release.Wait(); }),
+                    Task.Run(() => { occupied.Signal(); release.Wait(); }) };
+                Check(occupied.Wait(5000), "Both pool workers were not occupied");
+                MediaWorkerHost.RequestStart();
+                startup = Task.Factory.StartNew(() => new MediaWorkerDetector("fixture:ok", CancellationToken.None),
+                    CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                bool ended = SpinWait.SpinUntil(() => startup.IsCompleted, TimeSpan.FromMinutes(5));
+                Check(ended, "The first start in a new folder waits for an occupied pool");
+                using (startup.GetAwaiter().GetResult()) { }
+            }
+            finally
+            {
+                release.Set();
+                ThreadPool.SetMaxThreads(maximum, maximumIo); ThreadPool.SetMinThreads(minimum, minimumIo);
+                Wait(Task.WhenAll(workers), "occupied pool worker release");
+                if (startup != null) { WaitUi(() => startup.IsCompleted, "cold start retirement"); }
+                try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "cold fixture worker exit"); }
+                finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+                MediaWorkerHost.RequestStart();
+                DeleteFixtureDirectory(directory);
+            }
+        }
+    }
+
     private static void MediaWorkerPoolStarvation()
     {
         ThreadPool.GetMinThreads(out int minimum, out int minimumIo);
@@ -64,7 +107,7 @@ internal static partial class VideoLifetimeTests
             {
                 // The first start in a folder writes and scans the 255 MB worker file, and the first call compiles the
                 // JSON code. On a busy PC this takes longer than the 10 s below, also with a free pool. Do it first, so
-                // that the time below shows only a start that waits for the pool.
+                // that the time below shows only a start that waits for the pool. The cold case checks the first start.
                 MediaWorkerHost.RequestStart();
                 using (new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
                 MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the pool is occupied");
