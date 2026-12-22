@@ -297,6 +297,8 @@ internal static class MockMsbuild
             if (mutation == "unlisted")
                 AddResource(module, streams, "NOMAD.Media.unlisted.bin", new byte[] { 1 });
             assembly.Save("NOMADPlugin.dll");
+            if (mutation == "oversize")
+                using (var file = File.OpenWrite(Path.Combine(outputDirectory, "NOMADPlugin.dll"))) file.SetLength(174000001);
         }
         finally { foreach (var stream in streams) stream.Dispose(); }
     }
@@ -619,6 +621,13 @@ function Test-EmbeddedMediaBundle {
     Write-Host 'Embedded media checks reject changed payload bytes, unlisted resources and a renamed worker entry.'
 }
 
+function Test-OversizePlugin {
+    param([pscustomobject]$Fixture)
+    $result = Invoke-BuildScript -Fixture $Fixture -BundleMutation 'oversize'
+    Assert-ExitCode $result 1 'Oversize plugin DLL'
+    Assert-Contains $result.Output 'has 174000001 bytes; the limit is 174000000' 'The size limit was not reported'
+}
+
 function Test-WorkerBuildFailure {
     param([pscustomobject]$Fixture)
     $step = Join-Path (Split-Path $Fixture.Script) 'build_media_worker.ps1'
@@ -795,6 +804,7 @@ try {
     Test-ChangedReviewedTarget -Fixture $fixture
     Test-MissingReferenceHost -Fixture $fixture
     Test-SourceChangedDuringBuild -Fixture $fixture
+    Test-OversizePlugin -Fixture $fixture
     Test-WorkerBuildFailure -Fixture $fixture
     Test-BuildFailure -Fixture $fixture
     Test-CleanFailure -Fixture $fixture

@@ -2,9 +2,11 @@
 #if MEDIA_WORKER
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Threading;
 
 namespace NOMAD.MissionPlanner
@@ -17,6 +19,7 @@ namespace NOMAD.MissionPlanner
         private const string NativeHash = "35d9ffb1351e4151e1b147a06750c4a66ac17ebd6d16c11be60a05d5ed8d6c9d";
         private const string ProvidersHash = "fc74b2954f44e618c60194ba788d918681fe7571132efcaa7ea39b32791d7e89";
         private const string DirectMlHash = "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1";
+        private static readonly TimeSpan LeftoverAge = TimeSpan.FromMinutes(10);
         private static readonly object Gate = new object();
         private static Assembly _managed;
         private static IntPtr _native, _directMl;
@@ -264,43 +267,76 @@ namespace NOMAD.MissionPlanner
             return native;
         }
 
-        private static string Extract(string directory, string name, string expectedHash, CancellationToken token)
+        internal static string Extract(string directory, string name, string expectedHash, CancellationToken token)
+        {
+            using (var resource = typeof(VisionRuntime).Assembly.GetManifestResourceStream("NOMAD.Vision." + name))
+            {
+                if (resource == null) { throw new IOException("Embedded vision asset is missing: " + name); }
+                return Extract(resource, directory, name, expectedHash, token);
+            }
+        }
+
+        // The final name exists only after the whole file passed its check. A stopped extraction leaves only a .tmp file.
+        internal static string Extract(Stream packed, string directory, string name, string expectedHash,
+            CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             string path = Path.Combine(directory, name);
             GuardReparse(path);
             if (File.Exists(path))
             {
-                if (VisionModelProfile.Hash(File.ReadAllBytes(path)) != expectedHash)
+                if (FileHash(path) != expectedHash)
                 { throw new IOException("Vision cache checksum mismatch; remove the damaged cache and retry."); }
                 return path;
             }
-            byte[] bytes;
-            using (var resource = typeof(VisionRuntime).Assembly.GetManifestResourceStream("NOMAD.Vision." + name))
-            using (var buffer = new MemoryStream())
-            {
-                if (resource == null) { throw new IOException("Embedded vision asset is missing."); }
-                resource.CopyTo(buffer);
-                bytes = buffer.ToArray();
-            }
-            if (VisionModelProfile.Hash(bytes) != expectedHash)
-            { throw new IOException("Embedded vision asset checksum mismatch."); }
-            token.ThrowIfCancellationRequested();
             string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
             try
             {
-                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                { output.Write(bytes, 0, bytes.Length); output.Flush(true); }
+                if (Unpack(packed, temporary, name, token) != expectedHash)
+                { throw new IOException("Embedded vision asset checksum mismatch: " + name); }
+                token.ThrowIfCancellationRequested();
                 GuardReparse(path);
                 try { File.Move(temporary, path); }
                 catch (IOException) when (File.Exists(path))
                 {
                     GuardReparse(path);
-                    if (VisionModelProfile.Hash(File.ReadAllBytes(path)) != expectedHash) { throw; }
+                    if (FileHash(path) != expectedHash) { throw; }
                 }
             }
             finally { if (File.Exists(temporary)) { File.Delete(temporary); } }
             return path;
+        }
+
+        // Writes the unpacked bytes in small parts, so that a large model is never in memory, and returns their SHA-256.
+        private static string Unpack(Stream packed, string path, string name, CancellationToken token)
+        {
+            using (var hash = SHA256.Create())
+            using (var input = new GZipStream(packed, CompressionMode.Decompress))
+            using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                var part = new byte[81920];
+                try
+                {
+                    for (int count; (count = input.Read(part, 0, part.Length)) > 0;)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        hash.TransformBlock(part, 0, count, null, 0);
+                        output.Write(part, 0, count);
+                    }
+                }
+                catch (InvalidDataException error)
+                { throw new IOException("Embedded vision asset is damaged: " + name, error); }
+                hash.TransformFinalBlock(part, 0, 0);
+                output.Flush(true);
+                return VisionModelProfile.Hex(hash.Hash);
+            }
+        }
+
+        private static string FileHash(string path)
+        {
+            using (var hash = SHA256.Create())
+            using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920))
+            { return VisionModelProfile.Hex(hash.ComputeHash(input)); }
         }
 
         private static void EnsureDirectory(string path)
@@ -308,6 +344,17 @@ namespace NOMAD.MissionPlanner
             GuardReparse(path);
             Directory.CreateDirectory(path);
             GuardReparse(path);
+            RemoveLeftovers(path);
+        }
+
+        // A killed extraction leaves its .tmp file. An extraction takes seconds, so an old one has no owner.
+        private static void RemoveLeftovers(string directory)
+        {
+            foreach (string file in Directory.GetFiles(directory, "*.tmp"))
+            {
+                try { if (DateTime.UtcNow - File.GetLastWriteTimeUtc(file) > LeftoverAge) { File.Delete(file); } }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { }
+            }
         }
 
         private static void GuardReparse(string path)

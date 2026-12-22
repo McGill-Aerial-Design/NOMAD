@@ -36,7 +36,14 @@ Detection uses the CPU provider; GPU Object tracking is explicit per camera.
 The worker also embeds the pinned 0.7 MB ViTTrack CPU template model and Apache license
 for small or poorly separated selections and box proposals on separated ones; this
 requires no GPU or additional runtime.
-The installed plugin extracts verified assets and performs no downloads.
+`prepare_vision.ps1` compresses each file for the worker with gzip into `build/vision/packed`. Equal inputs give equal
+bytes. The plugin and the installer do not compress the worker again, because that saves almost nothing.
+The build fails if the DLL is larger than `$maximumPluginBytes` in `scripts/build/build_plugin_windows.ps1`.
+Increase this limit only when the team accepts a larger download.
+The installed plugin extracts verified assets and performs no downloads. `VisionRuntime` unpacks a file when a feature
+first needs it, and checks the unpacked bytes against the pinned SHA-256. The file gets its final name only after this
+check. If an extraction stops, the next start extracts the file again. A later start removes the part that stayed,
+when the part is older than 10 minutes.
 `VisionRuntime` retains native C-runtime isolation inside the child (GStreamer can
 also load a conflicting C runtime);
 it requires an installed System32 Visual C++ runtime 14.44 or later.

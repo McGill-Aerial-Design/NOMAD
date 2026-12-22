@@ -28,6 +28,7 @@ internal static class VisionDetectorTests
     private static int Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--gdal-c-runtime") { return GdalCRuntimeFirst(); }
+        if (args.Length == 2 && args[0] == "--held-extraction") { return VisionExtractionTests.HoldExtraction(args[1]); }
         try
         {
             if (args.Length == 1 && args[0] == "--native-cancellation")
@@ -45,6 +46,7 @@ internal static class VisionDetectorTests
                 MonocularDepthTests.Run(DepthFixture()); AirframeSegmenterTests.Run(DepthFixture());
                 Console.WriteLine("PASS: depth checks."); return 0;
             }
+            VisionExtractionTests.Run();
             VisualTrackerTests.Run();
             MonocularDepthTests.Run(DepthFixture());
             AirframeSegmenterTests.Run(DepthFixture());

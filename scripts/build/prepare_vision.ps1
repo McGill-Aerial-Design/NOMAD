@@ -191,6 +191,18 @@ foreach ($entry in @(
     @('constants.bin', '44dbb6dadb89d28a6467776c5c2fb596b22e8da21289ff7df6e4dee5d1631565'),
     @('EfficientTAM-LICENSE.txt', 'c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4')
 )) { Copy-PinnedEntry $tracker $entry[0] $entry[0] $entry[1] }
+# The worker embeds gzip files. The framework writes no time stamp in them, so equal inputs give equal bytes.
+# Optimal takes about 3 s more than Fastest for all files and saves 4 MB. The framework has no smaller level.
+$packed = Join-Path $cache 'packed'
+New-Item -ItemType Directory -Force -Path $packed | Out-Null
+foreach ($file in Get-ChildItem -LiteralPath $runtime -File) {
+    $inputStream = [IO.File]::OpenRead($file.FullName)
+    try {
+        $gzip = New-Object IO.Compression.GZipStream([IO.File]::Create((Join-Path $packed "$($file.Name).gz")),
+            [IO.Compression.CompressionLevel]::Optimal)
+        try { $inputStream.CopyTo($gzip) } finally { $gzip.Dispose() }
+    } finally { $inputStream.Dispose() }
+}
 Write-Host 'Pinned ONNX Runtime 1.24.4 DirectML build, DirectML 1.15.4 and YOLOX Nano build inputs verified.'
 Write-Host 'Pinned OpenCvSharp 4.10.0.20241108 tracker inputs and notices verified.'
 Write-Host 'Pinned ViTTrack CPU template model and license verified.'

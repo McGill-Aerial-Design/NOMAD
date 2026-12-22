@@ -27,34 +27,35 @@
     <Compile Include="..\src\Media\MediaWorkerProtocol.cs;..\src\Media\MediaPixels.cs;..\src\Media\VideoBufferMap.cs;..\src\Media\GStreamerVideoPipeline.cs;..\src\Media\FisheyeLens.cs" />
     <Compile Include="..\..\build\release\ReleaseIdentity.cs" />
   </ItemGroup>
+  <!-- prepare_vision.ps1 writes these gzip files. VisionRuntime unpacks each one and checks its SHA-256. -->
   <ItemGroup>
-    <EmbeddedResource Include="..\..\build\vision\runtime\Microsoft.ML.OnnxRuntime.dll;
-      ..\..\build\vision\runtime\onnxruntime.dll;
-      ..\..\build\vision\runtime\onnxruntime_providers_shared.dll;
-      ..\..\build\vision\runtime\DirectML.dll;
-      ..\..\build\vision\runtime\DirectML-LICENSE.txt;
-      ..\..\build\vision\runtime\DirectML-NOTICES.txt;
-      ..\..\build\vision\runtime\yolox_nano.onnx;
-      ..\..\build\vision\runtime\vittrack.onnx;
-      ..\..\build\vision\runtime\ViTTrack-LICENSE.txt;
-      ..\..\build\vision\runtime\depth_anything_v2_small_fp16.onnx;
-      ..\..\build\vision\runtime\DepthAnythingV2-LICENSE.txt;
-      ..\..\build\vision\runtime\airframe_segmenter.onnx;
-      ..\..\build\vision\runtime\AirframeSegmenter-NOTICES.txt;
-      ..\..\build\vision\runtime\ONNX-RUNTIME-LICENSE.txt;
-      ..\..\build\vision\runtime\ONNX-RUNTIME-NOTICES.txt;
-      ..\..\build\vision\runtime\YOLOX-LICENSE.txt;
-      ..\..\build\vision\runtime\OpenCvSharp.dll;
-      ..\..\build\vision\runtime\OpenCvSharpExtern.dll;
-      ..\..\build\vision\runtime\OpenCvSharp-NOTICES.txt;
-      ..\..\build\vision\runtime\OPENCV-IPP-EULA.rtf;
-      ..\..\build\vision\runtime\encoder.onnx;
-      ..\..\build\vision\runtime\memory_attention.onnx;
-      ..\..\build\vision\runtime\decoder.onnx;
-      ..\..\build\vision\runtime\memory_encoder.onnx;
-      ..\..\build\vision\runtime\constants.bin;
-      ..\..\build\vision\runtime\EfficientTAM-LICENSE.txt">
-      <LogicalName>NOMAD.Vision.%(Filename)%(Extension)</LogicalName>
+    <EmbeddedResource Include="..\..\build\vision\packed\Microsoft.ML.OnnxRuntime.dll.gz;
+      ..\..\build\vision\packed\onnxruntime.dll.gz;
+      ..\..\build\vision\packed\onnxruntime_providers_shared.dll.gz;
+      ..\..\build\vision\packed\DirectML.dll.gz;
+      ..\..\build\vision\packed\DirectML-LICENSE.txt.gz;
+      ..\..\build\vision\packed\DirectML-NOTICES.txt.gz;
+      ..\..\build\vision\packed\yolox_nano.onnx.gz;
+      ..\..\build\vision\packed\vittrack.onnx.gz;
+      ..\..\build\vision\packed\ViTTrack-LICENSE.txt.gz;
+      ..\..\build\vision\packed\depth_anything_v2_small_fp16.onnx.gz;
+      ..\..\build\vision\packed\DepthAnythingV2-LICENSE.txt.gz;
+      ..\..\build\vision\packed\airframe_segmenter.onnx.gz;
+      ..\..\build\vision\packed\AirframeSegmenter-NOTICES.txt.gz;
+      ..\..\build\vision\packed\ONNX-RUNTIME-LICENSE.txt.gz;
+      ..\..\build\vision\packed\ONNX-RUNTIME-NOTICES.txt.gz;
+      ..\..\build\vision\packed\YOLOX-LICENSE.txt.gz;
+      ..\..\build\vision\packed\OpenCvSharp.dll.gz;
+      ..\..\build\vision\packed\OpenCvSharpExtern.dll.gz;
+      ..\..\build\vision\packed\OpenCvSharp-NOTICES.txt.gz;
+      ..\..\build\vision\packed\OPENCV-IPP-EULA.rtf.gz;
+      ..\..\build\vision\packed\encoder.onnx.gz;
+      ..\..\build\vision\packed\memory_attention.onnx.gz;
+      ..\..\build\vision\packed\decoder.onnx.gz;
+      ..\..\build\vision\packed\memory_encoder.onnx.gz;
+      ..\..\build\vision\packed\constants.bin.gz;
+      ..\..\build\vision\packed\EfficientTAM-LICENSE.txt.gz">
+      <LogicalName>NOMAD.Vision.%(Filename)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

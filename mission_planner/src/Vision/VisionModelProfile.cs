@@ -142,8 +142,9 @@ namespace NOMAD.MissionPlanner
 
         internal static string Hash(byte[] bytes)
         {
-            using (var hash = SHA256.Create())
-            { return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant(); }
+            using (var hash = SHA256.Create()) { return Hex(hash.ComputeHash(bytes)); }
         }
+
+        internal static string Hex(byte[] hash) => BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
     }
 }

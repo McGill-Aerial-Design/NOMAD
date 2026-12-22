@@ -15,6 +15,8 @@ Set-Location $ProjectDir
 $ProjectFile = "NOMADPlugin.csproj"
 $Configuration = "Release"
 $version = '0.5.0'
+# The DLL was 172.3 MB in December 2026. A larger limit is a decision: each operator downloads and stores these bytes.
+$maximumPluginBytes = 174000000
 
 # Step 1: Find MSBuild
 Write-Host "[1/4] Locating MSBuild..." -ForegroundColor Yellow
@@ -96,6 +98,10 @@ if (-not (Test-Path -LiteralPath $BuiltDll -PathType Leaf)) {
 }
 
 $FileInfo = Get-Item -LiteralPath $BuiltDll
+if ($FileInfo.Length -gt $maximumPluginBytes) {
+    Write-Host "ERROR: The plugin DLL has $($FileInfo.Length) bytes; the limit is $maximumPluginBytes." -ForegroundColor Red
+    exit 1
+}
 $completedHashes = Get-PluginSourceHashes $RepoRoot
 if ($completedHashes.Count -ne $sourceHashes.Count) {
     Write-Host 'ERROR: Product source changed during compilation; the artifact is not qualified.' -ForegroundColor Red
