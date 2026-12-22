@@ -9,16 +9,20 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Windows.Forms;
 
 // Shows what stopped while the video cases ran. It changes no check. Each kind of gap has its own witness:
 //   machine  a second process of high priority: only the computer itself can stop it
 //   disk     the second process writes 4 kB through to the disk four times each second
 //   program  a thread of highest priority in this process: a stop of the process or of all its .NET threads
 //   UI       the UI thread runs no message; its CPU time, wait reason and stack tell why
+//   messages one pass of the message pump is long: the UI thread works, but the case itself waits
 // This file uses no type of the plugin, so that the second process stays small.
 internal sealed class StallWitness
 {
     internal const string MachineArgument = "--stall-witness";
+    // The second process writes who used the disk in each second with this many page reads or MB.
+    private const int BusyFaults = 200, BusyMegabytes = 5, MostPrograms = 5;
     private const int GapMs = 100, LongUiMs = 300, FirstLookMs = 250, NextLookMs = 500, MostLooks = 6, MostLines = 25;
 
     // The counters at one time. Differences of two samples tell what the computer did between them.
@@ -39,6 +43,13 @@ internal sealed class StallWitness
         internal double Ms => (End - Start) * 1000.0 / Stopwatch.Frequency;
     }
 
+    // What one program did with the disk: page reads (each can bring many pages), and MB of its file calls.
+    private struct DiskUse
+    {
+        internal string Name;
+        internal long Faults, Read, Written;
+    }
+
     private readonly object _gate = new object();
     private readonly SynchronizationContext _context;
     private readonly Thread _uiThread;
@@ -46,6 +57,7 @@ internal sealed class StallWitness
     private readonly IntPtr _uiHandle, _programHandle;
     private readonly Process _machine;
     private readonly List<Gap> _gaps = new List<Gap>();
+    private readonly List<(long Start, long End, DiskUse Use)> _uses = new List<(long, long, DiskUse)>();
     private readonly List<(long Start, string Name)> _cases = new List<(long, string)>();
     private readonly Sample _first;
     private Sample _caseStart, _uiLast;
@@ -100,6 +112,16 @@ internal sealed class StallWitness
             if (Ms(_uiLast, now) > GapMs) { Add("UI", _uiLast, now, _looks); }
             _looks = new List<string>(); _uiLast = now; _asked = false;
         }
+    }
+
+    // Runs the messages that wait. The pass ends when no message waits, so messages that follow each other without
+    // a pause hold the case with no UI gap.
+    internal void RunMessages()
+    {
+        var before = UiTime();
+        Application.DoEvents();
+        var after = UiTime();
+        if (Ms(before, after) > GapMs) { lock (_gate) { Add("messages", before, after, null); } }
     }
 
     private void WatchProgram()
@@ -213,6 +235,7 @@ internal sealed class StallWitness
                 if (gaps.Count == 0) { text.AppendLine("    none over " + GapMs + " ms"); }
                 else if (gaps.Count > MostLines)
                 { text.AppendLine("    and " + (gaps.Count - MostLines) + " shorter gaps"); }
+                text.AppendLine("  disk use in this case: " + Uses(_caseStart.Ticks, _uiLast.Ticks));
                 text.Append("  computer in this case: " + Load(_caseStart, _uiLast) + "; lowest free memory " +
                     Megabytes(_fewestCasePages) + " MB; this program: " + program.WorkingSet64 / (1 << 20) + " MB, " +
                     program.Threads.Count + " threads; media workers: " + Workers());
@@ -230,12 +253,32 @@ internal sealed class StallWitness
 
     private string Describe(Gap gap)
     {
-        string text = gap.Kind + " stopped " + gap.Ms.ToString("F0") + " ms";
+        string text = gap.Kind + (gap.Kind == "messages" ? " took " : " stopped ") + gap.Ms.ToString("F0") + " ms";
         if (gap.Kind != "machine") { text += ", the machine " + Within("machine", gap).ToString("F0") + " ms of it"; }
-        if (gap.Kind == "UI") { text += ", the program " + Within("program", gap).ToString("F0") + " ms of it"; }
+        // A thread that needs a page from a slow disk stops alone: the disk then shows a gap at the same time.
+        if (gap.Kind == "UI")
+        {
+            text += ", the program " + Within("program", gap).ToString("F0") + " ms of it, the disk " +
+                Within("disk", gap).ToString("F0") + " ms of it";
+        }
         if (gap.Kind == "UI" || gap.Kind == "program") { text += "; " + Load(gap.Before, gap.After); }
-        if (gap.Kind == "UI") { text += "; UI thread ran " + ((gap.After.Ui - gap.Before.Ui) / 10000) + " ms"; }
+        if (gap.Kind == "messages") { text += ", the UI thread " + Within("UI", gap).ToString("F0") + " ms of it"; }
+        if (gap.Kind == "UI" || gap.Kind == "messages")
+        { text += "; UI thread ran " + ((gap.After.Ui - gap.Before.Ui) / 10000) + " ms"; }
+        if (gap.Kind == "UI" || gap.Kind == "program") { text += "; disk use " + Uses(gap.Start, gap.End); }
         return text + string.Concat(gap.Looks.Select(look => Environment.NewLine + "      UI after " + look));
+    }
+
+    // The programs that used the disk most in the seconds that this time touches.
+    private string Uses(long start, long end)
+    {
+        var programs = _uses.Where(item => item.End > start && item.Start < end).GroupBy(item => item.Use.Name)
+            .Select(group => new DiskUse { Name = group.Key, Faults = group.Sum(item => item.Use.Faults),
+                Read = group.Sum(item => item.Use.Read), Written = group.Sum(item => item.Use.Written) })
+            .OrderByDescending(use => use.Faults).ThenByDescending(use => use.Read + use.Written).Take(MostPrograms)
+            .Select(use => use.Name + " " + use.Faults + " page reads, " + use.Read + " MB read, " + use.Written +
+                " MB written").ToList();
+        return programs.Count == 0 ? "small" : string.Join(" | ", programs);
     }
 
     // How long the gaps of this kind overlap a gap, in ms.
@@ -262,11 +305,16 @@ internal sealed class StallWitness
         {
             var ui = _gaps.Where(gap => gap.Kind == "UI" && gap.Aircraft && gap.Ms > LongUiMs)
                 .OrderByDescending(gap => gap.Ms).ToList();
+            // A long pass that a UI gap explains is not listed two times.
+            var messages = _gaps.Where(gap => gap.Kind == "messages" && gap.Aircraft &&
+                gap.Ms - Within("UI", gap) > LongUiMs).OrderByDescending(gap => gap.Ms).ToList();
             return "Stalls: " + string.Join("; ", new[] { "machine", "disk", "program" }.Select(kind =>
                 Count(kind + " over " + GapMs + " ms", _gaps.Where(gap => gap.Kind == kind)))) + "; " +
-                Count("UI with an aircraft over " + LongUiMs + " ms", ui) + "; " + Load(_first, _uiLast) +
-                "; lowest free memory " + Megabytes(_fewestPages) + " MB" + string.Concat(ui.Take(MostLines).Select(
-                    gap => Environment.NewLine + "  " + Case(gap) + ": " + Describe(gap)));
+                Count("UI with an aircraft over " + LongUiMs + " ms", ui) + "; " +
+                Count("messages with an aircraft over " + LongUiMs + " ms", messages) + "; " + Load(_first, _uiLast) +
+                "; lowest free memory " + Megabytes(_fewestPages) + " MB; disk use " + Uses(0, long.MaxValue) +
+                string.Concat(ui.Concat(messages).Take(MostLines).Select(gap => Environment.NewLine + "  " +
+                    Case(gap) + ": " + Describe(gap)));
         }
     }
 
@@ -278,6 +326,13 @@ internal sealed class StallWitness
     }
 
     private string Case(Gap gap) => "\"" + _cases.LastOrDefault(item => item.Start < gap.End).Name + "\"";
+
+    // Only the time and the CPU time of the UI thread: cheap enough for each pass of the message pump.
+    private Sample UiTime()
+    {
+        GetThreadTimes(_uiHandle, out _, out _, out long kernel, out long user);
+        return new Sample { Ticks = Stopwatch.GetTimestamp(), Ui = kernel + user };
+    }
 
     private Sample Take()
     {
@@ -292,13 +347,21 @@ internal sealed class StallWitness
             Gen1 = GC.CollectionCount(1), Gen2 = GC.CollectionCount(2) };
     }
 
-    // Lines of the second process: kind, start and end. The Stopwatch time is the same in all processes.
+    // Lines of the second process: kind, start and end; for "use" also the program and its numbers. The Stopwatch time
+    // is the same in all processes.
     private void ReadMachine()
     {
         string line;
         while ((line = _machine.StandardOutput.ReadLine()) != null)
         {
             string[] parts = line.Split(' ');
+            if (parts[0] == "use")
+            {
+                var use = new DiskUse { Name = parts[3], Faults = long.Parse(parts[4]), Read = long.Parse(parts[5]),
+                    Written = long.Parse(parts[6]) };
+                lock (_gate) { _uses.Add((long.Parse(parts[1]), long.Parse(parts[2]), use)); }
+                continue;
+            }
             var gap = new Gap { Kind = parts[0], Start = long.Parse(parts[1]), End = long.Parse(parts[2]) };
             lock (_gate) { _gaps.Add(gap); }
         }
@@ -310,12 +373,59 @@ internal sealed class StallWitness
         using (var self = Process.GetCurrentProcess()) { self.PriorityClass = ProcessPriorityClass.High; }
         Thread.CurrentThread.Priority = ThreadPriority.Highest;
         new Thread(WatchDisk) { IsBackground = true }.Start();
+        new Thread(WatchPrograms) { IsBackground = true }.Start();
         using (var program = Process.GetProcessById(int.Parse(programId)))
         {
             long last = Stopwatch.GetTimestamp();
             while (!program.WaitForExit(5)) { last = WriteGap("machine", last); }
         }
         return 0;
+    }
+
+    // Which programs use the disk, also those of the computer itself.
+    private static void WatchPrograms()
+    {
+        var last = DiskUses();
+        while (true)
+        {
+            long start = Stopwatch.GetTimestamp();
+            Thread.Sleep(1000);
+            var now = DiskUses();
+            foreach (var item in now)
+            {
+                last.TryGetValue(item.Key, out var before);
+                long faults = item.Value.Faults - before.Faults, read = (item.Value.Read - before.Read) >> 20,
+                    written = (item.Value.Written - before.Written) >> 20;
+                if (faults < BusyFaults && read < BusyMegabytes && written < BusyMegabytes) { continue; }
+                Console.WriteLine("use " + start + " " + Stopwatch.GetTimestamp() + " " +
+                    item.Value.Name.Replace(' ', '_') + " " + faults + " " + read + " " + written);
+            }
+            last = now;
+        }
+    }
+
+    // SystemProcessInformation, in the layout of 64-bit Windows; Process and its counters do not give the page reads.
+    private static Dictionary<long, DiskUse> DiskUses()
+    {
+        var uses = new Dictionary<long, DiskUse>();
+        int bytes = 1 << 22;
+        IntPtr data = Marshal.AllocHGlobal(bytes);
+        try
+        {
+            if (NtQuerySystemInformation(5, data, bytes, out _) != 0) { return uses; }
+            for (IntPtr entry = data; ; entry += Marshal.ReadInt32(entry))
+            {
+                IntPtr name = Marshal.ReadIntPtr(entry, 64);
+                uses[Marshal.ReadInt64(entry, 80)] = new DiskUse
+                {
+                    Name = name == IntPtr.Zero ? "Idle" : Marshal.PtrToStringUni(name, Marshal.ReadInt16(entry, 56) / 2),
+                    Faults = (uint)Marshal.ReadInt32(entry, 16), Read = Marshal.ReadInt64(entry, 232),
+                    Written = Marshal.ReadInt64(entry, 240),
+                };
+                if (Marshal.ReadInt32(entry) == 0) { return uses; }
+            }
+        }
+        finally { Marshal.FreeHGlobal(data); }
     }
 
     private static void WatchDisk()
@@ -356,5 +466,7 @@ internal sealed class StallWitness
     [DllImport("kernel32.dll")] private static extern bool GetThreadTimes(IntPtr thread, out long created,
         out long ended, out long kernel, out long user);
     [DllImport("ntdll.dll")] private static extern int NtQuerySystemInformation(int kind, uint[] data, int bytes,
+        out int needed);
+    [DllImport("ntdll.dll")] private static extern int NtQuerySystemInformation(int kind, IntPtr data, int bytes,
         out int needed);
 }
