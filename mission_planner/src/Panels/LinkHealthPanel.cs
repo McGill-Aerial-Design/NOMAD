@@ -59,10 +59,10 @@ namespace NOMAD.MissionPlanner
 
         private void OnLinkStatusChanged(object sender, LinkStatusChangedEventArgs e) => UiAsync.RunSync(this, RefreshAll, "LinkStatusChanged");
         private void OnFailoverOccurred(object sender, FailoverEventArgs e) => UiAsync.RunSync(this,
-            () => AppendLog($"[{e.Timestamp:HH:mm:ss}] {e.FromLink} → {e.ToLink}   {e.Reason}"), "FailoverOccurred");
+            () => AppendLog(e.Timestamp.ToLocalTime(), $"{e.FromLink} → {e.ToLink}   {e.Reason}"), "FailoverOccurred");
         private void OnActiveLinkChanged(object sender, string link) => UiAsync.RunSync(this, RefreshAll, "ActiveLinkChanged");
         private void OnLogMessage(object sender, string message) => UiAsync.RunSync(this,
-            () => AppendLog($"[{DateTime.Now:HH:mm:ss}] {message}"), "LogMessage");
+            () => AppendLog(DateTime.Now, message), "LogMessage");
 
         private void RefreshAll()
         {
@@ -92,9 +92,10 @@ namespace NOMAD.MissionPlanner
             }
             catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"NOMAD: link panel refresh failed - {ex}"); }
         }
-        private void AppendLog(string line)
+        // All lines show local time. The router stamps a failover in UTC.
+        private void AppendLog(DateTime localTime, string text)
         {
-            _log.Items.Add(line); while (_log.Items.Count > 200) _log.Items.RemoveAt(0);
+            _log.Items.Add($"[{localTime:HH:mm:ss}] {text}"); while (_log.Items.Count > 200) _log.Items.RemoveAt(0);
             _log.ScrollIntoView(_log.Items[_log.Items.Count - 1]);
         }
         private void CopyEndpoint()
