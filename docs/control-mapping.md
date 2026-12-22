@@ -3,8 +3,8 @@
 The same stick, switch and flight mode position does the same thing on each team
 aircraft. A pilot can then change aircraft and keep the same habits.
 
-**Status: proposal.** The pilots must approve this page before an aircraft uses it.
-The values are in `scripts/config/control_mapping.json`.
+**Status: approved on 2026-12-21.** Do the preflight test on this page before an aircraft flies with it.
+The **Controls** page in NOMAD compares an aircraft with this mapping and corrects it.
 
 ## Sticks
 
@@ -27,8 +27,8 @@ ArduPilot value.
 | 1 | Return and land | RTL (6) | RTL (11) | RTL (11) |
 | 2 | Loiter | Loiter (5) | QLOITER (19) | Loiter (12) |
 | 3 | Stabilize | Stabilize (0) | QSTABILIZE (17) | Stabilize (2) |
-| 4 | Fly by wire (Copter: AltHold) | AltHold (2) | FBWA (5) | FBWA (5) |
-| 5 | Fly by wire, hold altitude (Plane: Manual, Copter: Loiter) | Loiter (5) | FBWB (6) | Manual (0) |
+| 4 | Forward flight 1 | AltHold (2) | FBWA (5) | FBWA (5) |
+| 5 | Forward flight 2 | Loiter (5) | FBWB (6) | Manual (0) |
 | 6 | Guided | Guided (4) | Guided (15) | Guided (15) |
 
 - Buttons 1 to 3 and 6 do the same thing on each aircraft. Buttons 4 and 5 are for forward flight.
@@ -82,7 +82,7 @@ Each button must give a different range on channel 8:
 | TX15 value | 1158 | 1293 | 1428 | 1563 | 1698 | 1833 |
 
 The values of buttons 1 and 2 are from flight logs. The others are calculated, because the steps between the buttons are
-equal. Compare them with channel 8 in Mission Planner before the first flight.
+equal. The preflight test shows if each button works.
 
 ## Switches
 
@@ -100,30 +100,41 @@ Keep these channels the same on new aircraft. Change an old aircraft to agree wi
 
 Channels 6, 7 and 13 to 16 are free. Do not use one function on two channels.
 
-## Check an aircraft
+## Check and correct an aircraft
 
-1. In Mission Planner, open **Config > Full Parameter List** and click **Save to file**.
-2. Run the check. You can give more than one file.
-
-    ```powershell
-    pixi run check-params aircraft.param
-    ```
-
-3. Read each difference. `decide` means that a person must select the correct value.
-4. To get a small file with only the corrected values, add `--changes`:
-
-    ```powershell
-    pixi run check-params aircraft.param --changes fix.param
-    ```
-
-The check reads and writes files only. It does not connect to an aircraft.
-
-## Change an aircraft
-
-A mapping change can put a different function under a switch that the pilot knows.
+A correction can put a different function under a switch that the pilot knows. Change the transmitter model at the same time.
 
 1. Remove the propellers.
-2. Save the current parameters as a backup.
-3. Change the transmitter model and the aircraft together.
-4. Move each stick and switch, and press each mode button. Compare the result with this page in Mission Planner.
-5. Get approval from the pilot before the next flight.
+2. Connect the aircraft in Mission Planner.
+3. In NOMAD, click **Controls**. The check starts automatically and shows each difference.
+4. Click **Fix controls…**, read the list and confirm. The aircraft must be disarmed.
+5. Restart the aircraft.
+6. Do the preflight test.
+
+NOMAD reads each corrected value back from the aircraft. **Undo** writes the previous values again. It is available until
+the connection or the profile changes.
+
+NOMAD does not correct a yellow line, because a person must choose the function of that channel. Change it in Mission
+Planner.
+
+## Preflight test
+
+The test shows each control and its function on the connected aircraft. The functions come from the aircraft parameters
+and from the active NOMAD profile.
+
+1. Remove the propellers and turn on the transmitter.
+2. In NOMAD, click **Controls**, and then click **Start test**.
+3. Move each stick to its two ends. Look at the direction on the screen.
+4. Press each mode button.
+5. Move each switch to its two ends. Hold each position for one second.
+6. Move each ground station control.
+7. Move the arm switch last. It arms the aircraft.
+8. Make sure that each control has a check mark and the correct function.
+
+- A stick gets a check mark only when it gets to its calibrated ends. If it does not, calibrate the radio in Mission
+  Planner.
+- The transmitter still controls the aircraft during the test. A mode button changes the mode.
+- Ground station controls do nothing during the test. If a control holds a payload when the test starts, that payload goes
+  to Safe.
+- When the aircraft arms, the ground station controls work again. Put each one in its center position first.
+- The test stops when you go to a different page or lose the connection.

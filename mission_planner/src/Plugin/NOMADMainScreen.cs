@@ -59,6 +59,7 @@ namespace NOMAD.MissionPlanner
 
         // Sidebar buttons
         private Button _btnDashboard;
+        private Button _btnControls;
         private Button _btnBoundaries;
         private Button _btnVideo;
         private Button _btnLinks;
@@ -69,6 +70,7 @@ namespace NOMAD.MissionPlanner
         private UserControl _currentView;
         private string _currentViewName = "Dashboard";
         private NOMADDashboardView _dashboardView;
+        private NOMADControlsView _controlsView;
         private NativeFenceSetupView _boundaryView;
         private NOMADVideoView _videoView;
         private NOMADLinksView _linksView;
@@ -215,6 +217,10 @@ namespace NOMAD.MissionPlanner
                     }
                     newView = _dashboardView;
                     break;
+                case "Controls":
+                    if (_controlsView == null) { _controlsView = new NOMADControlsView(_config, _videoShutdown); }
+                    newView = _controlsView;
+                    break;
                 case "Boundaries":
                     if (_boundaryView == null)
                     {
@@ -254,6 +260,7 @@ namespace NOMAD.MissionPlanner
             var buttons = new[]
             {
                 _btnDashboard,
+                _btnControls,
                 _btnBoundaries,
                 _btnVideo,
                 _btnLinks,
@@ -273,6 +280,7 @@ namespace NOMAD.MissionPlanner
             switch (viewName)
             {
                 case "Dashboard": activeBtn = _btnDashboard; break;
+                case "Controls": activeBtn = _btnControls; break;
                 case "Boundaries": activeBtn = _btnBoundaries; break;
                 case "Video": activeBtn = _btnVideo; break;
                 case "Links": activeBtn = _btnLinks; break;
@@ -333,11 +341,13 @@ namespace NOMAD.MissionPlanner
             _connectionManager = _staticConnectionManager;
             _viewContainer.Controls.Clear();
             _dashboardView?.Dispose();
+            _controlsView?.Dispose();
             _boundaryView?.Dispose();
             _videoView?.Dispose();
             _linksView?.Dispose();
             _simulationView?.Dispose();
             _dashboardView = null;
+            _controlsView = null;
             _boundaryView = null;
             _videoView = null;
             _linksView = null;
@@ -362,6 +372,7 @@ namespace NOMAD.MissionPlanner
                 _updateTimer?.Dispose();
 
                 _dashboardView?.Dispose();
+                _controlsView?.Dispose();
                 _boundaryView?.Dispose();
                 _videoView?.Dispose();
                 _linksView?.Dispose();

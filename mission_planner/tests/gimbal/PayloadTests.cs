@@ -694,6 +694,41 @@ internal static class PayloadTests
         OutputController.Initialize(new NOMADConfig()); Poll(service, both);
         Check(GimbalController.TargetPitchDeg == target, "Retired service profile continued gimbal movement");
     }
+    private static void PreflightTestShowsInputsWithoutActing()
+    {
+        var fixture = Reset(Definition("light", "ServoToggle", 8)); Map(fixture.Config, "light:activate");
+        var service = new NomadJoystickService(fixture.Config);
+        bool armed = false;
+        Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> Pressed(bool on) =>
+            new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample { Buttons = new[] { on, false } } };
+        void Tick(bool on) { var samples = Pressed(on); if (!service.ObserveTest(samples)) { Poll(service, samples); } }
+        Tick(false); fixture.Connection.Commands.Clear();
+        var test = new GroundInputTest(fixture.Config, () => armed, action => "Light");
+        NomadJoystickService.Test = test;
+        try
+        {
+            var item = test.Items.Single();
+            Check(item.Problem && !item.Passed, "An input passed before its device was found");
+            Tick(false); Check(!item.Problem && !item.Passed && item.State == "Off", "A released button was not shown as off");
+            Tick(true); Wait(PayloadController.Current.WaitForPendingAsync());
+            Check(item.Passed && item.Active && item.State == "Light", "A pressed button did not light up with its action");
+            Check(fixture.Connection.Commands.Count == 0, "The preflight test moved a payload");
+            NomadJoystickService.Test = null; Tick(true);
+            Check(fixture.Connection.Commands.Count == 0, "A button held at the end of the test acted without a release");
+            Tick(false); Tick(true);
+            Check(fixture.Connection.Commands.Count > 0, "The button did not work again after the test");
+            fixture.Connection.Commands.Clear(); NomadJoystickService.Test = test; armed = true;
+            Tick(false); Tick(true);
+            Check(fixture.Connection.Commands.Count > 0, "The test blocked a control on an armed aircraft");
+            armed = false; fixture.Connection.Commands.Clear(); Tick(true); Wait(PayloadController.Current.WaitForPendingAsync());
+            Check(fixture.Connection.Commands.All(command => command.Second == 1000), "A held control did not go to Safe when the test took it");
+            fixture.Connection.Commands.Clear();
+            NomadJoystickService.Test = new GroundInputTest(new NOMADConfig(), () => false, action => action);
+            Tick(false); Tick(true);
+            Check(fixture.Connection.Commands.Count > 0, "A test for a different profile blocked this profile");
+        }
+        finally { NomadJoystickService.Test = null; }
+    }
     private static void AbsentDeviceDoesNotRetireOtherInput()
     {
         foreach (bool loseActiveDevice in new[] { false, true })
@@ -798,7 +833,7 @@ internal static class PayloadTests
     {
         HidReacquisitionClock(); BusyActivationKeepsInputAvailable(); BusyPositionRetriesFreshSamples();
         BlockingNativeRequests();
-        StableConflictDoesNotRetireOtherInput(); AbsentDeviceDoesNotRetireOtherInput(); MixedInputArbitration(); NamedInputSafety(); InvalidDefinitions(); NativeMappings(); TrimAndTargetFences(); StopAndFaults(); SequentialSafeDrain(); SafeRejectionOutcomes(); ConfirmationAndHid(); ConflictSafetySurvivesNewInput(); RepeatSurvivesRetirement(); MixedBatchRetiresAcrossAircraftChange();
+        StableConflictDoesNotRetireOtherInput(); PreflightTestShowsInputsWithoutActing(); AbsentDeviceDoesNotRetireOtherInput(); MixedInputArbitration(); NamedInputSafety(); InvalidDefinitions(); NativeMappings(); TrimAndTargetFences(); StopAndFaults(); SequentialSafeDrain(); SafeRejectionOutcomes(); ConfirmationAndHid(); ConflictSafetySurvivesNewInput(); RepeatSurvivesRetirement(); MixedBatchRetiresAcrossAircraftChange();
         Console.WriteLine("Payload tests passed (native mappings, strict calibration, ACK faults, HID edges, stale targets and repeat lifetime).");
         return 0;
     }

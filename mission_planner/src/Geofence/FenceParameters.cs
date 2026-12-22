@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using MissionPlanner;
@@ -32,53 +31,13 @@ namespace NOMAD.MissionPlanner
     }
 
     // One read/confirmation session, bound to one native aircraft and a fresh disarmed heartbeat.
-    internal sealed partial class FenceParameters : IDisposable
+    internal sealed partial class FenceParameters : DisarmedAircraftSession
     {
         internal static readonly string[] Names = { "FENCE_ACTION", "FENCE_ALT_MAX", "FENCE_ALT_MIN",
             "FENCE_MARGIN", "FENCE_RADIUS", "FENCE_TYPE", "FENCE_ENABLE" };
-        private readonly object _gate = new object();
-        private readonly OutputController.NativeTarget _target;
-        private readonly int _subscription;
-        private long _heartbeat;
-        private bool _armed = true, _disposed, _requiresRead;
         internal readonly List<FenceParameter> Parameters = new List<FenceParameter>();
-        internal string TargetDescription => $"{_target.Profile.AircraftName} (system {_target.System}, component {_target.Component})";
 
-        internal FenceParameters(NOMADConfig config)
-        {
-            _target = OutputController.CaptureTarget(config) ??
-                throw new InvalidOperationException("Select a live writable aircraft before reading fence settings.");
-            _subscription = _target.Connection.SubscribeToPacketType(MAVLink.MAVLINK_MSG_ID.HEARTBEAT,
-                Observe, _target.System, _target.Component);
-        }
-
-        private bool Observe(MAVLink.MAVLinkMessage packet)
-        {
-            var heartbeat = packet.ToStructure<MAVLink.mavlink_heartbeat_t>();
-            double age = (DateTime.UtcNow - packet.rxtime).TotalSeconds;
-            if (heartbeat.autopilot != (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA ||
-                packet.rxtime.Kind != DateTimeKind.Utc || age < 0 || age > 3.5) { return true; }
-            lock (_gate)
-            {
-                if (_disposed) { return true; }
-                _heartbeat = Stopwatch.GetTimestamp() - (long)(age * Stopwatch.Frequency);
-                _armed = (heartbeat.base_mode & (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0;
-            }
-            return true;
-        }
-
-        internal bool CanApply
-        {
-            get
-            {
-                if (!_target.IsCurrent) { return false; }
-                lock (_gate)
-                {
-                    return !_disposed && !_requiresRead && !_armed && _heartbeat != 0 &&
-                        (Stopwatch.GetTimestamp() - _heartbeat) / (double)Stopwatch.Frequency <= 3.5;
-                }
-            }
-        }
+        internal FenceParameters(NOMADConfig config) : base(config, "reading fence settings") { }
 
         internal async Task ReadAsync(TerminationController termination = null)
         {
@@ -114,12 +73,6 @@ namespace NOMAD.MissionPlanner
             return parameter;
         }
 
-        private void EnsureCurrentRead()
-        {
-            lock (_gate) { if (_disposed) { throw new InvalidOperationException("Settings page closed; read stopped."); } }
-            if (!_target.IsCurrent) { throw new InvalidOperationException("Aircraft changed; read again."); }
-        }
-
         internal async Task<string> ApplyAsync(IDictionary<string, float> changes, Func<bool> active)
         {
             int verified = 0;
@@ -152,20 +105,14 @@ namespace NOMAD.MissionPlanner
                 foreach (var parameter in ordered)
                 {
                     pending = parameter.Name;
-                    if (!CanApply || active?.Invoke() != true) { throw new InvalidOperationException("Fresh disarmed aircraft required."); }
-                    float before = await _target.ReadParameterAsync(parameter.Name).ConfigureAwait(false);
-                    if (before != parameter.Value) { throw new InvalidOperationException("Aircraft setting changed; read again."); }
+                    await RequireUnchangedAsync(parameter.Name, parameter.Value, active).ConfigureAwait(false);
                     if (parameter.Name.StartsWith("AFS_", StringComparison.Ordinal) &&
                         !await CheckTerminationChangesAsync(changes, parameter.Name == "AFS_ENABLE").ConfigureAwait(false))
                     { throw new InvalidOperationException("Native termination capability or descent limit changed."); }
-                    bool accepted = await _target.WriteParameterAsync(parameter.Name, changes[parameter.Name],
-                        () => CanApply && active?.Invoke() == true && (!parameter.Name.StartsWith("AFS_", StringComparison.Ordinal) ||
-                            _termination.CanConfigure(_target.Generation))).ConfigureAwait(false);
-                    if (!accepted) { throw new InvalidOperationException("Mission Planner did not accept the setting."); }
-                    float observed = await _target.ReadParameterAsync(parameter.Name).ConfigureAwait(false);
-                    if (!CanApply || active?.Invoke() != true || observed != changes[parameter.Name])
-                    { throw new InvalidOperationException("Requested value was not verified on the current disarmed aircraft."); }
-                    parameter.Value = observed;
+                    await WriteVerifiedAsync(parameter.Name, changes[parameter.Name], active,
+                        () => !parameter.Name.StartsWith("AFS_", StringComparison.Ordinal) ||
+                            _termination.CanConfigure(_target.Generation)).ConfigureAwait(false);
+                    parameter.Value = changes[parameter.Name];
                     verified++;
                 }
                 return $"Verified {verified} setting(s) by native readback. Review aircraft behavior before flight.";
@@ -180,12 +127,6 @@ namespace NOMAD.MissionPlanner
             {
                 if (refreshTermination) { _termination.RefreshConfiguredSupport(); }
             }
-        }
-
-        public void Dispose()
-        {
-            lock (_gate) { if (_disposed) { return; } _disposed = true; }
-            _target.Connection.UnSubscribeToPacketType(_subscription);
         }
     }
 }
