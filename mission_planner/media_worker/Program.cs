@@ -141,6 +141,7 @@ namespace NOMAD.MissionPlanner
                             reply.Error = error is OperationCanceledException ? "canceled" : reply.Refused ? error.Message :
                                 MediaWire.OperatorError(error.GetBaseException().Message);
                             reply.Detail = Detail(request.Operation, error);
+                            reply.Code = error.GetBaseException().HResult;
                         }
                         finally { Interlocked.Exchange(ref resource.Active, 0); NativeProgress.Current = null; }
                     }
@@ -167,12 +168,21 @@ namespace NOMAD.MissionPlanner
         // others can contain a camera address or a path of the operator.
         private static string Detail(string operation, Exception error)
         {
-            var cause = error.GetBaseException();
-            string text = error.GetType().Name + (cause == error ? "" : " < " + cause.GetType().Name) + " 0x" +
-                cause.HResult.ToString("X8") + " in " + cause.TargetSite?.DeclaringType?.Name + "." + cause.TargetSite?.Name;
             bool images = operation == "initialize" || operation == "track" || operation == "detect" ||
                 operation == "estimate" || operation == "estimate-airframe";
-            return images ? text + ": " + cause.Message : text;
+            string text = "";
+            for (var cause = error; cause != null; cause = cause.InnerException)
+            {
+                text += (cause == error ? "" : Environment.NewLine + "caused by ") + cause.GetType().Name + " 0x" +
+                    cause.HResult.ToString("X8") + (images && cause.InnerException == null ? ": " + cause.Message : "");
+                // Only types and methods: the file information of a stack has paths.
+                foreach (var frame in new StackTrace(cause, false).GetFrames() ?? Array.Empty<StackFrame>())
+                {
+                    var method = frame.GetMethod();
+                    text += Environment.NewLine + "   at " + method?.DeclaringType?.FullName + "." + method?.Name;
+                }
+            }
+            return text;
         }
 
         private sealed class Resource : IDisposable

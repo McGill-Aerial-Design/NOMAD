@@ -23,9 +23,11 @@ namespace NOMAD.MissionPlanner
         public string Model { get; set; }
         public string Error { get; set; }
         public string Warning { get; set; }
-        // Refused: the tracker did not accept the region, and Error says why. Detail: the real error, for the log only.
+        // Refused: the tracker did not accept the region, and Error says why. Detail and Code: the real error with its
+        // stack and its HResult, for the log only.
         public bool Refused { get; set; }
         public string Detail { get; set; }
+        public int Code { get; set; }
         public int Width { get; set; }
         public int Height { get; set; }
         public int Capacity { get; set; }

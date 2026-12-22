@@ -413,6 +413,7 @@ internal static partial class VideoLifetimeTests
                 { wrong.Add("The worker did not give the text of a refused region: " + refused); }
                 Check(broken is InvalidOperationException && broken.Message == MediaWire.OperationUnavailable,
                     "The worker showed its own error to the operator: " + broken);
+                Initialize(16, CancellationToken.None); Initialize(16, CancellationToken.None);
                 tracker.Dispose(); canceled.Cancel();
                 var late = Initialize(8, canceled.Token);
                 if (!(late is OperationCanceledException)) { wrong.Add("Canceled work on a closed channel is a fault: " + late); }
@@ -424,6 +425,14 @@ internal static partial class VideoLifetimeTests
             if (!text.Contains("initialize failed: InvalidOperationException") || !text.Contains("Tracker fixture cause") ||
                 !text.Contains("detector failed: IOException"))
             { wrong.Add("The log does not have the cause of a worker error: " + text); }
+            int entries = text.Split(new[] { "initialize failed" }, StringSplitOptions.None).Length - 1;
+            if (entries != 1) { wrong.Add("Three equal failures have " + entries + " entries in the log, not 1."); }
+            string[] stack = text.Split('\n').Where(line => line.StartsWith("   at ")).ToArray();
+            // The method that failed, and the method that called it: the full stack.
+            if (!stack.Any(line => line.Contains("MediaServer+Resource.Execute")) ||
+                !stack.Any(line => line.Contains("MediaServer.Serve")))
+            { wrong.Add("The log does not have the stack of a worker error: " + text); }
+            Check(!stack.Any(line => line.Contains(":") || line.Contains("\\")), "The stack in the log has a path: " + text);
             Check(!text.Contains("private model path"), "The log has a private text of the worker.");
             Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
         }
@@ -445,6 +454,8 @@ internal static partial class VideoLifetimeTests
             Check(ThreadPool.SetMinThreads(2, minimumIo) && ThreadPool.SetMaxThreads(2, maximumIo),
                 "Could not establish the two-worker native media fixture");
             MediaWorkerHost.RequestStart();
+            // First: an equal cause that the log has already gets no second entry in 30 s.
+            CheckWorkerFailures(directory);
             foreach (var prerequisite in new[]
             {
                 ("fixture:no-nvidia", MediaWire.NvidiaUnavailable),
@@ -458,7 +469,6 @@ internal static partial class VideoLifetimeTests
                 Check(diagnostic == prerequisite.Item2,
                     "Real media worker lost a safe prerequisite or exposed a private error: " + diagnostic);
             }
-            CheckWorkerFailures(directory);
             bool rejected = false;
             try { MediaWire.PixelBytes(16385, 1); } catch (InvalidDataException) { rejected = true; }
             Check(rejected, "Transport accepted an oversized frame");

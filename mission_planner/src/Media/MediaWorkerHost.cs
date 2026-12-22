@@ -427,6 +427,7 @@ namespace NOMAD.MissionPlanner
         private readonly object _callGate = new object();
         private readonly object _bufferGate = new object();
         private readonly MediaWorkerHost.Worker _owner;
+        private static readonly FailureLimit Failures = new FailureLimit();
         private readonly NamedPipeClientStream _pipe;
         private readonly bool _control;
         private System.IO.MemoryMappedFiles.MemoryMappedFile _buffer;
@@ -478,6 +479,14 @@ namespace NOMAD.MissionPlanner
             catch { CloseTransport(); throw; }
         }
 
+        // A camera that starts again can fail each few seconds, so an equal cause has one entry in 30 s, with its count.
+        private static void LogFailure(string work, MediaMessage reply)
+        {
+            var cause = new COMException(reply.Detail, reply.Code);
+            if (Failures.Allow(work, cause, FailureLimit.WindowSeconds, out int count))
+            { Log.Error(work + " failed" + FailureLimit.Times(count) + ": " + reply.Detail); }
+        }
+
         internal MediaMessage Call(MediaMessage request, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -500,7 +509,7 @@ namespace NOMAD.MissionPlanner
                         if (reply.Error != null)
                         { if (reply.Error == "canceled") { throw new OperationCanceledException(token); }
                           if (reply.Refused) { throw new SelectionRefusedException(reply.Error); }
-                          Log.Error("Media worker operation " + request.Operation + " failed: " + reply.Detail);
+                          LogFailure("Media worker operation " + request.Operation, reply);
                           throw new InvalidOperationException(MediaWire.OperatorError(reply.Error)); }
                         return reply;
                     }
