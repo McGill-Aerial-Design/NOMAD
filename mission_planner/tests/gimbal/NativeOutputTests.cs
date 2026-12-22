@@ -26,6 +26,8 @@ namespace MissionPlanner
         public Func<Task<bool>> Configure = () => Task.FromResult(true);
         public readonly ManualResetEventSlim ConfigureEntered = new ManualResetEventSlim();
         public int Modes, Targets;
+        // Each mount command in its order: the mode, or -1 for angles.
+        public readonly List<int> Mounts = new List<int>();
         public readonly List<(int Channel, int Pwm)> ServoTargets = new List<(int Channel, int Pwm)>();
         public readonly List<bool> ServoAcknowledgements = new List<bool>();
         public byte LastSystem, LastComponent;
@@ -39,7 +41,7 @@ namespace MissionPlanner
         {
             if (command == MAVLink.MAV_CMD.DO_SET_SERVO)
             { ServoTargets.Add(((int)p1, (int)p2)); ServoAcknowledgements.Add(requireack); }
-            else { Modes++; }
+            else { Modes++; Mounts.Add((int)p1); }
             LastSystem = system;
             LastComponent = component;
             AcknowledgementRequested = requireack;
@@ -49,7 +51,7 @@ namespace MissionPlanner
         }
         public void setMountControl(byte system, byte component, double pitch, double roll, double yaw, bool coordinates)
         {
-            Targets++;
+            Targets++; Mounts.Add(-1);
             LastSystem = system;
             LastComponent = component;
             Pitch = pitch;
@@ -365,8 +367,8 @@ internal static class NativeOutputTests
         bool current = true;
         connection.TargetDispatched = () => current = false;
         var result = Complete(Track(current: () => current));
-        Require(result.Submitted && connection.Targets == 1 && GimbalController.TargetYawDeg == 0,
-            "Already-dispatched native target was claimed cancelled or published after retirement");
+        Require(result.Submitted && connection.Targets == 1 && GimbalController.TargetYawDeg == 7,
+            "Already-dispatched native target was claimed cancelled or is not the last command on the screen");
     }
     private static void PendingManualRetirement()
     {
@@ -412,17 +414,19 @@ internal static class NativeOutputTests
             WaitForConfigure(connection);
             var replaced = GimbalController.RequestScreenTargetAsync(20, 0, 20);
             var last = GimbalController.RequestScreenTargetAsync(-45, 0, 0);
-            // An operator does not expect a movement from an old click.
-            if (late) { Thread.Sleep(3100); }
+            // The answer to a click must not need the end of the command before it.
+            if (late) { Require(last.Wait(4000), "A click waited more than 3 s for a command that does not end"); }
             held.SetResult(true);
             Complete(first);
             var result = Complete(last);
             DrainGimbal();
             if (late)
             {
-                Require(!result.Submitted && connection.ServoTargets.Count == 1 && GimbalController.LastCommandStatus == result.Message,
-                    "A click of more than 3 s before was sent, or its reason was hidden");
-                Require(GimbalController.TargetPitchDeg == 0, "The screen shows a target that was not sent");
+                Require(!result.Submitted && connection.ServoTargets.Count == 1 && GimbalController.LastInputStatus == result.Message,
+                    "A click of more than 3 s before was sent, or its reason was hidden: " + GimbalController.LastInputStatus);
+                // The aircraft has the pitch of the first click, but not its yaw.
+                Require(GimbalController.TargetPitchDeg == 45 && GimbalController.TargetYawDeg == 0,
+                    "The screen forgot the pitch that was sent, or shows a yaw that was not sent");
                 continue;
             }
             Require(result.Submitted && connection.ServoTargets.Skip(1).SequenceEqual(new[] { (14, 1250), (15, 1500) }),
@@ -431,6 +435,168 @@ internal static class NativeOutputTests
             Require(!refused.Submitted && refused.Message.Contains("newer"), "A replaced click gave no reason: " + refused.Message);
             Require(GimbalController.TargetPitchDeg == -45 && GimbalController.TargetYawDeg == 0, "The screen shows an old target");
         }
+    }
+    private static MissionPlanner.MAVLinkInterface ResetServo(out NOMADConfig config)
+    {
+        var connection = Reset();
+        config = new NOMADConfig { SelectedGimbalAxes = new[]
+        {
+            new ServoGimbalAxis { Axis = "Pitch", Channel = 14 }, new ServoGimbalAxis { Axis = "Yaw", Channel = 15 },
+        } };
+        OutputController.Initialize(config); GimbalController.ApplyProfile(config);
+        return connection;
+    }
+    // A command that went out stays the last command, also if a newer click retired it and was then refused itself.
+    private static void SentCommandIsNotForgotten()
+    {
+        foreach (string answer in new[] { "acknowledged", "timed out", "refused by the aircraft" })
+        {
+            var connection = ResetServo(out _);
+            Require(Complete(GimbalController.RequestScreenTargetAsync(10, 0, 20)).Submitted, "The fixture target was refused");
+            var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            connection.ConfigureEntered.Reset(); connection.Configure = () => held.Task;
+            var down = GimbalController.RequestScreenTargetAsync(-90, 0, 40);
+            WaitForConfigure(connection);
+            var center = GimbalController.RequestScreenTargetAsync(0, 0, 0);
+            connection.giveComport = true;
+            if (answer == "timed out") { held.SetException(new TimeoutException("Timeout on read - doCommand")); }
+            else { held.SetResult(answer == "acknowledged"); }
+            Complete(down);
+            Require(!Complete(center).Submitted, "The fixture did not refuse the second click");
+            DrainGimbal();
+            float expected = answer == "refused by the aircraft" ? 10 : -90;
+            Require(GimbalController.TargetPitchDeg == expected && GimbalController.TargetYawDeg == 20,
+                "Look Down was " + answer + ", but the last command on the screen is " + GimbalController.TargetPitchDeg +
+                " / " + GimbalController.TargetYawDeg);
+            connection.giveComport = false; connection.Configure = () => Task.FromResult(true);
+            GimbalController.NudgeScreenTarget(1, 0, 2); DrainGimbal();
+            Require(connection.ServoTargets[connection.ServoTargets.Count - 2] == (14, expected == 10 ? 1556 : 1000),
+                "A yaw key moved the pitch to " + connection.ServoTargets[connection.ServoTargets.Count - 2].Pwm + " us");
+        }
+        var native = Reset();
+        var configure = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        native.Configure = () => configure.Task;
+        var retract = GimbalController.SetModeAsync(MountMode.Retract);
+        WaitForConfigure(native);
+        var neutral = GimbalController.SetModeAsync(MountMode.Neutral);
+        native.giveComport = true; configure.SetResult(true);
+        Complete(retract);
+        Require(!Complete(neutral).Submitted && GimbalController.SelectedMode == MountMode.Retract,
+            "Retract was sent and Neutral was refused, but the mode on the screen is " + GimbalController.SelectedMode);
+    }
+    private static void SliderKeepsTheOtherAxes()
+    {
+        var connection = ResetServo(out var config);
+        Require(Complete(GimbalController.RequestScreenTargetAsync(0, 0, 40)).Submitted, "The fixture target was refused");
+        var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.ConfigureEntered.Reset(); connection.Configure = () => held.Task;
+        var center = GimbalController.RequestScreenTargetAsync(0, 0, 0);
+        WaitForConfigure(connection);
+        GimbalController.NotifyServoInput(config, 14, 1750);
+        held.SetResult(true); Complete(center); DrainGimbal();
+        Require(GimbalController.TargetPitchDeg == 45 && GimbalController.TargetYawDeg == 40,
+            "A slider on the pitch output changed the target to " + GimbalController.TargetPitchDeg + " / " +
+            GimbalController.TargetYawDeg + ", but the yaw of Center was not sent");
+    }
+    private static void OldAircraftGetsAndGivesNothing()
+    {
+        var connection = ResetServo(out _);
+        OutputController.ConnectionChanged += GimbalController.InvalidateInput;
+        try
+        {
+            var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            connection.Configure = () => held.Task;
+            var running = GimbalController.RequestScreenTargetAsync(45, 0, 90);
+            WaitForConfigure(connection);
+            var waiting = GimbalController.RequestScreenTargetAsync(-45, 0, 0);
+            Require(!GimbalController.TryWrittenTarget(out _, out _, out _), "Tracking could start from a target that waits");
+            connection.sysidcurrent = 8;
+            OutputController.RefreshConnection();
+            Require(!Complete(waiting).Submitted, "The click for the old aircraft was not refused");
+            held.SetResult(true); Complete(running); DrainGimbal();
+            Require(connection.ServoTargets.Count == 1 && GimbalController.TargetPitchDeg == 0 &&
+                !GimbalController.AnglesWritten && GimbalController.LastInputStatus == "Idle" &&
+                GimbalController.LastCommandStatus == "Idle",
+                "The new aircraft got a command or shows a result of the old one: " + GimbalController.LastCommandStatus);
+            Require(GimbalController.TryWrittenTarget(out _, out _, out _), "Tracking stays refused after the change");
+        }
+        finally { OutputController.ConnectionChanged -= GimbalController.InvalidateInput; }
+    }
+    private static void HeldStickDoesNotReplaceAClick()
+    {
+        foreach (bool screen in new[] { true, false })
+        foreach (string phase in new[] { "no request", "a stick request", "the pause after a stick request", "its own request" })
+        {
+            var connection = Reset();
+            Action sample = () =>
+            {
+                if (screen) { GimbalController.ApplyScreenStick(0, 1, .05f, true); }
+                else { GimbalController.ApplyStick(0, 1, .05f, true); }
+            };
+            string scenario = "Retract during " + phase + (screen ? " of the pad" : " of the stick");
+            var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool stickRequest = phase.Contains("a stick");
+            if (stickRequest) { connection.Configure = () => held.Task; }
+            sample();
+            if (stickRequest) { WaitForConfigure(connection); sample(); } else { DrainGimbal(); }
+            if (phase.StartsWith("the pause"))
+            {
+                held.SetResult(true);
+                Require(SpinWait.SpinUntil(() => connection.Targets == 1, 2000), scenario + ": the stick request did not end");
+            }
+            if (phase == "its own request") { connection.ConfigureEntered.Reset(); connection.Configure = () => held.Task; }
+            var retract = GimbalController.SetModeAsync(MountMode.Retract);
+            if (phase == "its own request") { WaitForConfigure(connection); }
+            for (int index = 0; index < 5; index++) { sample(); }
+            held.TrySetResult(true);
+            var result = Complete(retract);
+            // The stick is still held after the click.
+            for (int index = 0; index < 15; index++) { sample(); Thread.Sleep(10); }
+            DrainGimbal();
+            Require(result.Submitted && connection.Mounts.Last() == (int)MountMode.Retract,
+                scenario + " was lost: " + result.Message + " Mount commands: " + string.Join(" ", connection.Mounts));
+            Require(GimbalController.SelectedMode == MountMode.Retract, scenario + " is not the mode on the screen");
+        }
+        // The reverse case: the stick is held in the mode Retract, and the operator selects MAVLink targeting.
+        var native = Reset();
+        Require(Complete(GimbalController.SetModeAsync(MountMode.Retract)).Submitted, "The fixture mode was refused");
+        var configure = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        native.ConfigureEntered.Reset(); native.Configure = () => configure.Task;
+        GimbalController.ApplyScreenStick(0, 1, .05f, true);
+        var select = GimbalController.SetModeAsync(MountMode.MavlinkTargeting);
+        WaitForConfigure(native);
+        for (int index = 0; index < 5; index++) { GimbalController.ApplyScreenStick(0, 1, .05f, true); }
+        configure.SetResult(true);
+        var selected = Complete(select);
+        Require(selected.Submitted && native.Mounts.SequenceEqual(new[] { 0, 2 }) && GimbalController.TargetPitchDeg == 0,
+            "The held pad retired the click on MAVLink Tgt, or moved the gimbal before it: " + selected.Message);
+        var servo = ResetServo(out _);
+        var first = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        servo.Configure = () => first.Task;
+        GimbalController.ApplyScreenStick(1, 1, .05f, true); WaitForConfigure(servo);
+        var center = GimbalController.RequestScreenTargetAsync(0, 0, 0);
+        for (int index = 0; index < 5; index++) { GimbalController.ApplyScreenStick(1, 1, .05f, true); }
+        first.SetResult(true);
+        Require(Complete(center).Submitted && servo.ServoTargets.Skip(1).SequenceEqual(new[] { (14, 1500), (15, 1500) }),
+            "Center during a held pad was lost: " + center.Result.Message);
+        GimbalController.ApplyScreenStick(1, 1, .05f, true); DrainGimbal();
+        Require(servo.ServoTargets.Count == 5 && servo.ServoTargets.Last() == (15, 1517),
+            "The held pad did not go on from the center after the click");
+    }
+    private static void FailedRequestStaysOffTheScreen()
+    {
+        var connection = Reset();
+        Require(Complete(GimbalController.RequestScreenTargetAsync(-20, 0, 10)).Submitted, "The fixture target was refused");
+        int reads = 0;
+        // The second read is the one of the request itself.
+        OutputController.CurrentConnection = () => ++reads == 2 ? throw new InvalidOperationException("injected fault") : connection;
+        try { GimbalController.ApplyScreenStick(0, 1, .05f, true); DrainGimbal(); }
+        finally { OutputController.CurrentConnection = () => MissionPlanner.MainV2.comPort; }
+        Require(connection.Targets == 1 && GimbalController.TargetPitchDeg == -20 &&
+            GimbalController.LastCommandStatus.Contains("injected fault"),
+            "A request that failed left " + GimbalController.TargetPitchDeg + " deg on the screen: " +
+            GimbalController.LastCommandStatus);
+        Require(Complete(GimbalController.RequestScreenTargetAsync(0, 0, 0)).Submitted, "No request was possible after a fault");
     }
     private static void RefusedMovementStaysOffTheScreen()
     {
@@ -711,7 +877,9 @@ internal static class NativeOutputTests
     private static void OperatorInputCases()
     {
         var failures = new List<string>();
-        foreach (var test in new Action[] { RepeatedModeIsSentAgain, ClickDuringARequestIsSent, RefusedMovementStaysOffTheScreen,
+        foreach (var test in new Action[] { RepeatedModeIsSentAgain, ClickDuringARequestIsSent,
+            SentCommandIsNotForgotten, SliderKeepsTheOtherAxes, OldAircraftGetsAndGivesNothing,
+            HeldStickDoesNotReplaceAClick, FailedRequestStaysOffTheScreen, RefusedMovementStaysOffTheScreen,
             PitchStickKeepsYaw, MovementNeedsMavlinkTargeting, ModeOfTheOldAircraftIsForgotten, PendingManualRetirement,
             ContinuousManualServoTargets })
         {

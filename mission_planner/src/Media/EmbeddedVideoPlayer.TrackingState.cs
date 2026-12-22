@@ -57,7 +57,8 @@ namespace NOMAD.MissionPlanner
             }
             // Native dispatch holds its output lock before entering our input guard.
             bool validHeading = TryAircraftHeading(target, mav, out float heading);
-            float pitch = GimbalController.TargetPitchDeg, yaw = GimbalController.TargetYawDeg;
+            // During an operator request, the next frame tries again.
+            if (!GimbalController.TryWrittenTarget(out float pitch, out _, out float yaw)) { return true; }
             lock (_visionGate)
             {
                 if (!_tracking || !_trackingPaused || revision != _trackingRevision ||

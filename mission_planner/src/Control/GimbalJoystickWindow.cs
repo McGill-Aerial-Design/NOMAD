@@ -73,7 +73,7 @@ namespace NOMAD.MissionPlanner
 
         // UI
         private JoystickPad _pad;
-        private System.Windows.Controls.TextBlock _lblPitch, _lblRoll, _lblYaw, _lblMode, _lblRate, _lblStatus;
+        private System.Windows.Controls.TextBlock _lblPitch, _lblRoll, _lblYaw, _lblMode, _lblRate, _lblStatus, _lblTarget;
         private System.Windows.Controls.Slider _trkRate;
         private System.Windows.Controls.Button _btnRetract, _btnNeutral, _btnRcTgt, _btnMavTgt, _btnCenter, _btnLevel;
         private System.Windows.Controls.CheckBox _chkTopMost, _chkArrowKeys;
@@ -199,14 +199,15 @@ namespace NOMAD.MissionPlanner
             root.Children.Add(title);
             var bottom = new System.Windows.Controls.StackPanel();
             System.Windows.Controls.DockPanel.SetDock(bottom, System.Windows.Controls.Dock.Bottom);
-            bottom.Children.Add(WpfUi.Text("Last command to the gimbal, not measured:"));
+            _lblTarget = WpfUi.Text(TargetCaption());
+            bottom.Children.Add(_lblTarget);
             var readouts = new System.Windows.Controls.WrapPanel();
             _lblPitch = MakeReadout("Pitch: +0.0°"); _lblRoll = MakeReadout("Roll: +0.0°");
             _lblYaw = MakeReadout("Yaw: +0.0°"); _lblMode = MakeReadout("Selected mode: MAVLINK");
             readouts.Children.Add(_lblPitch); readouts.Children.Add(_lblRoll);
             readouts.Children.Add(_lblYaw); readouts.Children.Add(_lblMode);
             bottom.Children.Add(readouts);
-            _lblStatus = WpfUi.Text(GimbalController.LastCommandStatus);
+            _lblStatus = WpfUi.Text(GimbalController.LastInputStatus);
             bottom.Children.Add(_lblStatus);
             var rate = new System.Windows.Controls.DockPanel();
             var rateTitle = WpfUi.Text("Max Rate (deg/s):");
@@ -314,8 +315,12 @@ namespace NOMAD.MissionPlanner
             if (_lblRoll != null) _lblRoll.Text = $"Roll: {_targetRoll,+6:0.0}°";
             if (_lblYaw != null) _lblYaw.Text = $"Yaw: {_targetYaw,+6:0.0}°";
             // The result of the last click or movement, or why it was not sent.
-            if (_lblStatus != null) _lblStatus.Text = GimbalController.LastCommandStatus;
+            if (_lblStatus != null) _lblStatus.Text = GimbalController.LastInputStatus;
+            if (_lblTarget != null) _lblTarget.Text = TargetCaption();
         }
+
+        private static string TargetCaption() => GimbalController.AnglesWritten ? "Gimbal target, not measured:" :
+            "No target was sent yet. A movement starts from:";
 
         private static string ModeLabel(MountMode mode)
         {
