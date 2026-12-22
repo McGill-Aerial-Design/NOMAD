@@ -75,6 +75,11 @@ internal static class VisionExtractionTests
             flipped[offset] ^= 0x10;
             Refused(directory, flipped, ModelSize, "byte " + offset + " flipped");
         }
+        // Windows refuses this data itself. The operator must see its error, because it can have another cause.
+        var filled = (byte[])packed.Clone();
+        for (int index = 5; index < 105; index++) { filled[index] = 0xFF; }
+        string text = Refused(directory, filled, ModelSize, "100 wrong bytes");
+        Check(text.Contains(" could not be unpacked (Windows error 605)"), "The error of Windows is missing: " + text);
         foreach (int length in new[] { 0, 5, packed.Length / 2, packed.Length - 1000 })
         { Refused(directory, packed.Take(length).ToArray(), ModelSize, "truncated to " + length + " bytes"); }
         Refused(directory, packed.Concat(new byte[1]).ToArray(), ModelSize, "one more byte");
@@ -170,7 +175,7 @@ internal static class VisionExtractionTests
             "The operator does not see why the files cannot be unpacked");
     }
 
-    private static void Refused(string directory, byte[] packed, int size, string damage)
+    private static string Refused(string directory, byte[] packed, int size, string damage)
     {
         Exception failure = null;
         try
@@ -179,9 +184,12 @@ internal static class VisionExtractionTests
                 Tries());
         }
         catch (Exception error) { failure = error; }
-        Check(failure is InvalidDataException && OperatorText(failure) == MediaWire.VisionFileDamaged(Model),
+        string text = OperatorText(failure ?? new Exception());
+        Check(failure is InvalidDataException && (text == MediaWire.VisionFileDamaged(Model) ||
+            text.Contains(Model + " could not be unpacked (Windows error ")),
             "A resource with " + damage + " gave no clear error: " + failure);
         Check(Directory.GetFiles(directory).Length == 0, "A resource with " + damage + " left a file");
+        return text;
     }
 
     // A power loss can damage a cached file, and another version can use the same folder for another file.

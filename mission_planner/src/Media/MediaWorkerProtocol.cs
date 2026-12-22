@@ -66,7 +66,8 @@ namespace NOMAD.MissionPlanner
         internal static string VisionFileDamaged(string name) =>
             VisionFile + name + " is damaged in the plugin. Install the plugin again.";
         internal static string VisionFileNotUnpacked(string name, int error) => VisionFile + name +
-            " could not be unpacked (Windows error " + error + "). Close other programs, then try again.";
+            " could not be unpacked (Windows error " + error + "). Close other programs, then try again. " +
+            "If the error stays, install the plugin again.";
         internal static string VisionFileNotWritten(string name, Exception error) => VisionFile + name +
             " could not be written (Windows error " + (error.HResult & 0xFFFF) + "). Close any other Mission Planner, " +
             "check the disk space, then try again.";
