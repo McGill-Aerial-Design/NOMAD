@@ -69,9 +69,11 @@ named file and its `.bak` to a private backup folder, then reopen the host. Setu
 preserves these files; it does not convert or repair invalid profiles.
 Explicit Save replaces atomically with a `.bak`; cancelled/failed saves preserve the
 previous saved collection. If two Mission Planner windows are open, a save changes only the
-settings that you changed in that window. NOMAD tells you when the file has changes of the
-other window; restart this window to use them. If both windows changed the same setting,
-NOMAD refuses the second save. Keep profiles private: connection URLs can contain sensitive
+settings that you changed in that window. NOMAD tells you which settings the other window
+changed; restart this window after landing to use them. Payloads, control inputs, cameras and
+the gimbal settings of an aircraft belong together, and also all its link settings. If both
+windows changed one of these two groups, NOMAD refuses the second save. Each window keeps its
+own selected aircraft and camera. The next start uses the last saved selection. Keep profiles private: connection URLs can contain sensitive
 details and credentials. Review exports before sharing them.
 
 Each profile owns optional aircraft notes, gimbal mode/rate, calibrated payload

@@ -174,6 +174,8 @@ namespace NOMAD.MissionPlanner
             try { return Deserialize(File.ReadAllText(path)); }
             catch (Exception error) when (IsInvalid(error))
             { throw new JsonSerializationException("NOMAD cannot use " + Path.GetFileName(path) + ". " + error.Message); }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            { throw NOMADConfig.FileError("NOMAD cannot read " + Path.GetFileName(path) + ". ", error); }
         }
 
         // The checks of the links, the lens and the numbers have their own error types.

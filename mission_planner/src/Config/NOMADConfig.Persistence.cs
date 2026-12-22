@@ -56,12 +56,21 @@ namespace NOMAD.MissionPlanner
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
                 ex is ArgumentException || ex is NotSupportedException)
             {
-                // The operator needs the first error, which goes up. A temporary file that stays changes nothing.
+                // The first error goes to the operator. A temporary file that stays changes nothing.
                 if (created) { Guard.Try("Removal of a temporary file", () => File.Delete(temporary), Guard.LogOnly); }
-                // The text of Windows has no path. 7 is the part of an error code that says that Windows gave the error.
-                string cause = (ex.HResult >> 16 & 0x1FFF) == 7 ? new Win32Exception(ex.HResult & 0xFFFF).Message : ex.Message;
-                throw new IOException("Configuration was not saved. " + cause, ex);
+                throw FileError("Configuration was not saved. ", ex);
             }
+        }
+
+        // The error for the operator, with the cause and without a path. The log has the real error. It is not the inner
+        // exception, because a notification shows the text of the innermost one.
+        internal static IOException FileError(string text, Exception error)
+        {
+            Log.Error(text.Trim(), error);
+            // 7 is the part of an error code that says that Windows gave the error. The text of Windows has no path.
+            bool windows = (error.HResult >> 16 & 0x1FFF) == 7;
+            return new IOException(text + (windows ? new Win32Exception(error.HResult & 0xFFFF).Message :
+                "The error is in nomad.log (" + error.GetType().Name + ")."));
         }
 
         /// <summary>Export this configuration as a portable JSON profile.</summary>
