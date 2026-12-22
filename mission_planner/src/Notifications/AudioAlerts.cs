@@ -135,11 +135,8 @@ namespace NOMAD.MissionPlanner
                 _lastPlayed[kind] = now;
             }
 
-            Task.Run(() =>
-            {
-                try { PlayPattern(kind, revision); }
-                catch (Exception ex) { Log.Error($"AudioAlerts error - {ex.Message}"); }
-            });
+            // Windows gives no error for a missing audio device here, so a silent beep gives no notification.
+            Task.Run(() => Guard.Try("Alert sound", () => PlayPattern(kind, revision), Guard.Notify));
         }
 
         /// <summary>
@@ -171,27 +168,18 @@ namespace NOMAD.MissionPlanner
             switch (kind)
             {
                 case AlertKind.BatteryWarning:
-                    Beep(900, 220, revision); Sleep(80); Beep(600, 300, revision);
+                    Beep(900, 220, revision); Thread.Sleep(80); Beep(600, 300, revision);
                     break;
                 case AlertKind.BatteryCritical:
-                    for (int i = 0; i < 5; i++) { Beep(1800, 130, revision); Sleep(70); }
+                    for (int i = 0; i < 5; i++) { Beep(1800, 130, revision); Thread.Sleep(70); }
                     break;
             }
         }
 
         private static void Beep(int hz, int ms, long revision)
         {
-            if (!AudioCurrent(revision)) { return; }
-            try { Console.Beep(hz, ms); }
-            catch
-            {
-                // Console.Beep can fail on some systems (no PC speaker / headless);
-                // fall back to system asterisk so the user still hears something.
-                try { System.Media.SystemSounds.Asterisk.Play(); } catch { }
-            }
+            if (AudioCurrent(revision)) { Console.Beep(hz, ms); }
         }
-
-        private static void Sleep(int ms) { try { Thread.Sleep(ms); } catch { } }
 
         /// <summary>
         /// Synthesize and play a sine wave at the given frequency / duration. Uses an
@@ -201,17 +189,10 @@ namespace NOMAD.MissionPlanner
         /// </summary>
         private static void PlaySine(int hz, int ms)
         {
-            try
+            using (var stream = BuildWav(hz, ms))
+            using (var player = new SoundPlayer(stream))
             {
-                using (var stream = BuildWav(hz, ms))
-                using (var player = new SoundPlayer(stream))
-                {
-                    player.PlaySync();
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"PlaySine({hz},{ms}) error - {ex.Message}");
+                player.PlaySync();
             }
         }
 
@@ -280,21 +261,16 @@ namespace NOMAD.MissionPlanner
             lock (_keepWarmLock)
             {
                 if (!Enabled || _keepWarm != null) return;
-                SoundPlayer player = null;
-                MemoryStream stream = null;
-                try
+                // 0.5 s silent buffer, looped seamlessly by the OS (SND_LOOP).
+                var stream = BuildWav(0, 500);
+                var player = new SoundPlayer(stream);
+                // Without this loop, the alerts still play; only their start can be cut. So only the log needs the failure.
+                if (Guard.Try("Audio keep-warm", player.PlayLooping, Guard.LogOnly))
                 {
-                    // 0.5 s silent buffer, looped seamlessly by the OS (SND_LOOP).
-                    stream = BuildWav(0, 500);
-                    player = new SoundPlayer(stream);
-                    player.PlayLooping();
                     _keepWarm = player; // holds the stream alive for the life of the loop
+                    return;
                 }
-                catch (Exception ex)
-                {
-                    player?.Dispose(); stream?.Dispose();
-                    Log.Error($"keep-warm start failed - {ex.Message}");
-                }
+                player.Dispose(); stream.Dispose();
             }
         }
 
@@ -307,10 +283,9 @@ namespace NOMAD.MissionPlanner
                 _keepWarm = null;
                 if (player == null) { return; }
                 var stream = player.Stream;
-                try { player.Stop(); } catch { }
-                try { player.Dispose(); }
-                catch (Exception ex) { Log.Error($"keep-warm cleanup failed - {ex.Message}"); }
-                finally { stream?.Dispose(); }
+                // This loop is silent, so only the log needs a failure.
+                Guard.Try("Audio keep-warm stop", () => { player.Stop(); player.Dispose(); }, Guard.LogOnly);
+                stream.Dispose();
             }
         }
 
@@ -436,36 +411,13 @@ namespace NOMAD.MissionPlanner
                         continue;
                     }
 
-                    try
-                    {
-                        var synth = GetSynth();
-                        if (synth == null) continue;
-                        lock (_queueLock)
-                        {
-                            if (!Enabled || !SpeechEnabled || item.Revision != _speechRevision ||
-                                (item.Component == "altitude" && !AltitudeCalloutsEnabled)) { continue; }
-                        }
-                        // Synchronous speech already dispatched may finish after mute or shutdown.
-                        synth.Speak(item.Text);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error($"TTS error - {ex.Message}");
-                    }
+                    // After a failure, for example a lost audio device, the next phrase gets a new synthesizer.
+                    if (!Guard.Try("Voice alerts", () => SpeakNow(item), Guard.Notify)) { RetireSynth(); }
                 }
             }
             finally
             {
-                try
-                {
-                    lock (_ttsLock)
-                    {
-                        var retiring = _tts;
-                        _tts = null;
-                        retiring?.Dispose();
-                    }
-                }
-                catch (Exception ex) { Log.Error($"TTS cleanup failed - {ex.Message}"); }
+                RetireSynth();
                 lock (_queueLock)
                 {
                     _speechWorker = null;
@@ -473,6 +425,29 @@ namespace NOMAD.MissionPlanner
                 }
             }
         }
+
+        private static void SpeakNow(SpeechItem item)
+        {
+            var synth = GetSynth();
+            lock (_queueLock)
+            {
+                if (!Enabled || !SpeechEnabled || item.Revision != _speechRevision ||
+                    (item.Component == "altitude" && !AltitudeCalloutsEnabled)) { return; }
+            }
+            // Synchronous speech already dispatched may finish after mute or shutdown.
+            synth.Speak(item.Text);
+        }
+
+        // The next phrase does not use this synthesizer, so only the log needs a failure.
+        private static void RetireSynth() => Guard.Try("Voice cleanup", () =>
+        {
+            lock (_ttsLock)
+            {
+                var retiring = _tts;
+                _tts = null;
+                retiring?.Dispose();
+            }
+        }, Guard.LogOnly);
 
         private static SpeechSynthesizer GetSynth()
         {
@@ -489,11 +464,6 @@ namespace NOMAD.MissionPlanner
                     preparing.Volume = 100;
                     _tts = preparing;
                     preparing = null;
-                }
-                catch (Exception ex)
-                {
-                    Log.Error($"TTS init failed - {ex.Message}");
-                    return null;
                 }
                 finally { preparing?.Dispose(); }
             }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -40,11 +41,18 @@ namespace NOMAD.MissionPlanner
             return host;
         }
 
-        internal static Button Action(string text, Action action)
+        // A click that fails gives a notification with the button text and the cause.
+        internal static Button Action(string text, Action action) =>
+            ActionButton(text, () => Guard.Try(text, action, Guard.NotifyClick));
+
+        internal static Button Action(string text, Func<Task> action) =>
+            ActionButton(text, () => _ = Guard.TryAsync(text, action, Guard.NotifyClick));
+
+        private static Button ActionButton(string text, Action click)
         {
             var button = new Button { Content = text };
             System.Windows.Automation.AutomationProperties.SetName(button, text);
-            button.Click += (sender, args) => action();
+            button.Click += (sender, args) => click();
             return button;
         }
 

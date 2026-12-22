@@ -136,8 +136,14 @@ namespace NOMAD.MissionPlanner
         public int PayloadLength;
 
         public bool IsHeartbeat => Msgid == 0; // MAVLINK_MSG_ID_HEARTBEAT
+        // A ground station, a companion computer and a gimbal send heartbeats too, but they are not the aircraft.
+        // Component 1 is MAV_COMP_ID_AUTOPILOT1, type 6 is MAV_TYPE_GCS, autopilot 8 is MAV_AUTOPILOT_INVALID.
+        public bool IsAircraftHeartbeat => IsHeartbeat && (Compid == 1 || (PayloadByte(4) != 6 && PayloadByte(5) != 8));
         public bool IsRadioStatus => Msgid == 109; // RADIO_STATUS
         public bool IsParamRequest => Msgid == 20 || Msgid == 21; // PARAM_REQUEST_READ / PARAM_REQUEST_LIST
         public bool IsParamValue => Msgid == 22; // PARAM_VALUE
+
+        // MAVLink 2 cuts the zero bytes at the end of a payload.
+        private byte PayloadByte(int index) => index < PayloadLength ? Raw[PayloadOffset + index] : (byte)0;
     }
 }

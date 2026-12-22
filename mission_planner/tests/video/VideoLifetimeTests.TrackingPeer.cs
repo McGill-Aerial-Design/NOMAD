@@ -72,12 +72,14 @@ internal static partial class VideoLifetimeTests
         internal volatile Action<MAVLink.MAVLinkMessage, long> Observer;
         internal int ServoAckLimit = int.MaxValue, ServoAckDelayMs;
         private float _heading;
+        private uint _boot = 1, _marker;
         private long _attitudeTicks, _heartbeatTicks;
         private (uint Mode, bool Armed)? _heartbeat;
         internal int MountTargets => Volatile.Read(ref _mountTargets);
 
         internal TrackingPeer()
         {
+            _stalls.Aircraft(true);
             string metadata = MissionPlanner.Utilities.Settings.GetDataDirectory();
             Check(Path.GetFileName(metadata.TrimEnd(Path.DirectorySeparatorChar)).StartsWith("NOMAD-VideoTests-"),
                 "Synthetic tracking metadata must never use the operator's host cache");
@@ -159,7 +161,7 @@ internal static partial class VideoLifetimeTests
             {
                 long now = Stopwatch.GetTimestamp();
                 if (!StreamAttitude) { return; }
-                if ((now - _attitudeTicks) / (double)Stopwatch.Frequency > .1) { Attitude(_heading); }
+                if ((now - _attitudeTicks) / (double)Stopwatch.Frequency > .1) { Attitude(_heading, boot: _boot); }
                 if (_heartbeat.HasValue && (now - _heartbeatTicks) / (double)Stopwatch.Frequency > 1)
                 { Heartbeat(_heartbeat.Value.Mode, _heartbeat.Value.Armed); }
             }
@@ -169,7 +171,7 @@ internal static partial class VideoLifetimeTests
         {
             lock (_gate)
             {
-                if (system == 201) { _heading = radians; _attitudeTicks = Stopwatch.GetTimestamp(); }
+                if (system == 201) { _heading = radians; _boot = boot; _attitudeTicks = Stopwatch.GetTimestamp(); }
                 Send(MAVLink.MAVLINK_MSG_ID.ATTITUDE,
                     new MAVLink.mavlink_attitude_t { time_boot_ms = boot, yaw = radians }, system);
             }
@@ -186,6 +188,17 @@ internal static partial class VideoLifetimeTests
                 !ReferenceEquals(Latest(MAVLink.MAVLINK_MSG_ID.ATTITUDE), attitude) &&
                 Latest(MAVLink.MAVLINK_MSG_ID.ATTITUDE).ToStructure<MAVLink.mavlink_attitude_t>().yaw == _heading,
                 () => "a new heartbeat and attitude in Mission Planner", dispatchUi: false);
+        }
+
+        // Waits until Mission Planner holds all packets that the aircraft sent before, then this time more, so that the
+        // next step is later than the packets. The link keeps the order: a marker that is sent now arrives last.
+        internal void Receive(int milliseconds = 20)
+        {
+            uint marker = ++_marker;
+            Send(MAVLink.MAVLINK_MSG_ID.DEBUG, new MAVLink.mavlink_debug_t { time_boot_ms = marker });
+            Until(() => Latest(MAVLink.MAVLINK_MSG_ID.DEBUG)?.ToStructure<MAVLink.mavlink_debug_t>().time_boot_ms ==
+                marker, "the packets of the aircraft in Mission Planner");
+            Pump(milliseconds);
         }
 
         // A frame uses the newest pose that Mission Planner holds when the frame arrives. This waits until it holds
@@ -300,6 +313,7 @@ internal static partial class VideoLifetimeTests
 
         public void Dispose()
         {
+            _stalls.Aircraft(false);
             _stopping = true;
             Observer = null;
             Check(_link.Join(2000), "Synthetic tracking link failed to stop in 2 s: " + _link.ThreadState);

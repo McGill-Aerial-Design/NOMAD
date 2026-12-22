@@ -47,7 +47,7 @@ internal static partial class VideoLifetimeTests
                     Console.WriteLine("  Native Area initialization " + index + ": " +
                         player.DisplayedVideoFrame.Region?.State + ", " + player.TrackingStatus);
                 }
-                peer.Heartbeat(4); peer.Attitude(0); peer.Pump(30);
+                peer.Heartbeat(4); peer.Attitude(0); peer.Receive(30);
                 // Arming needs a verified sample under 0.5 s old. The real tracker runs at below-normal priority, so
                 // on a loaded host the last sample of the loop above can already be stale: show frames until one is fresh.
                 var arming = Stopwatch.StartNew();
@@ -172,7 +172,7 @@ internal static partial class VideoLifetimeTests
                     ", status=" + player.TrackingStatus + ", sample age=" + LatestSampleAge(player) + " s, events=" +
                     string.Join("; ", GetField<System.Collections.Generic.Queue<TrackingTransition>>(player, "_trackingEvents")
                         .Select(item => item.Transition + ":" + item.Reason)));
-                peer.Attitude((float)(60 * Math.PI / 180)); peer.Pump(30);
+                peer.Attitude((float)(60 * Math.PI / 180)); peer.Receive(30);
                 foreach (var state in new[] { VisualTrackingState.Outside, VisualTrackingState.Searching })
                 { visual.State = state; PlayerVisionFrame(player, pipeline, Color.Blue); }
                 Check(player.SubmittedTrackingCommands == commands && !player.RegionReady,
@@ -214,7 +214,7 @@ internal static partial class VideoLifetimeTests
                 visual.State = VisualTrackingState.Verified; PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(!player.IsTracking && player.SubmittedTrackingCommands == commands,
                     "An explicit Stop automatically regained steering");
-                peer.Heartbeat(4); peer.Pump(20);
+                peer.Heartbeat(4); peer.Receive();
                 Check(player.StartTracking(), "Explicit re-arm failed");
                 GimbalController.SetTargetAngles(0, 0);
                 visual.State = VisualTrackingState.Searching; PlayerVisionFrame(player, pipeline, Color.Blue);
@@ -229,7 +229,7 @@ internal static partial class VideoLifetimeTests
                 Thread.Sleep(550); Tick(player);
                 Check(!player.IsTracking && player.SelectedRegion.HasValue && !player.RegionReady,
                     "Stale video left automatic recovery armed or erased independent Area memory");
-                peer.Heartbeat(4); peer.Attitude(0); peer.Pump(20);
+                peer.Heartbeat(4); peer.Attitude(0); peer.Receive();
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(!player.IsTracking && player.RegionReady && player.SubmittedTrackingCommands == commands &&
                     visual.LastContext.Discontinuous,
@@ -297,7 +297,7 @@ internal static partial class VideoLifetimeTests
             var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
                 GimbalController.ManualRevision, () => true);
             peer.Until(() => command.IsCompleted, "turn pose"); Check(command.Result.Submitted, "No turn pose");
-            peer.Pump(3100); peer.Attitude(0); peer.Pump(20);
+            peer.Pump(3100); peer.Attitude(0); peer.Receive();
             var pipeline = new FakeVideoPipeline(); FakeVisualTracker visual = null;
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => visual = new FakeVisualTracker { AimPoint = new PointF(50, 40) }))
@@ -308,11 +308,11 @@ internal static partial class VideoLifetimeTests
                 Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Turn selection failed");
                 // A loaded host can miss one frame's pose; the shift then spans the gap from the last pose.
                 for (int frame = 0; frame < 10 && (frame < 2 || !visual.LastContext.SearchHint.HasValue); frame++)
-                { peer.Attitude(0); peer.Pump(20); PlayerVisionFrame(player, pipeline, Color.Black); }
+                { peer.Attitude(0); peer.Receive(); PlayerVisionFrame(player, pipeline, Color.Black); }
                 Check(visual.LastContext.SearchHint.HasValue && Distance(visual.LastContext.SearchHint.Value, PointF.Empty) < .01,
                     "A still camera gave no zero shift or a nonzero one: " + visual.LastContext.SearchHint);
                 for (int frame = 0; frame < 10 && (frame < 1 || !visual.LastContext.SearchHint.HasValue); frame++)
-                { peer.Attitude((float)(10 * Math.PI / 180)); peer.Pump(20); PlayerVisionFrame(player, pipeline, Color.Black); }
+                { peer.Attitude((float)(10 * Math.PI / 180)); peer.Receive(); PlayerVisionFrame(player, pipeline, Color.Black); }
                 var shift = visual.LastContext.SearchHint;
                 double focal = player.DisplayedVideoFrame.Image.Width / 2.0;
                 // Camera 45 degrees down: a 10-degree right turn moves the scene left by about 0.12 focal lengths.
@@ -326,7 +326,7 @@ internal static partial class VideoLifetimeTests
                 peer.Pump(600);
                 for (int frame = 0; frame < 10 && (frame < 1 || !visual.LastContext.SearchHint.HasValue ||
                     Math.Abs(visual.LastContext.SearchHint.Value.X) < 1); frame++)
-                { peer.Attitude((float)(10 * Math.PI / 180)); peer.Pump(20); PlayerVisionFrame(player, pipeline, Color.Black); }
+                { peer.Attitude((float)(10 * Math.PI / 180)); peer.Receive(); PlayerVisionFrame(player, pipeline, Color.Black); }
                 shift = visual.LastContext.SearchHint;
                 Check(shift.HasValue && shift.Value.X < -.08 * focal && shift.Value.X > -.2 * focal,
                     "A right gimbal pan did not shift the search left: " + shift);

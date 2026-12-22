@@ -1,0 +1,1250 @@
+// SPDX-License-Identifier: Apache-2.0
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using NOMAD.MissionPlanner;
+
+// An error behind a button, a timer or a queued update must reach the operator and the log, and must not escape.
+internal static partial class PluginUiTests
+{
+    private const BindingFlags HiddenStatic = BindingFlags.Static | BindingFlags.NonPublic;
+
+    private static void ErrorReports(string directory)
+    {
+        var failures = new List<string>();
+        void Case(string name, Action<NotificationService, string> test)
+        {
+            var log = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true);
+            var path = log.GetField("_logPath", HiddenStatic);
+            object previousPath = path.GetValue(null);
+            var previous = NotificationService.Shared;
+            string file = Path.Combine(directory, "errors-" + name.Replace(' ', '-') + ".log");
+            File.WriteAllText(file, "");
+            Log.Flush(5000); // The lines before this case go to the file before.
+            path.SetValue(null, file);
+            using var service = NotificationService.Shared = new NotificationService();
+            ThreadExceptionEventHandler escaped = (sender, args) => failures.Add(name + ": escaped: " + args.Exception.Message);
+            Application.ThreadException += escaped;
+            try { test(service, file); }
+            catch (Exception error) { failures.Add(name + ": " + error.Message); }
+            finally
+            {
+                Log.Flush(5000);
+                Application.ThreadException -= escaped;
+                NotificationService.Shared = previous; path.SetValue(null, previousPath);
+            }
+        }
+        Case("failed action", FailedAction);
+        Case("failed button", FailedButton);
+        Case("repeated failure", RepeatedFailure);
+        Case("report for each failure", ReportForEachFailure);
+        Case("report that throws", ReportThatThrows);
+        Case("canceled work", CanceledWork);
+        Case("closed window", ClosedWindow);
+        Case("failure rows", FailureRows);
+        Case("changing log", ChangingLog);
+        Case("log lock", LogLock);
+        Case("full log queue", FullLogQueue);
+        Case("repeated click", RepeatedClick);
+        Case("failure toasts", FailureToasts);
+        Case("changing cause", ChangingCause);
+        Case("report before log", ReportBeforeLog);
+        Case("two log writers", TwoLogWriters);
+        Case("many causes", ManyCauses);
+        Case("two throws", TwoThrows);
+        Case("wrapped cause", WrappedCause);
+        Case("error text", ErrorText);
+        Case("panel alerts", PanelAlerts);
+        Case("rethrown causes", RethrownCauses);
+        Case("wrapper place", WrapperPlace);
+        Case("old causes", OldCauses);
+        Case("log outage", LogOutage);
+        Case("two log outages", TwoLogOutages);
+        Case("console failure", ConsoleFailure);
+        Case("failed flight check", FailedFlightCheck);
+        Case("no satellites", NoSatellites);
+        Case("failed toast", FailedToast);
+        Case("failed card", FailedCard);
+        Case("failed link status", FailedLinkStatus);
+        Case("busy clipboard", BusyClipboard);
+        Case("router port in use", RouterPortInUse);
+        Case("HUD video failure", HudVideoFailure);
+        Case("no HUD video input", NoHudVideoInput);
+        Case("video selection failure", VideoSelectionFailure);
+        Case("link sequences", LinkSequences);
+        Case("link toasts", LinkToasts);
+        Case("link rows", LinkRows);
+        Case("stop during a link status", StopDuringStatus);
+        Case("deaf radio", DeafRadio);
+        Case("reopened link", ReopenedLink);
+        Case("heartbeats of other senders", OtherSenders);
+        Case("ended failure", EndedFailure);
+        Case("camera off", CameraOff);
+        Case("failed link window", FailedLinkWindow);
+        Check(failures.Count == 0, "Error reports: " + string.Join(Environment.NewLine, failures));
+    }
+
+    private static void FailedAction(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        UiAsync.Run(owner, async () => { await Task.Yield(); throw new IOException("Port is closed"); }, "Payload test");
+        Pump(() => service.Notifications.Count > 0);
+        var shown = service.Notifications.SingleOrDefault();
+        Check(shown != null, "A failed payload action gave no notification.");
+        Check(shown.Severity == NotificationSeverity.Warning && shown.Title.Contains("Payload test") &&
+            shown.Message.Contains("Port is closed"), "The notification does not name the action and the cause: " +
+            shown.Title + " / " + shown.Message);
+        Check(ReadLog(log).Contains("   at PluginUiTests."), "The log does not have the full error.");
+    }
+
+    private static void FailedButton(NotificationService service, string log)
+    {
+        var click = new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent);
+        // Without the cast, a lambda that only throws selects the async overload.
+        WpfUi.Action("Sync button", (Action)(() => throw new IOException("Sync cause"))).RaiseEvent(click);
+        WpfUi.Action("Async button", async () => { await Task.Yield(); throw new IOException("Async cause"); }).RaiseEvent(click);
+        Pump(() => service.Notifications.Count == 2);
+        foreach (string kind in new[] { "Sync", "Async" })
+        {
+            Check(service.Notifications.Any(item => item.Title.Contains(kind + " button") && item.Message == kind + " cause"),
+                "The " + kind + " button hid its failure.");
+        }
+    }
+
+    private static void RepeatedFailure(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        void Fail() => UiAsync.RunSync(owner, () => throw new IOException("Same cause"), "Repeated refresh");
+        int Reports() => ReadLog(log).Split('\n').Count(line => line.Contains("Repeated refresh"));
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        for (int i = 0; i < 40; i++) { Fail(); }
+        Check(shown == 1, "40 equal failures gave " + shown + " notifications, not 1.");
+        Check(Reports() == 1, "40 equal failures gave " + Reports() + " log reports, not 1.");
+        UiAsync.RunSync(owner, () => throw new TimeoutException("New cause"), "Repeated refresh");
+        Check(Reports() == 2, "A new cause of the same action is not in the log.");
+        Check(shown == 2, "A new cause of a repeated update gave no notification.");
+        AgeReports(LogLimit(), 31);
+        Fail();
+        Check(Reports() == 3 && ReadLog(log).Contains("(41 times)"), "The next report does not count the 39 hidden failures.");
+    }
+
+    // The log hides repeats, but a report that puts an output in a safe state must run each time.
+    private static void ReportForEachFailure(NotificationService service, string log)
+    {
+        int reports = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            Check(!Guard.Try("Output", () => throw new IOException("Port is closed"), (name, error) => reports++),
+                "Failed work was reported as complete.");
+        }
+        Check(reports == 5 && ReadLog(log).Split('\n').Count(line => line.Contains("Output failed")) == 1,
+            "5 failures ran the report " + reports + " times, or the log does not have one entry.");
+        Check(service.Notifications.Count == 0, "Guard gave a notification that the caller did not request.");
+        Check(Guard.Try("Output", () => { }, Guard.LogOnly) && Guard.TryAsync("Output", () => Task.CompletedTask,
+            Guard.LogOnly).Result, "Complete work was reported as failed.");
+    }
+
+    private static object HiddenField(object owner, string name) => owner is Type type
+        ? type.GetField(name, HiddenStatic).GetValue(null) : owner.GetType().GetField(name, Hidden).GetValue(owner);
+
+    private static object LogLimit() =>
+        HiddenField(typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Guard", true), "_logged");
+
+    // Moves the last report of each failure to an earlier time; a negative value moves it to a later time.
+    private static void AgeReports(object limit, int seconds)
+    {
+        foreach (object report in ((System.Collections.IDictionary)HiddenField(limit, "_reports")).Values)
+        {
+            var shown = report.GetType().GetField("ShownTicks", Hidden);
+            shown.SetValue(report, (long)shown.GetValue(report) - seconds * Stopwatch.Frequency);
+        }
+    }
+
+    private static void ReportThatThrows(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        int calls = 0;
+        service.NotificationAdded += (sender, args) => { calls++; throw new InvalidOperationException("Broken subscriber"); };
+        UiAsync.RunSync(owner, () => throw new IOException("First cause"), "Reported refresh");
+        Check(calls == 1, "The report did not run.");
+        string text = ReadLog(log);
+        Check(text.Contains("First cause") && text.Contains("Broken subscriber"), "The log does not have both errors.");
+    }
+
+    // A timeout arrives as a canceled task, and the operator did not cancel it.
+    private static void CanceledWork(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        UiAsync.RunSync(owner, () => throw new OperationCanceledException(), "Canceled refresh");
+        UiAsync.Run(owner, () => Task.Delay(-1, new CancellationToken(true)), "Timed out request");
+        Pump(() => service.Notifications.Count == 2);
+        Check(service.Notifications.Count == 2, "Canceled work gave " + service.Notifications.Count + " notifications, not 2.");
+        string text = ReadLog(log);
+        Check(text.Contains("ERROR — Canceled refresh failed") && text.Contains("ERROR — Timed out request failed"),
+            "Canceled work is not an error in the log.");
+    }
+
+    // Each cause is a different error type, a different code or a different place.
+    private static void ManyCauses(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        var causes = new Action[]
+        {
+            () => throw new IOException("Text", 1), () => throw new IOException("Text", 2), () => throw new TimeoutException(),
+            () => throw new FormatException(), () => throw new NotSupportedException(), () => throw new ArgumentException(),
+            () => WpfUi.Host(null), () => WpfUi.CardTitle(null),
+        };
+        foreach (var cause in causes) { UiAsync.RunSync(owner, cause, "One refresh"); }
+        int entries = ReadLog(log).Split('\n').Count(line => line.Contains("One refresh failed"));
+        Check(shown == causes.Length && entries == causes.Length, causes.Length + " different causes gave " + shown +
+            " notifications and " + entries + " log entries.");
+    }
+
+    // Validate throws the same type and code for each bad setting, from a different line.
+    private static void TwoThrows(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        void Fail(VideoInputProfile input) => UiAsync.RunSync(owner, () => input.Validate(), "Input check");
+        int Entries() => ReadLog(log).Split('\n').Count(line => line.Contains("Input check failed"));
+        for (int i = 0; i < 20; i++) { Fail(new VideoInputProfile { Name = "Camera", LatencyMs = -1 }); }
+        Check(shown == 1 && Entries() == 1, "One throw in a loop gave " + shown + " notifications and " + Entries() + " log entries.");
+        Fail(new VideoInputProfile { Name = "Camera", ObjectTracker = "None" });
+        Check(shown == 2 && Entries() == 2 && service.Notifications[0].Message.Contains("Object tracker"),
+            "Two throws of one method gave " + shown + " notifications and " + Entries() + " log entries, not 2.");
+    }
+
+    // A rethrow gives each error of a method one place, so only the text separates the causes.
+    private static void RethrownCauses(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        var titles = new List<string>();
+        service.NotificationAdded += (sender, args) => { lock (titles) { titles.Add(args.Notification.Title); } };
+        // The constructor catches a failed connection, closes its sockets and throws again.
+        foreach (var host in new[] { System.Net.IPAddress.Any, System.Net.IPAddress.Any, System.Net.IPAddress.Loopback })
+        {
+            UiAsync.RunSync(owner, () => new NOMAD.Simulation.RtpBridge(host, 1, 1).Dispose(), "Relay");
+        }
+        var team = new[] { "Address 1 is public", "Address 2 is public", "No sign-in" };
+        foreach (string text in team)
+        {
+            var repository = new TeamRepository("fixture", log + ".team", false, false, async token =>
+            { await Task.Yield(); throw new IOException(text); });
+            var test = Guard.TryAsync("Team test", () => repository.TestAsync(CancellationToken.None), Guard.Notify);
+            Pump(() => test.IsCompleted);
+        }
+        Check(titles.Count(title => title.StartsWith("Relay")) == 2 && titles.Count(title => title.StartsWith("Team test")) == 2,
+            "Two causes after a rethrow, one of them two times, gave: " + string.Join(", ", titles));
+    }
+
+    // The base exception has no stack here, so the wrapper must give the place.
+    private static void WrapperPlace(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        using var source = new NotificationService();
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        source.NotificationAdded += (sender, args) => throw new InvalidOperationException("Outer", new IOException("Same"));
+        source.NotificationsCleared += (sender, args) => throw new InvalidOperationException("Outer", new IOException("Same"));
+        void Fail(Action work) => UiAsync.RunSync(owner, work, "Wrapped work");
+        Fail(source.ClearAll);
+        Fail(source.ClearAll);
+        Fail(() => source.AddNotification(NotificationSeverity.Info, NotificationCategory.System, "Row", "Fixture"));
+        Check(shown == 2, "One cause from two NOMAD methods gave " + shown + " notifications, not 2.");
+    }
+
+    // The key has the text of the error, so old texts must leave the memory.
+    private static void OldCauses(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        void Fail(string text) => UiAsync.RunSync(owner, () => throw new IOException(text), "Many texts");
+        for (int i = 1; i <= 40; i++) { Fail(new string('a', i)); }
+        Fail("a"); // A hidden repeat stays, because the next report counts it.
+        var limit = HiddenField(service, "_failures");
+        AgeReports(limit, 31);
+        Fail("New");
+        int kept = ((System.Collections.IDictionary)HiddenField(limit, "_reports")).Count;
+        Check(kept == 2, kept + " causes stayed in the memory, not 2.");
+        Fail("a");
+        Check(service.Notifications[0].Title == "Many texts failed (3 times)", "The count lost a hidden repeat: " +
+            service.Notifications[0].Title);
+    }
+
+    private static void WrappedCause(NotificationService service, string log)
+    {
+        UiAsync.Run(null, () => Task.FromException(new AggregateException(new IOException("Port is closed"))), "Wrapped command");
+        Check(service.Notifications.Single().Message == "Port is closed",
+            "The notification does not name the cause: " + service.Notifications.Single().Message);
+        string text = ReadLog(log);
+        Check(text.Contains("AggregateException") && text.Contains("Port is closed"), "The log does not have the full error.");
+    }
+
+    private sealed class SlowText : Exception
+    {
+        internal int TextThread;
+        public override string ToString() { TextThread = Thread.CurrentThread.ManagedThreadId; return "Slow text"; }
+    }
+
+    private sealed class BrokenText : Exception
+    {
+        public override string ToString() => throw new InvalidOperationException("No text");
+    }
+
+    // The text of an error reads the disk, so the caller must not wait for it.
+    private static void ErrorText(NotificationService service, string log)
+    {
+        var slow = new SlowText();
+        Guard.Try("Slow work", () => throw slow, Guard.LogOnly);
+        Check(ReadLog(log).Contains("Slow work failed: Slow text"), "The log does not have the text of the error.");
+        Check(slow.TextThread != Thread.CurrentThread.ManagedThreadId, "The caller made the text of the error.");
+        Guard.Try("Broken work", () => throw new BrokenText(), Guard.LogOnly);
+        Check(ReadLog(log).Contains("Broken work failed: PluginUiTests+BrokenText (its text failed"),
+            "An error without a text is not in the log.");
+    }
+
+    // More than 50 failed works must not push an alert out of the 50 rows of the panel.
+    private static void PanelAlerts(NotificationService service, string log)
+    {
+        using var panel = new NotificationPanel(service);
+        service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "Land now");
+        for (int i = 0; i < 60; i++) { UiAsync.Run(null, () => Task.FromException(new IOException("Cause")), "Work " + i); }
+        var rows = (System.Windows.Controls.StackPanel)HiddenField(panel, "_notificationListPanel");
+        var shown = rows.Children.Cast<System.Windows.FrameworkElement>().Select(row => ((Notification)row.Tag).Title).ToArray();
+        Check(shown.Length == 50 && shown[0] == "Battery critical" && shown[1] == "Work 59 failed",
+            "Failed work pushed a battery alert out of the panel: " + shown.Length + " rows, first " + shown[0]);
+    }
+
+    // The folder of the log is a file here, so NOMAD cannot make it.
+    private static void LogOutage(NotificationService service, string log)
+    {
+        string folder = log + ".folder", lost = Path.Combine(folder, "nomad.log");
+        File.WriteAllText(folder, "");
+        int Notices() => service.Notifications.Count(item => item.Title == "NOMAD cannot write its log");
+        var logType = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true);
+        var console = Console.Out; var output = new StringWriter();
+        int told = 0;
+        service.NotificationAdded += (sender, args) => Interlocked.Increment(ref told);
+        int Printed() => output.ToString().Split('\n').Count(line => line.Contains("waiting line"));
+        logType.GetField("_logPath", HiddenStatic).SetValue(null, lost);
+        Console.SetOut(output);
+        try
+        {
+            Log.Info("waiting line");
+            Pump(() => Notices() > 0, 15000);
+            Check(Notices() == 1 && service.Notifications[0].Message.Contains(lost), "A log that cannot be written gave no notification.");
+            Check(Printed() == 1, "The console got the waiting line " + Printed() + " times, not 1.");
+            int Refused() => (int)logType.GetField("_refused", HiddenStatic).GetValue(null);
+            void End() => logType.GetMethod("FlushAtEnd", HiddenStatic).Invoke(null, null);
+            // Each exit asks for its own try. Without that, three exits wait for three normal tries, one each second.
+            var clock = Stopwatch.StartNew();
+            for (int i = 0; i < 3; i++) { End(); }
+            Check(clock.ElapsedMilliseconds < 1500, "The exit waited for a log that cannot be written: " + clock.ElapsedMilliseconds + " ms.");
+            // A try that runs already at the exit is not the last try.
+            object file = logType.GetField("_fileLock", HiddenStatic).GetValue(null);
+            Task exit;
+            int before, after = 0;
+            lock (file)
+            {
+                Pump(() => (bool)logType.GetField("_trying", HiddenStatic).GetValue(null), 5000);
+                before = Refused();
+                exit = Task.Run(() => { End(); after = Refused(); });
+                Pump(() => Signaled(logType), 5000);
+            }
+            Check(exit.Wait(5000) && after >= before + 2, "The exit did not get its own try: " + (after - before));
+            Thread.Sleep(2500);
+            Check(told == 1, "One outage of the log gave " + told + " notifications.");
+            File.Delete(folder);
+            End();
+            Check(File.Exists(lost) && File.ReadAllText(lost).Contains("waiting line"),
+                "The exit lost the queue, but the log can be written again.");
+            Check(ReadLog(lost).Contains("waiting line") && Printed() == 1, "The log lost its line, or the console got it again.");
+            Directory.Delete(folder, true);
+            Log.Info("after the folder");
+            Check(ReadLog(lost).Contains("after the folder"), "A deleted folder stopped the log.");
+        }
+        finally { Console.SetOut(console); }
+    }
+
+    // True after the exit asked for a try. The signal goes back, so the writer still gets it.
+    private static bool Signaled(Type logType)
+    {
+        var signal = (AutoResetEvent)logType.GetField("_tryNow", HiddenStatic).GetValue(null);
+        return signal.WaitOne(0) && signal.Set();
+    }
+
+    // Each outage has its notification, and that is a failure: it closes no flight alert and takes no row from one.
+    private static void TwoLogOutages(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        string folder = log + ".folder";
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        int told = 0;
+        service.NotificationAdded += (sender, args) =>
+        { if (args.Notification.Title == "NOMAD cannot write its log") { Interlocked.Increment(ref told); } };
+        typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true).GetField("_logPath", HiddenStatic)
+            .SetValue(null, Path.Combine(folder, "nomad.log"));
+        void Outage(int number)
+        {
+            File.WriteAllText(folder, "");
+            Log.Info("outage " + number);
+            Pump(() => told == number, 10000);
+            if (number == 1) { Pump(() => open.Count == 5); }
+            File.Delete(folder);
+        }
+        NotificationToast.Attach(service, owner);
+        try
+        {
+            foreach (string alert in new[] { "Battery critical", "GPS lost", "EKF variance", "Link lost" })
+            { service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, alert, "Land now"); }
+            for (int i = 0; i < 96; i++)
+            { service.AddNotification(NotificationSeverity.Info, NotificationCategory.System, "Row " + i, "Fixture"); }
+            var battery = open[0];
+            Outage(1);
+            bool toast = open.Contains(battery) && open.Count == 5;
+            bool row = service.Notifications.Any(item => item.Title == "Battery critical");
+            Check(Log.Flush(30000), "The log did not finish after the first outage.");
+            Directory.Delete(folder, true);
+            Outage(2);
+            Check(told == 2 && toast && row, "Two outages gave " + told + " notifications; the battery warning kept its toast: " +
+                toast + ", and its row: " + row);
+        }
+        finally { NotificationToast.Detach(); if (File.Exists(folder)) { File.Delete(folder); } }
+    }
+
+    private sealed class BrokenConsole : StringWriter
+    {
+        public override void WriteLine(string value) => throw new NotSupportedException("No console");
+    }
+
+    // An exception on the log thread ends the process, so this test cannot run on code without the protection.
+    private static void ConsoleFailure(NotificationService service, string log)
+    {
+        var console = Console.Out;
+        Console.SetOut(new BrokenConsole());
+        try { Log.Info("without a console"); Check(ReadLog(log).Contains("without a console"), "A bad console stopped the log."); }
+        finally
+        {
+            Console.SetOut(console);
+            typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true).GetField("_consoleFailed", HiddenStatic)
+                .SetValue(null, false);
+        }
+    }
+
+    private static void ClosedWindow(NotificationService service, string log)
+    {
+        using var closed = new Control();
+        closed.Dispose();
+        UiAsync.Run(closed, () => throw new ObjectDisposedException("Panel"), "Closed panel");
+        Check(service.Notifications.Count == 0 && ReadLog(log).Contains("Closed panel"),
+            "A window that closed must give a log line and no notification.");
+        UiAsync.Run(closed, () => throw new InvalidOperationException("Port is closed"), "Payload close");
+        UiAsync.Run(null, () => throw new InvalidOperationException("Not saved"), "Mask save");
+        Check(service.Notifications.Count == 2, "A failed command was hidden because its window closed or it has no window.");
+    }
+
+    private static void RepeatedClick(NotificationService service, string log)
+    {
+        var click = new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent);
+        Exception cause = new IOException("Port 5761 is closed");
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        var button = WpfUi.Action("Send", () => Task.FromException(cause));
+        button.RaiseEvent(click);
+        // The time of the test does not count: the first report stays in the last second.
+        AgeReports(HiddenField(service, "_failures"), -60);
+        for (int i = 0; i < 9; i++) { button.RaiseEvent(click); }
+        Check(shown == 1, "10 quick clicks gave " + shown + " reports, not 1.");
+        AgeReports(HiddenField(service, "_failures"), 62);
+        cause = new IOException("Port 5760 is closed");
+        button.RaiseEvent(click);
+        Check(shown == 2, "A failed click after 1 s gave no report.");
+        Check(service.Notifications.Count == 1 && service.Notifications[0].Title == "Send failed (11 times)" &&
+            service.Notifications[0].Message == cause.Message, "Equal failed clicks must share one row with a count and the newest text: " +
+            service.Notifications[0].Title + " / " + service.Notifications[0].Message);
+        cause = new TimeoutException("Aircraft changed");
+        button.RaiseEvent(click);
+        Check(shown == 3 && service.Notifications[0].Message == cause.Message, "A failed click with a new cause gave no report.");
+        UiAsync.Run(null, () => Task.FromException(new IOException("First")), "Fixture command");
+        UiAsync.Run(null, () => Task.FromException(new TimeoutException("Second")), "Fixture command");
+        Check(shown == 5, "A command from a click hid its new cause.");
+    }
+
+    private static void FailureToasts(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        NotificationToast.Attach(service, owner);
+        try
+        {
+            service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "Land now");
+            var battery = open[0];
+            foreach (var cause in new Exception[] { new IOException(), new TimeoutException(), new FormatException() })
+            { UiAsync.Run(null, () => Task.FromException(cause), "One command"); }
+            Check(open.Count == 2, "One command with three causes must have one toast: " + (open.Count - 1));
+            for (int i = 0; i < 6; i++)
+            { UiAsync.Run(null, () => Task.FromException(new IOException("Cause")), "Command " + i); }
+            Check(open.Count == 4 && open.Contains(battery), "Failed clicks stacked without a limit or closed a battery warning.");
+            foreach (string alert in new[] { "GPS lost", "EKF variance", "Link lost" })
+            { service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Link, alert, "Check"); }
+            for (int i = 0; i < 3; i++)
+            { UiAsync.Run(null, () => Task.FromException(new IOException("Cause")), "Late command " + i); }
+            Check(open.Count == 5 && open.Contains(battery), "A failed click closed a flight alert, or gave more than one more toast.");
+        }
+        finally { NotificationToast.Detach(); }
+    }
+
+    // A message that always changes, for example one with a time, must not give a notification for each timer tick.
+    private static void ChangingCause(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        for (int i = 0; i < 40; i++)
+        { UiAsync.RunSync(owner, () => throw new IOException("Late by " + i + " ms"), "Changing refresh"); }
+        Check(shown == 1, "40 texts with a changing number gave " + shown + " notifications, not 1.");
+    }
+
+    // A disk that does not answer must not delay a report that puts an output in a safe state.
+    private static void ReportBeforeLog(NotificationService service, string log)
+    {
+        string before = null;
+        Guard.Try("Output order", () => throw new IOException("Work cause"), (name, error) =>
+        {
+            before = ReadLog(log);
+            throw new InvalidOperationException("Report cause");
+        });
+        Check(before == "", "The log was written before the report ran.");
+        string text = ReadLog(log);
+        Check(text.Contains("Work cause") && text.Contains("Report cause"), "The log does not have both errors.");
+    }
+
+    // One row for each failed work, and alerts stay when the list is full.
+    private static void FailureRows(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        int Failures() => service.Notifications.Count(item => item.Title.Contains("failed"));
+        bool HasBattery() => service.Notifications.Any(item => item.Category == NotificationCategory.Battery);
+        service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "Land now");
+        foreach (var cause in new Exception[] { new IOException("First"), new TimeoutException("Second"), new FormatException("Third") })
+        { UiAsync.RunSync(owner, () => throw cause, "One work"); }
+        Check(Failures() == 1 && service.Notifications[0].Message == "Third", "One failed work has " + Failures() + " rows, not 1.");
+        for (int i = 0; i < 120; i++) { UiAsync.RunSync(owner, () => throw new IOException("Cause"), "Work " + i); }
+        Check(HasBattery() && service.Notifications.Count == 100, "Failed work pushed a battery alert off the list.");
+        for (int i = 0; i < 20; i++)
+        { service.AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS, "GPS " + i, "Check"); }
+        Check(HasBattery() && Failures() == 79, "A new alert pushed an old alert off the list before the failures.");
+    }
+
+    private static void ChangingLog(NotificationService service, string log)
+    {
+        void Fail(string work, string cause) => Guard.Try(work, () => throw new IOException(cause), Guard.LogOnly);
+        int Entries(string work) => ReadLog(log).Split('\n').Count(line => line.Contains(work + " failed"));
+        Fail("Steady log", "Same");
+        for (int i = 0; i < 250; i++) { Fail("Changing log", "Late by " + i + " ms"); }
+        Fail("Steady log", "Same");
+        Check(Entries("Changing log") == 1, "250 texts with a changing number gave " + Entries("Changing log") + " log entries, not 1.");
+        Check(Entries("Steady log") == 1, "Changing texts cleared the memory of a different error.");
+    }
+
+    private static void LogLock(NotificationService service, string log)
+    {
+        using (new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            for (int i = 0; i < 3; i++) { Log.Info("kept " + i); }
+            Log.Flush(200);
+        }
+        string text = ReadLog(log);
+        Check(text.Split('\n').Count(line => line.Contains("kept ")) == 3 && !text.Contains("were lost"),
+            "The log did not keep the lines of a short file lock: " + text);
+    }
+
+    // The queue holds 2000 lines, and the writer holds the first line.
+    private static void FullLogQueue(NotificationService service, string log)
+    {
+        const int Lines = 2010;
+        using (new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Log.Info("queued 0");
+            Pump(() => (int)HiddenField(typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true), "_refused") > 0, 10000);
+            for (int i = 1; i < Lines; i++) { Log.Info("queued " + i); }
+        }
+        string text = ReadLog(log);
+        int kept = text.Split('\n').Count(line => line.Contains("queued "));
+        var gaps = System.Text.RegularExpressions.Regex.Matches(text, @"(\d+) log lines were lost");
+        Check(gaps.Count == 1 && kept + int.Parse(gaps[0].Groups[1].Value) == Lines && kept == 2001,
+            kept + " of " + Lines + " lines are in the log, with " + gaps.Count + " counts of lost lines, not 1.");
+    }
+
+    // Each application domain has its own Log, as each Mission Planner process has.
+    private static void TwoLogWriters(NotificationService service, string log)
+    {
+        const int Lines = 500;
+        string host = Path.GetDirectoryName(typeof(global::MissionPlanner.MainV2).Assembly.Location);
+        using var start = new Barrier(2);
+        bool Write(string writer)
+        {
+            var domain = AppDomain.CreateDomain(writer, null, AppDomain.CurrentDomain.SetupInformation);
+            try
+            {
+                var remote = (LogWriter)domain.CreateInstanceAndUnwrap(typeof(LogWriter).Assembly.FullName, nameof(LogWriter));
+                remote.Prepare(host, log);
+                start.SignalAndWait();
+                return remote.Write(writer, Lines);
+            }
+            finally { AppDomain.Unload(domain); }
+        }
+        Task<bool> first = Task.Run(() => Write("first")), second = Task.Run(() => Write("second"));
+        Task.WaitAll(first, second);
+        var lines = new HashSet<string>(File.ReadAllLines(log).Where(line => line.Length > 24).Select(line => line.Substring(24)));
+        int intact = Enumerable.Range(0, Lines).Sum(i => (lines.Contains("first " + i + " end") ? 1 : 0) +
+            (lines.Contains("second " + i + " end") ? 1 : 0));
+        Check(first.Result && second.Result && intact == 2 * Lines, "Two writers kept " + intact + " of " + 2 * Lines + " lines.");
+    }
+
+    private static void SetHidden(object owner, string name, object value) =>
+        owner.GetType().GetField(name, Hidden).SetValue(owner, value);
+
+    private static object CallHidden(object owner, string name, params object[] values) =>
+        owner.GetType().GetMethod(name, Hidden).Invoke(owner, values);
+
+    // Each read of this router fails, because it has no lock and no links.
+    private static void BreakRouter(MAVLinkConnectionManager manager) => SetHidden(manager, "_router",
+        System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(GroundLinkRouter)));
+
+    private static bool Shows(NotificationService service, string title, string message = "") =>
+        service.Notifications.Any(item => item.Title.StartsWith(title) && item.Message.Contains(message));
+
+    // A GPS check that fails must not hide a critical battery in the same second.
+    private static void FailedFlightCheck(NotificationService service, string log)
+    {
+        var previous = global::MissionPlanner.MainV2.comPort;
+        bool sound = AudioAlerts.Enabled, speech = AudioAlerts.SpeechEnabled;
+        AudioAlerts.Enabled = AudioAlerts.SpeechEnabled = false;
+        var port = new global::MissionPlanner.MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1, logreadmode = true };
+        global::MissionPlanner.MainV2.comPort = port;
+        try
+        {
+            port.MAV.cs.satcount = 3;
+            port.MAV.cs.battery_voltage = 10;
+            foreach (var (name, value) in new[] { ("BATT_MONITOR", 4.0), ("BATT_CRT_VOLT", 20.4) })
+            { port.MAV.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
+            Check(port.MAV.cs.connected, "The fixture has no connected aircraft.");
+            service.NotificationAdded += (sender, args) =>
+            { if (args.Notification.Category == NotificationCategory.GPS) { throw new IOException("GPS cause"); } };
+            CallHidden(service, "MonitorTimer_Elapsed", null, null);
+            Check(Shows(service, "BATT1 Critical", "LAND NOW"), "A failed GPS check stopped the battery check.");
+            Check(Shows(service, "GPS monitoring failed", "GPS cause"), "A failed GPS check gave no notification.");
+        }
+        finally
+        {
+            global::MissionPlanner.MainV2.comPort = previous;
+            AudioAlerts.Enabled = sound; AudioAlerts.SpeechEnabled = speech;
+        }
+    }
+
+    private static void NoSatellites(NotificationService service, string log)
+    {
+        var aircraft = new global::MissionPlanner.MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1 }.MAV;
+        var state = aircraft.cs;
+        var cooldowns = (System.Collections.IDictionary)HiddenField(service, "_lastNotificationTime");
+        int Shown(string title) => service.Notifications.Count(item => item.Title == title);
+        int Alerts(int fix, int secondsAfterConnection)
+        {
+            SetHidden(service, "_observedTicks", Stopwatch.GetTimestamp() - secondsAfterConnection * Stopwatch.Frequency);
+            state.gpsstatus = fix;
+            CallHidden(service, "CheckGPSHealth", state);
+            return Shown("GPS Critical");
+        }
+        Check(Alerts(0, 60) == 0, "An aircraft without a GPS gave a satellite alert.");
+        Check(Alerts(1, 28) == 0, "A GPS that starts gave a satellite alert.");
+        Check(Alerts(3, 60) == 0, "A GPS with a fix and no satellite count gave an alert.");
+        Check(Alerts(0, 60) == 1, "A GPS that stopped gave no alert.");
+        cooldowns.Clear();
+        Check(Alerts(1, 60) == 1, "On the ground, a GPS that stays without satellites repeats its alert.");
+        state.armed = true;
+        Check(Alerts(1, 60) == 2 && Alerts(1, 60) == 2, "In flight, the alert must repeat after its cooldown and not before.");
+        void SecondGps(int age) => aircraft.addPacket(new MAVLink.MAVLinkMessage(new MAVLink.MavlinkParse().GenerateMAVLinkPacket20(
+            MAVLink.MAVLINK_MSG_ID.GPS2_RAW, new MAVLink.mavlink_gps2_raw_t { fix_type = 3 }, false, 1, 1), DateTime.UtcNow.AddSeconds(-age)));
+        cooldowns.Clear(); SecondGps(0);
+        Check(Alerts(1, 60) == 2 && Shown("GPS 1 No Satellites") == 1, "With a good GPS 2, the alert says that the position is unreliable.");
+        cooldowns.Clear(); SecondGps(6);
+        Check(Alerts(1, 60) == 3, "An old fix of GPS 2 hid the critical alert.");
+        state.armed = false; state.satcount = 3;
+        cooldowns.Clear();
+        Check(Alerts(3, 60) == 4, "Three satellites gave no alert.");
+        state.satcount = 0;
+        Check(Alerts(1, 60) == 4, "The alert did not wait for its cooldown.");
+        cooldowns.Clear(); // In place of a wait of 30 s.
+        Check(Alerts(1, 60) == 5, "On the ground, 0 satellites a moment after 3 satellites gave no alert.");
+        cooldowns.Clear();
+        Check(Alerts(1, 60) == 5, "On the ground, the alert repeats after a drop from 3 satellites.");
+    }
+
+    // Most alerts come from a worker thread, so the toast opens in a queued call.
+    private static void FailedToast(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        NotificationToast.Attach(service, owner);
+        try
+        {
+            open.Add(null); // The next toast of a failed work reads each open toast.
+            Check(Task.Run(() => service.ShowFailure("Fixture", "Fixture failed", "Cause")).Wait(2000), "The toast blocked its caller.");
+            Application.DoEvents();
+            Check(ReadLog(log).Contains("Show notice failed"), "The log does not have the failed toast.");
+            Check(service.Notifications.Count == 1, "A failed toast gave a notification about itself.");
+        }
+        finally { open.Clear(); NotificationToast.Detach(); }
+    }
+
+    private static void FailedCard(NotificationService service, string log)
+    {
+        using var manager = new MAVLinkConnectionManager();
+        using var view = new NOMADDashboardView(new NOMADConfig(), manager, CancellationToken.None);
+        var links = (System.Windows.Controls.TextBlock)HiddenField(view, "_lblLinks");
+        var gimbal = (System.Windows.Controls.TextBlock)HiddenField(view, "_lblGimbalCommand");
+        CallHidden(view, "UpdateDataCore");
+        Check(links.Text.Contains("stopped"), "The fixture has no router status: " + links.Text);
+        BreakRouter(manager);
+        try
+        {
+            gimbal.Text = "Old command";
+            CallHidden(view, "UpdateDataCore");
+            Check(links.Text == "Unavailable", "A card that cannot update still shows: " + links.Text);
+            Check(gimbal.Text != "Old command", "A failed card stopped the next card.");
+            SetHidden(manager, "_router", null);
+            CallHidden(view, "UpdateDataCore");
+            Check(links.Text.Contains("stopped"), "The card did not come back: " + links.Text);
+        }
+        finally { SetHidden(manager, "_router", null); }
+    }
+
+    private static void FailedLinkStatus(NotificationService service, string log)
+    {
+        using var manager = new MAVLinkConnectionManager();
+        using var panel = new LinkHealthPanel(manager, new NOMADConfig());
+        BreakRouter(manager);
+        try
+        {
+            CallHidden(panel, "RefreshAll");
+            string status = ((System.Windows.Controls.TextBlock)HiddenField(panel, "_status")).Text;
+            Check(status.StartsWith("Link status is not updated: "), "A link panel that cannot update still shows: " + status);
+        }
+        finally { SetHidden(manager, "_router", null); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool OpenClipboard(IntPtr window);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool CloseClipboard();
+
+    // The copy fails, so this test does not change the clipboard of the user.
+    private static void BusyClipboard(NotificationService service, string log)
+    {
+        using var manager = new MAVLinkConnectionManager();
+        using var panel = new LinkHealthPanel(manager, new NOMADConfig());
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holder = new Thread(() =>
+        {
+            using var window = new Control();
+            var handle = window.Handle;
+            if (!SpinWait.SpinUntil(() => OpenClipboard(handle), 5000)) { return; }
+            held.Set(); release.Wait(20000); CloseClipboard();
+        }) { IsBackground = true };
+        holder.SetApartmentState(ApartmentState.STA);
+        holder.Start();
+        try
+        {
+            Check(held.Wait(6000), "The fixture could not hold the clipboard.");
+            var page = panel.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child;
+            WpfTree(page).OfType<System.Windows.Controls.Button>().Single(button => (button.Content as string) == "Copy")
+                .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check(Shows(service, "Copy failed"), "A failed copy gave no notification.");
+            Check(((System.Windows.Controls.TextBlock)HiddenField(panel, "_copied")).Text == "", "A failed copy shows 'copied'.");
+        }
+        finally { release.Set(); holder.Join(2000); }
+    }
+
+    // The three ways to start the router: the plugin start, the first save, and a save with an old router.
+    private static void RouterPortInUse(NotificationService service, string log)
+    {
+        using var busy = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        var plugin = new NOMADPlugin();
+        var config = new NOMADConfig { RouterClientEnabled = true,
+            RouterLocalPort = ((System.Net.IPEndPoint)busy.Client.LocalEndPoint).Port };
+        config.RouterLinks.Add(new LinkConfig { Id = "radio", Transport = "COM", Device = "COM-none" });
+        SetHidden(plugin, "_config", config);
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => { if (args.Notification.Title.StartsWith("Link router failed")) { shown++; } };
+        var hidden = new List<string>();
+        void Expect(string step)
+        {
+            if (shown != 1) { hidden.Add(step); }
+            shown = 0; AgeReports(HiddenField(service, "_failures"), 31);
+        }
+        try
+        {
+            CallHidden(plugin, "InitializeConnectionManager"); Expect("the plugin start");
+            SetHidden(plugin, "_connectionManager", null);
+            CallHidden(plugin, "ApplyRouterClientSettings", true); Expect("the first save");
+            CallHidden(plugin, "ApplyRouterClientSettings", true); Expect("the next save");
+            Check(hidden.Count == 0, "A used port did not give one notification for: " + string.Join(", ", hidden));
+            string text = ReadLog(log);
+            Check(!text.Contains("router started") && !text.Contains("router restarted"), "The log says that the router runs.");
+        }
+        finally { plugin.ConnectionManager?.Dispose(); NOMADMainScreen.SetStaticConfig(null); }
+    }
+
+    private static void NoHudVideoInput(NotificationService service, string log)
+    {
+        using var session = new CancellationTokenSource();
+        var plugin = new NOMADPlugin();
+        SetHidden(plugin, "_videoShutdown", session);
+        SetHidden(plugin, "_config", new NOMADConfig());
+        plugin.StartHudVideo();
+        Check(service.Notifications.Count == 0, "The automatic start without a video input gave a notification.");
+        plugin.ToggleHudVideo();
+        Check(Shows(service, "HUD video did not start", "Settings"), "A click without a video input gave no notification.");
+    }
+
+    private static void HudVideoFailure(NotificationService service, string log)
+    {
+        using var session = new CancellationTokenSource();
+        var plugin = new NOMADPlugin();
+        SetHidden(plugin, "_videoShutdown", session);
+        SetHidden(plugin, "_config", new NOMADConfig { SelectedVideoInputName = "Bad",
+            VideoInputs = new List<VideoInputProfile> { new VideoInputProfile { Name = "Bad", Url = "not an address" } } });
+        plugin.ToggleHudVideo();
+        Check(Shows(service, "HUD video failed"), "A video input with a bad address gave no notification.");
+    }
+
+    private static void VideoSelectionFailure(NotificationService service, string log)
+    {
+        using var session = new CancellationTokenSource();
+        using var hud = new PictureBox();
+        var profiles = new NOMADProfiles(new NOMADConfig { SelectedVideoInputName = "Front", VideoInputs =
+            new List<VideoInputProfile> { new VideoInputProfile { Name = "Front", Url = "rtsp://front.invalid/live" },
+                new VideoInputProfile { Name = "Down", Url = "rtsp://down.invalid/live" } } });
+        var config = profiles.Selected.Config;
+        var plugin = new NOMADPlugin();
+        SetHidden(profiles, "_path", log + ".profiles.json");
+        SetHidden(plugin, "_videoShutdown", session);
+        SetHidden(plugin, "_profiles", profiles);
+        SetHidden(plugin, "_config", config);
+        int reads = 0;
+        using var video = new HudVideoPlayer(hud, frame => { },
+            () => reads++ == 0 ? throw new InvalidOperationException("HUD cause") : (System.Drawing.Image)null, () => null);
+        SetHidden(plugin, "_hudVideo", video);
+        try
+        {
+            Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Down"), "The saved selection was refused.");
+            Check(Shows(service, "HUD video failed", "HUD cause"), "A HUD that keeps the old camera gave no notification.");
+            Check(HiddenField(plugin, "_hudVideo") == null, "The HUD video of the old camera did not stop.");
+            SetHidden(profiles, "_path", Path.Combine(log, "profiles.json")); // The log is a file, not a folder.
+            Check(!(bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Front") && config.SelectedVideoInputName == "Down",
+                "A selection that was not saved is active.");
+            Check(Shows(service, "Video input selection failed"), "A selection that was not saved gave no cause.");
+            var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Down",
+                (Action<VideoInputProfile>)(input => input.CameraDelayEstimateMs = 50));
+            Pump(() => change.IsCompleted);
+            Check(change.IsCompleted && !change.Result && Shows(service, "Video input change failed"),
+                "A camera setting that was not saved gave no cause.");
+            Check(!(bool)HiddenField(plugin, "_savingSettings"), "A failed save blocks the settings.");
+        }
+        finally { GimbalController.ApplyProfile(new NOMADConfig()); }
+    }
+
+    // Each step is one router tick: the active link, the links that hear the aircraft, and the notice.
+    private static void LinkSequences(NotificationService service, string log)
+    {
+        var wrong = new List<string>();
+        var limits = new GroundLinkRouter.RouterConfig();
+        if (LinkNotices.StartTicks * limits.StatsTickMs <= limits.PreferredLinkReconnectDelaySec * 1000)
+        { wrong.Add("The wait at the start ends before the router can change to the link that has the aircraft."); }
+        const string None = LinkType.None, Quiet = null;
+        void Sequence(string name, params (string Active, string Heard, string Notice)[] ticks)
+        {
+            var state = new LinkNotices.State();
+            for (int i = 0; i < ticks.Length; i++)
+            {
+                var heard = ticks[i].Heard.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                LinkNotices.Notice notice;
+                (state, notice) = LinkNotices.Next(state, ticks[i].Active, heard);
+                string shown = notice == null ? null : (notice.Warning ? "! " : "") + notice.Title + (notice.Text == "" ? "" : ". " + notice.Text);
+                if (shown == ticks[i].Notice) { continue; }
+                wrong.Add(name + ", tick " + i + ": expected '" + ticks[i].Notice + "', got '" + shown + "'.");
+                return;
+            }
+        }
+        (string, string, string)[] Wait(int count, string active, string heard) =>
+            Enumerable.Repeat((active, heard, Quiet), count).ToArray();
+        const string Alone = "! Aircraft not heard on radio. No other link has the aircraft.";
+        Sequence("start without an aircraft", Wait(100, "radio", "").Concat(Wait(100, None, "")).ToArray());
+        Sequence("loss and return", (None, "", Quiet), ("radio", "", Quiet), ("radio", "radio", "Link connected: radio"),
+            ("radio", "radio", Quiet), ("radio", "", Alone), ("radio", "", Quiet), (None, "", Quiet),
+            // The port opens, the router announces, the radio sends its status: the aircraft is still not heard.
+            ("radio", "", Quiet), ("radio", "radio", "Link connected: radio"), ("radio", "", Alone));
+        Sequence("announcement on a different link", ("radio", "radio", "Link connected: radio"), (None, "", Alone),
+            ("lte", "", Quiet), ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
+        Sequence("change with a loss", ("radio", "radio lte", "Link connected: radio"),
+            ("lte", "lte", "! radio lost the aircraft. Active link: lte"), ("lte", "lte", Quiet),
+            ("lte", "radio lte", "Active link: lte"), ("lte", "lte", Quiet), ("radio", "radio lte", "Active link: radio"));
+        Sequence("change a moment after the loss", ("radio", "radio lte", "Link connected: radio"),
+            ("radio", "lte", "! Aircraft not heard on radio. lte has the aircraft."),
+            ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
+        Sequence("operator keeps a deaf link", ("radio", "radio lte", "Link connected: radio"), ("lte", "radio lte", "Active link: lte"),
+            ("lte", "radio", "! Aircraft not heard on lte. radio has the aircraft."),
+            ("lte", "", "! Aircraft not heard on lte. No other link has the aircraft."),
+            ("lte", "radio wifi", "! Aircraft not heard on lte. radio, wifi have the aircraft."));
+        Sequence("active link that never heard the aircraft", Wait(LinkNotices.StartTicks - 1, "radio", "lte").Concat(new[]
+            { ("radio", "lte", "! Aircraft not heard on radio. lte has the aircraft."), ("lte", "lte", "Link connected: lte") }).ToArray());
+        Sequence("first heartbeat a moment later", ("radio", "lte", Quiet), ("radio", "radio lte", "Link connected: radio"));
+        Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
+    // A link that comes and goes: each new loss opens the toast, and each return closes it.
+    private static void LinkToasts(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        NotificationToast.Attach(service, owner);
+        try
+        {
+            var notices = new LinkNotices();
+            for (int i = 0; i < 3; i++)
+            {
+                notices.Update("radio", new[] { "radio" });
+                Check(open.Count == 0 && LinkRow(service) == "Info Link connected: radio. ", "After a return: " + LinkRow(service));
+                for (int tick = 0; tick < 3; tick++) { notices.Update("radio", new string[0]); }
+                Check(open.Count == 1, "Loss " + (i + 1) + " of the link has " + open.Count + " toasts, not 1.");
+                Check(LinkRow(service).StartsWith("Warning Aircraft not heard on radio"), "The row does not show the loss: " + LinkRow(service));
+            }
+            var lost = open[0];
+            for (int i = 0; i < 6; i++) { UiAsync.Run(null, () => Task.FromException(new IOException("Cause")), "Command " + i); }
+            Check(open.Contains(lost), "Failed clicks closed the toast of a lost link.");
+        }
+        finally { NotificationToast.Detach(); }
+    }
+
+    // The row of a lost link has the rank of the other flight alerts.
+    private static void LinkRows(NotificationService service, string log)
+    {
+        void Alerts(string name, int count)
+        { for (int i = 0; i < count; i++) { service.AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS, name + i, "Check"); } }
+        bool IsLoss(Notification item) => item.Title == "Aircraft not heard on radio";
+        using var panel = new NotificationPanel(service);
+        var rows = (System.Windows.Controls.StackPanel)HiddenField(panel, "_notificationListPanel");
+        Alerts("Old ", 60);
+        var notices = new LinkNotices();
+        notices.Update("radio", new[] { "radio" });
+        notices.Update("radio", new string[0]);
+        Alerts("New ", 10);
+        int place = rows.Children.Cast<System.Windows.FrameworkElement>().ToList().FindIndex(row => IsLoss((Notification)row.Tag));
+        Check(place == 10, "After 10 newer alerts, the lost link is at place " + place + " of the panel, not 10.");
+        Alerts("Late ", 40);
+        Check(service.Notifications.Count == 100 && service.Notifications.Any(IsLoss),
+            "A full list removed the lost link before the older alerts.");
+    }
+
+    // A real router with two UDP links. Each link has its own sender, which is also the only peer of the link.
+    private sealed class RouterFixture : IDisposable
+    {
+        internal readonly NOMADPlugin Plugin = new NOMADPlugin();
+        internal readonly NOMADConfig Config = new NOMADConfig { RouterClientEnabled = true, RouterPreferredLink = "radio",
+            RouterLocalPort = FreePort() };
+        private readonly Dictionary<string, System.Net.Sockets.UdpClient> _senders = new Dictionary<string, System.Net.Sockets.UdpClient>();
+        private readonly MAVLink.MavlinkParse _parse = new MAVLink.MavlinkParse();
+
+        internal RouterFixture()
+        {
+            foreach (string id in new[] { "radio", "lte" })
+            {
+                var sender = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                _senders[id] = sender;
+                Config.RouterLinks.Add(new LinkConfig { Id = id, Port = FreePort(), BindAddress = "127.0.0.1",
+                    RemoteHost = "127.0.0.1", RemotePort = ((System.Net.IPEndPoint)sender.Client.LocalEndPoint).Port });
+            }
+            SetHidden(Plugin, "_config", Config);
+            CallHidden(Plugin, "InitializeConnectionManager");
+            Router.Config.PreferredLinkReconnectDelaySec = 0; // In place of a wait of 10 s. The rules of the router stay.
+        }
+
+        internal GroundLinkRouter Router => (GroundLinkRouter)HiddenField(Plugin.ConnectionManager, "_router");
+        internal object Link(string id) => ((System.Collections.IEnumerable)HiddenField(Router, "_links")).Cast<object>()
+            .Single(link => ((LinkConfig)link.GetType().GetField("Config", Hidden | BindingFlags.Public).GetValue(link)).Id == id);
+        internal object Gate => HiddenField(Router, "_gate");
+
+        internal void Heartbeat(params string[] ids)
+        {
+            foreach (string id in ids)
+            { Heartbeat(id, 1, 1, MAVLink.MAV_TYPE.QUADROTOR, MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA); }
+        }
+
+        internal void Heartbeat(string id, byte system, byte component, MAVLink.MAV_TYPE type, MAVLink.MAV_AUTOPILOT autopilot) =>
+            Send(id, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
+            { type = (byte)type, autopilot = (byte)autopilot, mavlink_version = 3 }, system, component);
+
+        // In place of a wait of 8 s without a heartbeat.
+        internal void AgeHeartbeats(string id)
+        {
+            var link = Link(id);
+            lock (Gate)
+            {
+                foreach (string name in new[] { "LastHeartbeat", "LastAircraftHeartbeat" })
+                {
+                    var time = link.GetType().GetField(name, Hidden);
+                    time?.SetValue(link, (double)time.GetValue(link) - 9);
+                }
+            }
+        }
+
+        internal void Send(string id, MAVLink.MAVLINK_MSG_ID type, object message, byte system = 255, byte component = 190)
+        {
+            byte[] packet = _parse.GenerateMAVLinkPacket20(type, message, false, system, component);
+            _senders[id].Send(packet, packet.Length, "127.0.0.1", Config.RouterLinks.Single(link => link.Id == id).Port);
+        }
+
+        internal void Announce()
+        {
+            using var station = new System.Net.Sockets.UdpClient();
+            byte[] packet = _parse.GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t { type = 6 });
+            station.Send(packet, packet.Length, "127.0.0.1", Config.RouterLocalPort);
+        }
+
+        public void Dispose()
+        {
+            Plugin.ConnectionManager?.Dispose();
+            foreach (var sender in _senders.Values) { sender.Dispose(); }
+            NOMADMainScreen.SetStaticConfig(null);
+        }
+    }
+
+    private static string LinkRow(NotificationService service) =>
+        string.Join(" | ", service.Notifications.Select(item => item.Severity + " " + item.Title + ". " + item.Message));
+
+    // The radio loses the aircraft, but the ground radio still sends its status.
+    private static void DeafRadio(NotificationService service, string log)
+    {
+        using var router = new RouterFixture();
+        void Status() => router.Send("radio", MAVLink.MAVLINK_MSG_ID.RADIO_STATUS, new MAVLink.mavlink_radio_status_t { rssi = 100 });
+        Pump(() => { router.Heartbeat("radio", "lte"); return false; }, 1000);
+        Pump(() => { Status(); router.Heartbeat("lte"); return false; }, 300); // The last heartbeat of the radio arrives.
+        Check(router.Router.ActiveLink == "radio", "The fixture does not use the radio: " + router.Router.ActiveLink);
+        router.AgeHeartbeats("radio");
+        Pump(() =>
+        {
+            Status(); router.Heartbeat("lte");
+            return router.Router.ActiveLink == "lte" && LinkRow(service).Contains("Active link: lte");
+        }, 12000);
+        Check(LinkRow(service) == "Warning radio lost the aircraft. Active link: lte",
+            "A radio that lost the aircraft shows: " + LinkRow(service));
+        CallHidden(router.Plugin, "ApplyRouterClientSettings", true);
+        Check(service.Notifications.Count == 0, "The notice of the old router stayed after a restart.");
+    }
+
+    // LTE brings only the heartbeats of a sender that is not the aircraft. The router selects LTE, but the aircraft is lost.
+    private static void OtherSenders(NotificationService service, string log)
+    {
+        void Sender(string name, byte system, byte component, MAVLink.MAV_TYPE type)
+        {
+            using var router = new RouterFixture();
+            void Other()
+            {
+                router.Send("radio", MAVLink.MAVLINK_MSG_ID.RADIO_STATUS, new MAVLink.mavlink_radio_status_t { rssi = 100 });
+                router.Heartbeat("lte", system, component, type, MAVLink.MAV_AUTOPILOT.INVALID);
+            }
+            Pump(() => { router.Heartbeat("radio"); Other(); return false; }, 1000);
+            Pump(() => { Other(); return false; }, 300); // The last heartbeat of the radio arrives.
+            Check(LinkRow(service).StartsWith("Info Link connected: radio"), "The fixture does not use the radio: " + LinkRow(service));
+            router.AgeHeartbeats("radio");
+            var rows = new HashSet<string>();
+            Pump(() =>
+            {
+                Other(); rows.Add(LinkRow(service));
+                return router.Router.ActiveLink == "lte";
+            }, 12000);
+            Check(router.Router.ActiveLink == "lte", "The router did not select lte.");
+            Pump(() => { Other(); rows.Add(LinkRow(service)); return false; }, 1000); // About four ticks.
+            Check(LinkRow(service) == "Warning Aircraft not heard on radio. No other link has the aircraft.",
+                "With only a " + name + " on lte, the row shows: " + LinkRow(service));
+            Check(!rows.Any(row => row.Contains("lte has the aircraft")), "A " + name + " counts as the aircraft: " + string.Join(" | ", rows));
+            Pump(() => { router.Heartbeat("lte"); return LinkRow(service).Contains("Active link: lte"); }, 3000);
+            Check(LinkRow(service) == "Warning radio lost the aircraft. Active link: lte",
+                "The aircraft came on lte, but the row shows: " + LinkRow(service));
+        }
+        Sender("ground station", 255, 190, MAVLink.MAV_TYPE.GCS);
+        Sender("companion computer", 1, 191, MAVLink.MAV_TYPE.ONBOARD_CONTROLLER);
+        Sender("gimbal", 1, 154, MAVLink.MAV_TYPE.GIMBAL);
+    }
+
+    // The operator stops or restarts the router while its status is on the way to the notices.
+    private static void StopDuringStatus(NotificationService service, string log)
+    {
+        using var router = new RouterFixture();
+        var manager = router.Plugin.ConnectionManager;
+        Pump(() => { router.Heartbeat("radio"); return LinkRow(service).StartsWith("Info"); }, 5000);
+        Check(LinkRow(service).StartsWith("Info Link connected: radio"), "The fixture does not use the radio: " + LinkRow(service));
+        Task stop = null;
+        Action first = () =>
+        {
+            if (stop != null) { return; }
+            stop = Task.Run(() => manager.StopMonitoring()); // It waits for this thread after it clears the router.
+            SpinWait.SpinUntil(() => HiddenField(manager, "_router") == null, 3000);
+        };
+        var status = typeof(MAVLinkConnectionManager).GetField("StatusUpdated", Hidden);
+        var notices = (Delegate)status.GetValue(manager);
+        var values = notices.GetType().GetMethod("Invoke").GetParameters()
+            .Select(value => System.Linq.Expressions.Expression.Parameter(value.ParameterType)).ToArray();
+        var call = System.Linq.Expressions.Expression.Invoke(System.Linq.Expressions.Expression.Constant(first));
+        status.SetValue(manager, Delegate.Combine(
+            System.Linq.Expressions.Expression.Lambda(notices.GetType(), call, values).Compile(), notices));
+        Pump(() => { router.Heartbeat("radio"); return stop?.IsCompleted == true; }, 5000);
+        Check(stop?.IsCompleted == true && HiddenField(manager, "_router") == null, "The fixture did not stop the router.");
+        Check(LinkRow(service).StartsWith("Info Link connected: radio"), "A stop of the router shows: " + LinkRow(service));
+    }
+
+    // After a loss, the port opens again and Mission Planner announces itself, but no aircraft answers.
+    private static void ReopenedLink(NotificationService service, string log)
+    {
+        using var router = new RouterFixture();
+        Pump(() => { router.Announce(); return false; }, 1000);
+        Check(service.Notifications.Count == 0, "A router start without an aircraft shows: " + LinkRow(service));
+        Pump(() => { router.Heartbeat("radio"); return LinkRow(service).StartsWith("Info"); }, 5000);
+        Pump(() => LinkRow(service).StartsWith("Warning"), 8000);
+        Check(LinkRow(service).StartsWith("Warning"), "The loss of the only link shows: " + LinkRow(service));
+        string lost = LinkRow(service);
+        Pump(() => router.Router.ActiveLink == LinkType.None, 3000);
+        lock (router.Gate) { ((IDisposable)router.Link("radio")).Dispose(); }
+        Pump(() => { router.Announce(); return router.Router.ActiveLink == "radio"; }, 6000);
+        Check(router.Router.ActiveLink == "radio", "The fixture did not announce on the link that opened again.");
+        Pump(() => false, 1000); // About four ticks.
+        Check(LinkRow(service) == lost, "A silent link that opened again changed the warning to: " + LinkRow(service));
+        Pump(() => { router.Heartbeat("radio"); return LinkRow(service).StartsWith("Info"); }, 5000);
+        Check(LinkRow(service).StartsWith("Info Link connected: radio"), "The aircraft came back, but the row shows: " + LinkRow(service));
+    }
+
+    private static int FreePort()
+    {
+        using var probe = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        return ((System.Net.IPEndPoint)probe.Client.LocalEndPoint).Port;
+    }
+
+    // A warning that ended must not stay on the screen.
+    private static void EndedFailure(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        NotificationToast.Attach(service, owner);
+        try
+        {
+            service.ShowFailure("Link", "No active link", "radio unavailable");
+            Check(open.Count == 1, "The fixture has no toast.");
+            service.ShowFailure("Link", "Link connected: radio", "", NotificationSeverity.Info);
+            Check(open.Count == 0, "The toast of a failure that ended stayed open.");
+        }
+        finally { NotificationToast.Detach(); }
+    }
+
+    // The camera fails on its own thread, after Start returned.
+    private static void CameraOff(NotificationService service, string log)
+    {
+        using var hud = new PictureBox();
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        var plugin = new NOMADPlugin();
+        using var tools = new ToolStripMenuItem("Tools");
+        CallHidden(plugin, "AddHudVideoItem", tools);
+        string Item() { CallHidden(tools, "OnDropDownShow", EventArgs.Empty); return tools.DropDownItems[0].Text; }
+        for (int i = 0; i < 3; i++)
+        {
+            using var release = new ManualResetEventSlim();
+            using var video = new HudVideoPlayer(hud, frame => { }, () => null,
+                () => { release.Wait(5000); throw new IOException("Camera is off"); });
+            SetHidden(plugin, "_hudVideo", video);
+            video.Start("fixture");
+            Check(video.IsActive && Item() == "Stop HUD Video", "The menu does not show that the HUD video runs.");
+            release.Set();
+            Pump(() => !video.IsActive);
+            Check(!video.IsActive && Item() == "Start HUD Video", "The menu does not show that the HUD video stopped.");
+        }
+        Check(Shows(service, "HUD video failed", "Camera is off"), "A camera that is off gave no notification.");
+        Check(shown == 1, "A camera that fails three times in a short time gave " + shown + " notifications, not 1.");
+    }
+
+    private static void FailedLinkWindow(NotificationService service, string log)
+    {
+        using var session = new CancellationTokenSource();
+        using var manager = new MAVLinkConnectionManager();
+        var plugin = new NOMADPlugin();
+        SetHidden(plugin, "_videoShutdown", session);
+        SetHidden(plugin, "_connectionManager", manager);
+        CallHidden(plugin, "ShowLinkHealthPanel"); // Without a configuration, the panel cannot open.
+        Check(Shows(service, "Link status window failed"), "A window that did not open gave no notification.");
+    }
+
+    private static string ReadLog(string path)
+    {
+        Check(Log.Flush(30000), "The log did not finish.");
+        return File.ReadAllText(path);
+    }
+
+    private static void Pump(Func<bool> done, int milliseconds = 3000)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!done() && clock.ElapsedMilliseconds < milliseconds) { Application.DoEvents(); Thread.Sleep(5); }
+    }
+}
+
+public sealed class LogWriter : MarshalByRefObject
+{
+    public void Prepare(string host, string log)
+    {
+        AppDomain.CurrentDomain.AssemblyResolve += (sender, request) =>
+        {
+            string path = Path.Combine(host, new AssemblyName(request.Name).Name);
+            return File.Exists(path + ".dll") ? Assembly.LoadFrom(path + ".dll") :
+                File.Exists(path + ".exe") ? Assembly.LoadFrom(path + ".exe") : null;
+        };
+        UsePath(log);
+    }
+
+    private static void UsePath(string log) =>
+        typeof(Log).GetField("_logPath", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, log);
+
+    public bool Write(string name, int lines)
+    {
+        for (int i = 0; i < lines; i++) { Log.Info(name + " " + i + " end"); }
+        return Log.Flush(30000);
+    }
+}

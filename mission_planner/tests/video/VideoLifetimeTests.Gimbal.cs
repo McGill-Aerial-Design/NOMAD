@@ -108,23 +108,36 @@ internal static partial class VideoLifetimeTests
                 peer.Pump(34, precise: true);
                 int commands = peer.ServoTargets.Length;
                 int frames = 0;
+                double due = 0, late = 0, previous = 0;
+                var skipped = new List<string>();
                 var clock = Stopwatch.StartNew();
                 while (clock.ElapsedMilliseconds < 1200)
                 {
                     double pushed = clock.Elapsed.TotalSeconds;
+                    late += pushed - due;
+                    long next = GetField<long>(player, "_nextRequestTicks");
                     PlayerVisionFrame(player, pipeline, Color.Blue);
                     frames++;
+                    if (GetField<long>(player, "_nextRequestTicks") == next)
+                    { skipped.Add($"frame {frames}, {(pushed - previous) * 1000:F0} ms after the one before" +
+                        (GetField<int>(player, "_trackingInFlight") != 0 ? ", request in flight" : "")); }
+                    previous = pushed;
                     peer.Pump(1, precise: true);
-                    // 30 FPS on average with 12.5 ms of jitter: five 30.8 ms gaps, then one 45.8 ms gap. After a
-                    // stalled push the next frame still waits 25 ms, as a 30 FPS camera never sends two frames closer.
-                    double due = Math.Max(frames / 30.0 - frames % 6 * .0025, pushed + .025);
+                    // 30 FPS on average with 12.5 ms of jitter: five 30.8 ms gaps, then one 45.8 ms gap. A late frame
+                    // moves all later ones. Frames that come faster to catch up are over the 30 Hz that NOMAD steers
+                    // with, and it correctly skips one of them.
+                    due = frames / 30.0 - frames % 6 * .0025 + late;
                     while (clock.Elapsed.TotalSeconds < due) { peer.Pump(1, precise: true); }
                 }
                 double hz = (peer.ServoTargets.Length - commands) / 2.0 / clock.Elapsed.TotalSeconds;
                 double inputHz = frames / clock.Elapsed.TotalSeconds;
+                string Dropped() => "Servo stream dropped fresh frames: " + (peer.ServoTargets.Length - commands) / 2.0 +
+                    " position pairs from " + frames + " frames; NOMAD skipped: " + string.Join("; ", skipped);
+                // A later setpoint is a fault: NOMAD does not steer with a frame that is over 500 ms old.
+                clock.Restart();
+                peer.Until(() => peer.ServoTargets.Length - commands >= 2 * frames || clock.ElapsedMilliseconds > 500, Dropped);
                 peer.Pump(100);
-                int pairs = (peer.ServoTargets.Length - commands) / 2;
-                Check(pairs == frames, $"Servo stream dropped fresh frames: {pairs} position pairs from {frames} frames");
+                Check(peer.ServoTargets.Length - commands == 2 * frames, Dropped());
                 Check(player.IsTracking && hz >= 25 && hz <= 34,
                     $"Native servo stream stalled: {hz:F1} Hz from {inputHz:F1} FPS; {player.TrackingStatus}");
                 Console.WriteLine($"  Native MP servo stream without update ACKs: {hz:F1} Hz from {inputHz:F1} FPS (two axes)");
@@ -150,7 +163,10 @@ internal static partial class VideoLifetimeTests
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 float heldPitch = player.CommandedPitchDeg, heldYaw = player.CommandedYawDeg;
                 peer.Pump(34); PlayerVisionFrame(player, pipeline, Color.Blue);
-                peer.Until(() => peer.ServoTargets.Length > commands, "fresh centered pose after servo recovery");
+                // The aircraft has both axes of each request, so no packet of before can arrive after the stop.
+                peer.Until(() => peer.ServoTargets.Length > commands && (peer.ServoTargets.Length - commands) % 2 == 0,
+                    "fresh centered pose after servo recovery");
+                GimbalReady(peer);
                 Check(player.CommandedPitchDeg == heldPitch && player.CommandedYawDeg == heldYaw,
                     "Servo recovery released a stored PID correction on a centered target");
                 player.StopTracking(); commands = peer.ServoTargets.Length;
@@ -160,6 +176,17 @@ internal static partial class VideoLifetimeTests
                 player.StopStream();
             }
         }
+    }
+
+    // The aircraft has the packet of a gimbal request before the request ends. NOMAD refuses the next press until then,
+    // so a request that is still busy after 2 s is a fault.
+    private static void GimbalReady(TrackingPeer peer)
+    {
+        var inflight = typeof(GimbalController).GetField("_inflight", BindingFlags.NonPublic | BindingFlags.Static);
+        var clock = Stopwatch.StartNew();
+        peer.Until(() => (int)inflight.GetValue(null) == 0 || clock.ElapsedMilliseconds > 2000, "the gimbal request");
+        Check((int)inflight.GetValue(null) == 0, "A gimbal request was still busy after " + clock.ElapsedMilliseconds +
+            " ms, and NOMAD refuses each press until it ends");
     }
 
     private static void ServoGimbalTracking()
