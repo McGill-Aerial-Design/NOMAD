@@ -298,7 +298,7 @@ internal static class MockMsbuild
                 AddResource(module, streams, "NOMAD.Media.unlisted.bin", new byte[] { 1 });
             assembly.Save("NOMADPlugin.dll");
             if (mutation == "oversize")
-                using (var file = File.OpenWrite(Path.Combine(outputDirectory, "NOMADPlugin.dll"))) file.SetLength(174000001);
+                using (var file = File.OpenWrite(Path.Combine(outputDirectory, "NOMADPlugin.dll"))) file.SetLength(154500001);
         }
         finally { foreach (var stream in streams) stream.Dispose(); }
     }
@@ -625,7 +625,7 @@ function Test-OversizePlugin {
     param([pscustomobject]$Fixture)
     $result = Invoke-BuildScript -Fixture $Fixture -BundleMutation 'oversize'
     Assert-ExitCode $result 1 'Oversize plugin DLL'
-    Assert-Contains $result.Output 'has 174000001 bytes; the limit is 174000000' 'The size limit was not reported'
+    Assert-Contains $result.Output 'has 154500001 bytes; the limit is 154500000' 'The size limit was not reported'
 }
 
 function Test-WorkerBuildFailure {
@@ -648,7 +648,7 @@ function Test-MissingWorkerResource {
     $release = Join-Path $repo 'mission_planner\media_worker\bin\Release'
     New-Item -ItemType Directory -Path $release -Force | Out-Null
     [IO.File]::WriteAllText((Join-Path $repo 'mission_planner\media_worker\NOMADMediaWorker.csproj'),
-        '<Project><ItemGroup><EmbeddedResource Include="model.onnx.gz; constants.bin.gz" /></ItemGroup></Project>')
+        '<Project><ItemGroup><EmbeddedResource Include="model.onnx.lzms; constants.bin.lzms" /></ItemGroup></Project>')
     $source = Join-Path $repo 'Worker.cs'
     [IO.File]::WriteAllText($source, 'public class Worker { public static void Main() { } }')
     & $Fixture.Compiler /nologo /target:exe "/out:$release\NOMADMediaWorker.exe" `
