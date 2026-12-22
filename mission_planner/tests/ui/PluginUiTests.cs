@@ -319,9 +319,12 @@ internal static class PluginUiTests
             service.AddNotification(severity, NotificationCategory.Battery, title, "Fixture");
         void Focused(string step)
         {
-            Application.DoEvents();
-            Check(!open.Cast<Form>().Any(toast => toast.ContainsFocus) && (typing.Focused || !OwnForeground()),
-                step + " took the keyboard focus from Mission Planner.");
+            // Only a lasting loss counts: the foreground can change between the two reads.
+            bool Kept() => !open.Cast<Form>().Any(toast => toast.ContainsFocus) && (typing.Focused || !OwnForeground());
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            do { Application.DoEvents(); }
+            while (!Kept() && clock.ElapsedMilliseconds < 1000);
+            Check(Kept(), step + " took the keyboard focus from Mission Planner.");
         }
         System.Windows.Forms.Timer DismissTimer(Form toast) =>
             (System.Windows.Forms.Timer)toast.GetType().GetField("_dismissTimer", Hidden).GetValue(toast);
@@ -334,13 +337,15 @@ internal static class PluginUiTests
             foreach (var severity in new[] { NotificationSeverity.Warning, NotificationSeverity.Critical })
             {
                 Alert(severity, "Focus " + severity);
-                Focused("A " + severity + " toast");
                 var toast = (Form)open[0];
+                DismissTimer(toast).Stop();
+                Focused("A " + severity + " toast");
                 const int ExtendedStyle = -20, TopMost = 8;
                 Check((GetWindowLong(toast.Handle, ExtendedStyle) & TopMost) != 0, "A toast is not above other windows.");
-                DismissTimer(toast).Interval = 1;
+                DismissTimer(toast).Interval = 1; DismissTimer(toast).Start();
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 while (open.Count > 0 && clock.ElapsedMilliseconds < 5000) { Application.DoEvents(); Thread.Sleep(5); }
+                Application.DoEvents(); // After a stall, the timer is due and this loop has ended.
                 Check(open.Count == 0, "The timer did not close the toast.");
                 Focused("The end of a " + severity + " toast");
             }
