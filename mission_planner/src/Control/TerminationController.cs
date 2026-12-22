@@ -29,7 +29,9 @@ namespace NOMAD.MissionPlanner
         private long _bindingRevision;
         private uint? _bootMilliseconds;
         private bool _armed, _supported, _configurationSupported, _selectable, _busy, _disposed, _ambiguous;
-        private bool _seenTermination, _installed, _listComplete;
+        private bool _seenTermination, _installed;
+        // The aircraft gave its full mode list, or it refused to give one.
+        private bool _listAnswered;
         private int _discoveryRevision;
 
         internal TerminationController(NOMADConfig config)
@@ -99,7 +101,8 @@ namespace NOMAD.MissionPlanner
         }
 
         // An incomplete mode list does not show that the aircraft has no termination, and the operator cannot see a hidden
-        // card. So the scan repeats until one list is complete. A settings read waits only for a scan that runs now.
+        // card. So the scan repeats until the aircraft answers. An armed aircraft gets no new scan, because a scan can
+        // delay a payload command. A settings read waits only for a scan that runs now.
         private async Task RetryDiscoveryAsync(OutputController.NativeTarget target, int revision)
         {
             for (int delay = FirstRetryMilliseconds; ; delay = Math.Min(2 * delay, LastRetryMilliseconds))
@@ -108,6 +111,7 @@ namespace NOMAD.MissionPlanner
                 await Task.Delay(delay).ConfigureAwait(false);
                 if (!Incomplete(target, revision) || !await WaitForReadyAsync(target).ConfigureAwait(false) ||
                     !Incomplete(target, revision)) { return; }
+                if (Armed) { continue; }
                 await CheckNativeAsync(true, target).ConfigureAwait(false);
             }
         }
@@ -116,7 +120,7 @@ namespace NOMAD.MissionPlanner
         {
             bool current = target.IsCurrent;
             lock (_gate)
-            { return current && !_disposed && ReferenceEquals(_target, target) && revision == _discoveryRevision && !_listComplete; }
+            { return current && !_disposed && ReferenceEquals(_target, target) && revision == _discoveryRevision && !_listAnswered; }
         }
 
         private async Task<bool> WaitForReadyAsync(OutputController.NativeTarget target)
@@ -466,8 +470,12 @@ namespace NOMAD.MissionPlanner
                         var request = ReadWhenAvailableAsync(target,
                             () => target.SendAsync(MAVLink.MAV_CMD.REQUEST_MESSAGE, 435, index,
                                 current: () => { lock (_gate) { return ReferenceEquals(_target, target); } }), clock);
-                        if (await Task.WhenAny(request, Task.Delay(remaining)).ConfigureAwait(false) != request ||
-                            !await request.ConfigureAwait(false)) { return false; }
+                        if (await Task.WhenAny(request, Task.Delay(remaining)).ConfigureAwait(false) != request) { return false; }
+                        if (!await request.ConfigureAwait(false))
+                        {
+                            lock (_gate) { if (ReferenceEquals(_target, target)) { _listAnswered = true; } }
+                            return false;
+                        }
                         remaining = Math.Min(2500, DiscoveryTimeoutMilliseconds - (int)clock.ElapsedMilliseconds);
                         await Task.WhenAny(reply.Task, Task.Delay(Math.Max(0, remaining))).ConfigureAwait(false);
                     }
@@ -479,7 +487,7 @@ namespace NOMAD.MissionPlanner
                 lock (_gate)
                 {
                     if (!ReferenceEquals(_target, target)) { return false; }
-                    _listComplete = true;
+                    _listAnswered = true;
                     return _seenTermination && _mode.HasValue && !_ambiguous;
                 }
             }
@@ -579,7 +587,7 @@ namespace NOMAD.MissionPlanner
                 _checking = null;
                 _requestedIndex = _modeCount = 0;
                 _armed = _supported = _configurationSupported = _selectable = _busy = _ambiguous = false;
-                _seenTermination = _installed = _listComplete = false;
+                _seenTermination = _installed = _listAnswered = false;
             }
             Unsubscribe(target, subscriptions);
         }

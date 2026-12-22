@@ -561,6 +561,9 @@ internal static class NativeTerminationTests
         Console.WriteLine("PASS Dashboard cached support only; unknown/unsupported/disarmed/stale, release/focus/target/session gates");
     }
 
+    private static void Pump(Peer peer, int milliseconds, bool armed)
+    { for (int elapsed = 0; elapsed < milliseconds; elapsed += 50) { peer.SendHeartbeat(0, armed); peer.Pump(50); } }
+
     // The card is on the Dashboard only for an aircraft that advertises the TERMINATE mode.
     private static void InstalledScenarios()
     {
@@ -582,7 +585,12 @@ internal static class NativeTerminationTests
         }
         using (var peer = new Peer(initial => initial.DiscoveryAccepted = false))
         using (var widget = card(peer))
-        { Require(!shown(widget), "Firmware that rejects the mode list showed the termination card"); }
+        {
+            Require(!shown(widget), "Firmware that rejects the mode list showed the termination card");
+            int requests = peer.DiscoveryIndices.Count;
+            Pump(peer, 5600, armed: false);
+            Require(peer.DiscoveryIndices.Count == requests, "A rejected mode list was requested again");
+        }
         using (var peer = new Peer(initial => initial.HoldDiscovery = true, waitForDiscovery: false))
         using (var widget = card(peer))
         {
@@ -605,7 +613,10 @@ internal static class NativeTerminationTests
             Require(string.Join(",", peer.DiscoveryIndices) == "1,2,2,2" && !peer.CanRequest && !shown(widget),
                 "An unread mode list showed the termination card: " + string.Join(",", peer.DiscoveryIndices));
             var wait = System.Diagnostics.Stopwatch.StartNew();
-            while (!(shown(widget) && peer.CanRequest) && wait.ElapsedMilliseconds < 12000) { peer.SendHeartbeat(0); peer.Pump(50); }
+            Pump(peer, 5600, armed: true);
+            Require(peer.DiscoveryIndices.Count == 4, "The mode list was read again while the aircraft was armed");
+            while (!shown(widget) && wait.ElapsedMilliseconds < 24000) { Pump(peer, 50, armed: false); }
+            peer.WaitDiscovery(); Pump(peer, 100, armed: true);
             Require(shown(widget) && peer.CanRequest && string.Join(",", peer.DiscoveryIndices) == "1,2,2,2,1,2,3",
                 "Installed termination stayed hidden after a weak link: " + string.Join(",", peer.DiscoveryIndices));
         }
