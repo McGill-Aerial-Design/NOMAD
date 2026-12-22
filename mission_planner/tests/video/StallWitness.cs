@@ -13,7 +13,7 @@ using System.Windows.Forms;
 
 // Shows what stopped while the video cases ran. It changes no check. Each kind of gap has its own witness:
 //   machine  a second process of high priority: only the computer itself can stop it
-//   disk     the second process writes 4 kB through to the disk four times each second
+//   disk(C:) the second process writes 4 kB through to the disk four times each second; one kind for each drive
 //   program  a thread of highest priority in this process: a stop of the process or of all its .NET threads
 //   UI       the UI thread runs no message; its CPU time, wait reason and stack tell why
 // This file uses no type of the plugin, so that the second process stays small.
@@ -68,6 +68,7 @@ internal sealed class StallWitness
     private volatile bool _stopped;
     // The second process did not start or has ended: nobody measured the computer and the disk.
     private volatile bool _noMachine;
+    private readonly HashSet<string> _unknown = new HashSet<string>(); // Disks that refused the write.
 
     // Call it on the UI thread.
     internal StallWitness(SynchronizationContext context)
@@ -250,7 +251,8 @@ internal sealed class StallWitness
         string text = gap.Kind + " stopped " + gap.Ms.ToString("F0") + " ms";
         if (gap.Kind != "machine") { text += ", the machine " + Part("machine", gap); }
         // A thread that needs a page from a slow disk stops alone: the disk then shows a gap at the same time.
-        if (gap.Kind == "UI") { text += ", the program " + Part("program", gap) + ", the disk " + Part("disk", gap); }
+        if (gap.Kind == "UI") { text += ", the program " + Part("program", gap) +
+            string.Concat(Disks.Keys.Select(disk => ", the " + disk + " " + Part(disk, gap))); }
         if (gap.Kind == "UI" || gap.Kind == "program") { text += "; " + Load(gap.Before, gap.After); }
         if (gap.Kind == "UI") { text += "; UI thread ran " + ((gap.After.Ui - gap.Before.Ui) / 10000) + " ms"; }
         if (gap.Kind == "UI" || gap.Kind == "program") { text += "; disk use " + Uses(gap.Start, gap.End); }
@@ -270,7 +272,7 @@ internal sealed class StallWitness
     }
 
     // How long the gaps of this kind overlap a gap.
-    private string Part(string kind, Gap gap) => _noMachine && kind != "program" ? "unknown" :
+    private string Part(string kind, Gap gap) => (_noMachine && kind != "program") || _unknown.Contains(kind) ? "unknown" :
         ToMs(_gaps.Where(other => other.Kind == kind).Sum(other => Math.Max(0,
             Math.Min(gap.End, other.End) - Math.Max(gap.Start, other.Start)))).ToString("F0") + " ms of it";
 
@@ -295,8 +297,10 @@ internal sealed class StallWitness
             var ui = _gaps.Where(gap => gap.Kind == "UI" && gap.Aircraft && gap.Ms > LongUiMs)
                 .OrderByDescending(gap => gap.Ms).ToList();
             return "Stalls: " + (_noMachine ? "no machine witness; " : "") + string.Join("; ",
-                new[] { "machine", "disk", "program" }.Where(kind => !_noMachine || kind == "program").Select(kind =>
-                Count(kind + " over " + GapMs + " ms", _gaps.Where(gap => gap.Kind == kind)))) + "; " +
+                new[] { "machine" }.Concat(Disks.Keys).Concat(new[] { "program" })
+                .Where(kind => !_noMachine || kind == "program").Select(kind =>
+                _unknown.Contains(kind) ? kind + " unknown" :
+                    Count(kind + " over " + GapMs + " ms", _gaps.Where(gap => gap.Kind == kind)))) + "; " +
                 Count("UI with an aircraft over " + LongUiMs + " ms", ui) + "; " + Load(_first, _uiLast) +
                 "; lowest free memory " + Megabytes(_fewestPages) + " MB; disk use " + Uses(0, long.MaxValue) +
                 string.Concat(ui.Take(MostLines).Select(gap => Environment.NewLine + "  " + Case(gap) + ": " +
@@ -342,6 +346,7 @@ internal sealed class StallWitness
                 lock (_gate) { _uses.Add((long.Parse(parts[1]), long.Parse(parts[2]), use)); }
                 continue;
             }
+            if (parts[0] == "unknown") { lock (_gate) { _unknown.Add(parts[1]); } continue; }
             var gap = new Gap { Kind = parts[0], Start = long.Parse(parts[1]), End = long.Parse(parts[2]) };
             lock (_gate) { _gaps.Add(gap); }
         }
@@ -353,7 +358,16 @@ internal sealed class StallWitness
     {
         using (var self = Process.GetCurrentProcess()) { self.PriorityClass = ProcessPriorityClass.High; }
         Thread.CurrentThread.Priority = ThreadPriority.Highest;
-        new Thread(WatchDisk) { IsBackground = true }.Start();
+        foreach (var disk in Disks)
+        {
+            new Thread(() =>
+            {
+                try { WatchDisk(disk.Key, disk.Value); }
+                // One drive without a witness must not end the others.
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                { Console.WriteLine("unknown " + disk.Key + EndMark); }
+            }) { IsBackground = true }.Start();
+        }
         new Thread(WatchPrograms) { IsBackground = true }.Start();
         using (var program = Process.GetProcessById(int.Parse(programId)))
         {
@@ -409,9 +423,26 @@ internal sealed class StallWitness
         finally { Marshal.FreeHGlobal(data); }
     }
 
-    private static void WatchDisk()
+    // The system drive has the pages of Windows and WPF. The temporary files can be on a different drive, as on the
+    // GitHub machines. With one drive there is one entry. Both processes read the same folders.
+    private static readonly SortedDictionary<string, string> Disks = FindDisks();
+
+    private static SortedDictionary<string, string> FindDisks()
     {
-        string path = Path.Combine(Path.GetTempPath(), "NOMAD-stall-witness-" + Guid.NewGuid().ToString("N"));
+        var disks = new SortedDictionary<string, string>();
+        foreach (string folder in new[] { Path.GetTempPath(),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData) })
+        {
+            // Spaces separate the fields of a line between the processes.
+            string drive = Path.GetPathRoot(Path.GetFullPath(folder)).TrimEnd('\\').ToUpperInvariant().Replace(' ', '_');
+            disks["disk(" + drive + ")"] = folder;
+        }
+        return disks;
+    }
+
+    private static void WatchDisk(string kind, string folder)
+    {
+        string path = Path.Combine(folder, "NOMAD-stall-witness-" + Guid.NewGuid().ToString("N"));
         var block = new byte[4096];
         using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, block.Length,
             FileOptions.WriteThrough | FileOptions.DeleteOnClose))
@@ -421,7 +452,7 @@ internal sealed class StallWitness
                 Thread.Sleep(250);
                 long start = Stopwatch.GetTimestamp();
                 file.Position = 0; file.Write(block, 0, block.Length); file.Flush(true);
-                WriteGap("disk", start);
+                WriteGap(kind, start);
             }
         }
     }

@@ -266,6 +266,8 @@ internal static partial class VideoLifetimeTests
             Run("servo tracking streams fresh native positions without ACK stalls and resets after loss", ServoGimbalStreaming);
             Run("zoom selection, manual override and observation ownership", VisionSelectionAndObservation);
             Run("natural EOF retires selection and calibration validates", VisionEndAndCalibration);
+            // Last: it writes 243 MB to the system drive, and no real-time case may follow.
+            Run("native worker runs from a short 8.3 path", MediaWorkerShortPath);
             return Summarize();
         }
         catch (Exception ex)
