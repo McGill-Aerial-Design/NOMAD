@@ -18,6 +18,9 @@ internal static partial class VideoLifetimeTests
         var previousContext = SynchronizationContext.Current;
         bool autoInstall = WindowsFormsSynchronizationContext.AutoInstall;
         WindowsFormsSynchronizationContext uiContext = null;
+        var output = new QueuedOutput(Console.Out);
+        Console.SetOut(output);
+        AppDomain.CurrentDomain.UnhandledException += (sender, fault) => output.Flush();
         try
         {
             WindowsFormsSynchronizationContext.AutoInstall = false;
@@ -232,6 +235,7 @@ internal static partial class VideoLifetimeTests
             SynchronizationContext.SetSynchronizationContext(previousContext);
             uiContext?.Dispose();
             WindowsFormsSynchronizationContext.AutoInstall = autoInstall;
+            output.Flush();
         }
     }
 

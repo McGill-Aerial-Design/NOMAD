@@ -2,7 +2,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -13,6 +15,36 @@ using NOMAD.MissionPlanner;
 
 internal static partial class VideoLifetimeTests
 {
+    // Why gimbal tracking is or is not armed, for a failed check.
+    private static string ArmingState(EmbeddedVideoPlayer player, TrackingPeer peer)
+    {
+        var attitude = peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE);
+        return player.TrackingStatus + "; tracking=" + player.IsTracking + ", ready=" + player.RegionReady +
+            ", commands=" + player.SubmittedTrackingCommands + ", sample age=" + LatestSampleAge(player).ToString("F2") +
+            " s, attitude age=" + (attitude == null ? "none" :
+            (DateTime.UtcNow - attitude.rxtime).TotalSeconds.ToString("F2") + " s") + ", request in flight=" +
+            (GetField<int>(player, "_trackingInFlight") != 0) + ", events=" + string.Join("; ",
+            GetField<Queue<TrackingTransition>>(player, "_trackingEvents")
+                .Select(item => item.Transition + ":" + item.Reason));
+    }
+
+    // The first passes of a new window compile and lay out its controls, which takes over 0.5 s on a cold or slow
+    // computer. Tracking then refuses the video and telemetry of before, as it must. This shows frames until one frame
+    // and its layout take under half of that limit, so the case starts with a window that is ready.
+    private static void SettleWindow(TrackingPeer peer, EmbeddedVideoPlayer player, FakeVideoPipeline pipeline)
+    {
+        var limit = Stopwatch.StartNew();
+        long pass;
+        do
+        {
+            var clock = Stopwatch.StartNew();
+            PlayerVisionFrame(player, pipeline, Color.Blue); peer.Pump(20);
+            pass = clock.ElapsedMilliseconds;
+        }
+        while (pass >= 250 && limit.Elapsed < TimeSpan.FromSeconds(8));
+        Check(pass < 250, "The window did not settle: one frame and its layout took " + pass + " ms");
+    }
+
     private sealed class TrackingPeer : IDisposable
     {
         internal readonly NOMADConfig Config = new NOMADConfig { AircraftName = "Synthetic tracking peer" };
@@ -20,20 +52,22 @@ internal static partial class VideoLifetimeTests
         private readonly TcpListener _listener = new TcpListener(IPAddress.Loopback, 0);
         private readonly TcpClient _server;
         private readonly TcpSerial _serial = new TcpSerial { autoReconnect = false };
-        private readonly Thread _worker;
+        // _worker is the aircraft's receiver. _link is its transmitter and Mission Planner's packet reader: Mission
+        // Planner reads a link on its own thread too, so a slow UI step never makes the telemetry old.
+        private readonly Thread _worker, _link;
         private readonly MAVLink.MavlinkParse _encoder = new MAVLink.MavlinkParse();
         private readonly object _gate = new object();
         private readonly Func<MAVLinkInterface> _previousConnection;
         private volatile bool _stopping;
         // Where the worker is, for the diagnostic when it does not stop.
         private volatile string _workerState = "not started";
-        private Exception _failure;
+        private volatile Exception _failure;
         private int _mountTargets;
         private readonly List<(int Channel, int Pwm)> _servoTargets = new List<(int Channel, int Pwm)>();
         internal (int Channel, int Pwm)[] ServoTargets { get { lock (_gate) { return _servoTargets.ToArray(); } } }
         private readonly List<(int Message, int Microseconds)> _intervals = new List<(int, int)>();
         internal (int Message, int Microseconds)[] IntervalRequests { get { lock (_gate) { return _intervals.ToArray(); } } }
-        internal bool StreamAttitude = true;
+        internal volatile bool StreamAttitude = true;
         // Optional: sees each packet NOMAD sent, with the Stopwatch time the peer decoded it (on the peer thread).
         internal volatile Action<MAVLink.MAVLinkMessage, long> Observer;
         internal int ServoAckLimit = int.MaxValue, ServoAckDelayMs;
@@ -65,6 +99,8 @@ internal static partial class VideoLifetimeTests
             Connection.sysidcurrent = 201; Connection.compidcurrent = 42;
             _worker = new Thread(Respond) { IsBackground = true };
             _worker.Start();
+            _link = new Thread(Link) { IsBackground = true };
+            _link.Start();
             OutputController.CurrentConnection = () => Connection;
             OutputController.Initialize(Config);
             GimbalController.ApplyProfile(Config);
@@ -75,13 +111,16 @@ internal static partial class VideoLifetimeTests
 
         internal void Heartbeat(uint mode, bool armed = true)
         {
-            _heartbeat = (mode, armed); _heartbeatTicks = Stopwatch.GetTimestamp();
-            Send(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
+            lock (_gate)
             {
-                autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA, type = (byte)MAVLink.MAV_TYPE.QUADROTOR,
-                base_mode = (byte)(armed ? 129 : 1), custom_mode = mode, mavlink_version = 3,
-                system_status = (byte)MAVLink.MAV_STATE.ACTIVE,
-            });
+                _heartbeat = (mode, armed); _heartbeatTicks = Stopwatch.GetTimestamp();
+                Send(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
+                {
+                    autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA, type = (byte)MAVLink.MAV_TYPE.QUADROTOR,
+                    base_mode = (byte)(armed ? 129 : 1), custom_mode = mode, mavlink_version = 3,
+                    system_status = (byte)MAVLink.MAV_STATE.ACTIVE,
+                });
+            }
         }
 
         internal void Pump(int milliseconds, bool dispatchUi = true, bool precise = false)
@@ -89,26 +128,76 @@ internal static partial class VideoLifetimeTests
             var clock = Stopwatch.StartNew();
             while (clock.ElapsedMilliseconds < milliseconds)
             {
-                if (StreamAttitude && (Stopwatch.GetTimestamp() - _attitudeTicks) / (double)Stopwatch.Frequency > .1)
-                { Attitude(_heading); }
-                // A streaming autopilot also repeats its last heartbeat at 1 Hz.
-                if (StreamAttitude && _heartbeat.HasValue &&
-                    (Stopwatch.GetTimestamp() - _heartbeatTicks) / (double)Stopwatch.Frequency > 1)
-                { Heartbeat(_heartbeat.Value.Mode, _heartbeat.Value.Armed); }
-                if (!Connection.giveComport && _serial.BytesToRead > 0) { Connection.readPacket(); }
-                else if (precise) { Thread.Yield(); }
-                else { Thread.Sleep(1); }
+                if (precise) { Thread.Yield(); } else { Thread.Sleep(1); }
                 if (dispatchUi) { Application.DoEvents(); }
                 if (_failure != null) { throw new InvalidOperationException("Synthetic tracking peer failed", _failure); }
             }
         }
 
+        private void Link()
+        {
+            try
+            {
+                while (!_stopping)
+                {
+                    Stream();
+                    if (!Connection.giveComport && _serial.BytesToRead > 0) { Connection.readPacket(); }
+                    else { Thread.Sleep(1); }
+                }
+            }
+            catch (Exception error) { if (!_stopping) { _failure = error; } }
+        }
+
+        // The autopilot streams its attitude at 10 Hz and its heartbeat at 1 Hz. Under _gate, so an older heading or
+        // mode never follows a newer one.
+        private void Stream()
+        {
+            lock (_gate)
+            {
+                long now = Stopwatch.GetTimestamp();
+                if (!StreamAttitude) { return; }
+                if ((now - _attitudeTicks) / (double)Stopwatch.Frequency > .1) { Attitude(_heading); }
+                if (_heartbeat.HasValue && (now - _heartbeatTicks) / (double)Stopwatch.Frequency > 1)
+                { Heartbeat(_heartbeat.Value.Mode, _heartbeat.Value.Armed); }
+            }
+        }
+
         internal void Attitude(float radians, byte system = 201, uint boot = 1)
         {
-            if (system == 201) { _heading = radians; _attitudeTicks = Stopwatch.GetTimestamp(); }
-            Send(MAVLink.MAVLINK_MSG_ID.ATTITUDE,
-                new MAVLink.mavlink_attitude_t { time_boot_ms = boot, yaw = radians }, system);
+            lock (_gate)
+            {
+                if (system == 201) { _heading = radians; _attitudeTicks = Stopwatch.GetTimestamp(); }
+                Send(MAVLink.MAVLINK_MSG_ID.ATTITUDE,
+                    new MAVLink.mavlink_attitude_t { time_boot_ms = boot, yaw = radians }, system);
+            }
         }
+
+        // Waits until Mission Planner holds a heartbeat and an attitude sent now, with the current mode and heading. It
+        // runs no UI work, so the video on screen does not get old meanwhile.
+        internal void Refresh()
+        {
+            var heartbeat = Latest(MAVLink.MAVLINK_MSG_ID.HEARTBEAT);
+            var attitude = Latest(MAVLink.MAVLINK_MSG_ID.ATTITUDE);
+            Heartbeat(_heartbeat.Value.Mode, _heartbeat.Value.Armed); Attitude(_heading);
+            Until(() => !ReferenceEquals(Latest(MAVLink.MAVLINK_MSG_ID.HEARTBEAT), heartbeat) &&
+                !ReferenceEquals(Latest(MAVLink.MAVLINK_MSG_ID.ATTITUDE), attitude) &&
+                Latest(MAVLink.MAVLINK_MSG_ID.ATTITUDE).ToStructure<MAVLink.mavlink_attitude_t>().yaw == _heading,
+                () => "a new heartbeat and attitude in Mission Planner", dispatchUi: false);
+        }
+
+        // A frame uses the newest pose that Mission Planner holds when the frame arrives. This waits until it holds
+        // this position and new telemetry, then 20 ms (over one step of the packet clock), so that the next frame is
+        // later than the position.
+        internal void Position(double latitude, double longitude, double altitude, double homeAltitude)
+        {
+            var position = Latest(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT);
+            MotionPosition(latitude, longitude, altitude, homeAltitude);
+            Until(() => !ReferenceEquals(Latest(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT), position),
+                () => "a new position in Mission Planner", dispatchUi: false);
+            Refresh(); Pump(20, dispatchUi: false);
+        }
+
+        internal MAVLink.MAVLinkMessage Latest(MAVLink.MAVLINK_MSG_ID id) => Connection.MAV.getPacketLast((uint)id);
 
         internal void MotionPosition(double latitude, double longitude, double altitude, double homeAltitude,
             byte fix = 3, uint boot = 1, bool sendHome = true)
@@ -130,11 +219,13 @@ internal static partial class VideoLifetimeTests
                         (float)(Math.Cos(yaw) * Math.Sin(pitch)), (float)(Math.Sin(yaw) * Math.Cos(pitch)) } }, system);
         }
 
-        internal void Until(Func<bool> condition, string diagnostic)
+        internal void Until(Func<bool> condition, string diagnostic) => Until(condition, () => diagnostic);
+
+        internal void Until(Func<bool> condition, Func<string> diagnostic, bool dispatchUi = true)
         {
             var clock = Stopwatch.StartNew();
-            while (!condition() && clock.ElapsedMilliseconds < 8000) { Pump(5); }
-            Check(condition(), "Timed out: " + diagnostic);
+            while (!condition() && clock.ElapsedMilliseconds < 8000) { Pump(5, dispatchUi); }
+            Check(condition(), "Timed out: " + diagnostic());
         }
 
         private void Respond()
@@ -207,6 +298,7 @@ internal static partial class VideoLifetimeTests
         {
             _stopping = true;
             Observer = null;
+            Check(_link.Join(2000), "Synthetic tracking link failed to stop in 2 s: " + _link.ThreadState);
             _server.Close();
             Connection.Close();
             // The worker checks _stopping at least every 20 ms; 2 s leaves room for a loaded host.

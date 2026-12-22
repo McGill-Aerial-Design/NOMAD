@@ -99,10 +99,10 @@ internal static partial class VideoLifetimeTests
             {
                 form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
                 Wait(pipeline.ReadEntered, "streaming servo source");
-                PlayerVisionFrame(player, pipeline, Color.Blue);
+                SettleWindow(peer, player, pipeline);
                 Check(player.SelectRegion(new RectangleF(60, 10, 20, 20)), "Streaming servo selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
-                Check(player.StartTracking(), "Streaming servo refused tracking");
+                Check(player.StartTracking(), "Streaming servo refused tracking: " + ArmingState(player, peer));
                 peer.Pump(40); PlayerVisionFrame(player, pipeline, Color.Blue);
                 peer.Until(() => player.SubmittedTrackingCommands > 0, "initial acknowledged servo pose");
                 peer.Pump(34, precise: true);
@@ -188,14 +188,6 @@ internal static partial class VideoLifetimeTests
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(60, 10, 20, 20)), "Servo camera selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
-                var previousHeartbeat = peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT);
-                var previousAttitude = peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE);
-                peer.Heartbeat(4); peer.Attitude(0);
-                peer.Until(() => !ReferenceEquals(previousHeartbeat,
-                    peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT)) &&
-                    !ReferenceEquals(previousAttitude,
-                    peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE)),
-                    "fresh selected heartbeat and attitude before servo tracking");
                 Check(player.StartTracking(), "Calibrated servo gimbal refused tracking: " + player.TrackingStatus);
                 Thread.Sleep(60); PlayerVisionFrame(player, pipeline, Color.Blue);
                 peer.Until(() => peer.ServoTargets.Length >= 2, "pitch/yaw tracking servo commands");

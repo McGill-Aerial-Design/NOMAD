@@ -23,7 +23,7 @@ internal static partial class VideoLifetimeTests
             {
                 form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
                 Wait(pipeline.ReadEntered, "independent sample source");
-                PlayerVisionFrame(player, pipeline, Color.Blue);
+                SettleWindow(peer, player, pipeline);
                 Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Independent sample selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 var selected = player.DisplayedVideoFrame;

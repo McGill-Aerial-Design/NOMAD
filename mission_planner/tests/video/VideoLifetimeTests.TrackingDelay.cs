@@ -23,10 +23,10 @@ internal static partial class VideoLifetimeTests
                 peer.Config, createTracker: (token, selected) => tracker = new FakeVisualTracker()))
             {
                 form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream(); Wait(pipeline.ReadEntered, "delay video");
-                PlayerVisionFrame(player, pipeline, Color.Blue);
+                SettleWindow(peer, player, pipeline);
                 Check(player.SelectRegion(new RectangleF(65, 30, 20, 20)), "Delay selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
-                Check(player.StartTracking(), "Delay tracking did not start");
+                Check(player.StartTracking(), "Delay tracking did not start: " + ArmingState(player, peer));
                 tracker.Entered.Reset(); tracker.HoldUpdates = true;
                 pipeline.Frames.Add(SolidVideoImage(Color.Blue));
                 Wait(tracker.Entered, "held tracking update");
