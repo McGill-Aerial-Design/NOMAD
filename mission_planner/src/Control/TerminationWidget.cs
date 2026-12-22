@@ -10,7 +10,8 @@ using System.Windows.Forms;
 
 namespace NOMAD.MissionPlanner
 {
-    // A Dashboard card. Its owner disposes it: WinForms does not dispose WPF children.
+    // A Dashboard card, shown only for an aircraft that has the termination firmware.
+    // Its owner disposes it: WinForms does not dispose WPF children.
     internal sealed class TerminationWidget : System.Windows.Controls.Border, IDisposable
     {
         private readonly TerminationController _controller;
@@ -180,6 +181,8 @@ namespace NOMAD.MissionPlanner
         internal void RefreshStatus()
         {
             if (IsDisposed) { return; }
+            Visibility = _controller?.Installed == true ? System.Windows.Visibility.Visible
+                : System.Windows.Visibility.Collapsed;
             _check.IsEnabled = !_busy && _controller != null && !_shutdown.IsCancellationRequested;
             string detail = _error ?? _controller?.Status ?? "Termination unavailable.";
             string summary = "Unavailable · check support";
