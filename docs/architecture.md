@@ -34,6 +34,7 @@ unless shown otherwise.
 | Aircraft configuration | `Config/NOMADProfiles.cs`, `NOMADConfig`, `NOMADStorage`: validated drafts, selected profile, atomic persistence and host data paths |
 | Native dispatch | `Control/OutputController.cs` and `.Payload.cs`: connection identity, generations, write eligibility and native host helpers |
 | Custom controls | `GimbalController`, `PayloadController`, `TerminationController`; `Input/` owns HID sampling and bindings |
+| Controls | `Control/ControlMapping*`: team mapping, comparison, confirmed correction and readback; `TransmitterTest` and `Input/GroundInputTest`: preflight test |
 | Fence setup | `Geofence/`: polygon validation, native editor drafts and `FenceParameters` read/write/readback |
 | Telemetry and alerts | `Telemetry/BatteryHealth.cs`, `AltitudeUnits`, `Notifications/NotificationService` and `AudioAlerts` |
 | Video | `Media/VideoSession` owns bounded analysis/display lanes; `MediaWorkerHost` owns the child; `SharedVideoCapture` shares each source; views own presentation |

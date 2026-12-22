@@ -11,6 +11,13 @@ namespace NOMAD.MissionPlanner
         {
             internal NativeRequestBusyException() : base("Mission Planner is busy with a native request.") { }
         }
+        internal sealed class ParameterNotSentException : InvalidOperationException
+        {
+            internal readonly bool Busy;
+            internal ParameterNotSentException(bool busy) : base(busy ?
+                "Mission Planner is busy with a different request. No parameter was sent."
+                : "The aircraft, its armed state or the input changed. No parameter was sent.") { Busy = busy; }
+        }
         internal sealed class NativeTarget
         {
             internal MAVLinkInterface Connection;
@@ -94,9 +101,9 @@ namespace NOMAD.MissionPlanner
             {
                 lock (Gate)
                 {
-                    if (!IsCurrent || current?.Invoke() != true || _payloadBusy || Connection.giveComport ||
-                        float.IsNaN(value) || float.IsInfinity(value))
-                    { throw new InvalidOperationException("Aircraft, safety state or input changed; no parameter was sent."); }
+                    if (!IsCurrent || current?.Invoke() != true || float.IsNaN(value) || float.IsInfinity(value))
+                    { throw new ParameterNotSentException(false); }
+                    if (_payloadBusy || Connection.giveComport) { throw new ParameterNotSentException(true); }
                     _payloadBusy = true;
                 }
                 try
@@ -105,8 +112,8 @@ namespace NOMAD.MissionPlanner
                     {
                         lock (Gate)
                         {
-                            if (!IsCurrent || current?.Invoke() != true || Connection.giveComport)
-                            { throw new InvalidOperationException("Aircraft, safety state or input changed; no parameter was sent."); }
+                            if (!IsCurrent || current?.Invoke() != true) { throw new ParameterNotSentException(false); }
+                            if (Connection.giveComport) { throw new ParameterNotSentException(true); }
                         }
                         return await Connection.setParamAsync(System, Component, name, value, true).ConfigureAwait(false);
                     }).ConfigureAwait(false);

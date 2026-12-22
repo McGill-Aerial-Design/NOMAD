@@ -10,7 +10,7 @@ New-Item -ItemType Directory -Path $output -Force | Out-Null
 $plugin = Join-Path $root 'mission_planner/src/bin/Release/NOMADPlugin.dll'
 $references = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', "/r:$plugin")
 foreach ($name in @('MissionPlanner.exe', 'MissionPlanner.ArduPilot.dll', 'MissionPlanner.Comms.dll',
-    'MissionPlanner.Controls.dll', 'MissionPlanner.Utilities.dll', 'MAVLink.dll', 'Interfaces.dll',
+    'MissionPlanner.Controls.dll', 'MissionPlanner.Utilities.dll', 'MAVLink.dll', 'Interfaces.dll', 'Newtonsoft.Json.dll',
     'GMap.NET.Core.dll', 'GMap.NET.Drawing.dll', 'GMap.NET.WindowsForms.dll')) {
     $references += '/r:' + (Join-Path $hostRoot $name)
 }
@@ -19,10 +19,12 @@ $exe = Join-Path $output 'NativeFenceParametersTests.exe'
 $references += Get-WpfTestReferences
 & $compiler /nologo /target:exe /langversion:latest "/out:$exe" `
     ("/win32manifest:" + (Join-Path $root 'mission_planner/tests/ui/host.manifest')) @references `
-    (Join-Path $root 'mission_planner/tests/geometry/NativeFenceParametersTests.cs')
+    (Join-Path $root 'mission_planner/tests/geometry/NativeFenceParametersTests.cs') `
+    (Join-Path $root 'mission_planner/tests/geometry/ControlMappingTests.cs') `
+    (Join-Path $root 'mission_planner/tests/ui/ControlRender.cs')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item -LiteralPath $plugin -Destination $output -Force
 $attempt = Join-Path $output ('attempt-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Path $attempt | Out-Null
-& $exe $hostRoot $attempt
+& $exe $hostRoot $attempt (Join-Path $root 'docs/control-mapping.md')
 exit $LASTEXITCODE

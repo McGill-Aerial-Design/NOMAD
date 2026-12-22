@@ -32,6 +32,8 @@ namespace NOMAD.MissionPlanner
             _btnDashboard = SidebarButton("Dashboard", () => ShowView("Dashboard"));
             navigation.Children.Add(_btnDashboard);
             navigation.Children.Add(WpfUi.Section("SETUP"));
+            _btnControls = SidebarButton("Controls", () => ShowView("Controls"));
+            navigation.Children.Add(_btnControls);
             _btnBoundaries = SidebarButton("Fence setup", () => ShowView("Boundaries"));
             navigation.Children.Add(_btnBoundaries);
             navigation.Children.Add(WpfUi.Section("TOOLS"));
