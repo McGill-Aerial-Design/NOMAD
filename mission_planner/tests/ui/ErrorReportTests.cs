@@ -62,7 +62,11 @@ internal static partial class PluginUiTests
         Case("wrapped cause", WrappedCause);
         Case("error text", ErrorText);
         Case("panel alerts", PanelAlerts);
+        Case("rethrown causes", RethrownCauses);
+        Case("wrapper place", WrapperPlace);
+        Case("old causes", OldCauses);
         Case("log outage", LogOutage);
+        Case("two log outages", TwoLogOutages);
         Case("console failure", ConsoleFailure);
         Check(failures.Count == 0, "Error reports: " + string.Join(Environment.NewLine, failures));
     }
@@ -206,6 +210,65 @@ internal static partial class PluginUiTests
             "Two throws of one method gave " + shown + " notifications and " + Entries() + " log entries, not 2.");
     }
 
+    // A rethrow gives each error of a method one place, so only the text separates the causes.
+    private static void RethrownCauses(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        var titles = new List<string>();
+        service.NotificationAdded += (sender, args) => { lock (titles) { titles.Add(args.Notification.Title); } };
+        // The constructor catches a failed connection, closes its sockets and throws again.
+        foreach (var host in new[] { System.Net.IPAddress.Any, System.Net.IPAddress.Any, System.Net.IPAddress.Loopback })
+        {
+            UiAsync.RunSync(owner, () => new NOMAD.Simulation.RtpBridge(host, 1, 1).Dispose(), "Relay");
+        }
+        var team = new[] { "Address 1 is public", "Address 2 is public", "No sign-in" };
+        foreach (string text in team)
+        {
+            var repository = new TeamRepository("fixture", log + ".team", false, false, async token =>
+            { await Task.Yield(); throw new IOException(text); });
+            var test = Guard.TryAsync("Team test", () => repository.TestAsync(CancellationToken.None), Guard.Notify);
+            Pump(() => test.IsCompleted);
+        }
+        Check(titles.Count(title => title.StartsWith("Relay")) == 2 && titles.Count(title => title.StartsWith("Team test")) == 2,
+            "Two causes after a rethrow, one of them two times, gave: " + string.Join(", ", titles));
+    }
+
+    // The base exception has no stack here, so the wrapper must give the place.
+    private static void WrapperPlace(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        using var source = new NotificationService();
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        source.NotificationAdded += (sender, args) => throw new InvalidOperationException("Outer", new IOException("Same"));
+        source.NotificationsCleared += (sender, args) => throw new InvalidOperationException("Outer", new IOException("Same"));
+        void Fail(Action work) => UiAsync.RunSync(owner, work, "Wrapped work");
+        Fail(source.ClearAll);
+        Fail(source.ClearAll);
+        Fail(() => source.AddNotification(NotificationSeverity.Info, NotificationCategory.System, "Row", "Fixture"));
+        Check(shown == 2, "One cause from two NOMAD methods gave " + shown + " notifications, not 2.");
+    }
+
+    // The key has the text of the error, so old texts must leave the memory.
+    private static void OldCauses(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        void Fail(string text) => UiAsync.RunSync(owner, () => throw new IOException(text), "Many texts");
+        for (int i = 1; i <= 40; i++) { Fail(new string('a', i)); }
+        Fail("a"); // A hidden repeat stays, because the next report counts it.
+        var limit = HiddenField(service, "_failures");
+        AgeReports(limit, 31);
+        Fail("New");
+        int kept = ((System.Collections.IDictionary)HiddenField(limit, "_reports")).Count;
+        Check(kept == 2, kept + " causes stayed in the memory, not 2.");
+        Fail("a");
+        Check(service.Notifications[0].Title == "Many texts failed (3 times)", "The count lost a hidden repeat: " +
+            service.Notifications[0].Title);
+    }
+
     private static void WrappedCause(NotificationService service, string log)
     {
         UiAsync.Run(null, () => Task.FromException(new AggregateException(new IOException("Port is closed"))), "Wrapped command");
@@ -258,6 +321,8 @@ internal static partial class PluginUiTests
         int Notices() => service.Notifications.Count(item => item.Title == "NOMAD cannot write its log");
         var logType = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true);
         var console = Console.Out; var output = new StringWriter();
+        int told = 0;
+        service.NotificationAdded += (sender, args) => Interlocked.Increment(ref told);
         int Printed() => output.ToString().Split('\n').Count(line => line.Contains("waiting line"));
         logType.GetField("_logPath", HiddenStatic).SetValue(null, lost);
         Console.SetOut(output);
@@ -271,14 +336,58 @@ internal static partial class PluginUiTests
             logType.GetMethod("FlushAtEnd", HiddenStatic).Invoke(null, null);
             Check(clock.ElapsedMilliseconds < 1000, "The exit waited for a log that cannot be written.");
             Thread.Sleep(2500);
-            Check(Notices() == 1, "One outage of the log gave " + Notices() + " notifications.");
+            Check(told == 1, "One outage of the log gave " + told + " notifications.");
             File.Delete(folder);
+            logType.GetMethod("FlushAtEnd", HiddenStatic).Invoke(null, null);
+            Check(File.Exists(lost) && File.ReadAllText(lost).Contains("waiting line"),
+                "The exit lost the queue, but the log can be written again.");
             Check(ReadLog(lost).Contains("waiting line") && Printed() == 1, "The log lost its line, or the console got it again.");
             Directory.Delete(folder, true);
             Log.Info("after the folder");
             Check(ReadLog(lost).Contains("after the folder"), "A deleted folder stopped the log.");
         }
         finally { Console.SetOut(console); }
+    }
+
+    // Each outage has its notification, and that is a failure: it closes no flight alert and takes no row from one.
+    private static void TwoLogOutages(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        string folder = log + ".folder";
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        int told = 0;
+        service.NotificationAdded += (sender, args) =>
+        { if (args.Notification.Title == "NOMAD cannot write its log") { Interlocked.Increment(ref told); } };
+        typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true).GetField("_logPath", HiddenStatic)
+            .SetValue(null, Path.Combine(folder, "nomad.log"));
+        void Outage(int number)
+        {
+            File.WriteAllText(folder, "");
+            Log.Info("outage " + number);
+            Pump(() => told == number, 10000);
+            if (number == 1) { Pump(() => open.Count == 5); }
+            File.Delete(folder);
+        }
+        NotificationToast.Attach(service, owner);
+        try
+        {
+            foreach (string alert in new[] { "Battery critical", "GPS lost", "EKF variance", "Link lost" })
+            { service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, alert, "Land now"); }
+            for (int i = 0; i < 96; i++)
+            { service.AddNotification(NotificationSeverity.Info, NotificationCategory.System, "Row " + i, "Fixture"); }
+            var battery = open[0];
+            Outage(1);
+            bool toast = open.Contains(battery) && open.Count == 5;
+            bool row = service.Notifications.Any(item => item.Title == "Battery critical");
+            Check(Log.Flush(30000), "The log did not finish after the first outage.");
+            Directory.Delete(folder, true);
+            Outage(2);
+            Check(told == 2 && toast && row, "Two outages gave " + told + " notifications; the battery warning kept its toast: " +
+                toast + ", and its row: " + row);
+        }
+        finally { NotificationToast.Detach(); if (File.Exists(folder)) { File.Delete(folder); } }
     }
 
     private sealed class BrokenConsole : StringWriter
@@ -299,6 +408,7 @@ internal static partial class PluginUiTests
                 .SetValue(null, false);
         }
     }
+
     private static void ClosedWindow(NotificationService service, string log)
     {
         using var closed = new Control();
@@ -314,7 +424,7 @@ internal static partial class PluginUiTests
     private static void RepeatedClick(NotificationService service, string log)
     {
         var click = new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent);
-        Exception cause = new IOException("Port is closed");
+        Exception cause = new IOException("Port 5761 is closed");
         int shown = 0;
         service.NotificationAdded += (sender, args) => shown++;
         var button = WpfUi.Action("Send", () => Task.FromException(cause));

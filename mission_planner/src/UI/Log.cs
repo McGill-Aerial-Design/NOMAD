@@ -34,9 +34,10 @@ namespace NOMAD.MissionPlanner
         private static readonly object _fileLock = new object();
         private static string _logPath;
         private static bool _fileFailed;
-        // The file refused a line for LostTries seconds. It needs the operator, and the exit does not wait for it.
-        private static volatile bool _fileLost;
-        private const int LostTries = 5;
+        // Refused tries in a row, with _waiting locked. After ToldTries, about 5 s, the operator must know it.
+        private static int _refused;
+        private const int ToldTries = 5;
+        private static readonly AutoResetEvent _tryNow = new AutoResetEvent(false);
         private static bool _consoleFailed;
         private const long MaxLogBytes = 5 * 1024 * 1024;
         // Lines that wait while the disk is blocked; more than this drops the oldest.
@@ -77,10 +78,20 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        private static void FlushAtEnd() { if (!_fileLost) { Flush(2000); } }
+        // A file that refuses its lines gets one more try now. If it refuses again, the exit does not wait longer.
+        private static void FlushAtEnd()
+        {
+            lock (_waiting)
+            {
+                _tryNow.Set();
+                WaitForWriter(2000, _refused > 0 ? _refused : int.MaxValue);
+            }
+        }
 
         // Waits until the lines of before are written; false when that takes longer than the limit.
-        internal static bool Flush(int milliseconds)
+        internal static bool Flush(int milliseconds) => WaitForWriter(milliseconds, int.MaxValue);
+
+        private static bool WaitForWriter(int milliseconds, int maxRefused)
         {
             var clock = Stopwatch.StartNew();
             lock (_waiting)
@@ -88,7 +99,7 @@ namespace NOMAD.MissionPlanner
                 while (_waiting.Count > 0 || _writing)
                 {
                     int left = milliseconds - (int)clock.ElapsedMilliseconds;
-                    if (left <= 0 || !Monitor.Wait(_waiting, left)) { return false; }
+                    if (_refused > maxRefused || left <= 0 || !Monitor.Wait(_waiting, left)) { return false; }
                 }
                 return true;
             }
@@ -122,29 +133,26 @@ namespace NOMAD.MissionPlanner
             catch (Exception failure) { return $"{error.GetType()} (its text failed: {failure.GetType()})"; }
         }
 
-        // A different program can hold the file for a short time, so the line waits. After LostTries, the operator gets one
+        // A different program can hold the file for a short time, so the line waits. After ToldTries, the operator gets one
         // notification; the next one comes only after the file took a line and failed again.
         private static void WriteUntilDone(string text)
         {
             bool told = false;
-            for (int tries = 1; WriteFile(text) is Exception error; tries++)
+            while (WriteFile(text) is Exception error)
             {
-                _fileFailed = true;
-                _fileLost = tries >= LostTries;
-                // An error here only adds a line to the queue.
-                if (_fileLost && !told) { Guard.Try("Log notification", () => told = TellOperator(error), Guard.LogOnly); }
-                Thread.Sleep(1000);
+                int refused;
+                lock (_waiting) { _fileFailed = true; refused = ++_refused; Monitor.PulseAll(_waiting); }
+                // Shared is null before the plugin has its notifications.
+                if (!told && refused >= ToldTries && NotificationService.Shared is NotificationService service)
+                {
+                    told = true;
+                    // An error here only adds a line to the queue.
+                    Guard.Try("Log notification", () => service.ShowFailure("Log", "NOMAD cannot write its log",
+                        $"{_logPath}: {error.Message}"), Guard.LogOnly);
+                }
+                _tryNow.WaitOne(1000);
             }
-            _fileFailed = _fileLost = false;
-        }
-
-        // False before the plugin has its notifications.
-        private static bool TellOperator(Exception error)
-        {
-            var service = NotificationService.Shared;
-            service?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System, "NOMAD cannot write its log",
-                $"{_logPath}: {error.Message}");
-            return service != null;
+            lock (_waiting) { _fileFailed = false; _refused = 0; }
         }
 
         private static void WriteConsole(string message)

@@ -12,12 +12,17 @@ namespace NOMAD.MissionPlanner
         // because the text of an AggregateException does not name the cause.
         internal void AddFailure(string work, Exception error, int repeatSeconds)
         {
-            if (!_failures.Allow(work, error, repeatSeconds, out int count)) { return; }
+            if (_failures.Allow(work, error, repeatSeconds, out int count))
+            { ShowFailure(work, work + " failed" + FailureLimit.Times(count), error.GetBaseException().Message); }
+        }
+
+        // Has no limit of its own: the caller decides when to show the failure again.
+        internal void ShowFailure(string work, string title, string message)
+        {
             var notification = new Notification
             {
                 Severity = NotificationSeverity.Warning, Category = NotificationCategory.System,
-                Title = work + " failed" + FailureLimit.Times(count), Message = error.GetBaseException().Message,
-                FailedWork = work,
+                Title = title, Message = message, FailedWork = work,
             };
             lock (_lock)
             {

@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace NOMAD.MissionPlanner
 {
@@ -24,32 +25,42 @@ namespace NOMAD.MissionPlanner
         // failures, with the hidden ones.
         internal bool Allow(string work, Exception error, int repeatSeconds, out int count)
         {
-            string key = work + "\n" + Cause(error.GetBaseException());
+            string key = work + "\n" + Cause(error);
             long now = Stopwatch.GetTimestamp();
             lock (_reports)
             {
+                bool Within(Report item, int seconds) => now - item.ShownTicks < seconds * Stopwatch.Frequency;
+                // An old report without hidden repeats is complete: the next failure is a different event. This also
+                // limits the number of texts in the memory.
+                foreach (string old in _reports.Where(item => item.Value.Count == item.Value.ShownCount &&
+                    !Within(item.Value, WindowSeconds)).Select(item => item.Key).ToList()) { _reports.Remove(old); }
                 if (!_reports.TryGetValue(key, out var report)) { _reports[key] = report = new Report(); }
-                bool Within(int seconds) => report.ShownCount > 0 && now - report.ShownTicks < seconds * Stopwatch.Frequency;
-                // An old failure without repeats is a different event.
-                if (report.Count == report.ShownCount && !Within(WindowSeconds)) { report.Count = 0; }
                 count = ++report.Count;
-                if (Within(repeatSeconds)) { return false; }
+                if (count > 1 && Within(report, repeatSeconds)) { return false; }
                 report.ShownTicks = now;
                 report.ShownCount = count;
                 return true;
             }
         }
 
-        // The type, the code, and the deepest NOMAD method with its IL offset, which separates two throws of one method.
-        // Not the text, which can contain a number that changes. No file information, so this does not use the disk.
+        // The type, the code, the text without digits, and the deepest NOMAD method with its IL offset. The text separates
+        // two throws after a "throw;", which gives them one offset. A digit can change each time, so it does not count.
         private static string Cause(Exception error)
         {
-            var frame = new StackTrace(error, false).GetFrames()?
-                .FirstOrDefault(item => item.GetMethod()?.DeclaringType?.Assembly == typeof(FailureLimit).Assembly);
+            var cause = error.GetBaseException();
+            // An error from a task or a library can have no NOMAD method. Then the nearest wrapper that has one gives it.
+            StackFrame frame = null;
+            for (var item = error; item != null; item = item == cause ? null : item.InnerException)
+            { frame = NomadFrame(item) ?? frame; }
             var method = frame?.GetMethod();
-            return error.GetType().FullName + " " + error.HResult + " " + method?.DeclaringType.FullName + "." + method?.Name +
-                " " + frame?.GetILOffset();
+            string text = Regex.Replace(cause.Message ?? "", @"\d", "");
+            return cause.GetType().FullName + " " + cause.HResult + " " + text + " " +
+                method?.DeclaringType.FullName + "." + method?.Name + " " + frame?.GetILOffset();
         }
+
+        // Without file information, so this does not use the disk.
+        private static StackFrame NomadFrame(Exception error) => new StackTrace(error, false).GetFrames()?
+            .FirstOrDefault(item => item.GetMethod()?.DeclaringType?.Assembly == typeof(FailureLimit).Assembly);
 
         internal static string Times(int count) => count == 1 ? "" : " (" + count + " times)";
     }

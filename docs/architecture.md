@@ -162,12 +162,13 @@ own menu, HUD and fence map remain native host controls. This UI targets Windows
 Views refreshed by the main screen implement
 `IUpdatableView`. Use `UiAsync` to observe event-handler errors and marshal synchronous
 updates to an existing UI handle. `UiAsync` and the `WpfUi.Action` buttons use `Guard`. For a failure, `Guard` runs
-the report that the caller gives and then writes the full error to the log. A cause is the exception type, its `HResult`
-and the place in the deepest NOMAD method of the stack, all from the base exception. The text of the error is not a part
-of the cause.
+the report that the caller gives and then writes the full error to the log. A cause is the exception type, its `HResult`,
+its text without digits, and the place in the deepest NOMAD method of the stack. All come from the base exception. If that
+has no NOMAD method, the nearest wrapper that has one gives the place.
 The log and the notifications show a new cause at once. The log shows the same cause again after 30 s, with a count.
 Use `Guard.NotifyClick` for a click: the same cause shows again after 1 s. Use `Guard.Notify` for a timer or an update: the
-same cause shows again after 30 s. One failed action has one toast and one row, with the newest text. The notification list
+same cause shows again after 30 s. If a failure stops, the log and the notifications do not show the number of its last
+hidden repeats. One failed action has one toast and one row, with the newest text. The notification list
 shows alerts before failed actions. The cooldown of the flight alerts is separate.
 A cancellation that arrives at `Guard` is a failure, because a timeout can arrive as a cancellation. If the owner cancels
 its own work, the owner catches the cancellation with a `when` on its own token.
