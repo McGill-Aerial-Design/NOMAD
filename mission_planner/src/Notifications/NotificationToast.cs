@@ -91,7 +91,8 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        private static void ShowToast(Notification n)
+        /// <summary>UI thread. Shows one toast at once, without the 30 s limit of the service.</summary>
+        internal static void ShowToast(Notification n)
         {
             if (_mainForm == null || _mainForm.IsDisposed) return;
 

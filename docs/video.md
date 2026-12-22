@@ -794,7 +794,8 @@ At the start, NOMAD stops the points and then waits 2.5 s after the last point b
 It sends nothing in this time: no zero-velocity setpoint either. The status and the badge show
 "waiting N s for ArduPilot to clear NOMAD's points". This occurs at each start, also right after a stop.
 A stop in this time ends the command with its one zero-velocity setpoint, as any stop does.
-When the command stops for any reason, NOMAD sends the remembered points on the next video frame.
+When the command stops for any reason, NOMAD first sends the [stop hold](#end-of-a-nomad-command).
+Then it sends the remembered points on the next video frame.
 ArduPilot avoidance then brakes for whatever follows: LOITER, a pilot mode or a Mission Planner command.
 NOMAD does not send "clear" data. ArduPilot gets true points or no points.
 
@@ -846,6 +847,26 @@ NOMAD's stop hold, before NOMAD commands motion.
 NOMAD sends again after a pilot mode change only when Mission Planner gets the next heartbeat, often 1 s later.
 With `PRX1_TYPE` 2, the aircraft cannot arm without NOMAD's data. NOMAD sends it while it does not command, so
 arming is as before: turn on **Depth** before you arm.
+
+#### End of a NOMAD command
+
+When fly follow or fly to here ends, NOMAD sends no more velocities and writes one zero-velocity setpoint (the hold).
+It does this only while the aircraft is still an armed ArduCopter in GUIDED with a fresh heartbeat.
+The operator stop, a lost target, a video end, a fault, **Save** in Settings and the exit of Mission Planner all do this.
+
+- **Exit:** Mission Planner closes the link after NOMAD exits. NOMAD waits up to 500 ms for the hold.
+- **Another aircraft or link:** the hold goes to the aircraft that NOMAD commanded, if its own link is still open.
+- **Pilot mode change or disarm:** NOMAD sends nothing.
+- **Disconnect or lost link:** a hold is not possible. The aircraft stops after `GUID_TIMEOUT`.
+
+The status shows the result:
+
+| Status | Meaning |
+|---|---|
+| "sending a zero-velocity setpoint" | The hold waits for the link |
+| "zero-velocity setpoint sent" | The hold was written to the link. There is no acknowledgement from the aircraft |
+| "no command sent" | The aircraft was not NOMAD's to command |
+| "no hold sent", the cause and the `GUID_TIMEOUT` value | The link was closed or the write failed |
 
 Distance that the aircraft flew after NOMAD stopped sending setpoints, straight and level (SITL, measured):
 
@@ -1026,11 +1047,14 @@ See [How depth becomes obstacle distance](#how-depth-becomes-obstacle-distance).
 | The tracked position jumps farther than a 15 m/s target can move, plus 3 m or 20% of the range | NOMAD ignores that sample: the target is not measured. The status bar shows "target position jumped". The rows above and the 3 s stop apply. The first position after **Fly follow** starts is always used |
 | No obstacle scan for 1 s (Depth off, no level ground or no pose) | Zero-velocity hold; stops after 3 s without a target measurement |
 | The obstacle memory has no scan for this HOME and link (new HOME, reboot, new link or **Clear**) | Zero-velocity hold until the next scan. The planner and the stop rule need that scan |
-| No measured target for 3 s (4 s when following a prediction) | Fly follow stops. It sends one zero-velocity hold if the aircraft is still armed in GUIDED on the same link |
-| **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED on the same link. The status shows "zero-velocity setpoint sent" or "no command sent" |
+| No measured target for 3 s (4 s when following a prediction) | Fly follow stops. It sends one zero-velocity hold if the aircraft is still armed in GUIDED |
+| **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED. The status shows the [result](#end-of-a-nomad-command) |
 | A software fault in the fly follow update | Fly follow stops, with one zero-velocity hold under the same condition. The status bar and the log show the fault. Video, gimbal tracking and depth continue, and NOMAD sends the obstacle points to ArduPilot again |
 | Gimbal tracking paused (target searching) | The gimbal holds. Fly follow predicts or holds as above, and resumes on the same verified target |
-| Pilot changes mode or disarms (seen at the next heartbeat), or the connection or aircraft changes | Fly follow stops and sends nothing |
+| Pilot changes mode or disarms (seen at the next heartbeat) | Fly follow stops and sends nothing |
+| The operator selects another aircraft or link | Fly follow stops. The old aircraft gets one zero-velocity hold if its link is open and it is still armed in GUIDED |
+| Mission Planner closes, or **Save** in Settings | Fly follow stops with one zero-velocity hold under the same condition. Settings does not open during fly follow |
+| Disconnect | Fly follow stops. No hold is possible; `GUID_TIMEOUT` stops the aircraft |
 | No setpoint (NOMAD stalls or the link drops) | ArduPilot's guided timeout stops the aircraft. ArduPilot gets no obstacle points then, so it does not brake for obstacles. In SITL at 5 m/s it flew 9.7 m before it stopped (`GUID_TIMEOUT` 0.5 s; 22.2 m with 3 s) |
 
 The pilot can take control at any time with an RC mode change. The ground position is an estimate.
@@ -1212,7 +1236,7 @@ The planner, the stop rule, the holds and the `GUID_TIMEOUT` rollout are the sam
 Within 2 m of the goal, NOMAD sends one zero-velocity setpoint, and fly to here ends.
 These events also end it: **Stop fly to here**, the joystick action "Stop all following", a mode change, disarm, a link
 change, gimbal tracking, a closed **Video** page, video that stops, ends or fails, and a fault in its update.
-The status says "zero-velocity setpoint sent" only when NOMAD sent one.
+See [End of a NOMAD command](#end-of-a-nomad-command) for the stop hold and the status text.
 The badge at the top centre shows the state, for example "GO TO: starting, waiting 2.1 s for ArduPilot to clear
 NOMAD's points", "GO TO: 43 m" or "GO TO HOLDING:" and the reason.
 A second line shows "NOMAD planner avoids; no points to ArduPilot".

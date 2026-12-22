@@ -33,6 +33,7 @@ unless shown otherwise.
 | Plugin lifecycle | `Plugin/NOMADPlugin.cs` and partials: Init, Loaded, Loop, Exit, menus and shared owners |
 | Aircraft configuration | `Config/NOMADProfiles.cs`, `NOMADConfig`, `NOMADStorage`: validated drafts, selected profile, atomic persistence and host data paths |
 | Native dispatch | `Control/OutputController.cs` and `.Payload.cs`: connection identity, generations, write eligibility and native host helpers |
+| Flight commands | `Control/FlightCommand.cs`: the one active fly follow or fly to here, its setpoints and its stop hold; `TargetFollow` and `PlannedGoToController` compute the velocities |
 | Custom controls | `GimbalController`, `PayloadController`, `TerminationController`; `Input/` owns HID sampling and bindings |
 | Controls | `Control/ControlMapping*`: team mapping, comparison, confirmed correction and readback; `TransmitterTest` and `Input/GroundInputTest`: preflight test |
 | Fence setup | `Geofence/`: polygon validation, native editor drafts and `FenceParameters` read/write/readback |

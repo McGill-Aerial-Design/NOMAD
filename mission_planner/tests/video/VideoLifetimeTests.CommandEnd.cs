@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: Apache-2.0
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Linq;
+using System.Runtime.Remoting.Messaging;
+using System.Runtime.Remoting.Proxies;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using MissionPlanner.Comms;
+using NOMAD.MissionPlanner;
+using Setpoint = MAVLink.mavlink_set_position_target_local_ned_t;
+
+// The end of a NOMAD flight command, observed as MAVLink packets that a loopback aircraft received.
+internal static partial class VideoLifetimeTests
+{
+    // The link of the peer: a write can wait (a stalled TCP link) or fail (a serial write timeout).
+    private sealed class FaultLink : RealProxy
+    {
+        private readonly ICommsSerial _link;
+        internal readonly ManualResetEventSlim Entered = new ManualResetEventSlim(), Release = new ManualResetEventSlim();
+        internal volatile bool Stall;
+        internal volatile Exception Fault;
+
+        internal FaultLink(ICommsSerial link) : base(typeof(ICommsSerial)) { _link = link; }
+
+        public override IMessage Invoke(IMessage message)
+        {
+            var call = (IMethodCallMessage)message;
+            try
+            {
+                if (call.MethodName == "Write")
+                {
+                    if (Stall) { Entered.Set(); Release.Wait(TimeSpan.FromSeconds(30)); }
+                    if (Fault != null) { throw Fault; }
+                }
+                var args = call.Args;
+                object result = call.MethodBase.Invoke(_link, args);
+                return new ReturnMessage(result, args, args.Length, call.LogicalCallContext, call);
+            }
+            catch (System.Reflection.TargetInvocationException error) { return new ReturnMessage(error.InnerException, call); }
+            catch (Exception error) { return new ReturnMessage(error, call); }
+        }
+    }
+
+    // Fly follow or fly to here of a real player and plugin object, on a loopback aircraft (system 201, component 42).
+    private sealed class FlyingCommand : IDisposable
+    {
+        internal readonly TrackingPeer Peer = new TrackingPeer();
+        internal readonly FaultLink Link;
+        internal readonly ConcurrentQueue<Setpoint> Wire = new ConcurrentQueue<Setpoint>();
+        internal readonly EmbeddedVideoPlayer Player;
+        internal readonly NOMADPlugin Plugin = new NOMADPlugin();
+        internal readonly TargetFollowController Follow;
+        internal readonly string Name;
+        private readonly PlannedGoToController _goTo;
+        private readonly bool _follows;
+        private readonly object _epoch = new object();
+        private int _markers;
+
+        internal string Status => _follows ? Follow.Status : _goTo.Status;
+        internal bool Active => _follows ? Follow.Active : _goTo.Active;
+        internal string Sent => string.Join("; ", Wire.Select(value => value.vx.ToString("0.0") + " N to " +
+            value.target_system)) + " (" + Status + ")";
+
+        internal FlyingCommand(bool follow)
+        {
+            _follows = follow; Name = follow ? "fly follow" : "fly to here";
+            Link = new FaultLink(Peer.Connection.BaseStream);
+            // The property closes the stream that it replaces.
+            SetField(Peer.Connection, "_baseStream", Link.GetTransparentProxy());
+            foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .5) })
+            {
+                Peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value,
+                    MAVLink.MAV_PARAM_TYPE.REAL32, null);
+            }
+            Peer.Observer = (packet, ticks) =>
+            {
+                if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_LOCAL_NED)
+                { Wire.Enqueue(packet.ToStructure<Setpoint>()); }
+                else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT) { Interlocked.Increment(ref _markers); }
+            };
+            // As NOMADPlugin.Init, before the player.
+            OutputController.ConnectionChanged += FlightCommand.OnConnectionChanged;
+            OutputController.ConnectionChanged += GimbalController.InvalidateInput;
+            var shutdown = new CancellationTokenSource();
+            // Not started: no frame timer runs, so each update is one that the test asks for.
+            Player = new EmbeddedVideoPlayer(FollowLens, true, shutdown.Token, () => new FakeVideoPipeline(), Peer.Config,
+                createTracker: (token, mode) => new FakeVisualTracker());
+            SetField(Plugin, "_videoShutdown", shutdown);
+            SetField(Plugin, "_config", Peer.Config);
+            SetField(Plugin, "_profiles", new NOMADProfiles(Peer.Config));
+            Follow = GetField<TargetFollowController>(Player, "_flightFollow");
+            _goTo = GetField<PlannedGoToController>(Player, "_goTo");
+            Check(Follow.Map.Integrate(FollowCamera(_epoch, Stopwatch.GetTimestamp()), PointScan(new List<double[]>()), 1),
+                "The map did not take its first scan");
+            SetField(Player, "_goToLast", !follow);  // As StartGoTo and StartFlyFollow: whose status shows.
+        }
+
+        internal void Start()
+        {
+            Position();
+            Follow.ObstacleTicks = Stopwatch.GetTimestamp();
+            string refusal = Begin();
+            Check(refusal == null, Name + " did not start: " + refusal);
+        }
+
+        internal string Begin()
+        {
+            if (_follows) { return Follow.Start(); }
+            var goal = GoToGoal(60, 0);
+            return _goTo.Start(goal.Latitude, goal.Longitude, FollowCamera(_epoch, Stopwatch.GetTimestamp()), false, true, .1);
+        }
+
+        // A new position, and at least one send period (0.1 s) since the last update.
+        private void Position()
+        {
+            object Last() => Peer.Connection.MAVlist[201, 42].getPacketLast(
+                (uint)MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT);
+            var before = Last();
+            Peer.MotionPosition(45, 0, 150, 100); Peer.Pump(120);
+            Peer.Until(() => Last() != before, "a new position");
+        }
+
+        // One update: it commands a velocity north. It does not wait for the link.
+        internal void Update()
+        {
+            if (!_follows) { GoToStep(Peer, _goTo, Follow, _epoch); return; }
+            Position();
+            var camera = FollowCamera(_epoch, Stopwatch.GetTimestamp());
+            Follow.ObstacleTicks = Stopwatch.GetTimestamp();
+            Follow.Update(true, 0, FollowLens, new Size(640, 480), ContactNorth(camera, 60), camera);
+        }
+
+        // Flies until one velocity is on the link. queued: a second one is in a stalled write and a third one waits.
+        internal void Fly(bool queued)
+        {
+            Start(); Update();
+            Peer.Until(() => Wire.Count == 1, "the first velocity of " + Name + ": " + Status);
+            Check(Wire.Last().vx > .5, Name + " does not fly north: " + Sent);
+            if (!queued) { return; }
+            Link.Stall = true; Update();
+            Check(Link.Entered.Wait(5000), "The second velocity did not reach the link: " + Status);
+            Update();
+            Check(Active && Follow.PendingSends == 2, "No velocity waits behind the stalled one: " + Follow.PendingSends);
+        }
+
+        internal void EndStall() { Link.Stall = false; Link.Release.Set(); }
+
+        // Every setpoint posted until now was written or dropped, and the aircraft read all that was written.
+        internal void ReadAll()
+        {
+            Peer.Until(() => Follow.PendingSends == 0, "the end of the queued sends: " + Status);
+            int seen = Volatile.Read(ref _markers);
+            Peer.Connection.sendPacket(new MAVLink.mavlink_heartbeat_t(), 201, 42);
+            Peer.Until(() => Volatile.Read(ref _markers) > seen, "the marker after the setpoints");
+        }
+
+        // Mission Planner runs Exit on its plugin thread while the UI thread pumps messages; then it closes the link.
+        internal void ExitPlugin()
+        {
+            WaitUi(Task.Factory.StartNew(() => Plugin.Exit(), TaskCreationOptions.LongRunning), "plugin exit");
+        }
+
+        internal void CloseLinkAndReadAll()
+        {
+            Peer.Connection.Close();
+            WaitUi(() => GetField<string>(Peer, "_workerState") == "closed by Mission Planner", "the aircraft to read the link");
+        }
+
+        // velocities moving setpoints and then exactly one hold, all for the aircraft that NOMAD commanded.
+        internal void CheckHold(int velocities, string end)
+        {
+            var sent = Wire.ToArray();
+            Check(sent.Length == velocities + 1 && sent.Take(velocities).All(value => value.vx > .5) &&
+                sent.Last().vx == 0 && sent.Last().vy == 0 && sent.Last().vz == 0 && (sent.Last().type_mask & 1024) != 0 &&
+                sent.All(value => value.target_system == 201 && value.target_component == 42),
+                end + " during " + Name + " must put " + velocities + " velocities and one hold on the link, not: " + Sent);
+            Check(!Active && Status.EndsWith("; zero-velocity setpoint sent.", StringComparison.Ordinal),
+                end + " during " + Name + " wrote the hold, but the status is: " + Status);
+        }
+
+        public void Dispose()
+        {
+            EndStall();
+            Plugin.Exit(); Player.Dispose(); Peer.Dispose();
+            MediaWorkerHost.RequestStart();
+        }
+    }
+
+    private static void ForBoth(Action<FlyingCommand> test)
+    { foreach (bool follow in new[] { true, false }) { using (var flight = new FlyingCommand(follow)) { test(flight); } } }
+
+    private static void CommandEndsAtExit(bool queued) => ForBoth(flight =>
+    {
+        flight.Fly(queued);
+        if (queued)
+        {
+            // The velocity in the stalled write goes out; the one that waits must not.
+            var exit = Task.Factory.StartNew(() => flight.Plugin.Exit(), TaskCreationOptions.LongRunning);
+            WaitUi(() => !flight.Active, "the exit to end the command");
+            flight.Update();
+            flight.EndStall();
+            WaitUi(exit, "plugin exit");
+        }
+        else { flight.ExitPlugin(); }
+        flight.Update();
+        Check(flight.Begin() != null, "A command started after the plugin exit");
+        flight.CloseLinkAndReadAll();
+        flight.CheckHold(queued ? 2 : 1, "Exit");
+    });
+
+    // A TCP write has no timeout: the close goes on, and the status claims nothing until the write returned.
+    private static void CommandEndOnBlockedLink() => ForBoth(flight =>
+    {
+        flight.Fly(true);
+        var clock = Stopwatch.StartNew();
+        flight.ExitPlugin();
+        Check(clock.ElapsedMilliseconds < 3000, "Exit waited " + clock.ElapsedMilliseconds + " ms for a blocked link");
+        Check(!flight.Active && flight.Status.EndsWith("; sending a zero-velocity setpoint.", StringComparison.Ordinal),
+            "The hold waits in a blocked link, but the status is: " + flight.Status);
+        flight.EndStall();
+        flight.ReadAll();
+        flight.CheckHold(2, "Exit on a blocked link");
+    });
+
+    // Runs action in each open Settings window. Returns how many opened.
+    private static int OpenSettings(FlyingCommand flight, Action<Form> action)
+    {
+        int opened = 0;
+        Exception failure = null;
+        Form last = null;
+        using (var timer = new System.Windows.Forms.Timer { Interval = 10 })
+        {
+            timer.Tick += (sender, args) =>
+            {
+                var form = Application.OpenForms.OfType<NOMADSettingsForm>().FirstOrDefault();
+                if (form == null || form == last) { return; }
+                last = form; opened++;
+                try { action(form); }
+                catch (Exception error) { failure = error; form.DialogResult = DialogResult.Cancel; }
+            };
+            timer.Start();
+            typeof(NOMADPlugin).GetMethod("ShowSettings", Private).Invoke(flight.Plugin, null);
+            WaitUi(() => !GetField<bool>(flight.Plugin, "_savingSettings"), "Settings to close");
+        }
+        if (failure != null) { throw new InvalidOperationException("In Settings: " + failure.Message, failure); }
+        return opened;
+    }
+
+    // The command starts while Settings is open: NOMAD does not allow that, and Save must end it all the same.
+    private static void CommandEndsAtSettingsSave() => ForBoth(flight =>
+    {
+        long before = OutputController.Generation;
+        Check(OpenSettings(flight, form => { flight.Fly(true); form.DialogResult = DialogResult.OK; }) == 1,
+            "Settings did not open");
+        Check(OutputController.Generation > before && !ReferenceEquals(GetField<NOMADConfig>(flight.Plugin, "_config"),
+            flight.Peer.Config), "Settings Save did not apply the profile");
+        flight.Update();
+        flight.EndStall();
+        flight.ReadAll();
+        flight.CheckHold(2, "Settings Save");
+    });
+
+    private static void CommandEndsAtAircraftChange() => ForBoth(flight =>
+    {
+        flight.Fly(true);
+        flight.Peer.Connection.sysidcurrent = 202;
+        flight.Update();
+        flight.EndStall();
+        flight.ReadAll();
+        flight.CheckHold(2, "Another aircraft on the same link");
+    });
+
+    private static void CommandEndsAtLinkChange()
+    {
+        // The other link is the first one, so that the flying one is disposed first.
+        foreach (bool follow in new[] { true, false })
+        {
+            using (var other = new TrackingPeer())
+            using (var flight = new FlyingCommand(follow))
+            {
+                int others = 0;
+                other.Observer = (packet, ticks) =>
+                {
+                    if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_LOCAL_NED)
+                    { Interlocked.Increment(ref others); }
+                };
+                flight.Fly(true);
+                OutputController.CurrentConnection = () => other.Connection;
+                flight.Update();
+                flight.EndStall();
+                flight.ReadAll();
+                flight.CheckHold(2, "Another link");
+                other.Until(() => other.Connection.BaseStream.BytesToWrite == 0, "the other link");
+                Check(Volatile.Read(ref others) == 0, "The hold went to the newly selected aircraft");
+            }
+        }
+    }
+
+    // The pilot has the aircraft: nothing after the last velocity, also when another aircraft is selected.
+    private static void CommandEndLeavesThePilotAlone()
+    {
+        foreach (var (mode, armed) in new[] { (5u, true), (4u, false) })
+        {
+            foreach (string end in new[] { "exit", "aircraft change" })
+            {
+                ForBoth(flight =>
+                {
+                    flight.Fly(false);
+                    flight.Peer.Heartbeat(mode, armed); flight.Peer.Pump(100);
+                    if (end == "exit") { flight.ExitPlugin(); }
+                    else { flight.Peer.Connection.sysidcurrent = 202; flight.Update(); }
+                    flight.ReadAll();
+                    string state = end + " with mode " + mode + ", armed " + armed + " during " + flight.Name + ": ";
+                    Check(flight.Wire.Count == 1, state + "NOMAD sent a setpoint: " + flight.Sent);
+                    Check(!flight.Active && flight.Status.EndsWith("; no command sent.", StringComparison.Ordinal),
+                        state + flight.Status);
+                });
+            }
+        }
+    }
+
+    private static void CommandEndWithoutHold()
+    {
+        ForBoth(flight =>
+        {
+            flight.Fly(false);
+            flight.CloseLinkAndReadAll();
+            Check(flight.Wire.Count == 1 && !flight.Active && flight.Status.EndsWith("; no hold sent: the link is closed " +
+                "or read-only. The aircraft stops after GUID_TIMEOUT (0.5 s).", StringComparison.Ordinal),
+                "Disconnect during " + flight.Name + ": " + flight.Sent);
+        });
+        ForBoth(flight =>
+        {
+            flight.Fly(true);
+            flight.Link.Fault = new TimeoutException("Injected write timeout");
+            var stop = typeof(EmbeddedVideoPlayer).GetMethod("StopFollowing", Private);
+            stop.Invoke(flight.Player, null);
+            Check(!flight.Active && flight.Status.EndsWith("; sending a zero-velocity setpoint.", StringComparison.Ordinal),
+                "Before the write, the status is: " + flight.Status);
+            Check(GetProperty<bool>(flight.Player, "PlannerCommands"), "Obstacle points can go out before the hold");
+            flight.EndStall();
+            flight.Peer.Until(() => flight.Follow.PendingSends == 0, "the failed hold");
+            Check(flight.Wire.Count == 1 && flight.Status.EndsWith("; no hold sent: the write failed (TimeoutException). " +
+                "The aircraft stops after GUID_TIMEOUT (0.5 s).", StringComparison.Ordinal), "A failed hold: " + flight.Sent);
+            Check(!GetProperty<bool>(flight.Player, "PlannerCommands"), "Obstacle points stay withheld after the end");
+            // No frame timer runs here: the status bar must get the result from the write.
+            var bar = GetField<System.Windows.Controls.TextBlock>(flight.Player, "_lblVisionStatus");
+            WaitUi(() => bar.Text.Contains("the write failed"), "the status bar to show the failed hold");
+        });
+    }
+
+    private static T GetProperty<T>(object owner, string name) =>
+        (T)owner.GetType().GetProperty(name, Private).GetValue(owner);
+
+    private static void ExitWithoutCommandSendsNothing() => ForBoth(flight =>
+    {
+        flight.ExitPlugin();
+        flight.CloseLinkAndReadAll();
+        Check(flight.Wire.Count == 0, "Exit with no command sent a setpoint: " + flight.Sent);
+    });
+
+    private static void SettingsWaitForTheCommandEnd()
+    {
+        using (var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000) })
+        using (var service = new NotificationService())
+        {
+            owner.Show();
+            NotificationToast.Attach(service, owner);
+            ForBoth(flight =>
+            {
+                NotificationToast.Attach(service, owner);
+                flight.Fly(false);
+                int opened = OpenSettings(flight, form => form.DialogResult = DialogResult.Cancel);
+                var toasts = Application.OpenForms.Cast<Form>().Where(form => form.GetType().Name == "ToastForm").ToList();
+                Check(opened == 0 && flight.Active, "Settings opened during " + flight.Name + ": " + flight.Status);
+                Check(toasts.Count == 1, "The operator got " + toasts.Count + " messages");
+                var host = (System.Windows.Forms.Integration.ElementHost)toasts[0].Controls[0];
+                var text = (System.Windows.Controls.StackPanel)((System.Windows.Controls.Border)host.Child).Child;
+                Check(((System.Windows.Controls.TextBlock)text.Children[1]).Text == "Stop " + flight.Name +
+                    " first. Then open Settings.", "The message does not say what to stop");
+                typeof(EmbeddedVideoPlayer).GetMethod("StopFollowing", Private).Invoke(flight.Player, null);
+                flight.ReadAll();
+                flight.CheckHold(1, "Operator stop");
+                Check(OpenSettings(flight, form => form.DialogResult = DialogResult.Cancel) == 1,
+                    "Settings did not open after the stop");
+            });
+        }
+    }
+}

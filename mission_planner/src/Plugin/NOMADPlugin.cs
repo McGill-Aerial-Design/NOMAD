@@ -82,6 +82,8 @@ namespace NOMAD.MissionPlanner
                 _termination = new TerminationController(_config);
                 NOMADMainScreen.SetTerminationController(_termination);
                 PayloadController.ApplyProfile(_config);
+                // First, so that the status says why the flight command ended.
+                OutputController.ConnectionChanged += FlightCommand.OnConnectionChanged;
                 OutputController.ConnectionChanged += GimbalController.InvalidateInput;
                 if (Host?.MainForm != null) { Host.MainForm.FormClosed += OnHostClosed; }
 
@@ -212,10 +214,14 @@ namespace NOMAD.MissionPlanner
         /// <summary>
         /// Called when plugin is unloaded.
         /// </summary>
+        // Mission Planner runs Exit on its plugin thread, waits for it and then closes the link.
+        private const int FlightHoldMilliseconds = 500;
+
         private void OnHostClosed(object sender, FormClosedEventArgs args) { Exit(); }
 
         public override bool Exit()
         {
+            FlightCommand.Close(_config, FlightHoldMilliseconds);
             AudioAlerts.Shutdown();
             if (Host?.MainForm != null) { Host.MainForm.FormClosed -= OnHostClosed; }
             StopCustomControls();
@@ -281,6 +287,7 @@ namespace NOMAD.MissionPlanner
             catch (Exception error) { Log.Warn("Joystick cleanup failed: " + error.Message); }
             _joystickService = null;
             NomadActions.Run = null;
+            OutputController.ConnectionChanged -= FlightCommand.OnConnectionChanged;
             OutputController.ConnectionChanged -= GimbalController.InvalidateInput;
             OutputController.Shutdown();
             PayloadController.Shutdown();
@@ -299,11 +306,25 @@ namespace NOMAD.MissionPlanner
             _gimbalArrowKeyFilter = null;
         }
 
+        // Settings is modal and pauses the joystick, so the operator could not stop the aircraft while it is open. The
+        // message is a toast, because a message box also blocks the stop button.
+        private static bool FlightCommandBlocksSettings()
+        {
+            string command = FlightCommand.ActiveName;
+            if (command == null) { return false; }
+            NotificationToast.ShowToast(new Notification
+            {
+                Severity = NotificationSeverity.Warning, Category = NotificationCategory.System,
+                Title = "Settings did not open", Message = "Stop " + command + " first. Then open Settings.",
+            });
+            return true;
+        }
+
         private bool _savingSettings;
         private async void ShowSettings()
         {
             var session = _videoShutdown;
-            if (!IsActiveSession(session) || _savingSettings) { return; }
+            if (!IsActiveSession(session) || _savingSettings || FlightCommandBlocksSettings()) { return; }
             _savingSettings = true;
             var previousConfig = _config;
             var previousService = _joystickService;
@@ -314,7 +335,8 @@ namespace NOMAD.MissionPlanner
                 PauseCustomInputs();
                 inputStopped = true;
                 await (PayloadController.Current?.WaitForPendingAsync() ?? System.Threading.Tasks.Task.CompletedTask);
-                if (!IsActiveSession(session)) { return; }
+                // A command can start during the wait.
+                if (!IsActiveSession(session) || FlightCommandBlocksSettings()) { return; }
                 using (var form = new NOMADSettingsForm(_profiles))
                 {
                     bool connectionChanged = false;
@@ -344,6 +366,7 @@ namespace NOMAD.MissionPlanner
                     _gimbalArrowKeyFilter?.Dispose();
                     _profiles = form.Profiles;
                     _config = _profiles.Selected.Config;
+                    FlightCommand.EndCurrent("Settings saved");
                     GimbalController.ApplyProfile(_config);
                     if (connectionChanged) { OutputController.Initialize(_config); }
                     else { OutputController.UpdateSettings(_config); }

@@ -33,7 +33,7 @@ namespace NOMAD.MissionPlanner
 
         private void InitializeDepth()
         {
-            _flightFollow = new TargetFollowController(_aircraft) { Map = _map };
+            _flightFollow = new TargetFollowController(_aircraft) { Map = _map, CommandFinished = QueueCommandEnd };
             InitializePreflight();
             InitializeGoTo();
             VideoControls.MapButton.Click += (sender, args) => ShowMap();
@@ -62,6 +62,11 @@ namespace NOMAD.MissionPlanner
             _flightFollow.Stop("Fly follow stopped: " + reason);
             lock (_visionGate) { RecordTrackingEvent("fly-follow-stopped"); }
         }
+
+        // Any thread: the hold at the end of a command was written, or is known not to go out. The status bar shows it
+        // also when the frame timer stopped.
+        private void QueueCommandEnd() => Dispatcher.BeginInvoke(new Action(() =>
+        { if (!IsDisposed) { Guarded(UpdateVisionStatus); } }));
 
         private void EnableDepth(bool enabled)
         {
@@ -255,10 +260,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // The one owner of the rule: true while NOMAD's planner commands the aircraft (fly follow or fly to here, holds
-        // included). Then the planner and its stop rule are the only avoidance on NOMAD's setpoints and no
+        // included, until the hold at the end is written). Then the planner and its stop rule are the only avoidance on NOMAD's setpoints and no
         // OBSTACLE_DISTANCE_3D goes out: ArduCopter 4.7.3 SITL with both on blocked or hit trunks (docs/video.md). The
         // sender thread reads it too, so a batch in progress stops at the start.
-        private bool PlannerCommands => _flightFollow?.Active == true || _goTo?.Active == true;
+        private bool PlannerCommands => _flightFollow?.Commanding == true || _goTo?.Commanding == true;
         private bool _plannerCommanded;
 
         // Confirmed obstacles go to ArduPilot every 0.2 s, at any depth rate, so proximity stays healthy and the link

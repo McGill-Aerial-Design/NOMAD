@@ -15,13 +15,16 @@ namespace NOMAD.MissionPlanner
         private const double ViewMarginDegrees = 5;
         private readonly NOMADConfig _config;
         private readonly TargetFollowController _output;
-        private OutputController.NativeTarget _target;
+        private FlightCommand _command;
+        private string _status = "GO TO off";
         private double _goalLatitude, _goalLongitude, _guidedTimeout;
         private double? _yaw;
         private long _lastSend;
         private bool _holding;
-        internal bool Active => _target != null;
-        internal string Status { get; private set; } = "GO TO off";
+        internal bool Active => _command?.Active == true;
+        // As in TargetFollowController: the command owns its end.
+        internal bool Commanding => _command?.Finished == false;
+        internal string Status { get => _command?.EndText ?? _status; private set => _status = value; }
         // The latest planned path, for the video overlay; no points while the aircraft yaws or holds.
         internal FollowRoute Route { get; private set; }
         internal double GoalLatitude => _goalLatitude;
@@ -57,23 +60,16 @@ namespace NOMAD.MissionPlanner
                 out double east)) { return "Fly to here refused: the goal position is not valid."; }
             refusal = PlannedGoToLaw.Refusal(north, east, Near(camera, out _, out _));
             if (refusal != null) { return "Fly to here refused: " + refusal; }
-            _target = target; _goalLatitude = latitude; _goalLongitude = longitude;
+            refusal = _output.Begin(target, "fly to here", "GO TO stopped: ", out var command, out _guidedTimeout);
+            if (refusal != null) { return refusal; }
+            _command = command; _goalLatitude = latitude; _goalLongitude = longitude;
             _yaw = null; _holding = false; _lastSend = 0; Route = null;
-            _output.ResetOutput();
-            _guidedTimeout = Math.Max(PathPlanner.CommandSeconds, target.Connection.MAV.param["GUID_TIMEOUT"].Value);
             Status = "GO TO: starting, " + Math.Sqrt(north * north + east * east).ToString("0") + " m";
             return null;
         }
 
-        // Stop sends one zero-velocity hold only while the aircraft is still ours to command; returns whether it sent.
-        internal bool Stop(string reason)
-        {
-            var target = _target; _target = null; Route = null;
-            bool send = target != null && target.IsCurrent && TargetFollowController.Refusal(target) == null;
-            if (send) { _output.Send(target, 0, 0, null); }
-            Status = reason + (send ? "; zero-velocity setpoint sent." : "; no command sent.");
-            return send;
-        }
+        // As TargetFollowController.Stop.
+        internal bool Stop(string reason) { Route = null; return _command?.End(reason) == true; }
 
         // Called once per UI frame while active. camera: the pose of the frame on screen and frameAge its age.
         // aircraftMinusCamera: the aircraft heading less the camera heading in that frame (the gimbal yaw offset).
@@ -94,13 +90,12 @@ namespace NOMAD.MissionPlanner
         private void Advance(GroundCameraEstimate camera, double frameAge, double? aircraftMinusCamera,
             VideoInputProfile calibration)
         {
-            var target = _target;
-            if (target == null) { return; }
-            if (!target.IsCurrent)
-            { _target = null; Status = "GO TO stopped: aircraft connection changed; no command sent."; return; }
+            if (!Active) { return; }
+            var target = _command.Target;
+            if (!target.IsCurrent) { Stop("GO TO stopped: aircraft connection changed"); return; }
             string refusal = TargetFollowController.Refusal(target);
             // The pilot changed mode or disarmed: the aircraft is no longer ours; send nothing.
-            if (refusal != null) { _target = null; Status = "GO TO stopped: " + refusal + " No command sent."; return; }
+            if (refusal != null) { _command.EndSilent("GO TO stopped: " + refusal + " No command sent."); return; }
             long now = Stopwatch.GetTimestamp();
             double quiet = _output.QuietSeconds(now);
             if (quiet > 0)
@@ -114,15 +109,15 @@ namespace NOMAD.MissionPlanner
                 camera == null || !(frameAge >= 0 && frameAge <= MaximumFrameAge) ? "no current camera pose" :
                 !aircraftMinusCamera.HasValue || !GeoMath.Finite(aircraftMinusCamera.Value) ?
                 "no aircraft heading for this frame" : null;
-            if (why != null) { Hold(target, now, why); return; }
+            if (why != null) { Hold(now, why); return; }
             if (!TargetFollowController.TryAircraft(target, out double latitude, out double longitude,
                 out double velocityNorth, out double velocityEast, out uint milliseconds, out double positionAge))
-            { Hold(target, now, "no fresh aircraft position"); return; }
+            { Hold(now, "no fresh aircraft position"); return; }
             if (!PlannedGoToLaw.TryGoal(latitude, longitude, _goalLatitude, _goalLongitude, out double goalNorth,
                 out double goalEast)) { Stop("GO TO stopped: the goal position is not valid"); return; }
             var near = Near(camera, out double mapEast, out double mapNorth);
             // Without the memory's frame neither the planner nor the stop rule can run: hold.
-            if (near == null) { Hold(target, now, "the obstacle memory has no scan for this HOME and link yet"); return; }
+            if (near == null) { Hold(now, "the obstacle memory has no scan for this HOME and link yet"); return; }
             if (PlannedGoToLaw.Blocked(goalNorth, goalEast, near))
             { Stop("GO TO stopped: the goal is within 1 m of a mapped obstacle"); return; }
             double halfView = calibration.HorizontalFovDeg / 2 - ViewMarginDegrees;
@@ -133,7 +128,7 @@ namespace NOMAD.MissionPlanner
                 Stop("GO TO: arrived within " + PlannedGoToLaw.ArrivalMeters.ToString("0") + " m, holding");
                 return;
             }
-            if (phase == GoToPhase.Invalid) { Hold(target, now, "go-to geometry out of range"); return; }
+            if (phase == GoToPhase.Invalid) { Hold(now, "go-to geometry out of range"); return; }
             var motion = _output.Motion(now, velocityNorth, velocityEast, milliseconds, positionAge, _guidedTimeout);
             List<double[]> path = null;
             bool planned = true, moving = phase == GoToPhase.Fly;
@@ -148,7 +143,7 @@ namespace NOMAD.MissionPlanner
             _yaw = TargetFollowLaw.NextYaw(_yaw ?? TargetFollowController.Heading(target),
                 PlannedGoToLaw.AircraftYaw(course, aircraftMinusCamera.Value), Seconds(now - _lastSend),
                 TargetFollowLaw.YawRate(calibration.TrackingMaxRateDegSec));
-            _output.Send(target, north, east, _yaw);
+            _output.Send(_command, north, east, _yaw);
             _lastSend = now; _holding = false;
             double range = Math.Sqrt(goalNorth * goalNorth + goalEast * goalEast);
             bool stopped = north * north + east * east < .0025;
@@ -183,10 +178,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // One zero-velocity setpoint (once per hold); the go-to stops after LostSeconds without a command.
-        private void Hold(OutputController.NativeTarget target, long now, string reason)
+        private void Hold(long now, string reason)
         {
-            if (!_holding) { _output.Send(target, 0, 0, null); _holding = true; _lastSend = now; }
-            Status = "GO TO HOLDING: " + reason + "; zero-velocity setpoint sent";
+            if (!_holding) { _output.Send(_command, 0, 0, null); _holding = true; _lastSend = now; }
+            Status = "GO TO HOLDING: " + reason + (_output.HoldWrittenSince(_lastSend) ? "; zero-velocity setpoint sent" : "");
             if (Seconds(now - _lastSend) > LostSeconds) { Stop("GO TO stopped: " + reason + " for 3 s"); }
         }
 

@@ -132,6 +132,16 @@ internal static partial class VideoLifetimeTests
             Run("fly to here start, yaw first, motion, pole, arrival and one command at a time", PlannedGoToFlight);
             Run("fly to here stop, pilot mode change, fault and missing map frame", PlannedGoToEnds);
             Run("a video view fault sends each hold before it logs, also after a failed stop", ViewFaultHolds);
+            Run("command end: plugin exit writes one hold before the link closes", () => CommandEndsAtExit(false));
+            Run("command end: plugin exit drops a queued velocity and writes one hold", () => CommandEndsAtExit(true));
+            Run("command end: a blocked link does not block the exit, and the status waits", CommandEndOnBlockedLink);
+            Run("command end: Settings Save writes one hold", CommandEndsAtSettingsSave);
+            Run("command end: another aircraft on the link; the hold goes to the old one", CommandEndsAtAircraftChange);
+            Run("command end: another link; the hold goes to the old aircraft", CommandEndsAtLinkChange);
+            Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);
+            Run("command end: a disconnect or a failed write says that no hold went out", CommandEndWithoutHold);
+            Run("command end: exit with no command sends nothing", ExitWithoutCommandSendsNothing);
+            Run("command end: Settings opens only after the stop", SettingsWaitForTheCommandEnd);
             Run("fly to here preflight: shared items, go-to items, avoidance division", PlannedGoToPreflight);
             Run("fly to here in a live player: map menu host, refusal, button and badge", PlannedGoToInPlayer);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
