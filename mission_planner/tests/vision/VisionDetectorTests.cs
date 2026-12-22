@@ -28,6 +28,12 @@ internal static class VisionDetectorTests
         if (args.Length == 1 && args[0] == "--gdal-c-runtime") { return GdalCRuntimeFirst(); }
         try
         {
+            if (args.Length == 1 && args[0] == "--native-cancellation")
+            {
+                VisionRuntime.EnsureLoaded(CancellationToken.None);
+                CheckNativeCancellation();
+                Console.WriteLine("PASS: " + _checks + " native cancellation checks."); return 0;
+            }
             if (args.Length == 1 && args[0] == "--tracking-benchmark")
             { VisualTrackerTests.BenchmarkCpu(); return 0; }
             if (args.Length == 1 && args[0] == "--cpu-depth-benchmark")
@@ -101,7 +107,6 @@ internal static class VisionDetectorTests
         profile.ScoreThreshold = float.NaN;
         Throws<FormatException>(() => profile.Validate(), "Nonfinite profile scores fail.");
         CheckProfiles();
-        CheckNativeCancellation();
         if (args.Length == 1)
         {
             using (var frame = new Bitmap(args[0]))
@@ -176,10 +181,26 @@ internal static class VisionDetectorTests
         finally { Directory.Delete(directory, true); }
     }
 
+    // ONNX Runtime writes log lines from inside its native calls. The first line after a check sets Next runs that
+    // action, so a cancellation from here comes while the call runs, on a processor of any speed.
+    private static class NativeLog
+    {
+        internal static Action Next;
+        // The native runtime keeps a pointer to this delegate until the process exits.
+        internal static readonly DOrtLoggingFunction Line = (parameter, severity, category, id, location, message) =>
+            Interlocked.Exchange(ref Next, null)?.Invoke();
+    }
+
+    // The log hook belongs to the process-wide ONNX Runtime environment, so this check has its own process.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static void CheckNativeCancellation()
     {
+        var environment = new EnvironmentCreationOptions { logId = "NOMAD tests",
+            logLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_WARNING, loggingFunction = NativeLog.Line };
+        OrtEnv.CreateInstanceWithOptions(ref environment);
         var model = File.ReadAllBytes(VisionRuntime.BuiltinModelPath);
-        using (var options = new SessionOptions { IntraOpNumThreads = 1, InterOpNumThreads = 1 })
+        using (var options = new SessionOptions { IntraOpNumThreads = 1, InterOpNumThreads = 1,
+            LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE })
         using (var canceled = new CancellationTokenSource())
         using (canceled.Token.Register(() => options.SetLoadCancellationFlag(true)))
         {
@@ -189,17 +210,16 @@ internal static class VisionDetectorTests
             }, canceled);
         }
         using (var options = new SessionOptions
-            { IntraOpNumThreads = 1, InterOpNumThreads = 1, GraphOptimizationLevel = GraphOptimizationLevel.ORT_DISABLE_ALL })
+            { IntraOpNumThreads = 1, InterOpNumThreads = 1, GraphOptimizationLevel = GraphOptimizationLevel.ORT_DISABLE_ALL,
+                LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE })
         using (var session = new InferenceSession(model, options))
-        using (var runOptions = new RunOptions())
+        using (var runOptions = new RunOptions { LogId = "cancellation" }) // A run with an ID logs one line before its first node.
         using (var canceled = new CancellationTokenSource())
         using (canceled.Token.Register(() => runOptions.Terminate = true))
         {
             var tensor = new DenseTensor<float>(new float[3 * 416 * 416], new[] { 1, 3, 416, 416 });
             var inputs = new[] { NamedOnnxValue.CreateFromTensor(session.InputMetadata.Single().Key, tensor) };
             var outputs = new[] { session.OutputMetadata.Single().Key };
-            // Warm the actual native call before measuring cancellation, excluding first-call JIT time.
-            using (session.Run(inputs)) { }
             CheckConcurrentNativeCancellation("inference", () =>
             {
                 using (session.Run(inputs, outputs, runOptions)) { }
@@ -211,28 +231,19 @@ internal static class VisionDetectorTests
 
     private static void CheckConcurrentNativeCancellation(string operation, Action action, CancellationTokenSource canceled)
     {
-        using (var started = new ManualResetEventSlim())
+        NativeLog.Next = canceled.Cancel;
+        var task = Task.Factory.StartNew(() =>
         {
-            var elapsed = System.Diagnostics.Stopwatch.StartNew();
-            var task = Task.Factory.StartNew(() =>
-            {
-                started.Set();
-                try { action(); return (Exception)null; }
-                catch (Exception error) { return error; }
-            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            Check(started.Wait(5000), "Native " + operation + " worker must start.");
-            bool completedBeforeCancel = task.Wait(2);
-            long cancelAt = elapsed.ElapsedMilliseconds;
-            canceled.Cancel();
-            Check(task.Wait(5000), "Native " + operation + " must complete within five seconds after cancellation.");
-            Check(!completedBeforeCancel && task.Result is OnnxRuntimeException &&
-                (task.Result.Message.IndexOf("cancel", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                 task.Result.Message.IndexOf("terminate", StringComparison.OrdinalIgnoreCase) >= 0),
-                "Native " + operation + " must be incomplete at cancellation and report native cancellation; " +
-                (task.Result?.Message ?? "completed normally"));
-            Console.WriteLine("Native " + operation + " canceled at " + cancelAt + " ms; completed at " +
-                elapsed.ElapsedMilliseconds + " ms: " + task.Result.Message);
-        }
+            try { action(); return (Exception)null; }
+            catch (Exception error) { return error; }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Check(task.Wait(5000), "Native " + operation + " must complete within five seconds after cancellation.");
+        Check(canceled.IsCancellationRequested, "Native " + operation + " logged nothing, so it was not canceled while it ran.");
+        Check(task.Result is OnnxRuntimeException &&
+            (task.Result.Message.IndexOf("cancel", StringComparison.OrdinalIgnoreCase) >= 0 ||
+             task.Result.Message.IndexOf("terminate", StringComparison.OrdinalIgnoreCase) >= 0),
+            "Native " + operation + " must report native cancellation; " + (task.Result?.Message ?? "completed normally"));
+        Console.WriteLine("Native " + operation + " canceled while it ran: " + task.Result.Message);
     }
 
     private static void SetBox(float[] output, int row, float x, float y, float width, float height, float score)
