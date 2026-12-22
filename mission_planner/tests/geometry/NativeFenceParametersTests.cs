@@ -458,12 +458,7 @@ internal static class NativeFenceParametersTests
         {
             var clock = Stopwatch.StartNew();
             // Longer than the 30 s limit of a mode scan.
-            for (long next = 1000; !task.IsCompleted && clock.ElapsedMilliseconds < 35000;)
-            {
-                Pump(10);
-                // As a real aircraft: one heartbeat each second, also between the requests.
-                if (clock.ElapsedMilliseconds >= next) { next += 1000; Heartbeat(_armedState); }
-            }
+            while (!task.IsCompleted && clock.ElapsedMilliseconds < 35000) { Pump(10); }
             Check(task.IsCompleted, $"Native Fence helper exceeded fixture deadline: line={line}, " +
                 $"nativeBusy={Connection.giveComport}, mode requests={ModeRequests}");
             try { task.GetAwaiter().GetResult(); }
