@@ -19,8 +19,9 @@ namespace NOMAD.MissionPlanner
         private bool _busy;
         private string _shown;
         private List<ControlDifference> _differences = new List<ControlDifference>();
-        private List<ParameterChange> _undo = new List<ParameterChange>();
-        private long _undoGeneration;
+        // The values from before the corrections. They outlive the page, because Mission Planner closes it when the operator leaves.
+        private static readonly Dictionary<string, float> Originals = new Dictionary<string, float>();
+        private static long _originalsGeneration;
         private readonly TextBlock _status, _hint, _result;
         private readonly Button _fix, _undoButton;
         private readonly Grid _rows;
@@ -59,15 +60,20 @@ namespace NOMAD.MissionPlanner
         {
             if (!Active || _busy) { return; }
             if (_session != null && !_session.IsCurrent)
-            { StopTest("The aircraft connection changed, so the test stopped."); CloseSession(); }
-            if (_session == null && OutputController.CaptureTarget(_config) != null) { _session = new ControlMappingSession(_config); }
+            { StopTest("The aircraft connection changed, so the test stopped."); CloseSession(); _result.Text = ""; }
+            if (_session == null && OutputController.CaptureTarget(_config) != null)
+            {
+                // A test without an aircraft does not know if this one is armed.
+                StopTest("An aircraft connected. Start the test again.");
+                _session = new ControlMappingSession(_config);
+            }
             var aircraft = _session?.Loaded == true ? ControlMapping.Identify(_session.Read) : null;
             if (aircraft == null)
             {
                 _differences.Clear();
                 Show(_session == null ? "No aircraft connected" : _session.Loaded ? "This aircraft has no standard" : "Reading the aircraft…",
                     _session == null ? "Connect the aircraft in Mission Planner. The check starts automatically." :
-                    _session.Loaded ? "The standard is for a Copter, QuadPlane or Plane." : "Mission Planner loads the parameters first.",
+                    _session.Loaded ? "The standard is for a Copter, QuadPlane or Plane." : "Mission Planner loads the parameters first. If this does not end, refresh the parameters in Mission Planner.",
                     WpfTheme.SecondaryText);
             }
             else
@@ -116,7 +122,7 @@ namespace NOMAD.MissionPlanner
         private void ShowActions()
         {
             _fix.Visibility = _differences.Any(item => item.CanFix) ? Visibility.Visible : Visibility.Collapsed;
-            _undoButton.Visibility = _undo.Count > 0 && _session?.Generation == _undoGeneration ? Visibility.Visible : Visibility.Collapsed;
+            _undoButton.Visibility = UndoChanges().Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             _fix.IsEnabled = _undoButton.IsEnabled = !_busy && _session?.CanApply == true;
         }
 
@@ -126,30 +132,45 @@ namespace NOMAD.MissionPlanner
             var changes = _differences.Where(item => item.CanFix).OrderBy(item => item.Expected == 0 ? 1 : 0)
                 .Select(item => new ParameterChange { Name = item.Name, Before = (float)item.Found, After = (float)item.Expected }).ToList();
             string list = string.Join("\n", _differences.Where(item => item.CanFix).Select(item =>
-                "• " + item.What + ": " + _session.Describe(item.Name, item.Found) + " → " + item.ExpectedText));
+                "• " + item.What + ": " + _session.Describe(item.Name, item.Found) + " → " + item.ExpectedText + (item.Why == "" ? "" : ". " + item.Why)));
             return WriteAsync(changes, "Remove the propellers first.\n\nNOMAD changes these settings on " + _session?.TargetDescription +
                 ":\n\n" + list + "\n\nThe transmitter must use the same channels.", "Fixed and verified {0}. Restart the aircraft, then test " +
                 "the controls below.");
         }
 
-        internal Task UndoAsync() => WriteAsync(_undo.AsEnumerable().Reverse().Select(change => change.Reversed).ToList(),
-            "Remove the propellers first.\n\nNOMAD writes the " + _undo.Count + " previous settings to " + _session?.TargetDescription + ".",
-            "Restored and verified {0}. Restart the aircraft.");
+        private List<ParameterChange> UndoChanges() => _session?.Loaded != true || _session.Generation != _originalsGeneration ?
+            new List<ParameterChange>() : Originals.Where(item => _session.Read(item.Key) is double now && now != item.Value)
+                .OrderBy(item => item.Value == 0 ? 1 : 0)
+                .Select(item => new ParameterChange { Name = item.Key, Before = (float)_session.Read(item.Key), After = item.Value }).ToList();
+
+        internal Task UndoAsync()
+        {
+            var changes = UndoChanges();
+            return WriteAsync(changes, "Remove the propellers first.\n\nNOMAD writes the previous settings to " + _session?.TargetDescription +
+                ":\n\n" + string.Join("\n", changes.Select(change => "• " + change.Name + ": " + _session.Describe(change.Name, change.Before) + " → " +
+                _session.Describe(change.Name, change.After))), "Restored and verified {0}. Restart the aircraft.");
+        }
 
         private async Task WriteAsync(List<ParameterChange> changes, string question, string success)
         {
             if (!Active || _busy || changes.Count == 0 || _session?.CanApply != true) { return; }
-            var session = _session; var done = new List<ParameterChange>();
+            var session = _session; var sent = new List<ParameterChange>();
             StopTest("");
             _busy = true; ShowActions();
             try
             {
                 if (!Confirm(question) || !Active) { return; }
                 _result.Text = "Writing " + changes.Count + " settings…"; _result.Foreground = WpfTheme.Text;
-                string problem = await session.WriteAsync(changes, () => Active, done);
-                if (!Active) { return; }
-                _undo = done; _undoGeneration = session.Generation;
-                _result.Text = problem ?? string.Format(success, done.Count == 1 ? "1 setting" : done.Count + " settings");
+                string problem = await session.WriteAsync(changes, () => Active, sent);
+                if (_originalsGeneration != session.Generation) { Originals.Clear(); _originalsGeneration = session.Generation; }
+                foreach (var change in sent.Where(change => !Originals.ContainsKey(change.Name))) { Originals.Add(change.Name, change.Before); }
+                if (!Active)
+                {
+                    if (problem != null)
+                    { NotificationService.Shared?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System, "Controls", problem); }
+                    return;
+                }
+                _result.Text = problem ?? string.Format(success, sent.Count == 1 ? "1 setting" : sent.Count + " settings");
                 _result.Foreground = problem == null ? WpfTheme.Success : WpfTheme.Error;
                 // A stopped write needs a new session, which compares the aircraft again.
                 if (problem != null) { CloseSession(); }

@@ -12,7 +12,6 @@ namespace NOMAD.MissionPlanner
     {
         internal string Name;
         internal float Before, After;
-        internal ParameterChange Reversed => new ParameterChange { Name = Name, Before = After, After = Before };
     }
 
     // Reads the parameters that Mission Planner already loaded, and writes corrections to the disarmed aircraft.
@@ -40,18 +39,19 @@ namespace NOMAD.MissionPlanner
             return string.IsNullOrEmpty(label) ? number : label + " (" + number + ")";
         }
 
-        // Writes in order and stops at the first problem. "done" gets each verified change, so it can be undone.
-        internal async Task<string> WriteAsync(IReadOnlyList<ParameterChange> changes, Func<bool> active, List<ParameterChange> done)
+        // Writes in order and stops at the first problem. "sent" also gets a change that was sent but not verified.
+        internal async Task<string> WriteAsync(IReadOnlyList<ParameterChange> changes, Func<bool> active, List<ParameterChange> sent)
         {
-            string pending = "";
+            string pending = ""; int verified = 0;
             try
             {
                 foreach (var change in changes)
                 {
                     pending = change.Name;
                     await RequireUnchangedAsync(change.Name, change.Before, active).ConfigureAwait(false);
+                    sent.Add(change);
                     await WriteVerifiedAsync(change.Name, change.After, active).ConfigureAwait(false);
-                    done.Add(change);
+                    verified++;
                 }
                 return null;
             }
@@ -59,7 +59,8 @@ namespace NOMAD.MissionPlanner
             {
                 lock (_gate) { _requiresRead = true; }
                 Log.Warn("Control mapping write stopped at " + pending + ": " + error.Message);
-                return $"Stopped at {pending} after {done.Count} of {changes.Count} changes. {error.Message}";
+                return $"Stopped at {pending} after {verified} of {changes.Count} changes. {error.Message}" +
+                    (sent.Count > verified ? $" {pending} can also have changed." : "");
             }
         }
     }

@@ -45,7 +45,7 @@ namespace NOMAD.MissionPlanner
                 bool both = binding.Paired || binding.Continuous;
                 item.Active = state.Direction != 0;
                 item.Position = binding.Continuous ? (state.Value + 1) / 2 : state.Direction == 2 ? 0.5 : both ? (state.Direction + 1) / 2.0 : state.Direction;
-                item.Low |= item.Position <= 0.05; item.High |= item.Position >= 0.95;
+                item.Low |= binding.Source == "AxisSwitch2" ? state.Value <= -0.5f : item.Position <= 0.05; item.High |= item.Position >= 0.95;
                 item.State = binding.Continuous ? state.Value.ToString("+0%;-0%;Center") : state.Direction == 0 ? "Off" :
                     state.Direction == 2 ? "Both pressed" :
                     _label(state.Direction < 0 ? binding.OtherAction : binding.Action);

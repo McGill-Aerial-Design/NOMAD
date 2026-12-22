@@ -40,9 +40,10 @@ namespace NOMAD.MissionPlanner
         {
             if (!Active || _busy || Testing) { return; }
             if (_session?.Armed == true) { _testStatus.Text = "Disarm the aircraft first."; return; }
+            if (_session?.Responding == false) { _testStatus.Text = "The aircraft does not respond. Try again."; return; }
             var session = _session;
             _transmitter = session?.Loaded == true ? new TransmitterTest(session.Read, session.Describe) : null;
-            _ground = new GroundInputTest(_config, () => session?.Armed == true,
+            _ground = new GroundInputTest(_config, () => _session?.Armed == true,
                 action => InputBindingEditorForm.ActionLabel(_config, action));
             NomadJoystickService.Test = _ground;
             _tiles.Clear(); _testTiles.Children.Clear();
@@ -80,6 +81,8 @@ namespace NOMAD.MissionPlanner
             if (!Testing || !Active) { return; }
             // Mission Planner can take the page off its window without hiding it.
             if (FindForm() == null) { StopTest("The test stopped because you left this page."); return; }
+            if (NomadJoystickService.Test != _ground) { StopTest("The test started in another NOMAD window."); return; }
+            if (_session?.Responding == false) { StopTest("The aircraft does not respond, so the test stopped."); return; }
             if (_session != null) { _transmitter?.Observe(_session.Channel); }
             foreach (var (item, tile, name, state, bar) in _tiles)
             {
@@ -90,7 +93,7 @@ namespace NOMAD.MissionPlanner
                 bar.Value = item.Position;
                 tile.BorderBrush = item.Active ? WpfTheme.Info : item.Passed ? WpfTheme.Success : WpfTheme.Outline;
             }
-            bool all = _tiles.Count > 0 && _tiles.All(tile => tile.Item.Passed);
+            bool all = _transmitter != null && _tiles.All(tile => tile.Item.Passed && !tile.Item.Problem);
             _testStatus.Text = all ? "✓ Every control works. Check that each one does what you expect." :
                 Tested() + (_session == null ? "" : " Aircraft mode now: " + _session.Mode + ".") +
                 (_session?.Armed == true ? " The aircraft is armed, so ground station controls work normally." : "");

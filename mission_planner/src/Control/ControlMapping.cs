@@ -137,6 +137,16 @@ namespace NOMAD.MissionPlanner
                 { Choose(channel, "Channel " + first + " already has this function. Keep one of the two."); }
                 else { used[option] = channel; }
             }
+            WarnAboutRemovedFunctions(result, Option);
+        }
+
+        // A correction that takes the last channel of a function away says so.
+        private static void WarnAboutRemovedFunctions(List<ControlDifference> result, Func<int, double> option)
+        {
+            var after = Enumerable.Range(1, 16).ToDictionary(channel => "RC" + channel + "_OPTION", option);
+            foreach (var item in result.Where(item => item.CanFix && after.ContainsKey(item.Name))) { after[item.Name] = item.Expected.Value; }
+            foreach (var item in result.Where(item => item.CanFix && item.Found != 0 && after.ContainsKey(item.Name) && !after.ContainsValue(item.Found.Value)))
+            { item.Why = (item.Why + " This removes the present function. Put it on a free channel.").Trim(); }
         }
     }
 }

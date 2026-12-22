@@ -135,7 +135,9 @@ internal static partial class NativeFenceParametersTests
         Send(1, 1050); Check(Passed(Item("Roll stick")), "Both ends pass");
         Send(2, 1850); Check(Field<string>(Item("Pitch stick"), "State").StartsWith("Nose down"), "A reversed channel shows what the aircraft does");
         Send(8, 1158); Check(Passed(Item("Mode button 1")) && Field<string>(Item("Mode button 1"), "Function") == "FLTMODE1:6" &&
-            Passed(Item("Mode button 4")) && !Passed(Item("Mode button 2")), "Only the buttons that were on have passed");
+            !Passed(Item("Mode button 2")), "Only the button that the pilot pressed has passed");
+        Check(!Passed(Item("Mode button 4")), "The button that was already on passed without a press");
+        Send(8, 1500); Check(Passed(Item("Mode button 4")), "The first button passes when the pilot presses it again");
         Check(Field<string>(Item("Channel 5"), "Function").Contains("arms the aircraft") && !Passed(Item("Channel 5")), "The arm switch has a warning");
         Send(5, 2000); Check(Passed(Item("Channel 5")), "A switch passes after low and high");
         Send(1, 0); Check(Field<bool>(Item("Roll stick"), "Problem") && Field<string>(Item("Roll stick"), "State") == "No signal", "No signal is shown");
@@ -198,21 +200,53 @@ internal static partial class NativeFenceParametersTests
             Finish((Task)Call(view, "UndoAsync"));
             Check(peer.Values["FLTMODE1"] == 17 && peer.Values["RC5_OPTION"] == 0 && peer.Values["RC7_OPTION"] == 153, "Undo writes the previous values");
             peer.IgnoreValue = true; Finish((Task)Call(view, "FixAsync")); peer.IgnoreValue = false;
-            Check(Text("_result").StartsWith("Stopped at") && Text("_result").Contains("after 0 of 4"), "A refused value is reported: " + Text("_result"));
+            Check(Text("_result").StartsWith("Stopped at") && Text("_result").Contains("after 0 of 4") && Text("_result").Contains("can also have changed"),
+                "A refused value is reported: " + Text("_result"));
+            peer.Heartbeat(false); peer.Pump(40); Update();
+            Finish((Task)Call(view, "FixAsync")); Check(peer.Values["FLTMODE1"] == 11, "Fix works again after a stop: " + Text("_result"));
+            using (var second = (UserControl)Create("NOMADControlsView", peer.Config, CancellationToken.None))
+            {
+                peer.Heartbeat(false); peer.Pump(40); Call(second, "UpdateData");
+                confirm.SetValue(second, new Func<string, bool>(text => { question = text; return true; }));
+                Check(Field<Wpf.Button>(second, "_undoButton").IsEnabled, "Undo is available after the page was closed and opened again");
+                peer.IgnoreValue = true; Finish((Task)Call(second, "UndoAsync")); peer.IgnoreValue = false;
+                peer.Heartbeat(false); peer.Pump(40); Call(second, "UpdateData");
+                Finish((Task)Call(second, "UndoAsync"));
+                Check(peer.Values["FLTMODE1"] == 17 && peer.Values["Q_RTL_MODE"] == 0 && peer.Values["RC5_OPTION"] == 0 && peer.Values["RC7_OPTION"] == 153,
+                    "Undo restores every original value after an undo that stopped: " + question);
+            }
+            peer.Heartbeat(false); peer.Pump(40); Update();
 
             peer.Channels(1500, 1500, 1100, 1500, 1000, 1500, 1000, 1158); peer.Pump(60); Update();
             Call(view, "StartTest");
             var service = Plugin.GetType("NOMAD.MissionPlanner.NomadJoystickService", true).GetProperty("Test", BindingFlags.Static | BindingFlags.NonPublic);
-            Check(service.GetValue(null) != null && Text("_testStatus").StartsWith("1 of 13"), "The test starts with the live channels: " + Text("_testStatus"));
+            Check(service.GetValue(null) != null && Text("_testStatus").StartsWith("0 of 13"), "The test starts with the live channels: " + Text("_testStatus"));
             foreach (ushort roll in new ushort[] { 1100, 1900 })
             { peer.Channels(roll, 1500, 1100, 1500, 1000, 1500, 2000, 1293); peer.Pump(60); Call(view, "ObserveTest"); }
-            Check(Text("_testStatus").StartsWith("4 of 13") && Text("_testStatus").Contains("Aircraft mode"), "Moved controls pass: " + Text("_testStatus"));
+            Check(Text("_testStatus").StartsWith("3 of 13") && Text("_testStatus").Contains("Aircraft mode"), "Moved controls pass: " + Text("_testStatus"));
             Save("controls-test");
             view.Visible = false; Application.DoEvents();
             Check(service.GetValue(null) == null && Text("_testStatus").Contains("left this page"), "Leaving the page gives the controls back");
             view.Visible = true; Call(view, "StartTest"); Check(service.GetValue(null) != null, "The test starts again");
-            peer.Connection.ReadOnly = true; Update();
-            Check(service.GetValue(null) == null, "A lost aircraft stops the test"); peer.Connection.ReadOnly = false;
+            using (var window = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new System.Drawing.Point(-20000, -20000) })
+            using (var second = (UserControl)Create("NOMADControlsView", peer.Config, CancellationToken.None))
+            {
+                window.Controls.Add(second); window.Show(); peer.Heartbeat(false); peer.Pump(40);
+                Call(second, "StartTest"); object other = service.GetValue(null); Call(view, "ObserveTest");
+                Check(other != null && service.GetValue(null) == other && Text("_testStatus").Contains("another NOMAD window"),
+                    "A test in a second window ends the first one and keeps running");
+            }
+            Check(service.GetValue(null) == null, "Closing the page gives the controls back");
+            Call(view, "StartTest"); Check(service.GetValue(null) != null, "The test starts after the second window closed");
+            Thread.Sleep(3600); Call(view, "ObserveTest");
+            Check(service.GetValue(null) == null && Text("_testStatus").Contains("does not respond"), "A silent aircraft stops the test");
+            peer.Heartbeat(false); peer.Pump(40); Call(view, "StartTest"); peer.Connection.ReadOnly = true; Update();
+            Check(service.GetValue(null) == null, "A lost aircraft stops the test");
+            Call(view, "StartTest"); Check(service.GetValue(null) != null, "Ground station controls can be tested without an aircraft");
+            Call(view, "ObserveTest"); Check(!Text("_testStatus").Contains("Every control works"), "A test without an aircraft is not complete");
+            peer.Connection.ReadOnly = false; Update();
+            Check(service.GetValue(null) == null && Text("_testStatus").Contains("An aircraft connected"),
+                "A new aircraft ends the test, so its controls work when it arms");
         }
     }
 }

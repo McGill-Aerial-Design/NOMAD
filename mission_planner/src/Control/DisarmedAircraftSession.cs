@@ -44,12 +44,16 @@ namespace NOMAD.MissionPlanner
         {
             get
             {
-                if (!_target.IsCurrent) { return false; }
+                if (!_target.IsCurrent || !Responding) { return false; }
+                lock (_gate) { return !_disposed && !_requiresRead && !_armed; }
+            }
+        }
+        internal bool Responding
+        {
+            get
+            {
                 lock (_gate)
-                {
-                    return !_disposed && !_requiresRead && !_armed && _heartbeat != 0 &&
-                        (Stopwatch.GetTimestamp() - _heartbeat) / (double)Stopwatch.Frequency <= 3.5;
-                }
+                { return _heartbeat != 0 && (Stopwatch.GetTimestamp() - _heartbeat) / (double)Stopwatch.Frequency <= 3.5; }
             }
         }
 

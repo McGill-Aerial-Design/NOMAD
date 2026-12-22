@@ -11,16 +11,17 @@ namespace NOMAD.MissionPlanner
         private static readonly int[] ArmingOptions = { 153, 154, 165 };
         private static readonly string[,] StickEnds = { { "Left", "Right" }, { "Nose down", "Nose up" }, { "Low", "High" }, { "Left", "Right" } };
         private readonly List<Action<Func<int, double>>> _observers = new List<Action<Func<int, double>>>();
+        private int _modeChannel, _lastButton;
         internal readonly List<ControlTestItem> Items = new List<ControlTestItem>();
 
         internal TransmitterTest(Func<string, double?> read, Func<string, double?, string> describe)
         {
             for (int index = 0; index < ControlMapping.Sticks.Length; index++) { AddStick(index, read); }
-            int modeChannel = (int)(read("FLTMODE_CH") ?? 0);
-            if (modeChannel > 0)
+            _modeChannel = (int)(read("FLTMODE_CH") ?? 0);
+            if (_modeChannel > 0)
             {
                 for (int button = 1; button <= ControlMapping.Buttons.Length; button++)
-                { AddModeButton(button, modeChannel, describe("FLTMODE" + button, read("FLTMODE" + button))); }
+                { AddModeButton(button, describe("FLTMODE" + button, read("FLTMODE" + button))); }
             }
             for (int channel = 1; channel <= 16; channel++)
             {
@@ -29,7 +30,11 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        internal void Observe(Func<int, double> channel) { foreach (var observe in _observers) { observe(channel); } }
+        internal void Observe(Func<int, double> channel)
+        {
+            foreach (var observe in _observers) { observe(channel); }
+            if (_modeChannel > 0) { _lastButton = ControlMapping.ButtonAt(channel(_modeChannel)) ?? _lastButton; }
+        }
 
         private void AddStick(int index, Func<string, double?> read)
         {
@@ -52,18 +57,18 @@ namespace NOMAD.MissionPlanner
             });
         }
 
-        private void AddModeButton(int button, int channel, string mode)
+        private void AddModeButton(int button, string mode)
         {
             var item = Add("Mode button " + button, mode);
             _observers.Add(channels =>
             {
-                double pwm = channels(channel);
+                double pwm = channels(_modeChannel);
                 if (!Valid(pwm, item)) { return; }
                 item.Active = ControlMapping.ButtonAt(pwm) == button;
                 item.Position = item.Active ? 1 : 0;
-                // The buttons share one channel, so a button passes when its own value arrives.
-                if (item.Active) { item.Low = item.High = true; }
-                item.State = item.Active ? "On" : item.Passed ? "Tested" : "Press it";
+                // The buttons share one channel. A button passes when the channel changes to its value.
+                if (item.Active && _lastButton != 0 && _lastButton != button) { item.Low = item.High = true; }
+                item.State = item.Active ? item.Passed ? "On" : "On. Press another first" : item.Passed ? "Tested" : "Press it";
             });
         }
 

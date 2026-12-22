@@ -111,8 +111,8 @@ A correction can put a different function under a switch that the pilot knows. C
 5. Restart the aircraft.
 6. Do the preflight test.
 
-NOMAD reads each corrected value back from the aircraft. **Undo** writes the previous values again. It is available until
-the connection or the profile changes.
+NOMAD reads each corrected value back from the aircraft. **Undo** writes the original values again. It is available until
+the connection or the profile changes. If you leave the page during a correction, the remaining changes are not sent.
 
 NOMAD does not correct a yellow line, because a person must choose the function of that channel. Change it in Mission
 Planner.
@@ -125,7 +125,7 @@ and from the active NOMAD profile.
 1. Remove the propellers and turn on the transmitter.
 2. In NOMAD, click **Controls**, and then click **Start test**.
 3. Move each stick to its two ends. Look at the direction on the screen.
-4. Press each mode button.
+4. Press each mode button. For the button that is already on, press a different button first.
 5. Move each switch to its two ends. Hold each position for one second.
 6. Move each ground station control.
 7. Move the arm switch last. It arms the aircraft.
@@ -137,4 +137,4 @@ and from the active NOMAD profile.
 - Ground station controls do nothing during the test. If a control holds a payload when the test starts, that payload goes
   to Safe.
 - When the aircraft arms, the ground station controls work again. Put each one in its center position first.
-- The test stops when you go to a different page or lose the connection.
+- The test stops when you go to a different page, when an aircraft connects, or when the aircraft does not respond.
