@@ -11,6 +11,10 @@ namespace NOMAD.MissionPlanner
         {
             internal NativeRequestBusyException() : base("Mission Planner is busy with a native request.") { }
         }
+        internal sealed class ParameterNotSentException : InvalidOperationException
+        {
+            internal ParameterNotSentException() : base("Aircraft, safety state or input changed; no parameter was sent.") { }
+        }
         internal sealed class NativeTarget
         {
             internal MAVLinkInterface Connection;
@@ -96,7 +100,7 @@ namespace NOMAD.MissionPlanner
                 {
                     if (!IsCurrent || current?.Invoke() != true || _payloadBusy || Connection.giveComport ||
                         float.IsNaN(value) || float.IsInfinity(value))
-                    { throw new InvalidOperationException("Aircraft, safety state or input changed; no parameter was sent."); }
+                    { throw new ParameterNotSentException(); }
                     _payloadBusy = true;
                 }
                 try
@@ -106,7 +110,7 @@ namespace NOMAD.MissionPlanner
                         lock (Gate)
                         {
                             if (!IsCurrent || current?.Invoke() != true || Connection.giveComport)
-                            { throw new InvalidOperationException("Aircraft, safety state or input changed; no parameter was sent."); }
+                            { throw new ParameterNotSentException(); }
                         }
                         return await Connection.setParamAsync(System, Component, name, value, true).ConfigureAwait(false);
                     }).ConfigureAwait(false);

@@ -694,6 +694,73 @@ internal static class PayloadTests
         OutputController.Initialize(new NOMADConfig()); Poll(service, both);
         Check(GimbalController.TargetPitchDeg == target, "Retired service profile continued gimbal movement");
     }
+    private static void PreflightTestShowsInputsWithoutActing()
+    {
+        var fixture = Reset(Definition("light", "ServoToggle", 8)); Map(fixture.Config, "light:activate");
+        var service = new NomadJoystickService(fixture.Config);
+        bool armed = false;
+        Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> Pressed(bool on) =>
+            new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample { Buttons = new[] { on, false } } };
+        void Tick(bool on) { var samples = Pressed(on); if (!service.ObserveTest(samples)) { Poll(service, samples); } }
+        Tick(false); fixture.Connection.Commands.Clear();
+        var test = new GroundInputTest(fixture.Config, () => armed, action => "Light");
+        NomadJoystickService.Test = test;
+        try
+        {
+            var item = test.Items.Single();
+            Check(item.Problem && !item.Passed, "An input passed before its device was found");
+            Tick(false); Check(!item.Problem && !item.Passed && item.State == "Off", "A released button was not shown as off");
+            Tick(true); Wait(PayloadController.Current.WaitForPendingAsync());
+            Check(item.Passed && item.Active && item.State == "Light", "A pressed button did not light up with its action");
+            Check(fixture.Connection.Commands.Count == 0, "The preflight test moved a payload");
+            NomadJoystickService.Test = null; Tick(true);
+            Check(fixture.Connection.Commands.Count == 0, "A button held at the end of the test acted without a release");
+            Tick(false); Tick(true);
+            Check(fixture.Connection.Commands.Count > 0, "The button did not work again after the test");
+            fixture.Connection.Commands.Clear(); NomadJoystickService.Test = test; armed = true;
+            Tick(false); Tick(true);
+            Check(fixture.Connection.Commands.Count > 0, "The test blocked a control on an armed aircraft");
+            armed = false; Tick(false); Tick(false); service.ObserveTest(Pressed(false)); armed = true; Tick(false); Tick(true); armed = false;
+            fixture.Connection.Commands.Clear(); Tick(true); Wait(PayloadController.Current.WaitForPendingAsync());
+            Check(fixture.Connection.Commands.Count > 0 && fixture.Connection.Commands.All(command => command.Second == 1000), "A held control did not go to Safe when the test took it");
+            fixture.Connection.Commands.Clear();
+            NomadJoystickService.Test = new GroundInputTest(new NOMADConfig(), () => false, action => action);
+            Tick(false); Tick(true);
+            Check(fixture.Connection.Commands.Count > 0, "A test for a different profile blocked this profile");
+        }
+        finally { NomadJoystickService.Test = null; }
+
+        fixture = Reset(Definition("position", "ServoPosition", 9, 1000)); MapPosition(fixture.Config);
+        service = new NomadJoystickService(fixture.Config);
+        Position(service, true, 0); Act(fixture.Owner, "position", "safe"); fixture.Connection.Commands.Clear();
+        test = new GroundInputTest(fixture.Config, () => false, action => action); NomadJoystickService.Test = test;
+        try
+        {
+            void Move(float value)
+            {
+                var samples = new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample { Raw = (int)Math.Round((value + 1) * 32767.5) } };
+                if (!service.ObserveTest(samples)) { Poll(service, samples); }
+            }
+            Move(0); Move(1); Check(!test.Items.Single().Passed, "One end of an axis passed"); Move(-1); Move(0);
+            Check(test.Items.Single().Passed, "Both ends of an axis did not pass");
+            NomadJoystickService.Test = null; Move(0); Move(0);
+            Check(fixture.Connection.Commands.Count == 0, "A centered axis moved its payload when the test stopped");
+            Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState>()); Wait(PayloadController.Current.WaitForPendingAsync());
+            Check(fixture.Connection.Commands.Count == 1 && fixture.Connection.Commands[0].Second == 1000,
+                "A device that was lost after the test did not send Safe");
+            fixture.Connection.Commands.Clear(); Move(0); fixture.Connection.Commands.Clear();
+            Move(1); Check(fixture.Connection.Commands.Count == 1, "The axis did not work after the test");
+        }
+        finally { NomadJoystickService.Test = null; }
+        var toggle = new NOMADConfig { Inputs = new JArray(JObject.FromObject(new InputBinding { Id = "switch", Name = "Switch", Device = "test",
+            Enabled = true, Source = "AxisSwitch2", Action = "light:activate" })) };
+        test = new GroundInputTest(toggle, () => false, action => action);
+        foreach (int raw in new[] { 32768, 65535 })
+        { test.Observe(new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample { Raw = raw } }); }
+        Check(!test.Items.Single().Passed, "A switch passed without its low end");
+        test.Observe(new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample { Raw = 0 } });
+        Check(test.Items.Single().Passed, "A switch did not pass after both ends");
+    }
     private static void AbsentDeviceDoesNotRetireOtherInput()
     {
         foreach (bool loseActiveDevice in new[] { false, true })
@@ -798,7 +865,7 @@ internal static class PayloadTests
     {
         HidReacquisitionClock(); BusyActivationKeepsInputAvailable(); BusyPositionRetriesFreshSamples();
         BlockingNativeRequests();
-        StableConflictDoesNotRetireOtherInput(); AbsentDeviceDoesNotRetireOtherInput(); MixedInputArbitration(); NamedInputSafety(); InvalidDefinitions(); NativeMappings(); TrimAndTargetFences(); StopAndFaults(); SequentialSafeDrain(); SafeRejectionOutcomes(); ConfirmationAndHid(); ConflictSafetySurvivesNewInput(); RepeatSurvivesRetirement(); MixedBatchRetiresAcrossAircraftChange();
+        StableConflictDoesNotRetireOtherInput(); PreflightTestShowsInputsWithoutActing(); AbsentDeviceDoesNotRetireOtherInput(); MixedInputArbitration(); NamedInputSafety(); InvalidDefinitions(); NativeMappings(); TrimAndTargetFences(); StopAndFaults(); SequentialSafeDrain(); SafeRejectionOutcomes(); ConfirmationAndHid(); ConflictSafetySurvivesNewInput(); RepeatSurvivesRetirement(); MixedBatchRetiresAcrossAircraftChange();
         Console.WriteLine("Payload tests passed (native mappings, strict calibration, ACK faults, HID edges, stale targets and repeat lifetime).");
         return 0;
     }

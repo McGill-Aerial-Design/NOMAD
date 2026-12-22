@@ -115,6 +115,12 @@ and missions. Disconnect Mission Planner before applying a different aircraft pr
 or changed physical routes. Saving unrelated settings does not restart those routes.
 Reconnect explicitly and verify the live aircraft before using custom controls.
 
+## Controls check and preflight test
+
+The **Controls** page compares the connected aircraft with the [team control mapping](control-mapping.md) and corrects a
+disarmed aircraft after a confirmation. The preflight test on the same page shows each transmitter and ground station
+control with its function while you move it. Ground station controls do nothing during the test.
+
 ## Native fence setup
 
 In NOMAD → Fence Setup, paste one coordinate pair per line and choose the coordinate

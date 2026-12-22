@@ -19,7 +19,7 @@ using MissionPlanner.Utilities;
 using NOMAD.MissionPlanner;
 using Wpf = System.Windows.Controls;
 
-internal static class NativeFenceParametersTests
+internal static partial class NativeFenceParametersTests
 {
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
     private const BindingFlags Static = BindingFlags.Static | BindingFlags.NonPublic;
@@ -48,7 +48,7 @@ internal static class NativeFenceParametersTests
             string file = Path.Combine(args[0], name + (name == "MissionPlanner" ? ".exe" : ".dll"));
             return File.Exists(file) ? Assembly.LoadFrom(file) : null;
         };
-        try { Run(args[1]); Console.WriteLine($"PASS native Fence editor/parameters: {_checks} checks; synthetic peer only"); return 0; }
+        try { Run(args[1]); TestControlMapping(args[1], args[2]); Console.WriteLine($"PASS native Fence editor/parameters and control mapping: {_checks} checks; synthetic peer only"); return 0; }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
     }
 
@@ -66,6 +66,8 @@ internal static class NativeFenceParametersTests
                 "<param name=\"" + vehicle + ":FENCE_ENABLE\" humanName=\"Fence enabled\"><values><value code=\"0\">Disabled</value><value code=\"1\">Enabled</value></values></param>" +
                 "<param name=\"" + vehicle + ":FENCE_MARGIN\" humanName=\"Fence margin\"><field name=\"Range\">0 100</field><field name=\"Units\">m</field></param>" +
                 "<param name=\"" + vehicle + ":FENCE_TYPE\" humanName=\"Fence types\"><field name=\"Bitmask\">0:Altitude,2:Polygon</field></param>" +
+                "<param name=\"" + vehicle + ":FLTMODE1\"><values><value code=\"11\">RTL</value><value code=\"17\">QSTABILIZE</value></values></param>" +
+                "<param name=\"" + vehicle + ":RC7_OPTION\"><values><value code=\"0\">Do Nothing</value><value code=\"153\">ArmDisarm</value></values></param>" +
                 "</parameters></vehicles></paramfile>");
         }
         Plugin.GetType("NOMAD.MissionPlanner.Log").GetField("_logPath", Static).SetValue(null, Path.Combine(directory, "nomad.log"));
@@ -432,6 +434,8 @@ internal static class NativeFenceParametersTests
         private Exception _failure;
         internal IDisposable Controller;
         internal int Writes, Packets, ModeRequests, OtherCommands;
+        internal volatile bool LoseAnswers;
+        internal Action<string> OnWrite;
         internal bool IgnoreValue, RetireAfterWrite, LowerLimitAfterWrite;
         internal bool Announce = true, Selectable = true;
         internal MAVLink.MAV_TYPE AircraftType = MAVLink.MAV_TYPE.QUADROTOR;
@@ -507,7 +511,7 @@ internal static class NativeFenceParametersTests
                         Check(request.target_system == 201 && request.target_component == 42, "Read addressed captured target");
                         string name = Encoding.ASCII.GetString(request.param_id).TrimEnd('\0');
                         ReadNames.Add(name);
-                        Parameter(name, Values[name]);
+                        if (!LoseAnswers) { Parameter(name, Values[name]); }
                         Heartbeat(_armedState);
                     }
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_SET)
@@ -517,6 +521,7 @@ internal static class NativeFenceParametersTests
                         string name = Encoding.ASCII.GetString(request.param_id).TrimEnd('\0');
                         Writes++;
                         Written.Add(name);
+                        OnWrite?.Invoke(name);
                         if (!IgnoreValue) { Values[name] = request.param_value; }
                         if (LowerLimitAfterWrite) { LowerLimitAfterWrite = false; Values["WP_SPD_DN"] = 2; }
                         if (RetireAfterWrite)
@@ -524,7 +529,7 @@ internal static class NativeFenceParametersTests
                             RetireAfterWrite = false;
                             Output.GetMethod("Initialize", Static).Invoke(null, new object[] { Config });
                         }
-                        Parameter(name, Values[name]);
+                        if (!LoseAnswers) { Parameter(name, Values[name]); }
                         Heartbeat(_armedState);
                     }
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG)
@@ -559,9 +564,18 @@ internal static class NativeFenceParametersTests
             { autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA, type = (byte)AircraftType,
                 base_mode = (byte)(armed ? 129 : 1), mavlink_version = 3 });
         }
+        internal void Load(IDictionary<string, float> values)
+        {
+            foreach (var pair in values) { Values[pair.Key] = pair.Value; }
+            foreach (string name in new List<string>(Values.Keys)) { Parameter(name, Values[name]); Pump(1); }
+            Pump(60);
+        }
+        internal void Channels(params ushort[] pwm) => Send(MAVLink.MAVLINK_MSG_ID.RC_CHANNELS, new MAVLink.mavlink_rc_channels_t
+        { chancount = 8, chan1_raw = pwm[0], chan2_raw = pwm[1], chan3_raw = pwm[2], chan4_raw = pwm[3], chan5_raw = pwm[4],
+            chan6_raw = pwm[5], chan7_raw = pwm[6], chan8_raw = pwm[7] });
         private void Parameter(string name, float value) => Send(MAVLink.MAVLINK_MSG_ID.PARAM_VALUE,
             new MAVLink.mavlink_param_value_t { param_id = Encoding.ASCII.GetBytes(name.PadRight(16, '\0')),
-                param_value = value, param_count = 3, param_index = 0, param_type = 9 });
+                param_value = value, param_count = (ushort)Values.Count, param_index = 0, param_type = 9 });
         private void Send(MAVLink.MAVLINK_MSG_ID id, object payload)
         {
             lock (_send)

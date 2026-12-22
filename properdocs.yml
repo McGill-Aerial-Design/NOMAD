@@ -32,6 +32,7 @@ nav:
       - Architecture and reuse: architecture.md
   - Safety:
       - Safety and qualification: safety.md
+      - Control mapping: control-mapping.md
       - Native termination: native-termination.md
   - Development:
       - Build and checks: development.md

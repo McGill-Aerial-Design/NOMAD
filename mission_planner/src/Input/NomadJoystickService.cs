@@ -18,6 +18,9 @@ namespace NOMAD.MissionPlanner
         private readonly Dictionary<string, JoystickBase> _devices = new Dictionary<string, JoystickBase>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, PropertyInfo> AxisProps = BuildAxisMap();
         private long _lastAcquire = -1, _lastTick;
+        // While a preflight test runs, the controls only show on screen and their actions do not run.
+        internal static GroundInputTest Test { get; set; }
+        private bool _testing;
         public NomadJoystickService(NOMADConfig config) { _config = config ?? throw new ArgumentNullException(nameof(config)); }
         public static IReadOnlyList<string> AxisNames => InputBinding.Axes;
         public bool NeedsToRun() => InputBinding.Parse(_config.Inputs).Any(binding => binding.Enabled);
@@ -62,6 +65,28 @@ namespace NOMAD.MissionPlanner
             try { device.Dispose(); } catch { }
             device = null;
         }
+        internal bool ObserveTest(IDictionary<string, IMyJoystickState> samples)
+        {
+            bool testing = Test?.Suppresses(_config) == true;
+            if (testing != _testing)
+            {
+                // A payload that a control holds right now goes to Safe. The test leaves the others as they are.
+                if (testing) { _touched.RemoveWhere(touched => !_states.TryGetValue(touched.Input, out var state) || state.Direction == 0); }
+                // Each control must return to neutral before it acts again, on both sides of a test.
+                ResetInputs(testing); _testing = testing;
+                // A centered axis keeps its payload where it is until the operator moves the axis or the device is lost.
+                if (!testing)
+                {
+                    foreach (var binding in InputBinding.Parse(_config.Inputs).Where(binding => binding.Enabled && binding.Continuous))
+                    {
+                        _positions[binding.Id] = 0.5;
+                        if (InputBinding.Split(binding.Action, out var id, out _)) { _touched.Add((id, binding.Id)); }
+                    }
+                }
+            }
+            if (testing) { Test.Observe(samples); }
+            return testing;
+        }
         internal static IMyJoystickState SafeGetState(JoystickBase device)
         { try { return device?.GetCurrentState(); } catch { return null; } }
         private void OnTick(object sender, EventArgs args)
@@ -93,6 +118,7 @@ namespace NOMAD.MissionPlanner
                     if (sample == null) { var device = item.Value; _devices.Remove(item.Key); ReleaseJoy(ref device); }
                 }
                 float dt = (float)((now - _lastTick) / (double)Stopwatch.Frequency); _lastTick = now;
+                if (ObserveTest(samples)) { return; }
                 TranslateInputs(samples, dt > 0 && dt <= 0.5f ? dt : 0.05f);
             }
             catch (Exception error) { ResetInputs(true); Log.Error("HID input failed: " + error.Message); }
