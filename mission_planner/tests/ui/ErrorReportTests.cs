@@ -66,7 +66,8 @@ internal static partial class PluginUiTests
     private static void FailedButton(NotificationService service, string log)
     {
         var click = new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent);
-        WpfUi.Action("Sync button", () => throw new IOException("Sync cause")).RaiseEvent(click);
+        // Without the cast, a lambda that only throws selects the async overload.
+        WpfUi.Action("Sync button", (Action)(() => throw new IOException("Sync cause"))).RaiseEvent(click);
         WpfUi.Action("Async button", async () => { await Task.Yield(); throw new IOException("Async cause"); }).RaiseEvent(click);
         Pump(() => service.Notifications.Count == 2);
         foreach (string kind in new[] { "Sync", "Async" })
@@ -168,17 +169,21 @@ internal static partial class PluginUiTests
             Log.Info("lost 2");
             Thread.Sleep(1100);
             Log.Info("lost 3, and a second attempt that fails");
-            Thread.Sleep(300);
+            Pump(() => !LogState("_retrying"));
+            Check(!LogState("_retrying"), "The second attempt did not end.");
         }
         Thread.Sleep(1100);
         Log.Info("after the lock");
-        Pump(() => ReadShared(log).Contains("after the lock"));
+        Pump(() => !LogState("_fileFailed"));
         Check(ReadShared(log).Contains("after the lock"), "The log stayed off after a short file lock.");
         Check(ReadShared(log).Contains("3 log lines were lost"), "The log does not show the lost lines: " + ReadShared(log));
         Log.Info("next line");
         Check(ReadShared(log).TrimEnd().EndsWith("next line") && ReadShared(log).Split('\n').Count(line => line.Contains("were lost")) == 1,
             "The log did not go back to direct writes with one count.");
     }
+
+    private static bool LogState(string field) => (bool)typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true)
+        .GetField(field, HiddenStatic).GetValue(null);
 
     private static string ReadShared(string path)
     {
