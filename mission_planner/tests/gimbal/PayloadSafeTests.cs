@@ -495,7 +495,12 @@ internal static partial class PayloadTests
             connection.giveComport = false;
             Check(connection.Commands.Count == 1, "The exit sent a normal command after the output retired");
         }
-        else { WaitDirect(connection, 1, 1000, "The automatic Safe was lost on the busy link: " + fixture.Owner.Status("winch")); }
+        // A conflict sends a Safe for each of its two payloads, in either order.
+        else
+        {
+            Check(SpinWait.SpinUntil(() => { lock (connection.Commands) { return connection.Direct.Any(command => command.First == 10); } }, 1000),
+                "The automatic Safe was lost on the busy link: " + fixture.Owner.Status("winch"));
+        }
         Check(connection.Direct[0].Kind == MAVLink.MAV_CMD.DO_SET_SERVO && connection.Direct.Any(command => command.First == 10 && command.Second == 1500),
             "The automatic Safe did not stop the winch");
         if (trigger == "exit") { return; }
@@ -931,10 +936,10 @@ internal static partial class PayloadTests
                 if (ticked || id != "position" || PayloadController.HasPendingWork) { return; }
                 ticked = true;
                 service.TranslateInputs(new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample { Raw = 60000 } });
-                var inputs = fixture.Config.Inputs;
-                fixture.Config.Inputs = new JArray(1);
-                tick.Invoke(service, new object[] { null, EventArgs.Empty });
-                fixture.Config.Inputs = inputs;
+                // A tick that fails sends Safe for each touched payload.
+                NomadJoystickService.Test = new GroundInputTest(fixture.Config, () => throw new InvalidOperationException("tick"), action => action);
+                try { tick.Invoke(service, new object[] { null, EventArgs.Empty }); }
+                finally { NomadJoystickService.Test = null; }
             };
             Exit(service); WaitNoWork();
             Check(ticked, "The fixture did not tick during the exit");
