@@ -60,6 +60,8 @@ namespace NOMAD.MissionPlanner
                     _writer = new Thread(WriteLines) { IsBackground = true, Name = "NOMAD log" };
                     _writer.Start();
                     AppDomain.CurrentDomain.ProcessExit += (sender, args) => Flush(2000);
+                    // A crash does not raise ProcessExit, and its last lines are the ones that explain it.
+                    AppDomain.CurrentDomain.UnhandledException += (sender, args) => Flush(2000);
                 }
                 Monitor.PulseAll(_waiting);
             }
