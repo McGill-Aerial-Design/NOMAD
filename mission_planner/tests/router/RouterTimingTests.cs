@@ -345,6 +345,7 @@ internal static partial class GroundRouterTests
             TimingSet(fixture.Router, "_paramLink", "cell");
             TimingSet(fixture.Router, "_paramActivity", 0.0);
             fixture.Clock.Seconds = 4;
+            fixture.Links[0].LastPacket = fixture.Links[0].Aircraft[1] = 4;
             fixture.Receive(1, 1);
             Check(TimingField<string>(fixture.Router, "_paramLink") == "cell", "parameter pin remains at exactly 4s");
             fixture.Clock.Jump(-jump);

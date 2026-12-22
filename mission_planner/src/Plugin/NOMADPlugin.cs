@@ -204,7 +204,6 @@ namespace NOMAD.MissionPlanner
         {
             OutputController.RefreshConnection();
             _termination?.UpdateBinding();
-            _connectionManager?.SelectAircraft(MainV2.comPort?.sysidcurrent ?? 0);
             var flights = CurrentFlights();
             flights?.Update(FlightSample.Read(MainV2.Comports.ToArray(), MainV2.comPort, flights.Recorded), _config);
             return true;

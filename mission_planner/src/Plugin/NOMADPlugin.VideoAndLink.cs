@@ -65,8 +65,7 @@ namespace NOMAD.MissionPlanner
 
             _connectionManager.UpdateConfig(BuildLinkConfig());
             // The old router stopped, so its last notice is not true for the new links.
-            _linkNotices = new LinkNotices();
-            NotificationService.Shared?.RemoveFailure(LinkNotices.Work);
+            ForgetLinkNotice();
             _connectionManager.StartMonitoring();
             Log.Info("Plugin router restarted");
         }
@@ -216,6 +215,12 @@ namespace NOMAD.MissionPlanner
 
         private LinkNotices _linkNotices;
 
+        private void ForgetLinkNotice()
+        {
+            _linkNotices = new LinkNotices();
+            NotificationService.Shared?.RemoveFailure(LinkNotices.Work);
+        }
+
         // For the plugin start: NOMAD continues without the router.
         private void InitializeConnectionManager() =>
             Guard.Try("Link router", StartConnectionManager, Guard.Notify);
@@ -226,6 +231,9 @@ namespace NOMAD.MissionPlanner
             _connectionManager.FailoverOccurred += OnLinkFailover;
             _linkNotices = new LinkNotices();
             _connectionManager.StatusUpdated += OnLinkStatus;
+            _connectionManager.SelectedAircraft = () => OutputController.CurrentConnection()?.sysidcurrent ?? 0;
+            // The last notice is about the aircraft that was selected before.
+            _connectionManager.AircraftChanged += ForgetLinkNotice;
             _connectionManager.ActiveLinkChanged += (s, newLink) =>
             {
                 Log.Info($"Active link changed to {newLink}");

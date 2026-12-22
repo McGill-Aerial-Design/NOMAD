@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
 using System.Threading.Tasks;
 using NOMAD.MissionPlanner;
 
@@ -60,10 +61,16 @@ internal static partial class GroundRouterTests
             }
             var oldRouter = typeof(MAVLinkConnectionManager).GetField("_router",
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(manager);
-            manager.SelectAircraft(7);
-            CheckEq(((GroundLinkRouter)oldRouter).SelectedSystem, 7, "the router knows the selected aircraft");
+            int selected = 7, selections = 0;
+            manager.AircraftChanged += () => Interlocked.Increment(ref selections);
+            manager.SelectedAircraft = () => Volatile.Read(ref selected);
+            Check(await WaitUntil(() => TimingField<int>(oldRouter, "_selected") == 7, 2000), "the router reads the selected aircraft");
+            Volatile.Write(ref selected, 0);
+            await Task.Delay(50);
+            CheckEq(Volatile.Read(ref selections), 0, "the first selection, or no selection, is no change");
+            Volatile.Write(ref selected, 8);
+            Check(await WaitUntil(() => Volatile.Read(ref selections) == 1, 2000), "a new selection is reported one time");
             manager.UpdateConfig(new MAVLinkConnectionManager.ConnectionConfig());
-            manager.SelectAircraft(7); // Without a router, this does nothing.
             int retiredEvents = 0;
             manager.FailoverOccurred += (sender, args) => retiredEvents++;
             manager.ActiveLinkChanged += (sender, link) => retiredEvents++;

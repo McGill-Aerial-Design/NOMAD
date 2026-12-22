@@ -84,6 +84,7 @@ internal static partial class PluginUiTests
         Case("deaf radio", DeafRadio);
         Case("reopened link", ReopenedLink);
         Case("heartbeats of other senders", OtherSenders);
+        Case("new aircraft selection", NewAircraftSelection);
         Case("ended failure", EndedFailure);
         Case("camera off", CameraOff);
         Case("failed link window", FailedLinkWindow);
@@ -1095,6 +1096,29 @@ internal static partial class PluginUiTests
         Sender("ground station", 255, 190, MAVLink.MAV_TYPE.GCS);
         Sender("companion computer", 1, 191, MAVLink.MAV_TYPE.ONBOARD_CONTROLLER);
         Sender("gimbal", 1, 154, MAVLink.MAV_TYPE.GIMBAL);
+    }
+
+    // Each link has a different aircraft. The operator selects the other one, so no link lost the aircraft.
+    private static void NewAircraftSelection(NotificationService service, string log)
+    {
+        using var router = new RouterFixture();
+        int selected = 1;
+        router.Plugin.ConnectionManager.SelectedAircraft = () => selected;
+        var rows = new HashSet<string>();
+        bool Beat(string link)
+        {
+            router.Heartbeat("radio");
+            router.Heartbeat("lte", 2, 1, MAVLink.MAV_TYPE.QUADROTOR, MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA);
+            rows.Add(LinkRow(service));
+            return router.Router.ActiveLink == link && LinkRow(service).StartsWith("Info Link connected: " + link);
+        }
+        Pump(() => { router.Heartbeat("radio"); return LinkRow(service).StartsWith("Info"); }, 5000);
+        Pump(() => { Beat("radio"); return false; }, 1000);
+        Check(LinkRow(service).StartsWith("Info Link connected: radio"), "The fixture does not use the radio: " + LinkRow(service));
+        selected = 2;
+        Pump(() => Beat("lte"), 5000);
+        Check(LinkRow(service).StartsWith("Info Link connected: lte"), "The new selection shows: " + LinkRow(service));
+        Check(!rows.Any(row => row.Contains("Warning")), "A new selection gave a warning: " + string.Join(" | ", rows));
     }
 
     // The operator stops or restarts the router while its status is on the way to the notices.

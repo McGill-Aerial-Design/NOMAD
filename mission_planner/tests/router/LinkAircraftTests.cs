@@ -4,9 +4,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using NOMAD.MissionPlanner;
@@ -25,9 +27,33 @@ internal static partial class GroundRouterTests
     private static void Deliver(TimingRouter fixture, int link, byte[] bytes) =>
         TimingCall(fixture.Router, "ProcessIncoming", fixture.Links[link], bytes, bytes.Length);
 
-    private static void Outbound(TimingRouter fixture, byte[] bytes) =>
+    private static void Outbound(TimingRouter fixture, byte[] bytes, bool waitForGreetings = true)
+    {
         new MavlinkFrameParser().Push(bytes, bytes.Length, frame =>
             TimingCall(fixture.Router, "ForwardOutbound", new ConsumerConfig { AllowOutbound = true }, frame));
+        if (!waitForGreetings) { return; }
+        var greeting = typeof(PhysicalLink).GetField("_greeting", BindingFlags.NonPublic | BindingFlags.Instance);
+        foreach (var link in fixture.Links)
+        { ((IAsyncResult)greeting?.GetValue(link))?.AsyncWaitHandle.WaitOne(1000); }
+    }
+
+    private static UdpClient LocalPeer() => new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+
+    // A fixed remote address, so that the router can speak first.
+    private static void FixedPeer(GroundLinkRouter.RouterConfig config, int link, UdpClient peer)
+    {
+        config.Links[link].RemoteHost = "127.0.0.1";
+        config.Links[link].RemotePort = ((IPEndPoint)peer.Client.LocalEndPoint).Port;
+    }
+
+    private static int Received(UdpClient socket, uint message)
+    {
+        int count = 0;
+        IPEndPoint sender = null;
+        SpinWait.SpinUntil(() => socket.Available > 0, 5);
+        while (socket.Available > 0) { if (Frames.MsgIdOf(socket.Receive(ref sender)) == message) { count++; } }
+        return count;
+    }
 
     // Runs the router clock in steps of 100 ms, with the ticks of the router.
     private static void Advance(TimingRouter fixture, double until, Action<int> step = null)
@@ -90,7 +116,7 @@ internal static partial class GroundRouterTests
         {
             using (var fixture = new TimingRouter())
             {
-                fixture.Router.SelectedSystem = selected;
+                fixture.Router.SelectedAircraft = () => selected;
                 Advance(fixture, 10, i =>
                 {
                     Deliver(fixture, 0, AircraftHeartbeat(1)); Deliver(fixture, 0, AircraftHeartbeat(2));
@@ -98,7 +124,7 @@ internal static partial class GroundRouterTests
                 });
                 Advance(fixture, 15, i => { Deliver(fixture, 0, AircraftHeartbeat(2)); Deliver(fixture, 1, AircraftHeartbeat(1)); });
                 string active = fixture.Router.ActiveLink;
-                fixture.Router.SelectedSystem = 3 - selected;
+                fixture.Router.SelectedAircraft = () => 3 - selected;
                 Advance(fixture, 15.1, i => { Deliver(fixture, 0, AircraftHeartbeat(2)); Deliver(fixture, 1, AircraftHeartbeat(1)); });
                 if (selected == 2)
                 { Check(fixture.Router.ActiveLink == "radio", "a new selection does not change the link at once"); }
@@ -135,48 +161,112 @@ internal static partial class GroundRouterTests
         }
     }
 
-    // For 10 minutes, the preferred link loses 30 % of the frames. The aircraft sends 10 frames each second.
-    private static void BadRadioDoesNotFlap()
+    // The aircraft is not heard on the preferred link for 3.3 to 3.8 s, again and again. The radio still sends its status.
+    private static void GapsNearTheLimit()
     {
-        using (var fixture = new TimingRouter())
+        using (var fixture = new TimingRouter(config => config.PreferredLinkReconnectDelaySec = 10))
         {
-            var random = new Random(7);
-            int changes = 0;
-            string last = "cell";
-            Advance(fixture, 600, i =>
+            var gaps = new[] { 3.3, 3.6, 3.4, 3.7, 3.3, 3.8, 3.6, 3.4, 3.8, 3.7 };
+            var wrong = new List<string>();
+            Advance(fixture, 10, i => { Deliver(fixture, 0, AircraftHeartbeat()); Deliver(fixture, 1, AircraftHeartbeat()); });
+            for (int cycle = 0; cycle < 40; cycle++)
             {
-                byte[] frame = i % 10 == 0 ? AircraftHeartbeat() : Frames.Marker((uint)i, (byte)i);
-                if (random.NextDouble() >= .3) { Deliver(fixture, 0, frame); }
-                Deliver(fixture, 1, frame);
-                if (fixture.Router.ActiveLink != last) { changes++; last = fixture.Router.ActiveLink; }
-            });
-            CheckEq(changes, 0, "changes of the link in 10 minutes with 30 % loss");
+                double gap = gaps[cycle % gaps.Length], start = fixture.Clock.Seconds, left = double.NaN, back = double.NaN;
+                Advance(fixture, start + 20, i =>
+                {
+                    double time = fixture.Clock.Seconds - start;
+                    Deliver(fixture, 1, AircraftHeartbeat());
+                    Deliver(fixture, 0, RadioStatus());
+                    if (double.IsNaN(left) && fixture.Router.ActiveLink == "radio") { left = time; }
+                    if (time > gap - .01) { Deliver(fixture, 0, AircraftHeartbeat()); }
+                    if (!double.IsNaN(left) && double.IsNaN(back) && fixture.Router.ActiveLink == "cell") { back = time; }
+                });
+                bool leaves = gap > 3.5;
+                if (leaves != !double.IsNaN(left)) { wrong.Add("gap " + gap + " s: left the link after " + left + " s"); }
+                else if (leaves && !(back - left >= 9.95 && back - left <= 11))
+                { wrong.Add("gap " + gap + " s: back after " + (back - left) + " s, not 10 s"); }
+            }
+            Check(wrong.Count == 0, wrong.Count + " of 40 gaps are wrong: " + string.Join("; ", wrong.Take(4)));
         }
     }
 
+    // The aircraft is replaced by one with a different ID. Mission Planner still selects the old ID.
+    private static void SelectedAircraftIsGone()
+    {
+        using (var fixture = new TimingRouter())
+        {
+            int selected = 1;
+            fixture.Router.SelectedAircraft = () => selected;
+            Advance(fixture, 10, i => { Deliver(fixture, 0, AircraftHeartbeat(1)); Deliver(fixture, 1, AircraftHeartbeat(1)); });
+            Advance(fixture, 20, i => { Deliver(fixture, 0, RadioStatus()); Deliver(fixture, 1, AircraftHeartbeat(2)); });
+            Check(fixture.Router.ActiveLink == "radio", "the router stays on a link without an aircraft: " + fixture.Router.ActiveLink);
+            Check(!fixture.Links[1].Stats.IsHeard, "a different aircraft shows as the selected one");
+            selected = 2;
+            Advance(fixture, 20.1, i => Deliver(fixture, 1, AircraftHeartbeat(2)));
+            Check(fixture.Links[1].Stats.IsHeard, "the new selection does not count at once");
+        }
+    }
+
+    // The link of the selected aircraft closes. The other link has only a different aircraft.
+    private static void ClosedLinkKeepsSelection()
+    {
+        using (var fixture = new TimingRouter())
+        {
+            fixture.Router.SelectedAircraft = () => 1;
+            Advance(fixture, 5, i => { Deliver(fixture, 0, AircraftHeartbeat(2)); Deliver(fixture, 1, AircraftHeartbeat(1)); });
+            Check(fixture.Router.ActiveLink == "radio" && !fixture.Links[0].Stats.IsHeard, "the fixture does not follow aircraft 1");
+            fixture.Links[1].Dispose();
+            Advance(fixture, 6, i => Deliver(fixture, 0, AircraftHeartbeat(2)));
+            Check(fixture.Router.ActiveLink == "cell", "the router does not use the link that is left: " + fixture.Router.ActiveLink);
+            Check(!fixture.Links[0].Stats.IsHeard, "after a link closed, a different aircraft shows as the selected one");
+        }
+    }
+
+    // Mission Planner repeats a parameter write, or asks for the missing parameters of a list, each second.
+    private static void ParametersLeaveLostLink()
+    {
+        void Transaction(string name, byte[] first, Func<int, byte[]> repeat)
+        {
+            using (var peer = LocalPeer())
+            using (var fixture = new TimingRouter())
+            {
+                foreach (var link in fixture.Links) { link.Stats.LastRemote = (IPEndPoint)peer.Client.LocalEndPoint; }
+                Advance(fixture, 5, i => { Deliver(fixture, 0, AircraftHeartbeat()); Deliver(fixture, 1, AircraftHeartbeat()); });
+                Outbound(fixture, first);
+                Check(fixture.Links[0].Stats.BytesSentOutbound == first.Length, name + " does not start on the active link");
+                int[] requests = new int[2];
+                int answers = 0;
+                Advance(fixture, 15, i =>
+                {
+                    Deliver(fixture, 0, RadioStatus()); Deliver(fixture, 1, AircraftHeartbeat());
+                    if (i % 10 != 0) { return; }
+                    var before = fixture.Links.Select(link => link.Stats.BytesSentOutbound).ToArray();
+                    Outbound(fixture, repeat(i));
+                    for (int link = 0; link < 2; link++)
+                    { if (fixture.Links[link].Stats.BytesSentOutbound > before[link]) { requests[link]++; } }
+                    if (fixture.Links[1].Stats.BytesSentOutbound == before[1]) { return; }
+                    // The aircraft answers on the link of the request.
+                    long forwarded = fixture.Links[1].Stats.FramesForwarded;
+                    Deliver(fixture, 1, Frames.ParamValue((ushort)i, (byte)i));
+                    answers += (int)(fixture.Links[1].Stats.FramesForwarded - forwarded);
+                });
+                // The link is lost at 5 s, so the requests of 6, 7 and 8 s are too early.
+                Check(requests[0] == 3 && requests[1] == 7, name + ": " + requests[0] + " requests on the lost link, " +
+                    requests[1] + " on the link with the aircraft, not 3 and 7");
+                CheckEq(answers, 7, name + ": answers that reach Mission Planner");
+            }
+        }
+        Transaction("parameter write", Frames.V2(255, 190, 23, 1, new byte[23]), i => Frames.V2(255, 190, 23, (byte)i, new byte[23]));
+        Transaction("parameter list", Frames.ParamRequestList(1), i => Frames.V2(255, 190, 20, (byte)i, new byte[20]));
+    }
     // The peer waits for a first packet. After a battery change, it forgets the station.
     private static void SilentPeerGetsHello()
     {
-        using (var peer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
-        using (var standby = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
-        using (var fixture = new TimingRouter(config =>
-        {
-            foreach (var pair in new[] { (Link: 0, Peer: peer), (Link: 1, Peer: standby) })
-            {
-                config.Links[pair.Link].RemoteHost = "127.0.0.1";
-                config.Links[pair.Link].RemotePort = ((IPEndPoint)pair.Peer.Client.LocalEndPoint).Port;
-            }
-        }))
+        using (var peer = LocalPeer())
+        using (var standby = LocalPeer())
+        using (var fixture = new TimingRouter(config => { FixedPeer(config, 0, peer); FixedPeer(config, 1, standby); }))
         {
             byte sequence = 0;
-            int Received(UdpClient socket, uint message)
-            {
-                int count = 0;
-                IPEndPoint sender = null;
-                SpinWait.SpinUntil(() => socket.Available > 0, 5);
-                while (socket.Available > 0) { if (Frames.MsgIdOf(socket.Receive(ref sender)) == message) { count++; } }
-                return count;
-            }
             // Mission Planner sends one heartbeat and one command each second.
             (int Hello, int Command, int Standby) Second(double time)
             {
@@ -243,5 +333,64 @@ internal static partial class GroundRouterTests
             }
         }
         finally { listener.Stop(); }
+    }
+
+    // The number of heartbeats that a standby link gets in about 38 s, while the main link has the aircraft.
+    private static long StandbyGreetings(Action<TimingRouter, int> step)
+    {
+        using (var peer = LocalPeer())
+        using (var fixture = new TimingRouter(config => FixedPeer(config, 1, peer)))
+        {
+            Deliver(fixture, 0, AircraftHeartbeat()); Deliver(fixture, 1, AircraftHeartbeat());
+            Advance(fixture, 40, i =>
+            {
+                Deliver(fixture, 0, AircraftHeartbeat());
+                step(fixture, i);
+                if (i % 10 == 0) { Outbound(fixture, StationHeartbeat()); }
+            });
+            return fixture.Links[1].Stats.BytesSentOutbound / StationHeartbeat().Length;
+        }
+    }
+
+    private static void GreetingRate()
+    {
+        long opened = StandbyGreetings((fixture, i) => { if (i == 20) { fixture.Links[1].Dispose(); } });
+        Check(opened >= 3 && opened <= 5, "a link that opened again got " + opened + " heartbeats in 38 s, not one each 10 s");
+        long foreign = StandbyGreetings((fixture, i) => Deliver(fixture, 1, StationHeartbeat()));
+        Check(foreign >= 3 && foreign <= 5, "a standby link with only a second station got " + foreign + " heartbeats, not one each 10 s");
+        CheckEq(StandbyGreetings((fixture, i) => Deliver(fixture, 1, AircraftHeartbeat())), 0,
+            "a standby link that has the aircraft gets no heartbeat");
+    }
+
+    // The driver of the standby port does not take the data.
+    private static void BlockedStandbyWrite()
+    {
+        using (var peer = LocalPeer())
+        using (var standby = LocalPeer())
+        using (var release = new ManualResetEventSlim())
+        using (var fixture = new TimingRouter(config => { FixedPeer(config, 0, peer); FixedPeer(config, 1, standby); }))
+        {
+            Deliver(fixture, 0, AircraftHeartbeat());
+            fixture.Links[1].Write = bytes => release.Wait(3000);
+            var watch = Stopwatch.StartNew();
+            Outbound(fixture, StationHeartbeat(), false);
+            Outbound(fixture, MakeArmCommandLong(1), false);
+            fixture.Links[1].Dispose();
+            long elapsed = watch.ElapsedMilliseconds;
+            CheckEq(Received(peer, 76), 1, "the command on the active link");
+            Check(elapsed < 1000, "a blocked standby port held the command or the close for " + elapsed + " ms");
+            release.Set();
+        }
+        using (var standby = LocalPeer())
+        using (var fixture = new TimingRouter(config => FixedPeer(config, 1, standby)))
+        {
+            var log = new List<string>();
+            fixture.Router.LogMessage += (sender, message) => log.Add(message);
+            fixture.Links[1].Write = bytes => throw new System.IO.IOException("the port is gone");
+            Outbound(fixture, StationHeartbeat());
+            fixture.Poll();
+            Check(!fixture.Links[1].Stats.IsOpen && log.Any(message => message.Contains("the port is gone")),
+                "a failed heartbeat does not close the link with a message");
+        }
     }
 }

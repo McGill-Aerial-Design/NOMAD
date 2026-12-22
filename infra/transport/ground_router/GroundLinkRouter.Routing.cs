@@ -16,10 +16,10 @@ namespace NOMAD.MissionPlanner
         private string _paramLink;
         private double _paramActivity = RouterClock.Unset;
         private const double ParamTimeout = 4;
-        // The senders that are an autopilot: system ID * 256 + component ID.
+        // The senders that were an autopilot since the start of the router: system ID * 256 + component ID.
         private readonly HashSet<int> _autopilots = new HashSet<int>();
-        // More than the 5 s of the ground station failsafe (FS_GCS_TIMEOUT). If the aircraft hears the station but the
-        // station does not hear the aircraft, the failsafe must still start.
+        // More than the 5 s of the ground station failsafe (FS_GCS_TIMEOUT). If only silent links reach the aircraft, the
+        // failsafe must still start.
         private const double GreetSeconds = 10;
         private double _lastGreeting = RouterClock.Unset;
 
@@ -40,6 +40,7 @@ namespace NOMAD.MissionPlanner
             }
             s.LastPacketTime = _clock.UtcNow();
             link.LastPacket = now;
+            link.WasHeard = true;
             s.IsConnected = true;
             s.FramesReceived++;
             UpdateSequence(link, frame);
@@ -79,11 +80,8 @@ namespace NOMAD.MissionPlanner
             SelectLink(now);
             string source = link.Config.Id;
             string selected = ActiveLink;
-            if (now - _paramActivity > ParamTimeout)
-            {
-                _paramLink = null;
-            }
-            if (IsParameter(frame) && _paramLink != null && now - _paramActivity <= ParamTimeout)
+            ReleaseParameters(now);
+            if (IsParameter(frame) && _paramLink != null)
             {
                 selected = _paramLink;
             }
@@ -160,6 +158,17 @@ namespace NOMAD.MissionPlanner
         private static bool IsParameter(MavlinkFrame frame) =>
             (frame.Msgid >= 20 && frame.Msgid <= 23) || (frame.Msgid >= 320 && frame.Msgid <= 324);
 
+        // Parameters stay on their link until the transaction ends or the active link is nearer to the aircraft.
+        private void ReleaseParameters(double now)
+        {
+            if (_paramLink == null) { return; }
+            PhysicalLink Find(string id) => _links.FirstOrDefault(l => l.Config.Id == id);
+            if (now - _paramActivity > ParamTimeout || AircraftRank(Find(_paramLink), now) < AircraftRank(Find(ActiveLink), now))
+            {
+                _paramLink = null;
+            }
+        }
+
         private void ForwardOutbound(ConsumerConfig consumer, MavlinkFrame frame)
         {
             if (!consumer.AllowOutbound)
@@ -171,17 +180,19 @@ namespace NOMAD.MissionPlanner
                 (now - echo.Item2) * 1000 < 750) { return; }
             SelectLink(now);
             string selected = SelectOutboundLink();
-            if (frame.IsHeartbeat) { GreetSilentLinks(frame, now); }
+            ReleaseParameters(now);
             if (IsParameter(frame))
             {
-                if (_paramLink == null || now - _paramActivity > ParamTimeout)
+                if (_paramLink == null)
                 {
                     _paramLink = selected; _paramActivity = now;
                 }
                 selected = _paramLink;
             }
             var link = _links.FirstOrDefault(l => l.Config.Id == selected);
-            if (Usable(link, now) && Send(link, frame) && IsParameter(frame)) { _paramActivity = now; }
+            bool written = Usable(link, now) && Send(link, frame);
+            if (written && IsParameter(frame)) { _paramActivity = now; }
+            if (frame.IsHeartbeat) { GreetOtherLinks(frame, written ? link : null, now); }
         }
 
         private bool Send(PhysicalLink link, MavlinkFrame frame)
@@ -199,14 +210,14 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // A peer can wait for a first packet, and only a write shows that a TCP peer is gone. A silent link gets the
-        // heartbeat of the station and nothing else, so no command can arrive on two links.
-        private void GreetSilentLinks(MavlinkFrame heartbeat, double now)
+        // A peer can wait for a first packet, and only a write shows that a TCP peer is gone. A link without the aircraft
+        // gets the heartbeat of the station and nothing else, so no command can arrive on two links.
+        private void GreetOtherLinks(MavlinkFrame heartbeat, PhysicalLink written, double now)
         {
             bool due = now - _lastGreeting >= GreetSeconds;
-            foreach (var link in _links.Where(l => l.CanGreet && !Usable(l, now) && (due || l.CanAnnounce)))
+            foreach (var link in _links.Where(l => l != written && l.CanGreet && (due || !l.WasHeard) && !HasAircraft(l, now)))
             {
-                Send(link, heartbeat);
+                link.Greet(heartbeat.Raw);
                 if (due) { _lastGreeting = now; }
             }
         }
@@ -235,15 +246,18 @@ namespace NOMAD.MissionPlanner
         private bool Usable(PhysicalLink link, double now) => link != null && link.Config.Enabled &&
             link.Stats.IsOpen && (now - link.LastPacket) < _cfg.PacketTimeoutSec;
 
-        // The rule "this link has the aircraft" for the choice of the link, the health and the notices.
-        private bool HasAircraft(PhysicalLink link, double now)
+        // 2: the link has the selected aircraft. 1: it has only a different aircraft. 0: it has no aircraft.
+        // If the selected system was never an aircraft, for example a different station, each aircraft counts as selected.
+        private int AircraftRank(PhysicalLink link, double now)
         {
-            if (!Usable(link, now)) { return false; }
-            int system = SelectedSystem;
-            // Mission Planner can also select a different station. Then each aircraft counts.
-            bool known = _links.Any(l => l.Aircraft.ContainsKey(system));
-            return link.Aircraft.Any(a => (!known || a.Key == system) && now - a.Value <= AircraftLostSec);
+            if (!Usable(link, now)) { return 0; }
+            var systems = link.Aircraft.Where(a => now - a.Value <= AircraftLostSec).Select(a => a.Key).ToList();
+            if (systems.Count == 0) { return 0; }
+            return systems.Contains(_selected) || !_autopilots.Any(sender => sender >> 8 == _selected) ? 2 : 1;
         }
+
+        // The rule "this link has the aircraft" for the health and the notices.
+        private bool HasAircraft(PhysicalLink link, double now) => AircraftRank(link, now) == 2;
 
         private void Tick(double now)
         {
@@ -277,7 +291,7 @@ namespace NOMAD.MissionPlanner
             {
                 return;
             }
-            var ranked = _links.Where(l => Usable(l, now)).OrderByDescending(l => HasAircraft(l, now))
+            var ranked = _links.Where(l => Usable(l, now)).OrderByDescending(l => AircraftRank(l, now))
                 .ThenBy(l => l.Stats.Health == LinkHealth.Critical)
                 .ThenByDescending(l => l.Config.Id == _cfg.PreferredLink)
                 .ThenByDescending(l => l.Config.Priority).ThenBy(l => l.Config.Id, StringComparer.Ordinal).ToList();
@@ -292,8 +306,10 @@ namespace NOMAD.MissionPlanner
                 SetActiveLink(best?.Config.Id ?? LinkType.None, "active link unavailable");
                 return;
             }
-            if (HasAircraft(best, now) && !HasAircraft(current, now))
+            if (AircraftRank(best, now) > AircraftRank(current, now))
             {
+                // The return needs the complete healthy time, also if no tick saw the loss.
+                current.HealthySince = RouterClock.Unset;
                 SetActiveLink(best.Config.Id, "active link lost the aircraft");
                 return;
             }

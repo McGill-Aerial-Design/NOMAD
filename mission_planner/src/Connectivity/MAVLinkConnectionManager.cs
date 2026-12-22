@@ -104,6 +104,9 @@ namespace NOMAD.MissionPlanner
         public event EventHandler<string> LogMessage;
         // After each status tick of the router, on its thread: the active link and the links that hear the aircraft.
         internal event Action<string, IReadOnlyCollection<string>> StatusUpdated;
+        // The system ID of the aircraft that Mission Planner commands. The router reads it on its thread.
+        internal Func<int> SelectedAircraft = () => 0;
+        internal event Action AircraftChanged;
         public string RouterMode => "Plugin";
         public bool IsMonitoring => _router?.IsRunning == true;
         public bool IsRouterAvailable => IsMonitoring;
@@ -149,6 +152,8 @@ namespace NOMAD.MissionPlanner
             router.FailoverOccurred += OnFailover;
             router.ActiveLinkChanged += OnActiveLinkChanged;
             router.LogMessage += OnLogMessage;
+            router.AircraftChanged += OnAircraftChanged;
+            router.SelectedAircraft = () => SelectedAircraft();
             _router = router;
             try { router.Start(); }
             catch { StopMonitoring(); throw; }
@@ -163,16 +168,11 @@ namespace NOMAD.MissionPlanner
             router.FailoverOccurred -= OnFailover;
             router.ActiveLinkChanged -= OnActiveLinkChanged;
             router.LogMessage -= OnLogMessage;
+            router.AircraftChanged -= OnAircraftChanged;
             router.Dispose();
         }
 
         public bool SwitchToLink(string target) => _router?.SetManualOverride(target) == true;
-        // The aircraft that Mission Planner commands. The router follows only this one if a link has more than one.
-        internal void SelectAircraft(int systemId)
-        {
-            var router = _router;
-            if (router != null) { router.SelectedSystem = systemId; }
-        }
         public string GetStatusSummary() => _router?.GetStatusSummary() ?? "Router stopped; configure physical links in this profile";
         private void OnFailover(object sender, FailoverEventArgs args)
         {
@@ -185,6 +185,10 @@ namespace NOMAD.MissionPlanner
         private void OnLogMessage(object sender, string message)
         {
             if (sender == _router) { LogMessage?.Invoke(this, message); }
+        }
+        private void OnAircraftChanged(object sender, EventArgs args)
+        {
+            if (sender == _router) { AircraftChanged?.Invoke(); }
         }
         private void OnStatsUpdated(object sender, EventArgs args)
         {
