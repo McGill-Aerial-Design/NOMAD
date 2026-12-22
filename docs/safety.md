@@ -54,6 +54,14 @@ This occurs each time that servo gimbal tracking is active.
   A newer command, a gimbal command on the same channel, a Safe or a change of the aircraft or link ends this text.
   NOMAD does not see the commands of Mission Planner, RC or a mission, so these can move the payload while the text stays.
 
+If NOMAD loses the device of a control, it sends Safe to each payload of that control.
+It does the same when Settings opens and when the input software has an error. The rule has these conditions:
+
+- NOMAD saw the control at its center, or the control moved the payload.
+- After that, the control did not send Safe to the payload.
+
+The rule also applies to a payload that only the panel activated.
+
 Each move of a switch or a button to a Safe position sends Safe. This is also true if the control skips its center,
 if other controls are in conflict, or if the device was lost during the move.
 NOMAD cannot know if a control moved before the start, a reconnection, a preflight test or a change in Settings.

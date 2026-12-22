@@ -78,6 +78,8 @@ internal static partial class PayloadTests
         ("centered axis after a lost input", () => CenteredAxisKeepsSafe("lost")),
         ("centered axis after Settings", () => CenteredAxisKeepsSafe("settings")),
         ("centered axis after a failed tick", () => CenteredAxisKeepsSafe("fault")),
+        ("lost axis that stayed at its center", () => CenteredAxisLost(false)),
+        ("Settings with an axis that stayed at its center", () => CenteredAxisLost(true)),
         ("centered axis at the start", () => CenteredAxisKeepsSafe("start")),
         ("write fault in each native request", FaultFreesLink),
         ("direct Safes after an ACK in doubt", DirectSafesAfterDoubt),
@@ -90,11 +92,16 @@ internal static partial class PayloadTests
 
     private static void SafeTests()
     {
+        // Each case has its own fixture, so one run shows all failures.
+        var failures = new List<string>();
         foreach (var item in SafeCases)
         {
             try { item.Run(); }
-            catch (Exception error) { throw new Exception("Safe, " + item.Name + ": " + error.Message, error); }
+            catch (Exception error)
+            { failures.Add("Safe, " + item.Name + ": " + ((error as AggregateException)?.InnerException ?? error)); }
         }
+        failures.ForEach(Console.WriteLine);
+        Check(failures.Count == 0, failures.Count + " of " + SafeCases.Length + " Safe cases failed");
     }
 
     private static int DirectCount(MissionPlanner.MAVLinkInterface connection)
@@ -1165,11 +1172,16 @@ internal static partial class PayloadTests
     {
         var (fixture, move) = Switch("first:activate", "first:safe"); var connection = fixture.Connection;
         Act(fixture.Owner, "first", "activate");
-        move(0); move(null); move(-1);
-        Check(Traffic(connection) == "0 direct; 8=2000 8=1000", "A move to Safe during a lost sample sent no Safe: " + Traffic(connection));
+        // Only the panel activated the payload, but the loss of the centered switch still sends Safe.
+        move(0); move(null);
+        Check(Traffic(connection) == "0 direct; 8=2000 8=1000", "The loss of the switch did not send one Safe: " + Traffic(connection));
+        // The move to Safe is a new request.
+        move(-1);
+        Check(Traffic(connection) == "0 direct; 8=2000 8=1000 8=1000", "The move during the loss did not send one Safe: " + Traffic(connection));
+        // The switch stays at Safe. It sent its Safe, so its loss sends no other one.
         Act(fixture.Owner, "first", "activate");
         move(null); move(-1);
-        Check(Traffic(connection) == "0 direct; 8=2000 8=1000 8=2000", "A lost sample moved the payload: " + Traffic(connection));
+        Check(Traffic(connection) == "0 direct; 8=2000 8=1000 8=1000 8=2000", "The switch did not move, but it sent a command: " + Traffic(connection));
     }
 
     private static void SwitchToSafeInConflict()
@@ -1199,6 +1211,20 @@ internal static partial class PayloadTests
         move(-1);
         Check(!fixture.Owner.UnsentSafe("first") && fixture.Owner.UnsentSafe("second"), "The operator does not see that the second Safe was not sent");
         Check(Traffic(fixture.Connection) == "0 direct;", "A read-only link got a command: " + Traffic(fixture.Connection));
+    }
+
+    // Only the panel moved the payload. The axis never left its center.
+    private static void CenteredAxisLost(bool settings)
+    {
+        var fixture = Reset(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
+        MapPosition(fixture.Config);
+        var service = new NomadJoystickService(fixture.Config);
+        Act(fixture.Owner, "position", "position", 1);
+        Position(service, true, 0); Position(service, true, 0);
+        Check(Traffic(connection) == "0 direct; 9=2000", "The centered axis moved the payload: " + Traffic(connection));
+        if (settings) { service.Stop(); } else { Position(service, false, 0); }
+        Wait(fixture.Owner.WaitForPendingAsync(10000));
+        Check(Traffic(connection) == "0 direct; 9=2000 9=1100", "The end of the axis did not send one Safe: " + Traffic(connection));
     }
 
     private static void SafeRetiresAxis()

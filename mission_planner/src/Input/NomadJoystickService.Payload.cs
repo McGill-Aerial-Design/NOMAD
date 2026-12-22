@@ -15,6 +15,8 @@ namespace NOMAD.MissionPlanner
         private readonly Dictionary<string, bool> _available = new Dictionary<string, bool>();
         // The last position that each axis sent. An axis with no entry was not moved off its center, so it sends nothing there.
         private readonly Dictionary<string, double> _positions = new Dictionary<string, double>();
+        // The payloads that go to Safe when their control is lost. The center of a control is also an input for its payloads,
+        // so this includes a payload that only the panel activated.
         private readonly HashSet<(string Id, string Input)> _touched = new HashSet<(string, string)>();
         // The payloads that a control moves right now. The exit reads this copy from a different thread.
         private volatile (string Id, string Input)[] _held = new (string, string)[0];
@@ -96,7 +98,11 @@ namespace NOMAD.MissionPlanner
             foreach (var position in axes.Where(axis => axis.State.Ready))
             {
                 if (InputBinding.Split(position.Binding.Action, out var id, out _) && !conflicts.Contains(id))
-                { DrivePosition(position.Binding, position.State); }
+                {
+                    // A centered axis sends no position, but its loss sends Safe, like that of a centered switch.
+                    _touched.Add((id, position.Binding.Id));
+                    DrivePosition(position.Binding, position.State);
+                }
             }
             _held = _touched.Where(touched => bindings.Any(binding => binding.Id == touched.Input &&
                 Holds(binding, touched.Id))).ToArray();
@@ -208,7 +214,7 @@ namespace NOMAD.MissionPlanner
             long generation = _generation, revision = Interlocked.Read(ref _inputRevision);
             // The count at the start of this tick: a Safe of the same sample also stops the axis.
             _safes.TryGetValue(binding.Id, out int safes);
-            _positions[binding.Id] = position; _touched.Add((id, binding.Id));
+            _positions[binding.Id] = position;
             _ = owner.ActAsync(id, "position", position, "hid", binding.Id,
                 () => !_exiting && owner.Owns(_config) && generation == OutputController.Generation && state.Ready &&
                     safes == owner.Safes(id) && revision == Interlocked.Read(ref _inputRevision));
