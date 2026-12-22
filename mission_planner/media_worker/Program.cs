@@ -118,6 +118,7 @@ namespace NOMAD.MissionPlanner
                             reply.Text = string.Join(",", Resources.Values.Select(value => value.LastOperation + ":" +
                                 (value.Active == 0 ? "idle" : Seconds(Stopwatch.GetTimestamp() - value.Active).ToString("F1"))));
                         }
+                        else if (request.Operation == "vision-folders") { reply.Text = string.Join("|", VisionRuntime.Folders); }
                         else if (request.Operation == "closed") { reply.End = !Resources.ContainsKey(request.Ticks); }
                         else if (_fixture && request.Operation == "stats")
                         {

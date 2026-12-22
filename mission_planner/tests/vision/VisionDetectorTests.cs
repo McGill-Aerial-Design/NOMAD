@@ -53,6 +53,7 @@ internal static class VisionDetectorTests
             // The first factory call must work with only embedded ORT resources beside this executable.
             using (var detector = VisionDetectorFactory.Create("", CancellationToken.None))
             { Run(detector, args); }
+            VisionExtractionTests.FoldersAreListed();
             Console.WriteLine("PASS: " + _checks + " vision checks.");
             return 0;
         }

@@ -19,7 +19,7 @@ namespace NOMAD.MissionPlanner
         private const string NativeHash = "35d9ffb1351e4151e1b147a06750c4a66ac17ebd6d16c11be60a05d5ed8d6c9d";
         private const string ProvidersHash = "fc74b2954f44e618c60194ba788d918681fe7571132efcaa7ea39b32791d7e89";
         private const string DirectMlHash = "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1";
-        private static readonly TimeSpan LeftoverAge = TimeSpan.FromMinutes(10);
+        private const string OpenCvNativeHash = "c812d49897b29c20be941c0c2aff7768e34d959611829971e6fe8021d6bace69";
         private static readonly object Gate = new object();
         private static Assembly _managed;
         private static IntPtr _native, _directMl;
@@ -27,24 +27,42 @@ namespace NOMAD.MissionPlanner
         private static IntPtr _openCvNative;
         internal static string BuiltinModelPath { get; private set; }
 
+        // Each folder name ends with the hash of one file of its set. When only another file of the set changes, the
+        // folder stays the same and Extract replaces that file.
+        private const string CpuTemplateFolder = "vittrack-2990f0b7cd44",
+            TrackerFolder = "efficienttam-ti512-9f1322591497";
+        private static readonly string RuntimeFolder = "onnxruntime-1.24.4-dml-" + NativeHash.Substring(0, 12),
+            DirectMlFolder = "directml-1.15.4-" + DirectMlHash.Substring(0, 12),
+            OpenCvFolder = "opencv-4.10.0-" + OpenCvNativeHash.Substring(0, 12),
+            DepthFolder = "depth-anything-v2-small-" + MonocularDepth.ModelHash.Substring(0, 12),
+            AirframeFolder = "airframe-segmenter-" + AirframeSegmenter.ModelHash.Substring(0, 12);
+        // The plugin removes the vision folders that are not in this list (MediaWorkerFolders).
+        internal static readonly string[] Folders = { CpuTemplateFolder, TrackerFolder, RuntimeFolder, DirectMlFolder,
+            OpenCvFolder, DepthFolder, AirframeFolder };
+
+        private static string CacheFolder(string name)
+        {
+            string path = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory), "vision", name);
+            EnsureDirectory(path);
+            return path;
+        }
+
         internal static string EnsureCpuTemplateModel(CancellationToken token)
         {
             EnsureLoaded(token);
             lock (Gate)
             {
-                string cache = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory),
-                    "vision", "vittrack-2990f0b7cd44");
-                EnsureDirectory(cache);
+                string cache = CacheFolder(CpuTemplateFolder);
                 Extract(cache, "ViTTrack-LICENSE.txt", "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30", token);
                 return Extract(cache, "vittrack.onnx", "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d", token);
             }
         }
 
-        internal static string EnsureDepthModel(CancellationToken token) => EnsureModel("depth-anything-v2-small-",
+        internal static string EnsureDepthModel(CancellationToken token) => EnsureModel(DepthFolder,
             "DepthAnythingV2-LICENSE.txt", "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
             "depth_anything_v2_small_fp16.onnx", MonocularDepth.ModelHash, token);
 
-        internal static string EnsureAirframeModel(CancellationToken token) => EnsureModel("airframe-segmenter-",
+        internal static string EnsureAirframeModel(CancellationToken token) => EnsureModel(AirframeFolder,
             "AirframeSegmenter-NOTICES.txt", "38cb2b411047155cf745fb81ee5c6a77e3d2b854cc04c2395a02302af6ab1e73",
             "airframe_segmenter.onnx", AirframeSegmenter.ModelHash, token);
 
@@ -55,9 +73,7 @@ namespace NOMAD.MissionPlanner
             EnsureLoaded(token);
             lock (Gate)
             {
-                string cache = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory),
-                    "vision", folder + modelHash.Substring(0, 12));
-                EnsureDirectory(cache);
+                string cache = CacheFolder(folder);
                 Extract(cache, notice, noticeHash, token);
                 return Extract(cache, model, modelHash, token);
             }
@@ -73,9 +89,7 @@ namespace NOMAD.MissionPlanner
                 if (_managed != null && _native != IntPtr.Zero) { return; }
                 if (Environment.OSVersion.Platform != PlatformID.Win32NT || !Environment.Is64BitProcess)
                 { throw new PlatformNotSupportedException("Vision requires Windows x64."); }
-                string cache = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory),
-                    "vision", "onnxruntime-1.24.4-dml-" + NativeHash.Substring(0, 12));
-                EnsureDirectory(cache);
+                string cache = CacheFolder(RuntimeFolder);
                 string managed = Extract(cache, "Microsoft.ML.OnnxRuntime.dll", ManagedHash, token);
                 string native = Extract(cache, "onnxruntime.dll", NativeHash, token);
                 string providers = Extract(cache, "onnxruntime_providers_shared.dll", ProvidersHash, token);
@@ -113,9 +127,7 @@ namespace NOMAD.MissionPlanner
             {
                 token.ThrowIfCancellationRequested();
                 if (_directMl != IntPtr.Zero) { return; }
-                string cache = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory),
-                    "vision", "directml-1.15.4-" + DirectMlHash.Substring(0, 12));
-                EnsureDirectory(cache);
+                string cache = CacheFolder(DirectMlFolder);
                 string native = Extract(cache, "DirectML.dll", DirectMlHash, token);
                 Extract(cache, "DirectML-LICENSE.txt",
                     "a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d", token);
@@ -130,9 +142,7 @@ namespace NOMAD.MissionPlanner
         {
             lock (Gate)
             {
-                string cache = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory), "vision",
-                    "efficienttam-ti512-" + EfficientTamCore.Hashes["encoder.onnx"].Substring(0, 12));
-                EnsureDirectory(cache);
+                string cache = CacheFolder(TrackerFolder);
                 foreach (var file in EfficientTamCore.Hashes) { Extract(cache, file.Key, file.Value, token); }
                 Extract(cache, "EfficientTAM-LICENSE.txt",
                     "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4", token);
@@ -143,23 +153,20 @@ namespace NOMAD.MissionPlanner
         internal static void EnsureOpenCvLoaded(CancellationToken token)
         {
             const string managedHash = "7e591871b2eaaa045c22b7d720bde3adceab2e19d64047135ad39ade03f8c045";
-            const string nativeHash = "c812d49897b29c20be941c0c2aff7768e34d959611829971e6fe8021d6bace69";
             lock (Gate)
             {
                 token.ThrowIfCancellationRequested();
                 if (_openCvManaged != null && _openCvNative != IntPtr.Zero) { return; }
                 if (Environment.OSVersion.Platform != PlatformID.Win32NT || !Environment.Is64BitProcess)
                 { throw new PlatformNotSupportedException("Visual tracking requires Windows x64."); }
-                string cache = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory),
-                    "vision", "opencv-4.10.0-" + nativeHash.Substring(0, 12));
-                EnsureDirectory(cache);
+                string cache = CacheFolder(OpenCvFolder);
                 string managed = Extract(cache, "OpenCvSharp.dll", managedHash, token);
-                string native = Extract(cache, "OpenCvSharpExtern.dll", nativeHash, token);
+                string native = Extract(cache, "OpenCvSharpExtern.dll", OpenCvNativeHash, token);
                 Extract(cache, "OpenCvSharp-NOTICES.txt",
                     "d4285e08e9c5102812e64cac179f30549eec7436c5816e0c085330c205906a53", token);
                 Extract(cache, "OPENCV-IPP-EULA.rtf",
                     "37f11c79f36fb5e1b00aca31c1234a7435c2929d83e181ee802a349ca8571749", token);
-                _openCvNative = LoadNative(native, "OpenCvSharpExtern.dll", nativeHash);
+                _openCvNative = LoadNative(native, "OpenCvSharpExtern.dll", OpenCvNativeHash);
                 var existing = AppDomain.CurrentDomain.GetAssemblies()
                     .FirstOrDefault(assembly => assembly.GetName().Name == "OpenCvSharp");
                 if (existing != null && (string.IsNullOrEmpty(existing.Location) ||
@@ -276,38 +283,47 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // The final name exists only after the whole file passed its check. A stopped extraction leaves only a .tmp file.
+        // The final name gets only a file that passed its check. A stopped extraction leaves only a .tmp file.
         internal static string Extract(Stream packed, string directory, string name, string expectedHash,
             CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             string path = Path.Combine(directory, name);
             GuardReparse(path);
-            if (File.Exists(path))
-            {
-                if (FileHash(path) != expectedHash)
-                { throw new IOException("Vision cache checksum mismatch; remove the damaged cache and retry."); }
-                return path;
-            }
             string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
             try
             {
+                if (Matches(path, expectedHash)) { return path; }
                 if (Unpack(packed, temporary, name, token) != expectedHash)
-                { throw new IOException("Embedded vision asset checksum mismatch: " + name); }
+                { throw new InvalidDataException(MediaWire.VisionFileDamaged(name)); }
                 token.ThrowIfCancellationRequested();
                 GuardReparse(path);
-                try { File.Move(temporary, path); }
-                catch (IOException) when (File.Exists(path))
-                {
-                    GuardReparse(path);
-                    if (FileHash(path) != expectedHash) { throw; }
-                }
+                Replace(temporary, path, expectedHash);
+                return path;
             }
+            // The worker has no log and sends only the text of the innermost error, so this error has no inner one.
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            { throw new InvalidOperationException(MediaWire.VisionFileNotWritten(name, error)); }
             finally { if (File.Exists(temporary)) { File.Delete(temporary); } }
-            return path;
         }
 
+        // A cached file with a wrong hash is damaged, or it comes from a version that used the same folder.
+        private static void Replace(string temporary, string path, string expectedHash)
+        {
+            try
+            {
+                if (File.Exists(path) && !Matches(path, expectedHash)) { File.Delete(path); }
+                File.Move(temporary, path);
+            }
+            // A second Mission Planner can write the same file first. Its good file is as good as this one.
+            catch (IOException) when (Matches(path, expectedHash)) { return; }
+        }
+
+        private static bool Matches(string path, string expectedHash) =>
+            File.Exists(path) && FileHash(path) == expectedHash;
+
         // Writes the unpacked bytes in small parts, so that a large model is never in memory, and returns their SHA-256.
+        // It does not force them to the disk: each start checks the hash and replaces a file that a power loss damaged.
         private static string Unpack(Stream packed, string path, string name, CancellationToken token)
         {
             using (var hash = SHA256.Create())
@@ -324,10 +340,8 @@ namespace NOMAD.MissionPlanner
                         output.Write(part, 0, count);
                     }
                 }
-                catch (InvalidDataException error)
-                { throw new IOException("Embedded vision asset is damaged: " + name, error); }
+                catch (InvalidDataException) { throw new InvalidDataException(MediaWire.VisionFileDamaged(name)); }
                 hash.TransformFinalBlock(part, 0, 0);
-                output.Flush(true);
                 return VisionModelProfile.Hex(hash.Hash);
             }
         }
@@ -344,17 +358,6 @@ namespace NOMAD.MissionPlanner
             GuardReparse(path);
             Directory.CreateDirectory(path);
             GuardReparse(path);
-            RemoveLeftovers(path);
-        }
-
-        // A killed extraction leaves its .tmp file. An extraction takes seconds, so an old one has no owner.
-        private static void RemoveLeftovers(string directory)
-        {
-            foreach (string file in Directory.GetFiles(directory, "*.tmp"))
-            {
-                try { if (DateTime.UtcNow - File.GetLastWriteTimeUtc(file) > LeftoverAge) { File.Delete(file); } }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { }
-            }
         }
 
         private static void GuardReparse(string path)

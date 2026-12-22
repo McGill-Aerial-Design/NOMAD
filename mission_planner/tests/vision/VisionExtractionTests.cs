@@ -19,9 +19,9 @@ internal static class VisionExtractionTests
         {
             AllFilesMatchTheirPins(NewDirectory(root, "all"));
             DamagedResourcesAreRefused(NewDirectory(root, "damaged"));
-            DamagedCacheIsRefused(NewDirectory(root, "cache"));
+            DamagedCacheIsReplaced(NewDirectory(root, "cache"));
+            DamagedCacheInUseIsReported(NewDirectory(root, "used"));
             KilledExtractionRecovers(NewDirectory(root, "killed"));
-            OldLeftoversAreRemoved();
         }
         finally { Directory.Delete(root, true); }
         Console.WriteLine("PASS: vision file extraction.");
@@ -68,21 +68,57 @@ internal static class VisionExtractionTests
                 CancellationToken.None);
         }
         catch (Exception error) { failure = error; }
-        Check(failure is IOException && failure.Message.StartsWith("Embedded vision asset") &&
-            failure.Message.Contains(Model), "A resource with " + damage + " gave no clear error: " + failure);
+        Check(failure is InvalidDataException && OperatorText(failure) == MediaWire.VisionFileDamaged(Model),
+            "A resource with " + damage + " gave no clear error: " + failure);
         Check(Directory.GetFiles(directory).Length == 0, "A resource with " + damage + " left a file");
     }
 
-    // A half-written file under the final name (a disk fault) must never load.
-    private static void DamagedCacheIsRefused(string directory)
+    // A power loss can damage a cached file, and another version can use the same folder for another file.
+    private static void DamagedCacheIsReplaced(string directory)
     {
         string path = VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None);
-        using (var file = new FileStream(path, FileMode.Open)) { file.SetLength(file.Length / 2); }
-        string message = null;
-        try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None); }
-        catch (IOException error) { message = error.Message; }
-        Check(message != null && message.Contains("remove the damaged cache"), "A half file was accepted: " + message);
+        var good = File.ReadAllBytes(path);
+        var flipped = (byte[])good.Clone(); flipped[good.Length / 2] ^= 1;
+        foreach (var damaged in new[] { new byte[0], good.Take(good.Length / 2).ToArray(), flipped })
+        {
+            File.WriteAllBytes(path, damaged);
+            VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None);
+            Check(Hash(path) == VisionModelProfile.BuiltinHash && Directory.GetFiles(directory).Length == 1,
+                "A damaged cached file of " + damaged.Length + " bytes was not replaced");
+        }
     }
+
+    private static void DamagedCacheInUseIsReported(string directory)
+    {
+        string path = Path.Combine(directory, Model);
+        File.WriteAllText(path, "damaged");
+        Exception failure = null;
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None); }
+            catch (Exception error) { failure = error; }
+        }
+        Check(failure != null && OperatorText(failure).Contains(Model + " could not be written (Windows error 32)"),
+            "A damaged file in use gave no clear error: " + failure);
+        Check(Directory.GetFiles(directory).Length == 1, "A refused replacement left its part");
+        VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None);
+        Check(Hash(path) == VisionModelProfile.BuiltinHash, "The next start did not replace the damaged file");
+    }
+
+    // The plugin removes the vision folders that are not in VisionRuntime.Folders, so each folder must be in it.
+    internal static void FoldersAreListed()
+    {
+        VisionRuntime.EnsureTrackerModel(CancellationToken.None);
+        string cache = Path.Combine(Path.GetDirectoryName(NOMADStorage.PluginsDirectory), "vision");
+        var written = Directory.GetDirectories(cache).Select(Path.GetFileName).ToArray();
+        Check(written.Length >= 6 && written.All(VisionRuntime.Folders.Contains), "The cleanup would remove a folder in " +
+            "use: " + string.Join(", ", written.Except(VisionRuntime.Folders)) + "; " + written.Length + " written");
+        Check(VisionRuntime.Folders.Contains("efficienttam-ti512-" +
+            EfficientTamCore.Hashes["encoder.onnx"].Substring(0, 12)), "The tracker folder does not name its encoder");
+    }
+
+    // The text that the operator sees: the worker sends the text of the innermost error through this filter.
+    private static string OperatorText(Exception error) => MediaWire.OperatorError(error.GetBaseException().Message);
 
     private static void KilledExtractionRecovers(string directory)
     {
@@ -111,19 +147,6 @@ internal static class VisionExtractionTests
         VisionRuntime.Extract(new HeldStream(Packed()), directory, Model, VisionModelProfile.BuiltinHash,
             CancellationToken.None);
         return 1;
-    }
-
-    // Each cache folder removes a part that a killed start left, but not the part of an extraction that runs now.
-    private static void OldLeftoversAreRemoved()
-    {
-        string cache = VisionRuntime.EnsureTrackerModel(CancellationToken.None);
-        string old = Path.Combine(cache, "old.tmp"), fresh = Path.Combine(cache, "fresh.tmp");
-        File.WriteAllText(old, "part"); File.WriteAllText(fresh, "part");
-        File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddHours(-1));
-        VisionRuntime.EnsureTrackerModel(CancellationToken.None);
-        Check(!File.Exists(old), "The part of a killed extraction stayed on the disk");
-        Check(File.Exists(fresh), "The part of a running extraction was removed");
-        File.Delete(fresh);
     }
 
     private static byte[] Packed()
