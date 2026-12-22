@@ -78,6 +78,7 @@ internal static partial class VideoLifetimeTests
 
         internal TrackingPeer()
         {
+            _stalls.Aircraft(true);
             string metadata = MissionPlanner.Utilities.Settings.GetDataDirectory();
             Check(Path.GetFileName(metadata.TrimEnd(Path.DirectorySeparatorChar)).StartsWith("NOMAD-VideoTests-"),
                 "Synthetic tracking metadata must never use the operator's host cache");
@@ -303,6 +304,7 @@ internal static partial class VideoLifetimeTests
 
         public void Dispose()
         {
+            _stalls.Aircraft(false);
             _stopping = true;
             Observer = null;
             Check(_link.Join(2000), "Synthetic tracking link failed to stop in 2 s: " + _link.ThreadState);
