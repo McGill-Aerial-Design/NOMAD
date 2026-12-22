@@ -1,0 +1,54 @@
+name: Stage Mission Planner
+description: Put the reviewed Mission Planner references and GStreamer runtime on a disposable Windows runner.
+
+runs:
+  using: composite
+  steps:
+    - name: Read reviewed Mission Planner target
+      shell: pwsh
+      run: |
+        $version = (Get-Content scripts/release/mission-planner-target.json -Raw | ConvertFrom-Json).version
+        "MP_VERSION=$version" >> $env:GITHUB_ENV
+
+    - uses: actions/cache@v5
+      id: archives
+      with:
+        path: |
+          mp-portable.zip
+          gstreamer-1.14.4.zip
+        key: missionplanner-${{ env.MP_VERSION }}-gstreamer-1.14.4
+
+    - name: Download reviewed archives
+      if: steps.archives.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $base = 'https://firmware.ardupilot.org/Tools/MissionPlanner'
+        Invoke-WebRequest "$base/MissionPlanner-$env:MP_VERSION.zip" -OutFile mp-portable.zip
+        Invoke-WebRequest "$base/gstreamer/gstreamer-1.0-x86_64-1.14.4.zip" -OutFile gstreamer-1.14.4.zip
+
+    - name: Stage host references
+      shell: pwsh
+      run: |
+        $target = 'C:\Program Files (x86)\Mission Planner'
+        $tmp = Join-Path $env:RUNNER_TEMP "mp-extract"
+        Expand-Archive -Path mp-portable.zip -DestinationPath $tmp -Force
+        $exe = Get-ChildItem $tmp -Recurse -Filter MissionPlanner.exe | Select-Object -First 1
+        if (-not $exe) { throw "MissionPlanner.exe missing from portable bundle" }
+        if ($exe.VersionInfo.FileVersion -ne $env:MP_VERSION) { throw "Unexpected Mission Planner version" }
+        New-Item -ItemType Directory -Force -Path $target | Out-Null
+        Copy-Item -Path (Join-Path $exe.Directory.FullName '*') -Destination $target -Recurse -Force
+
+    - name: Stage reviewed GStreamer runtime
+      shell: pwsh
+      run: |
+        $archive = 'gstreamer-1.14.4.zip'
+        if ((Get-FileHash -LiteralPath $archive).Hash -ne '2CAF7F56963136B846ACC3EF078055D6989DE3A02879EB320164CF312D7208DE') {
+          throw 'Reviewed GStreamer runtime checksum differs.'
+        }
+        $runtime = Join-Path $env:RUNNER_TEMP 'gstreamer'
+        Expand-Archive -LiteralPath $archive -DestinationPath $runtime
+        $libraries = @(Get-ChildItem -LiteralPath $runtime -Recurse -Filter libgstreamer-1.0-0.dll)
+        if ($libraries.Count -ne 1 -or !(Test-Path -LiteralPath (Join-Path $libraries[0].Directory.FullName 'libgstapp-1.0-0.dll'))) {
+          throw 'Reviewed GStreamer runtime is incomplete.'
+        }
+        "GSTREAMER_1_0_ROOT_X86_64=$($libraries[0].Directory.Parent.FullName)" >> $env:GITHUB_ENV
