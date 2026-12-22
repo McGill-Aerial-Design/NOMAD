@@ -14,32 +14,28 @@ namespace NOMAD.MissionPlanner
             if (System.Threading.Interlocked.CompareExchange(ref _pollGuard, 1, 0) != 0)
                 return;
 
-            try
-            {
-                var connection = MainV2.comPort;
-                var mav = connection?.MAV;
-                var state = mav?.cs;
-                if (state?.connected != true)
-                {
-                    ObserveHealthContext(null, null, null);
-                    return;
-                }
-                ObserveHealthContext(connection, mav, state);
-                CheckAltitudeCallouts(state);
-                CheckGPSHealth(state);
-                CheckBatteryHealth(mav);
-                CheckEKFPositionValidity(state.ekfflags);
-                CheckOpticalFlowHealth(state);
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"NotificationService error: {ex.Message}");
-            }
-            finally
-            {
-                System.Threading.Interlocked.Exchange(ref _pollGuard, 0);
-            }
+            Guard.Try("Aircraft monitoring", CheckAircraft, Guard.Notify);
+            System.Threading.Interlocked.Exchange(ref _pollGuard, 0);
+        }
 
+        // Each check has its own guard: a failed check tells the operator, and the other checks still run.
+        private void CheckAircraft()
+        {
+            var connection = MainV2.comPort;
+            var mav = connection?.MAV;
+            var state = mav?.cs;
+            if (state?.connected != true)
+            {
+                ObserveHealthContext(null, null, null);
+                return;
+            }
+            ObserveHealthContext(connection, mav, state);
+            Guard.Try("Altitude callouts", () => CheckAltitudeCallouts(state), Guard.Notify);
+            Guard.Try("GPS monitoring", () => CheckGPSHealth(state), Guard.Notify);
+            Guard.Try("Battery 1 monitoring", () => CheckOneBattery(mav, 1), Guard.Notify);
+            Guard.Try("Battery 2 monitoring", () => CheckOneBattery(mav, 2), Guard.Notify);
+            Guard.Try("EKF monitoring", () => CheckEKFPositionValidity(state.ekfflags), Guard.Notify);
+            Guard.Try("Rangefinder monitoring", () => CheckOpticalFlowHealth(state), Guard.Notify);
         }
 
         private void ObserveHealthContext(MAVLinkInterface connection, MAVState mav, CurrentState state)
@@ -50,6 +46,9 @@ namespace NOMAD.MissionPlanner
             _observedMav = mav;
             _observedState = state;
             _lastGpsFix = -1;
+            _gpsSeen = false;
+            _noSatellites = 0;
+            _observedTicks = Stopwatch.GetTimestamp();
             _lastEkfPositionValidity = -1;
             _altBand = -1;
             _lastBatterySeverity.Clear();
@@ -63,6 +62,21 @@ namespace NOMAD.MissionPlanner
             int satCount = (int)cs.satcount;
             int gpsFix = (int)cs.gpsstatus;
             double hdop = cs.gpshdop;
+
+            // Fix 0 is "no GPS", but a GPS that stopped also gives it. A receiver starts with 0 satellites. With a fix,
+            // 0 satellites is an unknown count.
+            _gpsSeen |= gpsFix > 0;
+            bool noSatellites = satCount == 0 && gpsFix < 2 && _gpsSeen &&
+                Stopwatch.GetTimestamp() - _observedTicks >= GPS_START_SECONDS * Stopwatch.Frequency;
+            int severity = !noSatellites ? 0 : SecondGpsHasFix(cs) ? 1 : 2;
+            // On the ground, only a change to a worse state gives an alert. The cooldown can drop the alert, because 1 to 4
+            // satellites use the same title. Then the next check tries again.
+            bool shown = severity > (cs.armed ? 0 : _noSatellites) && (severity == 1
+                ? AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS,
+                    "GPS 1 No Satellites", "GPS 1 has no satellites. GPS 2 has a fix.")
+                : AddNotification(NotificationSeverity.Critical, NotificationCategory.GPS,
+                    "GPS Critical", "Only 0 satellites visible - position unreliable"));
+            if (shown || severity < _noSatellites) { _noSatellites = severity; }
 
             if (satCount < GPS_MIN_SATS_CRITICAL && satCount > 0)
             {
@@ -104,10 +118,13 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        private void CheckBatteryHealth(MAVState mav)
+        // The aircraft stops this message when GPS 2 stops, and Mission Planner keeps its last values, so the age counts.
+        private static bool SecondGpsHasFix(CurrentState cs)
         {
-            for (int idx = 1; idx <= 2; idx++)
-                CheckOneBattery(mav, idx);
+            var packet = cs.parent?.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.GPS2_RAW);
+            if (packet == null) { return false; }
+            double age = (DateTime.UtcNow - packet.rxtime).TotalSeconds;
+            return age >= 0 && age < 5 && packet.ToStructure<MAVLink.mavlink_gps2_raw_t>().fix_type >= 3;
         }
 
         private void CheckOneBattery(MAVState mav, int idx)
@@ -206,18 +223,11 @@ namespace NOMAD.MissionPlanner
 
         private void CheckOpticalFlowHealth(CurrentState cs)
         {
-
-            try
+            var rangeMeters = AltitudeUnits.ToMeters(cs.sonarrange, CurrentState.multiplieralt);
+            if (rangeMeters.HasValue && rangeMeters.Value >= 100)
             {
-                var rangeMeters = AltitudeUnits.ToMeters(cs.sonarrange, CurrentState.multiplieralt);
-                if (rangeMeters.HasValue && rangeMeters.Value >= 100)
-                {
-                    AddNotification(NotificationSeverity.Warning, NotificationCategory.OpticalFlow,
-                        "Rangefinder Issue", $"Rangefinder reading abnormal: {rangeMeters.Value:F1}m");
-                }
-            }
-            catch
-            {
+                AddNotification(NotificationSeverity.Warning, NotificationCategory.OpticalFlow,
+                    "Rangefinder Issue", $"Rangefinder reading abnormal: {rangeMeters.Value:F1}m");
             }
         }
     }

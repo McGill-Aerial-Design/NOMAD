@@ -44,6 +44,10 @@ namespace NOMAD.MissionPlanner
         public string Message { get; set; }
         public bool IsRead { get; set; }
         public string Id { get; set; }
+        // The name of the NOMAD work that failed; null for all other notifications.
+        internal string FailedWork { get; set; }
+        // Failed NOMAD work makes room for the flight alerts. The loss of a link is a flight alert.
+        internal bool GivesWay => FailedWork != null && Category != NotificationCategory.Link;
 
         public Notification()
         {
@@ -69,6 +73,7 @@ namespace NOMAD.MissionPlanner
 
         private const int GPS_MIN_SATS_WARNING = 8;
         private const int GPS_MIN_SATS_CRITICAL = 5;
+        private const int GPS_START_SECONDS = 30;
         private const double GPS_HDOP_WARNING = 2.0;
         private const double GPS_HDOP_CRITICAL = 4.0;
         private const int NOTIFICATION_COOLDOWN_SECONDS = 30;
@@ -86,6 +91,9 @@ namespace NOMAD.MissionPlanner
         private CurrentState _observedState;
         private int _lastEkfPositionValidity = -1;
         private int _lastGpsFix = -1;
+        private bool _gpsSeen;
+        private int _noSatellites;
+        private long _observedTicks;
         private readonly Dictionary<int, int> _lastBatterySeverity = new Dictionary<int, int>();
         private readonly Dictionary<int, long> _lastBatterySpeechTicks = new Dictionary<int, long>();
         private static readonly TimeSpan BatterySpeechInterval = TimeSpan.FromSeconds(10);
@@ -141,7 +149,8 @@ namespace NOMAD.MissionPlanner
             IsMonitoring = false;
         }
 
-        public void AddNotification(NotificationSeverity severity, NotificationCategory category, string title, string message)
+        // Returns false when the cooldown dropped the notification.
+        public bool AddNotification(NotificationSeverity severity, NotificationCategory category, string title, string message)
         {
             var key = $"{category}_{title}";
 
@@ -157,14 +166,13 @@ namespace NOMAD.MissionPlanner
             {
                 long now = Stopwatch.GetTimestamp();
                 if (_lastNotificationTime.TryGetValue(key, out long last) &&
-                    (now - last) / (double)Stopwatch.Frequency < NOTIFICATION_COOLDOWN_SECONDS) { return; }
-                _notifications.Add(notification);
-                while (_notifications.Count > MAX_NOTIFICATIONS)
-                    _notifications.RemoveAt(0);
+                    (now - last) / (double)Stopwatch.Frequency < NOTIFICATION_COOLDOWN_SECONDS) { return false; }
+                AddRow(notification);
                 _lastNotificationTime[key] = now;
             }
 
             NotificationAdded?.Invoke(this, new NotificationEventArgs { Notification = notification });
+            return true;
         }
 
         public void MarkAllRead()

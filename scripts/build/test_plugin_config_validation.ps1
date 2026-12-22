@@ -67,11 +67,11 @@ try {
     $fixtureLogType = $plugin.GetType('NOMAD.MissionPlanner.Log', $true)
     $fixtureLogFlags = [Reflection.BindingFlags]'Static,NonPublic'
     $fixtureLogPathField = $fixtureLogType.GetField('_logPath', $fixtureLogFlags)
-    $fixtureLogFailedField = $fixtureLogType.GetField('_fileFailed', $fixtureLogFlags)
-    if ($null -eq $fixtureLogPathField -or $null -eq $fixtureLogFailedField) {
+    $fixtureLogRefusedField = $fixtureLogType.GetField('_refused', $fixtureLogFlags)
+    if ($null -eq $fixtureLogPathField -or $null -eq $fixtureLogRefusedField) {
         throw 'Configuration fixture logger fields are unavailable.'
     }
-    if ($null -ne $fixtureLogPathField.GetValue($null) -or $fixtureLogFailedField.GetValue($null)) {
+    if ($null -ne $fixtureLogPathField.GetValue($null) -or $fixtureLogRefusedField.GetValue($null)) {
         throw 'Configuration fixture requires a fresh logger.'
     }
     $fixtureLogPath = Join-Path $temporary 'nomad.log'
@@ -444,7 +444,7 @@ try {
     if (-not $fixtureLogType.GetMethod('Flush', $fixtureLogFlags).Invoke($null, [object[]]@(5000))) {
         throw 'Configuration fixture logger did not finish.'
     }
-    if ($fixtureLogPathField.GetValue($null) -cne $fixtureLogPath -or $fixtureLogFailedField.GetValue($null) -or
+    if ($fixtureLogPathField.GetValue($null) -cne $fixtureLogPath -or $fixtureLogRefusedField.GetValue($null) -or
         -not (Test-Path -LiteralPath $fixtureLogPath -PathType Leaf) -or
         (Get-Item -LiteralPath $fixtureLogPath).Length -eq 0) {
         throw 'Configuration fixture did not retain a working temporary log.'

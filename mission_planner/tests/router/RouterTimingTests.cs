@@ -122,6 +122,47 @@ internal static partial class GroundRouterTests
         }
     }
 
+    private static void AircraftHeartbeats()
+    {
+        const byte quadrotor = 2, station = 6, companion = 18, gimbal = 26, ardupilot = 3, invalid = 8;
+        byte[] Payload(byte type, byte autopilot) => new byte[] { 0, 0, 0, 0, type, autopilot, 0, 4, 3 };
+        void Heard(string name, bool expected, byte[] frame)
+        {
+            using (var fixture = new TimingRouter())
+            {
+                var link = fixture.Links[0];
+                TimingCall(fixture.Router, "ProcessIncoming", link, frame, frame.Length);
+                fixture.Clock.Seconds = 1;
+                TimingCall(fixture.Router, "Tick", fixture.Clock.Seconds);
+                Check(link.Stats.IsHeard == expected, name + ": IsHeard is " + link.Stats.IsHeard);
+                Check(link.Stats.IsConnected && link.Stats.HeartbeatCount == 1 && link.Stats.Health == LinkHealth.Excellent,
+                    name + ": the health changed to " + link.Stats.Health);
+                fixture.Clock.Seconds = 2;
+                TimingCall(fixture.Router, "ProcessIncoming", link, Frames.Marker(1, 1), Frames.Marker(1, 1).Length);
+                fixture.Clock.Seconds = 2.5;
+                TimingCall(fixture.Router, "Tick", fixture.Clock.Seconds);
+                Check(link.Stats.IsHeard == expected, name + ": other traffic changed IsHeard");
+            }
+        }
+        Heard("autopilot", true, Frames.V2(1, 1, 0, 0, Payload(quadrotor, ardupilot)));
+        Heard("autopilot, MAVLink 1", true, Frames.V1(1, 1, 0, 0, Payload(quadrotor, ardupilot)));
+        Heard("autopilot with a different component", true, Frames.V2(1, 5, 0, 0, Payload(quadrotor, ardupilot)));
+        Heard("component 1 without an autopilot type", true, Frames.V2(1, 1, 0, 0, Payload(quadrotor, invalid)));
+        Heard("ground station", false, Frames.V2(255, 190, 0, 0, Payload(station, invalid)));
+        Heard("ground station, MAVLink 1", false, Frames.V1(255, 190, 0, 0, Payload(station, invalid)));
+        Heard("ground station, autopilot 0", false, Frames.V2(255, 190, 0, 0, Payload(station, 0)));
+        Heard("companion computer", false, Frames.V2(1, 191, 0, 0, Payload(companion, invalid)));
+        Heard("gimbal", false, Frames.V2(1, 154, 0, 0, Payload(gimbal, invalid)));
+        // The payload ends after the type, so the autopilot is 0. The CRC bytes after it are not payload.
+        var cut = Frames.V2(255, 190, 0, 0, new byte[] { 0, 0, 0, 0, station });
+        cut[15] = ardupilot;
+        Heard("ground station, short payload", false, cut);
+        Heard("autopilot 0 and type 0, short payload", true, Frames.V2(1, 5, 0, 0, new byte[] { 1 }));
+        cut = Frames.V2(1, 5, 0, 0, new byte[] { 0, 0, 0, 0, quadrotor });
+        cut[15] = invalid;
+        Heard("autopilot 0, short payload", true, cut);
+    }
+
     private static async Task LearnedPhysicalPeer()
     {
         using (var fixture = new TimingRouter())
