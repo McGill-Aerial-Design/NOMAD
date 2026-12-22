@@ -328,12 +328,13 @@ internal static partial class VideoLifetimeTests
                     return quiet;
                 }
                 // Fly follow, as the operator starts it: when its preflight passes. After Depth starts, and after the
-                // stale frames of CaptureTimeGates, the scan rate is unknown until new depth frames arrive.
+                // stale frames of CaptureTimeGates, the scan rate is unknown until new depth frames arrive: up to 3 s.
+                // At the other starts nothing may block fly follow for longer than 0.2 s.
                 var preflight = typeof(EmbeddedVideoPlayer).GetMethod("FlyFollowPreflight", Private);
                 string FollowRefusal() => FollowPreflight.Refusal((List<PreflightItem>)preflight.Invoke(player, null));
-                long StartFollow()
+                long StartFollow(double seconds = .2)
                 {
-                    PumpUntil(() => FollowRefusal() == null, 3, () => "fly follow ready: " + FollowRefusal() + "; " +
+                    PumpUntil(() => FollowRefusal() == null, seconds, () => "fly follow ready: " + FollowRefusal() + "; " +
                         player.TrackingStatus);
                     typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
                     Check(follow.Active, "Fly follow did not start: " + follow.Status + "; " + player.TrackingStatus);
@@ -354,7 +355,16 @@ internal static partial class VideoLifetimeTests
                     }, 3, () => way + " to end NOMAD's command: " + status());
                     return ended;
                 }
-                long followStarted = StartFollow();
+                // The end hold of a command goes out before the obstacle points come back: the last setpoint before the
+                // first obstacle message is zero.
+                void HoldFirst(string way, long ended)
+                {
+                    long resumed = obstacles.First(message => message.Ticks > ended).Ticks;
+                    var last = setpoints.Last(value => value.Ticks < resumed);
+                    Check(last.North == 0 && last.East == 0, way + ": an obstacle message went out before the hold; the " +
+                        "last setpoint was " + last.North + " N, " + last.East + " E");
+                }
+                long followStarted = StartFollow(3);
                 QuietStart(followStarted, () => follow.Status);
                 PumpUntil(() =>
                 {
@@ -383,6 +393,7 @@ internal static partial class VideoLifetimeTests
                     Check(Withheld(followStarted, stopped) == 0, "Obstacle messages reached the wire during fly " +
                         "follow: " + Withheld(followStarted, stopped));
                     double resumed = Resumed(stopped);
+                    HoldFirst("fly follow fault", stopped);
                     Check(resumed <= LatencyResumeLimitMs, "The points did not go out again within one scan after " +
                         "the fault: " + resumed.ToString("F0") + " ms");
                     var shown = player.DisplayedVideoFrame;
@@ -408,20 +419,21 @@ internal static partial class VideoLifetimeTests
                 // scan hold of CaptureTimeGates), and one batch of the remembered points within one scan after.
                 var ways = new List<(string Way, int During, double Resume)>();
                 var goToController = GetField<PlannedGoToController>(player, "_goTo");
-                void WayOut(string way, long started, Func<bool> stopped, Action stop)
+                void WayOut(string way, long started, Func<bool> stopped, Action stop, bool holds = false)
                 {
                     // A stop and its hold never wait for the log file: the disk can block for seconds.
                     using (new BlockedLog())
                     {
                         long ended = LastActive(way, stop, stopped, () => follow.Status + "; " + goToController.Status);
                         ways.Add((way, Withheld(started, ended), Resumed(ended)));
+                        if (holds) { HoldFirst(way, ended); }
                     }
                 }
                 bool Holds() => setpoints.Last().North == 0 && setpoints.Last().East == 0;
                 WayOut("fly follow operator stop", followStarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
                     .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
                 // A stop in the quiet start sends its one zero-velocity hold and no motion setpoint.
-                long restarted = StartFollow();
+                long restarted = StartFollow(3);
                 PumpUntil(() => Stopwatch.GetTimestamp() - restarted > Stopwatch.Frequency / 2, 2, () => "0.5 s of follow");
                 WayOut("fly follow stop in the quiet start", restarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
                     .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
@@ -433,6 +445,8 @@ internal static partial class VideoLifetimeTests
                 QuietStart(restarted, () => follow.Status);
                 WayOut("fly follow pilot mode change", restarted, () => !follow.Active, () => peer.Heartbeat(5));
                 peer.Heartbeat(4);
+                PumpUntil(() => peer.Latest(MAVLink.MAVLINK_MSG_ID.HEARTBEAT)
+                    .ToStructure<MAVLink.mavlink_heartbeat_t>().custom_mode == 4, 3, () => "GUIDED in Mission Planner");
                 restarted = StartFollow();
                 QuietStart(restarted, () => follow.Status);
                 WayOut("fly follow joystick stop", restarted, () => !follow.Active,
@@ -466,11 +480,13 @@ internal static partial class VideoLifetimeTests
                 long faultStarted = GoTo();
                 epochField.SetValue(emptied, epochField.GetValue(map));
                 typeof(ObstacleMemory).GetField("_cells", Private).SetValue(emptied, null);
-                WayOut("fly to here fault", faultStarted, () => !goToController.Active, () => follow.Map = emptied);
+                WayOut("fly to here fault", faultStarted, () => !goToController.Active, () => follow.Map = emptied,
+                    holds: true);
                 Check(goToController.Status.StartsWith("GO TO stopped: fault", StringComparison.Ordinal),
                     "The go-to did not stop on the fault: " + goToController.Status);
                 follow.Map = map;
-                WayOut("fly to here arrival", GoTo(), () => !goToController.Active, () => latitude = 45 + 30 / 111132.0);
+                WayOut("fly to here arrival", GoTo(), () => !goToController.Active, () => latitude = 45 + 30 / 111132.0,
+                    holds: true);
                 Check(goToController.Status.StartsWith("GO TO: arrived", StringComparison.Ordinal),
                     "The go-to did not arrive: " + goToController.Status);
                 // Without video there are no updates, so the last setpoint must be a hold.

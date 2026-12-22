@@ -30,19 +30,19 @@ internal static partial class VideoLifetimeTests
 
     // The first passes of a new window compile and lay out its controls, which takes over 0.5 s on a cold or slow
     // computer. Tracking then refuses the video and telemetry of before, as it must. This shows frames until one frame
-    // and its layout take under half of that limit, so the case starts with a window that is ready.
+    // and its layout take under half of that limit, so the case starts with a window that is ready. It accepts and
+    // prints at most 3 slow passes: a pass that stays slow is a fault of the video view.
     private static void SettleWindow(TrackingPeer peer, EmbeddedVideoPlayer player, FakeVideoPipeline pipeline)
     {
-        var limit = Stopwatch.StartNew();
-        long pass;
-        do
+        for (int slow = 1; ; slow++)
         {
             var clock = Stopwatch.StartNew();
             PlayerVisionFrame(player, pipeline, Color.Blue); peer.Pump(20);
-            pass = clock.ElapsedMilliseconds;
+            long pass = clock.ElapsedMilliseconds;
+            if (pass < 250) { return; }
+            Console.WriteLine("  slow window pass " + slow + ": " + pass + " ms");
+            Check(slow <= 3, "The window did not settle: one frame and its layout took " + pass + " ms after 3 slow passes");
         }
-        while (pass >= 250 && limit.Elapsed < TimeSpan.FromSeconds(8));
-        Check(pass < 250, "The window did not settle: one frame and its layout took " + pass + " ms");
     }
 
     private sealed class TrackingPeer : IDisposable
