@@ -240,6 +240,9 @@ internal static class NativeOutputTests
         Require(Complete(GimbalController.RequestScreenTargetAsync(-90, 4, 13)).Submitted &&
             connection.Pitch == -9000 && connection.Roll == 400 && connection.Yaw == 1300,
             "Look Down target erased roll or yaw");
+        Require(Complete(GimbalController.RequestScreenTargetAsync(0, 4, 13)).Submitted && Complete(GimbalController.LookDownAsync()).Submitted &&
+            connection.Pitch == -9000 && connection.Roll == 400 && connection.Yaw == 1300,
+            "The look down action erased roll or yaw");
 
         var config = new NOMADConfig { JoystickGimbalHorizontalAxis = "Roll", JoystickGimbalVerticalAxis = "Yaw",
             JoystickGimbalHorizontalInverted = true, JoystickGimbalVerticalInverted = true };
@@ -406,6 +409,8 @@ internal static class NativeOutputTests
                     fractionalConnection.ServoTargets.Last() == (1, endpoint),
                     "A fractional calibration endpoint did not reach the native servo helper");
             }
+            Require(Complete(GimbalController.LookDownAsync()).Submitted && fractionalConnection.ServoTargets.Last() == (1, reversed ? 2000 : 1000),
+                "Look down did not stop at the limit of a servo gimbal");
             int before = fractionalConnection.ServoTargets.Count;
             foreach (float angle in new[] { -30.10001f, 30.10001f })
             { Require(!Complete(GimbalController.RequestScreenTargetAsync(angle, 0, 0)).Submitted,
