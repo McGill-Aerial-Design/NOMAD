@@ -694,6 +694,47 @@ internal static class PayloadTests
         OutputController.Initialize(new NOMADConfig()); Poll(service, both);
         Check(GimbalController.TargetPitchDeg == target, "Retired service profile continued gimbal movement");
     }
+    private static void NomadActionsRunOncePerPress()
+    {
+        var fixture = Reset(Definition("light", "ServoToggle", 8));
+        InputBinding Bind(string id, string source, string action, string other = "", int button = 0) => new InputBinding { Id = id, Name = id,
+            Device = "test", Enabled = true, Source = source, Button = button, OtherButton = button + 1, Action = action, OtherAction = other };
+        void Use(params InputBinding[] bindings) { fixture.Config.Inputs = new JArray(bindings.Select(JObject.FromObject)); }
+        var ran = new List<string>();
+        NomadActions.Run = (action, on) => ran.Add(action.Substring(6) + (on == null ? "" : on.Value ? "+" : "-"));
+        try
+        {
+            string Take() { string result = string.Join(" ", ran); ran.Clear(); return result; }
+            Use(Bind("detect", "Button", "nomad:detect"), Bind("pair", "ButtonPair", "nomad:center", "nomad:stop", 1), Bind("light", "Button", "light:activate", "", 3));
+            var service = new NomadJoystickService(fixture.Config);
+            void Send(params int[] pressed) => Buttons(service, Enumerable.Range(0, 6).Select(pressed.Contains).ToArray());
+            Send(0); Send(0); Check(Take() == "", "A button that was held at the start ran an action");
+            Send(); fixture.Connection.Commands.Clear(); Send(0); Send(0); Send();
+            Check(Take() == "detect", "One press did not run its action exactly once");
+            Send(1); Send(); Send(2); Send(); Check(Take() == "center stop", "A button pair did not run its two actions");
+            Send(1, 2); Check(Take() == "", "Two opposite buttons together ran an action");
+            Send(); Send(0, 2); Check(Take() == "stop detect", "Stop did not go first");
+            Check(fixture.Connection.Commands.Count == 0, "A NOMAD action sent a payload command");
+            Send(); Send(3); Check(Take() == "" && fixture.Connection.Commands.Count > 0, "A payload button stopped working beside NOMAD actions");
+            Buttons(service, null); Send(0); Check(Take() == "", "A button that was held during a reconnect ran an action");
+
+            Use(Bind("switch", "AxisSwitch2", "nomad:depth")); service = new NomadJoystickService(fixture.Config);
+            Position(service, true, 1); Check(Take() == "", "A switch acted before the pilot moved it");
+            foreach (float value in new[] { -1f, -1f, 1f, 1f, 0f, -1f }) { Position(service, true, value); }
+            Check(Take() == "depth- depth+ depth-", "A switch did not set its own position once per movement");
+            Use(Bind("switch", "AxisSwitch2", "nomad:clear")); service = new NomadJoystickService(fixture.Config);
+            foreach (float value in new[] { -1f, 1f, -1f }) { Position(service, true, value); }
+            Check(Take() == "clear", "A single action ran again when the switch went back");
+            OutputController.Initialize(new NOMADConfig()); Position(service, true, 1); Check(Take() == "", "An old profile ran an action");
+        }
+        finally { NomadActions.Run = null; }
+        foreach (var bad in new[] { Bind("axis", "Axis", "nomad:detect"), Bind("unknown", "Button", "nomad:takeoff") })
+        {
+            bool refused = false;
+            try { InputBinding.Parse(new JArray(JObject.FromObject(bad))); } catch (Newtonsoft.Json.JsonSerializationException) { refused = true; }
+            Check(refused, "An invalid NOMAD action was accepted: " + bad.Id);
+        }
+    }
     private static void AbsentDeviceDoesNotRetireOtherInput()
     {
         foreach (bool loseActiveDevice in new[] { false, true })
@@ -798,7 +839,7 @@ internal static class PayloadTests
     {
         HidReacquisitionClock(); BusyActivationKeepsInputAvailable(); BusyPositionRetriesFreshSamples();
         BlockingNativeRequests();
-        StableConflictDoesNotRetireOtherInput(); AbsentDeviceDoesNotRetireOtherInput(); MixedInputArbitration(); NamedInputSafety(); InvalidDefinitions(); NativeMappings(); TrimAndTargetFences(); StopAndFaults(); SequentialSafeDrain(); SafeRejectionOutcomes(); ConfirmationAndHid(); ConflictSafetySurvivesNewInput(); RepeatSurvivesRetirement(); MixedBatchRetiresAcrossAircraftChange();
+        StableConflictDoesNotRetireOtherInput(); NomadActionsRunOncePerPress(); AbsentDeviceDoesNotRetireOtherInput(); MixedInputArbitration(); NamedInputSafety(); InvalidDefinitions(); NativeMappings(); TrimAndTargetFences(); StopAndFaults(); SequentialSafeDrain(); SafeRejectionOutcomes(); ConfirmationAndHid(); ConflictSafetySurvivesNewInput(); RepeatSurvivesRetirement(); MixedBatchRetiresAcrossAircraftChange();
         Console.WriteLine("Payload tests passed (native mappings, strict calibration, ACK faults, HID edges, stale targets and repeat lifetime).");
         return 0;
     }

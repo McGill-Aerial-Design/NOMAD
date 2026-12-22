@@ -135,7 +135,7 @@ namespace NOMAD.MissionPlanner
             SetChoices(_action, choices, action);
             SetChoices(_otherAction, choices, other);
             _source.ToolTip = source == "Axis" ? "Continuous axes support gimbal pitch/roll or nonhazardous position payloads without confirmations. Center before use." :
-                source == "AxisSwitch2" ? "2-position axis: inactive endpoint establishes neutral; active endpoint fires once. Returning inactive does not switch a latched payload off. Bind Safe separately if needed." :
+                source == "AxisSwitch2" ? "2-position axis: inactive endpoint establishes neutral; active endpoint fires once. An on/off video action follows the switch in both directions. Returning inactive does not switch a latched payload off. Bind Safe separately if needed." :
                 "Release / center before activation. A held input never counts as repeated confirmation. Opposing buttons request Safe.";
         }
         internal static List<KeyValuePair<string, string>> ActionChoices(NOMADConfig config, bool continuous)
@@ -146,6 +146,7 @@ namespace NOMAD.MissionPlanner
                 result.Add(new KeyValuePair<string, string>("gimbal:pitch", "Gimbal pitch movement"));
                 result.Add(new KeyValuePair<string, string>("gimbal:roll", "Gimbal roll movement"));
             }
+            else { result.AddRange(NomadActions.All.Select(item => new KeyValuePair<string, string>(item.Id, item.Label))); }
             foreach (var payload in PayloadDefinition.Parse(config.ActuatorDefinitions))
             {
                 var operations = continuous ? (payload.Continuous ? new[] { "position" } : Array.Empty<string>()) :

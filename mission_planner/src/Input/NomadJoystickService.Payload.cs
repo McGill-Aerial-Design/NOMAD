@@ -24,6 +24,7 @@ namespace NOMAD.MissionPlanner
             var bindings = InputBinding.Parse(_config.Inputs).Where(binding => binding.Enabled).ToList();
             var events = new List<(string Id, string Operation, string Input)>();
             var active = new List<(InputBinding Binding, string Action)>();
+            var actions = new List<(string Action, bool? On)>();
             var positions = new List<(InputBinding Binding, InputControlState State)>();
             float pitch = 0, roll = 0;
             bool gimbalValid = true, hasGimbal = false;
@@ -55,6 +56,7 @@ namespace NOMAD.MissionPlanner
                     continue;
                 }
                 AddDigitalEvents(binding, state, previous, ready, events, active);
+                AddNomadAction(binding, state, actions);
             }
             var conflicts = active.Where(value => InputBinding.Split(value.Action, out _, out _))
                 .GroupBy(value => value.Action.Substring(0, value.Action.LastIndexOf(':')))
@@ -83,6 +85,9 @@ namespace NOMAD.MissionPlanner
                 if (InputBinding.Split(position.Binding.Action, out var id, out _) && !conflicts.Contains(id))
                 { DrivePosition(position.Binding, position.State); }
             }
+            // Stop goes first, so another action in the same sample cannot delay it.
+            foreach (var item in actions.OrderBy(item => item.Action == NomadActions.StopFollowing ? 0 : 1))
+            { NomadActions.Run?.Invoke(item.Action, item.On); }
             if (!OutputController.IsCurrentProfile(_config) || _generation != OutputController.Generation)
             { _gimbalInput.Reset(); return; }
             long gimbalBinding = GimbalController.BindingRevision;
@@ -116,6 +121,14 @@ namespace NOMAD.MissionPlanner
                 if (state.Ready && state.Changed && InputBinding.Split(action, out var id, out var operation))
                 { events.Add((id, operation, binding.Id)); }
             }
+        }
+        private static void AddNomadAction(InputBinding binding, InputControlState state, List<(string Action, bool? On)> actions)
+        {
+            if (!state.Ready || !state.Changed || state.Direction == 2) { return; }
+            string action = state.Direction < 0 ? binding.OtherAction : binding.Action;
+            bool setsPosition = binding.Source == "AxisSwitch2" && NomadActions.OnOff(action);
+            if (NomadActions.Contains(action) && (state.Direction != 0 || setsPosition))
+            { actions.Add((action, setsPosition ? state.Direction == 1 : (bool?)null)); }
         }
         private void DrivePosition(InputBinding binding, InputControlState state)
         {

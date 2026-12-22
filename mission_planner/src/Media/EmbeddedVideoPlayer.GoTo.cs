@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Drawing;
 using Media = System.Windows.Media;
@@ -10,8 +11,9 @@ namespace NOMAD.MissionPlanner
     // updates once per frame beside fly follow, draws its path and goal, and the fly follow button stops it.
     public partial class EmbeddedVideoPlayer
     {
-        // ponytail: the map menu reaches the newest player with controls (the Video page); a second one replaces it.
-        internal static EmbeddedVideoPlayer GoToHost { get; private set; }
+        // Players with controls (Video pages). The map menu and the joystick use the newest one that is still open.
+        private static readonly List<EmbeddedVideoPlayer> Hosts = new List<EmbeddedVideoPlayer>();
+        internal static EmbeddedVideoPlayer GoToHost => Hosts.LastOrDefault();
         private PlannedGoToController _goTo;
         // True when the last NOMAD flight command started was fly to here: its status then fills the status bar.
         private bool _goToLast;
@@ -20,14 +22,14 @@ namespace NOMAD.MissionPlanner
         private void InitializeGoTo()
         {
             _goTo = new PlannedGoToController(_aircraft, _flightFollow);
-            GoToHost = this;
+            Hosts.Add(this);
         }
 
         // A closed player sends no more frames: the go-to stops with one hold.
         private void ReleaseGoTo()
         {
             StopGoTo("video closed");
-            if (GoToHost == this) { GoToHost = null; }
+            Hosts.Remove(this);
         }
 
         // Null when fly to here may start; else why not.

@@ -97,8 +97,30 @@ internal static partial class VideoLifetimeTests
                 ClickVideoButton(player.VideoControls.ClearButton);
                 for (int index = 0; index < 3; index++) { PlayerVisionFrame(player, pipeline, Color.Red); }
                 Check(!player.IsTracking, "Auto follow restarted after the operator stopped it");
+                JoystickActions(peer, player, pipeline);
             }
         }
+    }
+
+    // The joystick does what the buttons on the page do, with the same conditions.
+    private static void JoystickActions(TrackingPeer peer, EmbeddedVideoPlayer player, FakeVideoPipeline pipeline)
+    {
+        void Run(string action, bool? on = null) => EmbeddedVideoPlayer.RunInputAction("nomad:" + action, on);
+        Run("track"); Check(!player.IsTracking && !player.VideoControls.TrackButton.IsEnabled &&
+            player.TrackingStatus == (string)player.VideoControls.TrackButton.ToolTip,
+            "A blocked joystick action ran or did not say why: " + player.TrackingStatus);
+        Run("autofollow", true); Run("autofollow", true);
+        Check(player.AutoFollow, "A switch in its on position turned auto follow off");
+        FrameUntil(peer, player, pipeline, () => player.IsTracking, "auto follow from the joystick");
+        Run("stop"); Check(!player.IsTracking && !player.AutoFollow, "Joystick stop left the gimbal or auto follow active");
+        Run("detect", false); Run("detect", false);
+        Check((string)player.VideoControls.DetectButton.Content == "Detect", "A switch in its off position did not keep detection off");
+        Run("detect"); Check((string)player.VideoControls.DetectButton.Content != "Detect", "A joystick button did not turn detection on");
+        int targets = peer.MountTargets;
+        Run("down"); for (int index = 0; index < 100 && peer.MountTargets == targets; index++) { peer.Pump(5); System.Windows.Forms.Application.DoEvents(); }
+        Check(peer.MountTargets > targets, "The look down action did not reach the gimbal: " + player.TrackingStatus);
+        Run("geo"); Check(player.VideoControls.GeoBar.Visibility == System.Windows.Visibility.Visible, "The geo snapshot action did not open its bar");
+        Run("play", false); Check((string)player.VideoControls.PlayCaption.Text == "\uE768", "The play switch did not stop the video");
     }
 
     private static void FrameUntil(TrackingPeer peer, EmbeddedVideoPlayer player, FakeVideoPipeline pipeline,

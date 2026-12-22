@@ -284,6 +284,10 @@ internal static partial class VideoLifetimeTests
             form.Controls.Add(WpfUi.Host(player)); form.Show(); System.Windows.Forms.Application.DoEvents();
             reached = EmbeddedVideoPlayer.GoToHost;
             Check(reached == player, "The map menu does not reach the player with controls");
+            using (var second = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Second", Url = "udp://@:5601" },
+                true, System.Threading.CancellationToken.None, () => new FakeVideoPipeline(), createTracker: (token, mode) => new FakeVisualTracker()))
+            { Check(EmbeddedVideoPlayer.GoToHost == second, "A second Video page is not reached"); }
+            Check(EmbeddedVideoPlayer.GoToHost == player, "Closing a second Video page disconnected the first one");
             string refusal = player.GoToRefusal();
             Check(refusal == "Fly to here needs Depth on: NOMAD's planner avoids only the obstacles that Depth mapped.",
                 "The go-to refusal is not the first failing item: " + refusal);

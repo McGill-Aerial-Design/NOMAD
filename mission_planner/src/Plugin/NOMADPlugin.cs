@@ -114,6 +114,7 @@ namespace NOMAD.MissionPlanner
                 _gimbalArrowKeyFilter = new GimbalArrowKeyFilter(_profiles) { CanSave = () => !_savingSettings };
 
                 // Physical joystick service — starts only if either channel is enabled in config.
+                NomadActions.Run = EmbeddedVideoPlayer.RunInputAction;
                 _joystickService = new NomadJoystickService(_config);
                 if (_joystickService.NeedsToRun())
                 {
@@ -275,6 +276,7 @@ namespace NOMAD.MissionPlanner
             try { _joystickService?.Dispose(); }
             catch (Exception error) { Log.Warn("Joystick cleanup failed: " + error.Message); }
             _joystickService = null;
+            NomadActions.Run = null;
             OutputController.ConnectionChanged -= GimbalController.InvalidateInput;
             OutputController.Shutdown();
             PayloadController.Shutdown();
