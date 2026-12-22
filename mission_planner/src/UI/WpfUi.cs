@@ -43,10 +43,10 @@ namespace NOMAD.MissionPlanner
 
         // A click that fails gives a notification with the button text and the cause.
         internal static Button Action(string text, Action action) =>
-            ActionButton(text, () => Guard.Try(text, action, Guard.Notify));
+            ActionButton(text, () => Guard.Try(text, action, Guard.NotifyClick));
 
         internal static Button Action(string text, Func<Task> action) =>
-            ActionButton(text, () => _ = Guard.TryAsync(text, action, Guard.Notify));
+            ActionButton(text, () => _ = Guard.TryAsync(text, action, Guard.NotifyClick));
 
         private static Button ActionButton(string text, Action click)
         {

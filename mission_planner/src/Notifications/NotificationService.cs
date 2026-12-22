@@ -44,6 +44,8 @@ namespace NOMAD.MissionPlanner
         public string Message { get; set; }
         public bool IsRead { get; set; }
         public string Id { get; set; }
+        // The name of the NOMAD work that failed; null for all other notifications.
+        internal string FailedWork { get; set; }
 
         public Notification()
         {

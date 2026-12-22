@@ -45,7 +45,8 @@ previous reviewed DLL available for manual restoration with Mission Planner clos
 By default, NOMAD stores profiles in
 `%LOCALAPPDATA%/Mission Planner/plugins/nomad_aircraft_profiles.json` and its rolling
 diagnostic log in `plugins/NOMAD/nomad.log` under that same Mission Planner root.
-If a different program locks the log, NOMAD tries again after 1 s and writes the number of lost lines.
+If a different program locks the log, NOMAD loses log lines. It tries the file again with the next log line after 1 s.
+When the file is available, NOMAD writes the number of lost lines.
 When the host explicitly sets an absolute custom user-data directory before
 loading NOMAD, both profiles and logging use `plugins/` under Mission Planner's
 resolved user-data directory, including its application-name subdirectory.

@@ -20,6 +20,7 @@ namespace NOMAD.MissionPlanner
 {
     internal static class UiAsync
     {
+        // For a click: each failure is reported. A timer gives at most one report of an equal failure in 1 s.
         public static void Run(Control owner, Func<Task> action, string operationName)
         {
             _ = RunObservedAsync(owner, action, operationName);
@@ -67,6 +68,6 @@ namespace NOMAD.MissionPlanner
                 {
                     Log.Info($"{operationName}: the window closed. {error.Message}");
                 }
-            }, Guard.Notify);
+            }, Guard.NotifyClick);
     }
 }

@@ -47,6 +47,11 @@ internal static partial class PluginUiTests
         Case("canceled work", CanceledWork);
         Case("closed window", ClosedWindow);
         Case("log lock", LogLock);
+        Case("repeated click", RepeatedClick);
+        Case("failure toasts", FailureToasts);
+        Case("changing cause", ChangingCause);
+        Case("report before log", ReportBeforeLog);
+        Case("two log writers", TwoLogWriters);
         Check(failures.Count == 0, "Error reports: " + string.Join(Environment.NewLine, failures));
     }
 
@@ -88,6 +93,7 @@ internal static partial class PluginUiTests
         Check(Reports() == 1, "40 equal failures gave " + Reports() + " log reports, not 1.");
         UiAsync.RunSync(owner, () => throw new IOException("New cause"), "Repeated refresh");
         Check(Reports() == 2, "A new cause of the same action is not in the log.");
+        Check(service.Notifications.Count == 2, "A new cause of a repeated update gave no notification.");
         AgeReports(31);
         Fail();
         Check(Reports() == 3 && File.ReadAllText(log).Contains("39 more"), "The next report does not count the 39 hidden failures.");
@@ -180,6 +186,95 @@ internal static partial class PluginUiTests
         Log.Info("next line");
         Check(ReadShared(log).TrimEnd().EndsWith("next line") && ReadShared(log).Split('\n').Count(line => line.Contains("were lost")) == 1,
             "The log did not go back to direct writes with one count.");
+    }
+
+    private static void RepeatedClick(NotificationService service, string log)
+    {
+        var click = new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent);
+        string cause = "Port is closed";
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        var button = WpfUi.Action("Send", () => Task.FromException(new IOException(cause)));
+        for (int i = 0; i < 10; i++) { button.RaiseEvent(click); }
+        Check(shown == 1, "10 quick clicks gave " + shown + " reports, not 1.");
+        Thread.Sleep(1100);
+        button.RaiseEvent(click);
+        Check(shown == 2, "A failed click after 1 s gave no report.");
+        Check(service.Notifications.Count == 1 && service.Notifications[0].Title == "Send failed (11 times)",
+            "Equal failed clicks must share one row with a count: " + service.Notifications[0].Title);
+        cause = "Aircraft changed";
+        button.RaiseEvent(click);
+        Check(shown == 3 && service.Notifications[0].Message == cause, "A failed click with a new cause gave no report.");
+        UiAsync.Run(null, () => Task.FromException(new IOException("First")), "Fixture command");
+        UiAsync.Run(null, () => Task.FromException(new IOException("Second")), "Fixture command");
+        Check(shown == 5, "A command from a click hid its new cause.");
+    }
+
+    private static void FailureToasts(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        NotificationToast.Attach(service, owner);
+        try
+        {
+            service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "Land now");
+            var battery = open[0];
+            foreach (string cause in new[] { "First", "Second", "Third" })
+            { UiAsync.Run(null, () => Task.FromException(new IOException(cause)), "One command"); }
+            Check(open.Count == 2, "One command with three causes must have one toast: " + (open.Count - 1));
+            for (int i = 0; i < 6; i++)
+            { UiAsync.Run(null, () => Task.FromException(new IOException("Cause")), "Command " + i); }
+            Check(open.Count == 4 && open.Contains(battery), "Failed clicks stacked without a limit or closed a battery warning.");
+        }
+        finally { NotificationToast.Detach(); }
+    }
+
+    // A message that always changes, for example one with a time, must not give a notification for each timer tick.
+    private static void ChangingCause(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        for (int i = 0; i < 40; i++)
+        { UiAsync.RunSync(owner, () => throw new IOException("Late by " + i + " ms"), "Changing refresh"); }
+        Check(service.Notifications.Count == 5, "40 changing causes gave " + service.Notifications.Count + " notifications, not 5.");
+    }
+
+    // A disk that does not answer must not delay a report that puts an output in a safe state.
+    private static void ReportBeforeLog(NotificationService service, string log)
+    {
+        string before = null;
+        Guard.Try("Output order", () => throw new IOException("Work cause"), (name, error) =>
+        {
+            before = File.ReadAllText(log);
+            throw new InvalidOperationException("Report cause");
+        });
+        Check(before == "", "The log was written before the report ran.");
+        string text = File.ReadAllText(log);
+        Check(text.Contains("Work cause") && text.Contains("Report cause"), "The log does not have both errors.");
+    }
+
+    // TryAppend has no lock, so two threads use the file as two Mission Planner processes do.
+    private static void TwoLogWriters(NotificationService service, string log)
+    {
+        const int Lines = 200;
+        var append = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true).GetMethod("TryAppend", HiddenStatic);
+        using (new FileStream(log, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+        { Check((bool)append.Invoke(null, new object[] { "beside", 0 }), "A second open writer stopped the log."); }
+        int lost = 0;
+        using var start = new Barrier(2);
+        void Write(string writer)
+        {
+            start.SignalAndWait();
+            for (int i = 0; i < Lines; i++)
+            { if (!(bool)append.Invoke(null, new object[] { writer + " " + i + " end", 0 })) { Interlocked.Increment(ref lost); } }
+        }
+        Task.WaitAll(Task.Run(() => Write("first")), Task.Run(() => Write("second")));
+        var lines = new HashSet<string>(File.ReadAllLines(log));
+        int intact = Enumerable.Range(0, Lines).Sum(i => (lines.Contains("first " + i + " end") ? 1 : 0) +
+            (lines.Contains("second " + i + " end") ? 1 : 0));
+        Check(lost == 0 && intact == 2 * Lines, "Two writers lost " + lost + " lines; " + intact + " of " + 2 * Lines + " are intact.");
     }
 
     private static bool LogState(string field) => (bool)typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true)

@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 namespace NOMAD.MissionPlanner
 {
     // The last line of defense for an event handler, a timer or a queued update. The caller must state what the operator
-    // sees: Notify, LogOnly or its own report. Code that shows notifications must use LogOnly.
+    // sees: Notify, NotifyClick, LogOnly or its own report. Code that shows notifications must use LogOnly.
     internal static class Guard
     {
         private const int RepeatSeconds = 30;
@@ -35,25 +35,27 @@ namespace NOMAD.MissionPlanner
             catch (Exception error) { Handle(name, error, failed); return false; }
         }
 
-        // The service hides an equal title for 30 s, so a timer that fails gives one notification in that time.
-        internal static void Notify(string name, Exception error) => NotificationService.Shared?.AddNotification(
-            NotificationSeverity.Warning, NotificationCategory.System, name + " failed", error.Message);
+        // For a timer or a queued update: an equal cause at most one time in 30 s, and a new cause at once.
+        internal static void Notify(string name, Exception error) =>
+            NotificationService.Shared?.AddFailure(name, error.Message, RepeatSeconds);
 
-        // Handle already wrote the error to the log.
+        // For a click. An equal cause in the same second has its notification on the screen already.
+        internal static void NotifyClick(string name, Exception error) =>
+            NotificationService.Shared?.AddFailure(name, error.Message, 1);
+
+        // Handle writes the error to the log.
         internal static void LogOnly(string name, Exception error) { }
 
         private static void Handle(string name, Exception error, Action<string, Exception> failed)
         {
             bool canceled = error is OperationCanceledException;
-            if (ShouldLog(name, error, out int hidden))
-            {
-                string repeats = hidden == 0 ? "" : " (" + hidden + " more since the last report)";
-                if (canceled) { Log.Info(name + " was canceled" + repeats + "."); }
-                else { Log.Error(name + " failed" + repeats + ": " + error); }
-            }
-            if (canceled) { return; }
-            // An error in the report goes to the log. LogOnly cannot fail, so this ends after one more level.
-            Try(name + " report", () => failed(name, error), LogOnly);
+            // The report comes before the log, because a slow disk must not delay a safe state. An error in the report
+            // goes to the log. LogOnly cannot fail, so this ends after one more level.
+            if (!canceled) { Try(name + " report", () => failed(name, error), LogOnly); }
+            if (!ShouldLog(name, error, out int hidden)) { return; }
+            string repeats = hidden == 0 ? "" : " (" + hidden + " more since the last report)";
+            if (canceled) { Log.Info(name + " was canceled" + repeats + "."); }
+            else { Log.Error(name + " failed" + repeats + ": " + error); }
         }
 
         // False when the same error of the same work is in the log for less than 30 s.

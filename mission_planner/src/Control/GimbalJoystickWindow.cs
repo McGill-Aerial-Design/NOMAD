@@ -152,7 +152,7 @@ namespace NOMAD.MissionPlanner
                 if (_lblPitch != null) _lblPitch.Text = $"Pitch: {_targetPitch,+6:0.0}°";
                 if (_lblRoll != null) _lblRoll.Text = $"Roll: {_targetRoll,+6:0.0}°";
                 if (_lblYaw != null) _lblYaw.Text = $"Yaw: {_targetYaw,+6:0.0}°";
-            }, "OnExternalTargetChanged");
+            }, "Gimbal angle display");
         }
 
         private void OnExternalMaxRateChanged(float rate)
@@ -166,7 +166,7 @@ namespace NOMAD.MissionPlanner
                 if (v > _trkRate.Maximum) v = (int)_trkRate.Maximum;
                 if (_trkRate.Value != v) _trkRate.Value = v; // ValueChanged fires; the controller setter dedupes.
                 if (_lblRate != null) _lblRate.Text = $"{v}";
-            }, "OnExternalMaxRateChanged");
+            }, "Gimbal rate display");
         }
 
         private void OnExternalModeChanged(MountMode mode)
@@ -178,7 +178,7 @@ namespace NOMAD.MissionPlanner
                 _modeLabel = ModeLabel(mode);
                 UpdateModeLabel();
                 HighlightModeButtons();
-            }, "OnExternalModeChanged");
+            }, "Gimbal mode display");
         }
 
         private void OnArrowKeysEnabledChanged(bool enabled)
@@ -188,7 +188,7 @@ namespace NOMAD.MissionPlanner
             {
                 if (_chkArrowKeys != null && _chkArrowKeys.IsChecked != enabled)
                     _chkArrowKeys.IsChecked = enabled;
-            }, "OnArrowKeysEnabledChanged");
+            }, "Arrow key display");
         }
 
         private void BuildUi()
