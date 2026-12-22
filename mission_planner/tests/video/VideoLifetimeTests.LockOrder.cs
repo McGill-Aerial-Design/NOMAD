@@ -12,8 +12,15 @@ internal static partial class VideoLifetimeTests
     private static object OutputLock => typeof(OutputController).GetField("Gate",
         System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
 
+    private static void LostTargetDuringGimbalRequest() =>
+        TargetEndDuringGimbalRequest(null, "Fly follow stopped: Target lost; select again");
+
+    private static void FailedTrackerDuringGimbalRequest() =>
+        TargetEndDuringGimbalRequest(TrackerFault, "Fly follow stopped: the tracker failed. Select the target again");
+
     // A gimbal request checks its input in the output lock while the UI thread, in the tracking lock, ends fly follow.
-    private static void LostTargetDuringGimbalRequest()
+    // trackerError: null, or the error that the session has when the sample arrives.
+    private static void TargetEndDuringGimbalRequest(string trackerError, string expected)
     {
         using (var flight = new FlyingCommand(true))
         {
@@ -26,6 +33,7 @@ internal static partial class VideoLifetimeTests
             SetField(player, "_selectedRegion", new RectangleF(40, 30, 20, 20));
             SetField(player, "_tracking", true);
             SetField(player, "_latestReceivedTicks", now);
+            SetField(session, "_trackerError", trackerError);
             long revision = GetField<long>(player, "_trackingRevision"), sequence = GetField<long>(player, "_latestSequence");
             var guard = typeof(EmbeddedVideoPlayer).GetMethod("TrackingInputCurrent", Private);
             var update = typeof(EmbeddedVideoPlayer).GetMethod("UpdateVisionSample", Private);
@@ -67,6 +75,7 @@ internal static partial class VideoLifetimeTests
             Check(fault == null, "A lost target during a gimbal request: " + fault);
             flight.ReadAll();
             flight.CheckHold(1, "A lost target during a gimbal request");
+            Check(flight.Status.StartsWith(expected), "Fly follow gives a different reason: " + flight.Status);
         }
     }
 

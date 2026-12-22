@@ -341,7 +341,8 @@ namespace NOMAD.MissionPlanner
             _session.HasRegion(_regionRevision);
 
         // The tracker ended the target with an error. Its text is the reason for fly follow and for the operator, not one
-        // of the results of the error: "Video stale" or "Target lost".
+        // of the results of the error: "Video stale" or "Target lost". It can run in the tracking lock, as RetireTracking
+        // can: it takes only the locks of the session and of the flight command, never the output lock.
         private bool RetireFailedTarget()
         {
             string error = _session.TrackerError;
@@ -353,10 +354,9 @@ namespace NOMAD.MissionPlanner
 
         private void UpdateVisionSample(VideoTrackingSample sample)
         {
-            if (RetireFailedTarget()) { return; }
             lock (_visionGate)
             {
-                if (!_selectedRegion.HasValue) { return; }
+                if (!_selectedRegion.HasValue || RetireFailedTarget()) { return; }
                 if (sample.Generation != _session.Generation || sample.Region?.Revision != _regionRevision ||
                     sample.Sequence <= _latestSequence) { return; }
                 // Initialization may outlive the displayed frame; only a fresh later update can establish readiness.
