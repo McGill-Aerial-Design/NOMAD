@@ -43,32 +43,28 @@ namespace NOMAD.MissionPlanner
         {
             CheckDisposed(); Clear(); token.ThrowIfCancellationRequested();
             VisualTrackingImage.ValidateFrame(frame); VisualTrackingImage.ValidateSelection(frame, bounds);
-            try
-            {
-                var gray = VisualTrackingImage.Gray(frame);
-                _original = _active = new Reference { Image = gray };
-                float scaleX = (float)gray.Width / frame.Width, scaleY = (float)gray.Height / frame.Height;
-                var selection = new RectangleF(bounds.X * scaleX, bounds.Y * scaleY,
-                    bounds.Width * scaleX, bounds.Height * scaleY);
-                if (selection.Width < 24 || selection.Height < 24)
-                { throw new ArgumentException("Select a larger, distinctive area with visible surface texture."); }
-                _original.Selection = selection;
-                _original.Point = new PointF(selection.X + selection.Width / 2, selection.Y + selection.Height / 2);
-                _original.Corners = Corners(selection);
-                var contextBounds = RectangleF.Intersect(new RectangleF(0, 0, gray.Width, gray.Height),
-                    new RectangleF(selection.X - selection.Width, selection.Y - selection.Height,
-                        selection.Width * 3, selection.Height * 3));
-                _original.Context = Corners(contextBounds);
-                DetectReferenceFeatures(_original, token);
-                token.ThrowIfCancellationRequested();
-                RemoveRepeatedDescriptors();
-                if (_original.Descriptors.Rows < 24 || !DistributedSupport(_original, _original.Points))
-                { throw new ArgumentException("Area lacks distinctive local texture; select a marked surface."); }
-                _original.Appearance = Rectify(gray, _original.Corners);
-                _localContinuity = true;
-                _imageSize = frame.Size;
-            }
-            catch { Clear(); throw; }
+            var gray = VisualTrackingImage.Gray(frame);
+            _original = _active = new Reference { Image = gray };
+            float scaleX = (float)gray.Width / frame.Width, scaleY = (float)gray.Height / frame.Height;
+            var selection = new RectangleF(bounds.X * scaleX, bounds.Y * scaleY,
+                bounds.Width * scaleX, bounds.Height * scaleY);
+            if (selection.Width < 24 || selection.Height < 24)
+            { throw new ArgumentException("Select a larger, distinctive area with visible surface texture."); }
+            _original.Selection = selection;
+            _original.Point = new PointF(selection.X + selection.Width / 2, selection.Y + selection.Height / 2);
+            _original.Corners = Corners(selection);
+            var contextBounds = RectangleF.Intersect(new RectangleF(0, 0, gray.Width, gray.Height),
+                new RectangleF(selection.X - selection.Width, selection.Y - selection.Height,
+                    selection.Width * 3, selection.Height * 3));
+            _original.Context = Corners(contextBounds);
+            DetectReferenceFeatures(_original, token);
+            token.ThrowIfCancellationRequested();
+            RemoveRepeatedDescriptors();
+            if (_original.Descriptors.Rows < 24 || !DistributedSupport(_original, _original.Points))
+            { throw new ArgumentException("Area lacks distinctive local texture; select a marked surface."); }
+            _original.Appearance = Rectify(gray, _original.Corners);
+            _localContinuity = true;
+            _imageSize = frame.Size;
         }
 
         public VisualTrackingResult Update(Bitmap frame, CancellationToken token, VisualFrameContext context = default)
@@ -139,7 +135,6 @@ namespace NOMAD.MissionPlanner
                     return result;
                 }
             }
-            catch { Clear(); throw; }
             finally
             {
                 LastTiming = new { features_ms = featuresMs, flow_ms = flowMs, matching_ms = matchingMs,

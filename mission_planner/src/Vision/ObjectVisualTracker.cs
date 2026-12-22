@@ -45,16 +45,12 @@ namespace NOMAD.MissionPlanner
                     (int)(bounds.Width * scaleX), (int)(bounds.Height * scaleY));
                 if (box.Width < 8 || box.Height < 8 || !HasTexture(image, box))
                 { throw new ArgumentException("Select a larger region with visible texture or edges."); }
-                try
-                {
-                    token.ThrowIfCancellationRequested();
-                    InitializeObject(image, box, smallSelection, token);
-                    _shiftCheck.Reset(image);
-                    token.ThrowIfCancellationRequested();
-                    _imageSize = frame.Size;
-                    ProcessingImageSize = new System.Drawing.Size(image.Width, image.Height);
-                }
-                catch { Clear(); throw; }
+                token.ThrowIfCancellationRequested();
+                InitializeObject(image, box, smallSelection, token);
+                _shiftCheck.Reset(image);
+                token.ThrowIfCancellationRequested();
+                _imageSize = frame.Size;
+                ProcessingImageSize = new System.Drawing.Size(image.Width, image.Height);
             }
         }
 
@@ -69,25 +65,21 @@ namespace NOMAD.MissionPlanner
             if (context.Discontinuous) { ResetLocalTrack(); }
             using (var image = VisualTrackingImage.Color(frame, _maximumImageDimension))
             {
-                try
-                {
-                    token.ThrowIfCancellationRequested();
-                    var shift = context.CameraShift;
-                    shift = _shiftCheck.Check(image, TargetBox(), new PointF(shift.X * image.Width / frame.Width,
-                        shift.Y * image.Height / frame.Height));
-                    var result = FollowVerifiedObject(image, token, context.Discontinuous, shift);
-                    if (_templateTracker != null) { LastObjectDiagnostic = _templateTracker.Diagnostic; }
-                    if (_shiftCheck.Diagnostic != null) { LastObjectDiagnostic += "; " + _shiftCheck.Diagnostic; }
-                    token.ThrowIfCancellationRequested();
-                    if (!result.Found) { return result; }
-                    var box = result.Bounds.Value;
-                    var bounds = new RectangleF(box.X * frame.Width / image.Width, box.Y * frame.Height / image.Height,
-                        box.Width * frame.Width / image.Width, box.Height * frame.Height / image.Height);
-                    return new VisualTrackingResult(VisualTrackingState.Verified, result.Status, bounds,
-                        new PointF(result.AimPoint.Value.X * frame.Width / image.Width,
-                            result.AimPoint.Value.Y * frame.Height / image.Height));
-                }
-                catch { Clear(); throw; }
+                token.ThrowIfCancellationRequested();
+                var shift = context.CameraShift;
+                shift = _shiftCheck.Check(image, TargetBox(), new PointF(shift.X * image.Width / frame.Width,
+                    shift.Y * image.Height / frame.Height));
+                var result = FollowVerifiedObject(image, token, context.Discontinuous, shift);
+                if (_templateTracker != null) { LastObjectDiagnostic = _templateTracker.Diagnostic; }
+                if (_shiftCheck.Diagnostic != null) { LastObjectDiagnostic += "; " + _shiftCheck.Diagnostic; }
+                token.ThrowIfCancellationRequested();
+                if (!result.Found) { return result; }
+                var box = result.Bounds.Value;
+                var bounds = new RectangleF(box.X * frame.Width / image.Width, box.Y * frame.Height / image.Height,
+                    box.Width * frame.Width / image.Width, box.Height * frame.Height / image.Height);
+                return new VisualTrackingResult(VisualTrackingState.Verified, result.Status, bounds,
+                    new PointF(result.AimPoint.Value.X * frame.Width / image.Width,
+                        result.AimPoint.Value.Y * frame.Height / image.Height));
             }
         }
 

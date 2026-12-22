@@ -50,7 +50,8 @@ namespace NOMAD.MissionPlanner
         private static bool Finite(PointF point) => VideoDetection.Finite(point.X) && VideoDetection.Finite(point.Y);
     }
 
-    // One frame worker owns the tracker. Each call borrows its bitmap only until the call returns.
+    // One frame worker owns the tracker. Each call borrows its bitmap only until the call returns. After an error, the
+    // owner disposes the tracker or initializes it again.
     internal interface IVisualTracker : IDisposable
     {
         void Initialize(Bitmap frame, RectangleF bounds, CancellationToken cancellationToken,
