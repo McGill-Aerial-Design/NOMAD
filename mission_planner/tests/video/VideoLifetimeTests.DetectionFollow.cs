@@ -97,30 +97,57 @@ internal static partial class VideoLifetimeTests
                 ClickVideoButton(player.VideoControls.ClearButton);
                 for (int index = 0; index < 3; index++) { PlayerVisionFrame(player, pipeline, Color.Red); }
                 Check(!player.IsTracking, "Auto follow restarted after the operator stopped it");
-                JoystickActions(peer, player, pipeline);
+                JoystickActions(peer, player, pipeline, form);
             }
         }
     }
 
-    // The joystick does what the buttons on the page do, with the same conditions.
-    private static void JoystickActions(TrackingPeer peer, EmbeddedVideoPlayer player, FakeVideoPipeline pipeline)
+    // The joystick does what the buttons on the page do, with the same conditions, and gives each reason.
+    private static void JoystickActions(TrackingPeer peer, EmbeddedVideoPlayer player, FakeVideoPipeline pipeline, Form form)
     {
+        var controls = player.VideoControls;
         void Run(string action, bool? on = null) => EmbeddedVideoPlayer.RunInputAction("nomad:" + action, on);
-        Run("track"); Check(!player.IsTracking && !player.VideoControls.TrackButton.IsEnabled &&
-            player.TrackingStatus == (string)player.VideoControls.TrackButton.ToolTip,
-            "A blocked joystick action ran or did not say why: " + player.TrackingStatus);
-        Run("autofollow", true); Run("autofollow", true);
+        // One service for each check, because a service hides a repeated reason.
+        void Refused(string action, string reason, bool? on = null)
+        {
+            using (var service = new NotificationService())
+            {
+                NotificationService.Shared = service;
+                try { Run(action, on); } finally { NotificationService.Shared = null; }
+                var shown = service.Notifications.Select(item => item.Title).ToList();
+                Check(reason == null ? shown.Count == 0 : shown.Count == 1 && shown[0].StartsWith(reason, StringComparison.Ordinal),
+                    action + " gave the wrong reason: " + string.Join("; ", shown));
+            }
+        }
+        Refused("track", (string)controls.TrackButton.ToolTip); Check(!player.IsTracking, "A blocked action started tracking");
+        Refused("clear", "No target is selected.");
+        Refused("depthmap", "Turn on obstacle depth first."); Refused("depthmap", null, false);
+        form.Hide(); Refused("autofollow", "Open the NOMAD Video page first.", true); Refused("track", "Open the NOMAD Video page first.");
+        Check(!player.AutoFollow, "Auto follow started on a hidden page"); form.Show();
+        Refused("autofollow", null, true); Refused("autofollow", null, true);
         Check(player.AutoFollow, "A switch in its on position turned auto follow off");
         FrameUntil(peer, player, pipeline, () => player.IsTracking, "auto follow from the joystick");
-        Run("stop"); Check(!player.IsTracking && !player.AutoFollow, "Joystick stop left the gimbal or auto follow active");
+        Refused("stop", null); Check(!player.IsTracking && !player.AutoFollow, "Joystick stop left the gimbal or auto follow active");
+        Refused("clear", null); Check(!player.SelectedRegion.HasValue, "The clear action kept the target");
         Run("detect", false); Run("detect", false);
-        Check((string)player.VideoControls.DetectButton.Content == "Detect", "A switch in its off position did not keep detection off");
-        Run("detect"); Check((string)player.VideoControls.DetectButton.Content != "Detect", "A joystick button did not turn detection on");
-        int targets = peer.MountTargets;
-        Run("down"); for (int index = 0; index < 100 && peer.MountTargets == targets; index++) { peer.Pump(5); System.Windows.Forms.Application.DoEvents(); }
-        Check(peer.MountTargets > targets, "The look down action did not reach the gimbal: " + player.TrackingStatus);
-        Run("geo"); Check(player.VideoControls.GeoBar.Visibility == System.Windows.Visibility.Visible, "The geo snapshot action did not open its bar");
-        Run("play", false); Check((string)player.VideoControls.PlayCaption.Text == "\uE768", "The play switch did not stop the video");
+        Check((string)controls.DetectButton.Content == "Detect", "A switch in its off position did not keep detection off");
+        Run("detect"); Check((string)controls.DetectButton.Content != "Detect", "A joystick button did not turn detection on");
+        foreach (string gimbal in new[] { "down", "center" })
+        {
+            int targets = peer.MountTargets; Run(gimbal);
+            for (int index = 0; index < 100 && peer.MountTargets == targets; index++) { peer.Pump(5); Application.DoEvents(); }
+            Check(peer.MountTargets > targets, "A gimbal action did not reach the gimbal: " + gimbal);
+        }
+        Refused("geo", "No camera pose for this frame");
+        Check(controls.GeoBar.Visibility == System.Windows.Visibility.Visible, "The geo snapshot action did not open its bar");
+        var fullscreen = typeof(EmbeddedVideoPlayer).GetField("_fullscreenForm", Private);
+        Run("fullscreen"); Check(fullscreen.GetValue(player) != null, "The full screen action did not open full screen");
+        Run("fullscreen"); Check(fullscreen.GetValue(player) == null, "The full screen action did not close full screen");
+        Run("play", false); Check(controls.PlayCaption.Text == "\uE768", "The play switch did not stop the video");
+        Refused("snapshot", "No frame available");
+        // A fault gives its reason and does not leave this method: the other joystick controls go on.
+        SetField(player, "_trackButton", null); Refused("track", "Failed: ");
+        SetField(player, "_trackButton", controls.TrackButton);
     }
 
     private static void FrameUntil(TrackingPeer peer, EmbeddedVideoPlayer player, FakeVideoPipeline pipeline,

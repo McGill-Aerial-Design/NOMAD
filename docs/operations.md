@@ -120,9 +120,13 @@ NOMAD actions for a button or a switch:
 | Video: gimbal tracking, detection, auto follow, obstacle depth, depth overlay, play | Turns the function on or off |
 | Video: clear the target, freeze a geo snapshot, save a snapshot, full screen | Does the action one time |
 
-- A button changes an on/off function. A two-position switch sets it to the switch position.
-- A video action clicks the button on the Video page. The same conditions apply, and the page shows why an action is
-  blocked. Open the Video page first.
+- A button changes an on/off function. A two-position switch sets it to the switch position when you move the switch.
+  If you open the Video page after that, move the switch again.
+- A video action does the same as the button on the Video page, with the same conditions. If it is blocked, a warning
+  gives the reason. Open the Video page first. Gimbal tracking and auto follow start only while that page is on screen.
+- "Stop all following" works from each position of the control, also while a different button is down. A control that
+  is on when Mission Planner starts or connects does nothing until you move it.
+- Joystick controls do nothing while NOMAD Settings is open.
 - No NOMAD action moves the aircraft. Start fly follow on the Video page and fly to here on the map.
 
 Use Mission Planner for connection, arm/disarm, flight modes, takeoff, LAND, setup

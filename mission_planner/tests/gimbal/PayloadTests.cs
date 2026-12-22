@@ -712,7 +712,9 @@ internal static class PayloadTests
             Send(); fixture.Connection.Commands.Clear(); Send(0); Send(0); Send();
             Check(Take() == "detect", "One press did not run its action exactly once");
             Send(1); Send(); Send(2); Send(); Check(Take() == "center stop", "A button pair did not run its two actions");
-            Send(1, 2); Check(Take() == "", "Two opposite buttons together ran an action");
+            Send(1); Take(); Send(1, 2); Check(Take() == "stop", "Stop did not win against the button beside it");
+            Send(2); Check(Take() == "stop", "Stop did not work while the other button was down");
+            Send(1, 2); Take(); Send(1); Take(); Send(2); Check(Take() == "stop", "Stop did not work without a neutral sample");
             Send(); Send(0, 2); Check(Take() == "stop detect", "Stop did not go first");
             Check(fixture.Connection.Commands.Count == 0, "A NOMAD action sent a payload command");
             Send(); Send(3); Check(Take() == "" && fixture.Connection.Commands.Count > 0, "A payload button stopped working beside NOMAD actions");

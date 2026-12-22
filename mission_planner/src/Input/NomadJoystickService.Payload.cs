@@ -56,8 +56,9 @@ namespace NOMAD.MissionPlanner
                     continue;
                 }
                 AddDigitalEvents(binding, state, previous, ready, events, active);
-                AddNomadAction(binding, state, actions);
+                AddNomadAction(binding, state, previous, ready, actions);
             }
+            foreach (var item in actions) { NomadActions.Run?.Invoke(item.Action, item.On); }
             var conflicts = active.Where(value => InputBinding.Split(value.Action, out _, out _))
                 .GroupBy(value => value.Action.Substring(0, value.Action.LastIndexOf(':')))
                 .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
@@ -85,9 +86,6 @@ namespace NOMAD.MissionPlanner
                 if (InputBinding.Split(position.Binding.Action, out var id, out _) && !conflicts.Contains(id))
                 { DrivePosition(position.Binding, position.State); }
             }
-            // Stop goes first, so another action in the same sample cannot delay it.
-            foreach (var item in actions.OrderBy(item => item.Action == NomadActions.StopFollowing ? 0 : 1))
-            { NomadActions.Run?.Invoke(item.Action, item.On); }
             if (!OutputController.IsCurrentProfile(_config) || _generation != OutputController.Generation)
             { _gimbalInput.Reset(); return; }
             long gimbalBinding = GimbalController.BindingRevision;
@@ -122,9 +120,15 @@ namespace NOMAD.MissionPlanner
                 { events.Add((id, operation, binding.Id)); }
             }
         }
-        private static void AddNomadAction(InputBinding binding, InputControlState state, List<(string Action, bool? On)> actions)
+        private static void AddNomadAction(InputBinding binding, InputControlState state, int previous, bool ready,
+            List<(string Action, bool? On)> actions)
         {
-            if (!state.Ready || !state.Changed || state.Direction == 2) { return; }
+            if (!state.Changed) { return; }
+            // Stop goes first. It also works when the control skips its neutral position or the other button is down.
+            bool stop = (state.Direction > 0 && binding.Action == NomadActions.StopFollowing) ||
+                ((state.Direction < 0 || state.Direction == 2) && binding.OtherAction == NomadActions.StopFollowing);
+            if (stop && (ready || previous != 0)) { actions.Insert(0, (NomadActions.StopFollowing, null)); return; }
+            if (!state.Ready || state.Direction == 2) { return; }
             string action = state.Direction < 0 ? binding.OtherAction : binding.Action;
             bool setsPosition = binding.Source == "AxisSwitch2" && NomadActions.OnOff(action);
             if (NomadActions.Contains(action) && (state.Direction != 0 || setsPosition))

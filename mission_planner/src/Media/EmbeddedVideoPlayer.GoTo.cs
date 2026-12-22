@@ -11,7 +11,7 @@ namespace NOMAD.MissionPlanner
     // updates once per frame beside fly follow, draws its path and goal, and the fly follow button stops it.
     public partial class EmbeddedVideoPlayer
     {
-        // Players with controls (Video pages). The map menu and the joystick use the newest one that is still open.
+        // Video pages of the aircraft. The map menu and the joystick use the newest one that is still open.
         private static readonly List<EmbeddedVideoPlayer> Hosts = new List<EmbeddedVideoPlayer>();
         internal static EmbeddedVideoPlayer GoToHost => Hosts.LastOrDefault();
         private PlannedGoToController _goTo;
@@ -22,7 +22,7 @@ namespace NOMAD.MissionPlanner
         private void InitializeGoTo()
         {
             _goTo = new PlannedGoToController(_aircraft, _flightFollow);
-            Hosts.Add(this);
+            if (_aircraft != null) { Hosts.Add(this); }  // The simulation preview has no aircraft.
         }
 
         // A closed player sends no more frames: the go-to stops with one hold.
