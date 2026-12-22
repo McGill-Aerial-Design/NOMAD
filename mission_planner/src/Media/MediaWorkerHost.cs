@@ -21,6 +21,9 @@ namespace NOMAD.MissionPlanner
     // Only background media owners call Open. UI retirement never waits for a channel or native call.
     internal static class MediaWorkerHost
     {
+        // A new worker loads its code from the disk before it can answer. No video runs in this time, so this wait keeps
+        // no old picture or target. The 2 s limits below are for a worker that has answered and then hangs.
+        internal const int StartSeconds = 10;
         private static readonly SemaphoreSlim Launch = new SemaphoreSlim(1, 1);
         private static readonly object Lifecycle = new object();
         private static bool _startRequested;
@@ -88,7 +91,7 @@ namespace NOMAD.MissionPlanner
                             if (!current.WaitForExit(2000)) { throw new MediaWorkerException(); }
                             current.Dispose();
                         }
-                        _current = current = StartWorker();
+                        _current = current = StartWorker(token);
                     }
                     MediaPixels.EnablePooling();
                     var channel = new MediaChannel(current, false, token);
@@ -103,7 +106,7 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        private static Worker StartWorker()
+        private static Worker StartWorker(CancellationToken token)
         {
             string bundle;
             try { bundle = ExtractBundle(); }
@@ -137,9 +140,10 @@ namespace NOMAD.MissionPlanner
                 // Fixture: a closed job makes the real attach fail after the child has started.
                 if (FixtureMode && FixtureFailAttach) { job.Dispose(); }
                 job.Attach(process);
-                process.PriorityClass = ProcessPriorityClass.BelowNormal;
                 worker = new Worker(process, job, pipe, secret, epoch);
-                worker.Control = new MediaChannel(worker, true, CancellationToken.None);
+                worker.Control = new MediaChannel(worker, true, token);
+                // The worker keeps the normal priority. Below it, other programs that fill the CPU leave it no time: it
+                // did not open its pipe in 20 s, and a running worker missed the 2 s limits.
                 // Native calls must not occupy the pool needed to keep their worker alive.
                 Task.Factory.StartNew(worker.Supervise, CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -232,8 +236,10 @@ namespace NOMAD.MissionPlanner
             internal readonly ConcurrentDictionary<MediaChannel, long> Handshakes =
                 new ConcurrentDictionary<MediaChannel, long>();
             internal readonly ConcurrentQueue<long> Cancellations = new ConcurrentQueue<long>();
+            // Null until the first answer of the worker: the end of its start.
             internal MediaChannel Control;
             internal long ControlStarted;
+            private readonly long _created = Stopwatch.GetTimestamp();
             // Each resource's last operation and how long it has run, from the last ping (250 ms).
             private volatile string _lastPing = "no ping yet";
             private readonly NOMAD.Simulation.OwnedProcessJob _job;
@@ -273,6 +279,12 @@ namespace NOMAD.MissionPlanner
                 {
                     long started = Interlocked.Read(ref ControlStarted);
                     long now = Stopwatch.GetTimestamp();
+                    if (Control == null)
+                    {
+                        if ((now - _created) / (double)Stopwatch.Frequency > StartSeconds)
+                        { Fail("it did not start within " + StartSeconds + " s"); }
+                        continue;
+                    }
                     if (started != 0 && (now - started) / (double)Stopwatch.Frequency > 2 &&
                         Interlocked.Read(ref ControlStarted) == started)
                     { Fail("it did not answer a control request within 2 s"); }
@@ -455,10 +467,12 @@ namespace NOMAD.MissionPlanner
                     token.ThrowIfCancellationRequested();
                     try
                     {
-                        _pipe.Connect(Math.Max(1, Math.Min(50, 2000 - (int)connecting.ElapsedMilliseconds)));
+                        _pipe.Connect(50);
                         break;
                     }
-                    catch (TimeoutException) when (connecting.ElapsedMilliseconds < 2000) { }
+                    // The worker itself limits its start, and an ended worker never opens the pipe.
+                    catch (TimeoutException) when (control ? !owner.IsFailed && !owner.WaitForExit(0) :
+                        connecting.ElapsedMilliseconds < 2000) { }
                 }
                 if (!GetNamedPipeServerProcessId(_pipe.SafePipeHandle, out uint server) || server != owner.Id)
                 { throw new IOException("Unexpected media process."); }
@@ -480,7 +494,7 @@ namespace NOMAD.MissionPlanner
             }
             catch (TimeoutException)
             {
-                CloseTransport(); owner.Fail("it did not accept a connection within 2 s");
+                CloseTransport(); owner.Fail(control ? "it ended before it answered" : "it did not accept a connection within 2 s");
                 throw new MediaWorkerException();
             }
             catch { CloseTransport(); throw; }

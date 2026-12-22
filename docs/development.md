@@ -210,6 +210,8 @@ process exit and closes its process handle. Startup and control/handshake
 deadlines do not require an available parent thread-pool worker. The video gate
 exhausts a two-thread pool during startup and a stalled resource handshake,
 then checks the existing one-recovery path and final handle retirement.
+A new worker has 10 s to answer for the first time. After that, it has 2 s for each control request.
+The worker has normal priority. With a lower priority it gets no time when other programs fill the CPU.
 The load of a tracker also runs both trackers on a drawing, so that the first tracking call reads no code from the disk.
 When a worker stops, `nomad.log` names the limit or the exit code, and the last operation of each resource.
 The worker exits when the Mission Planner process ends, not when Mission Planner stops answering.

@@ -480,6 +480,54 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // On a stopped disk or a full CPU, a new worker needs seconds before its first answer. NOMAD must wait for it, and a
+    // worker that never answers must end with its own reason. A lower priority leaves it no time on a full CPU.
+    private static void MediaWorkerSlowStart()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-start-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+        try
+        {
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_START_MS", "3800");
+            MediaWorkerHost.RequestStart(); MediaWorkerHost.LastFailure = null;
+            var start = Task.Factory.StartNew(() => new MediaWorkerDetector("fixture:ok", CancellationToken.None),
+                TaskCreationOptions.LongRunning);
+            WaitMedia(() => start.IsCompleted, "the end of a slow start", 60000);
+            using (start.GetAwaiter().GetResult())
+            {
+                var priority = CurrentMediaWorker().Process.PriorityClass;
+                Check(priority == ProcessPriorityClass.Normal, "The worker runs at priority " + priority);
+                Check(MediaWorkerHost.LastFailure == null, "A slow start failed first: " + MediaWorkerHost.LastFailure);
+            }
+            MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "the end of the slow worker");
+
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_START_MS", "60000");
+            MediaWorkerHost.RequestStart();
+            var clock = Stopwatch.StartNew();
+            using (var stop = new CancellationTokenSource(1000))
+            {
+                bool canceled = false;
+                try { using (MediaWorkerHost.Open(stop.Token)) { } }
+                catch (OperationCanceledException) { canceled = true; }
+                Check(canceled && clock.ElapsedMilliseconds < 5000, "Stop waited for a start: " + clock.ElapsedMilliseconds + " ms");
+            }
+            Exception failure = null;
+            try { using (MediaWorkerHost.Open(CancellationToken.None)) { } }
+            catch (MediaWorkerException error) { failure = error; }
+            Check(failure != null && LiveWorkersUnder(directory).Count == 0, "A worker that never starts was not stopped");
+            CheckWorkerStopLog("it did not start within 10 s, so NOMAD stopped it", "no ping yet");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_START_MS", null);
+            try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "slow start worker exit"); }
+            finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
     private static void CheckWorkerStopLog(string reason, string state)
     {
         Check(MediaWorkerHost.LastFailure == reason, "The worker stop has no true reason: " +
