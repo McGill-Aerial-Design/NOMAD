@@ -163,7 +163,12 @@ internal static class RouterStatusUiTests
         CheckLinksView(null, new NOMADConfig { RouterClientEnabled = true }, false, "missing enabled client");
         using (var manager = new MAVLinkConnectionManager())
         {
-            CheckLinksView(manager, null, false, "failed panel initialization");
+            using (var view = new NOMADLinksView(manager, null))
+            {
+                string text = ReadControlText(view);
+                Check(text.Contains("Link status did not open: ") && !text.Contains("Router unavailable"),
+                    "A link panel that did not open gives a false reason: " + text);
+            }
             CheckLinksView(manager, new NOMADConfig { RouterClientEnabled = false }, true, "disabled retained client");
         }
     }

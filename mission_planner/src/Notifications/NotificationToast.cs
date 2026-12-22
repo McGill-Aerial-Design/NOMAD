@@ -54,7 +54,8 @@ namespace NOMAD.MissionPlanner
             }
             foreach (var t in _open.ToArray())
             {
-                try { t.Close(); } catch { }
+                // No later notice needs this one, so only the log needs a failure.
+                Guard.Try("Close notice", () => t.Close(), Guard.LogOnly);
             }
             _open.Clear();
             _mainForm = null;
@@ -64,31 +65,22 @@ namespace NOMAD.MissionPlanner
         {
             long attachment = System.Threading.Interlocked.Read(ref _attachment);
             var n = e?.Notification;
-            if (n == null || n.Severity == NotificationSeverity.Info) return;
+            if (n == null || (n.Severity == NotificationSeverity.Info && n.FailedWork == null)) return;
 
             var form = _mainForm;
             if (form == null || form.IsDisposed || !ReferenceEquals(sender, _service)) return;
-            Action show = () =>
+            // A notice about a failed notice fails too, so these failures go only to the log. The Dashboard list still
+            // has the notification. A queued call needs its own guard.
+            Action show = () => Guard.Try("Show notice", () =>
             {
                 if (attachment == System.Threading.Interlocked.Read(ref _attachment) &&
                     ReferenceEquals(sender, _service) && ReferenceEquals(form, _mainForm)) { ShowToast(n); }
-            };
-
-            try
+            }, Guard.LogOnly);
+            Guard.Try("Queue notice", () =>
             {
-                if (form.InvokeRequired)
-                {
-                    form.BeginInvoke(show);
-                }
-                else
-                {
-                    show();
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Toast show failed", ex);
-            }
+                if (form.InvokeRequired) { form.BeginInvoke(show); }
+                else { show(); }
+            }, Guard.LogOnly);
         }
 
         private static void ShowToast(Notification n)
@@ -97,12 +89,13 @@ namespace NOMAD.MissionPlanner
 
             // One failed work has one toast: a new report replaces the old one.
             if (n.FailedWork != null) { _open.Find(t => t.FailedWork == n.FailedWork)?.Close(); }
+            if (n.Severity == NotificationSeverity.Info) { return; }
 
             // Cap how many stack up; drop the oldest failure first. A failed click never closes a flight alert: when all
             // toasts are flight alerts, it adds one toast.
             while (_open.Count >= MAX_VISIBLE)
             {
-                var oldest = _open.Find(t => t.FailedWork != null) ?? (n.FailedWork == null ? _open[0] : null);
+                var oldest = _open.Find(t => t.GivesWay) ?? (n.GivesWay ? null : _open[0]);
                 if (oldest == null) { break; }
                 oldest.Close();
             }
@@ -142,6 +135,7 @@ namespace NOMAD.MissionPlanner
         {
             private readonly Timer _dismissTimer;
             internal readonly string FailedWork;
+            internal readonly bool GivesWay;
 
             protected override bool ShowWithoutActivation => true;
 
@@ -161,6 +155,7 @@ namespace NOMAD.MissionPlanner
             {
                 bool critical = n.Severity == NotificationSeverity.Critical;
                 FailedWork = n.FailedWork;
+                GivesWay = n.GivesWay;
 
                 FormBorderStyle = FormBorderStyle.None;
                 StartPosition = FormStartPosition.Manual;

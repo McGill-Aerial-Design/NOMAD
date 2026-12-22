@@ -55,6 +55,7 @@ namespace NOMAD.MissionPlanner
                 link.LastHeartbeat = now;
                 s.HeartbeatCount++;
             }
+            if (frame.IsAircraftHeartbeat) { link.LastAircraftHeartbeat = now; }
             if (frame.IsRadioStatus && frame.PayloadLength >= 6)
             {
                 // MAVLink uses size-sorted fields for both v1 and v2 RADIO_STATUS.
@@ -222,6 +223,7 @@ namespace NOMAD.MissionPlanner
                 s.DataRateBps = s.DataRateBps * .6 + rate * .4;
                 link.PreviousBytes = s.BytesReceived;
                 s.IsConnected = Usable(link, now);
+                s.IsHeard = s.IsConnected && now - link.LastAircraftHeartbeat <= HeartbeatLostSec;
                 ClassifyHealth(s, now - link.LastPacket, now - link.LastHeartbeat);
                 bool healthy = s.IsConnected && s.Health <= LinkHealth.Fair;
                 if (!healthy)
