@@ -238,8 +238,8 @@ internal static class VisionDetectorTests
         string profile = Path.Combine(Path.GetTempPath(), "NOMAD-cancellation-" + Guid.NewGuid().ToString("N"));
         using (var options = new SessionOptions
             { IntraOpNumThreads = 1, InterOpNumThreads = 1, GraphOptimizationLevel = GraphOptimizationLevel.ORT_DISABLE_ALL,
-                LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_INFO, EnableProfiling = true,
-                ProfileOutputPathPrefix = profile })
+                LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_INFO,
+                ProfileOutputPathPrefix = profile, EnableProfiling = true }) // EnableProfiling reads the prefix.
         using (var runOptions = new RunOptions())
         using (var canceled = new CancellationTokenSource())
         using (canceled.Token.Register(() => runOptions.Terminate = true))
