@@ -31,6 +31,7 @@ namespace NOMAD.MissionPlanner
         private readonly System.Collections.Generic.HashSet<int> _localPorts;
         private SerialPort _serial;
         private Task _portOpening;
+        private bool _lateOpenReported;
         // A field, so that a test can have a slow port.
         internal Action<SerialPort> OpenPort = port => port.Open();
         private IPEndPoint _remote;
@@ -78,6 +79,7 @@ namespace NOMAD.MissionPlanner
                 _serial = new SerialPort(Config.Device, Config.BaudRate) { ReadTimeout = 20, WriteTimeout = 100 };
                 // A driver can take many seconds, and the user interface reads the status with the router lock.
                 var port = _serial;
+                _lateOpenReported = false;
                 _portOpening = Task.Factory.StartNew(() => OpenPort(port), CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
             }
@@ -241,6 +243,15 @@ namespace NOMAD.MissionPlanner
             (Config.Transport != "UDP" || _remote != null);
 
         internal bool Opening => _connecting != null || _resolving != null || _portOpening != null;
+
+        // True one time for each open of a serial port that takes 10 s. Nothing can stop that open.
+        internal bool OpenBecameLate(double now)
+        {
+            if (_portOpening == null || _lateOpenReported || now - LastAttempt < 10) { return false; }
+            _lateOpenReported = true;
+            return true;
+        }
+
         public void Dispose()
         {
             _udp?.Close(); _tcp?.Close();
