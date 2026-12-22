@@ -28,34 +28,45 @@ ArduPilot value.
 | 2 | Loiter | Loiter (5) | QLOITER (19) | Loiter (12) |
 | 3 | Stabilize | Stabilize (0) | QSTABILIZE (17) | Stabilize (2) |
 | 4 | Fly by wire (Copter: AltHold) | AltHold (2) | FBWA (5) | FBWA (5) |
-| 5 | Fly by wire, hold altitude (Copter: Loiter) | Loiter (5) | FBWB (6) | FBWB (6) |
-| 6 | Manual (Copter: Loiter) | Loiter (5) | Manual (0) | Manual (0) |
+| 5 | Fly by wire, hold altitude (Plane: Manual, Copter: Loiter) | Loiter (5) | FBWB (6) | Manual (0) |
+| 6 | Guided | Guided (4) | Guided (15) | Guided (15) |
 
-- Buttons 1 to 3 do the same thing on each aircraft. Buttons 4 to 6 are for forward flight.
-- A Copter has no forward flight. Its button 4 is AltHold, which does not need GPS. Buttons 5 and 6 are Loiter.
-- **On a QuadPlane, Manual and FBWA are not hover modes. In Manual, the lift motors stop and the aircraft falls.** Manual
-  is thus on the last button, away from the hover modes.
+- Buttons 1 to 3 and 6 do the same thing on each aircraft. Buttons 4 and 5 are for forward flight.
+- A Copter has no forward flight. Its button 4 is AltHold, which does not need GPS. Its button 5 is Loiter.
+- A QuadPlane has no Manual button. In Manual, the lift motors stop and the aircraft falls if it is in a hover.
+- On a QuadPlane, FBWA and FBWB start forward flight. They are not hover modes.
 - In Stabilize, the throttle stick controls the motors directly. Put the stick at the hover position before you press
   button 3.
 - A fixed-wing Loiter flies a circle. It does not stop. A fixed-wing RTL flies a circle above home and does not land.
 
-### Missions
+### Guided and missions
 
-Start a mission from the ground station. There is no mission button.
+Button 6 gives the aircraft to the ground station:
+
+1. Press button 6. A Copter or a QuadPlane stops and hovers. A Plane flies a circle.
+2. In the ground station, start the mission, or use fly to here or fly follow. NOMAD fly follow needs a Copter in Guided.
+3. To take control again, press a different button, for example Loiter.
+
+In Guided, a Copter ignores the roll and pitch sticks. There is no mission button.
 
 ArduPilot reads the mode buttons only when the channel changes. To take control from a mission, press a button that is
-**different** from the last one. For example, if button 2 was the last one, press 3 and then 2. Button 2 alone does nothing.
+**different** from the last one. If you pressed button 6 before the mission, each of the other buttons takes control
+immediately. If button 2 was the last one, button 2 alone does nothing. Press 3 and then 2.
 
-### Vertical landing of a QuadPlane
+### QuadPlane settings
 
 | Parameter | Value | Result |
 |---|---|---|
 | `Q_RTL_MODE` | 1 | RTL flies home, changes to hover near home and lands vertically |
 | `RTL_AUTOLAND` | 0 | ArduPilot does not arm if this and `Q_RTL_MODE` are both set |
+| `Q_GUIDED_MODE` | 1 | Guided holds a hover, and hovers when it arrives at a point |
 | `Q_OPTIONS` | Bit 2 off | A LAND item in a mission is also a vertical landing |
 
 - With `Q_RTL_MODE` 0, RTL flies a circle above home and does not land. A radio failsafe in forward flight also uses RTL.
 - RTL flies at `RTL_ALTITUDE` and then lands from `Q_RTL_ALT`. Set the two above the obstacles on the field.
+- With `Q_GUIDED_MODE` 0, Guided in a hover starts forward flight. In simulation, it flew a circle at 25 m/s.
+- Guided in forward flight goes back to a hover. In simulation, it stopped 106 m farther.
+- With `Q_GUIDED_MODE` 1, a loiter item in a mission also becomes a hover. A loiter with a number of turns does not.
 - Do not use QRTL on the button. It lands in the same way, but it goes down to about `Q_RTL_ALT` far from home. In
   simulation with 15 m, it was 15 m to 20 m high at 80 m from home.
 - RTL from a hover that is far from home changes to forward flight. In simulation, it did this at 160 m and reached
@@ -84,6 +95,9 @@ An aircraft can leave out an optional function, but it cannot put the function o
 | 10 | Gimbal pitch | 213 | Optional |
 | 11 | Gimbal yaw | 214 | Optional |
 | 12 | Gimbal yaw lock | 163 | Optional |
+
+These channels come from one Copter parameter file. The aircraft is not confirmed, and it is not a MegaQuad V1 file.
+Compare them with MegaQuad V1 before you approve this page.
 
 Channels 6, 7 and 13 to 16 are free. Do not use one function on two channels.
 

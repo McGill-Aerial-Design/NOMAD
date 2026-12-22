@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STANDARD = json.loads(check_params.STANDARD.read_text(encoding="utf-8"))
 VEHICLE = {
     "copter": {"FRAME_CLASS": 1},
-    "quadplane": {"Q_ENABLE": 1, "Q_RTL_MODE": 1, "RTL_AUTOLAND": 0},
+    "quadplane": {"Q_ENABLE": 1, "Q_RTL_MODE": 1, "RTL_AUTOLAND": 0, "Q_GUIDED_MODE": 1},
     "plane": {"Q_ENABLE": 0},
 }
 
@@ -42,7 +42,7 @@ def test_standard_aircraft_has_no_difference(kind):
         ({"RC2_REVERSED": 1}, ("RC2_REVERSED", 0)),
         ({"FLTMODE_CH": 6}, ("FLTMODE_CH", 8)),
         ({"FLTMODE1": 0}, ("FLTMODE1", 6)),
-        ({"FLTMODE6": 2}, ("FLTMODE6", 5)),
+        ({"FLTMODE6": 2}, ("FLTMODE6", 4)),
         ({"RC5_OPTION": 0}, ("RC5_OPTION", 153)),
         ({"RC8_OPTION": 17}, ("RC8_OPTION", 0)),
         ({"RC3_OPTION": 17}, ("RC3_OPTION", 0)),
@@ -66,12 +66,13 @@ def test_one_wrong_value_gives_one_difference(change, expected):
         ({"Q_RTL_MODE": 0}, [("Q_RTL_MODE", 1)]),
         ({"Q_RTL_MODE": 3}, [("Q_RTL_MODE", 1)]),
         ({"RTL_AUTOLAND": 2}, [("RTL_AUTOLAND", 0)]),
+        ({"Q_GUIDED_MODE": 0}, [("Q_GUIDED_MODE", 1)]),
         ({"Q_OPTIONS": 32}, []),
         ({"Q_OPTIONS": 36}, [("Q_OPTIONS", 32)]),
         ({"Q_RTL_MODE": 0, "RTL_AUTOLAND": 1}, [("Q_RTL_MODE", 1), ("RTL_AUTOLAND", 0)]),
     ],
 )
-def test_quadplane_return_must_land_vertically(change, expected):
+def test_quadplane_must_land_vertically_and_hover_in_guided(change, expected):
     assert names(standard_params("quadplane") | change) == expected
 
 
@@ -80,8 +81,8 @@ def test_first_buttons_are_the_same_on_each_aircraft_and_no_button_starts_a_miss
     assert [modes[slot]["function"] for slot in (1, 2, 3)] == ["Return and land", "Loiter", "Stabilize"]
     assert sorted(modes) == [1, 2, 3, 4, 5, 6]
     assert all(mode["copter"] != 3 and mode["quadplane"] != 10 and mode["plane"] != 10 for mode in modes.values())
-    # Manual stops the lift motors, so it is as far as possible from the hover modes.
-    assert modes[6]["quadplane"] == 0
+    # Manual stops the lift motors, so a QuadPlane has no Manual button.
+    assert all(mode["quadplane"] != 0 for mode in modes.values())
 
 
 def test_each_button_value_is_in_its_own_range():
@@ -163,8 +164,8 @@ def test_guide_shows_the_same_mapping():
         row = next(row for row in rows if row[:2] == [str(mode["slot"]), mode["function"]])
         numbers = [int(re.search(r"\((\d+)\)", cell)[1]) for cell in row[2:5]]
         assert numbers == [mode["copter"], mode["quadplane"], mode["plane"]]
-    for name, value in STANDARD["quadplane_landing"].items():
-        assert any(row[:2] == [f"`{name}`", str(value)] for row in rows)
+    for item in STANDARD["quadplane"]:
+        assert any(row[:2] == [f"`{item['parameter']}`", str(item["value"])] for row in rows)
     for switch in STANDARD["switches"]:
         need = "Each aircraft" if switch["required"] else "Optional"
         assert [str(switch["channel"]), switch["function"], str(switch["option"]), need] in rows

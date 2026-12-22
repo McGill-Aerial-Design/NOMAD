@@ -70,8 +70,8 @@ def compare(params, standard):
     for mode in standard["modes"]:
         expect(f"FLTMODE{mode['slot']}", mode[kind], f"flight mode button {mode['slot']}: {mode['function']}")
     if kind == "quadplane":
-        for name, value in standard["quadplane_landing"].items():
-            expect(name, value, "RTL must come home and land vertically")
+        for item in standard["quadplane"]:
+            expect(item["parameter"], item["value"], item["reason"])
         options = int(params.get("Q_OPTIONS", 0))
         if options & ALLOW_FW_LAND:
             expect("Q_OPTIONS", options & ~ALLOW_FW_LAND, "a mission landing must be vertical")
