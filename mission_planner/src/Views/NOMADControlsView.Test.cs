@@ -24,7 +24,7 @@ namespace NOMAD.MissionPlanner
         {
             page.Children.Add(WpfUi.Section("Preflight test"));
             _testNote = WpfUi.Text("Remove the propellers. Then move each control through its full travel. The transmitter still controls the " +
-                "aircraft. Ground station controls only light up here, and they do nothing until the test stops or the aircraft arms.");
+                "aircraft. The NOMAD joystick controls only light up here, and they do nothing until the test stops or the aircraft arms.");
             _testNote.Foreground = WpfTheme.SecondaryText;
             page.Children.Add(_testNote);
             _testButton = WpfUi.Action("Start test", () => { if (Testing) { StopTest("Test stopped."); } else { StartTest(); } });

@@ -13,7 +13,8 @@ namespace NOMAD.MissionPlanner
         }
         internal sealed class ParameterNotSentException : InvalidOperationException
         {
-            internal ParameterNotSentException() : base("Aircraft, safety state or input changed; no parameter was sent.") { }
+            internal ParameterNotSentException(bool busy) : base(busy ? "Mission Planner is busy with a different request. No parameter was sent."
+                : "The aircraft, its armed state or the input changed. No parameter was sent.") { }
         }
         internal sealed class NativeTarget
         {
@@ -98,9 +99,9 @@ namespace NOMAD.MissionPlanner
             {
                 lock (Gate)
                 {
-                    if (!IsCurrent || current?.Invoke() != true || _payloadBusy || Connection.giveComport ||
-                        float.IsNaN(value) || float.IsInfinity(value))
-                    { throw new ParameterNotSentException(); }
+                    if (!IsCurrent || current?.Invoke() != true || float.IsNaN(value) || float.IsInfinity(value))
+                    { throw new ParameterNotSentException(false); }
+                    if (_payloadBusy || Connection.giveComport) { throw new ParameterNotSentException(true); }
                     _payloadBusy = true;
                 }
                 try
@@ -109,8 +110,8 @@ namespace NOMAD.MissionPlanner
                     {
                         lock (Gate)
                         {
-                            if (!IsCurrent || current?.Invoke() != true || Connection.giveComport)
-                            { throw new ParameterNotSentException(); }
+                            if (!IsCurrent || current?.Invoke() != true) { throw new ParameterNotSentException(false); }
+                            if (Connection.giveComport) { throw new ParameterNotSentException(true); }
                         }
                         return await Connection.setParamAsync(System, Component, name, value, true).ConfigureAwait(false);
                     }).ConfigureAwait(false);

@@ -196,6 +196,8 @@ internal static partial class NativeFenceParametersTests
                 "Setup never grants armed menu request eligibility");
             Render(parameters, peer.Config, directory);
             peer.Controller.Dispose();
+            // The image can take longer than a heartbeat stays fresh.
+            peer.Heartbeat(false); peer.Pump(30);
             peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
             peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
             peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
