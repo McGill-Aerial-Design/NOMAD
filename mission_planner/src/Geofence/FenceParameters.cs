@@ -56,7 +56,7 @@ namespace NOMAD.MissionPlanner
         private async Task<FenceParameter> ReadParameterAsync(string name, string firmware)
         {
             EnsureCurrentRead();
-            float value = await _target.ReadParameterAsync(name).ConfigureAwait(false);
+            float value = await ReadParameterAsync(name).ConfigureAwait(false);
             EnsureCurrentRead();
             var parameter = new FenceParameter
             {

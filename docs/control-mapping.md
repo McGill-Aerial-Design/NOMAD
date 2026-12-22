@@ -137,7 +137,9 @@ and from the active NOMAD profile.
   Planner.
 - The transmitter still controls the aircraft during the test. A mode button changes the mode.
 - Ground station controls do nothing during the test. If a control holds a payload when the test starts, that payload goes
-  to Safe.
+  to Safe. If the joystick is lost during the test, each payload that it moved goes to Safe.
+- This is only for the controls in NOMAD Settings, **Inputs**. The gimbal arrow keys and the Mission Planner joystick
+  continue to work.
 - When the aircraft arms, the ground station controls work again. Put each one in its center position first. When it
   disarms, the test takes them again, and a payload that a control holds goes to Safe.
 - The test stops when you go to a different page, when an aircraft connects, or when the aircraft does not respond.

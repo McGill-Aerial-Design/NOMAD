@@ -149,6 +149,8 @@ namespace NOMAD.MissionPlanner
         {
             if (!await ConfirmLastWriteAsync()) { return; }
             var changes = UndoChanges();
+            if (changes.Count == 0)
+            { _result.Text = "Nothing to undo. The aircraft has its previous values."; _result.Foreground = WpfTheme.Text; return; }
             await WriteAsync(changes, "Remove the propellers first.\n\nNOMAD writes the previous settings to " + _session?.TargetDescription +
                 ":\n\n" + string.Join("\n", changes.Select(change => "• " + change.Name + ": " + _session.Describe(change.Name, change.Before) + " → " +
                 _session.Describe(change.Name, change.After))), "Restored and verified {0}. Restart the aircraft.");

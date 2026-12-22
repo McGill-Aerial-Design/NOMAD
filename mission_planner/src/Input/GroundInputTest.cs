@@ -35,6 +35,9 @@ namespace NOMAD.MissionPlanner
         // An armed aircraft always keeps its real controls.
         internal bool Suppresses(NOMADConfig config) => ReferenceEquals(config, _config) && !_armed();
 
+        // The device of this control is missing.
+        internal bool Lost(string input) => _controls.Any(control => control.Binding.Id == input && control.Item.Problem);
+
         internal void Observe(IDictionary<string, IMyJoystickState> samples)
         {
             foreach (var (binding, state, item) in _controls)

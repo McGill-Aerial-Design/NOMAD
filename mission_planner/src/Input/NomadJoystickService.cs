@@ -70,22 +70,28 @@ namespace NOMAD.MissionPlanner
             bool testing = Test?.Suppresses(_config) == true;
             if (testing != _testing)
             {
-                // A payload that a control holds right now goes to Safe. The test leaves the others as they are.
-                if (testing) { _touched.RemoveWhere(touched => !_states.TryGetValue(touched.Input, out var state) || state.Direction == 0); }
+                // At the start, a payload that a control holds right now goes to Safe. The others keep their state, and they
+                // still go to Safe when their device is lost.
+                var kept = _touched.Where(touched => !testing || !_states.TryGetValue(touched.Input, out var state) || state.Direction == 0).ToList();
+                _touched.ExceptWith(kept);
                 // Each control must return to neutral before it acts again, on both sides of a test.
-                ResetInputs(testing); _testing = testing;
-                // A centered axis keeps its payload where it is until the operator moves the axis or the device is lost.
+                ResetInputs(testing); _touched.UnionWith(kept); _testing = testing;
+                // A centered axis keeps its payload where it is until the operator moves the axis.
                 if (!testing)
                 {
                     foreach (var binding in InputBinding.Parse(_config.Inputs).Where(binding => binding.Enabled && binding.Continuous))
-                    {
-                        _positions[binding.Id] = 0.5;
-                        if (InputBinding.Split(binding.Action, out var id, out _)) { _touched.Add((id, binding.Id)); }
-                    }
+                    { _positions[binding.Id] = 0.5; }
                 }
             }
-            if (testing) { Test.Observe(samples); }
-            return testing;
+            if (!testing) { return false; }
+            Test.Observe(samples);
+            var lost = _touched.Where(touched => Test.Lost(touched.Input)).ToList();
+            if (lost.Count > 0)
+            {
+                _touched.ExceptWith(lost);
+                _ = SendPayloadEvents(lost.Select(touched => (touched.Id, "safe", touched.Input)).ToList(), System.Threading.Interlocked.Read(ref _inputRevision));
+            }
+            return true;
         }
         internal static IMyJoystickState SafeGetState(JoystickBase device)
         { try { return device?.GetCurrentState(); } catch { return null; } }

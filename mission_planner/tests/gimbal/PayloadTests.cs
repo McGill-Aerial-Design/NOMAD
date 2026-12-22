@@ -723,6 +723,18 @@ internal static class PayloadTests
             armed = false; Tick(false); Tick(false); service.ObserveTest(Pressed(false)); armed = true; Tick(false); Tick(true); armed = false;
             fixture.Connection.Commands.Clear(); Tick(true); Wait(PayloadController.Current.WaitForPendingAsync());
             Check(fixture.Connection.Commands.Count > 0 && fixture.Connection.Commands.All(command => command.Second == 1000), "A held control did not go to Safe when the test took it");
+            // The operator turned the payload on and released the button. The test starts, then the joystick is lost.
+            foreach (bool unload in new[] { false, true })
+            {
+                NomadJoystickService.Test = null; Tick(false); Tick(true); Tick(false); Wait(PayloadController.Current.WaitForPendingAsync());
+                fixture.Connection.Commands.Clear(); NomadJoystickService.Test = test; Tick(false); Tick(false);
+                Check(fixture.Connection.Commands.Count == 0, "The start of the test moved a payload that no control holds");
+                if (unload) { service.Stop(); }
+                else { Check(service.ObserveTest(new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState>()), "The test stopped with the joystick"); }
+                Wait(PayloadController.Current.WaitForPendingAsync());
+                Check(fixture.Connection.Commands.Count == 1 && fixture.Connection.Commands[0].Second == 1000,
+                    "A payload did not go to Safe when the joystick " + (unload ? "stopped" : "was lost") + " during the test");
+            }
             fixture.Connection.Commands.Clear();
             NomadJoystickService.Test = new GroundInputTest(new NOMADConfig(), () => false, action => action);
             Tick(false); Tick(true);
