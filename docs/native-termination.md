@@ -104,8 +104,8 @@ or detected controller reboot retires that result and starts discovery again.
 The Dashboard shows the **Terminate** card only after the aircraft advertises `TERMINATE`.
 With stock firmware, or before discovery finishes, the card is hidden. NOMAD asks up to three
 times for a mode record that does not arrive. The card then stays for that connection, also
-after a failed check or a lost link. If the card does not show on an aircraft with this
-firmware, open Fence Setup and click **Read aircraft settings**, or connect again.
+after a failed check or a lost link. If the mode list is not complete, for example on a weak
+link, NOMAD reads it again after 5 seconds, and then at intervals of up to 60 seconds.
 The **Check** button on the card retries discovery.
 Explicit Check and settings reads require a fresh selected-aircraft heartbeat and
 wait at most 30 seconds for background discovery. An unavailable result leaves

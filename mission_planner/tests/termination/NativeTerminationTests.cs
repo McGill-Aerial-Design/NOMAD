@@ -574,7 +574,12 @@ internal static class NativeTerminationTests
             return ((System.Windows.UIElement)widget).Visibility == System.Windows.Visibility.Visible;
         };
         using (var peer = new Peer(initial => initial.MissingMode = true))
-        using (var widget = card(peer)) { Require(!shown(widget), "Stock firmware showed the termination card"); }
+        using (var widget = card(peer))
+        {
+            Require(!shown(widget), "Stock firmware showed the termination card");
+            int requests = peer.DiscoveryIndices.Count; peer.Pump(5600);
+            Require(!shown(widget) && peer.DiscoveryIndices.Count == requests, "A complete mode list without termination was read again");
+        }
         using (var peer = new Peer(initial => initial.DiscoveryAccepted = false))
         using (var widget = card(peer))
         { Require(!shown(widget), "Firmware that rejects the mode list showed the termination card"); }
@@ -599,6 +604,10 @@ internal static class NativeTerminationTests
         {
             Require(string.Join(",", peer.DiscoveryIndices) == "1,2,2,2" && !peer.CanRequest && !shown(widget),
                 "An unread mode list showed the termination card: " + string.Join(",", peer.DiscoveryIndices));
+            var wait = System.Diagnostics.Stopwatch.StartNew();
+            while (!(shown(widget) && peer.CanRequest) && wait.ElapsedMilliseconds < 12000) { peer.SendHeartbeat(0); peer.Pump(50); }
+            Require(shown(widget) && peer.CanRequest && string.Join(",", peer.DiscoveryIndices) == "1,2,2,2,1,2,3",
+                "Installed termination stayed hidden after a weak link: " + string.Join(",", peer.DiscoveryIndices));
         }
         using (var peer = new Peer(initial => initial.Enabled = 0))
         using (var widget = card(peer))

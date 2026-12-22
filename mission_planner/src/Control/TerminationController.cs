@@ -13,6 +13,7 @@ namespace NOMAD.MissionPlanner
         private const int DiscoveryTimeoutMilliseconds = 30000;
         // One lost record must not hide the termination of an aircraft that has it.
         private const int ModeRecordAttempts = 3;
+        private const int FirstRetryMilliseconds = 5000, LastRetryMilliseconds = 60000;
         private readonly object _gate = new object();
         private readonly NOMADConfig _config;
         private OutputController.NativeTarget _target;
@@ -28,7 +29,8 @@ namespace NOMAD.MissionPlanner
         private long _bindingRevision;
         private uint? _bootMilliseconds;
         private bool _armed, _supported, _configurationSupported, _selectable, _busy, _disposed, _ambiguous;
-        private bool _seenTermination, _installed;
+        private bool _seenTermination, _installed, _listComplete;
+        private int _discoveryRevision;
 
         internal TerminationController(NOMADConfig config)
         {
@@ -78,6 +80,7 @@ namespace NOMAD.MissionPlanner
             {
                 if (_disposed || target == null || !ReferenceEquals(_target, target)) { return; }
                 Task previous = _checking?.Task ?? _bindingDiscovery;
+                int revision = ++_discoveryRevision;
                 // Retired native helpers may still finish; do not overlap their scan with the new binding.
                 _bindingDiscovery = Task.Run(async () =>
                 {
@@ -90,8 +93,30 @@ namespace NOMAD.MissionPlanner
                         await CheckNativeAsync(true, target).ConfigureAwait(false);
                     }
                     catch (Exception) { SetOutcome(target, "Support could not be verified. Check to retry."); }
+                    _ = RetryDiscoveryAsync(target, revision);
                 });
             }
+        }
+
+        // An incomplete mode list does not show that the aircraft has no termination, and the operator cannot see a hidden
+        // card. So the scan repeats until one list is complete. Settings reads do not wait for these repeats.
+        private async Task RetryDiscoveryAsync(OutputController.NativeTarget target, int revision)
+        {
+            for (int delay = FirstRetryMilliseconds; ; delay = Math.Min(2 * delay, LastRetryMilliseconds))
+            {
+                if (!Incomplete(target, revision)) { return; }
+                await Task.Delay(delay).ConfigureAwait(false);
+                if (!Incomplete(target, revision) || !await WaitForReadyAsync(target).ConfigureAwait(false) ||
+                    !Incomplete(target, revision)) { return; }
+                await CheckNativeAsync(true, target).ConfigureAwait(false);
+            }
+        }
+
+        private bool Incomplete(OutputController.NativeTarget target, int revision)
+        {
+            bool current = target.IsCurrent;
+            lock (_gate)
+            { return current && !_disposed && ReferenceEquals(_target, target) && revision == _discoveryRevision && !_listComplete; }
         }
 
         private async Task<bool> WaitForReadyAsync(OutputController.NativeTarget target)
@@ -453,7 +478,11 @@ namespace NOMAD.MissionPlanner
                     count = record.Value.number_modes;
                 }
                 lock (_gate)
-                { return ReferenceEquals(_target, target) && _seenTermination && _mode.HasValue && !_ambiguous; }
+                {
+                    if (!ReferenceEquals(_target, target)) { return false; }
+                    _listComplete = true;
+                    return _seenTermination && _mode.HasValue && !_ambiguous;
+                }
             }
             finally
             {
@@ -551,7 +580,7 @@ namespace NOMAD.MissionPlanner
                 _checking = null;
                 _requestedIndex = _modeCount = 0;
                 _armed = _supported = _configurationSupported = _selectable = _busy = _ambiguous = false;
-                _seenTermination = _installed = false;
+                _seenTermination = _installed = _listComplete = false;
             }
             Unsubscribe(target, subscriptions);
         }
