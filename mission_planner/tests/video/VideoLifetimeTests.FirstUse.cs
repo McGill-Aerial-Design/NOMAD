@@ -81,18 +81,18 @@ internal static partial class VideoLifetimeTests
                 { scene.Player.RenderVideo(surface, graphics); }
             }
             scene.Show(OverlayFrame(false), "Following: target 30 m");
-            var target = GetField<OutputController.NativeTarget>(follow, "_target");
+            var command = GetField<FlightCommand>(follow, "_command");
             // The picture without a flight command comes first, as for the operator.
-            SetField(follow, "_target", null); Paint();
-            SetField(follow, "_target", target);
+            SetField(follow, "_command", null); Paint();
+            SetField(follow, "_command", command);
             FirstUse("fly follow badge, path and obstacle columns", scene.Refresh, Paint);
-            SetField(follow, "_target", null);
+            SetField(follow, "_command", null);
             var goal = GoToGoal(25, 2);
             SetField(goTo, "_goalLatitude", goal.Latitude); SetField(goTo, "_goalLongitude", goal.Longitude);
             SetField(goTo, "<Status>k__BackingField", "GO TO: yawing to course, 40° to turn, 25 m");
-            SetField(goTo, "_target", target);
+            SetField(goTo, "_command", command);
             FirstUse("fly to here badge and goal", scene.Refresh, Paint);
-            SetField(goTo, "_target", null);
+            SetField(goTo, "_command", null);
         }
         Check(slow.Count == 0, "The first use costs the UI thread more than " + FirstUseLimit +
             " times a later one:\n" + string.Join("\n", slow));
