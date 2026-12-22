@@ -243,16 +243,13 @@ internal static partial class VideoLifetimeTests
             Check(history.Heading != null && Math.Abs(history.Heading.RelativeDegrees + 90) < .01,
                 "Camera-right target did not place aircraft marker left");
             Check(!history.TryEstimate(firstTicks, 0, out _), "A newly submitted target was called settled");
-            peer.Pump(3100); peer.MotionPosition(45, 0, 200, 100); peer.Receive();
-            long before = CaptureFrames(peer, history);
+            peer.Pump(3100); peer.MotionPosition(45, 0, 200, 100);
+            long before = CaptureFirstFrame(peer, history);
             Check(history.TryEstimate(before, 0, out var estimate), "Fresh settled native estimate was unavailable: " +
                 history.Snapshot(before, 0).CameraGap);
             var previousSnapshot = history.Snapshot(before, 0);
             Check(previousSnapshot.IsCurrent && previousSnapshot.Camera != null, "A current native snapshot was invalid");
-            // 50 ms before the new position arrived: only the position of 3.1 s before is older.
-            int inGap = (int)(DateTime.UtcNow - peer.Latest(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT).rxtime)
-                .TotalMilliseconds + 50;
-            Check(!history.TryEstimate(before, inGap, out _), "A large telemetry gap manufactured bracketing history");
+            PositionGapRefused(peer, history);
             var epoch = estimate.Epoch;
             DelayedNativePosition(peer, history);
             peer.StreamAttitude = true;
@@ -286,14 +283,35 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    // Two frames after a pause, as the video worker takes them one after the other. The clock of the packets has steps
-    // of up to 16 ms. An attitude that arrives in the step of a frame counts as later than the frame, so the frame
-    // needs the attitude of the frame before it.
-    private static long CaptureFrames(TrackingPeer peer, VideoMotionHistory history)
+    // One frame after a pause must have the pose of the packets before it. The clock of the packets has steps of up to
+    // 16 ms, and an attitude in the step of the frame counts as later than the frame. The stream would send one there,
+    // so it waits, and the frame comes 60 ms after the last attitude.
+    private static long CaptureFirstFrame(TrackingPeer peer, VideoMotionHistory history)
     {
-        history.Capture(Stopwatch.GetTimestamp(), MotionProfile); peer.Pump(20);
+        peer.StreamAttitude = false;
+        peer.Attitude(0); peer.Receive(60);
         long ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
+        peer.StreamAttitude = true;
         return ticks;
+    }
+
+    // Two positions over 1 s apart do not tell where the aircraft was between them. The attitude stays fresh, and the
+    // history keeps both positions (3 s), so only the distance between the positions can refuse this frame.
+    private static void PositionGapRefused(TrackingPeer peer, VideoMotionHistory history)
+    {
+        DateTime first = peer.Latest(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT).rxtime;
+        while ((DateTime.UtcNow - first).TotalSeconds < 1.4)
+        { peer.Pump(50); history.Capture(Stopwatch.GetTimestamp(), MotionProfile); }
+        peer.MotionPosition(45.0001, 0, 200, 100);
+        long ticks = CaptureFirstFrame(peer, history);
+        DateTime second = peer.Latest(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT).rxtime;
+        double apart = (second - first).TotalMilliseconds;
+        int middle = (int)((DateTime.UtcNow - second).TotalMilliseconds + apart / 2);
+        string gap = history.Snapshot(ticks, middle).CameraGap;
+        Check(apart > 1300 && apart < 2900 && gap == "no recent aircraft position",
+            "A frame between two positions " + apart.ToString("F0") + " ms apart got a camera position: gap=" + gap);
+        Check(history.TryEstimate(ticks, 0, out _), "The frame after the second position has no camera pose: " +
+            history.Snapshot(ticks, 0).CameraGap);
     }
 
     // A gimbal on NOMAD servo outputs has no feedback: NOMAD's own command is its pose.
@@ -408,8 +426,8 @@ internal static partial class VideoLifetimeTests
             peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HOME_POSITION).rxtime =
                 DateTime.UtcNow.AddMinutes(-10);
             peer.Pump(3100); peer.Heartbeat(4);
-            peer.MotionPosition(45, 0, 200, 100, sendHome: false); peer.MotionMount(2); peer.Receive();
-            ticks = CaptureFrames(peer, history);
+            peer.MotionPosition(45, 0, 200, 100, sendHome: false); peer.MotionMount(2);
+            ticks = CaptureFirstFrame(peer, history);
             // The servo report is a demand seen again after a gap: the gimbal may still be moving to it.
             string gap = history.Snapshot(ticks, 0).CameraGap;
             Check(!history.TryEstimate(ticks, 0, out _) && gap == "the gimbal is still moving to its target" &&

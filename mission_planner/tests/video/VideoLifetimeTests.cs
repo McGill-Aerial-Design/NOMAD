@@ -296,13 +296,14 @@ internal static partial class VideoLifetimeTests
         catch (Exception error)
         {
             long failedAfter = clock.ElapsedMilliseconds;
-            string stalls = _stalls.Report();
             string role = _failed.Count == 0 ? "primary" : "after primary failure";
             _failed.Add(name);
             Console.Out.Flush();
             Console.Error.WriteLine("FAIL: " + name + " (" + role + ", after " + failedAfter + " ms)");
             Console.Error.WriteLine(error);
-            Console.Error.WriteLine(stalls);
+            Console.Error.Flush();
+            // Last: a fault of the witness must not hide the failure.
+            Console.Error.WriteLine(_stalls.Report());
             Console.Error.Flush();
             return;
         }

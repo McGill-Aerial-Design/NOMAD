@@ -131,7 +131,7 @@ internal static partial class VideoLifetimeTests
             while (clock.ElapsedMilliseconds < milliseconds)
             {
                 if (precise) { Thread.Yield(); } else { Thread.Sleep(1); }
-                if (dispatchUi) { _stalls.RunMessages(); }
+                if (dispatchUi) { Application.DoEvents(); }
                 if (_failure != null) { throw new InvalidOperationException("Synthetic tracking peer failed", _failure); }
             }
         }

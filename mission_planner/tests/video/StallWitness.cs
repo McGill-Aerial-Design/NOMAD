@@ -16,11 +16,11 @@ using System.Windows.Forms;
 //   disk     the second process writes 4 kB through to the disk four times each second
 //   program  a thread of highest priority in this process: a stop of the process or of all its .NET threads
 //   UI       the UI thread runs no message; its CPU time, wait reason and stack tell why
-//   messages one pass of the message pump is long: the UI thread works, but the case itself waits
 // This file uses no type of the plugin, so that the second process stays small.
 internal sealed class StallWitness
 {
     internal const string MachineArgument = "--stall-witness";
+    private const string EndMark = " .";
     // The second process writes who used the disk in each second with this many page reads or MB.
     private const int BusyFaults = 200, BusyMegabytes = 5, MostPrograms = 5;
     private const int GapMs = 100, LongUiMs = 300, FirstLookMs = 250, NextLookMs = 500, MostLooks = 6, MostLines = 25;
@@ -56,6 +56,7 @@ internal sealed class StallWitness
     private readonly int _uiId;
     private readonly IntPtr _uiHandle, _programHandle;
     private readonly Process _machine;
+    private readonly Thread _programWatch, _uiWatch;
     private readonly List<Gap> _gaps = new List<Gap>();
     private readonly List<(long Start, long End, DiskUse Use)> _uses = new List<(long, long, DiskUse)>();
     private readonly List<(long Start, string Name)> _cases = new List<(long, string)>();
@@ -65,6 +66,8 @@ internal sealed class StallWitness
     private uint _fewestPages = uint.MaxValue, _fewestCasePages = uint.MaxValue;
     private bool _asked, _aircraft;
     private volatile bool _stopped;
+    // The second process did not start or has ended: nobody measured the computer and the disk.
+    private volatile bool _noMachine;
 
     // Call it on the UI thread.
     internal StallWitness(SynchronizationContext context)
@@ -73,17 +76,25 @@ internal sealed class StallWitness
         _uiHandle = OpenThread(0x0040, false, _uiId); // THREAD_QUERY_INFORMATION
         _programHandle = GetCurrentProcess();
         _first = _caseStart = _uiLast = Take();
-        _machine = Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,
-            MachineArgument + " " + Process.GetCurrentProcess().Id)
-        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
-        new Thread(ReadMachine) { IsBackground = true }.Start();
-        new Thread(WatchProgram) { IsBackground = true, Priority = ThreadPriority.Highest }.Start();
-        new Thread(WatchUi) { IsBackground = true, Priority = ThreadPriority.Highest }.Start();
+        try
+        {
+            _machine = Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,
+                MachineArgument + " " + Process.GetCurrentProcess().Id)
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
+            new Thread(ReadMachine) { IsBackground = true }.Start();
+        }
+        catch (System.ComponentModel.Win32Exception) { _noMachine = true; }
+        _programWatch = new Thread(WatchProgram) { IsBackground = true, Priority = ThreadPriority.Highest };
+        _uiWatch = new Thread(WatchUi) { IsBackground = true, Priority = ThreadPriority.Highest };
+        _programWatch.Start(); _uiWatch.Start();
     }
 
     internal void Stop()
     {
         _stopped = true;
+        // A look suspends the UI thread, so none may still run when the program ends.
+        _uiWatch.Join(); _programWatch.Join();
+        if (_machine == null) { return; }
         try { _machine.Kill(); _machine.WaitForExit(1000); }
         catch (InvalidOperationException) { } // It has ended.
         catch (System.ComponentModel.Win32Exception) { } // It ends now.
@@ -112,16 +123,6 @@ internal sealed class StallWitness
             if (Ms(_uiLast, now) > GapMs) { Add("UI", _uiLast, now, _looks); }
             _looks = new List<string>(); _uiLast = now; _asked = false;
         }
-    }
-
-    // Runs the messages that wait. The pass ends when no message waits, so messages that follow each other without
-    // a pause hold the case with no UI gap.
-    internal void RunMessages()
-    {
-        var before = UiTime();
-        Application.DoEvents();
-        var after = UiTime();
-        if (Ms(before, after) > GapMs) { lock (_gate) { Add("messages", before, after, null); } }
     }
 
     private void WatchProgram()
@@ -238,33 +239,20 @@ internal sealed class StallWitness
                 text.AppendLine("  disk use in this case: " + Uses(_caseStart.Ticks, _uiLast.Ticks));
                 text.Append("  computer in this case: " + Load(_caseStart, _uiLast) + "; lowest free memory " +
                     Megabytes(_fewestCasePages) + " MB; this program: " + program.WorkingSet64 / (1 << 20) + " MB, " +
-                    program.Threads.Count + " threads; media workers: " + Workers());
+                    program.Threads.Count + " threads");
             }
         }
         return text.ToString();
     }
 
-    private static int Workers()
-    {
-        var workers = Process.GetProcessesByName("NOMADMediaWorker");
-        foreach (var worker in workers) { worker.Dispose(); }
-        return workers.Length;
-    }
-
     private string Describe(Gap gap)
     {
-        string text = gap.Kind + (gap.Kind == "messages" ? " took " : " stopped ") + gap.Ms.ToString("F0") + " ms";
-        if (gap.Kind != "machine") { text += ", the machine " + Within("machine", gap).ToString("F0") + " ms of it"; }
+        string text = gap.Kind + " stopped " + gap.Ms.ToString("F0") + " ms";
+        if (gap.Kind != "machine") { text += ", the machine " + Part("machine", gap); }
         // A thread that needs a page from a slow disk stops alone: the disk then shows a gap at the same time.
-        if (gap.Kind == "UI")
-        {
-            text += ", the program " + Within("program", gap).ToString("F0") + " ms of it, the disk " +
-                Within("disk", gap).ToString("F0") + " ms of it";
-        }
+        if (gap.Kind == "UI") { text += ", the program " + Part("program", gap) + ", the disk " + Part("disk", gap); }
         if (gap.Kind == "UI" || gap.Kind == "program") { text += "; " + Load(gap.Before, gap.After); }
-        if (gap.Kind == "messages") { text += ", the UI thread " + Within("UI", gap).ToString("F0") + " ms of it"; }
-        if (gap.Kind == "UI" || gap.Kind == "messages")
-        { text += "; UI thread ran " + ((gap.After.Ui - gap.Before.Ui) / 10000) + " ms"; }
+        if (gap.Kind == "UI") { text += "; UI thread ran " + ((gap.After.Ui - gap.Before.Ui) / 10000) + " ms"; }
         if (gap.Kind == "UI" || gap.Kind == "program") { text += "; disk use " + Uses(gap.Start, gap.End); }
         return text + string.Concat(gap.Looks.Select(look => Environment.NewLine + "      UI after " + look));
     }
@@ -278,12 +266,13 @@ internal sealed class StallWitness
             .OrderByDescending(use => use.Faults).ThenByDescending(use => use.Read + use.Written).Take(MostPrograms)
             .Select(use => use.Name + " " + use.Faults + " page reads, " + use.Read + " MB read, " + use.Written +
                 " MB written").ToList();
-        return programs.Count == 0 ? "small" : string.Join(" | ", programs);
+        return _noMachine ? "unknown" : programs.Count == 0 ? "small" : string.Join(" | ", programs);
     }
 
-    // How long the gaps of this kind overlap a gap, in ms.
-    private double Within(string kind, Gap gap) => ToMs(_gaps.Where(other => other.Kind == kind)
-        .Sum(other => Math.Max(0, Math.Min(gap.End, other.End) - Math.Max(gap.Start, other.Start))));
+    // How long the gaps of this kind overlap a gap.
+    private string Part(string kind, Gap gap) => _noMachine && kind != "program" ? "unknown" :
+        ToMs(_gaps.Where(other => other.Kind == kind).Sum(other => Math.Max(0,
+            Math.Min(gap.End, other.End) - Math.Max(gap.Start, other.Start)))).ToString("F0") + " ms of it";
 
     private static string Load(Sample before, Sample after)
     {
@@ -305,16 +294,13 @@ internal sealed class StallWitness
         {
             var ui = _gaps.Where(gap => gap.Kind == "UI" && gap.Aircraft && gap.Ms > LongUiMs)
                 .OrderByDescending(gap => gap.Ms).ToList();
-            // A long pass that a UI gap explains is not listed two times.
-            var messages = _gaps.Where(gap => gap.Kind == "messages" && gap.Aircraft &&
-                gap.Ms - Within("UI", gap) > LongUiMs).OrderByDescending(gap => gap.Ms).ToList();
-            return "Stalls: " + string.Join("; ", new[] { "machine", "disk", "program" }.Select(kind =>
+            return "Stalls: " + (_noMachine ? "no machine witness; " : "") + string.Join("; ",
+                new[] { "machine", "disk", "program" }.Where(kind => !_noMachine || kind == "program").Select(kind =>
                 Count(kind + " over " + GapMs + " ms", _gaps.Where(gap => gap.Kind == kind)))) + "; " +
-                Count("UI with an aircraft over " + LongUiMs + " ms", ui) + "; " +
-                Count("messages with an aircraft over " + LongUiMs + " ms", messages) + "; " + Load(_first, _uiLast) +
+                Count("UI with an aircraft over " + LongUiMs + " ms", ui) + "; " + Load(_first, _uiLast) +
                 "; lowest free memory " + Megabytes(_fewestPages) + " MB; disk use " + Uses(0, long.MaxValue) +
-                string.Concat(ui.Concat(messages).Take(MostLines).Select(gap => Environment.NewLine + "  " +
-                    Case(gap) + ": " + Describe(gap)));
+                string.Concat(ui.Take(MostLines).Select(gap => Environment.NewLine + "  " + Case(gap) + ": " +
+                    Describe(gap)));
         }
     }
 
@@ -326,13 +312,6 @@ internal sealed class StallWitness
     }
 
     private string Case(Gap gap) => "\"" + _cases.LastOrDefault(item => item.Start < gap.End).Name + "\"";
-
-    // Only the time and the CPU time of the UI thread: cheap enough for each pass of the message pump.
-    private Sample UiTime()
-    {
-        GetThreadTimes(_uiHandle, out _, out _, out long kernel, out long user);
-        return new Sample { Ticks = Stopwatch.GetTimestamp(), Ui = kernel + user };
-    }
 
     private Sample Take()
     {
@@ -348,12 +327,13 @@ internal sealed class StallWitness
     }
 
     // Lines of the second process: kind, start and end; for "use" also the program and its numbers. The Stopwatch time
-    // is the same in all processes.
+    // is the same in all processes. A line without its end mark is a line that the end of the process cut.
     private void ReadMachine()
     {
         string line;
         while ((line = _machine.StandardOutput.ReadLine()) != null)
         {
+            if (!line.EndsWith(EndMark, StringComparison.Ordinal)) { continue; }
             string[] parts = line.Split(' ');
             if (parts[0] == "use")
             {
@@ -365,6 +345,7 @@ internal sealed class StallWitness
             var gap = new Gap { Kind = parts[0], Start = long.Parse(parts[1]), End = long.Parse(parts[2]) };
             lock (_gate) { _gaps.Add(gap); }
         }
+        if (!_stopped) { _noMachine = true; }
     }
 
     // The second process. It ends with the program that it belongs to.
@@ -398,7 +379,7 @@ internal sealed class StallWitness
                     written = (item.Value.Written - before.Written) >> 20;
                 if (faults < BusyFaults && read < BusyMegabytes && written < BusyMegabytes) { continue; }
                 Console.WriteLine("use " + start + " " + Stopwatch.GetTimestamp() + " " +
-                    item.Value.Name.Replace(' ', '_') + " " + faults + " " + read + " " + written);
+                    item.Value.Name.Replace(' ', '_') + " " + faults + " " + read + " " + written + EndMark);
             }
             last = now;
         }
@@ -448,7 +429,7 @@ internal sealed class StallWitness
     private static long WriteGap(string kind, long start)
     {
         long now = Stopwatch.GetTimestamp();
-        if (ToMs(now - start) > GapMs) { Console.WriteLine(kind + " " + start + " " + now); }
+        if (ToMs(now - start) > GapMs) { Console.WriteLine(kind + " " + start + " " + now + EndMark); }
         return now;
     }
 

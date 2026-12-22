@@ -99,15 +99,14 @@ The video gate also measures what stopped while its cases ran. It changes no che
 - `disk`: a write of 4 kB to the disk, four times each second.
 - `program`: a thread of highest priority in the test host. A stop of the process or a garbage collection stops it.
 - `UI`: the UI thread runs no message.
-- `messages`: one pass of the message pump is long. The UI thread works, but the case itself waits.
 
 After each failed case, the gate prints the gaps over 100 ms with the CPU load, page faults, garbage collections and
 free memory. A UI gap also shows the CPU time, the wait reason and the stack of the UI thread. `disk use` names the
 programs that read pages or files from the disk in the same seconds, also programs that do not belong to the tests.
-At the end, one line starts with `Stalls:`. The lines below it show the UI gaps and message passes over 300 ms with an
-aircraft connected, also in cases that passed. Some cases stop the UI thread on purpose. The case with the 3 s suspension
-always gives a `program` gap of 3 s, which shows that the witness works. The soak summary has the `Stalls:` line of
-each run.
+At the end, one line starts with `Stalls:`. The lines below it show the UI gaps over 300 ms with an aircraft connected,
+also in cases that passed. Some cases stop the UI thread on purpose. The case with the 3 s suspension always gives a
+`program` gap of 3 s, which shows that the witness works. `no machine witness` tells that the second process did not
+start or has ended, so nothing measured the computer and the disk. The soak summary has the `Stalls:` line of each run.
 
 The **soak** workflow finds cases that fail only sometimes. It runs the simulation gate, the video gate with
 `-KeepGoing` and the vision gate on 20 runners. Start it from the GitHub **Actions** tab, and select 1 to 40 runners.
