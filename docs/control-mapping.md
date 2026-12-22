@@ -31,7 +31,7 @@ ArduPilot value.
 | 5 | Forward flight 2 | Loiter (5) | FBWB (6) | Manual (0) |
 | 6 | Guided | Guided (4) | Guided (15) | Guided (15) |
 
-- Buttons 1 to 3 and 6 do the same thing on each aircraft. Buttons 4 and 5 are for forward flight.
+- Buttons 1 to 3 and 6 select the same modes on each aircraft. Buttons 4 and 5 are for forward flight.
 - A Copter has no forward flight. Its button 4 is AltHold, which does not need GPS. Its button 5 is Loiter.
 - A QuadPlane has no Manual button. In Manual, the lift motors stop and the aircraft falls if it is in a hover.
 - On a QuadPlane, FBWA and FBWB start forward flight. They are not hover modes.

@@ -51,8 +51,9 @@ namespace NOMAD.MissionPlanner
                 double position = Math.Max(0, Math.Min(1, (pwm - low) / (high - low)));
                 item.Position = reversed ? 1 - position : position;
                 item.Low |= item.Position <= 0.1; item.High |= item.Position >= 0.9;
-                bool center = index != 2 && Math.Abs(item.Position - 0.5) < 0.05;
-                item.Active = !center;
+                bool center = Math.Abs(item.Position - 0.5) < 0.05;
+                // The throttle has no neutral position.
+                item.Active = !center || index == 2;
                 item.State = center ? "Center" : StickEnds[index, item.Position < 0.5 ? 0 : 1] + " · " + item.Position.ToString("P0");
             });
         }

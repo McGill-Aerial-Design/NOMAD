@@ -73,10 +73,15 @@ namespace NOMAD.MissionPlanner
             if (aircraft == null)
             {
                 _differences.Clear();
-                Show(_session == null ? "No aircraft connected" : _session.Loaded ? "This aircraft has no standard" : "Reading the aircraft…",
-                    _session == null ? "Connect the aircraft in Mission Planner. The check starts automatically." :
-                    _session.Loaded ? "The standard is for a Copter, QuadPlane or Plane." : "Mission Planner loads the parameters first. If this does not end, refresh the parameters in Mission Planner.",
-                    WpfTheme.SecondaryText);
+                if (_session == null)
+                { ShowNone("No aircraft connected", "Connect the aircraft in Mission Planner. The check starts automatically."); }
+                else if (_session.Loaded)
+                { ShowNone("This aircraft has no standard", "The standard is for a Copter, QuadPlane or Plane."); }
+                else
+                {
+                    ShowNone("Reading the aircraft…", "Mission Planner loads the parameters first. " +
+                        "If this does not end, refresh the parameters in Mission Planner.");
+                }
             }
             else
             {
@@ -90,8 +95,11 @@ namespace NOMAD.MissionPlanner
             ShowActions();
         }
 
-        private string AircraftText(MappedAircraft aircraft) => _session.TargetDescription + " · " + aircraft + (_session.CanApply ||
-            _differences.Count == 0 ? "" : " · Disarm the aircraft to fix the controls.");
+        private string AircraftText(MappedAircraft aircraft) => _session.TargetDescription + " · " + aircraft +
+            (_session.CanApply || _differences.Count == 0 ? "" : !_session.Responding ? " · Waiting for the aircraft…" :
+            " · Disarm the aircraft to fix the controls.");
+
+        private void ShowNone(string status, string hint) => Show(status, hint, WpfTheme.SecondaryText);
 
         private void Show(string status, string hint, System.Windows.Media.Brush color)
         {
@@ -124,7 +132,8 @@ namespace NOMAD.MissionPlanner
         private void ShowActions()
         {
             _fix.Visibility = _differences.Any(item => item.CanFix) ? Visibility.Visible : Visibility.Collapsed;
-            _undoButton.Visibility = UndoChanges().Count > 0 || (_unconfirmed != null && _session?.Generation == _originalsGeneration) ? Visibility.Visible : Visibility.Collapsed;
+            bool unconfirmed = _unconfirmed != null && _session?.Generation == _originalsGeneration;
+            _undoButton.Visibility = UndoChanges().Count > 0 || unconfirmed ? Visibility.Visible : Visibility.Collapsed;
             _fix.IsEnabled = _undoButton.IsEnabled = !_busy && _session?.CanApply == true;
         }
 
@@ -134,7 +143,8 @@ namespace NOMAD.MissionPlanner
             var changes = _differences.Where(item => item.CanFix).OrderBy(item => item.Expected == 0 ? 1 : 0)
                 .Select(item => new ParameterChange { Name = item.Name, Before = (float)item.Found, After = (float)item.Expected }).ToList();
             string list = string.Join("\n", _differences.Where(item => item.CanFix).Select(item =>
-                "• " + item.What + ": " + _session.Describe(item.Name, item.Found) + " → " + item.ExpectedText + (item.Why == "" ? "" : ". " + item.Why)));
+                "• " + item.What + ": " + _session.Describe(item.Name, item.Found) + " → " + item.ExpectedText +
+                (item.Why == "" ? "" : ". " + item.Why)));
             return WriteAsync(changes, "Remove the propellers first.\n\nNOMAD changes these settings on " + _session?.TargetDescription +
                 ":\n\n" + list + "\n\nThe transmitter must use the same channels.", "Fixed and verified {0}. Restart the aircraft, then test " +
                 "the controls below.");
@@ -150,10 +160,14 @@ namespace NOMAD.MissionPlanner
             if (!await ConfirmLastWriteAsync()) { return; }
             var changes = UndoChanges();
             if (changes.Count == 0)
-            { _result.Text = "Nothing to undo. The aircraft has its previous values."; _result.Foreground = WpfTheme.Text; return; }
+            {
+                Originals.Clear();
+                _result.Text = "Nothing to undo. The aircraft has its previous values."; _result.Foreground = WpfTheme.Text;
+                return;
+            }
             await WriteAsync(changes, "Remove the propellers first.\n\nNOMAD writes the previous settings to " + _session?.TargetDescription +
                 ":\n\n" + string.Join("\n", changes.Select(change => "• " + change.Name + ": " + _session.Describe(change.Name, change.Before) + " → " +
-                _session.Describe(change.Name, change.After))), "Restored and verified {0}. Restart the aircraft.");
+                _session.Describe(change.Name, change.After))), "Restored and verified {0}. Restart the aircraft.", undo: true);
         }
 
         // Reads a setting that was sent without an answer, so Undo knows if the aircraft has it.
@@ -171,7 +185,7 @@ namespace NOMAD.MissionPlanner
             finally { _busy = false; if (Active) { UpdateData(); } }
         }
 
-        private async Task WriteAsync(List<ParameterChange> changes, string question, string success)
+        private async Task WriteAsync(List<ParameterChange> changes, string question, string success, bool undo = false)
         {
             if (!Active || _busy || changes.Count == 0 || _session?.CanApply != true) { return; }
             var session = _session; var sent = new List<ParameterChange>();
@@ -182,9 +196,12 @@ namespace NOMAD.MissionPlanner
                 if (!Confirm(question) || !Active) { return; }
                 _result.Text = "Writing " + changes.Count + " settings…"; _result.Foreground = WpfTheme.Text;
                 string problem = await session.WriteAsync(changes, () => Active, sent);
-                if (_originalsGeneration != session.Generation) { Originals.Clear(); _unconfirmed = null; _originalsGeneration = session.Generation; }
-                foreach (var change in sent.Where(change => !Originals.ContainsKey(change.Name))) { Originals.Add(change.Name, change.Before); }
+                if (_originalsGeneration != session.Generation)
+                { Originals.Clear(); _unconfirmed = null; _originalsGeneration = session.Generation; }
+                foreach (var change in sent.Where(change => !Originals.ContainsKey(change.Name)))
+                { Originals.Add(change.Name, change.Before); }
                 if (problem != null) { _unconfirmed = sent.LastOrDefault()?.Name ?? _unconfirmed; }
+                else if (undo) { Originals.Clear(); } // The next Fix starts from the values at that time.
                 string result = problem ?? string.Format(success, sent.Count == 1 ? "1 setting" : sent.Count + " settings");
                 // The operator can be on a different page now.
                 if (!Active || FindForm() == null || !Visible)

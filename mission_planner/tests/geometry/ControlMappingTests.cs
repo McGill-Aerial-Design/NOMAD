@@ -204,6 +204,14 @@ internal static partial class NativeFenceParametersTests
             Save("controls-fixed");
             Finish((Task)Call(view, "UndoAsync"));
             Check(peer.Values["FLTMODE1"] == 17 && peer.Values["RC5_OPTION"] == 0 && peer.Values["RC7_OPTION"] == 153, "Undo writes the previous values");
+            // Somebody changes a value after the undo. That value is now the previous one.
+            void Outside(float mode)
+            { peer.Values["FLTMODE1"] = mode; Call(peer, "Parameter", "FLTMODE1", mode); peer.Heartbeat(false); peer.Pump(60); Update(); }
+            Outside(5);
+            Check(Button("_undoButton").Visibility == System.Windows.Visibility.Collapsed, "Undo is not offered again after a full undo");
+            Finish((Task)Call(view, "FixAsync")); Finish((Task)Call(view, "UndoAsync"));
+            Check(peer.Values["FLTMODE1"] == 5 && peer.Values["RC5_OPTION"] == 0, "A second undo wrote an older value: " + peer.Values["FLTMODE1"]);
+            Outside(17);
             peer.IgnoreValue = true; Finish((Task)Call(view, "FixAsync")); peer.IgnoreValue = false;
             Check(Text("_result").StartsWith("Stopped at") && Text("_result").Contains("after 0 of 4") && Text("_result").Contains("can also have changed"),
                 "A refused value is reported: " + Text("_result"));
