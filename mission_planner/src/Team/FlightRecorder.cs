@@ -114,7 +114,8 @@ namespace NOMAD.MissionPlanner
                         var newest = FlightLog.Load(item.Folder);
                         if (newest.State != FlightState.Recording) { continue; }
                         // The last save can be this old. The telemetry log has the rest.
-                        newest.Record.End += SavePeriod; newest.Closed += SavePeriod;
+                        newest.Record.End += SavePeriod + TimeSpan.FromSeconds(MaxStepSeconds);
+                        newest.Closed += SavePeriod;
                         Close(newest, "Mission Planner closed", FlightState.Waiting);
                     }
                 }
@@ -150,8 +151,8 @@ namespace NOMAD.MissionPlanner
             if (sample.Armed == false)
             {
                 _disarmedSeconds = _disarmedSeconds == null ? 0 : _disarmedSeconds + step;
-                if (_disarmedSeconds == 0) { AddEnd(sample); SaveSometimes(); }
-                if (_disarmedSeconds >= RearmSeconds) { Finish(Disarmed); }
+                if (_disarmedSeconds == 0) { AddEnd(sample); }
+                if (_disarmedSeconds >= RearmSeconds) { Finish(Disarmed); } else { SaveSometimes(); }
                 return;
             }
             _disarmedSeconds = null;
