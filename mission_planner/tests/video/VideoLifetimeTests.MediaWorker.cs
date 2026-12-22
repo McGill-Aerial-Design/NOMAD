@@ -214,10 +214,24 @@ internal static partial class VideoLifetimeTests
                 Check(handle.IsClosed && MediaWorkerHost.WorkerEpoch == 0,
                     "Shutdown retained the retired process handle or current-worker reference");
             }
-            // A shutdown whose exit wait times out still closes the process handle once the child exits.
+            // A power loss can leave zeros in a cached worker file. The next start must replace the file, not fail.
+            string cached = Directory.GetFiles(directory, "NOMADMediaWorker.exe.config", SearchOption.AllDirectories).Single();
+            byte[] content = File.ReadAllBytes(cached);
+            File.WriteAllBytes(cached, new byte[content.Length]);
             MediaWorkerHost.RequestStart();
+            // A second Mission Planner that reads the damaged file blocks the replacement: one clear error, no loop.
+            using (File.Open(cached, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                string held = "no error";
+                try { using (MediaWorkerHost.Open(CancellationToken.None)) { } }
+                catch (IOException error) { held = error.Message; }
+                Check(held.Contains("NOMADMediaWorker.exe.config") && held.Contains("Close any other Mission Planner"),
+                    "A held damaged worker file did not give the operator a clear error: " + held);
+            }
+            // A shutdown whose exit wait times out still closes the process handle once the child exits.
             using (var detector = new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
             stalled = CurrentMediaWorker();
+            Check(File.ReadAllBytes(cached).SequenceEqual(content), "A damaged cached worker file was not replaced");
             var stalledHandle = stalled.Process.SafeHandle;
             MediaWorkerHost.FixtureStallExit = true;
             MediaWorkerHost.Shutdown();
