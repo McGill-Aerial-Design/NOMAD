@@ -227,6 +227,12 @@ internal static class SimulationControlTests
         });
         Case("damaged settings", "{", (view, status) => Open(view, status, "The saved simulation settings cannot be read"));
         Case("empty settings", "", (view, status) => Open(view, status, "The saved simulation settings cannot be read"));
+        Case("settings in use", good, (view, status) =>
+        {
+            using (new FileStream(SimulationPreferences.StoragePath, FileMode.Open, FileAccess.Read, FileShare.None))
+            { Open(view, status, "The saved simulation settings cannot be read"); }
+            Check(!status.Text.Contains(Path.GetDirectoryName(SimulationPreferences.StoragePath)), "The page shows a full path: " + status.Text);
+        });
         string bad = Path.Combine(directory, "bad scenario.json"); File.WriteAllText(bad, "{");
         options.ScenarioPath = bad;
         Case("damaged scenario", Newtonsoft.Json.JsonConvert.SerializeObject(options), (view, status) =>

@@ -37,6 +37,24 @@ namespace NOMAD.MissionPlanner
             NotificationAdded?.Invoke(this, new NotificationEventArgs { Notification = notification });
         }
 
+        // Makes the row of this work equal to the message. An empty message removes the row. The toast is for a message
+        // that the operator does not know.
+        internal void SetFailure(string work, string title, string message, bool toast)
+        {
+            if (toast) { ShowFailure(work, title, message); return; }
+            lock (_lock)
+            {
+                if ((_notifications.Find(item => item.FailedWork == work)?.Message ?? "") == message) { return; }
+                _notifications.RemoveAll(item => item.FailedWork == work);
+                if (message != "")
+                {
+                    AddRow(new Notification { Severity = NotificationSeverity.Warning,
+                        Category = NotificationCategory.System, Title = title, Message = message, FailedWork = work });
+                }
+            }
+            NotificationsCleared?.Invoke(this, EventArgs.Empty);
+        }
+
         internal void RemoveFailure(string work)
         {
             lock (_lock) { _notifications.RemoveAll(item => item.FailedWork == work); }

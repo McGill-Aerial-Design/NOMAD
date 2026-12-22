@@ -61,11 +61,14 @@ namespace NOMAD.MissionPlanner
         private static readonly TimeSpan BeforeStart = TimeSpan.FromSeconds(30);
         private const int OwnPauseMs = 200, DeniedTries = 25;
 
-        // Folders with a lock file that Windows does not let NOMAD open. A lock that another window holds is not here.
-        internal static readonly ConcurrentDictionary<string, bool> DeniedLocks = new ConcurrentDictionary<string, bool>();
-        // By folder: the old state that is still in the file, and why.
-        private static readonly ConcurrentDictionary<string, (FlightState Saved, string Text)> _problems =
-            new ConcurrentDictionary<string, (FlightState Saved, string Text)>();
+        // By folder, why NOMAD cannot open a lock file. A lock that another window holds in the usual way is not here.
+        internal static readonly ConcurrentDictionary<string, string> DeniedLocks =
+            new ConcurrentDictionary<string, string>();
+        // Longer than the time between two saves of a recorder.
+        private static readonly TimeSpan RecorderPause = TimeSpan.FromMinutes(2);
+        // By folder, a state that NOMAD cannot save: the old state that is in the file, the real one, and the cause.
+        private static readonly ConcurrentDictionary<string, (FlightState Saved, FlightState Real, string Text)>
+            _problems = new ConcurrentDictionary<string, (FlightState, FlightState, string)>();
 
         internal static string Root => Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "flights");
 
@@ -173,7 +176,12 @@ namespace NOMAD.MissionPlanner
         }
 
         // A Mission Planner window on this computer records now.
-        internal static bool IsRecording() => LockedFolders().Any(folder => !DeniedLocks.ContainsKey(folder));
+        internal static bool IsRecording() =>
+            LockedFolders().Any(folder => !DeniedLocks.ContainsKey(folder) || IsNew(folder));
+
+        // A window with other rights, for example of an administrator, can hold a lock that this window cannot open.
+        private static bool IsNew(string folder) => new[] { LockFile, ItemFile }.Any(name =>
+            (DateTime.UtcNow - File.GetLastWriteTimeUtc(Path.Combine(folder, name))).Duration() < RecorderPause);
 
         internal static IEnumerable<string> LockedFolders() => !Directory.Exists(Root) ? Enumerable.Empty<string>()
             : Directory.GetDirectories(Root).Where(folder => File.Exists(Path.Combine(folder, LockFile)));
@@ -212,12 +220,23 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // item: with the state that its file still has.
-        internal static void SetProblem(FlightItem item, string text) => _problems[item.Folder] = (item.State, text);
+        // item: with the old state that its file still has.
+        internal static void SetProblem(FlightItem item, FlightState real, string text) =>
+            _problems[item.Folder] = (item.State, real, text);
 
-        // Null, or why the file has an old state. A different window can have saved the file since then.
-        internal static string Problem(FlightItem item) =>
-            _problems.TryGetValue(item.Folder, out var problem) && problem.Saved == item.State ? problem.Text : null;
+        // Null, or why the state in the file is not the real one. A different window can have saved the file since then.
+        internal static string Problem(FlightItem item)
+        {
+            if (_problems.TryGetValue(item.Folder, out var problem) && problem.Saved == item.State)
+            { return problem.Text; }
+            return item.State == FlightState.Recording && DeniedLocks.TryGetValue(item.Folder, out string cause)
+                ? "NOMAD cannot open the lock file. A Mission Planner window with other rights possibly records. " + cause
+                : null;
+        }
+
+        // The team has this flight, but its file still says that it waits.
+        internal static bool IsSent(FlightItem item) => _problems.TryGetValue(item.Folder, out var problem) &&
+            problem.Saved == item.State && problem.Real == FlightState.Sent;
 
         internal static string TeamFolder(FlightRecord record)
         {

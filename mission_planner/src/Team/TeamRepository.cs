@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -208,7 +209,8 @@ namespace NOMAD.MissionPlanner
             var line = lines.FirstOrDefault(text => text.StartsWith("remote: error:")) ??
                 lines.FirstOrDefault(text => text.Contains("[remote rejected]")) ??
                 lines.FirstOrDefault(text => text.StartsWith("fatal:") || text.StartsWith("error:"));
-            return "Git stopped: " + (line ?? "exit " + result.ExitCode);
+            // The address of the repository is private.
+            return "Git stopped: " + Regex.Replace(line ?? "exit " + result.ExitCode, @"\w+://[^\s'""]+", "(address)");
         }
 
         private FileStream Lock()

@@ -301,9 +301,10 @@ namespace NOMAD.MissionPlanner
             _stop.IsEnabled = status?.Active == true;
             _logs.IsEnabled = Directory.Exists(status?.Directory);
             _status.Text = _reading ? "Reading the saved settings…" : _detecting ? "Finding WSL and the simulator folder…" :
-                _actionError ?? (status == null ? "Simulation owner unavailable." : status.Phase + " — " + status.Message);
+                ErrorText.WithoutFolders(_actionError ??
+                    (status == null ? "Simulation owner unavailable." : status.Phase + " — " + status.Message));
             foreach (string problem in new[] { _settingsProblem, _scenarioProblem }.Where(text => text != null))
-            { _status.Text += "\n" + problem; }
+            { _status.Text += "\n" + ErrorText.WithoutFolders(problem); }
             string fovWarning = status?.Active == true && status.VideoUrl != ""
                 ? SimulationSession.CameraFovWarning(status.CameraFov, _videoInput?.Invoke()) : null;
             if (fovWarning != null) { _status.Text += "\n" + fovWarning; }

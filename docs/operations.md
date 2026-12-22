@@ -200,10 +200,12 @@ anything.
 - If NOMAD cannot write a record, a notification gives the reason.
 - NOMAD keeps each flight on this computer after it sends it. To make space, click **Open folder** and delete old flights.
 - Without internet, the flight stays on this computer. NOMAD tries again each 10 minutes.
-- If NOMAD cannot send a flight, a notification gives the reason one time. **Flights…** shows the reason until the flight
-  is sent.
-- If the team has a flight but NOMAD cannot save its state, a notification and **Flights…** tell this. NOMAD tries the save
-  again at the next send.
+- If NOMAD cannot send a flight, a notification gives the reason one time. **Flights…** and the notification list show
+  the reason until it ends.
+- If the team has a flight but NOMAD cannot save its state, a notification and **Flights…** tell this. NOMAD tries only
+  the save again.
+- If a flight has a lock file that NOMAD cannot open, a Mission Planner window with other rights possibly records it.
+  NOMAD does not close this flight. It sends the other flights when the files of this flight are 2 minutes old.
 - If NOMAD cannot read a flight record, it cannot send that flight. A notification and **Flights…** name the record. NOMAD
   sends the other flights.
 

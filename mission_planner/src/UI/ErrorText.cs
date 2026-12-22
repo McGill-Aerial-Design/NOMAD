@@ -11,8 +11,11 @@ namespace NOMAD.MissionPlanner
         // A drive, a network path or a drive in WSL, then folders. An apostrophe before a letter is a part of a name; other
         // ones end the path. A folder before "/" has no space here, because a sentence can have "and/or" after a path.
         private static readonly Regex Folders = new Regex(
-            @"(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\\[\\/]|(?<![\w/])/mnt/[a-z]/)" +
+            @"(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\\[\\/]|(?<![\w/])/(?:mnt/[a-z]|home)/)" +
             @"(?:(?:[^\\/:*?""<>|\r\n']|'(?=\w))*\\|(?:[^\\/:*?""<>|\s']|'(?=\w))*/)*", RegexOptions.CultureInvariant);
+        // The folder of a user in WSL, from Linux and from Windows.
+        private static readonly Regex Home = new Regex(
+            @"((?<![\w/])/home/|\\\\wsl[^\\]*\\[^\\]+\\home\\)[^\\/\s:'""]+", RegexOptions.CultureInvariant);
         private static readonly Regex RandomName = new Regex("[0-9a-fA-F]{8,}", RegexOptions.CultureInvariant);
         private static readonly string UserFolder = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         private static readonly string[] UserNames = UserFolder.Split('\\', '/');
@@ -28,10 +31,12 @@ namespace NOMAD.MissionPlanner
         // For a notification or a window: each path keeps only its last name. The folder of the user goes first, because
         // its name can have a space.
         internal static string WithoutFolders(string text) =>
-            Folders.Replace(UserFolder == "" ? text ?? "" : User.Replace(text ?? "", @"C:\"), "");
+            Folders.Replace(Home.Replace(UserFolder == "" ? text ?? "" : User.Replace(text ?? "", @"C:\"),
+                "$1%USER%"), "");
 
         // For the log: a path stays complete below the folder of the user.
-        internal static string WithoutUser(string text) => UserFolder == "" ? text : User.Replace(text, "%USERPROFILE%");
+        internal static string WithoutUser(string text) =>
+            Home.Replace(UserFolder == "" ? text : User.Replace(text, "%USERPROFILE%"), "$1%USER%");
 
         // To compare two causes: a temporary file has a random name, so its error has a new text each time.
         internal static string Key(string text) => RandomName.Replace(text, "");

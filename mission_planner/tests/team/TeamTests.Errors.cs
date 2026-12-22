@@ -25,6 +25,7 @@ internal static partial class TeamTests
         var failures = new List<string>();
         foreach (var test in new Action[] { PrivateText, DamagedSettings, OneSendAtATime, DeniedSend, DeniedFolder, DeniedRecordEnd,
             HeldRecordEnd, DeniedLock, UnreadableRecord, SendBesideUnreadable, SentButNotSaved, SameCauseAgain, ProblemEnds, LogForHeldRecord,
+            FirstProblemIsQuiet, RowsFollowTheCauses, RowsFollowTheRecords,
             FailureAfterClose, TimedOutSave, ClosedDuringSave })
         {
             var previous = NotificationService.Shared;
@@ -71,6 +72,9 @@ internal static partial class TeamTests
             (@"Move 'C:\Users\pat\item.json' and/or its folder.", "Move 'item.json' and/or its folder."),
             (@"Move C:\Users\pat\item.json and/or its folder.", "Move item.json and/or its folder."),
             ("wslpath: /mnt/c/Users/pat/run: Invalid argument", "wslpath: run: Invalid argument"),
+            ("fatal: cannot open '/home/pat/run/item.json'.", "fatal: cannot open 'item.json'."),
+            ("mkdir: /home/pat: denied", "mkdir: %USER%: denied"),
+            (@"Copy \\wsl$\Ubuntu\home\pat: denied", "Copy %USER%: denied"),
             ("Use https://github.com/team/repository and 1/2.", "Use https://github.com/team/repository and 1/2."),
         }) { Check(ErrorText.WithoutFolders(text) == expected, "The text is wrong: " + ErrorText.WithoutFolders(text)); }
         string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -78,9 +82,11 @@ internal static partial class TeamTests
             "The folder of the user stays: " + ErrorText.WithoutFolders("Move '" + user + "/.git/item.json' and/or its folder."));
         string linux = "/mnt/" + char.ToLowerInvariant(user[0]) + user.Substring(2).Replace('\\', '/');
         Log.Error("Private fixture", new IOException(user.ToUpperInvariant() + @"\one.json " + user.Replace('\\', '/') +
-            "/two.json " + linux + "/three.json " + Path.GetDirectoryName(user) + @"\PATONE~1\four.json"));
+            "/two.json " + linux + "/three.json " + Path.GetDirectoryName(user) + @"\PATONE~1\four.json /home/pat/five.json"));
         string line = ReadLog().Split('\n').Single(item => item.Contains("Private fixture"));
-        Check(line.Contains(@"%USERPROFILE%\one.json %USERPROFILE%/two.json %USERPROFILE%/three.json %USERPROFILE%\four.json"), "The log has the name of the user: " + line);
+        Check(line.Contains(@"%USERPROFILE%\one.json %USERPROFILE%/two.json %USERPROFILE%/three.json %USERPROFILE%\four.json /home/%USER%/five.json"), "The log has the name of the user: " + line);
+        string git = TeamRepository.Explain(new GitResult { ExitCode = 128, Error = "fatal: unable to access 'https://github.com/team/secret/': error: 500" });
+        Check(git == "Git stopped: fatal: unable to access '(address)': error: 500", "A Git error has the address of the repository: " + git);
     }
 
     private static void DamagedSettings()
@@ -167,42 +173,54 @@ internal static partial class TeamTests
         }
     }
 
+    // Mission Planner stopped during a flight.
+    private static string StoppedFlight(int from)
+    {
+        var recorder = new FlightRecorder(); Fly(recorder, from, from + 40);
+        string folder = recorder.Flight.Folder; recorder.Dispose(); return folder;
+    }
+
     // Mission Planner stopped during two flights, and Windows denies the write of the first record.
     private static void DeniedRecordEnd()
     {
-        for (int start = 0; start <= 1000; start += 1000)
-        { var recorder = new FlightRecorder(); Fly(recorder, start, start + 40); recorder.Dispose(); }
-        var bad = FlightLog.List().Last(); string file = Path.Combine(bad.Folder, FlightLog.ItemFile);
+        string remote = NewRemote(), bad = StoppedFlight(0), name = Path.GetFileName(bad), file = Path.Combine(bad, FlightLog.ItemFile);
+        StoppedFlight(1000);
         File.SetAttributes(file, FileAttributes.ReadOnly);
-        try
+        using (var logs = new FlightLogs("test", canSignIn => Computer(remote, "end", onlyNewFiles: true)))
         {
-            FlightRecorder.CloseUnfinished();
-            var states = FlightLog.List().Select(item => item.State).ToArray();
-            Check(states[0] == FlightState.Waiting && states[1] == FlightState.Recording, "The states are " + string.Join(", ", states));
-            Check(Told("End of flight record " + Path.GetFileName(bad.Folder) + " failed"), "A flight that stays \"In flight\" gave no reason");
-            NewService();
-            FlightRecorder.CloseUnfinished();
-            Check(Toasts("End of flight record") == 1, "The next send told the same record again");
-            Check(ShownStates()[1].StartsWith("The flight ended, but NOMAD cannot save this."), "The window hides the reason: " + ShownStates()[1]);
+            try
+            {
+                Closed(logs, 5000);
+                var states = FlightLog.List().Select(item => item.State).ToArray();
+                Check(states[0] == FlightState.Waiting && states[1] == FlightState.Recording, "The states are " + string.Join(", ", states));
+                Check(Toasts(name) == 1 && HasRow(name), "A flight that stays \"In flight\" gave " + Toasts(name) + " notifications, not 1");
+                Closed(logs, 5006);
+                Check(Toasts(name) == 1, "The next send told the same record again");
+                Check(ShownStates()[1].StartsWith("The flight ended, but NOMAD cannot save this."), "The window hides the reason: " + ShownStates()[1]);
+            }
+            finally { File.SetAttributes(file, FileAttributes.Normal); }
+            Closed(logs, 5700);
+            Check(FlightLog.List().All(item => item.State == FlightState.Sent), "The record did not close later");
+            Check(!HasRow(name), "The row of the record stays after its end was saved");
         }
-        finally { File.SetAttributes(file, FileAttributes.Normal); }
-        FlightRecorder.CloseUnfinished();
-        Check(FlightLog.List().All(item => item.State == FlightState.Waiting), "The record did not close later");
     }
 
     // The same, but a different program reads the record. NOMAD must not take that for a window that records.
     private static void HeldRecordEnd()
     {
-        var recorder = new FlightRecorder(); Fly(recorder, 0, 40); recorder.Dispose();
-        string folder = FlightLog.List().Single().Folder;
-        using (new FileStream(Path.Combine(folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.Read))
+        string folder = StoppedFlight(0), name = Path.GetFileName(folder);
+        using (var logs = new FlightLogs("test", canSignIn => null))
         {
-            FlightRecorder.CloseUnfinished();
-            Check(FlightLog.List().Single().State == FlightState.Recording, "The test does not stop the save");
-            Check(Told("End of flight record " + Path.GetFileName(folder) + " failed"), "A record that a program holds stays \"In flight\" with no reason");
+            using (new FileStream(Path.Combine(folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Closed(logs, 60);
+                Check(FlightLog.List().Single().State == FlightState.Recording, "The test does not stop the save");
+                Check(Toasts(name) == 1 && HasRow(name), "A record that a program holds stays \"In flight\" with no reason");
+            }
+            // It is too soon for a send, but the row must end.
+            Closed(logs, 66);
+            Check(FlightLog.List().Single().State == FlightState.Waiting && !HasRow(name), "The record did not close later, or its row stays");
         }
-        FlightRecorder.CloseUnfinished();
-        Check(FlightLog.List().Single().State == FlightState.Waiting, "The record did not close later");
     }
 
     // The state column of the flight window, with the newest flight first.
@@ -240,32 +258,42 @@ internal static partial class TeamTests
         Check(logs.Sending.Wait(60000), "The send did not end");
     }
 
-    private static bool HasRow(string title) => NotificationService.Shared.Notifications.Any(note => note.Title == title);
+    private static bool HasRow(string text) => NotificationService.Shared.Notifications.Any(note => (note.Title + ": " + note.Message).Contains(text));
 
-    // A lock file without an owner that Windows does not let NOMAD open or delete.
+    // Windows denies the access to the lock file of a flight. First a window with other rights can record it.
     private static void DeniedLock()
     {
         string remote = NewRemote();
         using (var logs = new FlightLogs("test", canSignIn => Computer(remote, "lock", onlyNewFiles: true)))
         {
-            string file = Path.Combine(TwoFlights(logs, LogFile("lock.tlog"))[1].Folder, FlightLog.LockFile);
+            TwoFlights(logs, LogFile("lock.tlog"));
+            string folder = StoppedFlight(-1000), name = Path.GetFileName(folder);
+            string file = Path.Combine(folder, FlightLog.LockFile), record = Path.Combine(folder, FlightLog.ItemFile);
             File.WriteAllText(file, ""); File.SetAttributes(file, FileAttributes.ReadOnly);
+            Func<string> states = () => string.Join(" ", FlightLog.List().Select(item => item.State));
             try
             {
-                Closed(logs, 161); Closed(logs, 167); Closed(logs, 768);
-                Check(FlightLog.List().All(item => item.State == FlightState.Sent), "One lock file stopped all flights: " + logs.SendProblem);
-                Check(Toasts("Lock of flight record") == 1, "The lock file gave " + Toasts("Lock of flight record") + " notifications, not 1");
+                Closed(logs, 161); Closed(logs, 167);
+                Check(states() == "Waiting Waiting Recording", "NOMAD sent or closed a flight while a window with other rights can record: " + states());
+                File.SetAttributes(file, FileAttributes.Normal);
+                foreach (string path in new[] { file, record }) { File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-3)); }
+                File.SetAttributes(file, FileAttributes.ReadOnly);
+                Closed(logs, 768);
+                Check(states() == "Sent Sent Recording", "An old lock file stopped the other flights, or NOMAD closed its flight: " + states());
+                Check(Toasts(name) == 1 && HasRow(name), "The lock file gave " + Toasts(name) + " notifications, not 1");
             }
             finally { File.SetAttributes(file, FileAttributes.Normal); }
+            Closed(logs, 1400);
+            Check(states() == "Sent Sent Sent" && !HasRow(name), "The flight was not sent later, or its row stays: " + states());
         }
     }
 
     // The team gets the older flight, but Windows denies the write of its record.
     private static void SentButNotSaved()
     {
-        const string title = "A flight was sent, but its state was not saved";
-        string remote = NewRemote();
-        using (var logs = new FlightLogs("test", canSignIn => Computer(remote, "unsaved", onlyNewFiles: true)))
+        const string title = "its state was not saved";
+        string remote = NewRemote(); bool offline = false;
+        using (var logs = new FlightLogs("test", canSignIn => offline ? Refusing("No internet") : Computer(remote, "unsaved", onlyNewFiles: true)))
         {
             var flights = TwoFlights(logs, LogFile("unsaved.tlog"));
             string file = Path.Combine(flights[1].Folder, FlightLog.ItemFile);
@@ -275,15 +303,90 @@ internal static partial class TeamTests
                 Closed(logs, 161); Closed(logs, 167);
                 Check(Files(remote).Contains(flights[1].Record.Id), "The test did not send the older flight");
                 Check(FlightLog.Load(flights[0].Folder).State == FlightState.Sent, "A state that was not saved stopped the newer flight");
-                Check(Toasts(title) == 1 && !Told("Flights wait on this computer"), "The notification of a sent flight is wrong");
+                Check(Toasts(title) == 1 && !HasRow("Flights wait on this computer"), "The notification of a sent flight is wrong");
                 Check(ShownStates()[1].StartsWith("Sent, but its state was not saved."), "The window says that a sent flight waits: " + ShownStates()[1]);
-                string commits = Git(remote, "rev-list", "--count", "main");
-                Closed(logs, 768);
-                Check(Toasts(title) == 1 && Git(remote, "rev-list", "--count", "main") == commits, "The next send told or sent the same flight again");
+                // The next sends need only the record of this flight.
+                offline = true; Closed(logs, 768);
+                Check(!HasRow("Flights wait on this computer"), "Without internet, a sent flight waits again");
+                offline = false;
+                using (new FileStream(Path.Combine(flights[1].Folder, FlightLog.ProfileFile), FileMode.Open, FileAccess.Read, FileShare.None))
+                { Closed(logs, 1400); Closed(logs, 2100); }
+                Check(!HasRow("Flights wait on this computer"), "With a locked file, a sent flight waits again");
+                Check(Toasts(title) == 1 && HasRow(title), "The same problem gave " + Toasts(title) + " notifications, not 1");
             }
             finally { File.SetAttributes(file, FileAttributes.Normal); }
+            offline = true; Closed(logs, 2800);
+            Check(FlightLog.List().All(item => item.State == FlightState.Sent) && !HasRow(title), "The state was not saved later, or its row stays");
+        }
+    }
+
+    private static TeamRepository Refusing(string cause) => new TeamRepository("https://no-such-host.invalid/a/b",
+        Path.Combine(_work, "refusing"), false, true, token => throw new IOException(cause));
+
+    // Mission Planner possibly still moves its log, so the first problem gives a row but no toast.
+    private static void FirstProblemIsQuiet()
+    {
+        string remote = NewRemote();
+        using (var logs = new FlightLogs("test", canSignIn => Computer(remote, "quiet", onlyNewFiles: true)))
+        {
+            var flights = TwoFlights(logs, LogFile("quiet.tlog"));
+            using (new FileStream(Path.Combine(flights[1].Folder, FlightLog.ProfileFile), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Closed(logs, 161); Closed(logs, 167);
+                Check(HasRow(FlightLog.ProfileFile) && Toasts(FlightLog.ProfileFile) == 0, "The first problem has no row, or it gave a toast");
+                Closed(logs, 768);
+                Check(HasRow(FlightLog.ProfileFile) && Toasts(FlightLog.ProfileFile) == 1, "The second problem gave " + Toasts(FlightLog.ProfileFile) + " toasts, not 1");
+            }
+        }
+    }
+
+    private static void RowsFollowTheCauses()
+    {
+        string remote = NewRemote(), cause = "Cause X";
+        using (var logs = new FlightLogs("test", canSignIn => cause == null ? Computer(remote, "causes", onlyNewFiles: true) : Refusing(cause)))
+        {
+            var flights = TwoFlights(logs, LogFile("causes.tlog"));
+            Closed(logs, 161); Closed(logs, 167);
+            Check(HasRow("Cause X"), "The row does not have the first cause");
+            cause = "Cause Y"; Closed(logs, 768);
+            Check(HasRow("Cause Y") && !HasRow("Cause X"), "The row does not have the second cause only");
+            cause = "Cause X"; Closed(logs, 1400);
+            Check(HasRow("Cause X") && !HasRow("Cause Y"), "The first cause came back, and the row has the second one");
+            Check(Toasts("Cause X") == 1, "A cause that the operator knows gave " + Toasts("Cause X") + " toasts");
+            // Now each flight has its own problem, and one of the two ends.
+            cause = null; string extra = Path.Combine(flights[0].Folder, "extra.zip"); File.WriteAllText(extra, "");
+            var held = new FileStream(extra, FileMode.Open, FileAccess.Read, FileShare.None);
+            using (new FileStream(Path.Combine(flights[1].Folder, FlightLog.ProfileFile), FileMode.Open, FileAccess.Read, FileShare.None))
+            using (held)
+            {
+                Closed(logs, 2100);
+                Check(HasRow("extra.zip") && HasRow(FlightLog.ProfileFile) && !HasRow("Cause X"), "The row does not have both causes");
+                held.Dispose(); Closed(logs, 2800);
+                Check(HasRow(FlightLog.ProfileFile) && !HasRow("extra.zip"), "The row has a cause that ended");
+            }
+            Closed(logs, 3500);
+            Check(FlightLog.List().All(item => item.State == FlightState.Sent) && !HasRow("Flights wait on this computer"), "The row stays after the send");
+        }
+    }
+
+    private static void RowsFollowTheRecords()
+    {
+        string remote = NewRemote();
+        using (var logs = new FlightLogs("test", canSignIn => Computer(remote, "records", onlyNewFiles: true)))
+        {
+            var flights = TwoFlights(logs, LogFile("records.tlog"));
+            string first = Path.GetFileName(flights[1].Folder), second = Path.GetFileName(flights[0].Folder);
+            var held = new FileStream(Path.Combine(flights[1].Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.None);
+            using (new FileStream(Path.Combine(flights[0].Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.None))
+            using (held)
+            {
+                Closed(logs, 161); Closed(logs, 167);
+                Check(HasRow(first) && HasRow(second), "The row does not name both records");
+                held.Dispose(); Closed(logs, 768);
+                Check(HasRow(second) && !HasRow(first), "The row names a record that NOMAD can read again");
+            }
             Closed(logs, 1400);
-            Check(FlightLog.List().All(item => item.State == FlightState.Sent) && !HasRow(title), "The state was not saved later, or its notification stays");
+            Check(FlightLog.List().All(item => item.State == FlightState.Sent) && !HasRow(second), "The row stays after the send");
         }
     }
 
@@ -321,8 +424,17 @@ internal static partial class TeamTests
             Closed(logs, 0); Closed(logs, 6);
             Check(logs.SendProblem != "", "The test did not stop the send");
             Directory.Delete(blocked);
+            // The next send stops early, because a second window records.
+            using (var other = new FlightRecorder())
+            {
+                Fly(other, 0, 10); Closed(logs, 607);
+                Check(logs.SendProblem == "" && !HasRow("send.lock"), "The problem stays after a send that waits: " + logs.SendProblem);
+            }
+            Directory.Delete(FlightLog.List().Single().Folder, true); Directory.CreateDirectory(blocked);
+            Closed(logs, 1208); Check(logs.SendProblem != "", "The test did not stop the send again");
+            Directory.Delete(blocked);
             int changes = 0; logs.Changed += () => changes++;
-            Closed(logs, 607);
+            Closed(logs, 1809);
             Check(logs.SendProblem == "" && changes > 0, "The window does not know that the problem ended: " + logs.SendProblem);
         }
     }

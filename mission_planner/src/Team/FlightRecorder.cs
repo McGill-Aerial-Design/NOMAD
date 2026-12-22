@@ -86,7 +86,6 @@ namespace NOMAD.MissionPlanner
         internal const int ShortestFlightSeconds = 30;
         internal const string Disarmed = "Disarmed";
         private const double GroundAltitudeM = 2;
-        private static readonly HashSet<string> _toldEnds = new HashSet<string>();
         private FlightItem _flight;
         // Another Mission Planner window can see that this flight is not finished.
         private FileStream _inUse;
@@ -99,18 +98,17 @@ namespace NOMAD.MissionPlanner
         // Mission Planner closed during these flights.
         internal static void CloseUnfinished()
         {
-            // One bad record must not stop the other flights.
-            foreach (string folder in FlightLog.LockedFolders())
-            { Guard.Try("Lock of flight record " + Path.GetFileName(folder), () => DeleteOldLock(folder), TellEnd); }
-            foreach (var item in FlightLog.List().Where(item => item.State == FlightState.Recording))
+            var locked = FlightLog.LockedFolders().ToList();
+            foreach (string old in FlightLog.DeniedLocks.Keys.Except(locked))
+            { FlightLog.DeniedLocks.TryRemove(old, out _); }
+            foreach (string folder in locked) { DeleteOldLock(folder); }
+            foreach (var item in FlightLog.List().Where(item => item.State == FlightState.Recording &&
+                !FlightLog.DeniedLocks.ContainsKey(item.Folder)))
             {
+                // One bad record must not stop the other flights.
                 Guard.Try("End of flight record " + Path.GetFileName(item.Folder), () => CloseUnfinished(item.Folder),
-                    (name, error) =>
-                    {
-                        FlightLog.SetProblem(item, "The flight ended, but NOMAD cannot save this. " +
-                            ErrorText.WithoutFolders(error.GetBaseException().Message));
-                        TellEnd(name, error);
-                    });
+                    (name, error) => FlightLog.SetProblem(item, FlightState.Waiting, "The flight ended, but NOMAD cannot " +
+                        "save this. " + ErrorText.WithoutFolders(error.GetBaseException().Message)));
             }
         }
 
@@ -118,22 +116,15 @@ namespace NOMAD.MissionPlanner
         private static void DeleteOldLock(string folder)
         {
             try { Use(folder).Dispose(); FlightLog.DeniedLocks.TryRemove(folder, out _); }
-            catch (IOException) { } // Its owner records now.
-            catch (UnauthorizedAccessException)
+            // Its owner records now.
+            catch (IOException error) when (FlightLog.IsInUse(error)) { FlightLog.DeniedLocks.TryRemove(folder, out _); }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
             {
                 // Windows also denies the access for a moment while it deletes the file.
                 if (!File.Exists(Path.Combine(folder, FlightLog.LockFile))) { return; }
-                FlightLog.DeniedLocks[folder] = true;
-                throw;
+                Log.Error("The lock of flight record " + Path.GetFileName(folder) + " cannot be opened", error);
+                FlightLog.DeniedLocks[folder] = ErrorText.WithoutFolders(error.Message);
             }
-        }
-
-        // Each send tries again, so the operator gets each record and cause one time.
-        private static void TellEnd(string name, Exception error)
-        {
-            lock (_toldEnds)
-            { if (!_toldEnds.Add(ErrorText.Key(name + ": " + error.GetBaseException().Message))) { return; } }
-            Guard.Notify(name, error);
         }
 
         private static void CloseUnfinished(string folder)
