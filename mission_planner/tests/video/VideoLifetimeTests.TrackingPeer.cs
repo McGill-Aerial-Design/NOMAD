@@ -190,9 +190,10 @@ internal static partial class VideoLifetimeTests
 
         // A frame uses the newest pose that Mission Planner holds when the frame arrives. This waits until it holds
         // this position and new telemetry, then 20 ms (over one step of the packet clock), so that the next frame is
-        // later than the position.
+        // later than the position. The UI work of the steps before, such as a new layout, runs first.
         internal void Position(double latitude, double longitude, double altitude, double homeAltitude)
         {
+            Pump(20);
             var position = Latest(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT);
             MotionPosition(latitude, longitude, altitude, homeAltitude);
             Until(() => !ReferenceEquals(Latest(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT), position),
