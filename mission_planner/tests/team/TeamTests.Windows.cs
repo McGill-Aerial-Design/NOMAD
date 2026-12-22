@@ -151,7 +151,7 @@ internal static partial class TeamTests
         var active = new NOMADProfiles(Aircraft("Mine")); string id = active.Selected.Id;
         using (var form = new NOMADSettingsForm(active))
         {
-            typeof(NOMADSettingsForm).GetField("_team", Hidden).SetValue(form, new TeamSettings());
+            typeof(NOMADSettingsForm).GetField("_team", Hidden).SetValue(form, TeamSettings.Load());
             form.LoadTeamAircraft(Aircraft("MegaQuad V1"), "one");
             Check(form.Profiles.Aircraft.Count == 2 && form.Config.AircraftName == "MegaQuad V1", "A new team aircraft was not added");
             var next = Aircraft("Mine"); next.VideoInputs[0].LatencyMs = 300;
@@ -166,7 +166,10 @@ internal static partial class TeamTests
             form.StoreSentVersions(new[] { disk.Selected.Config, next });
             Check(TeamSettings.Load().SyncedVersion("On disk") == "three" && TeamSettings.Load().SyncedVersion("Mine") == null,
                 "The version of a sent aircraft was lost, or a draft was stored");
+            var edited = TeamSettings.Load(); edited.FlightLogRepository = "https://github.com/team/flights"; edited.Save();
+            form.UseRepositories(edited);
             form.SaveTeamVersions();
+            Check(TeamSettings.Load().FlightLogRepository == "https://github.com/team/flights", "Save restored an old flight log address");
             Check(TeamSettings.Load().SyncedVersion("Mine") == "two", "The loaded version was not stored after Save");
         }
         using (var form = new TeamRepositoriesForm(new TeamSettings()))

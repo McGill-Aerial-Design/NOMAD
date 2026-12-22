@@ -22,7 +22,8 @@ namespace NOMAD.MissionPlanner
     // Runs the Git that is installed on this computer. Git keeps the sign-in: NOMAD never reads or stores it.
     internal static class TeamGit
     {
-        private static readonly string[] Inherited = { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_ASKPASS", "SSH_ASKPASS" };
+        private static readonly string[] Inherited = { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_ASKPASS",
+            "SSH_ASKPASS" };
         // Global hooks, signing prompts and line ending changes of this computer must not change a team commit.
         // A link in the repository must not send files out of the local copy.
         private static readonly string[] Common =
@@ -36,10 +37,13 @@ namespace NOMAD.MissionPlanner
             CancellationToken token, params string[] arguments)
         {
             token.ThrowIfCancellationRequested();
-            var start = new ProcessStartInfo("git", string.Join(" ", Common.Concat(canSignIn ? new string[0] : NoWindows).Concat(arguments).Select(Quote)))
+            var start = new ProcessStartInfo("git", string.Join(" ",
+                Common.Concat(canSignIn ? new string[0] : NoWindows).Concat(arguments).Select(Quote)))
             {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8, WorkingDirectory = directory,
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+                WorkingDirectory = directory,
             };
             foreach (string name in Inherited) { start.EnvironmentVariables.Remove(name); }
             start.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
@@ -69,14 +73,16 @@ namespace NOMAD.MissionPlanner
                     throw new TimeoutException("Git did not finish in " + (int)limit.TotalSeconds + " seconds.");
                 }
                 return new GitResult { ExitCode = process.ExitCode,
-                    Output = (await output.ConfigureAwait(false)).Trim(), Error = (await errors.ConfigureAwait(false)).Trim() };
+                    Output = (await output.ConfigureAwait(false)).Trim(),
+                    Error = (await errors.ConfigureAwait(false)).Trim() };
             }
         }
 
         // Windows command line rules: backslashes count only before a quote.
         internal static string Quote(string argument)
         {
-            if (argument.Length > 0 && argument.All(c => char.IsLetterOrDigit(c) || "-_./:=".IndexOf(c) >= 0)) { return argument; }
+            if (argument.Length > 0 && argument.All(c => char.IsLetterOrDigit(c) || "-_./:=".IndexOf(c) >= 0))
+            { return argument; }
             var text = new StringBuilder("\"");
             int slashes = 0;
             foreach (char c in argument)

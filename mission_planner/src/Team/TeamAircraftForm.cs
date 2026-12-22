@@ -39,7 +39,8 @@ namespace NOMAD.MissionPlanner
         internal Action BeforeSave { get; set; } = () => { };
 
         // `parameters` is null if no complete, disarmed aircraft is connected.
-        internal TeamAircraftForm(NOMADProfiles local, TeamSettings settings, TeamRepository repository, string parameters, string connected)
+        internal TeamAircraftForm(NOMADProfiles local, TeamSettings settings, TeamRepository repository,
+            string parameters, string connected)
         {
             _local = local; _settings = settings; _repository = repository; _parameters = parameters;
             Text = "Team aircraft"; ClientSize = new Size(760, 640); MinimumSize = new Size(640, 560);
@@ -56,7 +57,8 @@ namespace NOMAD.MissionPlanner
             _reason = new Wpf.TextBox { MaxLength = 200 }; SetName(_reason, "Reason"); bottom.Children.Add(_reason);
             _withParameters = new Wpf.CheckBox
             {
-                Content = parameters == null ? "Also save the aircraft parameters (connect the aircraft, disarmed, first)"
+                Content = parameters == null ?
+                    "Also save the aircraft parameters (connect the aircraft, disarmed, first)"
                     : "Also save the parameters of the connected aircraft (" + connected + ")",
                 IsEnabled = parameters != null,
             };
@@ -67,19 +69,23 @@ namespace NOMAD.MissionPlanner
             _save = WpfUi.Action("Save to team", SaveSelected);
             var close = WpfUi.Action("Close", Close); close.IsCancel = true;
             var buttons = new Wpf.WrapPanel();
-            buttons.Children.Add(_load); buttons.Children.Add(_save); buttons.Children.Add(close); bottom.Children.Add(buttons);
+            buttons.Children.Add(_load); buttons.Children.Add(_save); buttons.Children.Add(close);
+            bottom.Children.Add(buttons);
             Wpf.DockPanel.SetDock(bottom, Wpf.Dock.Bottom); root.Children.Add(bottom);
 
             _differences = new Wpf.TextBox
             {
                 IsReadOnly = true, AcceptsReturn = true, TextWrapping = System.Windows.TextWrapping.Wrap,
-                VerticalScrollBarVisibility = Wpf.ScrollBarVisibility.Auto, VerticalContentAlignment = System.Windows.VerticalAlignment.Top,
+                VerticalScrollBarVisibility = Wpf.ScrollBarVisibility.Auto,
+                    VerticalContentAlignment = System.Windows.VerticalAlignment.Top,
             };
             SetName(_differences, "Differences"); root.Children.Add(_differences);
-            root.PreviewKeyDown += (sender, args) => { if (args.Key == System.Windows.Input.Key.Escape) { Close(); args.Handled = true; } };
+            root.PreviewKeyDown += (sender, args) =>
+                { if (args.Key == System.Windows.Input.Key.Escape) { Close(); args.Handled = true; } };
             Controls.Add(WpfUi.Host(root));
             // One confirmation is for one aircraft, and the parameters are from one aircraft.
-            _aircraft.SelectionChanged += (sender, args) => { _replace.IsChecked = _withParameters.IsChecked = false; ShowSelected(); };
+            _aircraft.SelectionChanged += (sender, args) =>
+                { _replace.IsChecked = _withParameters.IsChecked = false; ShowSelected(); };
             _replace.Click += (sender, args) => ShowSelected();
             ShowSelected();
             Shown += async (sender, args) => await RunAsync("", async () =>
@@ -98,8 +104,10 @@ namespace NOMAD.MissionPlanner
             _team = team;
             string selected = _aircraft.SelectedItem as string ?? _local.Selected.Name;
             _aircraft.Items.Clear();
-            foreach (string name in _local.Aircraft.Select(item => item.Name).Concat(team.Select(item => item.AircraftName))
-                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase))
+            foreach (string name in _local.Aircraft.Select(item => item.Name)
+                .Concat(team.Select(item => item.AircraftName))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase))
             { _aircraft.Items.Add(name); }
             _aircraft.SelectedItem = selected;
             _replace.IsChecked = false;
@@ -109,7 +117,8 @@ namespace NOMAD.MissionPlanner
 
         private NOMADConfig Local => _local.Aircraft.FirstOrDefault(item => Same(item.Name))?.Config;
         private TeamProfile Team => _team?.FirstOrDefault(item => Same(item.AircraftName));
-        private bool Same(string name) => string.Equals(name, _aircraft.SelectedItem as string, StringComparison.OrdinalIgnoreCase);
+        private bool Same(string name) => string.Equals(name, _aircraft.SelectedItem as string,
+            StringComparison.OrdinalIgnoreCase);
 
         private void ShowSelected()
         {
@@ -123,9 +132,11 @@ namespace NOMAD.MissionPlanner
             {
                 var lines = local == null || team?.Profile == null ? new List<string>()
                     : TeamProfiles.Differences(team.Profile, TeamProfiles.Share(local).Profile);
-                _differences.Text = _team == null ? "" : local == null ? "This aircraft is only in the team repository." :
+                _differences.Text = _team == null ? "" : local == null ?
+                    "This aircraft is only in the team repository." :
                     team == null ? "This aircraft is only on this computer." : team.Problem ??
-                    (lines.Count == 0 ? "The profiles are the same." : "Team → this computer\n\n" + string.Join("\n", lines)) +
+                    (lines.Count == 0 ? "The profiles are the same." :
+                        "Team → this computer\n\n" + string.Join("\n", lines)) +
                     DescribeParameters(team);
             }
             catch (Exception error) { _differences.Text = error.Message; _save.IsEnabled = false; }
@@ -134,10 +145,12 @@ namespace NOMAD.MissionPlanner
         private static string DescribeVersion(TeamProfile team, bool newer)
         {
             if (team == null) { return "The team repository does not have this aircraft."; }
-            if (team.Problem != null) { return team.Problem + " To replace the file, save this aircraft from a computer that has it."; }
+            if (team.Problem != null)
+            { return team.Problem + " To replace the file, save this aircraft from a computer that has it."; }
             return "Team version: " + team.SavedAt + ", " + (team.SavedBy == "" ? "name not set" : team.SavedBy) +
                 ". Reason: " + team.Reason +
-                (newer ? "\nThis computer does not have the newest team version. Read the differences before you save." : "");
+                (newer ? "\nThis computer does not have the newest team version. Read the differences before you save."
+                    : "");
         }
 
         private string DescribeParameters(TeamProfile team)
@@ -178,7 +191,8 @@ namespace NOMAD.MissionPlanner
             SavedToTeam.Add(local);
             if (_closing.IsCancellationRequested) { return; }
             ShowTeam(_team.Where(item => !Same(item.AircraftName)).Concat(new[] { saved }).ToList());
-            _reason.Text = ""; _status.Text = saved.Version == seen ? "The team repository already has this version." : "Saved to the team repository.";
+            _reason.Text = ""; _status.Text = saved.Version == seen ? "The team repository already has this version." :
+                "Saved to the team repository.";
         });
 
         private void SetBusy(bool busy)

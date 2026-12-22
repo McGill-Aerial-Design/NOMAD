@@ -171,6 +171,7 @@ internal static partial class PluginPerformance
         });
         Step("map_menu", () => Call("AddFlightDataMenuItems"));
         Step("main_menu", () => Call("AddMainMenuItems"));
+        Step("flight_logs", () => Call("ApplyFlightLogSettings"));
         Step("register_screen", () => Call("RegisterNomadScreen"));
         Step("map_pins", () => Call("AttachFlightDataPins"));
         Step("start_hud_video", () => plugin.StartHudVideo());

@@ -10,10 +10,13 @@ namespace NOMAD.MissionPlanner
     internal sealed class TeamSettings
     {
         public string ConfigurationRepository { get; set; } = "";
+        public string FlightLogRepository { get; set; } = "";
         // The team version that each aircraft on this computer started from. A different team version is newer.
-        public Dictionary<string, string> Synced { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> Synced { get; set; } =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        internal string SyncedVersion(string aircraft) => Synced.TryGetValue(aircraft, out string version) ? version : null;
+        internal string SyncedVersion(string aircraft) => Synced.TryGetValue(aircraft, out string version) ?
+            version : null;
         internal void SetSynced(string aircraft, string version) => Synced[aircraft] = version;
 
         // The versions belong to one repository.
@@ -36,7 +39,8 @@ namespace NOMAD.MissionPlanner
                 settings.Validate();
                 return settings;
             }
-            catch (Exception error) when (error is JsonException || error is FormatException || error is InvalidDataException)
+            catch (Exception error) when (error is JsonException || error is FormatException ||
+                error is InvalidDataException)
             {
                 throw new InvalidDataException("The team settings cannot be read. Delete " + FilePath +
                     " and enter the addresses again. " + error.Message, error);
@@ -52,6 +56,7 @@ namespace NOMAD.MissionPlanner
         private void Validate()
         {
             ConfigurationRepository = Clean(ConfigurationRepository);
+            FlightLogRepository = Clean(FlightLogRepository);
             if (Synced == null) { throw new InvalidDataException("The team repository settings are not complete."); }
         }
 

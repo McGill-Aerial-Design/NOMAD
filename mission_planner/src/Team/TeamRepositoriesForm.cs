@@ -8,46 +8,51 @@ using Wpf = System.Windows.Controls;
 
 namespace NOMAD.MissionPlanner
 {
-    // The optional team repository of this computer.
+    // The two optional team repositories of this computer.
     [global::MissionPlanner.Utilities.PreventTheming]
     internal sealed class TeamRepositoriesForm : NOMADForm
     {
         private readonly CancellationTokenSource _closing = new CancellationTokenSource();
-        private readonly Wpf.TextBox _configuration;
+        private readonly Wpf.TextBox _configuration, _logs;
         private readonly Wpf.TextBlock _status;
         private readonly TeamSettings _settings;
 
         internal TeamRepositoriesForm(TeamSettings settings)
         {
             _settings = settings;
-            Text = "Team repository"; ClientSize = new Size(680, 300); MinimumSize = new Size(560, 280);
+            Text = "Team repositories"; ClientSize = new Size(680, 380); MinimumSize = new Size(560, 360);
             StartPosition = FormStartPosition.CenterParent;
             var root = new Wpf.DockPanel { Margin = new Thickness(12) };
             var body = new Wpf.StackPanel();
-            body.Children.Add(WpfUi.Text("Use a private repository of your team. Leave the address empty to turn this function off. " +
+            body.Children.Add(
+                WpfUi.Text("Use private repositories of your team. Leave an address empty to turn that function off. " +
                 "Git for Windows does the sign-in, and NOMAD does not store it."));
-            _configuration = AddAddress(body, "Aircraft configurations", settings.ConfigurationRepository);
+            _configuration = AddAddress(body, "Aircraft configurations", settings.ConfigurationRepository, false);
+            _logs = AddAddress(body, "Flight logs", settings.FlightLogRepository, true);
             _status = WpfUi.Text(""); body.Children.Add(_status);
             var save = WpfUi.Action("Save", () =>
             {
                 try
                 {
                     _settings.SetConfigurationRepository(_configuration.Text);
+                    _settings.FlightLogRepository = _logs.Text;
                     _settings.Save(); DialogResult = DialogResult.OK;
                 }
                 catch (Exception error) { _status.Text = error.Message; }
             });
             var cancel = WpfUi.Action("Cancel", Close);
             save.IsDefault = true; cancel.IsCancel = true;
-            root.PreviewKeyDown += (sender, args) => { if (args.Key == System.Windows.Input.Key.Escape) { Close(); args.Handled = true; } };
+            root.PreviewKeyDown += (sender, args) =>
+                { if (args.Key == System.Windows.Input.Key.Escape) { Close(); args.Handled = true; } };
             var buttons = new Wpf.WrapPanel(); buttons.Children.Add(save); buttons.Children.Add(cancel);
             Wpf.DockPanel.SetDock(buttons, Wpf.Dock.Bottom); root.Children.Add(buttons);
-            root.Children.Add(new Wpf.ScrollViewer { Content = body, VerticalScrollBarVisibility = Wpf.ScrollBarVisibility.Auto });
+            root.Children.Add(new Wpf.ScrollViewer
+                { Content = body, VerticalScrollBarVisibility = Wpf.ScrollBarVisibility.Auto });
             Controls.Add(WpfUi.Host(root));
             FormClosed += (sender, args) => _closing.Cancel();
         }
 
-        private Wpf.TextBox AddAddress(Wpf.StackPanel body, string label, string address)
+        private Wpf.TextBox AddAddress(Wpf.StackPanel body, string label, string address, bool onlyNewFiles)
         {
             body.Children.Add(WpfUi.Text(label));
             var box = new Wpf.TextBox { Text = address, ToolTip = "Example: https://github.com/team/repository" };
@@ -55,11 +60,12 @@ namespace NOMAD.MissionPlanner
             Wpf.Button test = null;
             test = WpfUi.Action("Test", async () =>
             {
-                test.IsEnabled = false; _status.Text = "Test of " + label.ToLowerInvariant() + "… Git can open a sign-in window.";
+                test.IsEnabled = false; _status.Text = "Test of " + label.ToLowerInvariant() +
+                    "… Git can open a sign-in window.";
                 string result;
                 try
                 {
-                    await new TeamRepository(box.Text.Trim(), true).TestAsync(_closing.Token);
+                    await new TeamRepository(box.Text.Trim(), true, onlyNewFiles).TestAsync(_closing.Token);
                     result = label + ": ready. The repository is private, and this computer can read and write it.";
                 }
                 catch (OperationCanceledException) { return; }

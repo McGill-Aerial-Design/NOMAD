@@ -75,14 +75,20 @@ namespace NOMAD.MissionPlanner
         private void TeamRepositories()
         {
             RefuseWhileArmed();
-            // A separate copy: Cancel must not change the address, and Save must not store versions that are still a draft.
+            // A separate copy: Cancel must not change the addresses, and Save must not store versions that are still a draft.
             var edited = TeamSettings.Load();
             using (var form = new TeamRepositoriesForm(edited))
             {
-                if (form.ShowDialog(this) != DialogResult.OK) { return; }
-                if (_team == null) { _team = edited; }
-                else { _team.SetConfigurationRepository(edited.ConfigurationRepository); }
+                if (form.ShowDialog(this) == DialogResult.OK) { UseRepositories(edited); }
             }
+        }
+
+        // Keeps the versions of this settings session.
+        internal void UseRepositories(TeamSettings edited)
+        {
+            if (_team == null) { _team = edited; return; }
+            _team.SetConfigurationRepository(edited.ConfigurationRepository);
+            _team.FlightLogRepository = edited.FlightLogRepository;
         }
 
         // Call after the aircraft profiles are on disk. Until then, this computer does not have the loaded version.

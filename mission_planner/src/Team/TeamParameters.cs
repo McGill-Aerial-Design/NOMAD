@@ -14,7 +14,8 @@ namespace NOMAD.MissionPlanner
         {
             var vehicle = connection?.BaseStream?.IsOpen == true ? connection.MAV : null;
             var list = vehicle?.param;
-            if (list == null || vehicle.cs.armed || list.TotalReported <= 0 || list.Count < list.TotalReported) { return null; }
+            if (list == null || vehicle.cs.armed || list.TotalReported <= 0 || list.Count < list.TotalReported)
+            { return null; }
             return Format(list.Keys.ToDictionary(name => name, name => list[name].Value));
         }
 
@@ -23,20 +24,28 @@ namespace NOMAD.MissionPlanner
         {
             var old = Lines(team); var now = Lines(aircraft);
             return old.Keys.Union(now.Keys).OrderBy(name => name, System.StringComparer.Ordinal)
-                .Select(name => new { name, from = old.TryGetValue(name, out string a) ? a : "not there", to = now.TryGetValue(name, out string b) ? b : "not there" })
-                .Where(item => item.from != item.to).Select(item => item.name + ": " + item.from + " → " + item.to).ToList();
+                .Select(name => new { name, from = old.TryGetValue(name, out string a) ? a : "not there",
+                    to = now.TryGetValue(name, out string b) ? b : "not there" })
+                .Where(item => item.from != item.to)
+                .Select(item => item.name + ": " + item.from + " → " + item.to).ToList();
         }
 
         // If a name is there two times, the last value wins, as in Mission Planner.
-        private static Dictionary<string, string> Lines(string text) => text.Split('\n').Select(line => line.Trim().Split(','))
-            .Where(parts => parts.Length == 2).GroupBy(parts => parts[0]).ToDictionary(group => group.Key, group => group.Last()[1]);
+        private static Dictionary<string, string> Lines(string text) =>
+            text.Split('\n').Select(line => line.Trim().Split(','))
+            .Where(parts => parts.Length == 2).GroupBy(parts => parts[0])
+            .ToDictionary(group => group.Key, group => group.Last()[1]);
 
         // Sorted, so that two versions are easy to compare. STAT_ values are counters, not settings.
         internal static string Format(IEnumerable<KeyValuePair<string, double>> values)
         {
             var text = new StringBuilder();
-            foreach (var item in values.Where(item => !item.Key.StartsWith("STAT_")).OrderBy(item => item.Key, System.StringComparer.Ordinal))
-            { text.Append(item.Key).Append(',').Append(((float)item.Value).ToString("R", CultureInfo.InvariantCulture)).Append('\n'); }
+            foreach (var item in values.Where(item => !item.Key.StartsWith("STAT_"))
+                .OrderBy(item => item.Key, System.StringComparer.Ordinal))
+            {
+                text.Append(item.Key).Append(',')
+                    .Append(((float)item.Value).ToString("R", CultureInfo.InvariantCulture)).Append('\n');
+            }
             return text.ToString();
         }
     }
