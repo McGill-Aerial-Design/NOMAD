@@ -87,7 +87,7 @@ namespace NOMAD.MissionPlanner
             }
             catch (Exception ex)
             {
-                Log.Debug($"Toast show failed — {ex.Message}");
+                Log.Error("Toast show failed", ex);
             }
         }
 

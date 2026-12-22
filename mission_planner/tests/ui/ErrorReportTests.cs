@@ -57,6 +57,12 @@ internal static partial class PluginUiTests
         Case("changing cause", ChangingCause);
         Case("report before log", ReportBeforeLog);
         Case("two log writers", TwoLogWriters);
+        Case("many causes", ManyCauses);
+        Case("wrapped cause", WrappedCause);
+        Case("error text", ErrorText);
+        Case("panel alerts", PanelAlerts);
+        Case("log outage", LogOutage);
+        Case("console failure", ConsoleFailure);
         Check(failures.Count == 0, "Error reports: " + string.Join(Environment.NewLine, failures));
     }
 
@@ -98,7 +104,7 @@ internal static partial class PluginUiTests
         for (int i = 0; i < 40; i++) { Fail(); }
         Check(shown == 1, "40 equal failures gave " + shown + " notifications, not 1.");
         Check(Reports() == 1, "40 equal failures gave " + Reports() + " log reports, not 1.");
-        UiAsync.RunSync(owner, () => throw new IOException("New cause"), "Repeated refresh");
+        UiAsync.RunSync(owner, () => throw new TimeoutException("New cause"), "Repeated refresh");
         Check(Reports() == 2, "A new cause of the same action is not in the log.");
         Check(shown == 2, "A new cause of a repeated update gave no notification.");
         AgeReports(LogLimit(), 31);
@@ -131,13 +137,10 @@ internal static partial class PluginUiTests
     // Moves the last report of each failure to an earlier time; a negative value moves it to a later time.
     private static void AgeReports(object limit, int seconds)
     {
-        foreach (System.Collections.IList causes in ((System.Collections.IDictionary)HiddenField(limit, "_works")).Values)
+        foreach (object report in ((System.Collections.IDictionary)HiddenField(limit, "_reports")).Values)
         {
-            foreach (object cause in causes)
-            {
-                var shown = cause.GetType().GetField("ShownTicks", Hidden);
-                shown.SetValue(cause, (long)shown.GetValue(cause) - seconds * Stopwatch.Frequency);
-            }
+            var shown = report.GetType().GetField("ShownTicks", Hidden);
+            shown.SetValue(report, (long)shown.GetValue(report) - seconds * Stopwatch.Frequency);
         }
     }
 
@@ -153,23 +156,132 @@ internal static partial class PluginUiTests
         Check(text.Contains("First cause") && text.Contains("Broken subscriber"), "The log does not have both errors.");
     }
 
+    // A timeout arrives as a canceled task, and the operator did not cancel it.
     private static void CanceledWork(NotificationService service, string log)
     {
         using var owner = new Control();
         var handle = owner.Handle;
-        bool ended = false;
         UiAsync.RunSync(owner, () => throw new OperationCanceledException(), "Canceled refresh");
-        UiAsync.Run(owner, async () =>
-        {
-            try { await Task.Delay(-1, new CancellationToken(true)); }
-            finally { ended = true; }
-        }, "Canceled request");
-        Pump(() => ended);
+        UiAsync.Run(owner, () => Task.Delay(-1, new CancellationToken(true)), "Timed out request");
+        Pump(() => service.Notifications.Count == 2);
+        Check(service.Notifications.Count == 2, "Canceled work gave " + service.Notifications.Count + " notifications, not 2.");
         string text = ReadLog(log);
-        Check(service.Notifications.Count == 0 && !text.Contains("ERROR"), "Canceled work was reported as an error.");
-        Check(text.Contains("Canceled refresh") && text.Contains("Canceled request"), "The log does not show the canceled work.");
+        Check(text.Contains("ERROR — Canceled refresh failed") && text.Contains("ERROR — Timed out request failed"),
+            "Canceled work is not an error in the log.");
     }
 
+    // Each cause is a different error type, a different code or a different place.
+    private static void ManyCauses(NotificationService service, string log)
+    {
+        using var owner = new Control();
+        var handle = owner.Handle;
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        var causes = new Action[]
+        {
+            () => throw new IOException("Text", 1), () => throw new IOException("Text", 2), () => throw new TimeoutException(),
+            () => throw new FormatException(), () => throw new NotSupportedException(), () => throw new ArgumentException(),
+            () => WpfUi.Host(null), () => WpfUi.CardTitle(null),
+        };
+        foreach (var cause in causes) { UiAsync.RunSync(owner, cause, "One refresh"); }
+        int entries = ReadLog(log).Split('\n').Count(line => line.Contains("One refresh failed"));
+        Check(shown == causes.Length && entries == causes.Length, causes.Length + " different causes gave " + shown +
+            " notifications and " + entries + " log entries.");
+    }
+
+    private static void WrappedCause(NotificationService service, string log)
+    {
+        UiAsync.Run(null, () => Task.FromException(new AggregateException(new IOException("Port is closed"))), "Wrapped command");
+        Check(service.Notifications.Single().Message == "Port is closed",
+            "The notification does not name the cause: " + service.Notifications.Single().Message);
+        string text = ReadLog(log);
+        Check(text.Contains("AggregateException") && text.Contains("Port is closed"), "The log does not have the full error.");
+    }
+
+    private sealed class SlowText : Exception
+    {
+        internal int TextThread;
+        public override string ToString() { TextThread = Thread.CurrentThread.ManagedThreadId; return "Slow text"; }
+    }
+
+    private sealed class BrokenText : Exception
+    {
+        public override string ToString() => throw new InvalidOperationException("No text");
+    }
+
+    // The text of an error reads the disk, so the caller must not wait for it.
+    private static void ErrorText(NotificationService service, string log)
+    {
+        var slow = new SlowText();
+        Guard.Try("Slow work", () => throw slow, Guard.LogOnly);
+        Check(ReadLog(log).Contains("Slow work failed: Slow text"), "The log does not have the text of the error.");
+        Check(slow.TextThread != Thread.CurrentThread.ManagedThreadId, "The caller made the text of the error.");
+        Guard.Try("Broken work", () => throw new BrokenText(), Guard.LogOnly);
+        Check(ReadLog(log).Contains("Broken work failed: PluginUiTests+BrokenText (its text failed"),
+            "An error without a text is not in the log.");
+    }
+
+    // More than 50 failed works must not push an alert out of the 50 rows of the panel.
+    private static void PanelAlerts(NotificationService service, string log)
+    {
+        using var panel = new NotificationPanel(service);
+        service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "Land now");
+        for (int i = 0; i < 60; i++) { UiAsync.Run(null, () => Task.FromException(new IOException("Cause")), "Work " + i); }
+        var rows = (System.Windows.Controls.StackPanel)HiddenField(panel, "_notificationListPanel");
+        var shown = rows.Children.Cast<System.Windows.FrameworkElement>().Select(row => ((Notification)row.Tag).Title).ToArray();
+        Check(shown.Length == 50 && shown[0] == "Battery critical" && shown[1] == "Work 59 failed",
+            "Failed work pushed a battery alert out of the panel: " + shown.Length + " rows, first " + shown[0]);
+    }
+
+    // The folder of the log is a file here, so NOMAD cannot make it.
+    private static void LogOutage(NotificationService service, string log)
+    {
+        string folder = log + ".folder", lost = Path.Combine(folder, "nomad.log");
+        File.WriteAllText(folder, "");
+        int Notices() => service.Notifications.Count(item => item.Title == "NOMAD cannot write its log");
+        var logType = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true);
+        var console = Console.Out; var output = new StringWriter();
+        int Printed() => output.ToString().Split('\n').Count(line => line.Contains("waiting line"));
+        logType.GetField("_logPath", HiddenStatic).SetValue(null, lost);
+        Console.SetOut(output);
+        try
+        {
+            Log.Info("waiting line");
+            Pump(() => Notices() > 0, 15000);
+            Check(Notices() == 1 && service.Notifications[0].Message.Contains(lost), "A log that cannot be written gave no notification.");
+            Check(Printed() == 1, "The console got the waiting line " + Printed() + " times, not 1.");
+            var clock = Stopwatch.StartNew();
+            logType.GetMethod("FlushAtEnd", HiddenStatic).Invoke(null, null);
+            Check(clock.ElapsedMilliseconds < 1000, "The exit waited for a log that cannot be written.");
+            Thread.Sleep(2500);
+            Check(Notices() == 1, "One outage of the log gave " + Notices() + " notifications.");
+            File.Delete(folder);
+            Check(ReadLog(lost).Contains("waiting line") && Printed() == 1, "The log lost its line, or the console got it again.");
+            Directory.Delete(folder, true);
+            Log.Info("after the folder");
+            Check(ReadLog(lost).Contains("after the folder"), "A deleted folder stopped the log.");
+        }
+        finally { Console.SetOut(console); }
+    }
+
+    private sealed class BrokenConsole : StringWriter
+    {
+        public override void WriteLine(string value) => throw new NotSupportedException("No console");
+    }
+
+    // An exception on the log thread ends the process, so this test cannot run on code without the protection.
+    private static void ConsoleFailure(NotificationService service, string log)
+    {
+        var console = Console.Out;
+        Console.SetOut(new BrokenConsole());
+        try { Log.Info("without a console"); Check(ReadLog(log).Contains("without a console"), "A bad console stopped the log."); }
+        finally
+        {
+            Console.SetOut(console);
+            typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true).GetField("_consoleFailed", HiddenStatic)
+                .SetValue(null, false);
+        }
+    }
     private static void ClosedWindow(NotificationService service, string log)
     {
         using var closed = new Control();
@@ -185,25 +297,27 @@ internal static partial class PluginUiTests
     private static void RepeatedClick(NotificationService service, string log)
     {
         var click = new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent);
-        string cause = "Port is closed";
+        Exception cause = new IOException("Port is closed");
         int shown = 0;
         service.NotificationAdded += (sender, args) => shown++;
-        var button = WpfUi.Action("Send", () => Task.FromException(new IOException(cause)));
+        var button = WpfUi.Action("Send", () => Task.FromException(cause));
         button.RaiseEvent(click);
         // The time of the test does not count: the first report stays in the last second.
         AgeReports(HiddenField(service, "_failures"), -60);
         for (int i = 0; i < 9; i++) { button.RaiseEvent(click); }
         Check(shown == 1, "10 quick clicks gave " + shown + " reports, not 1.");
         AgeReports(HiddenField(service, "_failures"), 62);
+        cause = new IOException("Port 5760 is closed");
         button.RaiseEvent(click);
         Check(shown == 2, "A failed click after 1 s gave no report.");
-        Check(service.Notifications.Count == 1 && service.Notifications[0].Title == "Send failed (11 times)",
-            "Equal failed clicks must share one row with a count: " + service.Notifications[0].Title);
-        cause = "Aircraft changed";
+        Check(service.Notifications.Count == 1 && service.Notifications[0].Title == "Send failed (11 times)" &&
+            service.Notifications[0].Message == cause.Message, "Equal failed clicks must share one row with a count and the newest text: " +
+            service.Notifications[0].Title + " / " + service.Notifications[0].Message);
+        cause = new TimeoutException("Aircraft changed");
         button.RaiseEvent(click);
-        Check(shown == 3 && service.Notifications[0].Message == cause, "A failed click with a new cause gave no report.");
+        Check(shown == 3 && service.Notifications[0].Message == cause.Message, "A failed click with a new cause gave no report.");
         UiAsync.Run(null, () => Task.FromException(new IOException("First")), "Fixture command");
-        UiAsync.Run(null, () => Task.FromException(new IOException("Second")), "Fixture command");
+        UiAsync.Run(null, () => Task.FromException(new TimeoutException("Second")), "Fixture command");
         Check(shown == 5, "A command from a click hid its new cause.");
     }
 
@@ -218,8 +332,8 @@ internal static partial class PluginUiTests
         {
             service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "Land now");
             var battery = open[0];
-            foreach (string cause in new[] { "First", "Second", "Third" })
-            { UiAsync.Run(null, () => Task.FromException(new IOException(cause)), "One command"); }
+            foreach (var cause in new Exception[] { new IOException(), new TimeoutException(), new FormatException() })
+            { UiAsync.Run(null, () => Task.FromException(cause), "One command"); }
             Check(open.Count == 2, "One command with three causes must have one toast: " + (open.Count - 1));
             for (int i = 0; i < 6; i++)
             { UiAsync.Run(null, () => Task.FromException(new IOException("Cause")), "Command " + i); }
@@ -242,7 +356,7 @@ internal static partial class PluginUiTests
         service.NotificationAdded += (sender, args) => shown++;
         for (int i = 0; i < 40; i++)
         { UiAsync.RunSync(owner, () => throw new IOException("Late by " + i + " ms"), "Changing refresh"); }
-        Check(shown == 5, "40 changing causes gave " + shown + " notifications, not 5.");
+        Check(shown == 1, "40 texts with a changing number gave " + shown + " notifications, not 1.");
     }
 
     // A disk that does not answer must not delay a report that puts an output in a safe state.
@@ -267,8 +381,8 @@ internal static partial class PluginUiTests
         int Failures() => service.Notifications.Count(item => item.Title.Contains("failed"));
         bool HasBattery() => service.Notifications.Any(item => item.Category == NotificationCategory.Battery);
         service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "Land now");
-        foreach (string cause in new[] { "First", "Second", "Third" })
-        { UiAsync.RunSync(owner, () => throw new IOException(cause), "One work"); }
+        foreach (var cause in new Exception[] { new IOException("First"), new TimeoutException("Second"), new FormatException("Third") })
+        { UiAsync.RunSync(owner, () => throw cause, "One work"); }
         Check(Failures() == 1 && service.Notifications[0].Message == "Third", "One failed work has " + Failures() + " rows, not 1.");
         for (int i = 0; i < 120; i++) { UiAsync.RunSync(owner, () => throw new IOException("Cause"), "Work " + i); }
         Check(HasBattery() && service.Notifications.Count == 100, "Failed work pushed a battery alert off the list.");
@@ -284,8 +398,8 @@ internal static partial class PluginUiTests
         Fail("Steady log", "Same");
         for (int i = 0; i < 250; i++) { Fail("Changing log", "Late by " + i + " ms"); }
         Fail("Steady log", "Same");
-        Check(Entries("Changing log") == 5, "250 changing causes gave " + Entries("Changing log") + " log entries, not 5.");
-        Check(Entries("Steady log") == 1, "Changing causes cleared the memory of a different error.");
+        Check(Entries("Changing log") == 1, "250 texts with a changing number gave " + Entries("Changing log") + " log entries, not 1.");
+        Check(Entries("Steady log") == 1, "Changing texts cleared the memory of a different error.");
     }
 
     private static void LogLock(NotificationService service, string log)
@@ -300,16 +414,20 @@ internal static partial class PluginUiTests
             "The log did not keep the lines of a short file lock: " + text);
     }
 
-    // The queue holds 2000 lines, and the writer can hold one more.
+    // The queue holds 2000 lines, and the writer holds the first line.
     private static void FullLogQueue(NotificationService service, string log)
     {
         const int Lines = 2010;
         using (new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.None))
-        { for (int i = 0; i < Lines; i++) { Log.Info("queued " + i); } }
+        {
+            Log.Info("queued 0");
+            Pump(() => (bool)HiddenField(typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true), "_fileFailed"), 10000);
+            for (int i = 1; i < Lines; i++) { Log.Info("queued " + i); }
+        }
         string text = ReadLog(log);
         int kept = text.Split('\n').Count(line => line.Contains("queued "));
         var gaps = System.Text.RegularExpressions.Regex.Matches(text, @"(\d+) log lines were lost");
-        Check(gaps.Count == 1 && kept + int.Parse(gaps[0].Groups[1].Value) == Lines && kept >= 2000,
+        Check(gaps.Count == 1 && kept + int.Parse(gaps[0].Groups[1].Value) == Lines && kept == 2001,
             kept + " of " + Lines + " lines are in the log, with " + gaps.Count + " counts of lost lines, not 1.");
     }
 
@@ -345,10 +463,10 @@ internal static partial class PluginUiTests
         return File.ReadAllText(path);
     }
 
-    private static void Pump(Func<bool> done)
+    private static void Pump(Func<bool> done, int milliseconds = 3000)
     {
         var clock = Stopwatch.StartNew();
-        while (!done() && clock.ElapsedMilliseconds < 3000) { Application.DoEvents(); Thread.Sleep(5); }
+        while (!done() && clock.ElapsedMilliseconds < milliseconds) { Application.DoEvents(); Thread.Sleep(5); }
     }
 }
 

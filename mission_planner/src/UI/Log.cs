@@ -34,12 +34,15 @@ namespace NOMAD.MissionPlanner
         private static readonly object _fileLock = new object();
         private static string _logPath;
         private static bool _fileFailed;
+        // The file refused a line for LostTries seconds. It needs the operator, and the exit does not wait for it.
+        private static volatile bool _fileLost;
+        private const int LostTries = 5;
         private static bool _consoleFailed;
         private const long MaxLogBytes = 5 * 1024 * 1024;
         // Lines that wait while the disk is blocked; more than this drops the oldest.
         private const int MaxWaiting = 2000;
-        private static readonly Queue<(DateTime Time, string Message)> _waiting =
-            new Queue<(DateTime Time, string Message)>();
+        private static readonly Queue<(DateTime Time, string Message, Exception Error)> _waiting =
+            new Queue<(DateTime Time, string Message, Exception Error)>();
         private static Thread _writer;
         private static bool _writing;
         private static int _dropped;
@@ -50,26 +53,31 @@ namespace NOMAD.MissionPlanner
 
         public static void Error(string message) => Write($"ERROR — {message}");
 
+        // The writer thread makes the text of the error, because that reads symbols from the disk.
+        public static void Error(string message, Exception error) => Write($"ERROR — {message}", error);
+
         [Conditional("DEBUG")]
         public static void Debug(string message) => Write(message);
 
-        private static void Write(string message)
+        private static void Write(string message, Exception error = null)
         {
             lock (_waiting)
             {
                 if (_waiting.Count >= MaxWaiting) { _waiting.Dequeue(); _dropped++; }
-                _waiting.Enqueue((DateTime.Now, message));
+                _waiting.Enqueue((DateTime.Now, message, error));
                 if (_writer == null)
                 {
                     _writer = new Thread(WriteLines) { IsBackground = true, Name = "NOMAD log" };
                     _writer.Start();
-                    AppDomain.CurrentDomain.ProcessExit += (sender, args) => Flush(2000);
+                    AppDomain.CurrentDomain.ProcessExit += (sender, args) => FlushAtEnd();
                     // A crash does not raise ProcessExit, and its last lines are the ones that explain it.
-                    AppDomain.CurrentDomain.UnhandledException += (sender, args) => Flush(2000);
+                    AppDomain.CurrentDomain.UnhandledException += (sender, args) => FlushAtEnd();
                 }
                 Monitor.PulseAll(_waiting);
             }
         }
+
+        private static void FlushAtEnd() { if (!_fileLost) { Flush(2000); } }
 
         // Waits until the lines of before are written; false when that takes longer than the limit.
         internal static bool Flush(int milliseconds)
@@ -90,7 +98,7 @@ namespace NOMAD.MissionPlanner
         {
             while (true)
             {
-                (DateTime Time, string Message) line;
+                (DateTime Time, string Message, Exception Error) line;
                 int dropped;
                 lock (_waiting)
                 {
@@ -99,34 +107,64 @@ namespace NOMAD.MissionPlanner
                     line = _waiting.Dequeue(); _writing = true;
                     dropped = _dropped; _dropped = 0;
                 }
-                string text = $"{line.Time:yyyy-MM-dd HH:mm:ss.fff} {line.Message}{Environment.NewLine}";
+                string message = line.Error == null ? line.Message : line.Message + ": " + TextOf(line.Error);
+                WriteConsole(message);
+                string text = $"{line.Time:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}";
                 // The dropped lines were between this line and the line before it.
                 if (dropped > 0) { text = $"WARNING — {dropped} log lines were lost.{Environment.NewLine}{text}"; }
-                // A different program can hold the file for a short time.
-                while (_fileFailed = !WriteFile(text)) { Thread.Sleep(1000); }
-                WriteConsole(line.Message);
+                WriteUntilDone(text);
             }
+        }
+
+        private static string TextOf(Exception error)
+        {
+            try { return error.ToString(); }
+            catch (Exception failure) { return $"{error.GetType()} (its text failed: {failure.GetType()})"; }
+        }
+
+        // A different program can hold the file for a short time, so the line waits. After LostTries, the operator gets one
+        // notification; the next one comes only after the file took a line and failed again.
+        private static void WriteUntilDone(string text)
+        {
+            bool told = false;
+            for (int tries = 1; WriteFile(text) is Exception error; tries++)
+            {
+                _fileFailed = true;
+                _fileLost = tries >= LostTries;
+                // An error here only adds a line to the queue.
+                if (_fileLost && !told) { Guard.Try("Log notification", () => told = TellOperator(error), Guard.LogOnly); }
+                Thread.Sleep(1000);
+            }
+            _fileFailed = _fileLost = false;
+        }
+
+        // False before the plugin has its notifications.
+        private static bool TellOperator(Exception error)
+        {
+            var service = NotificationService.Shared;
+            service?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System, "NOMAD cannot write its log",
+                $"{_logPath}: {error.Message}");
+            return service != null;
         }
 
         private static void WriteConsole(string message)
         {
             if (_consoleFailed) { return; }
             try { Console.WriteLine($"NOMAD: {message}"); }
-            catch (Exception error) when (error is IOException || error is ObjectDisposedException) { _consoleFailed = true; }
+            // An exception on this thread ends Mission Planner in flight.
+            catch (Exception) { _consoleFailed = true; }
         }
 
-        private static bool WriteFile(string text)
+        // Returns null when the file has the text.
+        private static Exception WriteFile(string text)
         {
             try
             {
                 lock (_fileLock)
                 {
-                    if (_logPath == null)
-                    {
-                        var dir = Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD");
-                        Directory.CreateDirectory(dir);
-                        _logPath = Path.Combine(dir, "nomad.log");
-                    }
+                    _logPath = _logPath ?? Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "nomad.log");
+                    // The folder can go away in a session.
+                    Directory.CreateDirectory(Path.GetDirectoryName(_logPath));
                     // Check every write so a long-running session keeps only two bounded generations.
                     // debt: two Mission Planner windows that reach 5 MB at the same moment lose one old log; revisit when
                     // an operator needs two windows with full logs; then roll over under a named mutex
@@ -144,10 +182,10 @@ namespace NOMAD.MissionPlanner
                         FileShare.ReadWrite | FileShare.Delete, bytes.Length, FileOptions.None))
                     { file.Write(bytes, 0, bytes.Length); }
                 }
-                return true;
+                return null;
             }
             // Never let logging take the plugin down; the writer tries again.
-            catch (Exception) { return false; }
+            catch (Exception error) { return error; }
         }
     }
 }

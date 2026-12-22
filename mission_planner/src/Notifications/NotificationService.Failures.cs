@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+using System;
+
 namespace NOMAD.MissionPlanner
 {
     // Notifications of failed NOMAD work. They have their own limit, so the cooldown of the flight alerts stays as it is.
@@ -6,14 +8,16 @@ namespace NOMAD.MissionPlanner
     {
         private readonly FailureLimit _failures = new FailureLimit();
 
-        // One failed work has one row: a new report replaces the old one.
-        internal void AddFailure(string work, string message, int repeatSeconds)
+        // One failed work has one row: a new report replaces the old one. The row has the text of the base exception,
+        // because the text of an AggregateException does not name the cause.
+        internal void AddFailure(string work, Exception error, int repeatSeconds)
         {
-            if (!_failures.Allow(work, message, repeatSeconds, out int count)) { return; }
+            if (!_failures.Allow(work, error, repeatSeconds, out int count)) { return; }
             var notification = new Notification
             {
                 Severity = NotificationSeverity.Warning, Category = NotificationCategory.System,
-                Title = work + " failed" + FailureLimit.Times(count), Message = message, FailedWork = work,
+                Title = work + " failed" + FailureLimit.Times(count), Message = error.GetBaseException().Message,
+                FailedWork = work,
             };
             lock (_lock)
             {

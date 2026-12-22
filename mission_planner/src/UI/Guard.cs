@@ -10,8 +10,9 @@ namespace NOMAD.MissionPlanner
     {
         private static readonly FailureLimit _logged = new FailureLimit();
 
-        // Returns false when the work failed or was canceled. "failed" runs for each failure, also when the log hides a
-        // repeat, so it can put a control or an output in a safe state. It does not run for canceled work.
+        // Returns false when the work failed. "failed" runs for each failure, also when the log hides a repeat, so it can
+        // put a control or an output in a safe state. A timeout can arrive as a cancellation, so that is a failure too.
+        // An owner that cancels its own work catches that itself, with a "when" on its token.
         internal static bool Try(string name, Action work, Action<string, Exception> failed)
         {
             try { work(); return true; }
@@ -27,25 +28,22 @@ namespace NOMAD.MissionPlanner
 
         // For a timer or a queued update: an equal cause at most one time in 30 s, and a new cause at once.
         internal static void Notify(string name, Exception error) =>
-            NotificationService.Shared?.AddFailure(name, error.Message, FailureLimit.WindowSeconds);
+            NotificationService.Shared?.AddFailure(name, error, FailureLimit.WindowSeconds);
 
         // For a click. An equal cause in the same second has its notification on the screen already.
         internal static void NotifyClick(string name, Exception error) =>
-            NotificationService.Shared?.AddFailure(name, error.Message, 1);
+            NotificationService.Shared?.AddFailure(name, error, 1);
 
         // Handle writes the error to the log.
         internal static void LogOnly(string name, Exception error) { }
 
         private static void Handle(string name, Exception error, Action<string, Exception> failed)
         {
-            bool canceled = error is OperationCanceledException;
-            // The report comes before the log: the text of an error reads symbols from the disk, and that must not delay a
-            // safe state. An error in the report goes to the log. LogOnly cannot fail, so this ends after one more level.
-            if (!canceled) { Try(name + " report", () => failed(name, error), LogOnly); }
-            string cause = error.GetType().FullName + ": " + error.Message;
-            if (!_logged.Allow(name, cause, FailureLimit.WindowSeconds, out int count)) { return; }
-            if (canceled) { Log.Info(name + " was canceled" + FailureLimit.Times(count) + "."); }
-            else { Log.Error(name + " failed" + FailureLimit.Times(count) + ": " + error); }
+            // The report comes first, because it can put an output in a safe state. An error in the report goes to the log.
+            // LogOnly cannot fail, so this ends after one more level.
+            Try(name + " report", () => failed(name, error), LogOnly);
+            if (_logged.Allow(name, error, FailureLimit.WindowSeconds, out int count))
+            { Log.Error(name + " failed" + FailureLimit.Times(count), error); }
         }
     }
 }
