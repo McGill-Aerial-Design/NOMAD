@@ -13,6 +13,7 @@ namespace NOMAD.MissionPlanner
         private readonly Dictionary<string, InputControlState> _states = new Dictionary<string, InputControlState>();
         // Availability survives conflict/neutral resets so absent devices cannot retire other controls.
         private readonly Dictionary<string, bool> _available = new Dictionary<string, bool>();
+        // The last position that each axis sent. An axis with no entry was not moved off its center, so it sends nothing there.
         private readonly Dictionary<string, double> _positions = new Dictionary<string, double>();
         private readonly HashSet<(string Id, string Input)> _touched = new HashSet<(string, string)>();
         // The payloads that a control moves right now. The exit reads this copy from a different thread.
@@ -150,7 +151,6 @@ namespace NOMAD.MissionPlanner
             { actions.Add((action, setsPosition ? state.Direction == 1 : (bool?)null)); }
         }
         // A Safe retires the axis of its payload like a lost input does: the axis must go to its center before it acts again.
-        // A centered axis keeps its payload where it is until the operator moves the axis.
         private void RetireAfterSafe(InputBinding binding, InputControlState state)
         {
             if (!InputBinding.Split(binding.Action, out var id, out _) || PayloadController.Current == null) { return; }
@@ -158,7 +158,7 @@ namespace NOMAD.MissionPlanner
             if (_safes.TryGetValue(binding.Id, out int known) && known != safes)
             {
                 if (state.Direction != 0) { state.RequireNeutral(); }
-                _positions[binding.Id] = 0.5;
+                _positions.Remove(binding.Id);
             }
             _safes[binding.Id] = safes;
         }
@@ -176,8 +176,9 @@ namespace NOMAD.MissionPlanner
             if (!InputBinding.Split(binding.Action, out var id, out _) || PayloadController.Current?.Find(id)?.Continuous != true) { return; }
             var owner = PayloadController.Current;
             double position = (state.Value + 1.0) / 2;
-            if ((_positions.TryGetValue(binding.Id, out var previous) && Math.Abs(previous - position) < 0.001 &&
-                !owner.LastActivationWasBusy(id)) || PayloadController.HasPendingWork ||
+            bool moved = _positions.TryGetValue(binding.Id, out var previous);
+            bool same = Math.Abs((moved ? previous : 0.5) - position) < 0.001;
+            if ((same && !(moved && owner.LastActivationWasBusy(id))) || PayloadController.HasPendingWork ||
                 OutputController.CaptureTarget(_config)?.NativeRequestBusy == true) { return; }
             long generation = _generation, revision = Interlocked.Read(ref _inputRevision);
             // The count at the start of this tick: a Safe of the same sample also stops the axis.

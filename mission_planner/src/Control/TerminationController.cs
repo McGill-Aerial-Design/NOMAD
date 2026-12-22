@@ -520,11 +520,11 @@ namespace NOMAD.MissionPlanner
                 $"{_config.AircraftName} (system {_target.System}, component {_target.Component})"; } }
         }
 
-        internal static readonly string WaitText = "Termination waits for a payload Safe, " +
-            OutputController.TerminationWaitMs / 1000 + " s at most. Nothing sent yet.";
-        internal bool WaitsForSafe { get { lock (_gate) { return _busy && _outcome == WaitText; } } }
+        // The time is OutputController.TerminationWaitMs.
+        internal const string WaitText = "Termination waits for a NOMAD request, 2 s at most. Nothing sent yet.";
+        internal bool WaitsForRequest { get { lock (_gate) { return _busy && _outcome == WaitText; } } }
 
-        // Termination goes before each payload Safe. Only a Safe that uses the link now can delay it.
+        // Termination goes before each other NOMAD request. Only a request that uses the link now can delay it.
         internal async Task<string> RequestAsync(long generation, uint mode)
         {
             bool waits = OutputController.BeginTermination();
@@ -534,7 +534,8 @@ namespace NOMAD.MissionPlanner
 
         private async Task<string> SendRequestAsync(long generation, uint mode, bool waits)
         {
-            const string busy = "Mission Planner is busy; no termination sent.";
+            const string busy = "Mission Planner is busy; no termination sent. " +
+                "Use the radio path if the aircraft must stop now.";
             const string changed = "Aircraft, support or input changed; no termination sent.";
             OutputController.NativeTarget target;
             lock (_gate) { target = _target; }
@@ -551,7 +552,7 @@ namespace NOMAD.MissionPlanner
             {
                 if (waits)
                 {
-                    bool free = await OutputController.WaitForSafeAsync().ConfigureAwait(false);
+                    bool free = await OutputController.WaitForRequestAsync().ConfigureAwait(false);
                     bool same = target.IsCurrent;
                     lock (_gate)
                     {

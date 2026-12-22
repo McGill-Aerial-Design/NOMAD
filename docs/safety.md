@@ -29,7 +29,7 @@ Onboard repeats retain native return behavior. An ACK is software acceptance.
 
 A payload Safe goes first. Until it ends, NOMAD refuses its own gimbal, activation, parameter
 and report requests as busy. Mission Planner's own requests continue.
-Only a [termination](native-termination.md#request-during-a-payload-safe) request goes before a Safe.
+Only a [termination](native-termination.md#request-during-a-different-request) request goes before a Safe.
 
 1. If the link is busy, NOMAD writes the Safe directly at once. It writes it again each second until the link is free.
    After its first normal Safe, a payload does not write directly while the Safe of a different payload uses the link.
@@ -53,17 +53,20 @@ This occurs each time that servo gimbal tracking is active.
 
 A Safe also retires the joystick axis of its payload. Move the axis to its center before you use it again.
 The status tells this while the axis is not at its center.
+A centered axis moves its payload only if the operator moved the axis off its center before.
+After a start, a reconnection, a fault or a change in Settings, a centered axis thus sends nothing.
+A Safe also stops a slider movement that NOMAD did not send yet.
 
 | Status | Meaning |
 |---|---|
 | Safe requested. Nothing sent yet. | The link did not take a Safe. |
-| Safe sent, not confirmed: the link is busy. | NOMAD wrote the Safe directly. It has no ACK. |
+| Safe sent, not confirmed: the link is busy. | NOMAD wrote the Safe directly. It has no ACK. The payload can move again until Safe is accepted. |
 | Safe sent, not confirmed: the ACK can be that of a different command. | NOMAD sends the Safe again after 2 s. |
 | Safe not confirmed: the last write failed. | NOMAD tries again each second. |
 | Sending Safe. Not confirmed yet. | The normal Safe waits for its ACK. |
 | Safe accepted. | The payload is unlocked. This does not show physical motion. |
 | The aircraft rejected Safe. | The payload stays locked. Check it, then send Safe again. |
-| Safe not confirmed. Check payload. | No ACK came, or the write failed. The payload stays locked. Send Safe again. |
+| Safe not confirmed. Check payload. | No ACK came. The payload stays locked. Send Safe again. |
 | Aircraft or link changed. | The Safe ended with no ACK. The text says if it was not sent. |
 
 Mission Planner matches an ACK by command only, not by output. NOMAD knows only its own commands.

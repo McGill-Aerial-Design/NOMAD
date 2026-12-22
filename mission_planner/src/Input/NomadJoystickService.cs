@@ -92,12 +92,6 @@ namespace NOMAD.MissionPlanner
                 _touched.ExceptWith(kept);
                 // Each control must return to neutral before it acts again, on both sides of a test.
                 ResetInputs(testing); _touched.UnionWith(kept); _testing = testing;
-                // A centered axis keeps its payload where it is until the operator moves the axis.
-                if (!testing)
-                {
-                    foreach (var binding in InputBinding.Parse(_config.Inputs).Where(binding => binding.Enabled && binding.Continuous))
-                    { _positions[binding.Id] = 0.5; }
-                }
             }
             // The page also shows the controls while the aircraft is armed.
             Test?.Observe(samples);

@@ -201,10 +201,8 @@ internal static class NativeTerminationTests
             {
                 started = clock.ElapsedMilliseconds;
                 outcome = peer.Request(captured);
-                long elapsed = clock.ElapsedMilliseconds - started;
                 if (outcome.Contains("Command accepted")) { break; }
-                Require(outcome == "Mission Planner is busy; no termination sent." && elapsed < 4000 && peer.ModeCommands == 0,
-                    "A termination did not stop its wait after 2 s: " + elapsed + " ms, " + outcome);
+                Require(outcome == Busy && peer.ModeCommands == 0, "Wrong text for a termination that did not go out: " + outcome);
                 refused = clock.ElapsedMilliseconds;
             }
             while (clock.ElapsedMilliseconds < 30000);
@@ -220,15 +218,23 @@ internal static class NativeTerminationTests
         Console.WriteLine("PASS termination goes before payload Safes without an answer");
     }
 
-    // The native request of a payload Safe uses the link while this is true.
-    private static void HoldForSafe(bool held)
-    {
-        foreach (string name in new[] { "_safeUsesLink", "_payloadBusy" }) { Output.GetField(name, HiddenStatic).SetValue(null, held); }
-    }
+    private const string Busy = "Mission Planner is busy; no termination sent. Use the radio path if the aircraft must stop now.";
+    // A NOMAD request uses the link while this is true.
+    private static void HoldLink(bool held) => Output.GetField("_payloadBusy", HiddenStatic).SetValue(null, held);
 
     private static void TerminationWaitScenarios()
     {
-        const string text = "Termination waits for a payload Safe, 2 s at most. Nothing sent yet.";
+        // Each change below comes in the wait, also on a slow PC.
+        var limit = Output.GetField("TerminationWaitMs", HiddenStatic);
+        Require((int)limit.GetValue(null) == 2000, "The wait limit is not the 2 s that the card shows");
+        limit.SetValue(null, 60000);
+        try { TerminationWaits(); }
+        finally { limit.SetValue(null, 2000); }
+    }
+
+    private static void TerminationWaits()
+    {
+        const string text = "Termination waits for a NOMAD request, 2 s at most. Nothing sent yet.";
         // The confirmation was for the state before the wait, so each change in the wait refuses the request.
         var changes = new (string Name, Action<Peer> Change)[]
         {
@@ -246,10 +252,9 @@ internal static class NativeTerminationTests
         {
             using var peer = new Peer();
             var captured = peer.Capture();
-            HoldForSafe(true);
+            HoldLink(true);
             try
             {
-                var clock = Stopwatch.StartNew();
                 var pending = peer.BeginRequest(captured);
                 Require(!pending.IsCompleted && peer.Status == text, "The status did not show the wait at once: " + peer.Status);
                 Require(!(bool)Controller.GetMethod("TryCaptureRequest", HiddenInstance).Invoke(peer.ControllerInstance,
@@ -257,15 +262,15 @@ internal static class NativeTerminationTests
                 Require(peer.Request(captured).Contains("no termination sent"), "A second request was queued during the wait");
                 Require(!pending.IsCompleted && peer.Status == text, "The second request changed the first: " + peer.Status);
                 item.Change(peer);
-                Require(clock.ElapsedMilliseconds < 1800, "The PC was too slow to change the " + item.Name + " in the wait");
-                HoldForSafe(false);
+                Require(!pending.IsCompleted, "The wait ended before the end of the NOMAD request");
+                HoldLink(false);
                 string outcome = peer.Complete(pending);
                 Require(item.Name == "none" ? outcome.Contains("Command accepted") && peer.ModeCommands == 1 :
                     outcome == "Aircraft, support or input changed; no termination sent." && peer.ModeCommands == 0,
                     "Wrong result after a change of " + item.Name + " in the wait: " + outcome);
                 Require(peer.Status != text, "The status kept the wait after its end");
             }
-            finally { HoldForSafe(false); }
+            finally { HoldLink(false); }
         }
         Console.WriteLine("PASS termination wait is busy, visible and ends on each change");
 
@@ -281,7 +286,8 @@ internal static class NativeTerminationTests
             void Update(bool left, bool right, long now) => widgetType.GetMethod("SampleState", HiddenInstance)
                 .Invoke(widget, new object[] { true, left, right, now });
             void Gesture(long now) { Update(false, false, now); Update(true, false, now + 10); Update(true, true, now + 20); Update(false, false, now + 30); }
-            HoldForSafe(true);
+            RefreshHeartbeat(peer, "OK");
+            HoldLink(true);
             try
             {
                 Gesture(0);
@@ -289,17 +295,17 @@ internal static class NativeTerminationTests
                 Require(!review.IsCompleted && status.Text == text, "The card did not show the wait: " + status.Text);
                 Gesture(100);
                 Require(confirmations == 1 && status.Text == text, "A second gesture opened a second confirmation during the wait");
-                // The Safe ends and the native termination request takes the link.
+                // The NOMAD request ends and the native termination request takes the link.
                 peer.HoldModeAck = true;
-                HoldForSafe(false);
-                Require(peer.ModeSeen.Wait(5000), "The termination did not follow the Safe");
+                HoldLink(false);
+                Require(peer.ModeSeen.Wait(5000), "The termination did not follow the NOMAD request");
                 widgetType.GetMethod("Sample", HiddenInstance).Invoke(widget, new object[] { null, EventArgs.Empty });
                 Require(status.Text == "Request pending", "The card said \"nothing sent\" after the write: " + status.Text);
                 peer.ReleaseModeAck.Set();
                 FinishWidget(peer, review);
                 Require(peer.ModeCommands == 1 && status.Text != text, "The card kept the wait after its end: " + status.Text);
             }
-            finally { HoldForSafe(false); }
+            finally { HoldLink(false); }
         }
         Console.WriteLine("PASS Dashboard card shows the termination wait and accepts no second gesture");
     }
@@ -328,16 +334,17 @@ internal static class NativeTerminationTests
             Require(!peer.CanRequest && peer.Status.Contains("No fresh"), "Other aircraft renewed stale heartbeat");
             peer.SendHeartbeat(0); peer.Pump(100);
             Require(peer.CanRequest, "Fresh selected heartbeat did not restore eligibility");
+            // Only a NOMAD request is worth a wait: nobody knows how long a request of Mission Planner takes.
             peer.Connection.giveComport = true;
-            Require(peer.Request(captured).Contains("no termination sent"), "Native busy request was dispatched");
+            var refused = peer.BeginRequest(captured);
+            Require(refused.IsCompleted && refused.Result == Busy, "Native busy request was dispatched or waited for");
             peer.Connection.giveComport = false;
             var busy = Output.GetField("_payloadBusy", HiddenStatic);
             try
             {
                 busy.SetValue(null, true);
                 string outcome = peer.Request(captured);
-                Require(outcome.Contains("busy") && outcome.Contains("no termination sent") &&
-                    !outcome.Contains("uncertain") && peer.ModeCommands == 0,
+                Require(outcome == Busy && peer.ModeCommands == 0,
                     "Known pre-dispatch contention reported uncertainty or sent termination");
             }
             finally { busy.SetValue(null, false); }

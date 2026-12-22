@@ -235,8 +235,10 @@ internal static partial class PayloadTests
             MapPosition(fixture.Config);
             var service = new NomadJoystickService(fixture.Config);
             Position(service, true, 0);
-            Check(fixture.Connection.Commands.Count == 1 && fixture.Connection.Commands[0].Second == 1500,
-                "Busy position fixture did not establish its centered output");
+            Check(fixture.Connection.Commands.Count == 0, "A centered axis moved the payload at the start");
+            Position(service, true, .5f);
+            Check(fixture.Connection.Commands.Count == 1 && fixture.Connection.Commands[0].Second > 1500,
+                "Busy position fixture did not establish its output");
             var held = new TaskCompletionSource<bool>();
             Task request = Task.CompletedTask;
             if (hostBusy) { fixture.Connection.giveComport = true; }
@@ -462,11 +464,11 @@ internal static partial class PayloadTests
         Position(service, true, 1); Position(service, false, 0); Position(service, true, 1);
         Check(fixture.Connection.Commands.Count == 0, "Invalid/held position input bypassed center fence");
         Position(service, true, 0); Position(service, true, 1);
-        Check(fixture.Connection.Commands.Count == 2 && fixture.Connection.Commands.Last().Second == 2000,
+        Check(fixture.Connection.Commands.Count == 1 && fixture.Connection.Commands.Last().Second == 2000,
             "Centered fresh continuous HID input failed");
         fixture.Connection.Select();
         Position(service, true, 1);
-        Check(fixture.Connection.Commands.Count == 2, "Held continuous axis crossed selected-aircraft generation");
+        Check(fixture.Connection.Commands.Count == 1, "Held continuous axis crossed selected-aircraft generation");
         var release = Definition("release", "ServoToggle", 8, confirmations: 2);
         release["confirmation_window_ms"] = 500;
         fixture = Reset(release);
@@ -736,7 +738,8 @@ internal static partial class PayloadTests
 
         fixture = Reset(Definition("position", "ServoPosition", 9, 1000)); MapPosition(fixture.Config);
         service = new NomadJoystickService(fixture.Config);
-        Position(service, true, 0); Act(fixture.Owner, "position", "safe"); fixture.Connection.Commands.Clear();
+        Position(service, true, 0); Position(service, true, 1); Position(service, true, 0);
+        Act(fixture.Owner, "position", "safe"); fixture.Connection.Commands.Clear();
         test = new GroundInputTest(fixture.Config, () => false, action => action); NomadJoystickService.Test = test;
         try
         {
@@ -894,7 +897,7 @@ internal static partial class PayloadTests
                 Check(fixture.Connection.Commands.Count == 0, "Held axis resumed position after conflict without fresh center");
                 samples["test"] = new Sample(); Poll(service, samples);
                 samples["test"] = new Sample { Raw = 65535 }; Poll(service, samples);
-                Check(fixture.Connection.Commands.Count == 2 && fixture.Connection.Commands.Last().First == 9 &&
+                Check(fixture.Connection.Commands.Count == 1 && fixture.Connection.Commands.Last().First == 9 &&
                     fixture.Connection.Commands.Last().Second == 2000, "Fresh neutral did not restore position after conflict");
             }
         }

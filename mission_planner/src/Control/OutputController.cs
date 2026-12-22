@@ -56,6 +56,8 @@ namespace NOMAD.MissionPlanner
         internal static void EndSafe() { lock (Gate) { _safeRequests--; } }
         // Termination requests that have not ended. While there is one, no payload Safe takes the link.
         private static int _terminations;
+        // A Safe or a termination that has not ended goes before each other NOMAD request.
+        private static bool SafetyRequest => _safeRequests != 0 || _terminations != 0;
         // Mission Planner matches an ACK by command only. doCommandAsync waits 2000 ms for an ACK, then it takes the ACK as
         // lost and sends the command again. NOMAD uses the same time as the longest time that an ACK is on its way.
         private static readonly long AckWait = 2 * Stopwatch.Frequency;
@@ -65,6 +67,8 @@ namespace NOMAD.MissionPlanner
         { lock (Gate) { LateAcks[command] = Stopwatch.GetTimestamp(); } }
         private static bool LateAckSince(MAVLink.MAV_CMD command, long time)
         { lock (Gate) { return LateAcks.TryGetValue(command, out long last) && last > time; } }
+        // The helper's own timeout: each of its writes went out, and no answer came.
+        internal static bool NoAnswer(Exception error) => error.Message.StartsWith("Timeout on read", StringComparison.Ordinal);
         // doCommandAsync and GetParamAsync set giveComport and clear it at each normal end and at their own timeout. A write
         // or read fault leaves it set, and then nobody clears it: each later request looks busy for ever. NOMAD calls the
         // helper only on a free link, so the helper set the flag. A Mission Planner request that starts during the helper
@@ -73,7 +77,7 @@ namespace NOMAD.MissionPlanner
         private static async Task<T> ReleaseOnFaultAsync<T>(MAVLinkInterface connection, Func<Task<T>> helper)
         {
             try { return await helper().ConfigureAwait(false); }
-            catch (Exception error) when (!error.Message.StartsWith("Timeout on read", StringComparison.Ordinal))
+            catch (Exception error) when (!NoAnswer(error))
             {
                 connection.giveComport = false;
                 throw;
@@ -258,7 +262,7 @@ namespace NOMAD.MissionPlanner
                     !axis.TryPwm(axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw, out _))))
                 { return Result(GimbalRequestOutcome.NotSent, "Servo gimbals require calibrated angle targets; no command was sent."); }
                 // Busy is returned only before invoking any native command helper.
-                if (_payloadBusy || _safeRequests != 0 || _terminations != 0 || connection.giveComport)
+                if (_payloadBusy || SafetyRequest || connection.giveComport)
                 { return Result(GimbalRequestOutcome.Busy, "Mission Planner is busy; no gimbal command was sent."); }
                 system = (byte)_system;
                 component = (byte)_component;
@@ -282,8 +286,8 @@ namespace NOMAD.MissionPlanner
                             connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode ||
                             connection.giveComport)
                         { return Result(GimbalRequestOutcome.NotSent, "Gimbal input was retired; no command was sent."); }
-                        if (_safeRequests != 0)
-                        { return Result(GimbalRequestOutcome.Busy, "A payload Safe goes first; no gimbal command was sent."); }
+                        if (SafetyRequest)
+                        { return Result(GimbalRequestOutcome.Busy, "A payload Safe or a termination goes first; no gimbal command was sent."); }
                     }
                     if (axes.Length != 0)
                     {
@@ -299,10 +303,10 @@ namespace NOMAD.MissionPlanner
                                 { return Result(dispatched ? GimbalRequestOutcome.Unknown : GimbalRequestOutcome.NotSent,
                                     "Servo gimbal input changed; already-dispatched commands may finish."); }
                                 // An axis that waits for its ACK can hold the link for 8 s. The stream without ACK takes
-                                // only its write time, so it finishes and tracking goes on after the Safe.
-                                if (dispatched && acknowledgeServos && _safeRequests != 0)
+                                // only its write time, so it finishes and tracking goes on later.
+                                if (dispatched && acknowledgeServos && SafetyRequest)
                                 { return Result(GimbalRequestOutcome.Unknown,
-                                    "A payload Safe goes first; the other gimbal axes were not sent."); }
+                                    "A payload Safe or a termination goes first; the other gimbal axes were not sent."); }
                             }
                             axis.TryPwm(axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw, out int pwm);
                             dispatched = true;

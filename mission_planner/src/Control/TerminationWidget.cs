@@ -192,7 +192,7 @@ namespace NOMAD.MissionPlanner
             string detail = _error ?? _controller?.Status ?? "Termination unavailable.";
             string summary = "Unavailable · check support";
             if (_waitingForRelease) { summary = "Release both Shift keys to review."; }
-            else if (_requesting) { summary = _controller.WaitsForSafe ? TerminationController.WaitText : "Request pending"; }
+            else if (_requesting) { summary = _controller.WaitsForRequest ? TerminationController.WaitText : "Request pending"; }
             else if (_busy) { summary = "Checking support…"; }
             else if (_controller?.Observed == true) { summary = "Observed · reboot required"; }
             else if (_controller?.Supported == true && !_controller.Armed) { summary = "Supported · disarmed"; }

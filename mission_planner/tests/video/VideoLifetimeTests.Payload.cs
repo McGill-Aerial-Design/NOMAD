@@ -63,7 +63,15 @@ internal static partial class VideoLifetimeTests
                     peer.Until(() => pwm.Text == "Target —", "unknown target during a direct Safe");
                     peer.Connection.giveComport = false;
                     peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1000 && pwm.Text.Contains("1000"), "target after the ACK");
+                    // A Safe from a joystick or a different page stops a slider value that waits in the panel.
                     int sent = peer.ServoTargets.Length;
+                    slider.Value = 1600;
+                    var other = PayloadController.Current.ActAsync("camera", "safe");
+                    peer.Until(() => other.IsCompleted, "Safe from a different source"); peer.Pump(300);
+                    Check(other.Result.Contains("Safe accepted") && peer.ServoTargets.Skip(sent).All(target => target == (14, 1000)),
+                        "An old slider value moved the payload off an accepted Safe");
+                    peer.Until(() => slider.Value == 1000 && pwm.Text.Contains("1000"), "slider at Safe");
+                    sent = peer.ServoTargets.Length;
                     slider.Value = 1600;
                     panel.Dispose(); peer.Pump(100);
                     Check(peer.ServoTargets.Length == sent, "Disposed payload view sent its pending slider value");
@@ -117,8 +125,10 @@ internal static partial class VideoLifetimeTests
                             slider.Value = target;
                             peer.Until(() => Winch().Length > sent && !PayloadController.HasPendingWork, "slider position " + step);
                             Check(Winch().Length == sent + 1 && Winch().Last() == target, "The slider sent a different position");
-                            Check(owner.Status("winch").Contains("sent, not confirmed") && owner.TargetPwm("winch") == null &&
-                                pwm.Text == "Target —", "The slider claimed a confirmation: " + owner.Status("winch") + " " + pwm.Text);
+                            Check(owner.Status("winch").Contains("sent, not confirmed") && owner.TargetPwm("winch") == null,
+                                "The slider claimed a confirmation: " + owner.Status("winch"));
+                            // The panel gets the change through the message queue.
+                            peer.Until(() => pwm.Text == "Target —", "unknown target in the panel");
                         }
                     }
                     // The first frame of the stream waits for its own ACK. The next frames do not.

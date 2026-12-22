@@ -141,7 +141,7 @@ An already-dispatched helper may finish after Stop or unload; report submitted,
 accepted, unknown and independently observed outcomes truthfully.
 Each NOMAD request that waits for an ACK uses the shared slot of `OutputController`. A payload
 [Safe](safety.md#payload-safe) goes before all of them, except a
-[termination](native-termination.md#request-during-a-payload-safe), which goes before each Safe.
+[termination](native-termination.md#request-during-a-different-request), which goes before each Safe.
 
 The optional router gives MP one loopback UDPCl connection and sends each command
 through one selected physical route. It owns deduplication, failover and parameter

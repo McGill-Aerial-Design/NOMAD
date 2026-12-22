@@ -28,6 +28,8 @@ namespace NOMAD.MissionPlanner
             internal bool Pending;
             internal int? ControllerPwm;
             internal long Revision, UpdatedTicks, Generation;
+            // The Safe requests at the last slider movement. A later Safe retires that movement.
+            internal int Safes;
         }
         public ActuatorControlPanel(NOMADConfig config)
         {
@@ -81,6 +83,7 @@ namespace NOMAD.MissionPlanner
                             {
                                 Interlocked.Increment(ref row.Revision);
                                 row.UpdatedTicks = Stopwatch.GetTimestamp(); row.Generation = OutputController.Generation;
+                                row.Safes = _owner.Safes(definition.Id);
                                 row.Pending = true;
                                 GimbalController.NotifyServoInput(_config, definition.Channel, pwm);
                             }
@@ -151,6 +154,14 @@ namespace NOMAD.MissionPlanner
             var row = _payloadRows.Values.FirstOrDefault(candidate => candidate.Pending);
             if (row == null) { return; }
             long updated = row.UpdatedTicks, revision = Interlocked.Read(ref row.Revision), generation = row.Generation;
+            int safes = row.Safes;
+            if (safes != _owner.Safes(row.Definition.Id))
+            {
+                // Show the target of the Safe again, not the slider value that NOMAD did not send.
+                row.Pending = false; row.ControllerPwm = null;
+                OnChanged(row.Definition.Id);
+                return;
+            }
             if (!Visible || !_owner.Owns(_config) || generation != OutputController.Generation ||
                 (Stopwatch.GetTimestamp() - updated) / (double)Stopwatch.Frequency >= .5)
             {
@@ -166,7 +177,7 @@ namespace NOMAD.MissionPlanner
             {
                 await SendAsync(row.Definition.Id, "position", Position(row), () =>
                     revision == Interlocked.Read(ref row.Revision) && generation == OutputController.Generation &&
-                    (Stopwatch.GetTimestamp() - updated) / (double)Stopwatch.Frequency < .5);
+                    safes == _owner.Safes(row.Definition.Id) && (Stopwatch.GetTimestamp() - updated) / (double)Stopwatch.Frequency < .5);
             }
             finally { _sliderSending = false; }
         }

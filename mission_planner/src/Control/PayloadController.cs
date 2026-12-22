@@ -331,6 +331,8 @@ namespace NOMAD.MissionPlanner
             string outcome = null;
             // Each write puts the target in doubt until its own ACK comes.
             void ClearTarget() { lock (_gate) { if (state.Safe == target) { state.TargetPwm = null; } } }
+            void WriteFailed(Exception error) => SafeStatus(definition, state, target, "Safe not confirmed: the last write failed. " +
+                "NOMAD tries again each second. " + error.Message);
             try
             {
                 while (outcome == null && target.IsCurrent)
@@ -338,7 +340,8 @@ namespace NOMAD.MissionPlanner
                     // The activation writes its own state last, so its end comes before the normal Safe.
                     bool free = activation.IsCompleted && !target.SafeMustWait;
                     // On a free link, a write now would put the next ACK in doubt again. While a different Safe uses the link,
-                    // a write would put the ACK of that Safe in doubt.
+                    // a write would put the ACK of that Safe in doubt. On a busy link, the direct writes go on, although each one
+                    // extends the doubt: the normal Safe can be lost and the link can stay busy, and then no Safe would go out.
                     if (ackInDoubt && (OutputController.SafeUsesLink || (free && target.LateAckPossible(command))))
                     { await Task.Delay(SafePollMs).ConfigureAwait(false); }
                     else if (free)
@@ -358,13 +361,20 @@ namespace NOMAD.MissionPlanner
                             }
                             else { outcome = accepted ? "Safe accepted." : "The aircraft rejected Safe. Check payload."; }
                         }
-                        // A different request took the link first.
-                        catch (OutputController.NativeRequestBusyException)
+                        // A different request took the link first, or the aircraft changed.
+                        catch (InvalidOperationException error) when (error is OutputController.NativeRequestBusyException ||
+                            error is OutputController.CommandNotSentException)
                         { await Task.Delay(SafePollMs).ConfigureAwait(false); }
                         catch (Exception error)
                         {
-                            attempted |= !(error is OutputController.CommandNotSentException);
-                            outcome = "Safe not confirmed. Check payload. " + error.Message;
+                            attempted = true;
+                            if (OutputController.NoAnswer(error)) { outcome = "Safe not confirmed. Check payload. " + error.Message; }
+                            else
+                            {
+                                // An automatic Safe has no operator who sends it again.
+                                WriteFailed(error);
+                                await Task.Delay(1000).ConfigureAwait(false);
+                            }
                         }
                     }
                     else if (lastWrite == null || Stopwatch.GetTimestamp() - lastWrite >= Stopwatch.Frequency)
@@ -377,14 +387,10 @@ namespace NOMAD.MissionPlanner
                             if (target.WriteDirect(command, definition.Channel, safe))
                             {
                                 SafeStatus(definition, state, target, "Safe sent, not confirmed: the link is busy. " +
-                                    "NOMAD sends it again each second.");
+                                    "NOMAD sends it again each second. The payload can move again until Safe is accepted.");
                             }
                         }
-                        catch (Exception error)
-                        {
-                            SafeStatus(definition, state, target, "Safe not confirmed: the last write failed. " +
-                                "NOMAD tries again each second. " + error.Message);
-                        }
+                        catch (Exception error) { WriteFailed(error); }
                     }
                     else { await Task.Delay(SafePollMs).ConfigureAwait(false); }
                 }

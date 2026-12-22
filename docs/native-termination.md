@@ -136,20 +136,21 @@ Neither proves descent, touchdown, stopped motors or physical safe state. The
 radio path works without MP/NOMAD. USB ground-controller button integration,
 transmitter mixing and wiring remain separate aircraft integration work.
 
-### Request during a payload Safe
+### Request during a different request
 
-A termination request goes before each [payload Safe](safety.md#payload-safe) that waits for the link.
-If a payload Safe uses the link at that moment, the request waits for it, 2 s at most. A normal ACK comes in that time.
-During the wait, the card shows "Termination waits for a payload Safe, 2 s at most. Nothing sent yet."
+A termination request goes before each other NOMAD request that waits for the link, also a [payload Safe](safety.md#payload-safe).
+If a NOMAD request uses the link at that moment, the termination waits for it, 2 s at most. A normal ACK comes in that time.
+During the wait, the card shows "Termination waits for a NOMAD request, 2 s at most. Nothing sent yet."
 
 - NOMAD accepts no second request during the wait.
 - If the aircraft, link, mode, arm state, profile or support changes, NOMAD sends no termination.
-- If the Safe still uses the link after 2 s, NOMAD refuses the request: "Mission Planner is busy; no termination sent."
-- If a different request uses the link, NOMAD refuses the termination at once with the same text.
+- If the NOMAD request still uses the link after 2 s, NOMAD refuses the termination: "Mission Planner is busy;
+  no termination sent. Use the radio path if the aircraft must stop now."
+- If a request of Mission Planner itself uses the link, NOMAD refuses the termination at once with the same text.
 
-A Safe that gets no ACK keeps the link for approximately 8 s. NOMAD refuses each request that starts in the first 6 s.
-The last refusal can thus come 8 s after the start of the Safe. A Safe of a different payload can start this time again.
-Make the gesture again, or use the radio path.
+A Safe or a payload command that gets no ACK keeps the link for approximately 8 s. NOMAD refuses each termination that
+starts in the first 6 s. The last refusal can thus come 8 s after the start of that command.
+A Safe of a different payload can start this time again. Use the radio path, or make the gesture again.
 
 ## Build and reproduce
 

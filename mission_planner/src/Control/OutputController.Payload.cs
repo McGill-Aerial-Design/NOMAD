@@ -26,20 +26,21 @@ namespace NOMAD.MissionPlanner
         }
         // The native request of a payload Safe uses the link now.
         private static bool _safeUsesLink;
-        // One native attempt: a normal ACK of the Safe comes in this time. A Safe without an ACK keeps the link for 8 s or more.
-        internal const int TerminationWaitMs = 2000;
-        // From here to EndTermination, no Safe takes the link. True: a payload Safe uses the link now.
-        internal static bool BeginTermination() { lock (Gate) { _terminations++; return _safeUsesLink; } }
-        // False: the Safe still uses the link after the limit.
-        internal static async Task<bool> WaitForSafeAsync()
+        // One native attempt: a normal ACK comes in this time. A command without an ACK keeps the link for 8 s or more.
+        // A test can use a longer time to make its changes on a slow PC.
+        internal static int TerminationWaitMs = 2000;
+        // From here to EndTermination, no other NOMAD request takes the link. True: a NOMAD request uses the link now.
+        internal static bool BeginTermination() { lock (Gate) { _terminations++; return _payloadBusy; } }
+        // False: the NOMAD request still uses the link after the limit.
+        internal static async Task<bool> WaitForRequestAsync()
         {
             var clock = Stopwatch.StartNew();
-            while (SafeUsesLink)
+            while (true)
             {
+                lock (Gate) { if (!_payloadBusy) { return true; } }
                 if (clock.ElapsedMilliseconds >= TerminationWaitMs) { return false; }
                 await Task.Delay(20).ConfigureAwait(false);
             }
-            return true;
         }
         internal static void EndTermination() { lock (Gate) { _terminations--; } }
         internal static bool SafeUsesLink { get { lock (Gate) { return _safeUsesLink; } } }
@@ -66,7 +67,7 @@ namespace NOMAD.MissionPlanner
 
             internal bool NativeRequestBusy
             {
-                get { lock (Gate) { return LinkBusy || _safeRequests != 0 || _terminations != 0; } }
+                get { lock (Gate) { return LinkBusy || SafetyRequest; } }
             }
             // A Safe waits only for a request that uses the link now and for a termination request.
             internal bool SafeMustWait
@@ -133,7 +134,7 @@ namespace NOMAD.MissionPlanner
                         {
                             if (!IsCurrent || current?.Invoke() == false)
                             { throw new CommandNotSentException(); }
-                            if (Connection.giveComport || (!first && _safeRequests != 0)) { throw new NativeRequestBusyException(); }
+                            if (Connection.giveComport || (!first && SafetyRequest)) { throw new NativeRequestBusyException(); }
                         }
                         return await CommandAsync(Connection, System, Component, command, p1, p2, p3, p4, true)
                             .ConfigureAwait(false);
@@ -158,7 +159,7 @@ namespace NOMAD.MissionPlanner
                         {
                             if (!IsCurrent)
                             { throw new InvalidOperationException("Aircraft changed; no parameter request was sent."); }
-                            if (Connection.giveComport || _safeRequests != 0) { throw new NativeRequestBusyException(); }
+                            if (Connection.giveComport || SafetyRequest) { throw new NativeRequestBusyException(); }
                         }
                         return await ReleaseOnFaultAsync(Connection, () => Connection.GetParamAsync(System, Component, name))
                             .ConfigureAwait(false);
@@ -183,7 +184,7 @@ namespace NOMAD.MissionPlanner
                         lock (Gate)
                         {
                             if (!IsCurrent || current?.Invoke() != true) { throw new ParameterNotSentException(false); }
-                            if (Connection.giveComport || _safeRequests != 0) { throw new ParameterNotSentException(true); }
+                            if (Connection.giveComport || SafetyRequest) { throw new ParameterNotSentException(true); }
                         }
                         // This helper clears giveComport also after a fault.
                         return await Connection.setParamAsync(System, Component, name, value, true).ConfigureAwait(false);
