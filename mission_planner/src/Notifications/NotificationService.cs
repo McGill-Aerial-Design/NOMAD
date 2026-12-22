@@ -148,7 +148,8 @@ namespace NOMAD.MissionPlanner
             IsMonitoring = false;
         }
 
-        public void AddNotification(NotificationSeverity severity, NotificationCategory category, string title, string message)
+        // Returns false when the cooldown dropped the notification.
+        public bool AddNotification(NotificationSeverity severity, NotificationCategory category, string title, string message)
         {
             var key = $"{category}_{title}";
 
@@ -164,12 +165,13 @@ namespace NOMAD.MissionPlanner
             {
                 long now = Stopwatch.GetTimestamp();
                 if (_lastNotificationTime.TryGetValue(key, out long last) &&
-                    (now - last) / (double)Stopwatch.Frequency < NOTIFICATION_COOLDOWN_SECONDS) { return; }
+                    (now - last) / (double)Stopwatch.Frequency < NOTIFICATION_COOLDOWN_SECONDS) { return false; }
                 AddRow(notification);
                 _lastNotificationTime[key] = now;
             }
 
             NotificationAdded?.Invoke(this, new NotificationEventArgs { Notification = notification });
+            return true;
         }
 
         public void MarkAllRead()

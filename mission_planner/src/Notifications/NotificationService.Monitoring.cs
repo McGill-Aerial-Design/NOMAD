@@ -69,21 +69,14 @@ namespace NOMAD.MissionPlanner
             bool noSatellites = satCount == 0 && gpsFix < 2 && _gpsSeen &&
                 Stopwatch.GetTimestamp() - _observedTicks >= GPS_START_SECONDS * Stopwatch.Frequency;
             int severity = !noSatellites ? 0 : SecondGpsHasFix(cs) ? 1 : 2;
-            // On the ground, only a change to a worse state gives an alert.
-            if (severity > (cs.armed ? 0 : _noSatellites))
-            {
-                if (severity == 1)
-                {
-                    AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS,
-                        "GPS 1 No Satellites", "GPS 1 has no satellites. GPS 2 has a fix.");
-                }
-                else
-                {
-                    AddNotification(NotificationSeverity.Critical, NotificationCategory.GPS,
-                        "GPS Critical", "Only 0 satellites visible - position unreliable");
-                }
-            }
-            _noSatellites = severity;
+            // On the ground, only a change to a worse state gives an alert. The cooldown can drop the alert, because 1 to 4
+            // satellites use the same title. Then the next check tries again.
+            bool shown = severity > (cs.armed ? 0 : _noSatellites) && (severity == 1
+                ? AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS,
+                    "GPS 1 No Satellites", "GPS 1 has no satellites. GPS 2 has a fix.")
+                : AddNotification(NotificationSeverity.Critical, NotificationCategory.GPS,
+                    "GPS Critical", "Only 0 satellites visible - position unreliable"));
+            if (shown || severity < _noSatellites) { _noSatellites = severity; }
 
             if (satCount < GPS_MIN_SATS_CRITICAL && satCount > 0)
             {

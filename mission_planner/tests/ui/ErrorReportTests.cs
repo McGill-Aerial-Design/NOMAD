@@ -691,6 +691,15 @@ internal static partial class PluginUiTests
         Check(Alerts(1, 60) == 2 && Shown("GPS 1 No Satellites") == 1, "With a good GPS 2, the alert says that the position is unreliable.");
         cooldowns.Clear(); SecondGps(6);
         Check(Alerts(1, 60) == 3, "An old fix of GPS 2 hid the critical alert.");
+        state.armed = false; state.satcount = 3;
+        cooldowns.Clear();
+        Check(Alerts(3, 60) == 4, "Three satellites gave no alert.");
+        state.satcount = 0;
+        Check(Alerts(1, 60) == 4, "The alert did not wait for its cooldown.");
+        cooldowns.Clear(); // In place of a wait of 30 s.
+        Check(Alerts(1, 60) == 5, "On the ground, 0 satellites a moment after 3 satellites gave no alert.");
+        cooldowns.Clear();
+        Check(Alerts(1, 60) == 5, "On the ground, the alert repeats after a drop from 3 satellites.");
     }
 
     // Most alerts come from a worker thread, so the toast opens in a queued call.
