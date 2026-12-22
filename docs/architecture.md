@@ -159,8 +159,9 @@ state from a heartbeat of the last 3.5 seconds. The plugin loop gives `ArmReader
 autopilot on one connection. A system is ARMED when one of its sources is armed. If an armed aircraft goes silent or
 disconnects, the header shows for 30 minutes when the aircraft was armed. A disarmed aircraft with the same id does not
 remove this warning, because it can be a different aircraft. The warning ends when the same autopilot disarms on a
-different connection. A simulated aircraft that disconnects is gone, so the header shows nothing. The header also names
-each other system that is armed.
+different connection. If an aircraft lands and disarms while it has no link, NOMAD does not know that. Then the warning
+stays after the new connection, for 30 minutes at most. A simulated aircraft that disconnects is gone, so the header shows
+nothing. The header also names each other system that is armed.
 Thin WinForms shells retain Mission Planner's screen, modal owner, foreground and lifecycle APIs.
 WPF `ElementHost` controls sit beside the native video viewport; do not nest a WinForms
 viewport inside WPF inside Mission Planner. The plugin creates no WPF `Application`
