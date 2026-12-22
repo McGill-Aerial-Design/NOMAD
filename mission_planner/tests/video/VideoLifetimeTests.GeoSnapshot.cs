@@ -486,6 +486,8 @@ internal static partial class VideoLifetimeTests
                     // A stale frame hides the markers and says why.
                     WaitUi(() => { Tick(player); return player.GeoLiveMarkers.Count == 0; }, "markers on a stale frame");
                     Check(player.GeoLiveGap == "the video frame is stale", "Stale markers: " + player.GeoLiveGap);
+                    player.BeginAirframeMarking();
+                    Check(!player.MarkingAirframe, "Airframe marking started on a stale frame");
                     peer.Position(45, 0, 200, 100);
                     PlayerVisionFrame(player, pipeline, Color.Black);
                     // A click on the live video, then a freeze before the click selects: nothing is selected.

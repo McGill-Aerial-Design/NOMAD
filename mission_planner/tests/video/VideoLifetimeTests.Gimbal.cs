@@ -133,7 +133,9 @@ internal static partial class VideoLifetimeTests
                 double inputHz = frames / clock.Elapsed.TotalSeconds;
                 string Dropped() => "Servo stream dropped fresh frames: " + (peer.ServoTargets.Length - commands) / 2.0 +
                     " position pairs from " + frames + " frames; NOMAD skipped: " + string.Join("; ", skipped);
-                peer.Until(() => peer.ServoTargets.Length - commands >= 2 * frames, Dropped);
+                // A later setpoint is a fault: NOMAD does not steer with a frame that is over 500 ms old.
+                clock.Restart();
+                peer.Until(() => peer.ServoTargets.Length - commands >= 2 * frames || clock.ElapsedMilliseconds > 500, Dropped);
                 peer.Pump(100);
                 Check(peer.ServoTargets.Length - commands == 2 * frames, Dropped());
                 Check(player.IsTracking && hz >= 25 && hz <= 34,
