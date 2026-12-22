@@ -43,7 +43,7 @@ namespace NOMAD.MissionPlanner
             Task.Factory.StartNew(() => { parent.WaitForExit(); Environment.Exit(71); },
                 TaskCreationOptions.LongRunning);
             Task.Factory.StartNew(Watch, TaskCreationOptions.LongRunning);
-            try
+            Record("Listener", () =>
             {
                 while (true)
                 {
@@ -59,8 +59,8 @@ namespace NOMAD.MissionPlanner
                     { stream.Dispose(); continue; }
                     Task.Factory.StartNew(() => Serve(stream), TaskCreationOptions.LongRunning);
                 }
-            }
-            catch { return 70; }
+            });
+            return 70;
         }
 
         private static void Watch()
@@ -82,6 +82,44 @@ namespace NOMAD.MissionPlanner
         }
 
         private static double Seconds(long ticks) => ticks / (double)Stopwatch.Frequency;
+
+        // The last line of defense for work of this process that no request waits for.
+        private static void Record(string name, Action work)
+        {
+            try { work(); }
+            catch (Exception error) { LogError(name, error); }
+        }
+
+        private static readonly object LogGate = new object();
+        private const long MaxLogBytes = 1024 * 1024;
+        private static int _lostErrors;
+
+        // Two processes cannot share the log of the parent, so this one has its own file beside it. The text has no
+        // message of the error, because that can have a camera address or a path of the operator.
+        private static void LogError(string name, Exception error)
+        {
+            string text = "";
+            for (var cause = error; cause != null; cause = cause.InnerException)
+            {
+                text += (text == "" ? "" : "caused by ") + cause.GetType().FullName + " 0x" + cause.HResult.ToString("X8") +
+                    Environment.NewLine + cause.StackTrace + Environment.NewLine;
+            }
+            string path = Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "media-worker.log");
+            lock (LogGate)
+            {
+                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + name + " failed: " + text;
+                if (_lostErrors > 0) { line = _lostErrors + " errors before this one were lost." + Environment.NewLine + line; }
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    if (File.Exists(path) && new FileInfo(path).Length > MaxLogBytes) { File.Delete(path); }
+                    File.AppendAllText(path, line);
+                    _lostErrors = 0;
+                }
+                // The worker of a second Mission Planner can write now. The next line has the number.
+                catch (Exception failure) when (failure is IOException || failure is UnauthorizedAccessException) { _lostErrors++; }
+            }
+        }
 
         private static void Serve(NamedPipeServerStream stream)
         {
@@ -150,15 +188,16 @@ namespace NOMAD.MissionPlanner
                     if (resource?.Cancellation.IsCancellationRequested == true) { break; }
                 }
             }
-            catch (IOException) { }
-            catch (Exception) { }
+            // The parent closed the pipe: the usual end.
+            catch (IOException) { return; }
+            // The parent sees the end of the pipe and tells the operator. The cause is only here.
+            catch (Exception error) { LogError("Connection", error); }
             finally
             {
                 stream.Dispose();
                 if (resource != null)
                 {
-                    try { resource.Dispose(); }
-                    catch { }
+                    Record("Cleanup", resource.Dispose);
                     Resources.TryRemove(resource.Id, out _);
                 }
             }
@@ -220,7 +259,12 @@ namespace NOMAD.MissionPlanner
             internal void Cancel()
             {
                 if (Interlocked.CompareExchange(ref Closing, Stopwatch.GetTimestamp(), 0) != 0) { return; }
-                Task.Run(() => { try { Cancellation.Cancel(); } catch { } });
+                Task.Run(() => Record("Cancel", () =>
+                {
+                    try { Cancellation.Cancel(); }
+                    // The resource is gone already, so no work is left to cancel.
+                    catch (ObjectDisposedException) { return; }
+                }));
             }
 
             private void HoldFixture()
@@ -476,6 +520,7 @@ namespace NOMAD.MissionPlanner
                 Start("dispose");
                 Cancel();
                 if (_fixture && _fixtureModel == "fixture:hang-dispose") { HoldFixture(); }
+                if (_fixture && _fixtureModel == "fixture:fail-dispose") { throw new InvalidOperationException("private path"); }
                 try { _tracker?.Dispose(); _detector?.Dispose(); _depth?.Dispose(); _airframe?.Dispose(); _pipeline?.Dispose(); }
                 finally { MediaPixels.Dispose(_pending); _pending = null; Cancellation.Dispose(); }
             }

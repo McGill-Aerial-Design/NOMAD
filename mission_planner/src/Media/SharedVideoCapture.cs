@@ -65,7 +65,9 @@ namespace NOMAD.MissionPlanner
                         }
                     }
                 }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                // All viewers left: the usual end, not a failure.
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { failure = null; }
+                // This thread has no caller. Each viewer gets the error below and shows it.
                 catch (Exception error) { failure = error; }
                 finally
                 {
