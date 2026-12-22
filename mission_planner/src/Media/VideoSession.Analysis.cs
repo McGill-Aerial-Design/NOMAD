@@ -9,6 +9,15 @@ namespace NOMAD.MissionPlanner
 {
     internal sealed partial class VideoSession
     {
+        // The boundary of the decode thread and of each lane. Work that its owner canceled is the normal end. All other
+        // errors go to the log and to "failed", which turns off only the function that failed.
+        private static void RunWork(string name, Func<bool> canceled, Action work, Action<string, Exception> failed) =>
+            Guard.Try(name, () =>
+            {
+                try { work(); }
+                catch (OperationCanceledException) when (canceled()) { Log.Info(name + " was canceled"); }
+            }, failed);
+
         private sealed class DisplayCandidate
         {
             internal readonly object Gate = new object();

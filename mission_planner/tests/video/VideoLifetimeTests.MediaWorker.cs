@@ -418,6 +418,20 @@ internal static partial class VideoLifetimeTests
                 Check(diagnostic == prerequisite.Item2,
                     "Real media worker lost a safe prerequisite or exposed a private error: " + diagnostic);
             }
+            // Only a refused region is an ArgumentException. A tracker error keeps its private text in the worker.
+            using (var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Object, false))
+            using (var image = new Bitmap(64, 48))
+            {
+                Exception Refusal(float x)
+                {
+                    try { tracker.Initialize(image, new RectangleF(x, 8, 16, 16), CancellationToken.None); return null; }
+                    catch (Exception error) { return error; }
+                }
+                var refused = Refusal(15); var broken = Refusal(16);
+                Check(refused is ArgumentException && broken is InvalidOperationException &&
+                    broken.Message == MediaWire.OperationUnavailable,
+                    "The worker did not tell a refused region from a tracker error: " + refused + " / " + broken);
+            }
             bool rejected = false;
             try { MediaWire.PixelBytes(16385, 1); } catch (InvalidDataException) { rejected = true; }
             Check(rejected, "Transport accepted an oversized frame");

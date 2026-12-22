@@ -58,6 +58,8 @@ namespace NOMAD.MissionPlanner
             "Redistributable (x64) 14.44 or later. Install the latest version from Microsoft.";
         internal const string LensAspectMismatch = "The video frame aspect ratio is not the lens calibration " +
             "aspect ratio. Select the lens for this video mode, or Pinhole.";
+        // The tracker did not accept the selected image region. All other tracker errors stop tracking.
+        internal const string SelectionRefused = "selection refused";
         internal const string OperationUnavailable = "Media operation unavailable; review the model or source.";
         // Only the two methods below write texts with this start. They name a NOMAD file, never an operator path.
         private const string VisionFile = "NOMAD vision file ";

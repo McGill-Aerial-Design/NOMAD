@@ -138,6 +138,7 @@ namespace NOMAD.MissionPlanner
                         catch (Exception error)
                         {
                             reply.Error = error is OperationCanceledException ? "canceled" :
+                                request.Operation == "initialize" && error is ArgumentException ? MediaWire.SelectionRefused :
                                 MediaWire.OperatorError(error.GetBaseException().Message);
                         }
                         finally { Interlocked.Exchange(ref resource.Active, 0); NativeProgress.Current = null; }
@@ -288,6 +289,8 @@ namespace NOMAD.MissionPlanner
                                 {
                                     _fixtureModel = request.Bounds?.X == 14 ? "fixture:hang-track" : "";
                                     if (request.Bounds?.X == 13) { HoldFixture(); }
+                                    if (request.Bounds?.X == 15) { throw new ArgumentException("No texture"); }
+                                    if (request.Bounds?.X == 16) { throw new InvalidOperationException("private tracker error"); }
                                 }
                                 if (_fixtureTracker && request.Operation == "track" && _fixtureModel == "fixture:hang-track")
                                 { HoldFixture(); }

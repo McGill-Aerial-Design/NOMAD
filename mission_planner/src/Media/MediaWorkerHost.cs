@@ -499,6 +499,7 @@ namespace NOMAD.MissionPlanner
                         token.ThrowIfCancellationRequested();
                         if (reply.Error != null)
                         { if (reply.Error == "canceled") { throw new OperationCanceledException(token); }
+                          if (reply.Error == MediaWire.SelectionRefused) { throw new ArgumentException(reply.Error); }
                           throw new InvalidOperationException(MediaWire.OperatorError(reply.Error)); }
                         return reply;
                     }

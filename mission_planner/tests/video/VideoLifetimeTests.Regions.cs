@@ -323,17 +323,21 @@ internal static partial class VideoLifetimeTests
         internal PointF? AimPoint;
         internal VisualFrameContext LastContext;
         internal bool HoldUpdates;
+        internal Exception InitializeFault, UpdateFault, DisposeFault;
         internal readonly ManualResetEventSlim Entered = new ManualResetEventSlim();
         internal readonly ManualResetEventSlim Release = new ManualResetEventSlim();
         internal Bitmap InitializedImage;
         internal Color InitialColor;
         internal int Initializations, Updates, Disposals;
         private RectangleF _bounds;
-        private readonly int _thread = Thread.CurrentThread.ManagedThreadId;
+        private int _thread = Thread.CurrentThread.ManagedThreadId;
+        // For a tracker that the test makes before its worker thread.
+        internal void Own() { _thread = Thread.CurrentThread.ManagedThreadId; }
         public void Initialize(Bitmap frame, RectangleF bounds, CancellationToken token, VisualFrameContext context = default)
         {
             Check(Thread.CurrentThread.ManagedThreadId == _thread, "Tracker initialized outside its owner worker");
             token.ThrowIfCancellationRequested();
+            if (InitializeFault != null) { throw InitializeFault; }
             Initializations++; InitializedImage = frame; InitialColor = frame.GetPixel(0, 0); _bounds = bounds;
         }
         public VisualTrackingResult Update(Bitmap frame, CancellationToken token, VisualFrameContext context = default)
@@ -342,6 +346,7 @@ internal static partial class VideoLifetimeTests
             Updates++; Entered.Set();
             if (HoldUpdates) { Wait(Release, "native visual update release"); }
             token.ThrowIfCancellationRequested();
+            if (UpdateFault != null) { throw UpdateFault; }
             LastContext = context;
             var state = Found ? State : VisualTrackingState.Lost;
             return new VisualTrackingResult(state, state.ToString(),
@@ -353,7 +358,71 @@ internal static partial class VideoLifetimeTests
         {
             Check(Thread.CurrentThread.ManagedThreadId == _thread, "Tracker disposed outside its owner worker");
             Disposals++;
+            if (DisposeFault != null) { throw DisposeFault; }
         }
+    }
+
+    // Each failure of the tracker, its release and the result handler names itself. Only a refused region asks for a
+    // different region.
+    private static void TrackerFailures()
+    {
+        var wrong = new List<string>();
+        void Session(FakeVisualTracker tracker, Action<VideoSession, Func<VideoRegionResult>> test)
+        {
+            var pipeline = new FakeVideoPipeline();
+            using (var session = new VideoSession(() => pipeline, createTracker: (token, mode) =>
+                { var next = tracker ?? new FakeVisualTracker(); tracker = null; next.Own(); return next; }))
+            {
+                session.Start("fake");
+                Check(SpinWait.SpinUntil(() => session.TrackerReady, TimeSpan.FromSeconds(5)), "Tracker warmup did not complete");
+                // Selects a region in one frame, and returns the result for the next frame.
+                VideoRegionResult Select()
+                {
+                    pipeline.Frames.Add(SolidVideoImage(Color.Red));
+                    using (var source = NextVideoFrame(session))
+                    { Check(session.RequestRegion(source, new RectangleF(20, 20, 20, 20)) != 0, "The fixture refused a selection"); }
+                    pipeline.Frames.Add(SolidVideoImage(Color.Blue));
+                    using (var next = NextVideoFrame(session)) { return next.Region; }
+                }
+                test(session, Select);
+            }
+            CheckClean(pipeline);
+        }
+        void Status(string name, FakeVisualTracker tracker, string expected) => Session(tracker, (session, select) =>
+        {
+            string status = select()?.Status;
+            if (status != expected) { wrong.Add(name + " shows: " + status); }
+        });
+        const string stopped = "Tracking stopped: tracker error (see the log)";
+        Status("A refused region", new FakeVisualTracker { InitializeFault = new ArgumentException("No texture") },
+            "Selection failed; choose a larger textured region");
+        Status("A tracker that fails at its start", new FakeVisualTracker { InitializeFault = new InvalidOperationException("GPU") }, stopped);
+        Status("A tracker that fails on a frame", new FakeVisualTracker { UpdateFault = new InvalidOperationException("GPU") }, stopped);
+        Session(new FakeVisualTracker { Found = false, DisposeFault = new System.IO.IOException("Release cause.") }, (session, select) =>
+        {
+            select();
+            SpinWait.SpinUntil(() => session.TrackerError != null, 2000);
+            if (session.TrackerError != "Tracking stopped: Release cause. Video continues.")
+            { wrong.Add("A tracker that was not released shows: " + session.TrackerError); }
+            Check(select()?.Found == true && session.TrackerError == null, "The next selection kept the old error: " + session.TrackerError);
+        });
+        var previous = NotificationService.Shared;
+        using (var service = NotificationService.Shared = new NotificationService())
+        {
+            try
+            {
+                Session(null, (session, select) =>
+                {
+                    session.ResultPublished = () => throw new InvalidOperationException("Handler cause");
+                    Check(select()?.Found == true && session.TrackerError == null, "A failed result handler stopped tracking");
+                    SpinWait.SpinUntil(() => service.Notifications.Count > 0, 2000);
+                    if (!System.Linq.Enumerable.Any(service.Notifications, item => item.Title.Contains("Video result") &&
+                        item.Message == "Handler cause")) { wrong.Add("A failed result handler gave no notification"); }
+                });
+            }
+            finally { NotificationService.Shared = previous; }
+        }
+        Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
     }
 
     private static Bitmap SolidVideoImage(Color color)

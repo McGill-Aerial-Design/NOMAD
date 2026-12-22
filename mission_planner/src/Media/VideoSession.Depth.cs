@@ -78,33 +78,30 @@ namespace NOMAD.MissionPlanner
                 lock (_owner._gate) { enabled = _owner._depthEnabled; revision = _owner._depthRevision; }
                 if (revision != _revision || _depth?.FrameSize != frame.Image.Size) { Release(); _revision = revision; }
                 if (!enabled || _revision < 0) { return; }
-                try
+                if (_depth == null)
                 {
-                    if (_depth == null)
-                    {
-                        _depth = new MediaWorkerDepth(frame.Image.Size, _token);
-                        Status(revision, "Depth: " + _depth.Identity);
-                    }
-                    var grid = _depth.Estimate(frame.Image, _owner._markAirframe, _token, out var airframe);
-                    lock (_owner._gate)
-                    {
-                        if (revision != _owner._depthRevision || generation != _owner._generation) { return; }
-                        _owner._pendingDepth = new VideoDepthSample(grid, airframe, frame.Image.Size, generation,
-                            frame.ReceivedTicks, frame.Motion);
-                    }
-                    _owner.ResultPublished?.Invoke();
+                    _depth = new MediaWorkerDepth(frame.Image.Size, _token);
+                    Status(revision, "Depth: " + _depth.Identity);
                 }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception error)
+                var grid = _depth.Estimate(frame.Image, _owner._markAirframe, _token, out var airframe);
+                lock (_owner._gate)
                 {
-                    Release();
-                    lock (_owner._gate)
-                    {
-                        if (revision != _owner._depthRevision) { return; }
-                        _owner._depthEnabled = false;
-                        _owner._depthStatus = "Depth off: " + MediaWire.OperatorError(error.GetBaseException().Message);
-                    }
-                    Log.Error("Depth failed: " + error.GetType().Name);
+                    if (revision != _owner._depthRevision || generation != _owner._generation) { return; }
+                    _owner._pendingDepth = new VideoDepthSample(grid, airframe, frame.Image.Size, generation,
+                        frame.ReceivedTicks, frame.Motion);
+                }
+                _owner.NotifyResult();
+            }
+
+            // Turns depth off, unless the operator changed it after the frame that failed.
+            internal void Fail(Exception error)
+            {
+                Release();
+                lock (_owner._gate)
+                {
+                    if (_revision != _owner._depthRevision) { return; }
+                    _owner._depthEnabled = false;
+                    _owner._depthStatus = "Depth off: " + MediaWire.OperatorError(error.GetBaseException().Message);
                 }
             }
 
@@ -114,8 +111,8 @@ namespace NOMAD.MissionPlanner
             private void Release()
             {
                 var depth = _depth; _depth = null;
-                try { depth?.Dispose(); }
-                catch (Exception error) { Log.Error("Depth release failed: " + error.GetType().Name); }
+                // A failed release stops the media worker, and OnMediaWorkerFailed tells the operator.
+                Guard.Try("Depth release", () => depth?.Dispose(), Guard.LogOnly);
             }
 
             public void Dispose() { Release(); }
