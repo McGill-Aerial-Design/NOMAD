@@ -6,11 +6,12 @@ using System.IO.Ports;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace NOMAD.MissionPlanner
 {
-    // Owned by the router worker. Reconnect never waits for a TCP connection.
+    // Owned by the router worker. Reconnect never waits for a TCP connection or a serial port.
     internal sealed class PhysicalLink : IDisposable
     {
         internal readonly LinkConfig Config;
@@ -29,6 +30,9 @@ namespace NOMAD.MissionPlanner
         private Task<IPAddress[]> _resolving;
         private readonly System.Collections.Generic.HashSet<int> _localPorts;
         private SerialPort _serial;
+        private Task _portOpening;
+        // A field, so that a test can have a slow port.
+        internal Action<SerialPort> OpenPort = port => port.Open();
         private IPEndPoint _remote;
         private IPEndPoint _parserPeer;
         private readonly byte[] _buffer = new byte[8192];
@@ -72,8 +76,10 @@ namespace NOMAD.MissionPlanner
             else
             {
                 _serial = new SerialPort(Config.Device, Config.BaudRate) { ReadTimeout = 20, WriteTimeout = 100 };
-                _serial.Open();
-                Stats.IsOpen = true;
+                // A driver can take many seconds, and the user interface reads the status with the router lock.
+                var port = _serial;
+                _portOpening = Task.Factory.StartNew(() => OpenPort(port), CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
             }
         }
 
@@ -117,6 +123,16 @@ namespace NOMAD.MissionPlanner
                 _connecting.GetAwaiter().GetResult();
                 _connecting = null;
                 _tcp.SendTimeout = 100;
+                Stats.IsOpen = true;
+            }
+            if (_portOpening != null)
+            {
+                if (!_portOpening.IsCompleted)
+                {
+                    return;
+                }
+                _portOpening.GetAwaiter().GetResult();
+                _portOpening = null;
                 Stats.IsOpen = true;
             }
             for (int i = 0; i < 64 && Stats.IsOpen; i++)
@@ -224,10 +240,18 @@ namespace NOMAD.MissionPlanner
         internal bool CanAnnounce => Stats.IsOpen && LastPacket == RouterClock.Unset &&
             (Config.Transport != "UDP" || _remote != null);
 
-        internal bool Opening => _connecting != null || _resolving != null;
+        internal bool Opening => _connecting != null || _resolving != null || _portOpening != null;
         public void Dispose()
         {
-            _udp?.Close(); _tcp?.Close(); _serial?.Dispose();
+            _udp?.Close(); _tcp?.Close();
+            if (_portOpening?.IsCompleted == false)
+            {
+                // The port closes when its open ends.
+                var port = _serial;
+                _portOpening.ContinueWith(opened => { _ = opened.Exception; port.Dispose(); }, TaskScheduler.Default);
+            }
+            else { _serial?.Dispose(); }
+            _portOpening = null;
             _udp = null; _tcp = null; _serial = null; _connecting = null; _resolving = null; _remote = null;
             Stats.IsOpen = false; Stats.IsConnected = false; Stats.Health = LinkHealth.Disconnected;
             Stats.LastRemote = null; Stats.LastPacketTime = DateTime.MinValue;

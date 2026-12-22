@@ -204,7 +204,7 @@ namespace NOMAD.MissionPlanner
         {
             OutputController.RefreshConnection();
             _termination?.UpdateBinding();
-            var flights = _flights;
+            var flights = CurrentFlights();
             flights?.Update(FlightSample.Read(MainV2.Comports.ToArray(), MainV2.comPort, flights.Recorded), _config);
             return true;
         }
@@ -223,7 +223,7 @@ namespace NOMAD.MissionPlanner
             AudioAlerts.Shutdown();
             if (Host?.MainForm != null) { Host.MainForm.FormClosed -= OnHostClosed; }
             StopCustomControls();
-            _flights?.Dispose(); _flights = null;
+            CurrentFlights()?.Dispose(); _flights = null;
             NOMADMainScreen.SetSimulationFactory(null);
             _simulationSession?.Dispose(); _simulationSession = null;
             ShutdownVideo(true);
