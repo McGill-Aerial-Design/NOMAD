@@ -33,7 +33,7 @@ namespace NOMAD.MissionPlanner
         public bool Enabled;
         public bool IsOpen;         // socket bound / serial open
         public bool IsConnected;    // received traffic in the last few seconds
-        public bool IsHeard;        // connected, and a heartbeat is not too old; a radio alone sends other traffic
+        public bool IsHeard;        // connected, and the last heartbeat of an autopilot is not too old
         public LinkHealth Health = LinkHealth.Disconnected;
 
         public double LatencyMs;          // smoothed heartbeat-interval deviation, not RF round-trip latency

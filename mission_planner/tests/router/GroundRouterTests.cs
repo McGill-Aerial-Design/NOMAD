@@ -77,6 +77,7 @@ internal static partial class GroundRouterTests
         Run("parser: signed v2 frame", ParserSignedV2);
         Run("parser: frame split across chunk boundary", ParserChunkBoundary);
         Run("health: classification thresholds", HealthClassification);
+        Run("health: only an autopilot heartbeat is the aircraft", AircraftHeartbeats);
 
         await RunAsync("router: single-link forwarding, no loss / no dup", SingleLinkNoLossNoDup);
         await RunAsync("router: mirrored traffic deduped to exactly one copy", DedupMirrored);

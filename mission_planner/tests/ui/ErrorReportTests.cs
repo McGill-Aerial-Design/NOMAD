@@ -81,6 +81,7 @@ internal static partial class PluginUiTests
         Case("link toasts", LinkToasts);
         Case("deaf radio", DeafRadio);
         Case("reopened link", ReopenedLink);
+        Case("heartbeats of other senders", OtherSenders);
         Case("ended failure", EndedFailure);
         Case("camera off", CameraOff);
         Case("failed link window", FailedLinkWindow);
@@ -965,11 +966,32 @@ internal static partial class PluginUiTests
         internal object Gate => HiddenField(Router, "_gate");
 
         internal void Heartbeat(params string[] ids)
-        { foreach (string id in ids) { Send(id, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t()); } }
-
-        internal void Send(string id, MAVLink.MAVLINK_MSG_ID type, object message)
         {
-            byte[] packet = _parse.GenerateMAVLinkPacket20(type, message);
+            foreach (string id in ids)
+            { Heartbeat(id, 1, 1, MAVLink.MAV_TYPE.QUADROTOR, MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA); }
+        }
+
+        internal void Heartbeat(string id, byte system, byte component, MAVLink.MAV_TYPE type, MAVLink.MAV_AUTOPILOT autopilot) =>
+            Send(id, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
+            { type = (byte)type, autopilot = (byte)autopilot, mavlink_version = 3 }, system, component);
+
+        // In place of a wait of 8 s without a heartbeat.
+        internal void AgeHeartbeats(string id)
+        {
+            var link = Link(id);
+            lock (Gate)
+            {
+                foreach (string name in new[] { "LastHeartbeat", "LastAircraftHeartbeat" })
+                {
+                    var time = link.GetType().GetField(name, Hidden);
+                    time?.SetValue(link, (double)time.GetValue(link) - 9);
+                }
+            }
+        }
+
+        internal void Send(string id, MAVLink.MAVLINK_MSG_ID type, object message, byte system = 255, byte component = 190)
+        {
+            byte[] packet = _parse.GenerateMAVLinkPacket20(type, message, false, system, component);
             _senders[id].Send(packet, packet.Length, "127.0.0.1", Config.RouterLinks.Single(link => link.Id == id).Port);
         }
 
@@ -999,12 +1021,7 @@ internal static partial class PluginUiTests
         Pump(() => { router.Heartbeat("radio", "lte"); return false; }, 1000);
         Pump(() => { Status(); router.Heartbeat("lte"); return false; }, 300); // The last heartbeat of the radio arrives.
         Check(router.Router.ActiveLink == "radio", "The fixture does not use the radio: " + router.Router.ActiveLink);
-        var radio = router.Link("radio");
-        lock (router.Gate)
-        {
-            var heartbeat = radio.GetType().GetField("LastHeartbeat", Hidden);
-            heartbeat.SetValue(radio, (double)heartbeat.GetValue(radio) - 9); // In place of a wait of 8 s.
-        }
+        router.AgeHeartbeats("radio");
         Pump(() =>
         {
             Status(); router.Heartbeat("lte");
@@ -1014,6 +1031,39 @@ internal static partial class PluginUiTests
             "A radio that lost the aircraft shows: " + LinkRow(service));
         CallHidden(router.Plugin, "ApplyRouterClientSettings", true);
         Check(service.Notifications.Count == 0, "The notice of the old router stayed after a restart.");
+    }
+
+    // LTE brings only the heartbeats of a sender that is not the aircraft. The router selects LTE, but the aircraft is lost.
+    private static void OtherSenders(NotificationService service, string log)
+    {
+        void Sender(string name, byte system, byte component, MAVLink.MAV_TYPE type)
+        {
+            using var router = new RouterFixture();
+            void Other()
+            {
+                router.Send("radio", MAVLink.MAVLINK_MSG_ID.RADIO_STATUS, new MAVLink.mavlink_radio_status_t { rssi = 100 });
+                router.Heartbeat("lte", system, component, type, MAVLink.MAV_AUTOPILOT.INVALID);
+            }
+            Pump(() => { router.Heartbeat("radio"); Other(); return false; }, 1000);
+            Pump(() => { Other(); return false; }, 300); // The last heartbeat of the radio arrives.
+            Check(LinkRow(service).StartsWith("Info Link connected: radio"), "The fixture does not use the radio: " + LinkRow(service));
+            router.AgeHeartbeats("radio");
+            var rows = new HashSet<string>();
+            Pump(() =>
+            {
+                Other(); rows.Add(LinkRow(service));
+                return router.Router.ActiveLink == "lte" && LinkRow(service).Contains("lte");
+            }, 12000);
+            Check(LinkRow(service) == "Warning Aircraft not heard on lte. No other link has the aircraft.",
+                "With only a " + name + " on lte, the row shows: " + LinkRow(service));
+            Check(!rows.Any(row => row.Contains("lte has the aircraft")), "A " + name + " counts as the aircraft: " + string.Join(" | ", rows));
+            Pump(() => { router.Heartbeat("lte"); return LinkRow(service).Contains("Active link: lte"); }, 3000);
+            Check(LinkRow(service) == "Warning radio lost the aircraft. Active link: lte",
+                "The aircraft came on lte, but the row shows: " + LinkRow(service));
+        }
+        Sender("ground station", 255, 190, MAVLink.MAV_TYPE.GCS);
+        Sender("companion computer", 1, 191, MAVLink.MAV_TYPE.ONBOARD_CONTROLLER);
+        Sender("gimbal", 1, 154, MAVLink.MAV_TYPE.GIMBAL);
     }
 
     // After a loss, the port opens again and Mission Planner announces itself, but no aircraft answers.
