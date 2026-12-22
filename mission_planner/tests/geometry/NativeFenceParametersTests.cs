@@ -449,6 +449,9 @@ internal static partial class NativeFenceParametersTests
 
         internal Peer(bool plane = false)
         {
+            // A request of the previous aircraft runs until its time limit, also after its connection closes.
+            Check(SpinWait.SpinUntil(() => !(bool)Output.GetField("_payloadBusy", Static).GetValue(null), 35000),
+                "A request of the previous aircraft did not end");
             AircraftType = plane ? MAVLink.MAV_TYPE.FIXED_WING : MAVLink.MAV_TYPE.QUADROTOR;
             _listener.Start();
             _serial.client = new TcpClient("127.0.0.1", ((IPEndPoint)_listener.LocalEndpoint).Port);
