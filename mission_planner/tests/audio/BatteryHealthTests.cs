@@ -12,10 +12,27 @@ namespace MissionPlanner
     public sealed class MAVState
     {
         public State cs = new State();
-        public Dictionary<string, Parameter> param = new Dictionary<string, Parameter>();
+        public Parameters param = new Parameters();
     }
-    public sealed class State { public bool armed; public double battery_voltage = 11.5, battery_usedmah = 100; }
-    public sealed class Parameter { public object Value { get; set; } }
+    public sealed class State
+    {
+        public bool armed;
+        public double battery_voltage = 11.5, battery_usedmah = 100, battery_voltage2 = 22.5, battery_usedmah2 = 300;
+    }
+    public sealed class Parameter { public double Value { get; set; } }
+    // As the Mission Planner list: a missing name gives null, and a busy list throws.
+    public sealed class Parameters
+    {
+        private readonly Dictionary<string, Parameter> _items = new Dictionary<string, Parameter>();
+        public bool Busy;
+        public Parameter this[string name]
+        {
+            get => Busy ? throw new ApplicationException("The parameter list is busy") :
+                _items.TryGetValue(name, out var item) ? item : null;
+            set => _items[name] = value;
+        }
+        public void Remove(string name) => _items.Remove(name);
+    }
 }
 
 internal static class BatteryHealthTests
@@ -53,12 +70,12 @@ internal static class BatteryHealthTests
         second.param.Remove("BATT_LOW_VOLT");
         Require(BatteryHealth.GetBattParam(second, 1, "LOW_VOLT") == 0,
             "Missing battery parameter retained a previous value.");
-        foreach (object invalid in new object[]
-            { "invalid", double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        foreach (double invalid in new[]
+            { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
         {
             second.param["BATT_LOW_VOLT"] = new MissionPlanner.Parameter { Value = invalid };
             Require(BatteryHealth.GetBattParam(second, 1, "LOW_VOLT") == 0,
-                "Malformed or nonfinite battery parameter was presented as a threshold.");
+                "Nonfinite battery parameter was presented as a threshold.");
         }
         foreach (double invalidVoltage in new[] { 0.0, -1.0, double.NaN, double.PositiveInfinity })
         {
@@ -82,8 +99,15 @@ internal static class BatteryHealthTests
             Require(!status.HasRemainingCapacity && !status.ThresholdsFromVehicle && status.Severity == 0,
                 "Unknown consumed capacity produced a remaining-capacity reading or warning.");
         }
-        Require(double.IsNaN(BatteryHealth.GetCsDouble(new object(), "battery_usedmah")),
-            "A missing capacity field was reported as zero consumption.");
+        unconfigured.param["BATT2_MONITOR"] = new MissionPlanner.Parameter { Value = 1 };
+        var other = BatteryHealth.Read(unconfigured, 2);
+        Require(other.Voltage == 22.5 && other.UsedMah == 300, "Battery 2 does not show its own voltage and used capacity.");
+        unconfigured.param.Busy = true;
+        string reported = "nothing";
+        try { BatteryHealth.Read(unconfigured, 1); }
+        catch (ApplicationException error) { reported = error.Message; }
+        Require(reported.Contains("busy"), "A failed parameter read was presented as an aircraft without a battery.");
+        unconfigured.param.Busy = false;
         unconfigured.cs.battery_usedmah = 800;
         var lowCapacity = BatteryHealth.Read(unconfigured, 1);
         Require(lowCapacity.HasRemainingCapacity && lowCapacity.ThresholdsFromVehicle &&

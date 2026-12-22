@@ -21,6 +21,8 @@ namespace NOMAD.MissionPlanner
         internal long Seen, Lost, PreviousBytes;
         internal double HealthySince = RouterClock.Unset, LastAttempt = RouterClock.Unset;
         internal double LastPacket = RouterClock.Unset, LastHeartbeat = RouterClock.Unset;
+        // Only for IsHeard. Health and routing use LastHeartbeat.
+        internal double LastAircraftHeartbeat = RouterClock.Unset;
         private UdpClient _udp;
         private TcpClient _tcp;
         private Task _connecting;
@@ -231,7 +233,7 @@ namespace NOMAD.MissionPlanner
             Stats.LastRemote = null; Stats.LastPacketTime = DateTime.MinValue;
             _parserPeer = null;
             Stats.LastHeartbeatTime = DateTime.MinValue; HealthySince = RouterClock.Unset;
-            LastPacket = LastHeartbeat = RouterClock.Unset;
+            LastPacket = LastHeartbeat = LastAircraftHeartbeat = RouterClock.Unset;
         }
     }
 }

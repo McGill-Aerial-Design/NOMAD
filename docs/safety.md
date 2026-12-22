@@ -83,7 +83,10 @@ rearming. Receipt time is not exposure time; upstream frozen pixels can look fre
 
 Fly follow sends GUIDED velocity setpoints only to an armed ArduCopter that the operator put in GUIDED.
 It also needs active verified gimbal tracking and a fresh, projected target.
-Mode change and disarm (at the next heartbeat) and connection change end it with no further message.
+Mode change and disarm (at the next heartbeat) end it with no further message.
+Exit of Mission Planner, Settings Save and selection of another aircraft end it with one zero-velocity hold to the
+aircraft that NOMAD commanded, while its link is open. After a disconnect no hold is possible.
+Settings does not open while fly follow or fly to here is active.
 Any retire or disarm of gimbal tracking, or a new selection, ends it with one zero-velocity hold.
 Loss of the target sends one zero-velocity hold; 3 s without a target ends it.
 ArduPilot's guided timeout stops the aircraft if setpoints stop. Speed is limited to 5 m/s.

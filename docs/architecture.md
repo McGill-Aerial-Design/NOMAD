@@ -33,6 +33,7 @@ unless shown otherwise.
 | Plugin lifecycle | `Plugin/NOMADPlugin.cs` and partials: Init, Loaded, Loop, Exit, menus and shared owners |
 | Aircraft configuration | `Config/NOMADProfiles.cs`, `NOMADConfig`, `NOMADStorage`: validated drafts, selected profile, atomic persistence and host data paths |
 | Native dispatch | `Control/OutputController.cs` and `.Payload.cs`: connection identity, generations, write eligibility and native host helpers |
+| Flight commands | `Control/FlightCommand.cs`: the one active fly follow or fly to here, its setpoints and its stop hold; `TargetFollow` and `PlannedGoToController` compute the velocities |
 | Custom controls | `GimbalController`, `PayloadController`, `TerminationController`; `Input/` owns HID sampling and bindings |
 | Controls | `Control/ControlMapping*`: team mapping, comparison, confirmed correction and readback; `TransmitterTest` and `Input/GroundInputTest`: preflight test |
 | Fence setup | `Geofence/`: polygon validation, native editor drafts and `FenceParameters` read/write/readback |
@@ -96,7 +97,7 @@ the gate; then move the core set into a .NET Standard 2.0 library that the plugi
 
 ## Read aircraft telemetry
 
-For display-only state, follow `NOMADDashboardView.UpdateFlightCards`:
+For display-only state, follow the cards of `NOMADDashboardView`:
 
 ```csharp
 var mav = MainV2.comPort?.MAV;
@@ -173,6 +174,12 @@ Use `Guard.NotifyClick` for a click: the same cause shows again after 1 s. Use `
 same cause shows again after 30 s. If a failure stops, the log and the notifications do not show the number of its last
 hidden repeats. One failed action has one toast and one row, with the newest text. The notification list
 shows alerts before failed actions. The cooldown of the flight alerts is separate.
+Each flight check of `NotificationService` and each card of the Dashboard has its own `Guard`, so one failure does not stop
+the others. Code that shows a notification uses `Guard.LogOnly`.
+`LinkNotices` tells the operator if a link loses the aircraft. After each router tick, it uses the last
+autopilot heartbeat of each link. A heartbeat of a ground station, a companion computer or a gimbal is not proof of an
+aircraft, and the link that the router selects is not proof. Each new loss opens the toast. The row of a link has the rank
+of a flight alert.
 A cancellation that arrives at `Guard` is a failure, because a timeout can arrive as a cancellation. If the owner cancels
 its own work, the owner catches the cancellation with a `when` on its own token.
 Unsubscribe events and dispose timers, frames,
@@ -199,6 +206,8 @@ frame results remain matched to their source frame.
 Each source has one native receiver across its camera, UDP or RTSP viewers.
 Native custom output helpers execute off UI, outside the short controller state lock,
 with one shared reservation held until actual native completion.
+Lock order: the output lock comes before the tracking lock of a player, so code in the tracking lock, and the end of a
+flight command, never takes the output lock.
 
 Stop invalidates presentation and steering immediately. `VideoSession.Completion`
 observes asynchronous native cleanup; no UI caller joins a worker. The owned media

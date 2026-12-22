@@ -67,6 +67,26 @@ internal static partial class PluginUiTests
         Case("log outage", LogOutage);
         Case("two log outages", TwoLogOutages);
         Case("console failure", ConsoleFailure);
+        Case("failed flight check", FailedFlightCheck);
+        Case("no satellites", NoSatellites);
+        Case("failed toast", FailedToast);
+        Case("failed card", FailedCard);
+        Case("failed link status", FailedLinkStatus);
+        Case("busy clipboard", BusyClipboard);
+        Case("router port in use", RouterPortInUse);
+        Case("HUD video failure", HudVideoFailure);
+        Case("no HUD video input", NoHudVideoInput);
+        Case("video selection failure", VideoSelectionFailure);
+        Case("link sequences", LinkSequences);
+        Case("link toasts", LinkToasts);
+        Case("link rows", LinkRows);
+        Case("stop during a link status", StopDuringStatus);
+        Case("deaf radio", DeafRadio);
+        Case("reopened link", ReopenedLink);
+        Case("heartbeats of other senders", OtherSenders);
+        Case("ended failure", EndedFailure);
+        Case("camera off", CameraOff);
+        Case("failed link window", FailedLinkWindow);
         Check(failures.Count == 0, "Error reports: " + string.Join(Environment.NewLine, failures));
     }
 
@@ -603,6 +623,594 @@ internal static partial class PluginUiTests
         int intact = Enumerable.Range(0, Lines).Sum(i => (lines.Contains("first " + i + " end") ? 1 : 0) +
             (lines.Contains("second " + i + " end") ? 1 : 0));
         Check(first.Result && second.Result && intact == 2 * Lines, "Two writers kept " + intact + " of " + 2 * Lines + " lines.");
+    }
+
+    private static void SetHidden(object owner, string name, object value) =>
+        owner.GetType().GetField(name, Hidden).SetValue(owner, value);
+
+    private static object CallHidden(object owner, string name, params object[] values) =>
+        owner.GetType().GetMethod(name, Hidden).Invoke(owner, values);
+
+    // Each read of this router fails, because it has no lock and no links.
+    private static void BreakRouter(MAVLinkConnectionManager manager) => SetHidden(manager, "_router",
+        System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(GroundLinkRouter)));
+
+    private static bool Shows(NotificationService service, string title, string message = "") =>
+        service.Notifications.Any(item => item.Title.StartsWith(title) && item.Message.Contains(message));
+
+    // A GPS check that fails must not hide a critical battery in the same second.
+    private static void FailedFlightCheck(NotificationService service, string log)
+    {
+        var previous = global::MissionPlanner.MainV2.comPort;
+        bool sound = AudioAlerts.Enabled, speech = AudioAlerts.SpeechEnabled;
+        AudioAlerts.Enabled = AudioAlerts.SpeechEnabled = false;
+        var port = new global::MissionPlanner.MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1, logreadmode = true };
+        global::MissionPlanner.MainV2.comPort = port;
+        try
+        {
+            port.MAV.cs.satcount = 3;
+            port.MAV.cs.battery_voltage = 10;
+            foreach (var (name, value) in new[] { ("BATT_MONITOR", 4.0), ("BATT_CRT_VOLT", 20.4) })
+            { port.MAV.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
+            Check(port.MAV.cs.connected, "The fixture has no connected aircraft.");
+            service.NotificationAdded += (sender, args) =>
+            { if (args.Notification.Category == NotificationCategory.GPS) { throw new IOException("GPS cause"); } };
+            CallHidden(service, "MonitorTimer_Elapsed", null, null);
+            Check(Shows(service, "BATT1 Critical", "LAND NOW"), "A failed GPS check stopped the battery check.");
+            Check(Shows(service, "GPS monitoring failed", "GPS cause"), "A failed GPS check gave no notification.");
+        }
+        finally
+        {
+            global::MissionPlanner.MainV2.comPort = previous;
+            AudioAlerts.Enabled = sound; AudioAlerts.SpeechEnabled = speech;
+        }
+    }
+
+    private static void NoSatellites(NotificationService service, string log)
+    {
+        var aircraft = new global::MissionPlanner.MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1 }.MAV;
+        var state = aircraft.cs;
+        var cooldowns = (System.Collections.IDictionary)HiddenField(service, "_lastNotificationTime");
+        int Shown(string title) => service.Notifications.Count(item => item.Title == title);
+        int Alerts(int fix, int secondsAfterConnection)
+        {
+            SetHidden(service, "_observedTicks", Stopwatch.GetTimestamp() - secondsAfterConnection * Stopwatch.Frequency);
+            state.gpsstatus = fix;
+            CallHidden(service, "CheckGPSHealth", state);
+            return Shown("GPS Critical");
+        }
+        Check(Alerts(0, 60) == 0, "An aircraft without a GPS gave a satellite alert.");
+        Check(Alerts(1, 28) == 0, "A GPS that starts gave a satellite alert.");
+        Check(Alerts(3, 60) == 0, "A GPS with a fix and no satellite count gave an alert.");
+        Check(Alerts(0, 60) == 1, "A GPS that stopped gave no alert.");
+        cooldowns.Clear();
+        Check(Alerts(1, 60) == 1, "On the ground, a GPS that stays without satellites repeats its alert.");
+        state.armed = true;
+        Check(Alerts(1, 60) == 2 && Alerts(1, 60) == 2, "In flight, the alert must repeat after its cooldown and not before.");
+        void SecondGps(int age) => aircraft.addPacket(new MAVLink.MAVLinkMessage(new MAVLink.MavlinkParse().GenerateMAVLinkPacket20(
+            MAVLink.MAVLINK_MSG_ID.GPS2_RAW, new MAVLink.mavlink_gps2_raw_t { fix_type = 3 }, false, 1, 1), DateTime.UtcNow.AddSeconds(-age)));
+        cooldowns.Clear(); SecondGps(0);
+        Check(Alerts(1, 60) == 2 && Shown("GPS 1 No Satellites") == 1, "With a good GPS 2, the alert says that the position is unreliable.");
+        cooldowns.Clear(); SecondGps(6);
+        Check(Alerts(1, 60) == 3, "An old fix of GPS 2 hid the critical alert.");
+        state.armed = false; state.satcount = 3;
+        cooldowns.Clear();
+        Check(Alerts(3, 60) == 4, "Three satellites gave no alert.");
+        state.satcount = 0;
+        Check(Alerts(1, 60) == 4, "The alert did not wait for its cooldown.");
+        cooldowns.Clear(); // In place of a wait of 30 s.
+        Check(Alerts(1, 60) == 5, "On the ground, 0 satellites a moment after 3 satellites gave no alert.");
+        cooldowns.Clear();
+        Check(Alerts(1, 60) == 5, "On the ground, the alert repeats after a drop from 3 satellites.");
+    }
+
+    // Most alerts come from a worker thread, so the toast opens in a queued call.
+    private static void FailedToast(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        NotificationToast.Attach(service, owner);
+        try
+        {
+            open.Add(null); // The next toast of a failed work reads each open toast.
+            Check(Task.Run(() => service.ShowFailure("Fixture", "Fixture failed", "Cause")).Wait(2000), "The toast blocked its caller.");
+            Application.DoEvents();
+            Check(ReadLog(log).Contains("Show notice failed"), "The log does not have the failed toast.");
+            Check(service.Notifications.Count == 1, "A failed toast gave a notification about itself.");
+        }
+        finally { open.Clear(); NotificationToast.Detach(); }
+    }
+
+    private static void FailedCard(NotificationService service, string log)
+    {
+        using var manager = new MAVLinkConnectionManager();
+        using var view = new NOMADDashboardView(new NOMADConfig(), manager, CancellationToken.None);
+        var links = (System.Windows.Controls.TextBlock)HiddenField(view, "_lblLinks");
+        var gimbal = (System.Windows.Controls.TextBlock)HiddenField(view, "_lblGimbalCommand");
+        CallHidden(view, "UpdateDataCore");
+        Check(links.Text.Contains("stopped"), "The fixture has no router status: " + links.Text);
+        BreakRouter(manager);
+        try
+        {
+            gimbal.Text = "Old command";
+            CallHidden(view, "UpdateDataCore");
+            Check(links.Text == "Unavailable", "A card that cannot update still shows: " + links.Text);
+            Check(gimbal.Text != "Old command", "A failed card stopped the next card.");
+            SetHidden(manager, "_router", null);
+            CallHidden(view, "UpdateDataCore");
+            Check(links.Text.Contains("stopped"), "The card did not come back: " + links.Text);
+        }
+        finally { SetHidden(manager, "_router", null); }
+    }
+
+    private static void FailedLinkStatus(NotificationService service, string log)
+    {
+        using var manager = new MAVLinkConnectionManager();
+        using var panel = new LinkHealthPanel(manager, new NOMADConfig());
+        BreakRouter(manager);
+        try
+        {
+            CallHidden(panel, "RefreshAll");
+            string status = ((System.Windows.Controls.TextBlock)HiddenField(panel, "_status")).Text;
+            Check(status.StartsWith("Link status is not updated: "), "A link panel that cannot update still shows: " + status);
+        }
+        finally { SetHidden(manager, "_router", null); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool OpenClipboard(IntPtr window);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool CloseClipboard();
+
+    // The copy fails, so this test does not change the clipboard of the user.
+    private static void BusyClipboard(NotificationService service, string log)
+    {
+        using var manager = new MAVLinkConnectionManager();
+        using var panel = new LinkHealthPanel(manager, new NOMADConfig());
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holder = new Thread(() =>
+        {
+            using var window = new Control();
+            var handle = window.Handle;
+            if (!SpinWait.SpinUntil(() => OpenClipboard(handle), 5000)) { return; }
+            held.Set(); release.Wait(20000); CloseClipboard();
+        }) { IsBackground = true };
+        holder.SetApartmentState(ApartmentState.STA);
+        holder.Start();
+        try
+        {
+            Check(held.Wait(6000), "The fixture could not hold the clipboard.");
+            var page = panel.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child;
+            WpfTree(page).OfType<System.Windows.Controls.Button>().Single(button => (button.Content as string) == "Copy")
+                .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check(Shows(service, "Copy failed"), "A failed copy gave no notification.");
+            Check(((System.Windows.Controls.TextBlock)HiddenField(panel, "_copied")).Text == "", "A failed copy shows 'copied'.");
+        }
+        finally { release.Set(); holder.Join(2000); }
+    }
+
+    // The three ways to start the router: the plugin start, the first save, and a save with an old router.
+    private static void RouterPortInUse(NotificationService service, string log)
+    {
+        using var busy = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        var plugin = new NOMADPlugin();
+        var config = new NOMADConfig { RouterClientEnabled = true,
+            RouterLocalPort = ((System.Net.IPEndPoint)busy.Client.LocalEndPoint).Port };
+        config.RouterLinks.Add(new LinkConfig { Id = "radio", Transport = "COM", Device = "COM-none" });
+        SetHidden(plugin, "_config", config);
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => { if (args.Notification.Title.StartsWith("Link router failed")) { shown++; } };
+        var hidden = new List<string>();
+        void Expect(string step)
+        {
+            if (shown != 1) { hidden.Add(step); }
+            shown = 0; AgeReports(HiddenField(service, "_failures"), 31);
+        }
+        try
+        {
+            CallHidden(plugin, "InitializeConnectionManager"); Expect("the plugin start");
+            SetHidden(plugin, "_connectionManager", null);
+            CallHidden(plugin, "ApplyRouterClientSettings", true); Expect("the first save");
+            CallHidden(plugin, "ApplyRouterClientSettings", true); Expect("the next save");
+            Check(hidden.Count == 0, "A used port did not give one notification for: " + string.Join(", ", hidden));
+            string text = ReadLog(log);
+            Check(!text.Contains("router started") && !text.Contains("router restarted"), "The log says that the router runs.");
+        }
+        finally { plugin.ConnectionManager?.Dispose(); NOMADMainScreen.SetStaticConfig(null); }
+    }
+
+    private static void NoHudVideoInput(NotificationService service, string log)
+    {
+        using var session = new CancellationTokenSource();
+        var plugin = new NOMADPlugin();
+        SetHidden(plugin, "_videoShutdown", session);
+        SetHidden(plugin, "_config", new NOMADConfig());
+        plugin.StartHudVideo();
+        Check(service.Notifications.Count == 0, "The automatic start without a video input gave a notification.");
+        plugin.ToggleHudVideo();
+        Check(Shows(service, "HUD video did not start", "Settings"), "A click without a video input gave no notification.");
+    }
+
+    private static void HudVideoFailure(NotificationService service, string log)
+    {
+        using var session = new CancellationTokenSource();
+        var plugin = new NOMADPlugin();
+        SetHidden(plugin, "_videoShutdown", session);
+        SetHidden(plugin, "_config", new NOMADConfig { SelectedVideoInputName = "Bad",
+            VideoInputs = new List<VideoInputProfile> { new VideoInputProfile { Name = "Bad", Url = "not an address" } } });
+        plugin.ToggleHudVideo();
+        Check(Shows(service, "HUD video failed"), "A video input with a bad address gave no notification.");
+    }
+
+    private static void VideoSelectionFailure(NotificationService service, string log)
+    {
+        using var session = new CancellationTokenSource();
+        using var hud = new PictureBox();
+        var profiles = new NOMADProfiles(new NOMADConfig { SelectedVideoInputName = "Front", VideoInputs =
+            new List<VideoInputProfile> { new VideoInputProfile { Name = "Front", Url = "rtsp://front.invalid/live" },
+                new VideoInputProfile { Name = "Down", Url = "rtsp://down.invalid/live" } } });
+        var config = profiles.Selected.Config;
+        var plugin = new NOMADPlugin();
+        SetHidden(profiles, "_path", log + ".profiles.json");
+        SetHidden(plugin, "_videoShutdown", session);
+        SetHidden(plugin, "_profiles", profiles);
+        SetHidden(plugin, "_config", config);
+        int reads = 0;
+        using var video = new HudVideoPlayer(hud, frame => { },
+            () => reads++ == 0 ? throw new InvalidOperationException("HUD cause") : (System.Drawing.Image)null, () => null);
+        SetHidden(plugin, "_hudVideo", video);
+        try
+        {
+            Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Down"), "The saved selection was refused.");
+            Check(Shows(service, "HUD video failed", "HUD cause"), "A HUD that keeps the old camera gave no notification.");
+            Check(HiddenField(plugin, "_hudVideo") == null, "The HUD video of the old camera did not stop.");
+            SetHidden(profiles, "_path", Path.Combine(log, "profiles.json")); // The log is a file, not a folder.
+            Check(!(bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Front") && config.SelectedVideoInputName == "Down",
+                "A selection that was not saved is active.");
+            Check(Shows(service, "Video input selection failed"), "A selection that was not saved gave no cause.");
+            var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Down",
+                (Action<VideoInputProfile>)(input => input.CameraDelayEstimateMs = 50));
+            Pump(() => change.IsCompleted);
+            Check(change.IsCompleted && !change.Result && Shows(service, "Video input change failed"),
+                "A camera setting that was not saved gave no cause.");
+            Check(!(bool)HiddenField(plugin, "_savingSettings"), "A failed save blocks the settings.");
+        }
+        finally { GimbalController.ApplyProfile(new NOMADConfig()); }
+    }
+
+    // Each step is one router tick: the active link, the links that hear the aircraft, and the notice.
+    private static void LinkSequences(NotificationService service, string log)
+    {
+        var wrong = new List<string>();
+        var limits = new GroundLinkRouter.RouterConfig();
+        if (LinkNotices.StartTicks * limits.StatsTickMs <= limits.PreferredLinkReconnectDelaySec * 1000)
+        { wrong.Add("The wait at the start ends before the router can change to the link that has the aircraft."); }
+        const string None = LinkType.None, Quiet = null;
+        void Sequence(string name, params (string Active, string Heard, string Notice)[] ticks)
+        {
+            var state = new LinkNotices.State();
+            for (int i = 0; i < ticks.Length; i++)
+            {
+                var heard = ticks[i].Heard.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                LinkNotices.Notice notice;
+                (state, notice) = LinkNotices.Next(state, ticks[i].Active, heard);
+                string shown = notice == null ? null : (notice.Warning ? "! " : "") + notice.Title + (notice.Text == "" ? "" : ". " + notice.Text);
+                if (shown == ticks[i].Notice) { continue; }
+                wrong.Add(name + ", tick " + i + ": expected '" + ticks[i].Notice + "', got '" + shown + "'.");
+                return;
+            }
+        }
+        (string, string, string)[] Wait(int count, string active, string heard) =>
+            Enumerable.Repeat((active, heard, Quiet), count).ToArray();
+        const string Alone = "! Aircraft not heard on radio. No other link has the aircraft.";
+        Sequence("start without an aircraft", Wait(100, "radio", "").Concat(Wait(100, None, "")).ToArray());
+        Sequence("loss and return", (None, "", Quiet), ("radio", "", Quiet), ("radio", "radio", "Link connected: radio"),
+            ("radio", "radio", Quiet), ("radio", "", Alone), ("radio", "", Quiet), (None, "", Quiet),
+            // The port opens, the router announces, the radio sends its status: the aircraft is still not heard.
+            ("radio", "", Quiet), ("radio", "radio", "Link connected: radio"), ("radio", "", Alone));
+        Sequence("announcement on a different link", ("radio", "radio", "Link connected: radio"), (None, "", Alone),
+            ("lte", "", Quiet), ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
+        Sequence("change with a loss", ("radio", "radio lte", "Link connected: radio"),
+            ("lte", "lte", "! radio lost the aircraft. Active link: lte"), ("lte", "lte", Quiet),
+            ("lte", "radio lte", "Active link: lte"), ("lte", "lte", Quiet), ("radio", "radio lte", "Active link: radio"));
+        Sequence("change a moment after the loss", ("radio", "radio lte", "Link connected: radio"),
+            ("radio", "lte", "! Aircraft not heard on radio. lte has the aircraft."),
+            ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
+        Sequence("operator keeps a deaf link", ("radio", "radio lte", "Link connected: radio"), ("lte", "radio lte", "Active link: lte"),
+            ("lte", "radio", "! Aircraft not heard on lte. radio has the aircraft."),
+            ("lte", "", "! Aircraft not heard on lte. No other link has the aircraft."),
+            ("lte", "radio wifi", "! Aircraft not heard on lte. radio, wifi have the aircraft."));
+        Sequence("active link that never heard the aircraft", Wait(LinkNotices.StartTicks - 1, "radio", "lte").Concat(new[]
+            { ("radio", "lte", "! Aircraft not heard on radio. lte has the aircraft."), ("lte", "lte", "Link connected: lte") }).ToArray());
+        Sequence("first heartbeat a moment later", ("radio", "lte", Quiet), ("radio", "radio lte", "Link connected: radio"));
+        Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
+    // A link that comes and goes: each new loss opens the toast, and each return closes it.
+    private static void LinkToasts(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        NotificationToast.Attach(service, owner);
+        try
+        {
+            var notices = new LinkNotices();
+            for (int i = 0; i < 3; i++)
+            {
+                notices.Update("radio", new[] { "radio" });
+                Check(open.Count == 0 && LinkRow(service) == "Info Link connected: radio. ", "After a return: " + LinkRow(service));
+                for (int tick = 0; tick < 3; tick++) { notices.Update("radio", new string[0]); }
+                Check(open.Count == 1, "Loss " + (i + 1) + " of the link has " + open.Count + " toasts, not 1.");
+                Check(LinkRow(service).StartsWith("Warning Aircraft not heard on radio"), "The row does not show the loss: " + LinkRow(service));
+            }
+            var lost = open[0];
+            for (int i = 0; i < 6; i++) { UiAsync.Run(null, () => Task.FromException(new IOException("Cause")), "Command " + i); }
+            Check(open.Contains(lost), "Failed clicks closed the toast of a lost link.");
+        }
+        finally { NotificationToast.Detach(); }
+    }
+
+    // The row of a lost link has the rank of the other flight alerts.
+    private static void LinkRows(NotificationService service, string log)
+    {
+        void Alerts(string name, int count)
+        { for (int i = 0; i < count; i++) { service.AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS, name + i, "Check"); } }
+        bool IsLoss(Notification item) => item.Title == "Aircraft not heard on radio";
+        using var panel = new NotificationPanel(service);
+        var rows = (System.Windows.Controls.StackPanel)HiddenField(panel, "_notificationListPanel");
+        Alerts("Old ", 60);
+        var notices = new LinkNotices();
+        notices.Update("radio", new[] { "radio" });
+        notices.Update("radio", new string[0]);
+        Alerts("New ", 10);
+        int place = rows.Children.Cast<System.Windows.FrameworkElement>().ToList().FindIndex(row => IsLoss((Notification)row.Tag));
+        Check(place == 10, "After 10 newer alerts, the lost link is at place " + place + " of the panel, not 10.");
+        Alerts("Late ", 40);
+        Check(service.Notifications.Count == 100 && service.Notifications.Any(IsLoss),
+            "A full list removed the lost link before the older alerts.");
+    }
+
+    // A real router with two UDP links. Each link has its own sender, which is also the only peer of the link.
+    private sealed class RouterFixture : IDisposable
+    {
+        internal readonly NOMADPlugin Plugin = new NOMADPlugin();
+        internal readonly NOMADConfig Config = new NOMADConfig { RouterClientEnabled = true, RouterPreferredLink = "radio",
+            RouterLocalPort = FreePort() };
+        private readonly Dictionary<string, System.Net.Sockets.UdpClient> _senders = new Dictionary<string, System.Net.Sockets.UdpClient>();
+        private readonly MAVLink.MavlinkParse _parse = new MAVLink.MavlinkParse();
+
+        internal RouterFixture()
+        {
+            foreach (string id in new[] { "radio", "lte" })
+            {
+                var sender = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+                _senders[id] = sender;
+                Config.RouterLinks.Add(new LinkConfig { Id = id, Port = FreePort(), BindAddress = "127.0.0.1",
+                    RemoteHost = "127.0.0.1", RemotePort = ((System.Net.IPEndPoint)sender.Client.LocalEndPoint).Port });
+            }
+            SetHidden(Plugin, "_config", Config);
+            CallHidden(Plugin, "InitializeConnectionManager");
+            Router.Config.PreferredLinkReconnectDelaySec = 0; // In place of a wait of 10 s. The rules of the router stay.
+        }
+
+        internal GroundLinkRouter Router => (GroundLinkRouter)HiddenField(Plugin.ConnectionManager, "_router");
+        internal object Link(string id) => ((System.Collections.IEnumerable)HiddenField(Router, "_links")).Cast<object>()
+            .Single(link => ((LinkConfig)link.GetType().GetField("Config", Hidden | BindingFlags.Public).GetValue(link)).Id == id);
+        internal object Gate => HiddenField(Router, "_gate");
+
+        internal void Heartbeat(params string[] ids)
+        {
+            foreach (string id in ids)
+            { Heartbeat(id, 1, 1, MAVLink.MAV_TYPE.QUADROTOR, MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA); }
+        }
+
+        internal void Heartbeat(string id, byte system, byte component, MAVLink.MAV_TYPE type, MAVLink.MAV_AUTOPILOT autopilot) =>
+            Send(id, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
+            { type = (byte)type, autopilot = (byte)autopilot, mavlink_version = 3 }, system, component);
+
+        // In place of a wait of 8 s without a heartbeat.
+        internal void AgeHeartbeats(string id)
+        {
+            var link = Link(id);
+            lock (Gate)
+            {
+                foreach (string name in new[] { "LastHeartbeat", "LastAircraftHeartbeat" })
+                {
+                    var time = link.GetType().GetField(name, Hidden);
+                    time?.SetValue(link, (double)time.GetValue(link) - 9);
+                }
+            }
+        }
+
+        internal void Send(string id, MAVLink.MAVLINK_MSG_ID type, object message, byte system = 255, byte component = 190)
+        {
+            byte[] packet = _parse.GenerateMAVLinkPacket20(type, message, false, system, component);
+            _senders[id].Send(packet, packet.Length, "127.0.0.1", Config.RouterLinks.Single(link => link.Id == id).Port);
+        }
+
+        internal void Announce()
+        {
+            using var station = new System.Net.Sockets.UdpClient();
+            byte[] packet = _parse.GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t { type = 6 });
+            station.Send(packet, packet.Length, "127.0.0.1", Config.RouterLocalPort);
+        }
+
+        public void Dispose()
+        {
+            Plugin.ConnectionManager?.Dispose();
+            foreach (var sender in _senders.Values) { sender.Dispose(); }
+            NOMADMainScreen.SetStaticConfig(null);
+        }
+    }
+
+    private static string LinkRow(NotificationService service) =>
+        string.Join(" | ", service.Notifications.Select(item => item.Severity + " " + item.Title + ". " + item.Message));
+
+    // The radio loses the aircraft, but the ground radio still sends its status.
+    private static void DeafRadio(NotificationService service, string log)
+    {
+        using var router = new RouterFixture();
+        void Status() => router.Send("radio", MAVLink.MAVLINK_MSG_ID.RADIO_STATUS, new MAVLink.mavlink_radio_status_t { rssi = 100 });
+        Pump(() => { router.Heartbeat("radio", "lte"); return false; }, 1000);
+        Pump(() => { Status(); router.Heartbeat("lte"); return false; }, 300); // The last heartbeat of the radio arrives.
+        Check(router.Router.ActiveLink == "radio", "The fixture does not use the radio: " + router.Router.ActiveLink);
+        router.AgeHeartbeats("radio");
+        Pump(() =>
+        {
+            Status(); router.Heartbeat("lte");
+            return router.Router.ActiveLink == "lte" && LinkRow(service).Contains("Active link: lte");
+        }, 12000);
+        Check(LinkRow(service) == "Warning radio lost the aircraft. Active link: lte",
+            "A radio that lost the aircraft shows: " + LinkRow(service));
+        CallHidden(router.Plugin, "ApplyRouterClientSettings", true);
+        Check(service.Notifications.Count == 0, "The notice of the old router stayed after a restart.");
+    }
+
+    // LTE brings only the heartbeats of a sender that is not the aircraft. The router selects LTE, but the aircraft is lost.
+    private static void OtherSenders(NotificationService service, string log)
+    {
+        void Sender(string name, byte system, byte component, MAVLink.MAV_TYPE type)
+        {
+            using var router = new RouterFixture();
+            void Other()
+            {
+                router.Send("radio", MAVLink.MAVLINK_MSG_ID.RADIO_STATUS, new MAVLink.mavlink_radio_status_t { rssi = 100 });
+                router.Heartbeat("lte", system, component, type, MAVLink.MAV_AUTOPILOT.INVALID);
+            }
+            Pump(() => { router.Heartbeat("radio"); Other(); return false; }, 1000);
+            Pump(() => { Other(); return false; }, 300); // The last heartbeat of the radio arrives.
+            Check(LinkRow(service).StartsWith("Info Link connected: radio"), "The fixture does not use the radio: " + LinkRow(service));
+            router.AgeHeartbeats("radio");
+            var rows = new HashSet<string>();
+            Pump(() =>
+            {
+                Other(); rows.Add(LinkRow(service));
+                return router.Router.ActiveLink == "lte";
+            }, 12000);
+            Check(router.Router.ActiveLink == "lte", "The router did not select lte.");
+            Pump(() => { Other(); rows.Add(LinkRow(service)); return false; }, 1000); // About four ticks.
+            Check(LinkRow(service) == "Warning Aircraft not heard on radio. No other link has the aircraft.",
+                "With only a " + name + " on lte, the row shows: " + LinkRow(service));
+            Check(!rows.Any(row => row.Contains("lte has the aircraft")), "A " + name + " counts as the aircraft: " + string.Join(" | ", rows));
+            Pump(() => { router.Heartbeat("lte"); return LinkRow(service).Contains("Active link: lte"); }, 3000);
+            Check(LinkRow(service) == "Warning radio lost the aircraft. Active link: lte",
+                "The aircraft came on lte, but the row shows: " + LinkRow(service));
+        }
+        Sender("ground station", 255, 190, MAVLink.MAV_TYPE.GCS);
+        Sender("companion computer", 1, 191, MAVLink.MAV_TYPE.ONBOARD_CONTROLLER);
+        Sender("gimbal", 1, 154, MAVLink.MAV_TYPE.GIMBAL);
+    }
+
+    // The operator stops or restarts the router while its status is on the way to the notices.
+    private static void StopDuringStatus(NotificationService service, string log)
+    {
+        using var router = new RouterFixture();
+        var manager = router.Plugin.ConnectionManager;
+        Pump(() => { router.Heartbeat("radio"); return LinkRow(service).StartsWith("Info"); }, 5000);
+        Check(LinkRow(service).StartsWith("Info Link connected: radio"), "The fixture does not use the radio: " + LinkRow(service));
+        Task stop = null;
+        Action first = () =>
+        {
+            if (stop != null) { return; }
+            stop = Task.Run(() => manager.StopMonitoring()); // It waits for this thread after it clears the router.
+            SpinWait.SpinUntil(() => HiddenField(manager, "_router") == null, 3000);
+        };
+        var status = typeof(MAVLinkConnectionManager).GetField("StatusUpdated", Hidden);
+        var notices = (Delegate)status.GetValue(manager);
+        var values = notices.GetType().GetMethod("Invoke").GetParameters()
+            .Select(value => System.Linq.Expressions.Expression.Parameter(value.ParameterType)).ToArray();
+        var call = System.Linq.Expressions.Expression.Invoke(System.Linq.Expressions.Expression.Constant(first));
+        status.SetValue(manager, Delegate.Combine(
+            System.Linq.Expressions.Expression.Lambda(notices.GetType(), call, values).Compile(), notices));
+        Pump(() => { router.Heartbeat("radio"); return stop?.IsCompleted == true; }, 5000);
+        Check(stop?.IsCompleted == true && HiddenField(manager, "_router") == null, "The fixture did not stop the router.");
+        Check(LinkRow(service).StartsWith("Info Link connected: radio"), "A stop of the router shows: " + LinkRow(service));
+    }
+
+    // After a loss, the port opens again and Mission Planner announces itself, but no aircraft answers.
+    private static void ReopenedLink(NotificationService service, string log)
+    {
+        using var router = new RouterFixture();
+        Pump(() => { router.Announce(); return false; }, 1000);
+        Check(service.Notifications.Count == 0, "A router start without an aircraft shows: " + LinkRow(service));
+        Pump(() => { router.Heartbeat("radio"); return LinkRow(service).StartsWith("Info"); }, 5000);
+        Pump(() => LinkRow(service).StartsWith("Warning"), 8000);
+        Check(LinkRow(service).StartsWith("Warning"), "The loss of the only link shows: " + LinkRow(service));
+        string lost = LinkRow(service);
+        Pump(() => router.Router.ActiveLink == LinkType.None, 3000);
+        lock (router.Gate) { ((IDisposable)router.Link("radio")).Dispose(); }
+        Pump(() => { router.Announce(); return router.Router.ActiveLink == "radio"; }, 6000);
+        Check(router.Router.ActiveLink == "radio", "The fixture did not announce on the link that opened again.");
+        Pump(() => false, 1000); // About four ticks.
+        Check(LinkRow(service) == lost, "A silent link that opened again changed the warning to: " + LinkRow(service));
+        Pump(() => { router.Heartbeat("radio"); return LinkRow(service).StartsWith("Info"); }, 5000);
+        Check(LinkRow(service).StartsWith("Info Link connected: radio"), "The aircraft came back, but the row shows: " + LinkRow(service));
+    }
+
+    private static int FreePort()
+    {
+        using var probe = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        return ((System.Net.IPEndPoint)probe.Client.LocalEndPoint).Port;
+    }
+
+    // A warning that ended must not stay on the screen.
+    private static void EndedFailure(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        NotificationToast.Attach(service, owner);
+        try
+        {
+            service.ShowFailure("Link", "No active link", "radio unavailable");
+            Check(open.Count == 1, "The fixture has no toast.");
+            service.ShowFailure("Link", "Link connected: radio", "", NotificationSeverity.Info);
+            Check(open.Count == 0, "The toast of a failure that ended stayed open.");
+        }
+        finally { NotificationToast.Detach(); }
+    }
+
+    // The camera fails on its own thread, after Start returned.
+    private static void CameraOff(NotificationService service, string log)
+    {
+        using var hud = new PictureBox();
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => shown++;
+        var plugin = new NOMADPlugin();
+        using var tools = new ToolStripMenuItem("Tools");
+        CallHidden(plugin, "AddHudVideoItem", tools);
+        string Item() { CallHidden(tools, "OnDropDownShow", EventArgs.Empty); return tools.DropDownItems[0].Text; }
+        for (int i = 0; i < 3; i++)
+        {
+            using var release = new ManualResetEventSlim();
+            using var video = new HudVideoPlayer(hud, frame => { }, () => null,
+                () => { release.Wait(5000); throw new IOException("Camera is off"); });
+            SetHidden(plugin, "_hudVideo", video);
+            video.Start("fixture");
+            Check(video.IsActive && Item() == "Stop HUD Video", "The menu does not show that the HUD video runs.");
+            release.Set();
+            Pump(() => !video.IsActive);
+            Check(!video.IsActive && Item() == "Start HUD Video", "The menu does not show that the HUD video stopped.");
+        }
+        Check(Shows(service, "HUD video failed", "Camera is off"), "A camera that is off gave no notification.");
+        Check(shown == 1, "A camera that fails three times in a short time gave " + shown + " notifications, not 1.");
+    }
+
+    private static void FailedLinkWindow(NotificationService service, string log)
+    {
+        using var session = new CancellationTokenSource();
+        using var manager = new MAVLinkConnectionManager();
+        var plugin = new NOMADPlugin();
+        SetHidden(plugin, "_videoShutdown", session);
+        SetHidden(plugin, "_connectionManager", manager);
+        CallHidden(plugin, "ShowLinkHealthPanel"); // Without a configuration, the panel cannot open.
+        Check(Shows(service, "Link status window failed"), "A window that did not open gave no notification.");
     }
 
     private static string ReadLog(string path)

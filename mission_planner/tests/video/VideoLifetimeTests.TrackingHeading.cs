@@ -98,25 +98,25 @@ internal static partial class VideoLifetimeTests
                 SettleWindow(peer, player, pipeline);
                 foreach (float endpoint in new[] { (float)Math.PI, -(float)Math.PI })
                 {
-                    peer.Attitude(endpoint); peer.Pump(30);
+                    peer.Attitude(endpoint); peer.Receive(30);
                     PlayerVisionFrame(player, pipeline, Color.Blue);
                     Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Endpoint selection failed");
                     PlayerVisionFrame(player, pipeline, Color.Blue);
                     Check(player.StartTracking(), "Valid float-pi heading endpoint was rejected");
                     player.StopTracking();
                 }
-                peer.Attitude((float)(179 * Math.PI / 180)); peer.Pump(30);
+                peer.Attitude((float)(179 * Math.PI / 180)); peer.Receive(30);
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Heading selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.StartTracking(), "Fresh selected attitude did not admit tracking");
-                peer.Attitude((float)(-179 * Math.PI / 180)); peer.Pump(30);
+                peer.Attitude((float)(-179 * Math.PI / 180)); peer.Receive(30);
                 Thread.Sleep(110); PlayerVisionFrame(player, pipeline, Color.Blue);
                 peer.Until(() => player.CommandedYawDeg < -1.9f, "body yaw compensation across heading wrap");
                 Check(Math.Abs(player.CommandedYawDeg + 2) < .01 && peer.MountTargets > 0,
                     "Heading wrap commanded a long turn or wrong native yaw direction");
                 TrackingBusyHeading(peer, player, pipeline);
-                peer.Attitude((float)(-163 * Math.PI / 180)); peer.Pump(20);
+                peer.Attitude((float)(-163 * Math.PI / 180)); peer.Receive();
                 peer.Pump(70);
                 int beforeClipped = player.SubmittedTrackingCommands;
                 typeof(EmbeddedVideoPlayer).GetField("_lastStepTicks", BindingFlags.NonPublic | BindingFlags.Instance)
@@ -131,7 +131,7 @@ internal static partial class VideoLifetimeTests
                 {
                     if (!player.IsTracking)
                     {
-                        peer.StreamAttitude = true; peer.Attitude(0); peer.Heartbeat(4); peer.Pump(30);
+                        peer.StreamAttitude = true; peer.Attitude(0); peer.Heartbeat(4); peer.Receive(30);
                         PlayerVisionFrame(player, pipeline, Color.Blue);
                         Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Fault selection failed");
                         PlayerVisionFrame(player, pipeline, Color.Blue);
@@ -139,11 +139,11 @@ internal static partial class VideoLifetimeTests
                     }
                     int commands = player.SubmittedTrackingCommands;
                     peer.StreamAttitude = false;
-                    if (fault == "Invalid") { peer.Attitude(float.NaN); peer.Pump(20); }
+                    if (fault == "Invalid") { peer.Attitude(float.NaN); peer.Receive(); }
                     else
                     {
                         Thread.Sleep(550);
-                        if (fault == "WrongTarget") { peer.Attitude(1, 202); peer.Pump(20); }
+                        if (fault == "WrongTarget") { peer.Attitude(1, 202); peer.Receive(); }
                     }
                     PlayerVisionFrame(player, pipeline, Color.Blue);
                     Check(!player.IsTracking && player.SubmittedTrackingCommands == commands,
@@ -160,12 +160,12 @@ internal static partial class VideoLifetimeTests
         try
         {
             busy.SetValue(null, true);
-            peer.Attitude((float)(-176 * Math.PI / 180)); peer.Pump(20);
+            peer.Attitude((float)(-176 * Math.PI / 180)); peer.Receive();
             Thread.Sleep(110); PlayerVisionFrame(player, pipeline, Color.Blue); peer.Pump(20);
             Check(player.IsTracking && player.SubmittedTrackingCommands == commands, "Busy heading sent or retired input");
         }
         finally { busy.SetValue(null, false); }
-        peer.Attitude((float)(-173 * Math.PI / 180)); peer.Pump(20);
+        peer.Attitude((float)(-173 * Math.PI / 180)); peer.Receive();
         Thread.Sleep(110); PlayerVisionFrame(player, pipeline, Color.Blue);
         peer.Until(() => player.SubmittedTrackingCommands > commands, "new heading after busy");
         Check(Math.Abs(player.CommandedYawDeg + 8) < .01,

@@ -22,6 +22,7 @@ namespace NOMAD.MissionPlanner
         public string Text { get; set; }
         public string Model { get; set; }
         public string Error { get; set; }
+        public string Warning { get; set; }
         public int Width { get; set; }
         public int Height { get; set; }
         public int Capacity { get; set; }
@@ -58,8 +59,16 @@ namespace NOMAD.MissionPlanner
         internal const string LensAspectMismatch = "The video frame aspect ratio is not the lens calibration " +
             "aspect ratio. Select the lens for this video mode, or Pinhole.";
         internal const string OperationUnavailable = "Media operation unavailable; review the model or source.";
+        // Only the two methods below write texts with this start. They name a NOMAD file, never an operator path.
+        private const string VisionFile = "NOMAD vision file ";
+        internal static string VisionFileDamaged(string name) =>
+            VisionFile + name + " is damaged in the plugin. Install the plugin again.";
+        internal static string VisionFileNotWritten(string name, Exception error) => VisionFile + name +
+            " could not be written (Windows error " + (error.HResult & 0xFFFF) + "). Close any other Mission Planner, " +
+            "check the disk space, then try again.";
         internal static string OperatorError(string message) => message == NvidiaUnavailable ||
-            message == VisualCppRequired || message == LensAspectMismatch ? message : OperationUnavailable;
+            message == VisualCppRequired || message == LensAspectMismatch ||
+            message.StartsWith(VisionFile, StringComparison.Ordinal) ? message : OperationUnavailable;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly JsonSerializerSettings Settings = new JsonSerializerSettings
         { TypeNameHandling = TypeNameHandling.None, MissingMemberHandling = MissingMemberHandling.Error, MaxDepth = 16 };

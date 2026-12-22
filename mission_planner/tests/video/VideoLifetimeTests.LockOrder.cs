@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: Apache-2.0
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Linq;
+using System.Threading;
+using NOMAD.MissionPlanner;
+
+// The output lock comes before the tracking lock of a player. Each wait has a limit, and a limit gives the stacks.
+internal static partial class VideoLifetimeTests
+{
+    private static object OutputLock => typeof(OutputController).GetField("Gate",
+        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
+
+    // A gimbal request checks its input in the output lock while the UI thread, in the tracking lock, ends fly follow.
+    private static void LostTargetDuringGimbalRequest()
+    {
+        using (var flight = new FlyingCommand(true))
+        {
+            flight.Fly(false);
+            var player = flight.Player;
+            var session = GetField<VideoSession>(player, "_session");
+            object output = OutputLock, tracking = GetField<object>(player, "_visionGate");
+            object video = GetField<object>(session, "_gate");
+            long now = Stopwatch.GetTimestamp();
+            SetField(player, "_selectedRegion", new RectangleF(40, 30, 20, 20));
+            SetField(player, "_tracking", true);
+            SetField(player, "_latestReceivedTicks", now);
+            long revision = GetField<long>(player, "_trackingRevision"), sequence = GetField<long>(player, "_latestSequence");
+            var guard = typeof(EmbeddedVideoPlayer).GetMethod("TrackingInputCurrent", Private);
+            var update = typeof(EmbeddedVideoPlayer).GetMethod("UpdateVisionSample", Private);
+            var lost = new VideoTrackingSample(new Size(100, 80), sequence + 1, session.Generation, now, DateTime.UtcNow,
+                new VideoRegionResult(GetField<long>(player, "_regionRevision"), VisualTrackingMode.Object,
+                new VisualTrackingResult(VisualTrackingState.Lost, "Target lost; select again")));
+            var ui = Thread.CurrentThread;
+            var inGuard = new ManualResetEventSlim();
+            int calls = 0;
+            string fault = null;
+            bool InputCurrent()
+            {
+                // The first call is the one of the caller. The second one comes just before the send.
+                if (Interlocked.Increment(ref calls) != 2) { return true; }
+                if (!Monitor.IsEntered(output)) { fault = "the input check did not run in the output lock"; }
+                // The lost sample reads the video session in the tracking lock, so this stops the UI thread there.
+                lock (video)
+                {
+                    inGuard.Set();
+                    if (!SpinWait.SpinUntil(() => IsTaken(tracking), 10000))
+                    { fault = "the UI thread did not take the tracking lock: " + StackOf(ui); return false; }
+                }
+                // The real check waits for this lock without a limit.
+                if (!Monitor.TryEnter(tracking, 10000))
+                {
+                    fault = "DEADLOCK. UI thread, in the tracking lock: " + StackOf(ui) +
+                        ". Gimbal request, in the output lock: " + StackOf(null);
+                    return false;
+                }
+                try { return (bool)guard.Invoke(player, new object[] { revision, sequence, null }); }
+                finally { Monitor.Exit(tracking); }
+            }
+            GimbalRequestResult result = null;
+            var request = new Thread(() => result = OutputController.SendGimbalTargetAsync(2, 0, 0, 0,
+                OutputController.Generation, InputCurrent).GetAwaiter().GetResult()) { IsBackground = true };
+            request.Start();
+            Check(inGuard.Wait(10000), "The gimbal request did not reach its second input check");
+            update.Invoke(player, new object[] { lost });
+            if (!request.Join(15000)) { Check(false, "The gimbal request did not end: " + StackOf(request)); }
+            Check(fault == null, "A lost target during a gimbal request: " + fault);
+            Check(result.Outcome == GimbalRequestOutcome.NotSent, "An old input reached the gimbal: " + result.Message);
+            flight.ReadAll();
+            flight.CheckHold(1, "A lost target during a gimbal request");
+        }
+    }
+
+    // Any thread can end a command, also one in the tracking lock. So neither the end nor its hold needs the output lock.
+    private static void CommandEndNeedsNoOutputLock()
+    {
+        foreach (string way in new[] { "Operator stop", "Aircraft change" })
+        {
+            ForBoth(flight =>
+            {
+                flight.Fly(false);
+                object output = OutputLock;
+                var ui = Thread.CurrentThread;
+                var held = new ManualResetEventSlim(); var ended = new ManualResetEventSlim();
+                string fault = null;
+                var holder = new Thread(() =>
+                {
+                    lock (output) { held.Set(); if (!ended.Wait(10000)) { fault = StackOf(ui); } }
+                }) { IsBackground = true };
+                holder.Start();
+                Check(held.Wait(5000), "The other thread did not take the output lock");
+                if (way == "Aircraft change") { FlightCommand.OnConnectionChanged(); }
+                else
+                {
+                    typeof(EmbeddedVideoPlayer).GetMethod(flight.Name == "fly follow" ? "StopFlyFollow" : "StopGoTo", Private)
+                        .Invoke(flight.Player, new object[] { "operator stop" });
+                }
+                // No message pump here: a status update can wait for the output lock.
+                bool arrived = SpinWait.SpinUntil(() => flight.HoldTicks != 0, 5000);
+                ended.Set();
+                Check(holder.Join(15000), "The other thread kept the output lock");
+                string state = way + " during " + flight.Name + ", output lock held by another thread: ";
+                Check(fault == null, state + "the end waited for the lock: " + fault);
+                Check(arrived, state + "the hold did not reach the aircraft: " + flight.Status);
+                flight.ReadAll();
+                flight.CheckHold(1, way);
+            });
+        }
+    }
+
+    private static bool IsTaken(object gate)
+    {
+        if (!Monitor.TryEnter(gate)) { return true; }
+        Monitor.Exit(gate);
+        return false;
+    }
+
+    // thread: another thread, or null for the caller.
+    private static string StackOf(Thread thread)
+    {
+        StackTrace stack;
+        if (thread == null) { stack = new StackTrace(1, false); }
+        else
+        {
+#pragma warning disable 618  // Only a failed test uses this, and the thread waits then.
+            thread.Suspend();
+            try { stack = new StackTrace(thread, false); }
+            finally { thread.Resume(); }
+#pragma warning restore 618
+        }
+        return string.Join(" < ", stack.GetFrames().Take(14).Select(frame => frame.GetMethod())
+            .Select(method => method.DeclaringType?.Name + "." + method.Name));
+    }
+}

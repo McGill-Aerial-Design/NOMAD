@@ -28,6 +28,8 @@ internal static class VisionDetectorTests
     private static int Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--gdal-c-runtime") { return GdalCRuntimeFirst(); }
+        if (args.Length == 2 && args[0] == "--held-extraction") { return VisionExtractionTests.HoldExtraction(args[1]); }
+        if (args.Length == 2 && args[0] == "--load-vision") { return VisionExtractionTests.LoadVision(args[1]); }
         try
         {
             if (args.Length == 1 && args[0] == "--native-cancellation")
@@ -45,12 +47,14 @@ internal static class VisionDetectorTests
                 MonocularDepthTests.Run(DepthFixture()); AirframeSegmenterTests.Run(DepthFixture());
                 Console.WriteLine("PASS: depth checks."); return 0;
             }
+            VisionExtractionTests.Run();
             VisualTrackerTests.Run();
             MonocularDepthTests.Run(DepthFixture());
             AirframeSegmenterTests.Run(DepthFixture());
             // The first factory call must work with only embedded ORT resources beside this executable.
             using (var detector = VisionDetectorFactory.Create("", CancellationToken.None))
             { Run(detector, args); }
+            VisionExtractionTests.FoldersAreListed();
             Console.WriteLine("PASS: " + _checks + " vision checks.");
             return 0;
         }

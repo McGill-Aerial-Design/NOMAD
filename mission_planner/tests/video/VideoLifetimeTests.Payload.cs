@@ -31,6 +31,8 @@ internal static partial class VideoLifetimeTests
                     var slider = FindPayloadControl<System.Windows.Controls.Slider>(panel, "camera:slider");
                     var pwm = FindPayloadControl<System.Windows.Controls.TextBlock>(panel, "camera:pwm");
                     var safe = FindPayloadControl<System.Windows.Controls.Button>(panel, "camera:safe");
+                    // The controller has the new target before the view shows it. The view is current with this status.
+                    var status = GetField<System.Windows.Controls.TextBlock>(panel, "_status");
                     Check(FindPayloadControls(panel.WpfRoot, "camera:position").Count() == 0 && slider.Value == 1300 &&
                         pwm.Text.Contains("1300") && peer.ServoTargets.Length == 0,
                         "Continuous payload retained Activate, changed neutral or sent during construction");
@@ -49,12 +51,12 @@ internal static partial class VideoLifetimeTests
                     slider.Value = 1100;
                     slider.Value = 1800;
                     Check(pwm.Text.Contains("1800"), "Slider did not preview the requested PWM immediately");
-                    peer.Until(() => peer.ServoTargets.Length == 1 && PayloadController.Current.TargetPwm("camera") == 1800,
-                        "direct slider command and acknowledgement");
+                    peer.Until(() => peer.ServoTargets.Length == 1 && status.Text == "Command accepted." &&
+                        PayloadController.Current.TargetPwm("camera") == 1800, "direct slider command and acknowledgement");
                     Check(peer.ServoTargets[0] == (14, 1800), "Slider sent intermediate or uncalibrated PWM");
                     safe.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                     peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1000 &&
-                        peer.ServoTargets.Length == 2, "explicit Safe after slider movement");
+                        peer.ServoTargets.Length == 2 && status.Text == "Safe accepted.", "explicit Safe after slider movement");
                     Check(pwm.Text.Contains("1000") && slider.Value == 1000 && peer.ServoTargets[1] == (14, 1000),
                         "Safe did not update the payload target and PWM readout");
                     // On a busy link, the direct Safe has no ACK, so nobody knows the target.
