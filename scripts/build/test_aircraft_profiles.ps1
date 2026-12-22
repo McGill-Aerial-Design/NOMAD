@@ -235,7 +235,7 @@ function Invoke-AircraftProfileTests {
     $failed = @()
     foreach ($case in @('Test-OldProfile', 'Test-UnknownFieldError', 'Test-SaveRules', 'Test-SecondWindow',
         'Test-OutputsBelongTogether', 'Test-LinksBelongTogether', 'Test-SingleSettingTwice', 'Test-SelectedAircraft',
-        'Test-SelectedCamera', 'Test-RemovedAircraft', 'Test-RemovedTwice', 'Test-FirstSaves', 'Test-BusyFile',
+        'Test-SelectedCamera', 'Test-RemovedAircraft', 'Test-RemovedTwice', 'Test-FirstSaves', 'Test-BackupOnly', 'Test-BusyFile',
         'Test-DamagedFileAtSave', 'Test-RefusedFileCause')) {
         [IO.File]::WriteAllText($primary, $validPrimary)
         try { & $case } catch { $failed += $case + ': ' + $_.Exception.Message }
@@ -484,11 +484,28 @@ function Test-FirstSaves {
     $keptBackup = [IO.File]::ReadAllText($backup)
     [IO.File]::Delete($primary); [IO.File]::Delete($backup)
     try {
-        $first = Load-Profiles; $second = Load-Profiles
+        $first = Load-Profiles; $second = Load-Profiles; $third = Load-Profiles
         $first.Selected.Config.ReceiverType = 'First'; $first.Save()
         $second.Selected.Config.ReceiverType = 'Second'
         Assert-SaveRefused $second @('there was no profile file', 'after landing')
+        # Without a change of its own. Its aircraft is not in the file, so this save is not a success.
+        Assert-SaveRefused $third @('there was no profile file', 'after landing')
         if ((Load-Profiles).Selected.Config.ReceiverType -ne 'First') { throw 'The first save is lost.' }
+    } finally { [IO.File]::WriteAllText($backup, $keptBackup) }
+}
+
+# Both windows read the backup, because the file is missing. Then the changes of both must be in the new file.
+function Test-BackupOnly {
+    $keptBackup = [IO.File]::ReadAllText($backup)
+    [IO.File]::WriteAllText($backup, $validPrimary); [IO.File]::Delete($primary)
+    try {
+        $first = Load-Profiles; $second = Load-Profiles
+        Set-Channel $first 3; $first.Save()
+        $second.Selected.Config.ReceiverType = 'Second'; $second.Save()
+        $file = (Load-Profiles).Selected.Config
+        if ($file.ReceiverType -ne 'Second' -or $file.ActuatorDefinitions[0]['channel'].ToObject([int]) -ne 3) {
+            throw 'The file does not have the changes of both windows.'
+        }
     } finally { [IO.File]::WriteAllText($backup, $keptBackup) }
 }
 

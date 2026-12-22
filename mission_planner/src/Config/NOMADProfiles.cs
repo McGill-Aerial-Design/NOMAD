@@ -46,21 +46,12 @@ namespace NOMAD.MissionPlanner
 
         internal static NOMADProfiles LoadFromPaths(string primary, string backup)
         {
-            NOMADProfiles profiles;
-            if (File.Exists(primary))
-            {
-                profiles = ReadFile(primary);
-            }
-            else if (File.Exists(backup))
-            {
-                profiles = ReadFile(backup);
-            }
-            else
-            {
-                profiles = new NOMADProfiles(new NOMADConfig());
-            }
+            // The backup is the save before the last one. When it is all that is left, a later save compares with it.
+            string source = File.Exists(primary) ? primary : File.Exists(backup) ? backup : null;
+            var profiles = source == null ? new NOMADProfiles(new NOMADConfig()) : ReadFile(source);
+            // Without a file, a file that is there at the save is from a different window.
+            if (source != null) { profiles._stored.Content = profiles.Document(); }
             profiles._path = primary;
-            profiles._stored.Content = profiles.Document();
             return profiles;
         }
 
