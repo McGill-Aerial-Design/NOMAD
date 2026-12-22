@@ -29,7 +29,7 @@ namespace NOMAD.MissionPlanner
         public List<string> Missing { get; set; } = new List<string>();
     }
 
-    internal enum FlightState { Recording, Waiting, Sent }
+    internal enum FlightState { Recording, Waiting, Sent, Discarded }
 
     // One flight on this computer: the record, and what is still to do.
     internal sealed class FlightItem
@@ -38,36 +38,79 @@ namespace NOMAD.MissionPlanner
         public FlightState State { get; set; }
         public string Message { get; set; } = "";
         public string TelemetryLog { get; set; } = "";
+        // MAVLink system and component.
+        public int Vehicle { get; set; }
+        // False until NOMAD sees this aircraft disarmed. Until then it can still fly, also after a restart.
+        public bool Landed { get; set; }
         [JsonIgnore] internal string Folder;
     }
 
     internal static class FlightLog
     {
-        internal const string ItemFile = "item.json", ProfileFile = "nomad-profile.json", TelemetryFile = "telemetry.tlog.zip";
+        internal const string ItemFile = "item.json", ProfileFile = "nomad-profile.json", TelemetryFile = "telemetry.tlog.zip",
+            LockFile = "recording.lock";
         // GitHub refuses a file of 100 MB.
         internal const long MaxFileBytes = 95L * 1024 * 1024;
         private static readonly TimeSpan BeforeStart = TimeSpan.FromSeconds(30);
 
         internal static string Root => Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "flights");
 
-        internal static List<FlightItem> List()
+        // all: stop if a record cannot be read. That flight can still be in the air.
+        internal static List<FlightItem> List(bool all = false)
         {
             var items = new List<FlightItem>();
             if (!Directory.Exists(Root)) { return items; }
             foreach (string folder in Directory.GetDirectories(Root))
             {
                 string path = Path.Combine(folder, ItemFile);
-                if (!File.Exists(path)) { continue; }
                 try
                 {
-                    var item = JsonConvert.DeserializeObject<FlightItem>(File.ReadAllText(path));
-                    if (item?.Record == null) { throw new InvalidDataException("The file is empty."); }
-                    item.Folder = folder; items.Add(item);
+                    var item = JsonConvert.DeserializeObject<FlightItem>(Read(path));
+                    if (item?.Record == null) { throw new JsonException("The file is empty."); }
+                    item.Folder = folder;
+                    if (item.State != FlightState.Discarded) { items.Add(item); }
                 }
-                catch (Exception error) when (error is IOException || error is JsonException || error is InvalidDataException)
+                catch (FileNotFoundException) { Log.Warn("The folder " + folder + " has no flight record."); }
+                catch (Exception error) when (error is JsonException || !all && (error is IOException || error is UnauthorizedAccessException))
                 { Log.Error("Flight record " + folder + " cannot be read: " + error.Message); }
             }
             return items.OrderByDescending(item => item.Record.Start).ToList();
+        }
+
+        // A reader must not stop the recorder that replaces this file.
+        private static string Read(string path)
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var reader = new StreamReader(file)) { return reader.ReadToEnd(); }
+                }
+                // While the recorder replaces the file, it is not there for a moment.
+                catch (IOException) when (attempt < 5) { Thread.Sleep(20); }
+            }
+        }
+
+        // A Mission Planner window on this computer records now.
+        internal static bool IsRecording() => Directory.Exists(Root) &&
+            Directory.GetDirectories(Root).Any(folder => File.Exists(Path.Combine(folder, LockFile)));
+
+        // The recorder does not delete, because another program can use the folder for a moment.
+        internal static void DeleteDiscarded()
+        {
+            if (!Directory.Exists(Root)) { return; }
+            foreach (string folder in Directory.GetDirectories(Root))
+            {
+                try
+                {
+                    string path = Path.Combine(folder, ItemFile);
+                    if (File.Exists(path) && JsonConvert.DeserializeObject<FlightItem>(Read(path))?.State == FlightState.Discarded)
+                    { Directory.Delete(folder, true); }
+                }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is JsonException)
+                { Log.Warn("A short arm record was not deleted: " + error.Message); }
+            }
         }
 
         internal static void Save(FlightItem item) =>
@@ -128,7 +171,7 @@ namespace NOMAD.MissionPlanner
                     }
                     ulong time = 0;
                     for (int index = 0; index < 8; index++) { time = time << 8 | buffer[index]; }
-                    if (time < from || time > to || HoldsSecret(message)) { continue; }
+                    if (time < from || time > to || HoldsSecret(message, buffer)) { continue; }
                     target.Write(buffer, 0, 8 + length);
                     copied++;
                 }
@@ -136,8 +179,26 @@ namespace NOMAD.MissionPlanner
             return copied;
         }
 
-        // SETUP_SIGNING holds the signing key and WIFI_CONFIG_AP holds a password. Mission Planner logs what it sends.
-        private static bool HoldsSecret(int message) => message == 256 || message == 299;
+        // Mission Planner logs what it sends and what it gets. These messages can hold a key or a password.
+        private static bool HoldsSecret(int message, byte[] entry)
+        {
+            switch (message)
+            {
+                case 5: // CHANGE_OPERATOR_CONTROL
+                case 7: // AUTH_KEY
+                case 256: // SETUP_SIGNING
+                case 269: // VIDEO_STREAM_INFORMATION: the address can have a user name and a password.
+                case 299: // WIFI_CONFIG_AP
+                case 322: case 323: case 324: // PARAM_EXT: camera settings
+                    return true;
+                case 22: return NameAt(entry, 8).StartsWith("WIFI_", StringComparison.OrdinalIgnoreCase); // PARAM_VALUE of a Wi-Fi radio
+                case 23: return NameAt(entry, 6).StartsWith("WIFI_", StringComparison.OrdinalIgnoreCase); // PARAM_SET
+                default: return false;
+            }
+        }
+
+        private static string NameAt(byte[] entry, int offset) =>
+            System.Text.Encoding.ASCII.GetString(entry, 8 + (entry[8] == 0xFE ? 6 : 10) + offset, 16);
 
         private static bool Fill(Stream input, byte[] buffer, int offset, int count)
         {

@@ -151,11 +151,15 @@ The files are `aircraft/<name>/nomad-profile.json` and `aircraft/<name>/aircraft
 
 #### Flight logs
 
-NOMAD makes one record for each flight and sends it after the flight. You do not click anything.
+NOMAD makes one record for each flight. It sends the record after you disconnect in Mission Planner. You do not click
+anything.
 
 - A record starts when the aircraft arms. It ends 10 seconds after the aircraft disarms, or when the connection closes.
+- NOMAD records the selected aircraft. If you select a different aircraft in flight, the record of the first one continues.
 - NOMAD does not keep a record of less than 30 seconds armed, or of a simulated aircraft.
-- NOMAD sends nothing while the aircraft can fly. After a lost connection, it waits until it sees the aircraft disarmed.
+- NOMAD sends nothing while Mission Planner is connected. Mission Planner also locks its telemetry log until then.
+- If the connection closes in flight, NOMAD waits. It sends the flight after it sees this aircraft disarmed, or after you
+  click **Send now** and confirm that the aircraft is on the ground. This is also true after a restart.
 - Without internet, the flight stays on this computer. NOMAD tries again each 10 minutes.
 
 **NOMAD** menu, **Tools**, **Flights…** shows each flight and its state. **Send now** also opens the Git sign-in if it is
@@ -171,8 +175,8 @@ Each flight has a folder `flights/<year>/<date>/<time>-<aircraft>-<id>`:
 | `telemetry.tlog.zip` | This flight from the Mission Planner telemetry log |
 | `aircraft-log-<name>.zip` | The log that you added |
 
-NOMAD removes the messages with the signing key and the Wi-Fi password from the telemetry log. The logs contain the
-position of the aircraft. GitHub refuses large files, so NOMAD does not send a log above 95 MB after compression.
+NOMAD removes messages that can hold a signing key, a passkey, a Wi-Fi password or a camera address from the telemetry
+log. The logs contain the position of the aircraft. GitHub refuses large files, so NOMAD does not send a log above 95 MB after compression.
 Start a new repository each season, because Git keeps each log permanently.
 
 ## Native fence setup

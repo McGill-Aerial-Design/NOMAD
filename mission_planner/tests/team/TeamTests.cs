@@ -54,7 +54,7 @@ internal static partial class TeamTests
         LoadIntoSettings();
         TelemetryCut();
         FlightRecords();
-        FlightIsSentAfterDisarm();
+        FlightIsSentAfterDisconnect();
         FlightsReachTheTeam();
     }
 
