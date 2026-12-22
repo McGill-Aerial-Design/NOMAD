@@ -218,23 +218,32 @@ Start a new repository each season, because Git keeps each log permanently.
 
 ## Flight alerts
 
-NOMAD checks the aircraft that is selected in Mission Planner one time each second. The **Notifications** card on the
-Dashboard keeps each alert. A warning or a critical alert also opens a notice for some seconds.
+NOMAD checks the aircraft that is selected in Mission Planner one time each second. Each check uses only its own message
+from the aircraft, and it waits until this message comes after the start or the return of the aircraft. So the last value of
+a silent aircraft gives no alert.
 
-| Alert | Starts | Repeats | Ends |
-|---|---|---|---|
-| **EKF Position Unavailable** (critical) | At once, for each loss | No | **EKF Position Validity Changed** says what is valid |
-| **EKF Position Validity Changed** (warning) | At once, when a part of the position is lost | No | The same title without a warning |
-| **GPS Fix Degraded** (warning) | At once when the 3D fix is lost. Other changes: at most one each 30 s | No | **GPS Fix Improved** |
-| **GPS Critical**, **GPS Low Sats**, **GPS HDOP** | At the first check | Each 30 s | It does not repeat |
-| **BATT1 Critical**, **BATT2 Critical** | At once, with beeps and voice | Notice: 30 s. Beeps and voice: 10 s | It does not repeat |
-| **BATT1 Low**, **BATT1 Below Arm Voltage**, the same for BATT2 | At once, with two tones and voice | Notice: 30 s | It does not repeat |
-| **Aircraft Not Heard** (critical if armed) | 5 s after the last data. The voice speaks if the aircraft is armed | No | **Aircraft Heard Again** |
+| Alert | Message | Starts | Repeats | Ends |
+|---|---|---|---|---|
+| **Aircraft 1 Not Heard** (critical with voice if armed, otherwise warning) | All | 5 to 7 s after the last data, or when the connection closes while the aircraft is armed | No | **Aircraft 1 Heard Again** |
+| **EKF Position Unavailable** (critical) | `EKF_STATUS_REPORT` | At once, for each loss. Also at the first report, if the aircraft is armed | No | **EKF Position Validity Changed** says what is valid |
+| **EKF Position Validity Changed** (warning) | `EKF_STATUS_REPORT` | At once, when a part of the position is lost | No | The same title without a warning |
+| **GPS Fix Degraded** (warning) | `GPS_RAW_INT` | At once when the 3D fix is lost. Other changes: at most one each 30 s | No | **GPS Fix Improved** |
+| **GPS Critical** (0 to 4 satellites) | `GPS_RAW_INT` | At the first check. For 0 satellites, 30 s after the start | Each 30 s. For 0 satellites on the ground: no | It does not repeat |
+| **GPS 1 No Satellites** (warning, GPS 2 has a fix) | `GPS_RAW_INT`, `GPS2_RAW` | 30 s after the start | Each 30 s in flight | It does not repeat |
+| **GPS Low Sats** (5 to 7), **GPS HDOP High**, **GPS HDOP Critical** | `GPS_RAW_INT` | At the first check | Each 30 s | It does not repeat |
+| **BATT1 Critical**, **BATT2 Critical** | `BATTERY_STATUS` | At once, with beeps and voice | Notice: 30 s. Beeps and voice: 10 s | It does not repeat |
+| **BATT1 Low**, **BATT1 Below Arm Voltage** (warning), the same for BATT2 | `BATTERY_STATUS` | At once, with two tones and voice | Notice: 30 s | It does not repeat |
+| **Rangefinder Issue** (warning) | `RANGEFINDER` | At the first check above 100 m | Each 30 s | It does not repeat |
+| Altitude callout (voice only) | `GLOBAL_POSITION_INT` | At each altitude step in flight | No | |
 
-- While the aircraft is not heard, all other alerts wait. Mission Planner still shows the last values, but they are old.
-- On the ground, the alert for 0 satellites does not repeat.
+- If an aircraft comes back on the ground, its first values are the new start. If it comes back in flight, NOMAD compares
+  them with the values before the silence.
+- The simulator of NOMAD gives no alert when it closes. A log playback gives no flight alerts.
 - The link router has its own notices for each link. If all links lose the aircraft, you see the two notices.
-- A log playback gives no flight alerts.
+- A warning or a critical alert opens a notice for 7 s or 12 s. A maximum of four notices is normal. A new notice closes a
+  failed NOMAD action first, then the oldest warning. A warning never closes a critical alert.
+- The **Notifications** card on the Dashboard shows the newest 50 rows. NOMAD keeps 100 rows until you close Mission Planner
+  or click **Clear**. If the same change comes again in 30 s, its row moves to the top and has the new time.
 
 ## Controls check and preflight test
 

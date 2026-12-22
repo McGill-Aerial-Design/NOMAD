@@ -92,12 +92,11 @@ namespace NOMAD.MissionPlanner
         private MAVLinkInterface _observedConnection;
         private MAVState _observedMav;
         private CurrentState _observedState;
-        // The last packet that the check saw, and when. _heard: a packet came from this aircraft on this connection.
-        private DateTime _lastPacket;
-        private long _packetTicks;
+        private AircraftMessages _messages;
+        // A heartbeat came since the start or the return of this aircraft.
         private bool _heard;
-        // The system of the last "Aircraft Not Heard", until it is back. -1 is none.
-        private int _silentSystem = -1;
+        // The aircraft of the last "Aircraft Not Heard", until it is back. Two aircraft can have the same system id.
+        private (MAVLinkInterface Link, byte System, byte Component) _silent;
         private int _lastEkfPositionValidity = -1;
         private int _lastGpsFix = -1;
         private bool _gpsSeen;
@@ -105,6 +104,7 @@ namespace NOMAD.MissionPlanner
         private long _observedTicks;
         private readonly Dictionary<int, int> _lastBatterySeverity = new Dictionary<int, int>();
         private readonly Dictionary<int, long> _lastBatterySpeechTicks = new Dictionary<int, long>();
+        private readonly Dictionary<int, int> _lastSpokenSeverity = new Dictionary<int, int>();
         private static readonly TimeSpan BatterySpeechInterval = TimeSpan.FromSeconds(10);
 
         public event EventHandler<NotificationEventArgs> NotificationAdded;
@@ -159,7 +159,8 @@ namespace NOMAD.MissionPlanner
         }
 
         // Returns false when the cooldown dropped the notification. The cooldown is for a state that stays; atOnce is for a
-        // change that the operator must see each time.
+        // change that the operator must see each time. In the cooldown, such a change replaces its row, so a value that changes
+        // each second does not push the other alerts out of the list.
         public bool AddNotification(NotificationSeverity severity, NotificationCategory category, string title, string message,
             bool atOnce = false)
         {
@@ -175,10 +176,13 @@ namespace NOMAD.MissionPlanner
             lock (_lock)
             {
                 long now = Stopwatch.GetTimestamp();
-                if (!atOnce && _lastNotificationTime.TryGetValue(key, out long last) &&
-                    (now - last) / (double)Stopwatch.Frequency < NOTIFICATION_COOLDOWN_SECONDS) { return false; }
+                bool cooling = _lastNotificationTime.TryGetValue(key, out long last) &&
+                    (now - last) / (double)Stopwatch.Frequency < NOTIFICATION_COOLDOWN_SECONDS;
+                if (cooling && !atOnce) { return false; }
+                int row = cooling ? _notifications.FindLastIndex(item => item.Key == key) : -1;
+                if (row >= 0) { _notifications.RemoveAt(row); }
                 AddRow(notification);
-                _lastNotificationTime[key] = now;
+                if (!cooling) { _lastNotificationTime[key] = now; }
             }
 
             NotificationAdded?.Invoke(this, new NotificationEventArgs { Notification = notification });
@@ -223,6 +227,7 @@ namespace NOMAD.MissionPlanner
             if (_disposed) return;
             _disposed = true;
             StopMonitoring();
+            _messages?.Dispose();
         }
     }
 }

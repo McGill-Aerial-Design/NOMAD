@@ -75,6 +75,14 @@ internal static partial class PluginUiTests
         Case("small GPS fix changes", SmallFixChanges);
         Case("silent aircraft", SilentAircraft);
         Case("log playback", LogPlayback);
+        Case("battery change", BatteryChange);
+        Case("closed connection", ClosedConnection);
+        Case("critical battery voice", CriticalBatteryVoice);
+        Case("notice order", NoticeOrder);
+        Case("EKF lost at the start", EkfLostAtStart);
+        Case("power cycle", PowerCycle);
+        Case("same system id", SameSystemId);
+        Case("flapping EKF", FlappingEkf);
         Case("failed toast", FailedToast);
         Case("failed card", FailedCard);
         Case("failed link status", FailedLinkStatus);
@@ -649,12 +657,12 @@ internal static partial class PluginUiTests
     // A GPS check that fails must not hide a critical battery in the same second.
     private static void FailedFlightCheck(NotificationService service, string log)
     {
-        using var flight = new MonitoredAircraft(service);
-        flight.State.satcount = 3;
-        flight.CriticalBattery();
+        var aircraft = new Aircraft();
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
         service.NotificationAdded += (sender, args) =>
         { if (args.Notification.Category == NotificationCategory.GPS) { throw new IOException("GPS cause"); } };
-        flight.Second();
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3, 3), () => aircraft.Battery(15));
         Check(Shows(service, "BATT1 Critical", "LAND NOW"), "A failed GPS check stopped the battery check.");
         Check(Shows(service, "GPS monitoring failed", "GPS cause"), "A failed GPS check gave no notification.");
     }

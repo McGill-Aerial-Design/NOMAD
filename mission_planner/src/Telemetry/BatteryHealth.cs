@@ -45,8 +45,9 @@ namespace NOMAD.MissionPlanner
         /// Read battery 1 or 2 from the connected vehicle and evaluate it
         /// against its own configured thresholds. Returns null when there is no
         /// MAV, the battery monitor is disabled or its voltage is unavailable.
+        /// Without a voltage from the caller, this uses the last voltage of Mission Planner, which can be old.
         /// </summary>
-        public static BatteryStatus Read(MAVState mav, int idx)
+        public static BatteryStatus Read(MAVState mav, int idx, double? voltage = null)
         {
             var cs = mav?.cs;
             if (cs == null) return null;
@@ -56,7 +57,7 @@ namespace NOMAD.MissionPlanner
             var s = new BatteryStatus { Index = idx, Configured = true };
 
             // NOMAD reads batteries 1 and 2 only.
-            s.Voltage = idx == 1 ? cs.battery_voltage : cs.battery_voltage2;
+            s.Voltage = voltage ?? (idx == 1 ? cs.battery_voltage : cs.battery_voltage2);
             if (double.IsNaN(s.Voltage) || double.IsInfinity(s.Voltage) || s.Voltage <= 0) { return null; }
             s.UsedMah = idx == 1 ? cs.battery_usedmah : cs.battery_usedmah2;
 

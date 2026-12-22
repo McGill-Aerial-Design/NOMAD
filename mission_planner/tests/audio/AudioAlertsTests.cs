@@ -18,9 +18,10 @@ namespace System.Media
         public Stream Stream { get; }
         // Windows plays one of these sounds for each process: a new one ends the one before.
         public static volatile SoundPlayer Looping;
+        public static volatile int LoopThread;
         public bool Stopped, Disposed;
         public SoundPlayer(Stream stream) { Stream = stream; Players.Enqueue(this); }
-        public void PlayLooping() { Looping = this; }
+        public void PlayLooping() { LoopThread = Thread.CurrentThread.ManagedThreadId; Looping = this; }
         public void PlaySync() { Looping = null; }
         public void Stop() { Stopped = true; Looping = null; }
         public void Dispose() { Disposed = true; }
@@ -130,15 +131,21 @@ internal static class AudioAlertsTests
         Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Spoken.Contains("after the loss"), "The voice did not come back");
         Stop();
     }
+    // The loop starts on a different thread, because Settings applies the preferences on the UI thread.
+    private static void StartWithLoop()
+    {
+        AudioAlerts.ApplyConfig(new NOMADConfig());
+        Wait(() => System.Media.SoundPlayer.Looping != null, "The silent loop did not start");
+    }
     // The silent loop keeps the audio device awake for the next voice alert. The unknown kind has no audible beep.
     private static void LoopAfterBeep()
     {
         const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
         void Pattern() => typeof(AudioAlerts).GetMethod("PlayPattern", flags).Invoke(null, new object[]
             { (AlertKind)99, typeof(AudioAlerts).GetField("_speechRevision", flags).GetValue(null) });
-        AudioAlerts.ApplyConfig(new NOMADConfig());
+        StartWithLoop();
         var loop = System.Media.SoundPlayer.Looping;
-        Require(loop != null, "The silent loop did not start");
+        Require(System.Media.SoundPlayer.LoopThread != Thread.CurrentThread.ManagedThreadId, "The loop starts on the thread of the caller");
         Pattern();
         Require(System.Media.SoundPlayer.Looping == loop, "An alert sound ended the silent loop");
         new System.Media.SoundPlayer(Stream.Null).PlaySync();
@@ -149,7 +156,7 @@ internal static class AudioAlertsTests
     }
     private static int Main()
     {
-        AudioAlerts.ApplyConfig(new NOMADConfig());
+        StartWithLoop();
         System.Speech.Synthesis.SpeechSynthesizer.ReleaseSpeech.Reset();
         AudioAlerts.Speak("already dispatched", ignoreRateLimit: true);
         Require(System.Speech.Synthesis.SpeechSynthesizer.Speaking.Wait(2000), "First speech did not start");
@@ -231,7 +238,7 @@ internal static class AudioAlertsTests
 
         long retired = (long)typeof(AudioAlerts).GetField("_speechRevision", BindingFlags.Static | BindingFlags.NonPublic)
             .GetValue(null);
-        AudioAlerts.Shutdown(); AudioAlerts.ApplyConfig(new NOMADConfig());
+        AudioAlerts.Shutdown(); StartWithLoop();
         int players = System.Media.SoundPlayer.Players.Count;
         typeof(AudioAlerts).GetMethod("PlayPattern", BindingFlags.Static | BindingFlags.NonPublic)
             .Invoke(null, new object[] { AlertKind.BatteryWarning, retired });

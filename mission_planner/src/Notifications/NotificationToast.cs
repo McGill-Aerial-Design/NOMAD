@@ -88,15 +88,18 @@ namespace NOMAD.MissionPlanner
         {
             if (_mainForm == null || _mainForm.IsDisposed) return;
 
-            // One alert and one failed work have one toast: a new report replaces the old one.
-            _open.Find(t => t.Key == n.Key)?.Close();
+            // One alert and one failed work have one toast: a new report replaces the old one. A warning never closes a critical
+            // alert.
+            bool critical = n.Severity == NotificationSeverity.Critical;
+            _open.Find(t => t.Key == n.Key && (critical || !t.Critical || n.FailedWork != null))?.Close();
             if (n.Severity == NotificationSeverity.Info) { return; }
 
-            // Cap how many stack up; drop the oldest failure first. A failed click never closes a flight alert: when all
-            // toasts are flight alerts, it adds one toast.
+            // Cap how many stack up. The order is: failed work, the oldest warning, and only for a critical alert the oldest
+            // critical one. If nothing can close, the new toast is one more.
             while (_open.Count >= MAX_VISIBLE)
             {
-                var oldest = _open.Find(t => t.GivesWay) ?? (n.GivesWay ? null : _open[0]);
+                var oldest = _open.Find(t => t.GivesWay);
+                if (oldest == null && !n.GivesWay) { oldest = _open.Find(t => !t.Critical) ?? (critical ? _open[0] : null); }
                 if (oldest == null) { break; }
                 oldest.Close();
             }
@@ -136,7 +139,7 @@ namespace NOMAD.MissionPlanner
         {
             private readonly Timer _dismissTimer;
             internal readonly string Key;
-            internal readonly bool GivesWay;
+            internal readonly bool GivesWay, Critical;
 
             protected override bool ShowWithoutActivation => true;
 
@@ -157,6 +160,7 @@ namespace NOMAD.MissionPlanner
                 bool critical = n.Severity == NotificationSeverity.Critical;
                 Key = n.Key;
                 GivesWay = n.GivesWay;
+                Critical = critical;
 
                 FormBorderStyle = FormBorderStyle.None;
                 StartPosition = FormStartPosition.Manual;

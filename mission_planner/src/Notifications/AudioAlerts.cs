@@ -108,7 +108,8 @@ namespace NOMAD.MissionPlanner
                 }
             }
             _queueSignal.Set();
-            if (Enabled) StartKeepWarm(); else StopKeepWarm();
+            // Settings calls this on the UI thread, and a sleeping audio device can need seconds to start.
+            if (Enabled) { Task.Run(StartKeepWarm); } else { StopKeepWarm(); }
         }
 
         /// <summary>
