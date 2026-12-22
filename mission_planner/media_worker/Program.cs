@@ -270,7 +270,7 @@ namespace NOMAD.MissionPlanner
                         break;
                     case "tracker":
                         Begin(120000); _gpu = request.Gpu; _fixtureTracker = _fixture;
-                        if (_fixture && _gpu) { HoldFixture(); }
+                        if (_fixture && _gpu && request.Mode == (int)VisualTrackingMode.Object) { HoldFixture(); }
                         if (!_fixtureTracker) { _tracker = VisualTrackerFactory.Create(token, (VisualTrackingMode)request.Mode, _gpu); }
                         reply.Text = (_tracker as EfficientTamVisualTracker)?.Provider ?? "CPU";
                         break;
@@ -303,7 +303,7 @@ namespace NOMAD.MissionPlanner
                                     reply.Aim = result.AimPoint; reply.Hint = result.MotionSearchHint; reply.Text = result.Status;
                                 }
                             };
-                            if (_gpu) { Begin(120000); lock (GpuGate) { run(); } } else { run(); }
+                            if (_gpu) { Begin(120000); using (WorkerGate.Enter(GpuGate, token)) { run(); } } else { run(); }
                         }
                         finally { MediaPixels.Dispose(trackingFrame); }
                         break;
@@ -327,12 +327,12 @@ namespace NOMAD.MissionPlanner
                         try
                         {
                             Begin(120000);
-                            lock (GpuGate)
+                            using (WorkerGate.Enter(GpuGate, token))
                             {
                                 bool airframe = request.Operation == "estimate-airframe";
                                 if (airframe && _airframe == null) { _airframe = AirframeSegmenter.Create(token); }
-                                Begin(2000);
                                 if (_fixtureDepth && _fixtureDepthMs > 0) { Thread.Sleep(_fixtureDepthMs); }
+                                Begin(2000);
                                 reply.Depth = _fixtureDepth ? FixtureDepth(depthFrame) :
                                     _depth.Estimate(depthFrame, token);
                                 if (airframe)
