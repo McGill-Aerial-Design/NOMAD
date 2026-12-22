@@ -22,10 +22,10 @@ internal static partial class VideoLifetimeTests
             {
                 form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
                 Wait(pipeline.ReadEntered, "cadence video");
-                PlayerVisionFrame(player, pipeline, Color.Blue);
+                SettleWindow(peer, player, pipeline);
                 Check(player.SelectRegion(new RectangleF(65, 30, 20, 20)), "Cadence selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
-                Check(player.StartTracking(), "Cadence tracking did not start");
+                Check(player.StartTracking(), "Cadence tracking did not start: " + ArmingState(player, peer));
                 var frame = player.DisplayedVideoFrame;
                 long received = System.Diagnostics.Stopwatch.GetTimestamp();
                 var sample = new VideoTrackingSample(frame.Image.Size, frame.Sequence + 1, frame.Generation,
@@ -34,7 +34,8 @@ internal static partial class VideoLifetimeTests
                 SetField(player, "_lastStepTicks", received - System.Diagnostics.Stopwatch.Frequency / 30);
                 typeof(EmbeddedVideoPlayer).GetMethod("UpdateVisionSample", BindingFlags.Instance | BindingFlags.NonPublic)
                     .Invoke(player, new object[] { sample });
-                peer.Until(() => player.SubmittedTrackingCommands == 1, "native target from a fresh 30 Hz sample");
+                peer.Until(() => player.SubmittedTrackingCommands == 1,
+                    () => "native target from a fresh 30 Hz sample: " + ArmingState(player, peer));
                 Check(peer.MountTargets > 0 && player.CommandedYawDeg > 0 && player.CommandedYawDeg <= 2,
                     "30 Hz visual steering failed to deliver a bounded native mount target");
                 player.StopTracking();
@@ -56,10 +57,10 @@ internal static partial class VideoLifetimeTests
             {
                 form.Controls.Add(WpfUi.Host(player)); form.Show();
                 player.StartStream(); Wait(pipeline.ReadEntered, "busy visual video");
-                PlayerVisionFrame(player, pipeline, Color.Blue);
+                SettleWindow(peer, player, pipeline);
                 Check(player.SelectRegion(new RectangleF(65, 30, 20, 20)), "Busy visual selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
-                Check(player.StartTracking(), "Busy visual tracking did not start");
+                Check(player.StartTracking(), "Busy visual tracking did not start: " + ArmingState(player, peer));
                 var busy = typeof(OutputController).GetField("_payloadBusy", BindingFlags.NonPublic | BindingFlags.Static);
                 try
                 {
@@ -70,7 +71,8 @@ internal static partial class VideoLifetimeTests
                 }
                 finally { busy.SetValue(null, false); }
                 Thread.Sleep(60); PlayerVisionFrame(player, pipeline, Color.Blue);
-                peer.Until(() => player.SubmittedTrackingCommands > 0, "fresh correction after native busy interval");
+                peer.Until(() => player.SubmittedTrackingCommands > 0,
+                    () => "fresh correction after native busy interval: " + ArmingState(player, peer));
                 // Independent pinhole error is atan(25/50)=26.565 degrees; the .2s budget permits5.313 degrees.
                 Check(player.CommandedYawDeg >= 4.8f && player.CommandedYawDeg <= 5.4f,
                     "Rejected busy samples consumed elapsed steering time: yaw=" + player.CommandedYawDeg);
@@ -93,6 +95,7 @@ internal static partial class VideoLifetimeTests
             {
                 form.Controls.Add(WpfUi.Host(player)); form.Show();
                 player.StartStream(); Wait(pipeline.ReadEntered, "heading video");
+                SettleWindow(peer, player, pipeline);
                 foreach (float endpoint in new[] { (float)Math.PI, -(float)Math.PI })
                 {
                     peer.Attitude(endpoint); peer.Pump(30);

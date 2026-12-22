@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The NOMAD Authors
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
@@ -37,18 +38,27 @@ namespace NOMAD.MissionPlanner
             try { pass(); }
             catch (Exception error)
             {
-                Log.Error("Video view disabled after a callback failure: " + error);
-                try
+                // The holds go first: the text of a fault reads symbols from the disk. A step that throws skips no
+                // other step, so a fault in the go-to stop does not keep the fly follow hold back.
+                const string retired = "Video view failed; restart video before selecting again";
+                var failed = new List<Exception>();
+                foreach (var step in new Action[]
                 {
-                    StopFrameUpdates("the video view failed");
-                    RetireTracking("Video view failed; restart video before selecting again");
-                    ClearGeo("Geo snapshots cleared: the video failed.");
-                    _session.Stop();
-                    ClearVideoDisplayAndDisposeBuffers();
-                    _lblStatus.Text = "Video unavailable; restart video";
-                    _lblStatus.Foreground = WpfTheme.Error;
+                    () => StopFrameUpdates("the video view failed"), () => StopFlyFollow(retired),
+                    () => RetireTracking(retired), () => ClearGeo("Geo snapshots cleared: the video failed."),
+                    () => _session.Stop(), ClearVideoDisplayAndDisposeBuffers,
+                    () =>
+                    {
+                        _lblStatus.Text = "Video unavailable; restart video";
+                        _lblStatus.Foreground = WpfTheme.Error;
+                    },
+                })
+                {
+                    try { step(); }
+                    catch (Exception cleanup) { failed.Add(cleanup); }
                 }
-                catch (Exception cleanup) { Log.Error("Video view cleanup failed: " + cleanup); }
+                Log.Error("Video view disabled after a callback failure: " + error);
+                foreach (var cleanup in failed) { Log.Error("Video view cleanup failed: " + cleanup); }
             }
         }
 

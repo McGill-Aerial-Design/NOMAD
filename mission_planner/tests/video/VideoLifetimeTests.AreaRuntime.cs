@@ -142,7 +142,7 @@ internal static partial class VideoLifetimeTests
             {
                 form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream(); Wait(pipeline.ReadEntered, "area source");
                 var session = GetField<VideoSession>(player, "_session");
-                PlayerVisionFrame(player, pipeline, Color.Blue);
+                SettleWindow(peer, player, pipeline);
                 Check(player.TrackingMode == trackingMode &&
                     player.VideoControls.ClearButton.IsVisible, "Area default or explicit Clear was missing");
                 Check(player.SelectRegion(new RectangleF(70, 50, 20, 20)), "Area fixture could not select");
@@ -151,9 +151,6 @@ internal static partial class VideoLifetimeTests
                 double toggleWidth = toggle.ActualWidth;
                 Check(WpfTree(player.VideoControls).OfType<System.Windows.Controls.Button>().Count(item => item.Name == "TrackButton") == 1,
                     "Tracking controls did not collapse to one toggle");
-                // Tracking disarms on attitude older than 0.5 s. A cold first player can take that long since the
-                // peer's last attitude, so the peer streams attitude from here on instead of the test sleeping.
-                peer.Pump(20);
                 ClickVideoButton(toggle);
                 Check(player.IsTracking && player.VideoControls.TrackCaption.Text == "Stop tracking" && toggle.ActualWidth == toggleWidth,
                     "Verified Area toggle did not start without resizing");
@@ -192,9 +189,12 @@ internal static partial class VideoLifetimeTests
                 try
                 {
                     visual.State = VisualTrackingState.Verified;
+                    // Resume takes the heading of now as its baseline, so the 60-degree turn must have arrived.
+                    peer.Refresh();
                     PlayerVisionFrame(player, pipeline, Color.Blue);
                     Check(player.IsTracking && player.RegionReady && player.SubmittedTrackingCommands == commands,
-                        "Resume replayed yaw or moved on its baseline sample");
+                        "Resume replayed yaw or moved on its baseline sample: commands before=" + commands + "; " +
+                        ArmingState(player, peer));
                     Thread.Sleep(110); PlayerVisionFrame(player, pipeline, Color.Blue); peer.Pump(20);
                     Check(player.SubmittedTrackingCommands == commands,
                         "Aircraft yaw accumulated during pause was replayed after recovery");
@@ -348,7 +348,7 @@ internal static partial class VideoLifetimeTests
                 GimbalController.ManualRevision, () => true);
             peer.Until(() => command.IsCompleted, "ground frame pose"); Check(command.Result.Submitted, "No ground pose");
             // From an unknown start the pose holds after a full 180-degree travel at 60 deg/s.
-            peer.Pump(3100); peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
+            peer.Pump(3100); peer.Position(45, 0, 200, 100);
             var pipeline = new FakeVideoPipeline(); FakeVisualTracker visual = null;
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => visual = new FakeVisualTracker { AimPoint = new PointF(50, 40) }))
@@ -356,7 +356,7 @@ internal static partial class VideoLifetimeTests
                 form.Controls.Add(WpfUi.Host(player)); form.Show();
                 player.StartStream(); Wait(pipeline.ReadEntered, "ground-frame source");
                 // Motion samples must be near the frame time; a cold first player can outlast the samples sent above.
-                peer.MotionPosition(45, 0, 200, 100); peer.Pump(20);
+                peer.Position(45, 0, 200, 100);
                 PlayerVisionFrame(player, pipeline, Color.Black);
                 Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "Ground-frame selection failed");
                 peer.Pump(20); PlayerVisionFrame(player, pipeline, Color.Black);
@@ -367,7 +367,7 @@ internal static partial class VideoLifetimeTests
                 // Build the expectation from the same captured sample before advancing native position.
                 GroundProjection.TryCreateAnchor(profile, verified.Image.Size, verified.Region.AimPoint.Value,
                     verified.Motion.Camera, 0, out expectedAnchor);
-                peer.MotionPosition(45.00001, 0, 200, 100); peer.Pump(20);
+                peer.Position(45.00001, 0, 200, 100);
                 visual.State = VisualTrackingState.Searching;
                 PlayerVisionFrame(player, pipeline, Color.Black);
                 var searching = player.DisplayedVideoFrame;
@@ -394,7 +394,7 @@ internal static partial class VideoLifetimeTests
                 Thread.Sleep(550);
                 CheckHeadingViewportRendering(player, false);
                 peer.Heartbeat(4);
-                peer.MotionPosition(45.00001, 0, 200, 101); peer.Pump(20);
+                peer.Position(45.00001, 0, 200, 101);
                 PlayerVisionFrame(player, pipeline, Color.Black);
                 Check(!player.DisplayedVideoFrame.Region.GroundSearchHint.HasValue && player.SelectedRegion.HasValue,
                     "An epoch change reused its old ground anchor or erased independent visual Area memory");
@@ -416,7 +416,7 @@ internal static partial class VideoLifetimeTests
     private static void RejectInconsistentGroundPrior(EmbeddedVideoPlayer player, FakeVideoPipeline pipeline,
         TrackingPeer peer, FakeVisualTracker visual)
     {
-        peer.MotionPosition(45.00001, .01, 200, 101); peer.Pump(20);
+        peer.Position(45.00001, .01, 200, 101);
         peer.Until(() => peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT)
             .ToStructure<MAVLink.mavlink_global_position_int_t>().lon == 100000, "inconsistent native position arrival");
         visual.State = VisualTrackingState.Verified;
