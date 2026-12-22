@@ -295,7 +295,17 @@ internal static class PluginUiTests
     [DllImport("user32.dll")]
     private static extern int GetWindowLong(IntPtr window, int index);
 
-    // The focus of this thread is enough for the test, so it does not take the focus of the operator.
+    [DllImport("user32.dll")]
+    private static extern int GetWindowThreadProcessId(IntPtr window, out int process);
+
+    private static bool OwnForeground()
+    {
+        GetWindowThreadProcessId(GetForegroundWindow(), out int process);
+        return process == System.Diagnostics.Process.GetCurrentProcess().Id;
+    }
+
+    // A different program or a locked session can take the focus at any time. So the test fails when a toast has the focus,
+    // and looks for the focus of the text box only while this program is in the foreground.
     private static void ToastFocus()
     {
         using var owner = new QuietForm { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
@@ -310,8 +320,11 @@ internal static class PluginUiTests
         void Focused(string step)
         {
             Application.DoEvents();
-            Check(owner.ContainsFocus && typing.Focused, step + " took the keyboard focus from Mission Planner.");
+            Check(!open.Cast<Form>().Any(toast => toast.ContainsFocus) && (typing.Focused || !OwnForeground()),
+                step + " took the keyboard focus from Mission Planner.");
         }
+        System.Windows.Forms.Timer DismissTimer(Form toast) =>
+            (System.Windows.Forms.Timer)toast.GetType().GetField("_dismissTimer", Hidden).GetValue(toast);
         try
         {
             owner.Show();
@@ -325,14 +338,18 @@ internal static class PluginUiTests
                 var toast = (Form)open[0];
                 const int ExtendedStyle = -20, TopMost = 8;
                 Check((GetWindowLong(toast.Handle, ExtendedStyle) & TopMost) != 0, "A toast is not above other windows.");
-                var timer = (System.Windows.Forms.Timer)toast.GetType().GetField("_dismissTimer", Hidden).GetValue(toast);
-                timer.Interval = 1;
+                DismissTimer(toast).Interval = 1;
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 while (open.Count > 0 && clock.ElapsedMilliseconds < 5000) { Application.DoEvents(); Thread.Sleep(5); }
                 Check(open.Count == 0, "The timer did not close the toast.");
                 Focused("The end of a " + severity + " toast");
             }
-            for (int i = 0; i < 5; i++) { Alert(NotificationSeverity.Warning, "Row " + i); Focused("Toast " + i); }
+            for (int i = 0; i < 5; i++)
+            {
+                Alert(NotificationSeverity.Warning, "Row " + i);
+                DismissTimer((Form)open[open.Count - 1]).Stop();
+                Focused("Toast " + i);
+            }
             Check(open.Count == 4, "Five alerts gave " + open.Count + " toasts, not 4.");
             // A click makes the toast active and closes it. The focus must go back, and not to the next toast.
             var clicked = (Form)open[3];
