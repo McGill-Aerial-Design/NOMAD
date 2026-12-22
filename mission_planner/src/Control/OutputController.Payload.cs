@@ -13,8 +13,10 @@ namespace NOMAD.MissionPlanner
         }
         internal sealed class ParameterNotSentException : InvalidOperationException
         {
-            internal ParameterNotSentException(bool busy) : base(busy ? "Mission Planner is busy with a different request. No parameter was sent."
-                : "The aircraft, its armed state or the input changed. No parameter was sent.") { }
+            internal readonly bool Busy;
+            internal ParameterNotSentException(bool busy) : base(busy ?
+                "Mission Planner is busy with a different request. No parameter was sent."
+                : "The aircraft, its armed state or the input changed. No parameter was sent.") { Busy = busy; }
         }
         internal sealed class NativeTarget
         {

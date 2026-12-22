@@ -132,9 +132,10 @@ and from the active NOMAD profile.
 6. Move each ground station control.
 7. Move the arm switch last. It arms the aircraft.
 8. Make sure that each control has a check mark and the correct function.
+9. After the test, move each on/off switch of the ground station one time. Then its function agrees with its position.
 
-- A stick gets a check mark only when it gets near its two calibrated ends (within 10%). If it does not, calibrate the radio in Mission
-  Planner.
+- A stick gets a check mark only when it gets near its two calibrated ends (within 10%). If it does not, calibrate the
+  radio in Mission Planner.
 - The transmitter still controls the aircraft during the test. A mode button changes the mode.
 - Ground station controls do nothing during the test. If a control holds a payload when the test starts, that payload goes
   to Safe. If the joystick is lost during the test, each payload that it moved goes to Safe.

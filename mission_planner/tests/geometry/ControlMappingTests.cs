@@ -181,6 +181,8 @@ internal static partial class NativeFenceParametersTests
             {
                 form.PerformLayout(); Application.DoEvents();
                 using (var image = NOMAD.Testing.ControlRender.Capture(view)) { image.Save(Path.Combine(directory, name + ".png")); }
+                // The image can take longer than a heartbeat stays fresh.
+                peer.Heartbeat(false); peer.Pump(40);
             }
             Save("controls-different");
             var confirm = view.GetType().GetProperty("Confirm", Hidden);
@@ -194,8 +196,10 @@ internal static partial class NativeFenceParametersTests
             Check(peer.Writes == writes && !Button("_fix").IsEnabled && Text("_hint").Contains("Disarm"), "An armed aircraft is not changed");
             peer.Heartbeat(false); peer.Pump(40); Update(); peer.Written.Clear();
             peer.Connection.giveComport = true;
-            var busy = Task.Run(() => { Thread.Sleep(400); peer.Connection.giveComport = false; });
-            Finish((Task)Call(view, "FixAsync")); busy.GetAwaiter().GetResult();
+            // Not a pool thread: on a busy computer, that starts too late.
+            var busy = new Thread(() => { Thread.Sleep(400); peer.Connection.giveComport = false; });
+            busy.Start();
+            Finish((Task)Call(view, "FixAsync")); busy.Join();
             Check(peer.Values["FLTMODE1"] == 11 && peer.Values["Q_RTL_MODE"] == 1 && peer.Values["RC5_OPTION"] == 153 && peer.Values["RC7_OPTION"] == 0 &&
                 peer.Values["RC10_OPTION"] == 28 && peer.Writes == writes + 4, "Fix corrects the clear values and leaves the choice");
             Check(peer.Written.IndexOf("RC5_OPTION") < peer.Written.IndexOf("RC7_OPTION"), "The arm function is never missing while it moves");
@@ -243,6 +247,8 @@ internal static partial class NativeFenceParametersTests
             var arming = (Task)Call(view, "FixAsync"); Thread.Sleep(100); peer.Heartbeat(true); peer.Connection.giveComport = false; Finish(arming);
             Check(peer.Writes == writes && Text("_result").Contains("after 0 of 4") && !Text("_result").Contains("can also"),
                 "An aircraft that arms during the wait is not changed: " + Text("_result"));
+            Thread.Sleep(3600); Update();
+            Check(Text("_hint").Contains("Waiting for the aircraft"), "A silent aircraft gives the wrong instruction: " + Text("_hint"));
             peer.Heartbeat(false); peer.Pump(40); Update();
 
             peer.Channels(1500, 1500, 1100, 1500, 1000, 1500, 1000, 1158); peer.Pump(60); Update();
