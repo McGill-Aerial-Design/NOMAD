@@ -427,6 +427,9 @@ internal static partial class VideoLifetimeTests
                     var other = objects[1];
                     var clickTimer = new Func<System.Windows.Threading.DispatcherTimer>(() =>
                         GetField<System.Windows.Threading.DispatcherTimer>(player, "_clickTimer"));
+                    // The hint of the failed save was two lines, so the video is now higher. That layout can still wait.
+                    player.UpdateLayout();
+                    area = VideoGeometry.ImageRectangle(player.DisplayedVideoFrame.Image.Size, surface.Viewport);
                     // A click outside the markers arms a pending target click; a click on a marker drops it.
                     player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(2, 2), 1);
                     player.SelectionUp(surface, System.Windows.Input.MouseButton.Left, View(2, 2));
