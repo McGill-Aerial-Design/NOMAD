@@ -533,6 +533,7 @@ internal static partial class VideoLifetimeTests
         {
             form.Controls.Add(WpfUi.Host(player)); form.Show(); Wait(fake.ReadEntered, "display cost video");
             var session = GetField<VideoSession>(player, "_session");
+            WaitStreaming(session);
             var clock = new System.Diagnostics.Stopwatch();
             int renders = 0;
             EventHandler counted = (sender, args) => renders++;

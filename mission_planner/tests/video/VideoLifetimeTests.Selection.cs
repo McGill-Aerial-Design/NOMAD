@@ -81,10 +81,12 @@ internal static partial class VideoLifetimeTests
         var source = System.Windows.PresentationSource.FromVisual(player);
         Wait(first.ReadEntered, "selected preview source");
         var oldSession = GetField<VideoSession>(player, "_session");
+        WaitStreaming(oldSession);
         long oldGeneration = oldSession.Generation;
         var frame = new Bitmap(1, 1);
         oldSession.PublishFrame(oldGeneration, frame);
         Tick(player);
+        Check(ReferenceEquals(GetField<Bitmap>(player, "_displayFrame"), frame), "The preview did not show its first frame.");
         // Views of one input share its receiver: the full view joins the preview's instead of opening another.
         full.Player.StartStream();
         AwaitCapture(() => CaptureSubscribers(VideoPipeline.ShareKey(config.SelectedVideoInput)) == 2 &&
