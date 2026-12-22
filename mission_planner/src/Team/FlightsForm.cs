@@ -87,7 +87,8 @@ namespace NOMAD.MissionPlanner
                 _list.Items.Add(new[] { record.Start.ToString("yyyy-MM-dd HH:mm"), record.AircraftName,
                     TimeSpan.FromSeconds(record.ArmedSeconds).ToString(@"h\:mm\:ss"), Describe(flight) });
             }
-            _list.SelectedIndex = Math.Max(flights.FindIndex(flight => flight.Record.Id == selected), flights.Count > 0 ? 0 : -1);
+            _list.SelectedIndex = Math.Max(flights.FindIndex(flight => flight.Record.Id == selected),
+                flights.Count > 0 ? 0 : -1);
             ShowSelected();
             EnableButtons();
         }
@@ -103,9 +104,11 @@ namespace NOMAD.MissionPlanner
 
         private string Describe(FlightItem flight)
         {
-            string state = flight.State == FlightState.Recording ? "In flight" : flight.State == FlightState.Sent ? "Sent"
+            string state = flight.State == FlightState.Recording ? "In flight" :
+                flight.State == FlightState.Sent ? "Sent"
                 : flight.Message == "" ? "Waiting. " + _hold : "Waiting. " + flight.Message;
-            return flight.Record.Missing.Count == 0 ? state : state + " Missing: " + string.Join("; ", flight.Record.Missing);
+            return flight.Record.Missing.Count == 0 ? state : state + " Missing: " +
+                string.Join("; ", flight.Record.Missing);
         }
 
         private void EnableButtons()
@@ -126,7 +129,8 @@ namespace NOMAD.MissionPlanner
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) { return; }
                 string path = dialog.FileName;
-                Run("Compressing " + Path.GetFileName(path) + "…", () => Task.Run(() => _logs.AddAircraftLogAsync(flight, path)));
+                Run("Compressing " + Path.GetFileName(path) + "…", () =>
+                    Task.Run(() => _logs.AddAircraftLogAsync(flight, path)));
             }
         }
 

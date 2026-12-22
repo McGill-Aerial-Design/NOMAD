@@ -23,18 +23,21 @@ namespace NOMAD.MissionPlanner
         internal double AltitudeM, BatteryV;
 
         // recorded: the flight that NOMAD records now, or null for the selected aircraft.
-        internal static FlightSample Read(IReadOnlyCollection<MAVLinkInterface> connections, MAVLinkInterface selected, FlightItem recorded)
+        internal static FlightSample Read(IReadOnlyCollection<MAVLinkInterface> connections, MAVLinkInterface selected,
+            FlightItem recorded)
         {
             var sample = new FlightSample { Now = DateTimeOffset.Now };
             foreach (var connection in connections.Where(IsOpen))
             {
                 sample.LinkOpen = true;
                 foreach (var other in connection.MAVlist)
-                { if (!IsSimulated(other) && IsArmed(other) is bool armed) { sample.AnyArmed = armed || sample.AnyArmed == true; } }
+                { if (!IsSimulated(other) && IsArmed(other) is bool armed) { sample.AnyArmed = armed ||
+                    sample.AnyArmed == true; } }
             }
             if (recorded != null)
             {
-                selected = connections.FirstOrDefault(connection => IsOpen(connection) && LogPath(connection.logfile) == recorded.TelemetryLog)
+                selected = connections.FirstOrDefault(connection => IsOpen(connection) &&
+                    LogPath(connection.logfile) == recorded.TelemetryLog)
                     ?? selected;
             }
             if (!IsOpen(selected)) { return sample; }
@@ -49,23 +52,28 @@ namespace NOMAD.MissionPlanner
             return sample;
         }
 
-        private static bool IsOpen(MAVLinkInterface connection) => connection?.BaseStream?.IsOpen == true && !connection.logreadmode;
+        private static bool IsOpen(MAVLinkInterface connection) => connection?.BaseStream?.IsOpen == true &&
+            !connection.logreadmode;
 
-        private static bool IsSimulated(MAVState mav) => mav.param.ContainsKey("SIM_SPEEDUP"); // Only a simulated ArduPilot has it.
+        // Only a simulated ArduPilot has it.
+        private static bool IsSimulated(MAVState mav) => mav.param.ContainsKey("SIM_SPEEDUP");
 
         private static bool? IsArmed(MAVState mav)
         {
             var packet = mav.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT);
-            if (packet == null || Math.Abs((DateTime.UtcNow - packet.rxtime).TotalSeconds) > FreshSeconds) { return null; }
+            if (packet == null || Math.Abs((DateTime.UtcNow - packet.rxtime).TotalSeconds) > FreshSeconds)
+            { return null; }
             var heartbeat = packet.ToStructure<MAVLink.mavlink_heartbeat_t>();
             // Ground stations and cameras are not aircraft, and some of them set the armed bit.
             if (heartbeat.autopilot == (byte)MAVLink.MAV_AUTOPILOT.INVALID) { return null; }
             return (heartbeat.base_mode & (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0;
         }
 
-        // Mission Planner keeps only the stream. The name of the newest file is not safe: two windows can log at the same time.
+        // Mission Planner keeps only the stream. The name of the newest file is not safe: two
+        // windows can log at the same time.
         internal static string LogPath(BufferedStream log) => (log == null ? null : typeof(BufferedStream)
-            .GetField("_stream", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(log) as FileStream)?.Name ?? "";
+            .GetField("_stream", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(log) as FileStream)?.Name ??
+                "";
     }
 
     // Makes one record for each flight. A flight is from arm to disarm. Reads only, and sends nothing to the aircraft.
@@ -79,7 +87,7 @@ namespace NOMAD.MissionPlanner
         private FlightItem _flight;
         // Another Mission Planner window can see that this flight is not finished.
         private FileStream _inUse;
-        private DateTimeOffset _lastSample, _lastSave;
+        private DateTimeOffset _now, _lastSample, _lastSave;
         private double _armedSeconds;
         private double? _disarmedSeconds;
         internal bool Recording => _flight != null;
@@ -104,12 +112,14 @@ namespace NOMAD.MissionPlanner
                         var newest = FlightLog.Load(item.Folder);
                         if (newest.State != FlightState.Recording) { continue; }
                         // The last save can be this old. The telemetry log has the rest.
-                        newest.Record.End += SavePeriod;
+                        newest.Closed = newest.Record.End += SavePeriod;
                         Close(newest, "Mission Planner closed", FlightState.Waiting);
                     }
                 }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is JsonException)
-                { Log.Info("Flight record " + item.Folder + " stays open: " + error.Message); } // Another window records it now.
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
+                    error is JsonException)
+                // Another window records it now.
+                { Log.Info("Flight record " + item.Folder + " stays open: " + error.Message); }
             }
         }
 
@@ -118,7 +128,9 @@ namespace NOMAD.MissionPlanner
 
         internal void Update(FlightSample sample, NOMADConfig config)
         {
-            if (_flight != null && (!sample.Connected || sample.TelemetryLog != _flight.TelemetryLog)) { Finish("The connection closed"); return; }
+            _now = sample.Now;
+            if (_flight != null && (!sample.Connected || sample.TelemetryLog != _flight.TelemetryLog))
+            { Finish("The connection closed"); return; }
             if (_flight == null)
             {
                 if (sample.Armed == true && !sample.Simulated) { Start(sample, config); }
@@ -154,11 +166,14 @@ namespace NOMAD.MissionPlanner
             var flight = new FlightItem
             {
                 TelemetryLog = sample.TelemetryLog, Vehicle = sample.Vehicle,
-                Folder = Path.Combine(FlightLog.Root, sample.Now.ToString("yyyyMMdd-HHmmss-", CultureInfo.InvariantCulture) + id),
+                Folder = Path.Combine(FlightLog.Root, sample.Now.ToString("yyyyMMdd-HHmmss-",
+                    CultureInfo.InvariantCulture) + id),
                 Record = new FlightRecord
                 {
-                    Id = id, AircraftName = config.AircraftName, SystemId = sample.Vehicle >> 8, NomadVersion = NomadRelease.Version, Firmware = sample.Firmware,
-                    Start = sample.Now, End = sample.Now, BatteryStartV = Math.Round(sample.BatteryV, 2), BatteryEndV = Math.Round(sample.BatteryV, 2),
+                    Id = id, AircraftName = config.AircraftName, SystemId = sample.Vehicle >> 8,
+                    NomadVersion = NomadRelease.Version, Firmware = sample.Firmware,
+                    Start = sample.Now, End = sample.Now, BatteryStartV = Math.Round(sample.BatteryV, 2),
+                    BatteryEndV = Math.Round(sample.BatteryV, 2),
                 },
             };
             AddMode(flight.Record, sample);
@@ -170,7 +185,8 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     NOMADConfig.WriteAtomically(Path.Combine(flight.Folder, FlightLog.ProfileFile),
-                        JsonConvert.SerializeObject(TeamProfiles.Share(config).Profile, Formatting.Indented), keepBackup: false);
+                        JsonConvert.SerializeObject(TeamProfiles.Share(config).Profile, Formatting.Indented),
+                            keepBackup: false);
                 }
                 catch (FormatException error) { flight.Record.Missing.Add("NOMAD profile: " + error.Message); }
                 FlightLog.Save(flight);
@@ -192,7 +208,8 @@ namespace NOMAD.MissionPlanner
             var modes = record.Modes;
             if (modes.Count > 0 && modes[modes.Count - 1].EndsWith(" " + sample.Mode) || modes.Count >= 500) { return; }
             var time = sample.Now - record.Start;
-            modes.Add(((int)time.TotalMinutes).ToString("00", CultureInfo.InvariantCulture) + ":" + time.Seconds.ToString("00", CultureInfo.InvariantCulture) + " " + sample.Mode);
+            modes.Add(((int)time.TotalMinutes).ToString("00", CultureInfo.InvariantCulture) + ":" +
+                time.Seconds.ToString("00", CultureInfo.InvariantCulture) + " " + sample.Mode);
         }
 
         // If a file cannot be written, the flight stays open and the next sample tries again.
@@ -201,7 +218,9 @@ namespace NOMAD.MissionPlanner
             if (_flight == null) { return; }
             bool disarmed = _disarmedSeconds != null;
             // A short arm on the bench is not a flight. A crash soon after takeoff is.
-            bool bench = disarmed && _armedSeconds < ShortestFlightSeconds && _flight.Record.MaxAltitudeM < GroundAltitudeM;
+            bool bench = disarmed && _armedSeconds < ShortestFlightSeconds &&
+                _flight.Record.MaxAltitudeM < GroundAltitudeM;
+            _flight.Closed = _now;
             Close(_flight, disarmed ? Disarmed : reason, bench ? FlightState.Discarded : FlightState.Waiting);
             Release();
         }

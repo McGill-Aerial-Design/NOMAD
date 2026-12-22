@@ -304,6 +304,12 @@ internal static partial class TeamTests
         var gone = new TeamRepository("https://no-such-host.invalid/a/b", Path.Combine(_work, "gone"), false, false, null);
         Throws<IOException>(() => Wait(gone.PublishAsync("x", root => Write(root, "x"), CancellationToken.None)), "cannot be reached");
         Check(Git(remote, "ls-tree", "--name-only", "main") == ".gitignore\nREADME.md", "A refused repository received a file");
+        // The folder of a flight at 14:03 contains the number of an HTTP error.
+        string refused = TeamRepository.Explain(new GitResult { ExitCode = 1, Error = "remote: error: File flights/2027/2027-02-14/1403-Quad/telemetry.tlog.zip " +
+            "is 120.00 MB; this exceeds the limit\nerror: failed to push some refs" });
+        Check(refused.Contains("exceeds the limit"), "The reason of the server was hidden: " + refused);
+        string denied = TeamRepository.Explain(new GitResult { ExitCode = 128, Error = "fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 403" });
+        Check(denied.Contains("ask for access"), "A missing right was not explained: " + denied);
     }
 
     private static void InterruptedRunRecovers()

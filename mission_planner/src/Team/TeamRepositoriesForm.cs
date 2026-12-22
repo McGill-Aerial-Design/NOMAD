@@ -24,7 +24,8 @@ namespace NOMAD.MissionPlanner
             StartPosition = FormStartPosition.CenterParent;
             var root = new Wpf.DockPanel { Margin = new Thickness(12) };
             var body = new Wpf.StackPanel();
-            body.Children.Add(WpfUi.Text("Use private repositories of your team. Leave an address empty to turn that function off. " +
+            body.Children.Add(
+                WpfUi.Text("Use private repositories of your team. Leave an address empty to turn that function off. " +
                 "Git for Windows does the sign-in, and NOMAD does not store it."));
             _configuration = AddAddress(body, "Aircraft configurations", settings.ConfigurationRepository, false);
             _logs = AddAddress(body, "Flight logs", settings.FlightLogRepository, true);
@@ -41,10 +42,12 @@ namespace NOMAD.MissionPlanner
             });
             var cancel = WpfUi.Action("Cancel", Close);
             save.IsDefault = true; cancel.IsCancel = true;
-            root.PreviewKeyDown += (sender, args) => { if (args.Key == System.Windows.Input.Key.Escape) { Close(); args.Handled = true; } };
+            root.PreviewKeyDown += (sender, args) =>
+                { if (args.Key == System.Windows.Input.Key.Escape) { Close(); args.Handled = true; } };
             var buttons = new Wpf.WrapPanel(); buttons.Children.Add(save); buttons.Children.Add(cancel);
             Wpf.DockPanel.SetDock(buttons, Wpf.Dock.Bottom); root.Children.Add(buttons);
-            root.Children.Add(new Wpf.ScrollViewer { Content = body, VerticalScrollBarVisibility = Wpf.ScrollBarVisibility.Auto });
+            root.Children.Add(new Wpf.ScrollViewer
+                { Content = body, VerticalScrollBarVisibility = Wpf.ScrollBarVisibility.Auto });
             Controls.Add(WpfUi.Host(root));
             FormClosed += (sender, args) => _closing.Cancel();
         }
@@ -57,7 +60,8 @@ namespace NOMAD.MissionPlanner
             Wpf.Button test = null;
             test = WpfUi.Action("Test", async () =>
             {
-                test.IsEnabled = false; _status.Text = "Test of " + label.ToLowerInvariant() + "… Git can open a sign-in window.";
+                test.IsEnabled = false; _status.Text = "Test of " + label.ToLowerInvariant() +
+                    "… Git can open a sign-in window.";
                 string result;
                 try
                 {

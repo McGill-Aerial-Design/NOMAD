@@ -15,7 +15,8 @@ namespace NOMAD.MissionPlanner
     internal sealed class FlightRecord
     {
         public string Id { get; set; } = "";
-        // From the active NOMAD profile. If the operator forgot to change the profile, SystemId shows the real aircraft.
+        // From the active NOMAD profile. If the operator forgot to change the profile, SystemId
+        // shows the real aircraft.
         public string AircraftName { get; set; } = "";
         public int SystemId { get; set; }
         public string NomadVersion { get; set; } = "";
@@ -41,6 +42,8 @@ namespace NOMAD.MissionPlanner
         public FlightState State { get; set; }
         public string Message { get; set; } = "";
         public DateTimeOffset LastFailure { get; set; }
+        // When NOMAD closed the record. On a lost radio link this is later than the end of the record.
+        public DateTimeOffset Closed { get; set; }
         public string TelemetryLog { get; set; } = "";
         // MAVLink system and component.
         public int Vehicle { get; set; }
@@ -49,7 +52,8 @@ namespace NOMAD.MissionPlanner
 
     internal static class FlightLog
     {
-        internal const string ItemFile = "item.json", ProfileFile = "nomad-profile.json", TelemetryFile = "telemetry.tlog.zip",
+        internal const string ItemFile = "item.json", ProfileFile = "nomad-profile.json",
+            TelemetryFile = "telemetry.tlog.zip",
             LockFile = "recording.lock";
         // GitHub refuses a file of 100 MB.
         internal const long MaxFileBytes = 95L * 1024 * 1024;
@@ -57,8 +61,8 @@ namespace NOMAD.MissionPlanner
 
         internal static string Root => Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "flights");
 
-        // One user of the flight files at a time, also if two Mission Planner windows are open: a send, or a log that the
-        // operator adds. A send can take minutes.
+        // One user of the flight files at a time, also if two Mission Planner windows are open: a send, or a log that
+        // the operator adds. A send can take minutes.
         internal static async Task<FileStream> OwnAsync(CancellationToken token)
         {
             Directory.CreateDirectory(Root);
@@ -110,8 +114,10 @@ namespace NOMAD.MissionPlanner
             string name = Path.GetFileName(folder);
             var item = new FlightItem { Folder = folder, State = FlightState.Waiting };
             item.Record.Id = name.Substring(name.LastIndexOf('-') + 1);
-            item.Record.Start = item.Record.End = DateTimeOffset.TryParseExact(name.Substring(0, Math.Min(15, name.Length)), "yyyyMMdd-HHmmss",
-                CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var start) ? start : Directory.GetCreationTime(folder);
+            item.Closed = item.Record.Start = item.Record.End =
+                DateTimeOffset.TryParseExact(name.Substring(0, Math.Min(15, name.Length)), "yyyyMMdd-HHmmss",
+                    CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var start)
+                    ? start : Directory.GetCreationTime(folder);
             item.Record.Missing.Add("flight record: the file was damaged");
             return item;
         }
@@ -123,7 +129,8 @@ namespace NOMAD.MissionPlanner
             {
                 try
                 {
-                    using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var file = new FileStream(path, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete))
                     using (var reader = new StreamReader(file)) { return reader.ReadToEnd(); }
                 }
                 // While the recorder replaces the file, it is not there for a moment.
@@ -146,22 +153,26 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     string path = Path.Combine(folder, ItemFile);
-                    if (File.Exists(path) && JsonConvert.DeserializeObject<FlightItem>(Read(path))?.State == FlightState.Discarded)
+                    if (File.Exists(path) &&
+                        JsonConvert.DeserializeObject<FlightItem>(Read(path))?.State == FlightState.Discarded)
                     { Directory.Delete(folder, true); }
                 }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is JsonException)
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
+                    error is JsonException)
                 { Log.Warn("A short arm record was not deleted: " + error.Message); }
             }
         }
 
         internal static void Save(FlightItem item) =>
-            NOMADConfig.WriteAtomically(Path.Combine(item.Folder, ItemFile), JsonConvert.SerializeObject(item, Formatting.Indented), keepBackup: false);
+            NOMADConfig.WriteAtomically(Path.Combine(item.Folder, ItemFile),
+                JsonConvert.SerializeObject(item, Formatting.Indented), keepBackup: false);
 
         internal static string TeamFolder(FlightRecord record)
         {
             // The record has the full name, so a name that is not good for a folder must not stop the log.
             string name = TeamProfiles.IsFolderName(record.AircraftName) ? record.AircraftName : "aircraft";
-            return "flights/" + record.Start.ToString("yyyy'/'yyyy-MM-dd'/'HHmm", CultureInfo.InvariantCulture) + "-" + name + "-" + record.Id;
+            return "flights/" + record.Start.ToString("yyyy'/'yyyy-MM-dd'/'HHmm", CultureInfo.InvariantCulture) + "-" +
+                name + "-" + record.Id;
         }
 
         // Cuts this flight out of the telemetry log of the connection. Runs again after a failure.
@@ -172,7 +183,8 @@ namespace NOMAD.MissionPlanner
             string partial = target + ".tmp";
             string problem = null, log = FindLog(item.TelemetryLog);
             // Mission Planner moves its logs after a disconnect. If the log is not there, try one more time later.
-            if (log == null && item.TelemetryLog != "" && item.Message == "") { throw new FileNotFoundException("The telemetry log is not there yet."); }
+            if (log == null && item.TelemetryLog != "" && item.Message == "")
+            { throw new FileNotFoundException("The telemetry log is not there yet."); }
             if (log == null) { problem = "telemetry log: the file is not on this computer"; }
             else
             {
@@ -180,8 +192,12 @@ namespace NOMAD.MissionPlanner
                 using (var source = OpenLog(log))
                 using (var archive = new ZipArchive(File.Create(partial), ZipArchiveMode.Create))
                 using (var entry = archive.CreateEntry("telemetry.tlog", CompressionLevel.Optimal).Open())
-                { packets = CopyTelemetry(source, entry, (item.Record.Start - BeforeStart).UtcDateTime, item.Record.End.UtcDateTime, token, out problem); }
-                if (packets == 0) { problem = problem ?? "telemetry log: no data from this flight"; File.Delete(partial); }
+                {
+                    packets = CopyTelemetry(source, entry, (item.Record.Start - BeforeStart).UtcDateTime,
+                        item.Record.End.UtcDateTime, token, out problem);
+                }
+                if (packets == 0)
+                { problem = problem ?? "telemetry log: no data from this flight"; File.Delete(partial); }
                 else if (new FileInfo(partial).Length > MaxFileBytes)
                 { problem = "telemetry log: larger than 95 MB after compression"; File.Delete(partial); }
                 else
@@ -190,7 +206,8 @@ namespace NOMAD.MissionPlanner
                     item.Record.Missing.RemoveAll(line => line.StartsWith("telemetry log: ") && line != problem);
                 }
             }
-            if (problem != null && !item.Record.Missing.Contains(problem)) { item.Record.Missing.Add(problem); Save(item); }
+            if (problem != null && !item.Record.Missing.Contains(problem))
+            { item.Record.Missing.Add(problem); Save(item); }
         }
 
         private static FileStream OpenLog(string path)
@@ -198,17 +215,20 @@ namespace NOMAD.MissionPlanner
             const int SharingViolation = 32;
             try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
             catch (IOException error) when ((error.HResult & 0xFFFF) == SharingViolation)
-            { throw new IOException("A Mission Planner window still writes the telemetry log. NOMAD tries again later.", error); }
+            { throw new IOException("A Mission Planner window still writes the telemetry log. NOMAD tries again later.",
+                error); }
         }
 
-        // After a disconnect, Mission Planner moves a log to a folder for its aircraft, below the log folder. The name stays.
+        // After a disconnect, Mission Planner moves a log to a folder for its aircraft, below the
+        // log folder. The name stays.
         private static string FindLog(string path)
         {
             if (path == "") { return null; }
             if (File.Exists(path)) { return path; }
             string folder = Path.GetDirectoryName(path);
             return Directory.Exists(folder)
-                ? Directory.GetFiles(folder, Path.GetFileName(path), SearchOption.AllDirectories).FirstOrDefault() : null;
+                ? Directory.GetFiles(folder, Path.GetFileName(path), SearchOption.AllDirectories).FirstOrDefault()
+                : null;
         }
 
         // A Mission Planner log is a series of: 8 byte time (microseconds, high byte first), then one MAVLink packet.
@@ -216,7 +236,8 @@ namespace NOMAD.MissionPlanner
             CancellationToken token, out string problem)
         {
             var epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-            ulong from = (ulong)((fromUtc - epoch).TotalMilliseconds * 1000), to = (ulong)((toUtc - epoch).TotalMilliseconds * 1000);
+            ulong from = (ulong)((fromUtc - epoch).TotalMilliseconds * 1000),
+                to = (ulong)((toUtc - epoch).TotalMilliseconds * 1000);
             var buffer = new byte[8 + 280 + 13];
             int copied = 0;
             problem = null;
@@ -228,7 +249,8 @@ namespace NOMAD.MissionPlanner
                     int length = buffer[8] == 0xFE ? 8 + buffer[9] : buffer[8] == 0xFD ? 12 + buffer[9] : 0;
                     if (length == 0) { problem = "telemetry log: damaged after " + copied + " packets"; break; }
                     if (!Fill(input, buffer, 10, length - 2)) { break; } // Mission Planner did not finish this packet.
-                    int message = buffer[8] == 0xFE ? buffer[8 + 5] : buffer[8 + 7] | buffer[8 + 8] << 8 | buffer[8 + 9] << 16;
+                    int message = buffer[8] == 0xFE ? buffer[8 + 5] :
+                        buffer[8 + 7] | buffer[8 + 8] << 8 | buffer[8 + 9] << 16;
                     if (buffer[8] == 0xFD && (buffer[8 + 2] & 1) != 0)
                     {
                         if (!Fill(input, buffer, 8 + length, 13)) { break; }
@@ -257,7 +279,8 @@ namespace NOMAD.MissionPlanner
                 case 322: case 323: case 324: // PARAM_EXT: camera settings
                 case 336: // CELLULAR_CONFIG: the PIN of a SIM card
                     return true;
-                case 22: return NameAt(entry, 8).StartsWith("WIFI_", StringComparison.OrdinalIgnoreCase); // PARAM_VALUE of a Wi-Fi radio
+                // PARAM_VALUE of a Wi-Fi radio
+                case 22: return NameAt(entry, 8).StartsWith("WIFI_", StringComparison.OrdinalIgnoreCase);
                 case 23: return NameAt(entry, 6).StartsWith("WIFI_", StringComparison.OrdinalIgnoreCase); // PARAM_SET
                 default: return false;
             }
@@ -283,7 +306,10 @@ namespace NOMAD.MissionPlanner
             using (var archive = new ZipArchive(File.Create(target + ".tmp"), ZipArchiveMode.Create))
             { archive.CreateEntryFromFile(path, name, CompressionLevel.Optimal); }
             if (new FileInfo(target + ".tmp").Length > MaxFileBytes)
-            { File.Delete(target + ".tmp"); throw new IOException("This log is larger than 95 MB after compression. GitHub does not accept it."); }
+            {
+                File.Delete(target + ".tmp");
+                throw new IOException("This log is larger than 95 MB after compression. GitHub does not accept it.");
+            }
             File.Delete(target); File.Move(target + ".tmp", target);
             item.State = FlightState.Waiting; item.Message = "";
             Save(item);
@@ -292,11 +318,14 @@ namespace NOMAD.MissionPlanner
         // Writes the flight into the repository copy and returns the paths.
         internal static IReadOnlyList<string> CopyTo(FlightItem item, string root)
         {
-            string folder = TeamFolder(item.Record), directory = Path.Combine(root, folder.Replace('/', Path.DirectorySeparatorChar));
+            string folder = TeamFolder(item.Record),
+                directory = Path.Combine(root, folder.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(directory);
-            File.WriteAllText(Path.Combine(directory, "flight.json"), JsonConvert.SerializeObject(item.Record, Formatting.Indented));
+            File.WriteAllText(Path.Combine(directory, "flight.json"),
+                JsonConvert.SerializeObject(item.Record, Formatting.Indented));
             var paths = new List<string> { folder + "/flight.json" };
-            foreach (string file in Directory.GetFiles(item.Folder, "*.zip").Concat(Directory.GetFiles(item.Folder, ProfileFile)))
+            foreach (string file in Directory.GetFiles(item.Folder, "*.zip")
+                .Concat(Directory.GetFiles(item.Folder, ProfileFile)))
             {
                 File.Copy(file, Path.Combine(directory, Path.GetFileName(file)), true);
                 paths.Add(folder + "/" + Path.GetFileName(file));
