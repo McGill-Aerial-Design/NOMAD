@@ -191,6 +191,17 @@ internal static partial class TeamTests
             var item = only(); item.State = FlightState.Waiting; FlightLog.Save(item);
             Wait(logs.SendNow().ContinueWith(task => 0));
             Check(only().State == FlightState.Sent, "The operator could not send a flight");
+            // The radio link is lost for 11 minutes before the disconnect. A restarted NOMAD also waits from the disconnect.
+            Directory.Delete(only().Folder, true);
+            for (int second = 1000; second <= 1040; second++) { logs.Update(Sample(second, log: log), Aircraft()); }
+            var lost = Sample(1700, log: log); lost.Armed = null; logs.Update(lost, Aircraft()); closed(logs, 1701);
+            using (var restarted = new FlightLogs("test", canSignIn => computer("soon")))
+            {
+                closed(restarted, 1702); closed(restarted, 1710);
+                Check(only().State == FlightState.Waiting, "A restart after a lost radio link sent the flight at once");
+            }
+            closed(logs, 1701 + 601); Check(only().State == FlightState.Sent, "The flight after a lost radio link was not sent: " + only().Message);
+            item = only();
             // A different aircraft is armed at the disconnect.
             item.State = FlightState.Waiting; FlightLog.Save(item);
             var second2 = Sample(2000, false, log: log); second2.AnyArmed = true; logs.Update(second2, Aircraft());

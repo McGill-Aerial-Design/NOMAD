@@ -7,8 +7,9 @@ using System.Threading.Tasks;
 
 namespace NOMAD.MissionPlanner
 {
-    // Records the flights of this computer and sends them to the team. It sends only while Mission Planner has no connection,
-    // because an aircraft link can use the same internet, and Mission Planner lets nobody read its open telemetry log.
+    // Records the flights of this computer and sends them to the team. It sends only while Mission
+    // Planner has no connection, because an aircraft link can use the same internet, and Mission
+    // Planner lets nobody read its open telemetry log.
     internal sealed class FlightLogs : IDisposable
     {
         internal static readonly TimeSpan RetryPeriod = TimeSpan.FromMinutes(10);
@@ -48,13 +49,16 @@ namespace NOMAD.MissionPlanner
                 var before = (_recorder.Recording, Problem, _linkOpen);
                 Record(sample, config);
                 if (sample.AnyArmed != null) { _armed = sample.AnyArmed.Value; }
-                // After a disconnect in flight, the operator needs the internet to connect again. A new connection stops a send.
-                if (_linkOpen && !sample.LinkOpen) { _nextSend = sample.Now + (_armed ? RetryPeriod : AfterDisconnect); _armed = false; }
+                // After a disconnect in flight, the operator needs the internet to connect again.
+                // A new connection stops a send.
+                if (_linkOpen && !sample.LinkOpen)
+                { _nextSend = sample.Now + (_armed ? RetryPeriod : AfterDisconnect); _armed = false; }
                 _linkOpen = sample.LinkOpen;
                 changed = before != (_recorder.Recording, Problem, _linkOpen);
                 if (_linkOpen || !Sending.IsCompleted && Blocked() != null) { _sendingStop?.Cancel(); }
                 // The second check is for a clock that went back.
-                else if (sample.Now >= _nextSend || _nextSend - sample.Now > RetryPeriod) { BeginSend(sample.Now, false); }
+                else if (sample.Now >= _nextSend || _nextSend - sample.Now > RetryPeriod)
+                { BeginSend(sample.Now, false); }
             }
             if (changed) { Changed?.Invoke(); }
         }
@@ -81,7 +85,8 @@ namespace NOMAD.MissionPlanner
                 string cause = error.GetBaseException().Message;
                 if (Problem == "")
                 {
-                    NotificationService.Shared?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System, "Flights",
+                    NotificationService.Shared?.AddNotification(NotificationSeverity.Warning,
+                        NotificationCategory.System, "Flights",
                         "NOMAD cannot write the flight record: " + cause);
                 }
                 Problem = cause;
@@ -90,14 +95,16 @@ namespace NOMAD.MissionPlanner
 
         // Why NOMAD must not send now, or null.
         private string Blocked() => _linkOpen ? "NOMAD sends flights after you disconnect in Mission Planner."
-            : FlightLog.IsRecording() ? "Another Mission Planner window records a flight. NOMAD sends flights after it." : null;
+            : FlightLog.IsRecording() ? "Another Mission Planner window records a flight. NOMAD sends flights after it."
+                : null;
 
         // Why a flight waits. It reads the disk.
         internal string Hold()
         {
             lock (_gate)
             {
-                return Blocked() ?? (_nextSend > DateTimeOffset.Now ? "NOMAD sends it at " + _nextSend.ToString("HH:mm") + ", or click Send now." : "NOMAD sends it soon.");
+                return Blocked() ?? (_nextSend > DateTimeOffset.Now ? "NOMAD sends it at " +
+                    _nextSend.ToString("HH:mm") + ", or click Send now." : "NOMAD sends it soon.");
             }
         }
 
@@ -134,17 +141,20 @@ namespace NOMAD.MissionPlanner
                     FlightRecorder.CloseUnfinished(); // Another window can have stopped.
                     if (FlightLog.IsRecording()) { return; }
                     var flights = FlightLog.List();
-                    // The records are for all windows, also after a restart. The aircraft of such a flight can still fly.
+                    // The records are for all windows, also after a restart. The aircraft of such
+                    // a flight can still fly.
                     var open = flights.FirstOrDefault(flight => flight.Record.EndReason != FlightRecorder.Disarmed &&
-                        (now - flight.Record.End).Duration() < RetryPeriod);
+                        (now - flight.Closed).Duration() < RetryPeriod);
                     if (open != null && !clicked)
                     {
-                        lock (_gate) { _nextSend = open.Record.End + RetryPeriod; }
+                        lock (_gate) { _nextSend = open.Closed + RetryPeriod; }
                         return;
                     }
                     var repository = _repository(clicked);
-                    // The oldest flight first. The flight that failed last goes last, so that it does not block the others.
-                    foreach (var next in flights.Where(flight => flight.State == FlightState.Waiting).Reverse().OrderBy(flight => flight.LastFailure))
+                    // The oldest flight first. The flight that failed last goes last, so that it
+                    // does not block the others.
+                    foreach (var next in flights.Where(flight =>
+                        flight.State == FlightState.Waiting).Reverse().OrderBy(flight => flight.LastFailure))
                     {
                         item = next;
                         // A problem with the files of one flight must not stop the other flights.
@@ -153,7 +163,8 @@ namespace NOMAD.MissionPlanner
                         {
                             FlightLog.PrepareTelemetry(next, token);
                             files = false;
-                            await repository.PublishAsync("Flight " + FlightLog.TeamFolder(next.Record).Substring("flights/".Length), root =>
+                            await repository.PublishAsync("Flight " +
+                                FlightLog.TeamFolder(next.Record).Substring("flights/".Length), root =>
                             {
                                 files = true;
                                 var paths = FlightLog.CopyTo(next, root);
@@ -161,7 +172,8 @@ namespace NOMAD.MissionPlanner
                                 return paths;
                             }, token).ConfigureAwait(false);
                         }
-                        catch (Exception error) when (files && (error is IOException || error is UnauthorizedAccessException))
+                        catch (Exception error) when (files &&
+                            (error is IOException || error is UnauthorizedAccessException))
                         { Report(next, error); continue; }
                         item.State = FlightState.Sent; item.Message = "";
                         FlightLog.Save(item);
@@ -169,7 +181,8 @@ namespace NOMAD.MissionPlanner
                     }
                 }
             }
-            catch (OperationCanceledException) { lock (_gate) { _nextSend = DateTimeOffset.MinValue; } } // Send after this flight.
+            // Send after this flight.
+            catch (OperationCanceledException) { lock (_gate) { _nextSend = DateTimeOffset.MinValue; } }
             catch (Exception error)
             {
                 Report(item, error); // The flight stays on this computer.
@@ -195,7 +208,8 @@ namespace NOMAD.MissionPlanner
             {
                 // A send can end between the click and this line, so read the newest state.
                 var item = FlightLog.List().Single(other => other.Record.Id == flight.Record.Id);
-                if (item.State == FlightState.Recording) { throw new InvalidOperationException("Wait until the flight ends."); }
+                if (item.State == FlightState.Recording)
+                { throw new InvalidOperationException("Wait until the flight ends."); }
                 FlightLog.AddAircraftLog(item, path);
             }
             lock (_gate) { _nextSend = DateTimeOffset.MinValue; }
