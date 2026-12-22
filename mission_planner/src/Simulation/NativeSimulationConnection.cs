@@ -134,7 +134,7 @@ namespace NOMAD.MissionPlanner
                         owner.Link.Close();
                         _connections().Remove(owner.Link);
                         // This link has no parameters, so nothing else tells that its aircraft was a simulation.
-                        ArmReader.Memory.Forget(owner.Link);
+                        ArmReader.Memory.Forget(owner.Stream);
                         if (ReferenceEquals(_selected(), owner.Link))
                         {
                             // MP may already have disposed the old placeholder. Never restore it.

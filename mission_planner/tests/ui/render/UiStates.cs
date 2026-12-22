@@ -217,6 +217,14 @@ internal static class UiStates
         return controller;
     }
 
+    // The aircraft was armed when it went silent.
+    private static void WasArmed(int system, double seconds)
+    {
+        var now = DateTime.UtcNow;
+        ArmReader.Memory.Hear(new ArmHeartbeat { Link = MainV2.comPort, Stream = MainV2.comPort, System = system, Component = 1, Armed = true,
+            Received = now.AddSeconds(-seconds) }, now, ArmReader.Time);
+    }
+
     // ---- Theme ----
 
     // Each kind of control in each state, from the shared styles and helpers. WPF keeps hover, press and focus in read-only
@@ -228,7 +236,7 @@ internal static class UiStates
             var page = new System.Windows.Controls.StackPanel { Margin = new System.Windows.Thickness(24), Background = WpfTheme.Background };
             var header = new PageHeader { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
             header.Title.Text = "Theme"; header.Subject.Text = "System 2"; header.Arm.Show(ArmState.Disarmed);
-            header.Others.Show(ArmState.Armed, "System 1 is ARMED");
+            header.Others.Show(ArmState.Armed, "ARMED: system 1");
             var body = page.Children; body.Add(header);
             var marks = new System.Windows.Controls.WrapPanel { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
             foreach (StateLevel level in Enum.GetValues(typeof(StateLevel)))
@@ -364,8 +372,7 @@ internal static class UiStates
         {
             NotificationService.Shared = new NotificationService();
             Telemetry(saved, "RTL", true, 6, 20, 24, 3000); _beating = null; ArmReader.Memory.Clear();
-            var now = DateTime.UtcNow;
-            ArmReader.Memory.Hear(MainV2.comPort, 1, 1, true, now.AddSeconds(-12)); ArmReader.Memory.Hear(MainV2.comPort, 2, 1, true, now.AddMinutes(-4));
+            WasArmed(1, 12); WasArmed(2, 240);
             MainV2.comPort.MAVlist.Clear(); Set(MainV2.comPort, "_baseStream", null);
             var manager = ErrorRouter(saved);
             // The warning of the router for the same event.

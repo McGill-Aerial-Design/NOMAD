@@ -156,9 +156,11 @@ Aircraft labels describe configuration and do not establish live aircraft identi
 NOMAD-owned controls use WPF. `NOMADTheme` has all colors, sizes and spaces, `WpfTheme.xaml` has the control styles, and
 `WpfUi` has the shared parts. `PageHeader` shows on each page the system that is selected in Mission Planner, and its arm
 state from a heartbeat of the last 3.5 seconds. The plugin loop gives `ArmReader` the last heartbeat of each source: one
-autopilot on one link. A system is ARMED when one of its sources is armed. If an armed aircraft goes silent or disconnects,
-the header shows for 30 minutes when the aircraft was armed. A simulated aircraft that disconnects is gone, so the header
-shows nothing. The header also names each other system that is armed.
+autopilot on one connection. A system is ARMED when one of its sources is armed. If an armed aircraft goes silent or
+disconnects, the header shows for 30 minutes when the aircraft was armed. A disarmed aircraft with the same id does not
+remove this warning, because it can be a different aircraft. The warning ends when the same autopilot disarms on a
+different connection. A simulated aircraft that disconnects is gone, so the header shows nothing. The header also names
+each other system that is armed.
 Thin WinForms shells retain Mission Planner's screen, modal owner, foreground and lifecycle APIs.
 WPF `ElementHost` controls sit beside the native video viewport; do not nest a WinForms
 viewport inside WPF inside Mission Planner. The plugin creates no WPF `Application`

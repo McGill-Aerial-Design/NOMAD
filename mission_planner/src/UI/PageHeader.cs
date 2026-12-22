@@ -75,7 +75,14 @@ namespace NOMAD.MissionPlanner
         internal void Show(string title, string facts = "")
         {
             Title.Text = title;
-            var arm = ArmReader.Read();
+            (ArmState State, string Words, ArmState OtherState, string OtherWords) arm;
+            try { arm = ArmReader.Read(); }
+            catch
+            {
+                // The state from before must not stay. The caller reports the failure.
+                Arm.Show(ArmState.Unknown); Others.Visibility = Visibility.Collapsed; Subject.Text = "";
+                throw;
+            }
             // The words of an old state name the system already.
             Subject.Text = string.Join(" · ", new[] { arm.Words == null ? ArmReader.SelectedSystem : "", facts }.Where(text => text != ""));
             Subject.ToolTip = Subject.Text == "" ? null : Subject.Text;
