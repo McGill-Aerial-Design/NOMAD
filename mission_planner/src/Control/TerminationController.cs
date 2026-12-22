@@ -11,6 +11,9 @@ namespace NOMAD.MissionPlanner
     internal sealed class TerminationController : IDisposable
     {
         private const int DiscoveryTimeoutMilliseconds = 30000;
+        // One lost record must not hide the termination of an aircraft that has it.
+        private const int ModeRecordAttempts = 3;
+        private const int FirstRetryMilliseconds = 5000, LastRetryMilliseconds = 60000;
         private readonly object _gate = new object();
         private readonly NOMADConfig _config;
         private OutputController.NativeTarget _target;
@@ -26,7 +29,8 @@ namespace NOMAD.MissionPlanner
         private long _bindingRevision;
         private uint? _bootMilliseconds;
         private bool _armed, _supported, _configurationSupported, _selectable, _busy, _disposed, _ambiguous;
-        private bool _seenTermination;
+        private bool _seenTermination, _installed, _listComplete;
+        private int _discoveryRevision;
 
         internal TerminationController(NOMADConfig config)
         {
@@ -76,6 +80,7 @@ namespace NOMAD.MissionPlanner
             {
                 if (_disposed || target == null || !ReferenceEquals(_target, target)) { return; }
                 Task previous = _checking?.Task ?? _bindingDiscovery;
+                int revision = ++_discoveryRevision;
                 // Retired native helpers may still finish; do not overlap their scan with the new binding.
                 _bindingDiscovery = Task.Run(async () =>
                 {
@@ -88,8 +93,30 @@ namespace NOMAD.MissionPlanner
                         await CheckNativeAsync(true, target).ConfigureAwait(false);
                     }
                     catch (Exception) { SetOutcome(target, "Support could not be verified. Check to retry."); }
+                    _ = RetryDiscoveryAsync(target, revision);
                 });
             }
+        }
+
+        // An incomplete mode list does not show that the aircraft has no termination, and the operator cannot see a hidden
+        // card. So the scan repeats until one list is complete. Settings reads do not wait for these repeats.
+        private async Task RetryDiscoveryAsync(OutputController.NativeTarget target, int revision)
+        {
+            for (int delay = FirstRetryMilliseconds; ; delay = Math.Min(2 * delay, LastRetryMilliseconds))
+            {
+                if (!Incomplete(target, revision)) { return; }
+                await Task.Delay(delay).ConfigureAwait(false);
+                if (!Incomplete(target, revision) || !await WaitForReadyAsync(target).ConfigureAwait(false) ||
+                    !Incomplete(target, revision)) { return; }
+                await CheckNativeAsync(true, target).ConfigureAwait(false);
+            }
+        }
+
+        private bool Incomplete(OutputController.NativeTarget target, int revision)
+        {
+            bool current = target.IsCurrent;
+            lock (_gate)
+            { return current && !_disposed && ReferenceEquals(_target, target) && revision == _discoveryRevision && !_listComplete; }
         }
 
         private async Task<bool> WaitForReadyAsync(OutputController.NativeTarget target)
@@ -148,7 +175,8 @@ namespace NOMAD.MissionPlanner
                             return true;
                         }
                         bool selectable = (mode.properties & (uint)MAVLink.MAV_MODE_PROPERTY.NOT_USER_SELECTABLE) == 0;
-                        if (_requestedIndex != 0) { _selectable &= selectable; }
+                        // A repeated request can give a late second record. It must not undo a nonselectable one.
+                        if (_checking != null) { _selectable &= selectable; }
                         else { _selectable = selectable; }
                         if (!selectable) { _supported = false; }
                         _ambiguous |= _mode.HasValue && _mode.Value != mode.custom_mode;
@@ -205,6 +233,8 @@ namespace NOMAD.MissionPlanner
         private bool ObservedNow => Fresh && !_ambiguous && _mode.HasValue && _observedMode == _mode;
         internal bool Observed { get { lock (_gate) { return ObservedNow; } } }
         internal bool Supported { get { lock (_gate) { return Fresh && _supported && _selectable && !_ambiguous; } } }
+        // This aircraft advertised TERMINATE on this connection. A later failed check or lost link does not clear it.
+        internal bool Installed { get { lock (_gate) { return _installed; } } }
         internal bool Armed { get { lock (_gate) { return Fresh && _armed; } } }
 
         internal string Status
@@ -363,6 +393,7 @@ namespace NOMAD.MissionPlanner
                 bool advertised = await DiscoverModesAsync(target, clock).ConfigureAwait(false);
                 if (!advertised) { return SetOutcome(target, "Native capability discovery was incomplete or invalid."); }
                 if (!target.IsCurrent) { return false; }
+                lock (_gate) { if (ReferenceEquals(_target, target)) { _installed = true; } }
                 float enabled = await ReadWhenAvailableAsync(target, () => target.ReadParameterAsync("AFS_ENABLE"), clock)
                     .ConfigureAwait(false);
                 float action = await ReadWhenAvailableAsync(target, () => target.ReadParameterAsync("AFS_TERM_ACTION"), clock)
@@ -429,23 +460,29 @@ namespace NOMAD.MissionPlanner
                         _requestedIndex = index;
                         _discovery = reply;
                     }
-                    int remaining = DiscoveryTimeoutMilliseconds - (int)clock.ElapsedMilliseconds;
-                    if (remaining <= 0) { return false; }
-                    var request = ReadWhenAvailableAsync(target,
-                        () => target.SendAsync(MAVLink.MAV_CMD.REQUEST_MESSAGE, 435, index,
-                            current: () => { lock (_gate) { return ReferenceEquals(_target, target); } }), clock);
-                    if (await Task.WhenAny(request, Task.Delay(remaining)).ConfigureAwait(false) != request ||
-                        !await request.ConfigureAwait(false)) { return false; }
-                    remaining = Math.Min(2500, DiscoveryTimeoutMilliseconds - (int)clock.ElapsedMilliseconds);
-                    if (remaining <= 0 ||
-                        await Task.WhenAny(reply.Task, Task.Delay(remaining)).ConfigureAwait(false) != reply.Task)
-                    { return false; }
+                    for (int attempt = 0; attempt < ModeRecordAttempts && !reply.Task.IsCompleted; attempt++)
+                    {
+                        int remaining = DiscoveryTimeoutMilliseconds - (int)clock.ElapsedMilliseconds;
+                        if (remaining <= 0) { return false; }
+                        var request = ReadWhenAvailableAsync(target,
+                            () => target.SendAsync(MAVLink.MAV_CMD.REQUEST_MESSAGE, 435, index,
+                                current: () => { lock (_gate) { return ReferenceEquals(_target, target); } }), clock);
+                        if (await Task.WhenAny(request, Task.Delay(remaining)).ConfigureAwait(false) != request ||
+                            !await request.ConfigureAwait(false)) { return false; }
+                        remaining = Math.Min(2500, DiscoveryTimeoutMilliseconds - (int)clock.ElapsedMilliseconds);
+                        await Task.WhenAny(reply.Task, Task.Delay(Math.Max(0, remaining))).ConfigureAwait(false);
+                    }
+                    if (!reply.Task.IsCompleted) { return false; }
                     var record = await reply.Task.ConfigureAwait(false);
                     if (!record.HasValue || !target.IsCurrent) { return false; }
                     count = record.Value.number_modes;
                 }
                 lock (_gate)
-                { return ReferenceEquals(_target, target) && _seenTermination && _mode.HasValue && !_ambiguous; }
+                {
+                    if (!ReferenceEquals(_target, target)) { return false; }
+                    _listComplete = true;
+                    return _seenTermination && _mode.HasValue && !_ambiguous;
+                }
             }
             finally
             {
@@ -543,7 +580,7 @@ namespace NOMAD.MissionPlanner
                 _checking = null;
                 _requestedIndex = _modeCount = 0;
                 _armed = _supported = _configurationSupported = _selectable = _busy = _ambiguous = false;
-                _seenTermination = false;
+                _seenTermination = _installed = _listComplete = false;
             }
             Unsubscribe(target, subscriptions);
         }
