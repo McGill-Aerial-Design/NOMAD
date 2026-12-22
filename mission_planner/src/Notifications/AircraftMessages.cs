@@ -12,8 +12,9 @@ namespace NOMAD.MissionPlanner
     internal sealed class AircraftMessages : IDisposable
     {
         // ArduPilot sends one battery in each EXTRA3 interval. With two batteries and a full radio, each one comes after 5 s.
-        // During a parameter or a file transfer, ArduPilot makes each interval 4 times longer.
-        private const int OLD_SECONDS = 15, OLD_IN_TRANSFER_SECONDS = 30, TRANSFER_SECONDS = 5;
+        // During a parameter, file or mission transfer, ArduPilot makes each interval 4 times longer. After the transfer, each
+        // message needs time to come at its normal rate, so the longer limit stays for some time.
+        private const int OLD_SECONDS = 15, OLD_IN_TRANSFER_SECONDS = 30, TRANSFER_SECONDS = 15;
 
         private readonly object _gate = new object();
         private readonly Func<long> _clock;
@@ -126,6 +127,8 @@ namespace NOMAD.MissionPlanner
                     break;
                 case MAVLink.MAVLINK_MSG_ID.PARAM_VALUE:
                 case MAVLink.MAVLINK_MSG_ID.FILE_TRANSFER_PROTOCOL:
+                case MAVLink.MAVLINK_MSG_ID.MISSION_REQUEST:
+                case MAVLink.MAVLINK_MSG_ID.MISSION_REQUEST_INT:
                     _transferTicks = _lastTicks;
                     break;
                 case MAVLink.MAVLINK_MSG_ID.BATTERY_STATUS:

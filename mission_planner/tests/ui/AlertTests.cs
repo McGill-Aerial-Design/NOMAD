@@ -440,25 +440,50 @@ internal static partial class PluginUiTests
         }
     }
 
-    // A parameter download makes the stream 4 times slower: each of two batteries comes after 20 s.
+    // A transfer makes the stream 4 times slower: each of two batteries comes after 20 s.
     private static void SlowTransfer(NotificationService service, string log)
     {
         var aircraft = new Aircraft { Armed = true };
         SetBattery(aircraft); SetBattery(aircraft, 2);
         using var monitor = new Monitor(service, aircraft);
         string Rows() => AlertRows(service, NotificationCategory.Battery);
-        void Download(MessageId id, object message) => monitor.After(aircraft.Heartbeat, () => aircraft.Send(id, message));
-        void Parameter() => Download(MessageId.PARAM_VALUE, new MAVLink.mavlink_param_value_t { param_id = new byte[16] });
-        void Part() => Download(MessageId.FILE_TRANSFER_PROTOCOL, new MAVLink.mavlink_file_transfer_protocol_t { payload = new byte[251] });
-        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20), () => aircraft.Battery(25, 2));
-        monitor.Phrases();
-        for (int i = 0; i < 5; i++) { monitor.Wait(4); if (i % 2 == 0) { Parameter(); } else { Part(); } }
-        Check(!Rows().Contains("No Data"), "A battery message each 20 s in a parameter download gave: " + Rows());
-        Check(monitor.Phrases().Contains("Battery 1 critical"), "The critical alarm stopped in a parameter download.");
-        monitor.Wait(4.9); monitor.After(aircraft.Heartbeat);
-        Check(!Rows().Contains("No Data"), "4.9 s after the download, an old battery gave: " + Rows());
+        var packets = new (MessageId Id, object Message)[]
+        {
+            (MessageId.PARAM_VALUE, new MAVLink.mavlink_param_value_t { param_id = new byte[16] }),
+            (MessageId.FILE_TRANSFER_PROTOCOL, new MAVLink.mavlink_file_transfer_protocol_t { payload = new byte[251] }),
+            (MessageId.MISSION_REQUEST, new MAVLink.mavlink_mission_request_t()),
+            (MessageId.MISSION_REQUEST_INT, new MAVLink.mavlink_mission_request_int_t()),
+        };
+        foreach (var packet in packets)
+        {
+            monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20), () => aircraft.Battery(25, 2));
+            monitor.Phrases();
+            for (int i = 0; i < 5; i++)
+            { monitor.Wait(4); monitor.After(aircraft.Heartbeat, () => aircraft.Send(packet.Id, packet.Message)); }
+            Check(!Rows().Contains("No Data"), "A battery message each 20 s during " + packet.Id + " gave: " + Rows());
+            Check(monitor.Phrases().Contains("Battery 1 critical"), "The critical alarm stopped during " + packet.Id + ".");
+        }
+    }
+
+    // After a transfer, the next battery message needs some seconds. A battery that stopped is told after 30 s.
+    private static void EndOfTransfer(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft); SetBattery(aircraft, 2);
+        using var monitor = new Monitor(service, aircraft);
+        string Rows() => AlertRows(service, NotificationCategory.Battery);
+        void Parameter() => aircraft.Send(MessageId.PARAM_VALUE, new MAVLink.mavlink_param_value_t { param_id = new byte[16] });
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(25), () => aircraft.Battery(25, 2));
+        for (int i = 0; i < 5; i++) { monitor.Wait(4); monitor.After(aircraft.Heartbeat, Parameter); }
+        for (int i = 0; i < 7; i++) { monitor.Wait(1); monitor.After(aircraft.Heartbeat); }
+        Check(Rows() == "", "7 s after a transfer, before the next battery message, there was: " + Rows());
+
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(25), () => aircraft.Battery(25, 2));
+        for (int i = 0; i < 7; i++) { monitor.Wait(4); monitor.After(aircraft.Heartbeat, Parameter, () => aircraft.Battery(25, 2)); }
+        monitor.Wait(1.9); monitor.After(aircraft.Heartbeat);
+        Check(Rows() == "", "29.9 s after the last value, battery 1 gave: " + Rows());
         monitor.Wait(0.1); monitor.After(aircraft.Heartbeat);
-        Check(Rows().EndsWith("Critical BATT1 No Data | Warning BATT2 No Data"), "Old batteries after a download gave: " + Rows());
+        Check(Rows() == NoData, "A battery that stopped during a transfer gave: " + Rows());
     }
 
     // A message that stops and comes back again and again: the rows follow it, but the voice speaks one time in 60 s.
