@@ -56,6 +56,8 @@
       ..\..\build\vision\packed\constants.bin.gz;
       ..\..\build\vision\packed\EfficientTAM-LICENSE.txt.gz">
       <LogicalName>NOMAD.Vision.%(Filename)</LogicalName>
+      <!-- Without this, MSBuild reads .bin in constants.bin.gz as a language and moves the file to another DLL. -->
+      <WithCulture>false</WithCulture>
     </EmbeddedResource>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
