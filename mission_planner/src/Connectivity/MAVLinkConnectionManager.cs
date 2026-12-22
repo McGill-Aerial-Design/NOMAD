@@ -102,16 +102,16 @@ namespace NOMAD.MissionPlanner
         public event EventHandler<FailoverEventArgs> FailoverOccurred;
         public event EventHandler<string> ActiveLinkChanged;
         public event EventHandler<string> LogMessage;
-        // After each status tick of the router, on its thread.
-        internal event EventHandler StatusUpdated;
+        // After each status tick of the router, on its thread: the active link and the links that hear the aircraft.
+        internal event Action<string, IReadOnlyCollection<string>> StatusUpdated;
         public string RouterMode => "Plugin";
         public bool IsMonitoring => _router?.IsRunning == true;
         public bool IsRouterAvailable => IsMonitoring;
         public string ActiveLink => _router?.ActiveLink ?? LinkType.None;
         public string ManualOverride => _router?.ManualOverride ?? LinkType.None;
         public string LocalMergedEndpoint => $"UDPCl 127.0.0.1:{_config.RouterLocalPort}";
-        public IReadOnlyList<LinkStatistics> LinkStatistics => _router == null
-            ? Array.Empty<LinkStatistics>() : _router.Links.Select(ToStatistics).ToArray();
+        public IReadOnlyList<LinkStatistics> LinkStatistics => _router?.Links.Select(ToStatistics).ToArray() ??
+            Array.Empty<LinkStatistics>();
         public IReadOnlyCollection<FailoverEventArgs> FailoverLog => _router?.FailoverLog ??
             (IReadOnlyCollection<FailoverEventArgs>)Array.Empty<FailoverEventArgs>();
 
@@ -182,13 +182,17 @@ namespace NOMAD.MissionPlanner
         }
         private void OnStatsUpdated(object sender, EventArgs args)
         {
-            if (sender != _router) { return; }
-            StatusUpdated?.Invoke(this, EventArgs.Empty);
-            foreach (var stats in LinkStatistics)
+            // A stop can clear _router at any time, so only the sender gives the values.
+            var router = (GroundLinkRouter)sender;
+            if (router != _router) { return; }
+            string active = router.ActiveLink;
+            var links = router.Links.Select(ToStatistics).ToArray();
+            StatusUpdated?.Invoke(active, links.Where(link => link.IsHeard).Select(link => link.Type).ToArray());
+            foreach (var stats in links)
             {
-                if (sender != _router) { return; }
+                if (router != _router) { return; }
                 LinkStatusChanged?.Invoke(this, new LinkStatusChangedEventArgs
-                { Link = stats.Type, Statistics = stats, IsActive = stats.Type == ActiveLink });
+                { Link = stats.Type, Statistics = stats, IsActive = stats.Type == active });
             }
         }
 

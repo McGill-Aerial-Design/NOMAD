@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 
 namespace NOMAD.MissionPlanner
@@ -10,9 +9,13 @@ namespace NOMAD.MissionPlanner
     internal sealed class LinkNotices
     {
         internal const string Work = "Link";
-        private const int ToastSeconds = 30;
-        // About 8 s of ticks: the first heartbeat of the active link can come after the one of a different link.
-        internal const int StartTicks = 32;
+        // The first heartbeat of the active link can come after the one of a different link. If it does not come, the router
+        // changes the link after its reconnect delay, so this wait is one second longer.
+        internal static readonly int StartTicks = TicksOfStart(MAVLinkConnectionManager.BuildRouterConfig(
+            new MAVLinkConnectionManager.ConnectionConfig()));
+
+        private static int TicksOfStart(GroundLinkRouter.RouterConfig config) =>
+            (config.PreferredLinkReconnectDelaySec + 1) * 1000 / config.StatsTickMs;
 
         internal sealed class Notice
         {
@@ -26,6 +29,8 @@ namespace NOMAD.MissionPlanner
             // The link that was the last one with the aircraft while it was active; null before the first.
             internal string Last;
             internal bool Lost;
+            // The link in "<link> lost the aircraft", while that is the shown notice.
+            internal string Gone;
             // Ticks since a link heard the aircraft for the first time, up to StartTicks.
             internal int Ticks;
             internal Notice Shown;
@@ -36,15 +41,19 @@ namespace NOMAD.MissionPlanner
         {
             if (heard.Contains(active))
             {
-                if (active == old.Last && !old.Lost) { return (old, null); }
-                var notice = old.Last == null || active == old.Last ? new Notice { Title = "Link connected: " + active } :
+                bool back = old.Gone != null && heard.Contains(old.Gone);
+                if (active == old.Last && !old.Lost && !back) { return (old, null); }
+                bool returned = old.Lost && active == old.Last;
+                var notice = old.Last == null || returned ? new Notice { Title = "Link connected: " + active } :
                     heard.Contains(old.Last) ? new Notice { Title = "Active link: " + active } :
                     new Notice { Warning = true, Title = old.Last + " lost the aircraft", Text = "Active link: " + active };
-                return (new State { Last = active, Ticks = StartTicks, Shown = notice }, notice);
+                string gone = notice.Warning ? old.Last : null;
+                return (new State { Last = active, Gone = gone, Ticks = StartTicks, Shown = notice }, notice);
             }
             int ticks = old.Ticks == 0 && heard.Count == 0 ? 0 : System.Math.Min(old.Ticks + 1, StartTicks);
-            var waiting = new State { Last = old.Last, Lost = old.Lost, Ticks = ticks, Shown = old.Shown };
-            string silent = active == LinkType.None ? old.Last : active;
+            var waiting = new State { Last = old.Last, Lost = old.Lost, Gone = old.Gone, Ticks = ticks, Shown = old.Shown };
+            // Without a heartbeat, the router can select a link that never had the aircraft, only to announce itself.
+            string silent = active == LinkType.None || (heard.Count == 0 && old.Last != null) ? old.Last : active;
             // The router selects a link again before the next tick when the last link still hears the aircraft.
             if (ticks < StartTicks || (silent != null && heard.Contains(silent))) { return (waiting, null); }
             var lost = new Notice
@@ -58,24 +67,15 @@ namespace NOMAD.MissionPlanner
         }
 
         private State _state = new State();
-        private readonly Dictionary<string, long> _toasts = new Dictionary<string, long>();
-        private bool _toastWaits;
 
-        // The row always shows the newest notice. A link that comes and goes opens one toast at most each 30 s for the same
-        // text. A warning that is still true after that time gets the toast that it did not get.
+        // Each new loss opens the toast again. The new toast replaces the old one, and a recovery closes it.
         internal void Update(string active, IReadOnlyCollection<string> heard)
         {
             Notice notice;
             (_state, notice) = Next(_state, active, heard);
-            if (notice == null && !_toastWaits) { return; }
-            var shown = _state.Shown;
-            bool toast = shown.Warning && (!_toasts.TryGetValue(shown.Key, out long last) ||
-                Stopwatch.GetTimestamp() - last >= ToastSeconds * Stopwatch.Frequency);
-            if (notice == null && !toast) { return; }
-            if (toast) { _toasts[shown.Key] = Stopwatch.GetTimestamp(); }
-            _toastWaits = shown.Warning && !toast;
-            NotificationService.Shared?.ShowFailure(Work, shown.Title, shown.Text,
-                shown.Warning ? NotificationSeverity.Warning : NotificationSeverity.Info, toast);
+            if (notice == null) { return; }
+            NotificationService.Shared?.ShowFailure(Work, notice.Title, notice.Text,
+                notice.Warning ? NotificationSeverity.Warning : NotificationSeverity.Info, NotificationCategory.Link);
         }
     }
 }

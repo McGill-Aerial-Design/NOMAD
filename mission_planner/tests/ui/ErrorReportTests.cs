@@ -79,6 +79,8 @@ internal static partial class PluginUiTests
         Case("video selection failure", VideoSelectionFailure);
         Case("link sequences", LinkSequences);
         Case("link toasts", LinkToasts);
+        Case("link rows", LinkRows);
+        Case("stop during a link status", StopDuringStatus);
         Case("deaf radio", DeafRadio);
         Case("reopened link", ReopenedLink);
         Case("heartbeats of other senders", OtherSenders);
@@ -882,6 +884,10 @@ internal static partial class PluginUiTests
     // Each step is one router tick: the active link, the links that hear the aircraft, and the notice.
     private static void LinkSequences(NotificationService service, string log)
     {
+        var wrong = new List<string>();
+        var limits = new GroundLinkRouter.RouterConfig();
+        if (LinkNotices.StartTicks * limits.StatsTickMs <= limits.PreferredLinkReconnectDelaySec * 1000)
+        { wrong.Add("The wait at the start ends before the router can change to the link that has the aircraft."); }
         const string None = LinkType.None, Quiet = null;
         void Sequence(string name, params (string Active, string Heard, string Notice)[] ticks)
         {
@@ -892,7 +898,9 @@ internal static partial class PluginUiTests
                 LinkNotices.Notice notice;
                 (state, notice) = LinkNotices.Next(state, ticks[i].Active, heard);
                 string shown = notice == null ? null : (notice.Warning ? "! " : "") + notice.Title + (notice.Text == "" ? "" : ". " + notice.Text);
-                Check(shown == ticks[i].Notice, name + ", tick " + i + ": expected '" + ticks[i].Notice + "', got '" + shown + "'.");
+                if (shown == ticks[i].Notice) { continue; }
+                wrong.Add(name + ", tick " + i + ": expected '" + ticks[i].Notice + "', got '" + shown + "'.");
+                return;
             }
         }
         (string, string, string)[] Wait(int count, string active, string heard) =>
@@ -904,11 +912,10 @@ internal static partial class PluginUiTests
             // The port opens, the router announces, the radio sends its status: the aircraft is still not heard.
             ("radio", "", Quiet), ("radio", "radio", "Link connected: radio"), ("radio", "", Alone));
         Sequence("announcement on a different link", ("radio", "radio", "Link connected: radio"), (None, "", Alone),
-            ("lte", "", "! Aircraft not heard on lte. No other link has the aircraft."),
-            ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
+            ("lte", "", Quiet), ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
         Sequence("change with a loss", ("radio", "radio lte", "Link connected: radio"),
-            ("lte", "lte", "! radio lost the aircraft. Active link: lte"), ("lte", "radio lte", Quiet),
-            ("radio", "radio lte", "Active link: radio"));
+            ("lte", "lte", "! radio lost the aircraft. Active link: lte"), ("lte", "lte", Quiet),
+            ("lte", "radio lte", "Active link: lte"), ("lte", "lte", Quiet), ("radio", "radio lte", "Active link: radio"));
         Sequence("change a moment after the loss", ("radio", "radio lte", "Link connected: radio"),
             ("radio", "lte", "! Aircraft not heard on radio. lte has the aircraft."),
             ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
@@ -919,31 +926,53 @@ internal static partial class PluginUiTests
         Sequence("active link that never heard the aircraft", Wait(LinkNotices.StartTicks - 1, "radio", "lte").Concat(new[]
             { ("radio", "lte", "! Aircraft not heard on radio. lte has the aircraft."), ("lte", "lte", "Link connected: lte") }).ToArray());
         Sequence("first heartbeat a moment later", ("radio", "lte", Quiet), ("radio", "radio lte", "Link connected: radio"));
+        Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
     }
 
-    // A link that comes and goes: the row is always new, and a loss that stays gets its toast after 30 s.
+    // A link that comes and goes: each new loss opens the toast, and each return closes it.
     private static void LinkToasts(NotificationService service, string log)
     {
-        int toasts = 0;
-        service.NotificationAdded += (sender, args) =>
-        { if (args.Notification.Severity == NotificationSeverity.Warning && !args.Notification.RowOnly) { toasts++; } };
-        var notices = new LinkNotices();
-        string[] radio = { "radio" }, none = { };
-        string Row() => service.Notifications.Single().Title;
-        for (int i = 0; i < 5; i++)
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        NotificationToast.Attach(service, owner);
+        try
         {
-            notices.Update("radio", radio);
-            Check(Row() == "Link connected: radio", "The row keeps an old loss: " + Row());
-            notices.Update("radio", none);
-            Check(Row() == "Aircraft not heard on radio", "The row does not show the newest loss: " + Row());
+            var notices = new LinkNotices();
+            for (int i = 0; i < 3; i++)
+            {
+                notices.Update("radio", new[] { "radio" });
+                Check(open.Count == 0 && LinkRow(service) == "Info Link connected: radio. ", "After a return: " + LinkRow(service));
+                for (int tick = 0; tick < 3; tick++) { notices.Update("radio", new string[0]); }
+                Check(open.Count == 1, "Loss " + (i + 1) + " of the link has " + open.Count + " toasts, not 1.");
+                Check(LinkRow(service).StartsWith("Warning Aircraft not heard on radio"), "The row does not show the loss: " + LinkRow(service));
+            }
+            var lost = open[0];
+            for (int i = 0; i < 6; i++) { UiAsync.Run(null, () => Task.FromException(new IOException("Cause")), "Command " + i); }
+            Check(open.Contains(lost), "Failed clicks closed the toast of a lost link.");
         }
-        Check(toasts == 1, "Five equal losses in 30 s opened " + toasts + " toasts, not 1.");
-        notices.Update("radio", none);
-        Check(toasts == 1, "A tick without a change opened a toast.");
-        var times = (Dictionary<string, long>)HiddenField(notices, "_toasts");
-        foreach (string text in times.Keys.ToArray()) { times[text] -= 31 * Stopwatch.Frequency; }
-        for (int i = 0; i < 3; i++) { notices.Update("radio", none); }
-        Check(toasts == 2, "A loss that stayed for 30 s without a toast got " + (toasts - 1) + " toasts, not 1.");
+        finally { NotificationToast.Detach(); }
+    }
+
+    // The row of a lost link has the rank of the other flight alerts.
+    private static void LinkRows(NotificationService service, string log)
+    {
+        void Alerts(string name, int count)
+        { for (int i = 0; i < count; i++) { service.AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS, name + i, "Check"); } }
+        bool IsLoss(Notification item) => item.Title == "Aircraft not heard on radio";
+        using var panel = new NotificationPanel(service);
+        var rows = (System.Windows.Controls.StackPanel)HiddenField(panel, "_notificationListPanel");
+        Alerts("Old ", 60);
+        var notices = new LinkNotices();
+        notices.Update("radio", new[] { "radio" });
+        notices.Update("radio", new string[0]);
+        Alerts("New ", 10);
+        int place = rows.Children.Cast<System.Windows.FrameworkElement>().ToList().FindIndex(row => IsLoss((Notification)row.Tag));
+        Check(place == 10, "After 10 newer alerts, the lost link is at place " + place + " of the panel, not 10.");
+        Alerts("Late ", 40);
+        Check(service.Notifications.Count == 100 && service.Notifications.Any(IsLoss),
+            "A full list removed the lost link before the older alerts.");
     }
 
     // A real router with two UDP links. Each link has its own sender, which is also the only peer of the link.
@@ -1061,9 +1090,11 @@ internal static partial class PluginUiTests
             Pump(() =>
             {
                 Other(); rows.Add(LinkRow(service));
-                return router.Router.ActiveLink == "lte" && LinkRow(service).Contains("lte");
+                return router.Router.ActiveLink == "lte";
             }, 12000);
-            Check(LinkRow(service) == "Warning Aircraft not heard on lte. No other link has the aircraft.",
+            Check(router.Router.ActiveLink == "lte", "The router did not select lte.");
+            Pump(() => { Other(); rows.Add(LinkRow(service)); return false; }, 1000); // About four ticks.
+            Check(LinkRow(service) == "Warning Aircraft not heard on radio. No other link has the aircraft.",
                 "With only a " + name + " on lte, the row shows: " + LinkRow(service));
             Check(!rows.Any(row => row.Contains("lte has the aircraft")), "A " + name + " counts as the aircraft: " + string.Join(" | ", rows));
             Pump(() => { router.Heartbeat("lte"); return LinkRow(service).Contains("Active link: lte"); }, 3000);
@@ -1073,6 +1104,32 @@ internal static partial class PluginUiTests
         Sender("ground station", 255, 190, MAVLink.MAV_TYPE.GCS);
         Sender("companion computer", 1, 191, MAVLink.MAV_TYPE.ONBOARD_CONTROLLER);
         Sender("gimbal", 1, 154, MAVLink.MAV_TYPE.GIMBAL);
+    }
+
+    // The operator stops or restarts the router while its status is on the way to the notices.
+    private static void StopDuringStatus(NotificationService service, string log)
+    {
+        using var router = new RouterFixture();
+        var manager = router.Plugin.ConnectionManager;
+        Pump(() => { router.Heartbeat("radio"); return LinkRow(service).StartsWith("Info"); }, 5000);
+        Check(LinkRow(service).StartsWith("Info Link connected: radio"), "The fixture does not use the radio: " + LinkRow(service));
+        Task stop = null;
+        Action first = () =>
+        {
+            if (stop != null) { return; }
+            stop = Task.Run(() => manager.StopMonitoring()); // It waits for this thread after it clears the router.
+            SpinWait.SpinUntil(() => HiddenField(manager, "_router") == null, 3000);
+        };
+        var status = typeof(MAVLinkConnectionManager).GetField("StatusUpdated", Hidden);
+        var notices = (Delegate)status.GetValue(manager);
+        var values = notices.GetType().GetMethod("Invoke").GetParameters()
+            .Select(value => System.Linq.Expressions.Expression.Parameter(value.ParameterType)).ToArray();
+        var call = System.Linq.Expressions.Expression.Invoke(System.Linq.Expressions.Expression.Constant(first));
+        status.SetValue(manager, Delegate.Combine(
+            System.Linq.Expressions.Expression.Lambda(notices.GetType(), call, values).Compile(), notices));
+        Pump(() => { router.Heartbeat("radio"); return stop?.IsCompleted == true; }, 5000);
+        Check(stop?.IsCompleted == true && HiddenField(manager, "_router") == null, "The fixture did not stop the router.");
+        Check(LinkRow(service).StartsWith("Info Link connected: radio"), "A stop of the router shows: " + LinkRow(service));
     }
 
     // After a loss, the port opens again and Mission Planner announces itself, but no aircraft answers.

@@ -46,7 +46,8 @@ namespace NOMAD.MissionPlanner
         public string Id { get; set; }
         // The name of the NOMAD work that failed; null for all other notifications.
         internal string FailedWork { get; set; }
-        internal bool RowOnly { get; set; }
+        // Failed NOMAD work makes room for the flight alerts. The loss of a link is a flight alert.
+        internal bool GivesWay => FailedWork != null && Category != NotificationCategory.Link;
 
         public Notification()
         {

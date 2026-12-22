@@ -10,8 +10,8 @@
 // ============================================================
 
 using System;
+using System.Collections.Generic;
 using System.Drawing;
-using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using MissionPlanner;
@@ -238,12 +238,8 @@ namespace NOMAD.MissionPlanner
             Log.Info($"Link failover {change.FromLink} → {change.ToLink}: {change.Reason}");
 
         // Runs on the router thread after each status tick.
-        private void OnLinkStatus(object sender, EventArgs args) => Guard.Try("Link monitoring", () =>
-        {
-            var manager = (MAVLinkConnectionManager)sender;
-            _linkNotices.Update(manager.ActiveLink,
-                manager.LinkStatistics.Where(link => link.IsHeard).Select(link => link.Type).ToList());
-        }, Guard.Notify);
+        private void OnLinkStatus(string active, IReadOnlyCollection<string> heard) =>
+            Guard.Try("Link monitoring", () => _linkNotices.Update(active, heard), Guard.Notify);
 
         /// <summary>
         /// Shows the Link Health Panel in a separate window.

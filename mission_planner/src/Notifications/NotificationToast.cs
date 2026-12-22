@@ -89,13 +89,13 @@ namespace NOMAD.MissionPlanner
 
             // One failed work has one toast: a new report replaces the old one.
             if (n.FailedWork != null) { _open.Find(t => t.FailedWork == n.FailedWork)?.Close(); }
-            if (n.Severity == NotificationSeverity.Info || n.RowOnly) { return; }
+            if (n.Severity == NotificationSeverity.Info) { return; }
 
             // Cap how many stack up; drop the oldest failure first. A failed click never closes a flight alert: when all
             // toasts are flight alerts, it adds one toast.
             while (_open.Count >= MAX_VISIBLE)
             {
-                var oldest = _open.Find(t => t.FailedWork != null) ?? (n.FailedWork == null ? _open[0] : null);
+                var oldest = _open.Find(t => t.GivesWay) ?? (n.GivesWay ? null : _open[0]);
                 if (oldest == null) { break; }
                 oldest.Close();
             }
@@ -135,6 +135,7 @@ namespace NOMAD.MissionPlanner
         {
             private readonly Timer _dismissTimer;
             internal readonly string FailedWork;
+            internal readonly bool GivesWay;
 
             protected override bool ShowWithoutActivation => true;
 
@@ -154,6 +155,7 @@ namespace NOMAD.MissionPlanner
             {
                 bool critical = n.Severity == NotificationSeverity.Critical;
                 FailedWork = n.FailedWork;
+                GivesWay = n.GivesWay;
 
                 FormBorderStyle = FormBorderStyle.None;
                 StartPosition = FormStartPosition.Manual;

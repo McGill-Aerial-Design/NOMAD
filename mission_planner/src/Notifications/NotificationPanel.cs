@@ -62,7 +62,7 @@ namespace NOMAD.MissionPlanner
             if (_disposed) { return; }
             _notificationListPanel.Children.Clear();
             // Alerts come first, so failed NOMAD work cannot push them out of the 50 rows. OrderBy keeps the time order.
-            foreach (var notification in _notificationService.Notifications.OrderBy(item => item.FailedWork != null).Take(50))
+            foreach (var notification in _notificationService.Notifications.OrderBy(item => item.GivesWay).Take(50))
             {
                 _notificationListPanel.Children.Add(CreateItem(notification));
             }
