@@ -304,6 +304,35 @@ internal sealed class StallWitness
         }
     }
 
+    // Only for the throwaway branch soak-quiet: each gap, each case and each use of the disk, for report.py. Tabs
+    // separate the fields; times are in ms, and offsets start at the first case.
+    internal string Soak()
+    {
+        var text = new StringBuilder("SOAK\twitness\t" + (_noMachine ? "0" : "1") + Environment.NewLine);
+        lock (_gate)
+        {
+            string At(long ticks) => ToMs(ticks - _cases[0].Start).ToString("F0");
+            foreach (var item in _cases) { text.AppendLine("SOAK\tcase\t" + At(item.Start) + "\t" + item.Name); }
+            foreach (var gap in _gaps.OrderBy(gap => gap.Start))
+            {
+                bool sleeps = gap.Looks.Count > 0 && gap.Looks.All(look => look.Contains(" in Thread.Sleep"));
+                text.AppendLine(string.Join("\t", "SOAK", "gap", gap.Kind, At(gap.Start), gap.Ms.ToString("F0"),
+                    Overlap("program", gap).ToString("F0"), Overlap("disk", gap).ToString("F0"),
+                    unchecked(gap.After.DiskPages - gap.Before.DiskPages), (gap.After.Ui - gap.Before.Ui) / 10000,
+                    gap.Aircraft ? 1 : 0, sleeps ? 1 : 0, Case(gap)));
+            }
+            foreach (var item in _uses)
+            {
+                text.AppendLine(string.Join("\t", "SOAK", "use", At(item.Start), At(item.End), item.Use.Name,
+                    item.Use.Faults, item.Use.Read, item.Use.Written));
+            }
+        }
+        return text.ToString();
+    }
+
+    private double Overlap(string kind, Gap gap) => ToMs(_gaps.Where(other => other.Kind == kind).Sum(other =>
+        Math.Max(0, Math.Min(gap.End, other.End) - Math.Max(gap.Start, other.Start))));
+
     private string Count(string kind, IEnumerable<Gap> gaps)
     {
         var all = gaps.OrderByDescending(gap => gap.Ms).ToList();
@@ -353,7 +382,11 @@ internal sealed class StallWitness
     {
         using (var self = Process.GetCurrentProcess()) { self.PriorityClass = ProcessPriorityClass.High; }
         Thread.CurrentThread.Priority = ThreadPriority.Highest;
-        new Thread(WatchDisk) { IsBackground = true }.Start();
+        // "disk" is always the system drive and "second" the drive of the workspace, in both groups.
+        new Thread(() => WatchDisk("disk", Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)))
+        { IsBackground = true }.Start();
+        new Thread(() => WatchDisk("second", Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)))
+        { IsBackground = true }.Start();
         new Thread(WatchPrograms) { IsBackground = true }.Start();
         using (var program = Process.GetProcessById(int.Parse(programId)))
         {
@@ -379,9 +412,25 @@ internal sealed class StallWitness
                     written = (item.Value.Written - before.Written) >> 20;
                 if (faults < BusyFaults && read < BusyMegabytes && written < BusyMegabytes) { continue; }
                 Console.WriteLine("use " + start + " " + Stopwatch.GetTimestamp() + " " +
-                    item.Value.Name.Replace(' ', '_') + " " + faults + " " + read + " " + written + EndMark);
+                    Services(item.Key, item.Value.Name).Replace(' ', '_') + " " + faults + " " + read + " " + written + EndMark);
             }
             last = now;
+        }
+    }
+
+    private static readonly Dictionary<long, string> Names = new Dictionary<long, string>();
+
+    // Which services an svchost.exe has. provjobd.exe has a random number at its end.
+    private static string Services(long id, string name)
+    {
+        if (name.StartsWith("provjobd", StringComparison.Ordinal)) { return "provjobd.exe"; }
+        if (name != "svchost.exe") { return name; }
+        if (Names.TryGetValue(id, out string known)) { return known; }
+        using (var list = Process.Start(new ProcessStartInfo("tasklist.exe", "/svc /nh /fo csv /fi \"PID eq " + id + "\"")
+        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }))
+        {
+            string[] parts = list.StandardOutput.ReadToEnd().Split('"'); // "svchost.exe","1234","BITS,DoSvc"
+            return Names[id] = parts.Length > 5 ? "svchost(" + parts[5] + ")" : name;
         }
     }
 
@@ -409,9 +458,9 @@ internal sealed class StallWitness
         finally { Marshal.FreeHGlobal(data); }
     }
 
-    private static void WatchDisk()
+    private static void WatchDisk(string kind, string folder)
     {
-        string path = Path.Combine(Path.GetTempPath(), "NOMAD-stall-witness-" + Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(folder, "NOMAD-stall-witness-" + Guid.NewGuid().ToString("N"));
         var block = new byte[4096];
         using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, block.Length,
             FileOptions.WriteThrough | FileOptions.DeleteOnClose))
@@ -421,7 +470,7 @@ internal sealed class StallWitness
                 Thread.Sleep(250);
                 long start = Stopwatch.GetTimestamp();
                 file.Position = 0; file.Write(block, 0, block.Length); file.Flush(true);
-                WriteGap("disk", start);
+                WriteGap(kind, start);
             }
         }
     }

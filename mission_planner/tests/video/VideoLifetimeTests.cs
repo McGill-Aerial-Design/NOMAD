@@ -315,6 +315,7 @@ internal static partial class VideoLifetimeTests
     {
         if (_list) { return 0; }
         Console.WriteLine(_stalls.Summary());
+        Console.Write(_stalls.Soak());
         Console.WriteLine("Video cases: passed " + _passed + ", failed " + _failed.Count + ", skipped " + _skipped +
             (_failed.Count == 0 ? "" : "; primary failure: " + _failed[0]));
         for (int index = 1; index < _failed.Count; index++) { Console.WriteLine("  also failed: " + _failed[index]); }

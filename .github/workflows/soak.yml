@@ -1,22 +1,22 @@
-# Repeats the timing-sensitive Windows gates on many runners and counts how often each case fails.
-# Start it by hand from the Actions tab. A pull request that changes the soak itself also runs it.
+# Only on the throwaway branch soak-quiet: the complete video gate on many runners. Odd runs use the action quiet-runner,
+# even runs use the machine as it is now. The report compares the two groups.
 name: soak
 
 on:
   workflow_dispatch:
     inputs:
       runs:
-        description: Number of repeats (1-40)
+        description: Number of runners, an even number (2-40)
         default: "20"
   pull_request:
     paths:
       - .github/workflows/soak.yml
       - .github/actions/quiet-runner/**
-      - .github/actions/stage-mission-planner/**
-      - scripts/build/soak_report.py
+      - scripts/build/soak_quiet/**
 
 permissions:
   contents: read
+  actions: read  # The report reads the time of each step.
 
 concurrency:
   group: soak-${{ github.ref }}
@@ -31,6 +31,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       runs: ${{ steps.runs.outputs.runs }}
+      matrix: ${{ steps.runs.outputs.matrix }}
     steps:
       - uses: actions/checkout@v5
       - id: runs
@@ -38,8 +39,10 @@ jobs:
           RUNS: ${{ inputs.runs || '20' }}
         run: |
           $count = [int]$env:RUNS
-          if ($count -lt 1 -or $count -gt 40) { throw "runs must be 1-40, not $count" }
+          if ($count -lt 2 -or $count -gt 40 -or $count % 2) { throw "runs must be an even number of 2-40, not $count" }
           "runs=[$((1..$count) -join ',')]" >> $env:GITHUB_OUTPUT
+          $matrix = 1..$count | ForEach-Object { @{ run = $_; group = $(if ($_ % 2) { 'quiet' } else { 'now' }) } }
+          "matrix=$(ConvertTo-Json @{ include = @($matrix) } -Depth 4 -Compress)" >> $env:GITHUB_OUTPUT
       - uses: microsoft/setup-msbuild@v3
       - uses: ./.github/actions/stage-mission-planner
       - name: Build product DLL (never install)
@@ -55,36 +58,52 @@ jobs:
           retention-days: 1
 
   repeat:
+    name: video ${{ matrix.run }} (${{ matrix.group }})
     needs: build
     runs-on: windows-latest
-    timeout-minutes: 35  # A normal repeat needs 13 to 23.
+    timeout-minutes: 25  # A normal video gate needs 6 to 9.
     strategy:
       fail-fast: false
-      matrix:
-        run: ${{ fromJSON(needs.build.outputs.runs) }}
+      matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v5
       - uses: microsoft/setup-msbuild@v3
-      - uses: ./.github/actions/quiet-runner
+      - name: Quiet runner
+        if: matrix.group == 'quiet'
+        uses: ./.github/actions/quiet-runner
       - uses: ./.github/actions/stage-mission-planner
       - uses: actions/download-artifact@v6
         with:
           name: nomad-plugin
           path: mission_planner
-      - name: Run the gates
+      - name: Run the video gate
         run: |
-          # The report finds each run and attempt by this folder.
           $run = 'soak/soak-${{ matrix.run }}-attempt-${{ github.run_attempt }}'
           New-Item -ItemType Directory $run | Out-Null
-          $failed = @()
-          & powershell -NoProfile -File scripts/build/test_plugin_simulation.ps1 2>&1 | ForEach-Object { "$_" } | Tee-Object "$run/simulation.log"
-          if ($LASTEXITCODE -ne 0) { $failed += 'simulation' }
-          & powershell -NoProfile -File scripts/build/test_plugin_video.ps1 -KeepGoing 2>&1 | ForEach-Object { "$_" } | Tee-Object "$run/video.log"
-          if ($LASTEXITCODE -ne 0) { $failed += 'video' }
-          & powershell -NoProfile -File scripts/build/test_plugin_vision.ps1 2>&1 | ForEach-Object { "$_" } | Tee-Object "$run/vision.log"
-          if ($LASTEXITCODE -ne 0) { $failed += 'vision' }
-          @{ run = ${{ matrix.run }}; failed = $failed } | ConvertTo-Json | Set-Content "$run/result.json"
-          if ($failed) { throw "Failed gates: $($failed -join ', ')" }
+          & powershell -NoProfile -File scripts/build/test_plugin_video.ps1 -KeepGoing 2>&1 | ForEach-Object { "$_" } |
+            Tee-Object "$run/video.log"
+          $failed = @(if ($LASTEXITCODE -ne 0) { 'video' })
+          @{ run = ${{ matrix.run }}; group = '${{ matrix.group }}'; failed = $failed } | ConvertTo-Json |
+            Set-Content "$run/result.json"
+          if ($failed) { throw 'The video gate failed.' }
+      - name: Describe the machine
+        if: always()
+        run: |
+          # After the gate, so that these questions cannot wake a service during it.
+          $drives = foreach ($letter in 'C', 'D') {
+            $partition = Get-Partition -DriveLetter $letter -ErrorAction Ignore
+            if (-not $partition) { "${letter}: none"; continue }
+            $disk = $partition | Get-Disk
+            "${letter}: disk $($disk.Number) $($disk.BusType) $($disk.FriendlyName) $((Get-Volume $letter).FileSystem)"
+          }
+          $defender = Get-MpComputerStatus -ErrorAction Ignore
+          $facts = [ordered]@{
+            cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name; drives = $drives -join '; '; temp = $env:TEMP
+            realtime = "$($defender.RealTimeProtectionEnabled)"; platform = "$($defender.AMProductVersion)"
+            excluded = "$((Get-MpPreference -ErrorAction Ignore).ExclusionPath)"
+            installer = "$((Get-Service TrustedInstaller).StartType)"
+          }
+          $facts | ConvertTo-Json | Tee-Object 'soak/soak-${{ matrix.run }}-attempt-${{ github.run_attempt }}/facts.json'
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -104,8 +123,13 @@ jobs:
           pattern: soak-*
           path: soak
           merge-multiple: true
-      - name: Count the failures
+      - name: Compare the groups
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python3 scripts/build/soak_report.py soak --runs '${{ needs.build.outputs.runs }}' |
+          gh api --paginate "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/jobs?per_page=100&filter=all" `
+            --jq '.jobs[]' > jobs.jsonl
+          if ($LASTEXITCODE -ne 0) { throw 'The times of the steps were not read.' }
+          python3 scripts/build/soak_quiet/report.py soak jobs.jsonl --runs '${{ needs.build.outputs.runs }}' |
             Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           exit $LASTEXITCODE
