@@ -3,13 +3,14 @@
   "not_reversed": [1, 2, 3, 4],
   "mode_channel": 8,
   "modes": [
-    {"slot": 1, "function": "Return home", "copter": 6, "quadplane": 21, "plane": 11},
-    {"slot": 2, "function": "Mission", "copter": 3, "quadplane": 10, "plane": 10},
-    {"slot": 3, "function": "Forward flight", "copter": 5, "quadplane": 5, "plane": 5},
-    {"slot": 4, "function": "Hold position", "copter": 5, "quadplane": 19, "plane": 12},
-    {"slot": 5, "function": "Hold altitude", "copter": 2, "quadplane": 18, "plane": 6},
-    {"slot": 6, "function": "Stabilize", "copter": 0, "quadplane": 17, "plane": 2}
+    {"slot": 1, "function": "Return and land", "copter": 6, "quadplane": 11, "plane": 11},
+    {"slot": 2, "function": "Loiter", "copter": 5, "quadplane": 19, "plane": 12},
+    {"slot": 3, "function": "Stabilize", "copter": 0, "quadplane": 17, "plane": 2},
+    {"slot": 4, "function": "Fly by wire (Copter: AltHold)", "copter": 2, "quadplane": 5, "plane": 5},
+    {"slot": 5, "function": "Fly by wire, hold altitude (Copter: Loiter)", "copter": 5, "quadplane": 6, "plane": 6},
+    {"slot": 6, "function": "Manual (Copter: Loiter)", "copter": 5, "quadplane": 0, "plane": 0}
   ],
+  "quadplane_landing": {"Q_RTL_MODE": 1, "RTL_AUTOLAND": 0},
   "switches": [
     {"channel": 5, "option": 153, "function": "Arm and disarm", "required": true},
     {"channel": 9, "option": 90, "function": "EKF position source", "required": false},

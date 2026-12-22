@@ -16,6 +16,7 @@ from typing import NamedTuple
 
 STANDARD = Path(__file__).with_name("control_mapping.json")
 CHANNELS = range(1, 17)
+ALLOW_FW_LAND = 4  # Q_OPTIONS bit 2: a mission LAND item lands on the wing
 LINE = re.compile(r"([A-Z][A-Z0-9_]*)(?:\s*,\s*|\s+)([^\s,]+)")
 
 
@@ -69,11 +70,11 @@ def compare(params, standard):
     for mode in standard["modes"]:
         expect(f"FLTMODE{mode['slot']}", mode[kind], f"flight mode button {mode['slot']}: {mode['function']}")
     if kind == "quadplane":
-        # RTL lands in one of two ways. ArduPilot refuses to arm when both are set.
-        by_rotors, by_mission = params.get("Q_RTL_MODE", 0), params.get("RTL_AUTOLAND", 0)
-        if not (by_rotors in (1, 2, 3) and by_mission == 0 or by_rotors == 0 and by_mission in (1, 2)):
-            reason = "RTL must land: set Q_RTL_MODE to 1, 2 or 3, or set RTL_AUTOLAND to 1 or 2, but not the two"
-            differences.append(Difference("Q_RTL_MODE", params.get("Q_RTL_MODE"), None, reason))
+        for name, value in standard["quadplane_landing"].items():
+            expect(name, value, "RTL must come home and land vertically")
+        options = int(params.get("Q_OPTIONS", 0))
+        if options & ALLOW_FW_LAND:
+            expect("Q_OPTIONS", options & ~ALLOW_FW_LAND, "a mission landing must be vertical")
 
     switches = {switch["channel"]: switch for switch in standard["switches"]}
     home = {switch["option"]: switch for switch in standard["switches"]}

@@ -11,7 +11,11 @@ from scripts.config import check_params
 
 ROOT = Path(__file__).resolve().parents[1]
 STANDARD = json.loads(check_params.STANDARD.read_text(encoding="utf-8"))
-VEHICLE = {"copter": {"FRAME_CLASS": 1}, "quadplane": {"Q_ENABLE": 1, "Q_RTL_MODE": 1}, "plane": {"Q_ENABLE": 0}}
+VEHICLE = {
+    "copter": {"FRAME_CLASS": 1},
+    "quadplane": {"Q_ENABLE": 1, "Q_RTL_MODE": 1, "RTL_AUTOLAND": 0},
+    "plane": {"Q_ENABLE": 0},
+}
 
 
 def standard_params(kind="copter"):
@@ -38,7 +42,7 @@ def test_standard_aircraft_has_no_difference(kind):
         ({"RC2_REVERSED": 1}, ("RC2_REVERSED", 0)),
         ({"FLTMODE_CH": 6}, ("FLTMODE_CH", 8)),
         ({"FLTMODE1": 0}, ("FLTMODE1", 6)),
-        ({"FLTMODE6": 2}, ("FLTMODE6", 0)),
+        ({"FLTMODE6": 2}, ("FLTMODE6", 5)),
         ({"RC5_OPTION": 0}, ("RC5_OPTION", 153)),
         ({"RC8_OPTION": 17}, ("RC8_OPTION", 0)),
         ({"RC3_OPTION": 17}, ("RC3_OPTION", 0)),
@@ -57,34 +61,42 @@ def test_one_wrong_value_gives_one_difference(change, expected):
 
 
 @pytest.mark.parametrize(
-    ("change", "good"),
+    ("change", "expected"),
     [
-        ({"Q_RTL_MODE": 1}, True),
-        ({"Q_RTL_MODE": 3, "RTL_AUTOLAND": 0}, True),
-        ({"Q_RTL_MODE": 0, "RTL_AUTOLAND": 2}, True),
-        ({"Q_RTL_MODE": 0}, False),
-        ({"Q_RTL_MODE": 0, "RTL_AUTOLAND": 3}, False),
-        ({"Q_RTL_MODE": 4}, False),
-        ({"Q_RTL_MODE": -1}, False),
-        ({"Q_RTL_MODE": 1, "RTL_AUTOLAND": 2}, False),
+        ({"Q_RTL_MODE": 0}, [("Q_RTL_MODE", 1)]),
+        ({"Q_RTL_MODE": 3}, [("Q_RTL_MODE", 1)]),
+        ({"RTL_AUTOLAND": 2}, [("RTL_AUTOLAND", 0)]),
+        ({"Q_OPTIONS": 32}, []),
+        ({"Q_OPTIONS": 36}, [("Q_OPTIONS", 32)]),
+        ({"Q_RTL_MODE": 0, "RTL_AUTOLAND": 1}, [("Q_RTL_MODE", 1), ("RTL_AUTOLAND", 0)]),
     ],
 )
-def test_quadplane_return_must_end_in_a_landing(change, good):
-    assert names(standard_params("quadplane") | change) == ([] if good else [("Q_RTL_MODE", None)])
+def test_quadplane_return_must_land_vertically(change, expected):
+    assert names(standard_params("quadplane") | change) == expected
 
 
-def test_auto_and_stabilize_are_not_beside_each_other():
-    slots = {mode["function"]: mode["slot"] for mode in STANDARD["modes"]}
-    assert sorted(slots.values()) == [1, 2, 3, 4, 5, 6]
-    assert {slots["Return home"], slots["Stabilize"]} == {1, 6}
-    assert abs(slots["Mission"] - slots["Stabilize"]) > 1
-    assert abs(slots["Hold position"] - slots["Forward flight"]) == 1
+def test_first_buttons_are_the_same_on_each_aircraft_and_no_button_starts_a_mission():
+    modes = {mode["slot"]: mode for mode in STANDARD["modes"]}
+    assert [modes[slot]["function"] for slot in (1, 2, 3)] == ["Return and land", "Loiter", "Stabilize"]
+    assert sorted(modes) == [1, 2, 3, 4, 5, 6]
+    assert all(mode["copter"] != 3 and mode["quadplane"] != 10 and mode["plane"] != 10 for mode in modes.values())
+    # Manual stops the lift motors, so it is as far as possible from the hover modes.
+    assert modes[6]["quadplane"] == 0
+
+
+def test_each_button_value_is_in_its_own_range():
+    guide = (ROOT / "docs/control-mapping.md").read_text(encoding="utf-8")
+    cells = {line.split("|")[1].strip(): line.strip("|").split("|")[1:] for line in guide.splitlines() if "|" in line}
+    values = [int(cell) for cell in cells["TX15 value"]]
+    ranges = [tuple(map(int, cell.split(" to "))) for cell in cells["PWM range"]]
+    assert len(values) == len(ranges) == 6
+    assert all(low + 40 <= value <= high - 40 for value, (low, high) in zip(values, ranges, strict=True))
 
 
 def test_missing_value_is_a_difference():
     params = standard_params()
     del params["FLTMODE2"]
-    assert names(params) == [("FLTMODE2", 3)]
+    assert names(params) == [("FLTMODE2", 5)]
 
 
 def test_both_file_formats_give_the_same_values(tmp_path):
@@ -126,7 +138,7 @@ def test_changes_file_corrects_the_aircraft_and_leaves_decisions_out(tmp_path):
     source.write_text("".join(f"{name},{value}\n" for name, value in params.items()), encoding="utf-8")
     assert check_params.main([str(source), "--changes", str(changes)]) == 1
     fixes = check_params.read_params(changes)
-    assert fixes == {"FLTMODE_CH": 8, "FLTMODE1": 21}
+    assert fixes == {"FLTMODE_CH": 8, "FLTMODE1": 11}
     assert names(params | fixes) == [("RC13_OPTION", None)]
     with pytest.raises(SystemExit):
         check_params.main([str(source), "--changes", str(changes)])
@@ -151,6 +163,8 @@ def test_guide_shows_the_same_mapping():
         row = next(row for row in rows if row[:2] == [str(mode["slot"]), mode["function"]])
         numbers = [int(re.search(r"\((\d+)\)", cell)[1]) for cell in row[2:5]]
         assert numbers == [mode["copter"], mode["quadplane"], mode["plane"]]
+    for name, value in STANDARD["quadplane_landing"].items():
+        assert any(row[:2] == [f"`{name}`", str(value)] for row in rows)
     for switch in STANDARD["switches"]:
         need = "Each aircraft" if switch["required"] else "Optional"
         assert [str(switch["channel"]), switch["function"], str(switch["option"]), need] in rows
