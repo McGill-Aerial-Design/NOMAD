@@ -92,6 +92,9 @@ internal static partial class PluginUiTests
         var padded = new System.Windows.Controls.Grid { Margin = new System.Windows.Thickness(12) };
         using (var bridge = WpfUi.Host(padded))
         { Check(padded.Margin == new System.Windows.Thickness(12), "The native bridge removed the WPF page padding."); }
+        ThemeContrast();
+        HeaderArmState();
+        FieldLabels();
         Theme(directory);
         SettingsInputPause();
         GimbalScreenAxes();
@@ -1015,6 +1018,144 @@ internal static partial class PluginUiTests
         using var host = WpfUi.Host(element);
         try { Capture(host, directory, name, size); }
         finally { host.Child = null; }
+    }
+
+    // WCAG 2.2: 4.5:1 for text, 3:1 for the edge of a control, a shape and large text.
+    private static void ThemeContrast()
+    {
+        double Light(Color color)
+        {
+            double Part(byte value) { double c = value / 255.0; return c <= .04045 ? c / 12.92 : Math.Pow((c + .055) / 1.055, 2.4); }
+            return .2126 * Part(color.R) + .7152 * Part(color.G) + .0722 * Part(color.B);
+        }
+        double Ratio(Color a, Color b) => (Math.Max(Light(a), Light(b)) + .05) / (Math.Min(Light(a), Light(b)) + .05);
+        Check(Math.Abs(Ratio(Color.Black, Color.White) - 21) < .01, "The contrast formula is wrong.");
+        void Needs(double least, string name, Color ink, params Color[] surfaces)
+        {
+            foreach (var surface in surfaces)
+            { Check(Ratio(ink, surface) >= least, $"{name} has {Ratio(ink, surface):0.00}:1 on {surface}, and needs {least}:1."); }
+        }
+        var all = new[] { NOMADTheme.SIDEBAR_BG, NOMADTheme.BG_DARK, NOMADTheme.CARD_BG, NOMADTheme.INPUT_BG, NOMADTheme.HOVER_BG };
+        var fixedSurfaces = all.Take(4).ToArray();
+        Needs(4.5, "Text", NOMADTheme.TEXT_PRIMARY, all);
+        Needs(4.5, "Secondary text", NOMADTheme.TEXT_SECONDARY, all);
+        Needs(4.5, "Critical", NOMADTheme.ERROR, all);
+        Needs(4.5, "Warning", NOMADTheme.WARNING, all);
+        Needs(4.5, "Confirmed", NOMADTheme.SUCCESS, all);
+        Needs(4.5, "Working", NOMADTheme.INFO, all);
+        Needs(4.5, "Text of the main action", NOMADTheme.MAIN_TEXT, NOMADTheme.TEXT_PRIMARY, NOMADTheme.MAIN_HOVER, NOMADTheme.TEXT_SECONDARY);
+        Needs(4.5, "Text on a pressed danger button", NOMADTheme.TEXT_PRIMARY, NOMADTheme.ERROR_FILL);
+        Needs(4.5, "White on the brand color", Color.White, NOMADTheme.BRAND);
+        Needs(3, "The mark in a warning or critical shape", NOMADTheme.BG_DARK, NOMADTheme.WARNING, NOMADTheme.ERROR);
+        Needs(3, "The edge of a control", NOMADTheme.CONTROL_EDGE, fixedSurfaces);
+        Needs(3, "The brand mark", NOMADTheme.BRAND, NOMADTheme.SIDEBAR_BG);
+        // The text of a disabled control has the same limit as other text. Its weak edge and its fill show that it is disabled.
+        Needs(4.5, "Disabled text", NOMADTheme.TEXT_DISABLED, fixedSurfaces);
+        Console.WriteLine("Disabled text: " + string.Join(", ", new[] { "sidebar", "page", "card", "field" }.Select((name, index) =>
+            name + $" {Ratio(NOMADTheme.TEXT_DISABLED, fixedSurfaces[index]):0.00}:1")) +
+            $". Edge on a card: disabled {Ratio(NOMADTheme.CARD_BORDER, NOMADTheme.CARD_BG):0.00}:1, " +
+            $"enabled {Ratio(NOMADTheme.CONTROL_EDGE, NOMADTheme.CARD_BG):0.00}:1.");
+        Check(Ratio(NOMADTheme.TEXT_PRIMARY, NOMADTheme.TEXT_DISABLED) > 1.8, "Disabled text looks like the text of an enabled control.");
+        Check(Ratio(NOMADTheme.CONTROL_EDGE, NOMADTheme.CARD_BORDER) > 2, "The edge of a disabled control looks like an enabled one.");
+        DisabledLook();
+        Check(Ratio(NOMADTheme.HOVER_BG, NOMADTheme.BUTTON_BG) > 1.1, "The pointer does not change a button.");
+    }
+
+    // A disabled button or field must show it with its edge and fill, because its text is readable.
+    private static void DisabledLook()
+    {
+        var controls = new System.Windows.Controls.Control[] { new System.Windows.Controls.Button { Content = "Example" },
+            new System.Windows.Controls.TextBox { Text = "Example" }, new System.Windows.Controls.ComboBox() };
+        var root = new System.Windows.Controls.StackPanel();
+        foreach (var control in controls) { root.Children.Add(control); }
+        using var window = new InactiveRenderForm { ClientSize = new Size(300, 200), StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), ShowInTaskbar = false };
+        window.Controls.Add(WpfUi.Host(root)); window.Show(); Application.DoEvents();
+        // The color of each edge and fill that the template draws.
+        string Look(System.Windows.DependencyObject part) => string.Concat(Enumerable.Range(0, System.Windows.Media.VisualTreeHelper.GetChildrenCount(part))
+            .Select(index => System.Windows.Media.VisualTreeHelper.GetChild(part, index))
+            .Select(child => (child is System.Windows.Controls.Border border ? border.BorderBrush + "/" + border.Background + " " : "") + Look(child)));
+        foreach (var control in controls)
+        {
+            string enabled = Look(control);
+            control.IsEnabled = false; Application.DoEvents();
+            Check(Look(control) != enabled, "A disabled " + control.GetType().Name + " has the edge and fill of an enabled one.");
+        }
+    }
+
+    // The header on each page. An old arm state must never look like the present one.
+    private static void HeaderArmState()
+    {
+        var current = OutputController.CurrentConnection;
+        var stream = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        stream.Start();
+        try
+        {
+            using var client = new System.Net.Sockets.TcpClient("127.0.0.1", ((System.Net.IPEndPoint)stream.LocalEndpoint).Port);
+            var port = new MAVLinkInterface { BaseStream = new global::MissionPlanner.Comms.TcpSerial { autoReconnect = false, client = client } };
+            port.sysidcurrent = 1; port.compidcurrent = 1;
+            var header = new PageHeader();
+            var encoder = new MAVLink.MavlinkParse();
+            void Expect(string words, string reason)
+            {
+                header.Show("Dashboard", "Survey Copter");
+                Check(header.Arm.Words.Text == words, $"The header says '{header.Arm.Words.Text}' in place of '{words}': {reason}");
+            }
+            void Heartbeat(bool armed, double age, MAVLink.MAV_AUTOPILOT autopilot = MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA)
+            {
+                var packet = encoder.GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
+                    { autopilot = (byte)autopilot, base_mode = (byte)(armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) }, false, 1, 1);
+                port.MAV.addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow.AddSeconds(-age)));
+            }
+            OutputController.CurrentConnection = () => null;
+            Expect("No aircraft", "there is no connection");
+            OutputController.CurrentConnection = () => port;
+            // Mission Planner has "disarmed" here before the aircraft says anything.
+            Expect("Arm state not known", "no heartbeat arrived");
+            Heartbeat(false, 0); Expect("DISARMED", "a new heartbeat says so");
+            Check(header.Arm.Background == System.Windows.Media.Brushes.Transparent, "DISARMED is a filled badge.");
+            Heartbeat(true, 0); Expect("ARMED", "a new heartbeat says so");
+            Check(header.Arm.Background == WpfTheme.Text, "ARMED is not a filled badge.");
+            port.MAV.cs.armed = true;
+            Heartbeat(true, 4); Expect("Arm state not known", "the last heartbeat is 4 s old");
+            Check(header.Arm.Background == System.Windows.Media.Brushes.Transparent, "An old ARMED is still a filled badge.");
+            Heartbeat(false, 4); Expect("Arm state not known", "the last heartbeat is 4 s old");
+            Heartbeat(true, 0, MAVLink.MAV_AUTOPILOT.INVALID); Expect("Arm state not known", "a ground station is not an aircraft");
+        }
+        finally { OutputController.CurrentConnection = current; stream.Stop(); }
+    }
+
+    // A form that sets no name gets it from the text beside the field.
+    private static void FieldLabels()
+    {
+        string Name(System.Windows.FrameworkElement field) =>
+            System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(field).GetName();
+        var beside = new System.Windows.Controls.TextBox();
+        var line = new System.Windows.Controls.WrapPanel { Children = { beside } };
+        var row = new System.Windows.Controls.Grid { Children = { new System.Windows.Controls.TextBlock { Text = "Deadzone" }, line } };
+        var own = new System.Windows.Controls.TextBox();
+        System.Windows.Automation.AutomationProperties.SetName(own, "Own name");
+        var alone = new System.Windows.Controls.TextBox();
+        var form = new FormRow("Rate", new System.Windows.Controls.TextBox(), "Hz");
+        var root = new System.Windows.Controls.StackPanel { Children = { row, new System.Windows.Controls.TextBlock { Text = "Other" }, own,
+            form, WpfUi.Section("Group"), alone } };
+        using var window = new InactiveRenderForm { ClientSize = new Size(400, 300), StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), ShowInTaskbar = false };
+        window.Controls.Add(WpfUi.Host(root)); window.Show(); Application.DoEvents();
+        // The tooltip window is transparent, so nothing shows on the desktop.
+        var tip = new System.Windows.Controls.ToolTip { Content = "Tip", PlacementTarget = beside, Opacity = 0, IsOpen = true };
+        Application.DoEvents();
+        Check(tip.Template?.FindName("Tip", tip) != null, "A tooltip does not have the NOMAD style.");
+        tip.IsOpen = false;
+        Check(Name(beside) == "Deadzone", "A field did not get the label beside it: " + Name(beside));
+        Check(Name(own) == "Own name", "A label replaced the name of a field: " + Name(own));
+        Check(Name(alone) == "", "A heading became the name of a field: " + Name(alone));
+        var rate = form.Children.OfType<System.Windows.Controls.TextBox>().Single();
+        form.ShowError("Enter a number.");
+        Check(Name(rate) == "Rate" && WpfLook.GetInvalid(rate) &&
+            System.Windows.Automation.AutomationProperties.GetHelpText(rate) == "Hz Enter a number.", "A form row lost its label, unit or error.");
+        form.ShowError("");
+        Check(!WpfLook.GetInvalid(rate), "A form row kept its error.");
     }
 
     private static void Theme(string directory)

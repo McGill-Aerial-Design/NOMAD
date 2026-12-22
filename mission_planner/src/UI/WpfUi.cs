@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -28,8 +29,9 @@ namespace NOMAD.MissionPlanner
         {
             var margin = content.Margin;
             content.Resources.MergedDictionaries.Add(WpfTheme.Resources());
-            TextElement.SetFontFamily(content, new FontFamily(NOMADTheme.FONT_FAMILY));
-            TextElement.SetFontSize(content, NOMADTheme.SIZE_BODY * 96.0 / 72);
+            ThemeMenus(content);
+            TextElement.SetFontFamily(content, WpfTheme.Font);
+            TextElement.SetFontSize(content, NOMADTheme.TEXT_BODY);
             TextElement.SetForeground(content, WpfTheme.Text);
             var host = new ElementHost
             {
@@ -39,6 +41,13 @@ namespace NOMAD.MissionPlanner
             // ElementHost clears the root margin when assigning Child.
             content.Margin = margin;
             return host;
+        }
+
+        // A menu opens in its own window, outside the tree that has the theme.
+        private static void ThemeMenus(DependencyObject item)
+        {
+            (item as FrameworkElement)?.ContextMenu?.Resources.MergedDictionaries.Add(WpfTheme.Resources());
+            foreach (var child in LogicalTreeHelper.GetChildren(item).OfType<DependencyObject>()) { ThemeMenus(child); }
         }
 
         // A click that fails gives a notification with the button text and the cause.
@@ -56,6 +65,12 @@ namespace NOMAD.MissionPlanner
             return button;
         }
 
+        // The look of a button. A page has one main action. A danger button says what it does.
+        internal static void SetMain(Button button, bool main) => SetLook(button, main ? "NomadMainButton" : "NomadButton");
+        internal static Button Danger(Button button) { SetLook(button, "NomadDangerButton"); return button; }
+        internal static Button Quiet(Button button) { SetLook(button, "NomadQuietButton"); return button; }
+        private static void SetLook(Button button, string style) => button.SetResourceReference(FrameworkElement.StyleProperty, style);
+
         internal static Border Card(UIElement child)
         {
             var card = new Border { Child = child };
@@ -65,7 +80,7 @@ namespace NOMAD.MissionPlanner
 
         internal static TextBlock CardTitle(string text)
         {
-            var title = new TextBlock { Text = text.ToUpperInvariant() };
+            var title = new TextBlock { Text = text };
             title.SetResourceReference(FrameworkElement.StyleProperty, "NomadCardTitle");
             return title;
         }
@@ -75,9 +90,8 @@ namespace NOMAD.MissionPlanner
 
         internal static TextBlock Section(string text) => new TextBlock
         {
-            Text = text, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold,
-            FontSize = NOMADTheme.SIZE_HEADING * 96.0 / 72, Foreground = WpfTheme.Accent,
-            Margin = new Thickness(0, NOMADTheme.PAD, 0, NOMADTheme.GAP),
+            Text = text, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, FontSize = NOMADTheme.TEXT_HEADING,
+            Margin = new Thickness(0, NOMADTheme.GROUP_GAP, 0, NOMADTheme.GAP),
         };
     }
 }

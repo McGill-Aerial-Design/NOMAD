@@ -31,7 +31,7 @@ namespace NOMAD.MissionPlanner
             _lblUnreadCount.Margin = new Thickness(8, 0, 0, 0);
             _lblUnreadCount.Padding = new Thickness(5, 1, 5, 1);
             _lblUnreadCount.Foreground = WpfTheme.Text;
-            _lblUnreadCount.Background = WpfTheme.Accent;
+            _lblUnreadCount.Background = WpfTheme.Hover;
             title.Children.Add(_lblUnreadCount);
             header.Children.Add(title);
             root.Children.Add(header);

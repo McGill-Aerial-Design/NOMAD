@@ -45,7 +45,8 @@ internal static class UiStates
         Missing("settings", "validation error", "Save shows it in a modal message box, not in the window."),
         Missing("vision-models", "error", "Errors show in a modal message box, not in the window."),
         Missing("all", "open lists, tooltips and message boxes", "They are separate windows on the operator's screen."),
-        Missing("all", "hover, pressed and keyboard focus", "They need real input in an active window."),
+        Missing("all", "hover, pressed and keyboard focus", "They need real input in an active window. The theme page shows them " +
+            "for each kind of control."),
     };
     private static object Missing(string page, string state, string reason) => new { page, state, reason };
 
@@ -53,7 +54,7 @@ internal static class UiStates
     {
         try
         {
-            Dashboard(); Fence(); ControlMappingPage(); Video(); Links(); Simulation(repository);
+            Theme(); Dashboard(); Fence(); ControlMappingPage(); Video(); Links(); Simulation(repository);
             Settings(); Editors(); Gimbal(); Actuators(); Termination(); Team(); Toasts(); Map();
         }
         finally { PayloadController.Shutdown(); OutputController.Shutdown(); }
@@ -116,6 +117,7 @@ internal static class UiStates
             port.sysidcurrent = 1; port.compidcurrent = 1;
         }
         MainV2.comPort = port;
+        _beating = connected ? port.MAV : null; Beat();
         OutputController.Initialize(config);
         GimbalController.ApplyProfile(config);
         PayloadController.ApplyProfile(config);
@@ -124,11 +126,26 @@ internal static class UiStates
         return port.MAV;
     }
 
+    // The aircraft that sends heartbeats. The page header shows an arm state only from a new one, so they continue while the
+    // images are taken.
+    private static volatile MAVState _beating;
+    private static readonly System.Threading.Timer Beats = new System.Threading.Timer(state => Beat(), null, 500, 500);
+
+    private static void Beat(double age = 0)
+    {
+        var mav = _beating;
+        if (mav == null) { return; }
+        var heartbeat = new MAVLink.mavlink_heartbeat_t { autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA,
+            type = (byte)mav.aptype, base_mode = (byte)(mav.cs.armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) };
+        byte[] packet = new MAVLink.MavlinkParse().GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, heartbeat, false, 1, 1);
+        mav.addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow.AddSeconds(-age)));
+    }
+
     private static MAVState Telemetry(NOMADConfig config, string mode, bool armed, int gps, int satellites, double volts,
         double usedMah)
     {
         var mav = Aircraft(config, true);
-        mav.cs.mode = mode; mav.cs.armed = armed;
+        mav.cs.mode = mode; mav.cs.armed = armed; Beat();
         mav.cs.gpsstatus = gps; mav.cs.satcount = satellites;
         mav.cs.battery_voltage = volts; mav.cs.battery_usedmah = usedMah;
         foreach (var (name, value) in new[] { ("BATT_MONITOR", 4.0), ("BATT_LOW_VOLT", 21.6), ("BATT_CRT_VOLT", 20.4),
@@ -189,6 +206,92 @@ internal static class UiStates
         Set(controller, "_armed", armed);
         Set(controller, "_mode", (uint?)44); Set(controller, "_observedMode", (uint?)observed);
         return controller;
+    }
+
+    // ---- Theme ----
+
+    // Each kind of control in each state, from the shared styles and helpers. WPF keeps hover, press and focus in read-only
+    // properties: the sheet sets them through their keys, so no input and no active window is necessary.
+    private static void Theme()
+    {
+        RenderPluginUi.Dialog("theme", "controls", () =>
+        {
+            var page = new WpfPage("Theme") { Margin = new System.Windows.Thickness(0) };
+            page.Header.Subject.Text = "Survey Copter 2"; page.Header.Arm.Show(ArmState.Armed);
+            page.State.Show(StateLevel.Normal, "Each control in each state", "Compare a new page with this sheet.");
+            page.State.Actions.Children.Add(Named(new WpfButton { Content = "Main action", Margin = new System.Windows.Thickness(0) }, "NomadMainButton"));
+            var body = page.Content.Children;
+            var marks = new System.Windows.Controls.WrapPanel { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
+            foreach (StateLevel level in Enum.GetValues(typeof(StateLevel)))
+            {
+                var note = new NoteLine { Margin = new System.Windows.Thickness(0, 0, 24, 0) }; note.Show(level, level.ToString());
+                marks.Children.Add(note);
+            }
+            body.Add(marks);
+            var badges = new System.Windows.Controls.WrapPanel { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
+            foreach (ArmState state in Enum.GetValues(typeof(ArmState)))
+            { var badge = new ArmBadge { Margin = new System.Windows.Thickness(0, 0, 24, 0) }; badge.Show(state); badges.Children.Add(badge); }
+            body.Add(badges);
+            foreach (string look in new[] { "NomadButton", "NomadMainButton", "NomadDangerButton", "NomadQuietButton" })
+            { body.Add(States(state => Named(new WpfButton { Content = state }, look))); }
+            body.Add(States(state => new WpfText { Text = state, Width = 100 }));
+            body.Add(States(state => new System.Windows.Controls.ComboBox { ItemsSource = new[] { state }, SelectedIndex = 0, Width = 100 }));
+            body.Add(States(state => new System.Windows.Controls.CheckBox { Content = state, IsChecked = state != "Normal", Width = 100 }));
+            body.Add(States(state => new System.Windows.Controls.Slider { Value = 4, Width = 100, Margin = new System.Windows.Thickness(0, 0, 8, 0) }, "Example"));
+            var tabs = new System.Windows.Controls.TabControl();
+            foreach (string name in new[] { "Selected", "Normal", "Hover", "Focus", "Disabled" })
+            { tabs.Items.Add(InState(new System.Windows.Controls.TabItem { Header = name, Content = new System.Windows.Controls.TextBlock { Text = "Content of the tab" } }, name)); }
+            body.Add(tabs);
+            var list = new System.Windows.Controls.ListBox { SelectedIndex = 1, Width = 220, HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
+            System.Windows.Automation.AutomationProperties.SetName(list, "List");
+            foreach (string name in new[] { "Normal", "Selected", "Hover", "Focus", "Disabled" })
+            { list.Items.Add(InState(new System.Windows.Controls.ListBoxItem { Content = name }, name)); }
+            body.Add(list);
+            var wrong = new FormRow("Deadzone", new WpfText { Text = "9" }, "0 to 0.5"); wrong.ShowError("Enter a number from 0 to 0.5.");
+            body.Add(WpfUi.Section("Form")); body.Add(new FormRow("Name", new WpfText { Text = "Winch" })); body.Add(wrong);
+            body.Add(new System.Windows.Controls.ProgressBar { Maximum = 1, Value = .4 });
+            body.Add(new System.Windows.Controls.Expander { Header = "Expander", IsExpanded = true, Content = "Content" });
+            var table = new TableGrid(("Control", 1), ("Now", 1), ("Result", 1));
+            table.AddGroup(WpfUi.Section("Table"));
+            table.AddRow("A tooltip", null, "Channel 5", "No function (0)", "A row with a remark");
+            table.AddRow("A tooltip", StateLevel.Normal, "Channel 7", "Arm and disarm (153)", "A row with a result");
+            body.Add(table);
+            var panel = new Panel { Size = new Size(760, 1200) };
+            panel.Controls.Add(WpfUi.Host(page));
+            return panel;
+        });
+        RenderPluginUi.Popup("theme-tooltip", "open", new System.Windows.Controls.ToolTip { Style = (System.Windows.Style)WpfTheme.Resources()[typeof(System.Windows.Controls.ToolTip)],
+            Content = "A tooltip wraps a long text. It has the same type and edge as the other parts." });
+    }
+
+    private static T Named<T>(T item, string style) where T : System.Windows.FrameworkElement
+    { item.SetResourceReference(System.Windows.FrameworkElement.StyleProperty, style); return item; }
+
+    private static System.Windows.Controls.WrapPanel States(Func<string, System.Windows.Controls.Control> create, string name = null)
+    {
+        var line = new System.Windows.Controls.WrapPanel();
+        foreach (string state in new[] { "Normal", "Hover", "Pressed", "Focus", "Disabled", "Invalid" })
+        {
+            var item = create(state);
+            bool field = item is WpfText || item is System.Windows.Controls.ComboBox;
+            if ((state == "Pressed" && !(item is WpfButton)) || (state == "Invalid" && !field)) { continue; }
+            InState(item, state);
+            System.Windows.Automation.AutomationProperties.SetName(item, name ?? state);
+            line.Children.Add(item);
+        }
+        return line;
+    }
+
+    private static T InState<T>(T item, string state) where T : System.Windows.Controls.Control
+    {
+        void Force(string key) => item.SetValue((System.Windows.DependencyPropertyKey)
+            Member(item, key, type => type.GetField(key, Hidden)).GetValue(null), true);
+        if (state == "Hover") { Force("IsMouseOverPropertyKey"); }
+        if (state == "Pressed") { Force("IsPressedPropertyKey"); }
+        if (state == "Focus") { Force(item is System.Windows.Controls.ComboBox ? "IsKeyboardFocusWithinPropertyKey" : "IsKeyboardFocusedPropertyKey"); }
+        if (state == "Disabled") { item.IsEnabled = false; }
+        if (state == "Invalid") { WpfLook.SetInvalid(item, true); }
+        return item;
     }
 
     // ---- Main screen ----

@@ -152,7 +152,8 @@ Loading validates the current schema without rewriting files; saving atomically
 replaces the collection with a backup. Use `NOMADStorage` for host-resolved paths.
 Aircraft labels describe configuration and do not establish live aircraft identity.
 
-NOMAD-owned controls use WPF with the existing palette through `WpfTheme` and `WpfUi`.
+NOMAD-owned controls use WPF. `NOMADTheme` has all colors, sizes and spaces, `WpfTheme.xaml` has the control styles, and
+`WpfPage`, `StateLine` and `WpfUi` have the shared parts. The Controls page is the example for a new page.
 Thin WinForms shells retain Mission Planner's screen, modal owner, foreground and lifecycle APIs.
 WPF `ElementHost` controls sit beside the native video viewport; do not nest a WinForms
 viewport inside WPF inside Mission Planner. The plugin creates no WPF `Application`
