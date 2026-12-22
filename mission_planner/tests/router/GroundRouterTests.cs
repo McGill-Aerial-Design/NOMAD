@@ -56,6 +56,7 @@ internal static partial class GroundRouterTests
         Run("timing: periodic stats and rate windows across UTC jumps", StatsClockJumps);
         Run("timing: reconnect boundary across UTC jumps", ReconnectClockJumps);
         Run("timing: TCP and DNS opening deadlines across UTC jumps", OpeningClockJumps);
+        await RunAsync("router: a slow serial port does not hold the status or the stop", SlowSerialPort);
         Run("timing: failover cooldown and recovery dwell across UTC jumps", FailoverClockJumps);
         Run("timing: echo prevention across UTC jumps", EchoClockJumps);
         Run("timing: duplicate sweep and parameter expiry across UTC jumps", ExpiryClockJumps);

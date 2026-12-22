@@ -11,6 +11,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/soak.yml
+      - .github/actions/quiet-runner/**
       - .github/actions/stage-mission-planner/**
       - scripts/build/soak_report.py
 
@@ -64,6 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: microsoft/setup-msbuild@v3
+      - uses: ./.github/actions/quiet-runner
       - uses: ./.github/actions/stage-mission-planner
       - uses: actions/download-artifact@v6
         with:
