@@ -178,7 +178,7 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    // The aircraft has the packet of a gimbal request before the request ends. NOMAD refuses the next press until then,
+    // The aircraft has the packet of a gimbal request before the request ends. The next press waits until then,
     // so a request that is still busy after 2 s is a fault.
     private static void GimbalReady(TrackingPeer peer)
     {
@@ -186,7 +186,7 @@ internal static partial class VideoLifetimeTests
         var clock = Stopwatch.StartNew();
         peer.Until(() => (int)inflight.GetValue(null) == 0 || clock.ElapsedMilliseconds > 2000, "the gimbal request");
         Check((int)inflight.GetValue(null) == 0, "A gimbal request was still busy after " + clock.ElapsedMilliseconds +
-            " ms, and NOMAD refuses each press until it ends");
+            " ms, and each press waits until it ends");
     }
 
     private static void ServoGimbalTracking()

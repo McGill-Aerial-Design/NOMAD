@@ -319,7 +319,8 @@ internal static class NativeOutputTests
                 GimbalController.TargetYawDeg == 0, retired + " post-configure tracking sent or published a target");
         }
     }
-    private static void ManualOverride(Action manual, string scenario)
+    // targets, modes: the native commands after the tracking request ends. The operator's request goes out then.
+    private static void ManualOverride(Action manual, string scenario, int targets = 1, int modes = 1)
     {
         var connection = Reset();
         var held = new TaskCompletionSource<bool>();
@@ -338,8 +339,11 @@ internal static class NativeOutputTests
             scenario + " did not invalidate tracking before busy admission");
         held.SetResult(true);
         var result = Complete(pending);
-        Require(result.Outcome == GimbalRequestOutcome.Unknown && connection.Modes == 1 && connection.Targets == 0,
+        DrainGimbal();
+        Require(result.Outcome == GimbalRequestOutcome.Unknown && connection.Pitch != -1200,
             scenario + " allowed a pending tracking target through");
+        Require(connection.Modes == modes && connection.Targets == targets,
+            scenario + " during a tracking request was lost: " + connection.Modes + " modes, " + connection.Targets + " targets");
     }
     private static void NeutralAndDispatchedTracking()
     {
@@ -373,9 +377,124 @@ internal static class NativeOutputTests
         WaitForConfigure(connection);
         GimbalController.SetMode(MountMode.Neutral);
         held.SetResult(true);
-        Require(Complete(pending).Outcome == GimbalRequestOutcome.Unknown && connection.Modes == 1 &&
-            connection.Targets == 0 && GimbalController.SelectedMode == MountMode.MavlinkTargeting,
+        Require(Complete(pending).Outcome == GimbalRequestOutcome.Unknown && connection.Targets == 0,
             "New manual mode input failed to retire a pending manual target");
+        DrainGimbal();
+        Require(connection.Modes == 2 && GimbalController.SelectedMode == MountMode.Neutral,
+            "A mode click during a gimbal request was lost");
+        Require(GimbalController.TargetPitchDeg == 0 && GimbalController.TargetRollDeg == 0,
+            "The screen shows a target that was never sent");
+    }
+    private static void RepeatedModeIsSentAgain()
+    {
+        var connection = Reset();
+        foreach (var mode in new[] { MountMode.Retract, MountMode.Neutral, MountMode.RcTargeting, MountMode.MavlinkTargeting })
+        {
+            int before = connection.Modes;
+            Require(Complete(GimbalController.SetModeAsync(mode)).Submitted &&
+                Complete(GimbalController.SetModeAsync(mode)).Submitted, mode + " was refused");
+            Require(connection.Modes == before + 2, "A second click on " + mode + " said that it was sent, but sent nothing");
+        }
+    }
+    private static void ClickDuringARequestIsSent()
+    {
+        foreach (bool late in new[] { false, true })
+        {
+            var connection = Reset();
+            var config = new NOMADConfig { SelectedGimbalAxes = new[]
+            {
+                new ServoGimbalAxis { Axis = "Pitch", Channel = 14 }, new ServoGimbalAxis { Axis = "Yaw", Channel = 15 },
+            } };
+            OutputController.Initialize(config); GimbalController.ApplyProfile(config);
+            var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            connection.Configure = () => held.Task;
+            var first = GimbalController.RequestScreenTargetAsync(45, 0, 90);
+            WaitForConfigure(connection);
+            var replaced = GimbalController.RequestScreenTargetAsync(20, 0, 20);
+            var last = GimbalController.RequestScreenTargetAsync(-45, 0, 0);
+            // An operator does not expect a movement from an old click.
+            if (late) { Thread.Sleep(3100); }
+            held.SetResult(true);
+            Complete(first);
+            var result = Complete(last);
+            DrainGimbal();
+            if (late)
+            {
+                Require(!result.Submitted && connection.ServoTargets.Count == 1 && GimbalController.LastCommandStatus == result.Message,
+                    "A click of more than 3 s before was sent, or its reason was hidden");
+                Require(GimbalController.TargetPitchDeg == 0, "The screen shows a target that was not sent");
+                continue;
+            }
+            Require(result.Submitted && connection.ServoTargets.Skip(1).SequenceEqual(new[] { (14, 1250), (15, 1500) }),
+                "The last click during a gimbal request was not sent to each axis: " + result.Message);
+            var refused = Complete(replaced);
+            Require(!refused.Submitted && refused.Message.Contains("newer"), "A replaced click gave no reason: " + refused.Message);
+            Require(GimbalController.TargetPitchDeg == -45 && GimbalController.TargetYawDeg == 0, "The screen shows an old target");
+        }
+    }
+    private static void RefusedMovementStaysOffTheScreen()
+    {
+        var connection = Reset();
+        Require(Complete(GimbalController.RequestScreenTargetAsync(-20, 0, 10)).Submitted, "The fixture target was refused");
+        connection.giveComport = true;
+        for (int sample = 0; sample < 5; sample++) { GimbalController.ApplyScreenStick(1, 1, .05f, true); DrainGimbal(); }
+        Require(GimbalController.TargetPitchDeg == -20 && GimbalController.TargetYawDeg == 10 &&
+            GimbalController.LastCommandStatus.Contains("busy"),
+            "The screen moved to " + GimbalController.TargetPitchDeg + " deg, but nothing was sent on a busy link");
+        connection.giveComport = false;
+        GimbalController.ApplyScreenStick(0, 1, .05f, true); DrainGimbal();
+        Require(connection.Pitch == -1700 && connection.Yaw == 1000, "The refused movements were added to the next one");
+    }
+    private static void PitchStickKeepsYaw()
+    {
+        var connection = Reset();
+        Require(Complete(GimbalController.RequestScreenTargetAsync(0, 0, 40)).Submitted, "The fixture yaw was refused");
+        GimbalController.ApplyStick(0, 1, 10, .1f, true); DrainGimbal();
+        Require(connection.Pitch == 100 && connection.Yaw == 4000,
+            "A pitch stick turned the yaw of a native mount from 40 deg to " + connection.Yaw / 100 + " deg");
+    }
+    private static void MovementNeedsMavlinkTargeting()
+    {
+        foreach (var mode in new[] { MountMode.Retract, MountMode.Neutral, MountMode.RcTargeting })
+        {
+            var connection = Reset();
+            Require(Complete(GimbalController.RequestScreenTargetAsync(-20, 0, 10)).Submitted &&
+                Complete(GimbalController.SetModeAsync(mode)).Submitted, "The fixture mode was refused");
+            foreach (bool screen in new[] { true, false })
+            {
+                if (screen) { GimbalController.ApplyScreenStick(1, 1, .1f, true); }
+                else { GimbalController.ApplyStick(1, 1, .1f, true); }
+                DrainGimbal();
+                Require(GimbalController.TargetPitchDeg == -20 && GimbalController.TargetRollDeg == 0 &&
+                    GimbalController.TargetYawDeg == 10 && connection.Targets == 1,
+                    "A stick changed the angle on the screen in the mode " + mode);
+                Require(GimbalController.LastCommandStatus.Contains("MAVLink Tgt"), "No reason was given in the mode " + mode);
+            }
+        }
+    }
+    private static void ModeOfTheOldAircraftIsForgotten()
+    {
+        var connection = Reset();
+        MountMode? shown = null;
+        Action<MountMode> onMode = mode => shown = mode;
+        OutputController.ConnectionChanged += GimbalController.InvalidateInput;
+        GimbalController.ModeChanged += onMode;
+        try
+        {
+            Require(Complete(GimbalController.SetModeAsync(MountMode.Retract)).Submitted && shown == MountMode.Retract,
+                "The fixture mode was refused");
+            connection.sysidcurrent = 8;
+            OutputController.RefreshConnection();
+            Require(GimbalController.SelectedMode == MountMode.MavlinkTargeting && shown == MountMode.MavlinkTargeting,
+                "A new aircraft shows the mode of the aircraft before: " + GimbalController.SelectedMode);
+            Require(GimbalController.LastCommandStatus == "Idle",
+                "A new aircraft shows the last status of the aircraft before: " + GimbalController.LastCommandStatus);
+        }
+        finally
+        {
+            GimbalController.ModeChanged -= onMode;
+            OutputController.ConnectionChanged -= GimbalController.InvalidateInput;
+        }
     }
     private static void SharedTrackingClaim()
     {
@@ -502,24 +621,31 @@ internal static class NativeOutputTests
             }
             finally { held.SetResult(true); }
             DrainGimbal();
+            int[] channels = { 14, 15, 16 };
+            int[] Poses(int skip) => connection.ServoTargets.Skip(skip).Select(target => target.Channel).ToArray();
+            int Pwm(int index) => connection.ServoTargets[index].Pwm;
+            if (interruption == "arrow")
+            {
+                Require(Poses(1).SequenceEqual(channels) && Pwm(1) == 1500 + (int)Math.Round(GimbalController.TargetPitchDeg * 1000 / 180),
+                    "An arrow key during a stick request was lost");
+                continue;
+            }
             if (interruption != "none")
             {
                 Require(connection.ServoTargets.Count == 1,
                     interruption + " did not retire the remaining axes of a continuous manual pose");
                 continue;
             }
-            Require(connection.ServoTargets.Select(target => target.Channel).SequenceEqual(new[] { 14, 15, 16 }) &&
+            Require(Poses(0).Take(3).SequenceEqual(channels) &&
                 connection.ServoAcknowledgements.All(ack => ack),
                 "Continuous manual samples starved later servo axes while the first ACK was pending");
             Require(GimbalController.TargetPitchDeg == 9 && GimbalController.TargetYawDeg == (screen ? 9 : 0) &&
                 GimbalController.TargetRollDeg == (screen ? 0 : -9),
                 "An older manual command completion overwrote newer integrated input");
-            connection.Configure = () => Task.FromResult(true);
-            sample(); DrainGimbal();
-            Require(connection.ServoTargets.Count == 6 && connection.ServoTargets[3].Pwm > connection.ServoTargets[0].Pwm &&
-                (screen ? connection.ServoTargets[4].Pwm > connection.ServoTargets[1].Pwm :
-                    connection.ServoTargets[5].Pwm < connection.ServoTargets[2].Pwm),
-                "A fresh manual sample failed to send accumulated motion to later axes");
+            // The stick was released: no sample follows. The gimbal must still go to the last target.
+            Require(Poses(3).SequenceEqual(channels) && Pwm(3) == 1550 && Pwm(4) == (screen ? 1550 : 1500) &&
+                Pwm(5) == (screen ? 1500 : 1450),
+                "The screen shows 9 deg, but the last pitch output was " + connection.ServoTargets.Last(item => item.Channel == 14).Pwm);
         }
     }
     private static void ServoTrackingStream()
@@ -581,6 +707,20 @@ internal static class NativeOutputTests
             "New aircraft identity reused the previous servo stream's confirmation");
     }
 
+    // Independent cases: one failure does not hide the others.
+    private static void OperatorInputCases()
+    {
+        var failures = new List<string>();
+        foreach (var test in new Action[] { RepeatedModeIsSentAgain, ClickDuringARequestIsSent, RefusedMovementStaysOffTheScreen,
+            PitchStickKeepsYaw, MovementNeedsMavlinkTargeting, ModeOfTheOldAircraftIsForgotten, PendingManualRetirement,
+            ContinuousManualServoTargets })
+        {
+            try { test(); }
+            catch (Exception error) { failures.Add(test.Method.Name + ": " + error.Message); }
+        }
+        Require(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
     private static int Main()
     {
         var connection = Reset();
@@ -596,21 +736,20 @@ internal static class NativeOutputTests
         MalformedTargets();
         TrackingRetirement();
         BlockingNativeHelpers();
+        OperatorInputCases();
         ManualOverride(() => GimbalController.RequestPitchRollTarget(0, 0), "Manual angle request");
-        ManualOverride(() => GimbalController.SetMode(MountMode.Neutral), "Manual mode request");
+        ManualOverride(() => GimbalController.SetMode(MountMode.Neutral), "Manual mode request", 0, 2);
         ManualOverride(() => GimbalController.NudgeTarget(2, 0), "Arrow nudge");
         ManualOverride(() => { _ = GimbalController.SetModeAndTargetAsync(MountMode.MavlinkTargeting, 0, 0); }, "Snap target");
         ManualOverride(() => GimbalController.ApplyStick(1, 0, 0.05f, true), "Sending manual stick");
-        ManualOverride(() => GimbalController.ApplyStick(1, 0, 0.05f, false), "Local manual stick");
-        ManualOverride(() => GimbalController.SetTargetAngles(0, 0), "Manual target edit");
+        ManualOverride(() => GimbalController.ApplyStick(1, 0, 0.05f, false), "Local manual stick", 0);
+        ManualOverride(() => GimbalController.SetTargetAngles(0, 0), "Manual target edit", 0);
         ManualOverride(() => GimbalController.ApplyScreenStick(1, 0, .05f, true), "Mapped screen stick");
         ManualOverride(() => GimbalController.NudgeScreenTarget(1, 0, 2), "Mapped screen arrow");
         ManualOverride(() => { _ = GimbalController.RequestScreenTargetAsync(0, 0, 0); }, "Mapped screen preset");
         NeutralAndDispatchedTracking();
-        PendingManualRetirement();
         SharedTrackingClaim();
         ServoGimbalTargets();
-        ContinuousManualServoTargets();
         ServoTrackingStream();
         RefusesChangedTarget(c => c.sysidcurrent = 8, "system selection");
         RefusesChangedTarget(c => c.compidcurrent = 9, "component selection");

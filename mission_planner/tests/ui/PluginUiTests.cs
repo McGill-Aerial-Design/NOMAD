@@ -475,6 +475,11 @@ internal static partial class PluginUiTests
         var config = new NOMADConfig { AircraftName = "Screen-axis fixture", GimbalMountMode = (int)MountMode.RcTargeting,
             JoystickGimbalHorizontalAxis = "Roll", JoystickGimbalVerticalAxis = "Yaw",
             JoystickGimbalHorizontalInverted = true };
+        // An aircraft whose link drops each packet: a target that was not sent does not stay on the screen.
+        var previous = MainV2.comPort;
+        var port = new MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1 };
+        typeof(MAVLinkInterface).GetField("_baseStream", Hidden).SetValue(port, new MemoryLink());
+        MainV2.comPort = port;
         OutputController.Initialize(config); GimbalController.ApplyProfile(config);
         var type = typeof(GimbalJoystickWindow);
         using var window = (Form)type.GetConstructor(Hidden, null, new[] { typeof(NOMADConfig) }, null)
@@ -501,13 +506,20 @@ internal static partial class PluginUiTests
             type.GetField("_stickX", Hidden).SetValue(window, .5f);
             type.GetField("_stickY", Hidden).SetValue(window, .25f);
             tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            string status = ((System.Windows.Controls.TextBlock)type.GetField("_lblStatus", Hidden).GetValue(window)).Text;
+            Check(GimbalController.TargetRollDeg == 0 && GimbalController.TargetYawDeg == 0 && status.Contains("MAVLink Tgt"),
+                "The pad changed the angles in RC mode, or gave no reason: '" + status + "'.");
+            Check(GimbalController.SetModeAsync(MountMode.MavlinkTargeting).Wait(2000), "The mode request did not end.");
+            tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            Check(SpinWait.SpinUntil(() => GimbalController.LastSubmittedPose != null, 2000), "The pad sent no target: " +
+                GimbalController.LastCommandStatus);
             Check(Math.Abs(GimbalController.TargetRollDeg + 1.5f) < .001f &&
                 Math.Abs(GimbalController.TargetYawDeg - .75f) < .001f && GimbalController.TargetPitchDeg == 0,
                 "Gimbal screen pad did not apply the selected axes/inversion or moved its unselected axis.");
             Check(((System.Windows.Controls.TextBlock)type.GetField("_lblYaw", Hidden).GetValue(window)).Text.Contains(.75f.ToString("0.0")),
                 "Gimbal screen omitted its updated yaw target readout.");
         }
-        finally { window.Close(); OutputController.Shutdown(); }
+        finally { window.Close(); OutputController.Shutdown(); MainV2.comPort = previous; }
     }
 
     private static void GimbalPreferenceFailure(string directory)
@@ -569,6 +581,15 @@ internal static partial class PluginUiTests
                 string shown = ((System.Windows.Controls.TextBlock)type.GetField("_lblMode", Hidden).GetValue(window)).Text;
                 Check(shown == "Selected mode: " + name,
                     "Gimbal window opened in mode " + mode + " but shows '" + shown + "'.");
+                // Without an aircraft nothing is sent, so the mode stays and the window gives the reason.
+                var other = (System.Windows.Controls.Button)type.GetField(
+                    mode == MountMode.Neutral ? "_btnRetract" : "_btnNeutral", Hidden).GetValue(window);
+                other.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                type.GetMethod("OnStreamTick", Hidden).Invoke(window, new object[] { null, EventArgs.Empty });
+                shown = ((System.Windows.Controls.TextBlock)type.GetField("_lblMode", Hidden).GetValue(window)).Text;
+                string reason = ((System.Windows.Controls.TextBlock)type.GetField("_lblStatus", Hidden).GetValue(window)).Text;
+                Check(shown == "Selected mode: " + name && reason.StartsWith("Select a live"),
+                    "A refused mode click shows '" + shown + "' and the reason '" + reason + "'.");
             }
             finally { window.Close(); OutputController.Shutdown(); }
         }

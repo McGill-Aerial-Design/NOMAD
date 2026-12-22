@@ -220,7 +220,7 @@ namespace NOMAD.MissionPlanner
                 { return Result(GimbalRequestOutcome.Busy, "Mission Planner is busy; no gimbal command was sent."); }
                 system = (byte)_system;
                 component = (byte)_component;
-                configure = _modeGeneration != generation || _submittedMode != mode;
+                configure = !pitch.HasValue || _modeGeneration != generation || _submittedMode != mode;
                 // Confirm each new tracking owner/binding once, then stream fresh absolute positions without ACK waits.
                 acknowledgeServos = !trackingClaim.HasValue || _servoTrackingGeneration != generation ||
                     _servoTrackingClaim != trackingClaim.Value || _servoTrackingBinding != bindingRevision ||
