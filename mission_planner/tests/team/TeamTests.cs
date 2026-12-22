@@ -22,7 +22,8 @@ internal static partial class TeamTests
         _host = arguments[0]; _work = arguments[1];
         AppDomain.CurrentDomain.AssemblyResolve += (sender, request) =>
         {
-            string path = Path.Combine(_host, new AssemblyName(request.Name).Name + ".dll");
+            string name = new AssemblyName(request.Name).Name;
+            string path = Path.Combine(_host, name + (name == "MissionPlanner" ? ".exe" : ".dll"));
             return File.Exists(path) ? Assembly.LoadFrom(path) : null;
         };
         Directory.CreateDirectory(_work);
@@ -60,6 +61,7 @@ internal static partial class TeamTests
         FlightRecords();
         FlightIsSentAfterDisconnect();
         FlightsReachTheTeam();
+        SlowDiskDoesNotHoldTheWindow();
     }
 
     private static void Check(bool condition, string message)

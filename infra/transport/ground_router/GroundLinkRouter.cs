@@ -189,6 +189,8 @@ namespace NOMAD.MissionPlanner
                     if (!link.Stats.IsOpen && !link.Opening &&
                         (now - link.LastAttempt) >= link.Config.ReconnectSeconds) { TryOpen(link, now); }
                     link.Poll((bytes, count) => ProcessIncoming(link, bytes, count), now, _cfg.PacketTimeoutSec);
+                    if (link.OpenBecameLate(now))
+                    { EmitLog($"{link.Config.Id}: {link.Config.Device} still opens. The driver does not answer."); }
                 }
                 catch (Exception ex)
                 {
