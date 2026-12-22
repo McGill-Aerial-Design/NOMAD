@@ -92,6 +92,8 @@ try {
     $result = $LASTEXITCODE
     # Native modules are process-wide, so Mission Planner's GDAL C runtime case runs in its own process.
     if ($result -eq 0 -and -not $BenchmarkTracking -and -not $BenchmarkCpuDepth) { & $exe '--gdal-c-runtime'; $result = $LASTEXITCODE }
+    # The ONNX Runtime log hook is process-wide also, so the native cancellation case runs in its own process.
+    if ($result -eq 0 -and -not $BenchmarkTracking -and -not $BenchmarkCpuDepth) { & $exe '--native-cancellation'; $result = $LASTEXITCODE }
 } finally {
     $env:NOMAD_VISION_TEST_DATA = $previousData
     $env:NOMAD_VISION_TRACKING_FRAMES = $previousFrames
