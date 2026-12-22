@@ -15,13 +15,14 @@ namespace NOMAD.MissionPlanner
     {
         // Longer than a flight of the team. After this time, an old "armed" says nothing about the aircraft.
         internal static readonly TimeSpan Limit = TimeSpan.FromMinutes(30);
-        private readonly Dictionary<int, (bool Armed, DateTime Received)> _heard = new Dictionary<int, (bool, DateTime)>();
+        private readonly Dictionary<int, (bool Armed, DateTime Received, bool Simulated)> _heard =
+            new Dictionary<int, (bool, DateTime, bool)>();
 
-        internal void Hear(int system, bool armed, DateTime received, DateTime now)
+        internal void Hear(int system, bool armed, DateTime received, DateTime now, bool simulated = false)
         {
             // After a change of the computer clock, a stored time can be in the future.
             if (_heard.TryGetValue(system, out var last) && received < last.Received && last.Received <= now) { return; }
-            _heard[system] = (armed, received);
+            _heard[system] = (armed, received, simulated);
         }
 
         internal void Clear() => _heard.Clear();
@@ -31,19 +32,21 @@ namespace NOMAD.MissionPlanner
         internal (ArmState State, string Words, ArmState OtherState, string OtherWords) View(int selected, bool open,
             ICollection<int> linked, DateTime now)
         {
+            // A simulation ends with its connection, so nothing of it can still fly.
+            bool Known(int system) => _heard.TryGetValue(system, out var last) && (!last.Simulated || linked.Contains(system));
             bool Fresh(int system) => Math.Abs((now - _heard[system].Received).TotalSeconds) <= FlightSample.FreshSeconds;
             bool Missing(int system) => _heard[system].Armed && !Fresh(system) && (now - _heard[system].Received).Duration() <= Limit;
             string Old(int system) => "System " + system + " was armed " + Age((now - _heard[system].Received).Duration()) + " ago, " +
-                (linked.Contains(system) ? "no signal" : "link closed");
+                (linked.Contains(system) ? "no signal" : "disconnected");
 
-            var others = _heard.Keys.Where(system => system != selected).OrderBy(system => system).ToList();
+            var others = _heard.Keys.Where(system => system != selected && Known(system)).OrderBy(system => system).ToList();
             var armed = others.Where(system => _heard[system].Armed && Fresh(system)).ToList();
             var parts = others.Where(Missing).Select(Old).ToList();
             if (armed.Count > 0)
             { parts.Insert(0, armed.Count == 1 ? "System " + armed[0] + " is ARMED" : "Systems " + string.Join(", ", armed) + " are ARMED"); }
             var other = (State: armed.Count > 0 ? ArmState.Armed : parts.Count > 0 ? ArmState.Unknown : ArmState.None, Words: string.Join(" · ", parts));
 
-            if (_heard.ContainsKey(selected))
+            if (Known(selected))
             {
                 if (Fresh(selected)) { return (_heard[selected].Armed ? ArmState.Armed : ArmState.Disarmed, null, other.State, other.Words); }
                 if (Missing(selected)) { return (ArmState.Unknown, Old(selected), other.State, other.Words); }
@@ -75,7 +78,7 @@ namespace NOMAD.MissionPlanner
                 .Where(link => link != null && !link.logreadmode && link.logplaybackfile == null).ToArray();
             foreach (var mav in links.SelectMany(link => link.MAVlist))
             {
-                if (FlightSample.LastHeartbeat(mav) is var (armed, received)) { Memory.Hear(mav.sysid, armed, received, now); }
+                if (FlightSample.LastHeartbeat(mav) is var (armed, received)) { Memory.Hear(mav.sysid, armed, received, now, FlightSample.IsSimulated(mav)); }
             }
             var open = links.Where(FlightSample.IsOpen).ToArray();
             return Memory.View(links.Contains(selected) ? selected.sysidcurrent : 0, open.Contains(selected),

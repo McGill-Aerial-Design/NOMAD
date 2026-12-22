@@ -1157,10 +1157,10 @@ internal static partial class PluginUiTests
         Expect(memory, 1, true, none, 0, "Unknown", "", "an open link without a heartbeat");
         memory.Hear(1, true, At(0), At(0));
         Expect(memory, 1, true, one, 3, "Armed", "", "a new heartbeat");
-        Expect(memory, 1, false, none, 12, "System 1 was armed 12 s ago, link closed", "", "the link closed while the aircraft was armed");
+        Expect(memory, 1, false, none, 12, "System 1 was armed 12 s ago, disconnected", "", "the link closed while the aircraft was armed");
         Expect(memory, 1, true, one, 13, "System 1 was armed 13 s ago, no signal", "", "the aircraft is silent on an open link");
-        Expect(memory, 2, true, new[] { 2 }, 125, "Unknown", "System 1 was armed 2 min ago, link closed", "the operator selects a different aircraft");
-        Expect(memory, 1, false, none, 30 * 60 - 1, "System 1 was armed 29 min ago, link closed", "", "just before the limit");
+        Expect(memory, 2, true, new[] { 2 }, 125, "Unknown", "System 1 was armed 2 min ago, disconnected", "the operator selects a different aircraft");
+        Expect(memory, 1, false, none, 30 * 60 - 1, "System 1 was armed 29 min ago, disconnected", "", "just before the limit");
         Expect(memory, 1, false, none, 30 * 60 + 1, "None", "", "after the limit");
         // The same aircraft connects again on a new link.
         memory.Hear(1, false, At(200), At(200));
@@ -1179,6 +1179,12 @@ internal static partial class PluginUiTests
         Expect(memory, 1, true, both, 10, "Disarmed", "System 3 is ARMED · System 2 was armed 10 s ago, no signal", "one is armed and one is silent");
         memory.Hear(2, true, At(11), At(11)); memory.Hear(3, false, At(11), At(11));
         Expect(memory, 1, true, both, 11, "Disarmed", "System 2 is ARMED", "the silent aircraft comes back");
+        // A simulation ends with its connection. While its link is open, a silent simulation is like a real aircraft.
+        memory = new ArmMemory(); memory.Hear(1, true, At(0), At(0), simulated: true);
+        Expect(memory, 1, true, one, 12, "System 1 was armed 12 s ago, no signal", "", "a simulated aircraft is silent on an open link");
+        Expect(memory, 1, false, none, 12, "None", "", "the simulation ended");
+        Expect(memory, 2, true, new[] { 2 }, 12, "Unknown", "", "the simulation ended, and a different aircraft is selected");
+        memory = new ArmMemory(); memory.Hear(1, false, At(0), At(0)); memory.Hear(2, false, At(11), At(11));
         // The computer sets its clock back. The next heartbeat still counts.
         memory.Hear(2, false, At(-100), At(-100)); memory.Hear(1, false, At(-100), At(-100));
         Expect(memory, 1, true, both, -100, "Disarmed", "", "the clock went back");
@@ -1194,7 +1200,7 @@ internal static partial class PluginUiTests
         {
             link.Heartbeat(1, true, 10); link.Close();
             string shown = Header();
-            Check(shown == "System 1 was armed 10 s ago, link closed", "The link closed while the aircraft was armed, and the header says: " + shown);
+            Check(shown == "System 1 was armed 10 s ago, disconnected", "The link closed while the aircraft was armed, and the header says: " + shown);
         }
         using (var second = new SyntheticLink(1))
         using (var first = new SyntheticLink(1))
@@ -1209,6 +1215,17 @@ internal static partial class PluginUiTests
                 Check(Header() == "DISARMED | System 7 is ARMED", "An armed aircraft disappears with its link: " + Header());
             }
             finally { global::MissionPlanner.MainV2.Comports.Remove(second.Port); }
+        }
+        // The parameters tell a simulation from a real aircraft. Without them, it counts as real.
+        foreach (bool parameters in new[] { true, false })
+        {
+            using var link = new SyntheticLink(1);
+            link.Heartbeat(1, true, 10);
+            if (parameters) { link.Port.MAV.param.Add(new MAVLink.MAVLinkParam("SIM_SPEEDUP", 1, MAVLink.MAV_PARAM_TYPE.REAL32)); }
+            Check(Header() == "System 1 was armed 10 s ago, no signal", "A silent aircraft on an open link: " + Header());
+            link.Close();
+            string expected = parameters ? "No aircraft" : "System 1 was armed 10 s ago, disconnected";
+            Check(Header() == expected, "With the parameters of a simulation = " + parameters + ", the header says: " + Header());
         }
         using (var playback = new SyntheticLink(1))
         {

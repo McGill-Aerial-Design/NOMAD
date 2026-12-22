@@ -58,7 +58,7 @@ namespace NOMAD.MissionPlanner
             !connection.logreadmode;
 
         // Only a simulated ArduPilot has it.
-        private static bool IsSimulated(MAVState mav) => mav.param.ContainsKey("SIM_SPEEDUP");
+        internal static bool IsSimulated(MAVState mav) => mav.param.ContainsKey("SIM_SPEEDUP");
 
         private static bool? IsArmed(MAVState mav) => LastHeartbeat(mav) is var (armed, received) &&
             Math.Abs((DateTime.UtcNow - received).TotalSeconds) <= FreshSeconds ? armed : (bool?)null;

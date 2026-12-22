@@ -240,7 +240,7 @@ internal static class UiStates
             var badges = new System.Windows.Controls.WrapPanel { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
             foreach (ArmState state in Enum.GetValues(typeof(ArmState)))
             { var badge = new ArmBadge { Margin = new System.Windows.Thickness(0, 0, 24, 0) }; badge.Show(state); badges.Children.Add(badge); }
-            var old = new ArmBadge(); old.Show(ArmState.Unknown, "System 1 was armed 12 s ago, link closed"); badges.Children.Add(old);
+            var old = new ArmBadge(); old.Show(ArmState.Unknown, "System 1 was armed 12 s ago, disconnected"); badges.Children.Add(old);
             body.Add(badges);
             body.Add(States(state => new WpfButton { Content = state }));
             body.Add(States(state => new WpfButton { Content = "Selected", Background = WpfTheme.Accent }));
@@ -368,6 +368,12 @@ internal static class UiStates
             ArmReader.Memory.Hear(1, true, now.AddSeconds(-12), now); ArmReader.Memory.Hear(2, true, now.AddMinutes(-4), now);
             MainV2.comPort.MAVlist.Clear(); Set(MainV2.comPort, "_baseStream", null);
             var manager = ErrorRouter(saved);
+            // The warning of the router for the same event.
+            var notices = new LinkNotices();
+            for (int tick = 0; tick < 2; tick++) { notices.Update("radio", new[] { "radio" }); }
+            for (int tick = 0; tick <= LinkNotices.StartTicks; tick++) { notices.Update("radio", new string[0]); }
+            RenderPluginUi.Check(NotificationService.Shared.Notifications.Any(item => item.Title == "Aircraft not heard on radio"),
+                "The router did not warn about the lost link.");
             return Screen(saved, manager, "Dashboard", "_dashboardView", new NOMADDashboardView(saved, manager,
                 CancellationToken.None, () => new FakePipeline(FakePipeline.Mode.Fails)));
         }, control => Call(control, "ShowPageHeader"));
@@ -910,6 +916,7 @@ internal static class UiStates
             "toast", state, () => (Form)Activator.CreateInstance(typeof(NotificationToast).GetNestedType("ToastForm", Hidden),
             new Notification { Severity = severity, Category = NotificationCategory.Battery, Title = title, Message = message }));
         Shot("warning", NotificationSeverity.Warning, "Battery 1 low", "21.4V <= low voltage 21.6V. Plan the return.");
+        Shot("link-lost", NotificationSeverity.Warning, "Aircraft not heard on radio", "No other link has the aircraft.");
         Shot("critical", NotificationSeverity.Critical, "All links lost", "No heartbeat for 7 s.");
         Shot("long", NotificationSeverity.Critical, "Battery 1 critical on " + Long, "20.1V <= critical voltage 20.4V. " +
             "The message explains the cause, the effect on the flight and the next step for the operator. Land now.");
