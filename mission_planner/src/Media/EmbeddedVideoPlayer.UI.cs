@@ -108,7 +108,7 @@ namespace NOMAD.MissionPlanner
                 area);
         }
 
-        // While NOMAD's planner commands: who avoids obstacles (EmbeddedVideoPlayer.PlannerCommands).
+        // While NOMAD's planner commands: who avoids obstacles (FlightCommand.Commanding).
         internal const string PlannerAvoids = "NOMAD planner avoids";
         internal const string PlannerBadge = PlannerAvoids + "; no points to ArduPilot";
 

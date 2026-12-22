@@ -176,7 +176,7 @@ internal static partial class VideoLifetimeTests
             // The aircraft reaches the goal: one zero hold, and the go-to ends and says so.
             GoToStep(peer, goTo, follow, epoch, north: 39);
             peer.Until(() => steered.Last().vx == 0 && steered.Last().vy == 0, "the arrival hold");
-            peer.Until(() => !goTo.Commanding, "the hold on the link");
+            peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
             Check(!goTo.Active && goTo.Status == "GO TO: arrived within 2 m, holding; " +
                 "zero-velocity setpoint written to the link.",
                 "Arrival must end with a hold: " + goTo.Status);
@@ -202,7 +202,7 @@ internal static partial class VideoLifetimeTests
             GoToStep(peer, goTo, follow, epoch);
             peer.Until(() => setpoints.Count > 0, "a setpoint before Stop");
             Check(goTo.Stop("GO TO stopped: operator stop") && !goTo.Active, "Stop queued no hold: " + goTo.Status);
-            peer.Until(() => !goTo.Commanding, "the hold on the link");
+            peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
             Check(goTo.Status == "GO TO stopped: operator stop; zero-velocity setpoint written to the link.",
                 "Stop: " + goTo.Status);
             peer.Until(() => setpoints.Last().vx == 0 && setpoints.Last().vy == 0, "the Stop hold");
@@ -228,7 +228,7 @@ internal static partial class VideoLifetimeTests
                     }
                     else { pipeline.Frames.CompleteAdding(); WaitUi(() => { Tick(player); return !goTo.Active; }, "the video end"); }
                     string reason = failed ? "the video view failed" : "the video ended";
-                    peer.Until(() => !goTo.Commanding, "the hold on the link");
+                    peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
                     Check(!goTo.Active && goTo.Status == "GO TO stopped: " + reason +
                         "; zero-velocity setpoint written to the link.",
                         "The go-to did not stop because " + reason + ": " + goTo.Status);
@@ -253,7 +253,7 @@ internal static partial class VideoLifetimeTests
             peer.MotionPosition(45, 0, 150, 100); peer.Pump(100);
             follow.ObstacleTicks = Stopwatch.GetTimestamp();
             goTo.Update(FollowCamera(epoch, Stopwatch.GetTimestamp()), 0, 0, null);
-            peer.Until(() => setpoints.Count > 0 && !goTo.Commanding, "the fault hold");
+            peer.Until(() => setpoints.Count > 0 && !FlightCommand.Commanding, "the fault hold");
             Check(!goTo.Active && setpoints.All(value => value.vx == 0 && value.vy == 0) && goTo.Status ==
                 "GO TO stopped: fault in the go-to update (NullReferenceException; see the log); " +
                 "zero-velocity setpoint written to the link.",
@@ -345,10 +345,11 @@ internal static partial class VideoLifetimeTests
 
             var holds = new ConcurrentQueue<Setpoint>();
             var running = StartedFollow(peer, epoch, holds);
-            // Without its output this go-to cannot stop: Stop throws.
+            // The end of its command throws, so Stop throws.
             var broken = new PlannedGoToController(peer.Config, null);
             void Arm() => SetField(broken, "_command", new FlightCommand(
-                OutputController.CaptureTarget(peer.Config), "fly to here", "GO TO stopped: ", .5, null, null, null));
+                OutputController.CaptureTarget(peer.Config), "fly to here", "GO TO stopped: ", .5, null, null,
+                () => throw new NullReferenceException("Injected end fault")));
             string log = Path.Combine(Path.GetTempPath(), "NOMAD-view-fault-" + Guid.NewGuid().ToString("N") + ".log");
             var logPath = typeof(Log).GetField("_logPath", System.Reflection.BindingFlags.Static |
                 System.Reflection.BindingFlags.NonPublic);

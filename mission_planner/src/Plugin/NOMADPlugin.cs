@@ -82,9 +82,7 @@ namespace NOMAD.MissionPlanner
                 _termination = new TerminationController(_config);
                 NOMADMainScreen.SetTerminationController(_termination);
                 PayloadController.ApplyProfile(_config);
-                // First, so that the status says why the flight command ended.
-                OutputController.ConnectionChanged += FlightCommand.OnConnectionChanged;
-                OutputController.ConnectionChanged += GimbalController.InvalidateInput;
+                WatchConnection();
                 if (Host?.MainForm != null) { Host.MainForm.FormClosed += OnHostClosed; }
 
                 // Notification service runs plugin-wide so battery / GPS
@@ -268,6 +266,13 @@ namespace NOMAD.MissionPlanner
         // ============================================================
 
         // Screen registration and pop-out hosting live in NOMADPlugin.Screens.cs.
+
+        internal static void WatchConnection()
+        {
+            // First, so that the status says why the flight command ended.
+            OutputController.ConnectionChanged += FlightCommand.OnConnectionChanged;
+            OutputController.ConnectionChanged += GimbalController.InvalidateInput;
+        }
 
         private void StopCustomControls()
         {

@@ -64,10 +64,14 @@ internal static partial class VideoLifetimeTests
         private readonly bool _follows;
         private readonly object _epoch = new object();
         private int _markers;
-        private long _holdTicks;
+        private long _holdTicks, _firstTicks;
+        // Stopwatch times when the aircraft read each obstacle message.
+        internal readonly ConcurrentQueue<long> Points = new ConcurrentQueue<long>();
 
         // Stopwatch time when the aircraft read the first zero-velocity setpoint; 0 before that.
         internal long HoldTicks => Interlocked.Read(ref _holdTicks);
+        // The same for the first setpoint of any kind.
+        internal long FirstTicks => Interlocked.Read(ref _firstTicks);
         internal string Status => _follows ? Follow.Status : _goTo.Status;
         internal bool Active => _follows ? Follow.Active : _goTo.Active;
         internal string Sent => string.Join("; ", Wire.Select(value => value.vx.ToString("0.0") + " N to " +
@@ -89,14 +93,14 @@ internal static partial class VideoLifetimeTests
                 if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_LOCAL_NED)
                 {
                     var setpoint = packet.ToStructure<Setpoint>();
+                    Interlocked.CompareExchange(ref _firstTicks, ticks, 0);
                     Wire.Enqueue(setpoint);
                     if (setpoint.vx == 0 && setpoint.vy == 0) { Interlocked.CompareExchange(ref _holdTicks, ticks, 0); }
                 }
+                else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.OBSTACLE_DISTANCE_3D) { Points.Enqueue(ticks); }
                 else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT) { Interlocked.Increment(ref _markers); }
             };
-            // As NOMADPlugin.Init, before the player.
-            OutputController.ConnectionChanged += FlightCommand.OnConnectionChanged;
-            OutputController.ConnectionChanged += GimbalController.InvalidateInput;
+            NOMADPlugin.WatchConnection();  // As NOMADPlugin.Init, before the player.
             var shutdown = new CancellationTokenSource();
             // Not started: no frame timer runs, so each update is one that the test asks for.
             Player = new EmbeddedVideoPlayer(FollowLens, true, shutdown.Token, () => new FakeVideoPipeline(), Peer.Config,
@@ -165,6 +169,9 @@ internal static partial class VideoLifetimeTests
             Check(Active && Follow.PendingSends == 2, "No velocity waits behind the stalled one: " + Follow.PendingSends +
                 "; " + Sent);
         }
+
+        internal void Stop() =>
+            typeof(EmbeddedVideoPlayer).GetMethod("StopFollowing", Private).Invoke(Player, null);
 
         internal void EndStall() { Link.Stall = false; Link.Release.Set(); }
 
@@ -266,7 +273,7 @@ internal static partial class VideoLifetimeTests
         string refusal = new TargetFollowController(flight.Peer.Config).Start();
         Check(refusal == "Stop " + flight.Name + " first: one NOMAD flight command runs at a time.",
             "A second command started during " + flight.Name + ": " + refusal);
-        typeof(EmbeddedVideoPlayer).GetMethod("StopFollowing", Private).Invoke(flight.Player, null);
+        flight.Stop();
         flight.Start(); flight.Update();
         flight.EndStall();
         flight.ReadAll();
@@ -286,8 +293,7 @@ internal static partial class VideoLifetimeTests
         bool thrown = false;
         try
         {
-            flight.Follow.SendObstacles(OutputController.CaptureTarget(flight.Peer.Config), new List<float[]>(), null,
-                () => false);
+            flight.Follow.SendObstacles(OutputController.CaptureTarget(flight.Peer.Config), new List<float[]>(), null);
         }
         catch (OutOfMemoryException) { thrown = true; }
         Check(thrown && flight.Follow.PendingSends == 0, "A failed start left " + flight.Follow.PendingSends + " posts");
@@ -295,7 +301,7 @@ internal static partial class VideoLifetimeTests
         SetField(sender, "_start", start);
         flight.Fly(false);
         SetField(sender, "_start", fail);
-        typeof(EmbeddedVideoPlayer).GetMethod("StopFollowing", Private).Invoke(flight.Player, null);
+        flight.Stop();
         flight.ReadAll();
         flight.CheckHold(1, "A stop when no thread can start");
         SetField(sender, "_start", start);
@@ -306,7 +312,7 @@ internal static partial class VideoLifetimeTests
         Check(!flight.Active && flight.Status.EndsWith(" stopped: NOMAD closed; no hold sent: a fault before the write " +
             "(ObjectDisposedException). The aircraft stops after GUID_TIMEOUT (0.5 s).", StringComparison.Ordinal),
             "A fault in the end: " + flight.Status);
-        Check(!GetProperty<bool>(flight.Player, "PlannerCommands"), "Obstacle points stay withheld after a fault");
+        Check(!FlightCommand.Commanding, "Obstacle points stay withheld after a fault");
     });
 
     // Each thread of the pool is busy until Release.
@@ -369,7 +375,7 @@ internal static partial class VideoLifetimeTests
                     if (way == "exit") { flight.ExitPlugin(); }
                     else if (way == "aircraft change")
                     { flight.Peer.Connection.sysidcurrent = 202; OutputController.RefreshConnection(); }
-                    else { typeof(EmbeddedVideoPlayer).GetMethod("StopFollowing", Private).Invoke(flight.Player, null); }
+                    else { flight.Stop(); }
                 }
                 bool inTime = WaitUi(watch, "the hold or its time limit");
                 late |= !inTime;
@@ -501,24 +507,95 @@ internal static partial class VideoLifetimeTests
         {
             flight.Fly(true);
             flight.Link.Fault = new TimeoutException("Injected write timeout");
-            var stop = typeof(EmbeddedVideoPlayer).GetMethod("StopFollowing", Private);
-            stop.Invoke(flight.Player, null);
+            flight.Stop();
             Check(!flight.Active && flight.Status.EndsWith("; sending a zero-velocity setpoint.", StringComparison.Ordinal),
                 "Before the write, the status is: " + flight.Status);
-            Check(GetProperty<bool>(flight.Player, "PlannerCommands"), "Obstacle points can go out before the hold");
+            Check(FlightCommand.Commanding, "Obstacle points can go out before the hold");
             flight.EndStall();
             flight.Peer.Until(() => flight.Follow.PendingSends == 0, "the failed hold");
             Check(flight.Wire.Count == 1 && flight.Status.EndsWith("; no hold sent: the write failed (TimeoutException). " +
                 "The aircraft stops after GUID_TIMEOUT (0.5 s).", StringComparison.Ordinal), "A failed hold: " + flight.Sent);
-            Check(!GetProperty<bool>(flight.Player, "PlannerCommands"), "Obstacle points stay withheld after the end");
+            Check(!FlightCommand.Commanding, "Obstacle points stay withheld after the end");
             // No frame timer runs here: the status bar must get the result from the write.
             var bar = GetField<System.Windows.Controls.TextBlock>(flight.Player, "_lblVisionStatus");
             WaitUi(() => bar.Text.Contains("the write failed"), "the status bar to show the failed hold");
         });
     }
 
-    private static T GetProperty<T>(object owner, string name) =>
-        (T)owner.GetType().GetProperty(name, Private).GetValue(owner);
+    // The hold waits, and NOMAD checks again at the moment of the write: the pilot can take the aircraft meanwhile, and
+    // the link can close during the write.
+    private static void CommandEndChecksAtTheWrite()
+    {
+        ForBoth(flight =>
+        {
+            flight.Fly(true); flight.Stop();
+            flight.Peer.Heartbeat(5); flight.Peer.Refresh();
+            flight.EndStall(); flight.ReadAll();
+            Check(flight.Wire.Count == 2 && flight.Wire.All(value => value.vx > .5) &&
+                flight.Status.EndsWith("; no command sent.", StringComparison.Ordinal),
+                "The pilot selected LOITER while the hold waited: " + flight.Sent);
+        });
+        ForBoth(flight =>
+        {
+            flight.Fly(false); flight.ReadAll();
+            flight.Link.Stall = true; flight.Stop();
+            Check(flight.Link.Entered.Wait(5000), "The hold did not reach the link: " + flight.Status);
+            GetField<TcpSerial>(flight.Peer, "_serial").Close();
+            flight.EndStall();
+            WaitUi(() => flight.Follow.PendingSends == 0, "the end of the hold write");
+            Check(flight.Status.EndsWith("; no hold sent: the link closed during the write. The aircraft stops after " +
+                "GUID_TIMEOUT (0.5 s).", StringComparison.Ordinal), "The link closed during the hold write: " + flight.Status);
+        });
+    }
+
+    // A second video window on the same aircraft, for example a closed pop-out, keeps Depth on. Its obstacle points are
+    // withheld as those of the commanding window, and the quiet start counts them.
+    private static void CommandWithholdsPointsOfAnotherPlayer(bool fliesFollow)
+    {
+        using (var flight = new FlyingCommand(fliesFollow))
+        using (var other = new EmbeddedVideoPlayer(FollowLens, true, CancellationToken.None, () => new FakeVideoPipeline(),
+            flight.Peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
+        {
+            var faults = new List<string>();
+            var session = GetField<VideoSession>(other, "_session");
+            var follow = GetField<TargetFollowController>(other, "_flightFollow");
+            var send = typeof(EmbeddedVideoPlayer).GetMethod("SendObstaclesWhenDue", Private);
+            SetField(session, "_depthEnabled", true);
+            // One video frame of the other window: its depth is alive, and it sends when a batch is due.
+            void Frame()
+            {
+                SetField(other, "_lastDepth", new VideoDepthSample(new float[1], null, new Size(64, 48), session.Generation,
+                    Stopwatch.GetTimestamp(), null));
+                send.Invoke(other, new object[] { null, false });
+            }
+            Frame();
+            flight.Peer.Until(() => flight.Points.Count == 1, "the points of the other window before the command");
+            // The command starts while the first message of three is in a stalled write.
+            flight.Link.Stall = true;
+            follow.SendObstacles(OutputController.CaptureTarget(flight.Peer.Config), new List<float[]> { new[] { 9f, 0f },
+                new[] { 9f, 1f }, new[] { 9f, 2f } }, new BodyAttitude(0, 0, 0));
+            Check(flight.Link.Entered.Wait(5000), "The batch did not reach the link");
+            flight.Start(); flight.EndStall();
+            flight.Peer.Until(() => follow.PendingSends == 0, "the end of the batch");
+            flight.ReadAll();
+            int started = flight.Points.Count;
+            if (started != 2) { faults.Add(started - 2 + " messages of a batch in progress went out after the start"); }
+            flight.Peer.Until(() => { Frame(); flight.Update(); return flight.Wire.Count > 0; }, "the first velocity");
+            double quiet = (flight.FirstTicks - flight.Points.Where(ticks => ticks < flight.FirstTicks).Max()) /
+                (double)Stopwatch.Frequency;
+            if (quiet < TargetFollowController.QuietStartSeconds - .05)
+            { faults.Add("the first velocity came " + quiet.ToString("0.00") + " s after the last obstacle point"); }
+            for (int update = 0; update < 5; update++) { Frame(); flight.Update(); }
+            flight.ReadAll();
+            if (flight.Points.Count != started)
+            { faults.Add(flight.Points.Count - started + " obstacle messages went out during the command"); }
+            Check(faults.Count == 0, "Another window during " + flight.Name + ": " + string.Join("; ", faults));
+            flight.Stop();
+            flight.Peer.Until(() => { Frame(); return flight.Points.Count > started; }, "the points after the hold");
+            Check(flight.HoldTicks != 0 && flight.Points.ToArray()[started] > flight.HoldTicks,
+                "The other window sent a point before the hold");
+        }
+    }
 
     private static void ExitWithoutCommandSendsNothing() => ForBoth(flight =>
     {
@@ -547,7 +624,7 @@ internal static partial class VideoLifetimeTests
                 var text = (System.Windows.Controls.StackPanel)((System.Windows.Controls.Border)host.Child).Child;
                 Check(((System.Windows.Controls.TextBlock)text.Children[1]).Text == "Stop " + flight.Name +
                     " first. Then open Settings.", "The message does not say what to stop");
-                typeof(EmbeddedVideoPlayer).GetMethod("StopFollowing", Private).Invoke(flight.Player, null);
+                flight.Stop();
                 flight.ReadAll();
                 flight.CheckHold(1, "Operator stop");
                 Check(OpenSettings(flight, form => form.DialogResult = DialogResult.Cancel) == 1,

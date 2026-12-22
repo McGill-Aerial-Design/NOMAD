@@ -60,9 +60,7 @@ namespace NOMAD.MissionPlanner
         // ArduCopter GUID_TIMEOUT: it keeps flying the last setpoint this long if NOMAD or the link stops.
         private double _guidedTimeout;
         internal bool Active => _command?.Active == true;
-        // True from the start until the hold at the end is written, or until it is known that none goes out.
-        internal bool Commanding => _command?.Finished == false;
-        // Any thread, when Commanding becomes false after a command (fly follow or fly to here); it must not block.
+        // Any thread, when the end of a command (fly follow or fly to here) is known; it must not block.
         internal Action CommandFinished { get; set; }
         internal double StandoffMeters { get; set; } = 30;
         internal double MaximumSpeed { get; set; } = 5;
@@ -288,9 +286,8 @@ namespace NOMAD.MissionPlanner
         // Level (forward, right) obstacle points as one OBSTACLE_DISTANCE_3D batch in body FRD at the aircraft's
         // height. The batch shares time_boot_ms: ArduPilot rebuilds its proximity boundary when the next batch
         // arrives. No points is one zero point, which ArduPilot discards but still counts as data, so proximity stays
-        // healthy and the aircraft can arm. withheld (any thread): while true, the batch writes nothing more.
-        internal void SendObstacles(OutputController.NativeTarget target, List<float[]> points, BodyAttitude attitude,
-            Func<bool> withheld)
+        // healthy and the aircraft can arm. A batch in progress stops when a command starts (FlightCommand.Commanding).
+        internal void SendObstacles(OutputController.NativeTarget target, List<float[]> points, BodyAttitude attitude)
         {
             if (target == null || !target.IsCurrent || points == null || (points.Count > 0 && attitude == null))
             { return; }
@@ -303,7 +300,8 @@ namespace NOMAD.MissionPlanner
                 min_distance = (float)DepthObstacles.MinimumRangeMeters,
                 max_distance = (float)DepthObstacles.MaximumRangeMeters, obstacle_id = ushort.MaxValue,
                 sensor_type = (byte)MAVLink.MAV_DISTANCE_SENSOR.UNKNOWN, frame = (byte)MAVLink.MAV_FRAME.BODY_FRD,
-            }).Select(message => (Func<bool>)(() => !withheld() && Wrote(Write(target, message)))).ToArray());
+            }).Select(message => (Func<bool>)(() =>
+                !FlightCommand.Commanding && Wrote(Write(target, message)))).ToArray());
         }
 
         // Quiet start: after the last obstacle point on the link, ArduPilot still acts on it for a while, and NOMAD sends
@@ -311,9 +309,10 @@ namespace NOMAD.MissionPlanner
         // false 0.41-0.48 s after the last point, but a held setpoint started to move only after 1.5 s, and the move
         // back from an obstacle (AVOID_BACKUP_SPD 0.75) went on for 1.8 s. 2.5 s covers 1.8 s with 0.7 s to spare.
         internal const double QuietStartSeconds = 2.5;
-        private long _obstacleWrittenTicks;
+        // Of all video windows: each one with Depth on sends points to the same aircraft.
+        private static long _obstacleWrittenTicks;
 
-        private bool Wrote(bool written)
+        private static bool Wrote(bool written)
         {
             if (written) { System.Threading.Interlocked.Exchange(ref _obstacleWrittenTicks, Stopwatch.GetTimestamp()); }
             return written;

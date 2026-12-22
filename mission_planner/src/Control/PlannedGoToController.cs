@@ -22,8 +22,6 @@ namespace NOMAD.MissionPlanner
         private long _lastSend;
         private bool _holding;
         internal bool Active => _command?.Active == true;
-        // As in TargetFollowController: the command owns its end.
-        internal bool Commanding => _command?.Finished == false;
         internal string Status { get => _command?.EndText ?? _status; private set => _status = value; }
         // The latest planned path, for the video overlay; no points while the aircraft yaws or holds.
         internal FollowRoute Route { get; private set; }

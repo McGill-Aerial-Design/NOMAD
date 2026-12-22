@@ -17,6 +17,8 @@ namespace NOMAD.MissionPlanner
         private static readonly object Gate = new object();
         // The active command, or the last one while its hold is not finished.
         private static FlightCommand _current;
+        // Started commands whose end is not known: the active one, and one before it whose hold waits. Written in Gate.
+        private static volatile int _unfinished;
         // The profile of a plugin session that ended: no command starts with it.
         private static NOMADConfig _closed;
 
@@ -29,19 +31,26 @@ namespace NOMAD.MissionPlanner
         private string _reason;
         private volatile string _outcome = HoldWaits;
         private volatile bool _ended;
+        private bool _started;
 
         internal OutputController.NativeTarget Target { get; }
         internal bool Active => !_ended;
-        // True when the hold was written, or when it is known that none goes out.
-        internal bool Finished => _finished.IsSet;
         // Why the command ended and what the aircraft got; null while the command is active.
         internal string EndText => _ended ? _reason + _outcome : null;
         // "fly follow" or "fly to here" while a command is active, else null.
         internal static string ActiveName { get { lock (Gate) { return _current?.Active == true ? _current._name : null; } } }
 
+        // The one owner of the rule, for all video windows: true while NOMAD's planner commands an aircraft (fly follow
+        // or fly to here, holds included, until the hold at the end is written or it is known that none goes out).
+        // Then the planner and its stop rule are the only avoidance on NOMAD's setpoints and no OBSTACLE_DISTANCE_3D
+        // goes out: ArduCopter 4.7.3 SITL with both on blocked or hit trunks (docs/video.md). Each video frame and the
+        // sender threads read it, so it takes no lock. The quiet start covers a message that passed this check just
+        // before a command started.
+        internal static bool Commanding => _unfinished > 0;
+
         // name: for "Stop ... first". stopped: starts the status when the player did not end the command.
         // guidedTimeout: GUID_TIMEOUT in seconds. holdWritten: gets the Stopwatch time of the hold on the link.
-        // onFinished: any thread, when Finished becomes true; it must not block.
+        // onFinished: any thread, when the end is known; it must not block.
         internal FlightCommand(OutputController.NativeTarget target, string name, string stopped, double guidedTimeout,
             LatestSender output, Action<long> holdWritten, Action onFinished)
         {
@@ -61,7 +70,7 @@ namespace NOMAD.MissionPlanner
                 try { _output.Keep(); }
                 catch (Exception error)
                 { return "NOMAD could not start its setpoint sender (" + error.GetType().Name + "). Try again."; }
-                _current = this;
+                _current = this; _started = true; _unfinished++;
                 return null;
             }
         }
@@ -140,9 +149,13 @@ namespace NOMAD.MissionPlanner
 
         private void Finish(string outcome)
         {
-            lock (Gate) { _outcome = outcome; if (_current == this) { _current = null; } }
+            lock (Gate)
+            {
+                _outcome = outcome;
+                if (_current == this) { _current = null; }
+                if (_started) { _unfinished--; _output.Release(); }
+            }
             _finished.Set();
-            _output.Release();
             Log.Info(EndText);
             _onFinished?.Invoke();
         }

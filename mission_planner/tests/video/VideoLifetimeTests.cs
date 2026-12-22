@@ -143,6 +143,11 @@ internal static partial class VideoLifetimeTests
             Run("command end: another link; the hold goes to the old aircraft", CommandEndsAtLinkChange);
             Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);
             Run("command end: a disconnect or a failed write says that no hold went out", CommandEndWithoutHold);
+            Run("command end: the hold is checked again when it is written", CommandEndChecksAtTheWrite);
+            Run("command end: another window sends no obstacle points during fly follow",
+                () => CommandWithholdsPointsOfAnotherPlayer(true));
+            Run("command end: another window sends no obstacle points during fly to here",
+                () => CommandWithholdsPointsOfAnotherPlayer(false));
             Run("command end: exit with no command sends nothing", ExitWithoutCommandSendsNothing);
             Run("command end: Settings opens only after the stop", SettingsWaitForTheCommandEnd);
             Run("fly to here preflight: shared items, go-to items, avoidance division", PlannedGoToPreflight);

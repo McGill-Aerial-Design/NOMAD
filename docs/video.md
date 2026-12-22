@@ -787,6 +787,7 @@ The same SITL compared other ArduPilot-owned ways to follow a target moving at 5
 
 During fly follow and fly to here, NOMAD's planner is the only obstacle avoidance on NOMAD's setpoints.
 NOMAD sends ArduPilot no `OBSTACLE_DISTANCE_3D` then. A hold inside these commands counts too.
+This applies to all video windows, also to a closed pop-out window that still has **Depth** on.
 NOMAD sends a zero-velocity setpoint for the hold. ArduCopter keeps it, and after `GUID_TIMEOUT` it stops and holds.
 Some holds end the command after 3 s (no target, no fresh obstacle scan). Others last until the cause clears or the
 operator stops: inside the standoff, no path in the camera view, or no clear turn.
@@ -794,7 +795,7 @@ At the start, NOMAD stops the points and then waits 2.5 s after the last point b
 It sends nothing in this time: no zero-velocity setpoint either. The status and the badge show
 "waiting N s for ArduPilot to clear NOMAD's points". This occurs at each start, also right after a stop.
 A stop in this time ends the command with its one zero-velocity setpoint, as any stop does.
-When the command stops for any reason, NOMAD first sends the [stop hold](#end-of-a-nomad-command).
+When the command ends, NOMAD first writes the [stop hold](#end-of-a-nomad-command), if one is due.
 Then it sends the remembered points on the next video frame.
 ArduPilot avoidance then brakes for whatever follows: LOITER, a pilot mode or a Mission Planner command.
 NOMAD does not send "clear" data. ArduPilot gets true points or no points.
