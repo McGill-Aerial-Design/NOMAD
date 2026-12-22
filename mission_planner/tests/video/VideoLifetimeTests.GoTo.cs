@@ -177,7 +177,8 @@ internal static partial class VideoLifetimeTests
             GoToStep(peer, goTo, follow, epoch, north: 39);
             peer.Until(() => steered.Last().vx == 0 && steered.Last().vy == 0, "the arrival hold");
             peer.Until(() => !goTo.Commanding, "the hold on the link");
-            Check(!goTo.Active && goTo.Status == "GO TO: arrived within 2 m, holding; zero-velocity setpoint sent.",
+            Check(!goTo.Active && goTo.Status == "GO TO: arrived within 2 m, holding; " +
+                "zero-velocity setpoint written to the link.",
                 "Arrival must end with a hold: " + goTo.Status);
 
             var followSetpoints = new ConcurrentQueue<Setpoint>();
@@ -202,7 +203,8 @@ internal static partial class VideoLifetimeTests
             peer.Until(() => setpoints.Count > 0, "a setpoint before Stop");
             Check(goTo.Stop("GO TO stopped: operator stop") && !goTo.Active, "Stop queued no hold: " + goTo.Status);
             peer.Until(() => !goTo.Commanding, "the hold on the link");
-            Check(goTo.Status == "GO TO stopped: operator stop; zero-velocity setpoint sent.", "Stop: " + goTo.Status);
+            Check(goTo.Status == "GO TO stopped: operator stop; zero-velocity setpoint written to the link.",
+                "Stop: " + goTo.Status);
             peer.Until(() => setpoints.Last().vx == 0 && setpoints.Last().vy == 0, "the Stop hold");
 
             // Without frames there are no updates, so the last setpoint must be a hold.
@@ -227,7 +229,8 @@ internal static partial class VideoLifetimeTests
                     else { pipeline.Frames.CompleteAdding(); WaitUi(() => { Tick(player); return !goTo.Active; }, "the video end"); }
                     string reason = failed ? "the video view failed" : "the video ended";
                     peer.Until(() => !goTo.Commanding, "the hold on the link");
-                    Check(!goTo.Active && goTo.Status == "GO TO stopped: " + reason + "; zero-velocity setpoint sent.",
+                    Check(!goTo.Active && goTo.Status == "GO TO stopped: " + reason +
+                        "; zero-velocity setpoint written to the link.",
                         "The go-to did not stop because " + reason + ": " + goTo.Status);
                     peer.Until(() => setpoints.Last().vx == 0 && setpoints.Last().vy == 0, "the hold because " + reason);
                 }
@@ -253,7 +256,8 @@ internal static partial class VideoLifetimeTests
             peer.Until(() => setpoints.Count > 0 && !goTo.Commanding, "the fault hold");
             Check(!goTo.Active && setpoints.All(value => value.vx == 0 && value.vy == 0) && goTo.Status ==
                 "GO TO stopped: fault in the go-to update (NullReferenceException; see the log); " +
-                "zero-velocity setpoint sent.", "A fault must stop only the go-to with one hold: " + goTo.Status);
+                "zero-velocity setpoint written to the link.",
+                "A fault must stop only the go-to with one hold: " + goTo.Status);
             Check(!follow.Active && follow.Start() == null, "After a go-to fault fly follow must still start");
             follow.Stop("test end");
 
@@ -263,7 +267,8 @@ internal static partial class VideoLifetimeTests
             peer.Until(() => setpoints.Count > 0, "a setpoint without a map frame");
             GoToStep(peer, goTo, follow, epoch);
             Check(goTo.Active && setpoints.All(value => value.vx == 0 && value.vy == 0) && goTo.Status ==
-                "GO TO HOLDING: the obstacle memory has no scan for this HOME and link yet; zero-velocity setpoint sent",
+                "GO TO HOLDING: the obstacle memory has no scan for this HOME and link yet; " +
+                "zero-velocity setpoint written to the link",
                 "Without a map frame the go-to must hold: " + goTo.Status + "; " + Show(setpoints));
             goTo.Stop("GO TO stopped: test");
         }
@@ -446,7 +451,8 @@ internal static partial class VideoLifetimeTests
         }
         Check(EmbeddedVideoPlayer.GoToHost == null && reached.GoToRefusal() == "open the NOMAD Video page first.",
             "A closed player is still reached by the map menu");
-        Check(EmbeddedVideoPlayer.GoToBadge("GO TO HOLDING: no fresh obstacle scan (x); zero-velocity setpoint sent") ==
+        Check(EmbeddedVideoPlayer.GoToBadge("GO TO HOLDING: no fresh obstacle scan (x); " +
+            "zero-velocity setpoint written to the link") ==
             "GO TO HOLDING: no fresh obstacle scan (x)", "The badge keeps the hold note");
     }
 }

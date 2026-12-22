@@ -181,7 +181,8 @@ namespace NOMAD.MissionPlanner
         private void Hold(long now, string reason)
         {
             if (!_holding) { _output.Send(_command, 0, 0, null); _holding = true; _lastSend = now; }
-            Status = "GO TO HOLDING: " + reason + (_output.HoldWrittenSince(_lastSend) ? "; zero-velocity setpoint sent" : "");
+            Status = "GO TO HOLDING: " + reason +
+                (_output.HoldWrittenSince(_lastSend) ? FlightCommand.HoldWritten : "");
             if (Seconds(now - _lastSend) > LostSeconds) { Stop("GO TO stopped: " + reason + " for 3 s"); }
         }
 

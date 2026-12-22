@@ -11,7 +11,9 @@ namespace NOMAD.MissionPlanner
     // zero-velocity hold goes to the aircraft that NOMAD commanded, also when the operator selected another one.
     internal sealed class FlightCommand
     {
-        internal const string HoldSent = "; zero-velocity setpoint sent.";
+        // On the link, not at the aircraft: there is no acknowledgement. On UDP, Mission Planner hides each send error
+        // and the link stays open, so NOMAD says this also when the write failed.
+        internal const string HoldWritten = "; zero-velocity setpoint written to the link";
         private const string HoldWaits = "; sending a zero-velocity setpoint.", NotOurs = "; no command sent.";
         private static readonly object Gate = new object();
         // The active command, or the last one while its hold is not finished.
@@ -56,6 +58,10 @@ namespace NOMAD.MissionPlanner
                 if (_closed != null && Target.Profile == _closed) { return "NOMAD is closing."; }
                 if (_current?.Active == true)
                 { return "Stop " + _current._name + " first: one NOMAD flight command runs at a time."; }
+                // The command keeps the sender thread until Finish, so the stop never has to start a thread.
+                try { _output.Keep(); }
+                catch (Exception error)
+                { return "NOMAD could not start its setpoint sender (" + error.GetType().Name + "). Try again."; }
                 _current = this;
                 return null;
             }
@@ -73,14 +79,20 @@ namespace NOMAD.MissionPlanner
         }
 
         // Ends the command with one hold while the aircraft is still ours to command. Does not wait for the link.
-        // Returns whether the hold was queued; false also when the command had ended.
+        // Returns whether the hold was queued; false also when the command had ended. Never throws: the plugin exit
+        // must go on.
         internal bool End(string reason)
         {
             if (!Retire(reason)) { return false; }
-            string refusal = HoldRefusal();
-            if (refusal != null) { Finish(refusal); return false; }
-            _output.Hold(WriteHold, _holdWritten);
-            return true;
+            string refusal;
+            try
+            {
+                refusal = HoldRefusal();
+                if (refusal == null) { _output.Hold(WriteHold, _holdWritten); return true; }
+            }
+            catch (Exception error) { refusal = NothingSent("a fault before the write (" + error.GetType().Name + ")"); }
+            Finish(refusal);
+            return false;
         }
 
         // Ends the command and sends nothing: the pilot has the aircraft. status is the whole text.
@@ -108,13 +120,13 @@ namespace NOMAD.MissionPlanner
                     Target.Connection.sendPacket(TargetFollowController.Setpoint(Target, 0, 0, null), Target.System,
                         Target.Component);
                     // Mission Planner hides the error of a closed or failed TCP stream; the stream then reads closed.
-                    outcome = LinkOpen ? HoldSent : NothingSent("the link closed during the write");
+                    outcome = LinkOpen ? HoldWritten + "." : NothingSent("the link closed during the write");
                 }
             }
             catch (Exception error)
             { outcome = NothingSent("the write failed (" + error.GetType().Name + ")"); }
             Finish(outcome);
-            return outcome == HoldSent;
+            return outcome == HoldWritten + ".";
         }
 
         // The hold goes to the captured aircraft on its own link, so it does not need the current selection or profile.
@@ -131,6 +143,7 @@ namespace NOMAD.MissionPlanner
         {
             lock (Gate) { _outcome = outcome; if (_current == this) { _current = null; } }
             _finished.Set();
+            _output.Release();
             string text = EndText;
             // Not on this thread: a slow disk must not delay the exit or the next setpoint.
             Task.Run(() => Log.Info(text));

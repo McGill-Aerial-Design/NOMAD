@@ -864,9 +864,9 @@ The status shows the result:
 | Status | Meaning |
 |---|---|
 | "sending a zero-velocity setpoint" | The hold waits for the link |
-| "zero-velocity setpoint sent" | The hold was written to the link. There is no acknowledgement from the aircraft |
+| "zero-velocity setpoint written to the link" | The write ended without an error. The aircraft does not acknowledge it. On UDP, Mission Planner hides send errors, so the hold can be lost |
 | "no command sent" | The aircraft was not NOMAD's to command |
-| "no hold sent", the cause and the `GUID_TIMEOUT` value | The link was closed or the write failed |
+| "no hold sent", the cause and the `GUID_TIMEOUT` value | The link was closed, or the write or its preparation failed |
 
 Distance that the aircraft flew after NOMAD stopped sending setpoints, straight and level (SITL, measured):
 

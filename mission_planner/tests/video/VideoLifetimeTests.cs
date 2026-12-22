@@ -136,6 +136,7 @@ internal static partial class VideoLifetimeTests
             Run("command end: plugin exit drops a queued velocity and writes one hold", () => CommandEndsAtExit(true));
             Run("command end: a blocked link does not block the exit, and the status waits", CommandEndOnBlockedLink);
             Run("command end: a restart does not replace the hold", CommandRestartKeepsTheHold);
+            Run("command end: a failed thread start refuses the command and loses no hold", CommandWithoutThreadStart);
             Run("command end: a full thread pool does not delay the hold", CommandEndWithFullThreadPool);
             Run("command end: Settings Save writes one hold", CommandEndsAtSettingsSave);
             Run("command end: another aircraft on the link; the hold goes to the old one", CommandEndsAtAircraftChange);

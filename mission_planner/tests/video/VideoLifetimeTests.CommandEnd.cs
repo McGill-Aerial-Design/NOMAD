@@ -23,7 +23,7 @@ internal static partial class VideoLifetimeTests
         private readonly ICommsSerial _link;
         internal readonly ManualResetEventSlim Entered = new ManualResetEventSlim(), Release = new ManualResetEventSlim();
         internal volatile bool Stall;
-        internal volatile Exception Fault;
+        internal volatile Exception Fault, StateFault;
 
         internal FaultLink(ICommsSerial link) : base(typeof(ICommsSerial)) { _link = link; }
 
@@ -37,6 +37,7 @@ internal static partial class VideoLifetimeTests
                     if (Stall) { Entered.Set(); Release.Wait(); }  // Dispose of the flight releases it.
                     if (Fault != null) { throw Fault; }
                 }
+                if (call.MethodName == "get_IsOpen" && StateFault != null) { throw StateFault; }
                 var args = call.Args;
                 object result = call.MethodBase.Invoke(_link, args);
                 return new ReturnMessage(result, args, args.Length, call.LogicalCallContext, call);
@@ -115,6 +116,14 @@ internal static partial class VideoLifetimeTests
             Check(refusal == null, Name + " did not start: " + refusal);
         }
 
+        internal void Refused(string expected)
+        {
+            Position();
+            Follow.ObstacleTicks = Stopwatch.GetTimestamp();
+            string refusal = Begin();
+            Check(refusal == expected && !Active && FlightCommand.ActiveName == null, Name + " must not start: " + refusal);
+        }
+
         internal string Begin()
         {
             if (_follows) { return Follow.Start(); }
@@ -130,6 +139,15 @@ internal static partial class VideoLifetimeTests
             var before = Last();
             Peer.MotionPosition(45, 0, 150, 100); Peer.Pump(120);
             Peer.Until(() => Last() != before, "a new position");
+        }
+
+        // A slow test computer must not make the last heartbeat too old for a hold.
+        internal void NewHeartbeat()
+        {
+            object Last() => Peer.Connection.MAVlist[201, 42].getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT);
+            var before = Last();
+            Peer.Heartbeat(4);
+            Peer.Until(() => Last() != before, "a new heartbeat");
         }
 
         // One update: it commands a velocity north. It does not wait for the link.
@@ -187,7 +205,7 @@ internal static partial class VideoLifetimeTests
                 sent.Last().vx == 0 && sent.Last().vy == 0 && sent.Last().vz == 0 && (sent.Last().type_mask & 1024) != 0 &&
                 sent.All(value => value.target_system == 201 && value.target_component == 42),
                 end + " during " + Name + " must put " + velocities + " velocities and one hold on the link, not: " + Sent);
-            Check(!Active && Status.EndsWith("; zero-velocity setpoint sent.", StringComparison.Ordinal),
+            Check(!Active && Status.EndsWith("; zero-velocity setpoint written to the link.", StringComparison.Ordinal),
                 end + " during " + Name + " wrote the hold, but the status is: " + Status);
         }
 
@@ -221,9 +239,11 @@ internal static partial class VideoLifetimeTests
         else
         {
             flight.ExitPlugin();
+            Check(!flight.Status.EndsWith("; sending a zero-velocity setpoint.", StringComparison.Ordinal),
+                "The 500 ms limit of Exit ended before the write (a slow computer?): " + flight.Status);
             // Mission Planner closes the link when Exit returns, so the write must be complete then.
-            Check(flight.Status.EndsWith(" stopped: NOMAD closed; zero-velocity setpoint sent.", StringComparison.Ordinal),
-                "Exit returned before the hold: " + flight.Status);
+            Check(flight.Status.EndsWith(" stopped: NOMAD closed; zero-velocity setpoint written to the link.",
+                StringComparison.Ordinal), "Exit returned before the hold: " + flight.Status);
         }
         flight.Update();
         flight.CloseLinkAndReadAll();
@@ -240,6 +260,7 @@ internal static partial class VideoLifetimeTests
             "Exit must wait 500 ms for a blocked link, and it took " + clock.ElapsedMilliseconds + " ms");
         Check(!flight.Active && flight.Status.EndsWith("; sending a zero-velocity setpoint.", StringComparison.Ordinal),
             "The hold waits in a blocked link, but the status is: " + flight.Status);
+        flight.NewHeartbeat();
         flight.EndStall();
         flight.ReadAll();
         flight.CheckHold(2, "Exit on a blocked link");
@@ -261,6 +282,40 @@ internal static partial class VideoLifetimeTests
             " must put the hold before the new velocity: " + flight.Sent);
     });
 
+    // No thread starts: the command does not start, nothing stays queued, and the next try works. The end of a command
+    // starts no thread. A fault in the end reaches neither the caller nor the exit.
+    private static void CommandWithoutThreadStart() => ForBoth(flight =>
+    {
+        object sender = GetField<object>(flight.Follow, "_output");
+        var start = GetField<Action<Thread>>(sender, "_start");
+        Action<Thread> fail = thread => throw new OutOfMemoryException("Injected thread start failure");
+        SetField(sender, "_start", fail);
+        bool thrown = false;
+        try
+        {
+            flight.Follow.SendObstacles(OutputController.CaptureTarget(flight.Peer.Config), new List<float[]>(), null,
+                () => false);
+        }
+        catch (OutOfMemoryException) { thrown = true; }
+        Check(thrown && flight.Follow.PendingSends == 0, "A failed start left " + flight.Follow.PendingSends + " posts");
+        flight.Refused("NOMAD could not start its setpoint sender (OutOfMemoryException). Try again.");
+        SetField(sender, "_start", start);
+        flight.Fly(false);
+        SetField(sender, "_start", fail);
+        typeof(EmbeddedVideoPlayer).GetMethod("StopFollowing", Private).Invoke(flight.Player, null);
+        flight.ReadAll();
+        flight.CheckHold(1, "A stop when no thread can start");
+        SetField(sender, "_start", start);
+        flight.Start();
+        flight.Link.StateFault = new ObjectDisposedException("Injected link state fault");
+        FlightCommand.Close(flight.Peer.Config, 500);
+        flight.Link.StateFault = null;
+        Check(!flight.Active && flight.Status.EndsWith(" stopped: NOMAD closed; no hold sent: a fault before the write " +
+            "(ObjectDisposedException). The aircraft stops after GUID_TIMEOUT (0.5 s).", StringComparison.Ordinal),
+            "A fault in the end: " + flight.Status);
+        Check(!GetProperty<bool>(flight.Player, "PlannerCommands"), "Obstacle points stay withheld after a fault");
+    });
+
     // Each thread of the pool is busy until Release.
     private sealed class FullThreadPool
     {
@@ -274,13 +329,11 @@ internal static partial class VideoLifetimeTests
         internal FullThreadPool()
         {
             ThreadPool.GetMinThreads(out _minimum, out _minimumIo); ThreadPool.GetMaxThreads(out _maximum, out _maximumIo);
-            Check(ThreadPool.SetMinThreads(2, _minimumIo) && ThreadPool.SetMaxThreads(2, _maximumIo),
-                "Could not limit the thread pool to 2 threads");
-            using (var occupied = new CountdownEvent(2))
-            {
-                for (int i = 0; i < 2; i++) { Task.Run(() => { occupied.Signal(); _release.Wait(); }); }
-                Check(occupied.Wait(5000), "The thread pool did not become full");
-            }
+            if (!ThreadPool.SetMinThreads(2, _minimumIo) || !ThreadPool.SetMaxThreads(2, _maximumIo))
+            { Release(); Check(false, "Could not limit the thread pool to 2 threads"); }
+            var occupied = new CountdownEvent(2);
+            for (int i = 0; i < 2; i++) { Task.Run(() => { occupied.Signal(); _release.Wait(); }); }
+            if (!occupied.Wait(5000)) { Release(); Check(false, "The thread pool did not become full"); }
             _probe = Task.Run(() => { });
         }
 
@@ -407,11 +460,12 @@ internal static partial class VideoLifetimeTests
             using (var other = new TrackingPeer())
             using (var flight = new FlyingCommand(follow))
             {
-                int others = 0;
+                int others = 0, markers = 0;
                 other.Observer = (packet, ticks) =>
                 {
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_LOCAL_NED)
                     { Interlocked.Increment(ref others); }
+                    else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT) { Interlocked.Increment(ref markers); }
                 };
                 flight.Fly(true);
                 OutputController.CurrentConnection = () => other.Connection;
@@ -419,7 +473,8 @@ internal static partial class VideoLifetimeTests
                 flight.EndStall();
                 flight.ReadAll();
                 flight.CheckHold(2, "Another link");
-                other.Until(() => other.Connection.BaseStream.BytesToWrite == 0, "the other link");
+                other.Connection.sendPacket(new MAVLink.mavlink_heartbeat_t(), 201, 42);
+                other.Until(() => Volatile.Read(ref markers) == 1, "the marker on the other link");
                 Check(Volatile.Read(ref others) == 0, "The hold went to the newly selected aircraft");
             }
         }
@@ -430,18 +485,22 @@ internal static partial class VideoLifetimeTests
     {
         foreach (var (mode, armed) in new[] { (5u, true), (4u, false) })
         {
-            foreach (string end in new[] { "exit", "aircraft change" })
+            foreach (string end in new[] { "exit", "aircraft change", "update" })
             {
                 ForBoth(flight =>
                 {
                     flight.Fly(false);
                     flight.Peer.Heartbeat(mode, armed); flight.Peer.Pump(100);
                     if (end == "exit") { flight.ExitPlugin(); }
-                    else { flight.Peer.Connection.sysidcurrent = 202; flight.Update(); }
+                    else
+                    {
+                        if (end == "aircraft change") { flight.Peer.Connection.sysidcurrent = 202; }
+                        flight.Update();
+                    }
                     flight.ReadAll();
                     string state = end + " with mode " + mode + ", armed " + armed + " during " + flight.Name + ": ";
                     Check(flight.Wire.Count == 1, state + "NOMAD sent a setpoint: " + flight.Sent);
-                    Check(!flight.Active && flight.Status.EndsWith("; no command sent.", StringComparison.Ordinal),
+                    Check(!flight.Active && flight.Status.EndsWith(" no command sent.", StringComparison.OrdinalIgnoreCase),
                         state + flight.Status);
                 });
             }

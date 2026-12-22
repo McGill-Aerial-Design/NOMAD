@@ -125,7 +125,7 @@ namespace NOMAD.MissionPlanner
             if (!target.IsCurrent) { Stop("Follow stopped: aircraft connection changed"); return; }
             string refusal = Refusal(target);
             // The pilot changed mode or disarmed: the aircraft is no longer ours; send nothing.
-            if (refusal != null) { _command.EndSilent("Follow stopped: " + refusal); return; }
+            if (refusal != null) { _command.EndSilent("Follow stopped: " + refusal + " No command sent."); return; }
             long now = Stopwatch.GetTimestamp();
             double quiet = QuietSeconds(now);
             if (quiet > 0)
@@ -494,7 +494,7 @@ namespace NOMAD.MissionPlanner
     }
 
     // Fly follow output off the UI thread: Mission Planner writes can block on a slow link. Latest wins: at most one
-    // setpoint and one obstacle batch wait, and a newer one replaces an unsent older one. One drain writes them. A
+    // setpoint and one obstacle batch wait, and a newer one replaces an unsent older one. One thread writes them. A
     // waiting setpoint goes before the next message of a batch, so it waits for the one message being written at most,
     // and a hold (the newest setpoint) never waits behind an older velocity. The hold that ends a flight command goes
     // first and nothing replaces it. A batch in progress finishes; ArduPilot rebuilds its boundary from each batch.
@@ -506,33 +506,44 @@ namespace NOMAD.MissionPlanner
         private Action<long> _setpointSent;
         private readonly Queue<(Func<bool> Send, Action<long> Sent)> _holds = new Queue<(Func<bool>, Action<long>)>();
         private Func<bool>[] _batch;
-        private bool _draining;
+        // _running: the thread lives. _writing: it has a message. _commands: how many flight commands keep it.
+        private bool _running, _writing;
+        private int _commands;
+        // A field, so that a test can make a start fail.
+        private Action<System.Threading.Thread> _start = thread => thread.Start();
 
-        // Posts waiting plus the drain, if it is writing: at most 3 during a command.
+        // Posts waiting plus the one being written: at most 3 during a command.
         internal int Pending
         {
             get
             {
                 lock (_gate)
-                { return _holds.Count + (_setpoint == null ? 0 : 1) + (_batch == null ? 0 : 1) + (_draining ? 1 : 0); }
+                { return _holds.Count + (_setpoint == null ? 0 : 1) + (_batch == null ? 0 : 1) + (_writing ? 1 : 0); }
             }
         }
 
+        // A flight command keeps the thread from its start until its hold is finished. Throws when no thread starts.
+        internal void Keep() { lock (_gate) { Drain(); _commands++; } }
+
+        internal void Release() { lock (_gate) { _commands--; System.Threading.Monitor.Pulse(_gate); } }
+
         // sent gets the Stopwatch time after the write; it never runs for a setpoint that was replaced or not written.
         internal void Setpoint(Func<bool> send, Action<long> sent)
-        { lock (_gate) { _setpoint = send; _setpointSent = sent; Drain(); } }
+        { lock (_gate) { Drain(); _setpoint = send; _setpointSent = sent; } }
 
         // The end of a flight command: before each waiting message, and no newer setpoint replaces it.
-        internal void Hold(Func<bool> send, Action<long> sent) { lock (_gate) { _holds.Enqueue((send, sent)); Drain(); } }
+        internal void Hold(Func<bool> send, Action<long> sent) { lock (_gate) { Drain(); _holds.Enqueue((send, sent)); } }
 
-        internal void Batch(Func<bool>[] sends) { lock (_gate) { _batch = sends; Drain(); } }
+        internal void Batch(Func<bool>[] sends) { lock (_gate) { Drain(); _batch = sends; } }
 
+        // Before each post, in the lock: when no thread starts, this throws and nothing stays queued. The thread reads
+        // the post after the lock.
         private void Drain()
         {
-            if (_draining) { return; }
-            _draining = true;
+            if (_running) { System.Threading.Monitor.Pulse(_gate); return; }
             // Its own thread: a full thread pool must not delay the hold at the end of a command.
-            new System.Threading.Thread(Write) { IsBackground = true, Name = "NOMAD setpoints" }.Start();
+            _start(new System.Threading.Thread(Write) { IsBackground = true, Name = "NOMAD setpoints" });
+            _running = true;
         }
 
         private void Write()
@@ -552,9 +563,16 @@ namespace NOMAD.MissionPlanner
                     else
                     {
                         if (batch == null || next >= batch.Length) { batch = _batch; _batch = null; next = 0; }
-                        if (batch == null || batch.Length == 0) { _draining = false; return; }
+                        if (batch == null || batch.Length == 0)
+                        {
+                            _writing = false;
+                            if (_commands <= 0) { _running = false; return; }
+                            System.Threading.Monitor.Wait(_gate);
+                            continue;
+                        }
                         send = batch[next++];
                     }
+                    _writing = true;
                 }
                 // A batch stops at its first unwritten or failed message, so a failing link logs once per batch.
                 try
