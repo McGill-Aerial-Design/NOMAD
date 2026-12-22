@@ -58,6 +58,8 @@ namespace NOMAD.MissionPlanner
             menu.Items.Add(new Separator());
             var load = new MenuItem { Header = "Load configuration…" }; load.Click += BtnLoadConfig_Click; menu.Items.Add(load);
             var export = new MenuItem { Header = "Export configuration…" }; export.Click += BtnExportConfig_Click; menu.Items.Add(export);
+            menu.Items.Add(new Separator());
+            var team = new MenuItem { Header = "Team aircraft…" }; team.Click += TeamAircraft_Click; menu.Items.Add(team);
             actions.ContextMenu = menu; actions.Click += (sender, args) => { menu.PlacementTarget = actions; menu.IsOpen = true; };
             DockPanel.SetDock(actions, System.Windows.Controls.Dock.Left); footer.Children.Add(actions);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
