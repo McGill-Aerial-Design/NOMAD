@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.ML.OnnxRuntime;
@@ -181,14 +183,34 @@ internal static class VisionDetectorTests
         finally { Directory.Delete(directory, true); }
     }
 
-    // ONNX Runtime writes log lines from inside its native calls. The first line after a check sets Next runs that
-    // action, so a cancellation from here comes while the call runs, on a processor of any speed.
+    // ONNX Runtime writes log lines from inside its native calls. An action on a chosen line comes while the call works,
+    // on a processor of any speed.
     private static class NativeLog
     {
-        internal static Action Next;
+        private static readonly List<string> Lines = new List<string>();
+        private static string _text;
+        private static int _left;
+        private static Action _action;
         // The native runtime keeps a pointer to this delegate until the process exits.
         internal static readonly DOrtLoggingFunction Line = (parameter, severity, category, id, location, message) =>
-            Interlocked.Exchange(ref Next, null)?.Invoke();
+        {
+            Action action = null;
+            lock (Lines)
+            {
+                Lines.Add(message);
+                if (_action != null && message.StartsWith(_text, StringComparison.Ordinal) && --_left == 0)
+                { action = _action; _action = null; }
+            }
+            // The action runs on another thread, as a cancellation in NOMAD does. The native call waits for it here.
+            if (action != null) { Task.Run(action).Wait(); }
+        };
+
+        // Forgets the lines until now, and runs the action once on the given occurrence of a line that starts with text.
+        internal static void On(string text, int occurrence, Action action)
+        { lock (Lines) { Lines.Clear(); _text = text; _left = occurrence; _action = action; } }
+
+        internal static bool Has(string text)
+        { lock (Lines) { return Lines.Any(line => line.StartsWith(text, StringComparison.Ordinal)); } }
     }
 
     // The log hook belongs to the process-wide ONNX Runtime environment, so this check has its own process.
@@ -196,49 +218,80 @@ internal static class VisionDetectorTests
     private static void CheckNativeCancellation()
     {
         var environment = new EnvironmentCreationOptions { logId = "NOMAD tests",
-            logLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_WARNING, loggingFunction = NativeLog.Line };
+            logLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_INFO, loggingFunction = NativeLog.Line };
         OrtEnv.CreateInstanceWithOptions(ref environment);
         var model = File.ReadAllBytes(VisionRuntime.BuiltinModelPath);
+        // The graph is ready at this line. The weights, the kernels and the end of the load still follow it.
+        const string weights = "Saving initialized tensors", loaded = "Session successfully initialized";
         using (var options = new SessionOptions { IntraOpNumThreads = 1, InterOpNumThreads = 1,
-            LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE })
+            LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_INFO })
         using (var canceled = new CancellationTokenSource())
         using (canceled.Token.Register(() => options.SetLoadCancellationFlag(true)))
         {
+            NativeLog.On(weights, 1, canceled.Cancel);
             CheckConcurrentNativeCancellation("model load", () =>
             {
                 using (new InferenceSession(model, options)) { }
             }, canceled);
+            Check(!NativeLog.Has(loaded), "A canceled native model load went on to its end.");
         }
+        string profile = Path.Combine(Path.GetTempPath(), "NOMAD-cancellation-" + Guid.NewGuid().ToString("N"));
         using (var options = new SessionOptions
             { IntraOpNumThreads = 1, InterOpNumThreads = 1, GraphOptimizationLevel = GraphOptimizationLevel.ORT_DISABLE_ALL,
-                LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE })
-        using (var session = new InferenceSession(model, options))
-        using (var runOptions = new RunOptions { LogId = "cancellation" }) // A run with an ID logs one line before its first node.
+                LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_INFO, EnableProfiling = true,
+                ProfileOutputPathPrefix = profile })
+        using (var runOptions = new RunOptions())
         using (var canceled = new CancellationTokenSource())
         using (canceled.Token.Register(() => runOptions.Terminate = true))
         {
             var tensor = new DenseTensor<float>(new float[3 * 416 * 416], new[] { 1, 3, 416, 416 });
-            var inputs = new[] { NamedOnnxValue.CreateFromTensor(session.InputMetadata.Single().Key, tensor) };
-            var outputs = new[] { session.OutputMetadata.Single().Key };
-            CheckConcurrentNativeCancellation("inference", () =>
+            NamedOnnxValue[] inputs;
+            string[] outputs;
+            int all;
+            NativeLog.On(weights, 1, () => { });
+            using (var session = new InferenceSession(model, options))
             {
-                using (session.Run(inputs, outputs, runOptions)) { }
-            }, canceled);
-            using (var recovered = session.Run(inputs))
-            { Check(recovered.Single().AsTensor<float>().Length == 3549 * 85, "Native inference recovers after cancellation."); }
+                Check(NativeLog.Has(loaded), "A complete native model load must log its end.");
+                inputs = new[] { NamedOnnxValue.CreateFromTensor(session.InputMetadata.Single().Key, tensor) };
+                outputs = new[] { session.OutputMetadata.Single().Key };
+                using (session.Run(inputs)) { }
+                all = NodesRun(session);
+            }
+            using (var session = new InferenceSession(model, options))
+            {
+                // The first run of a session gets its memory while its nodes run. The first growth is for the first
+                // node and the fourth is for the tenth node of this model.
+                NativeLog.On("Extending BFCArena", 4, canceled.Cancel);
+                CheckConcurrentNativeCancellation("inference", () =>
+                {
+                    using (session.Run(inputs, outputs, runOptions)) { }
+                }, canceled);
+                int ran = NodesRun(session);
+                Check(ran > 1 && ran * 2 < all, "Native inference must stop between its nodes: " + ran + " of " + all + " ran.");
+                Console.WriteLine("Native inference stopped after " + ran + " of " + all + " nodes.");
+                using (var recovered = session.Run(inputs))
+                { Check(recovered.Single().AsTensor<float>().Length == 3549 * 85, "Native inference recovers after cancellation."); }
+            }
         }
+    }
+
+    // Ends the profile of a session and returns the number of graph nodes that ran.
+    private static int NodesRun(InferenceSession session)
+    {
+        string path = session.EndProfiling();
+        try { return Regex.Matches(File.ReadAllText(path), "_kernel_time\"").Count; }
+        finally { File.Delete(path); }
     }
 
     private static void CheckConcurrentNativeCancellation(string operation, Action action, CancellationTokenSource canceled)
     {
-        NativeLog.Next = canceled.Cancel;
         var task = Task.Factory.StartNew(() =>
         {
             try { action(); return (Exception)null; }
             catch (Exception error) { return error; }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         Check(task.Wait(5000), "Native " + operation + " must complete within five seconds after cancellation.");
-        Check(canceled.IsCancellationRequested, "Native " + operation + " logged nothing, so it was not canceled while it ran.");
+        Check(canceled.IsCancellationRequested, "Native " + operation + " did not log the line that cancels it.");
         Check(task.Result is OnnxRuntimeException &&
             (task.Result.Message.IndexOf("cancel", StringComparison.OrdinalIgnoreCase) >= 0 ||
              task.Result.Message.IndexOf("terminate", StringComparison.OrdinalIgnoreCase) >= 0),
