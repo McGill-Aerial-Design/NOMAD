@@ -79,6 +79,7 @@ namespace NOMAD.MissionPlanner
             var originalStream = original.BaseStream;
             var owner = new Owned();
             OwnLinks.Add(owner.Link, new object());
+            LinkPackets.Watch(owner.Link);
             Volatile.Write(ref _owned, owner);
             try
             {

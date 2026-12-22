@@ -81,6 +81,18 @@ namespace NOMAD.MissionPlanner
             return s;
         }
 
+        /// <summary>
+        /// True if the aircraft must send the data of this battery. Before the parameters are loaded, this is not known. Then
+        /// only a battery that sent a message must send it again.
+        /// </summary>
+        internal static bool MustSend(MAVState mav, int idx, bool sent)
+        {
+            const int InternalUseOnly = 1 << 8; // BATT_OPTIONS: ArduPilot does not send this battery.
+            bool known = mav.param[(idx == 1 ? "BATT_" : $"BATT{idx}_") + "MONITOR"] != null;
+            return (known ? GetBattParam(mav, idx, "MONITOR") > 0 : sent) &&
+                ((int)GetBattParam(mav, idx, "OPTIONS") & InternalUseOnly) == 0;
+        }
+
         private static void Evaluate(BatteryStatus s, bool armed)
         {
             bool haveMah = s.HasRemainingCapacity;

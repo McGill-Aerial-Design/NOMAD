@@ -11,7 +11,7 @@ namespace NOMAD.MissionPlanner
     {
         private void MonitorTimer_Elapsed(object sender, System.Timers.ElapsedEventArgs e)
         {
-            if (System.Threading.Interlocked.CompareExchange(ref _pollGuard, 1, 0) != 0)
+            if (_disposed || System.Threading.Interlocked.CompareExchange(ref _pollGuard, 1, 0) != 0)
                 return;
 
             Guard.Try("Aircraft monitoring", CheckAircraft, Guard.Notify);
@@ -23,45 +23,71 @@ namespace NOMAD.MissionPlanner
         private void CheckAircraft()
         {
             var connection = MainV2.comPort;
+            LinkPackets.Watch(connection);
             var mav = connection?.MAV;
             var state = mav?.cs;
-            // A log playback is not an aircraft.
-            if (state?.connected != true || connection.logreadmode)
+            // A log playback is not an aircraft. Mission Planner has system 0 while it opens a connection.
+            if (state?.connected != true || connection.logreadmode || mav.sysid == 0)
             {
                 ObserveHealthContext(null, null, null);
                 return;
             }
             ObserveHealthContext(connection, mav, state);
-            _messages = _messages ?? new AircraftMessages(connection, mav);
-            if (!AircraftHeard(connection, mav)) { return; }
+            _messages = _messages ?? new AircraftMessages((connection, mav.sysid, mav.compid), Clock);
+            if (_disposed) { _messages.Dispose(); return; }
+            if (!AircraftHeard(mav)) { return; }
+            _armedTicks = !_messages.Armed ? 0 : _armedTicks == 0 ? Clock() : _armedTicks;
             Check("Altitude callouts", MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, () => CheckAltitudeCallouts(state));
+            uint gps = (uint)MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT, ekf = (uint)MAVLink.MAVLINK_MSG_ID.EKF_STATUS_REPORT;
+            CheckData(gps, "GPS", "GPS", NotificationCategory.GPS, () => _messages.Sent(gps));
             Check("GPS monitoring", MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT, () => CheckGPSHealth(state));
-            Check("Battery 1 monitoring", MAVLink.MAVLINK_MSG_ID.BATTERY_STATUS, () => CheckOneBattery(mav, 1, _messages.Voltage(1)));
-            Check("Battery 2 monitoring", MAVLink.MAVLINK_MSG_ID.BATTERY_STATUS, () => CheckOneBattery(mav, 2, _messages.Voltage(2)));
+            foreach (int battery in new[] { 1, 2 })
+            {
+                uint key = AircraftMessages.BatteryKey(battery);
+                CheckData(key, $"BATT{battery}", $"Battery {battery}", NotificationCategory.Battery,
+                    () => BatteryHealth.MustSend(mav, battery, _messages.Sent(key)));
+                Guard.Try($"Battery {battery} monitoring", () => CheckOneBattery(mav, battery, _messages.Voltage(battery)),
+                    Guard.Notify);
+            }
+            CheckData(ekf, "EKF", "EKF", NotificationCategory.EKF, () => _messages.Sent(ekf));
             Check("EKF monitoring", MAVLink.MAVLINK_MSG_ID.EKF_STATUS_REPORT, CheckEkfReport);
             Check("Rangefinder monitoring", MAVLink.MAVLINK_MSG_ID.RANGEFINDER, () => CheckOpticalFlowHealth(state));
         }
 
-        // A check runs only after its message came since the start or the return of the aircraft.
+        // A check runs only with a new message: it came since the start or the return of the aircraft, and it did not stop.
         private void Check(string name, MAVLink.MAVLINK_MSG_ID message, Action check)
-        { if (_messages.Has(message)) { Guard.Try(name, check, Guard.Notify); } }
+        { if (_messages.IsNew((uint)message)) { Guard.Try(name, check, Guard.Notify); } }
 
         private void ObserveHealthContext(MAVLinkInterface connection, MAVState mav, CurrentState state)
         {
             if (ReferenceEquals(connection, _observedConnection) && ReferenceEquals(mav, _observedMav) &&
                 ReferenceEquals(state, _observedState)) { return; }
-            var (closed, aircraft, armed) = (_observedConnection, _observedMav, _heard && _messages?.Armed == true);
+            // Another selection leaves the connection open. The own simulator of NOMAD closes its connection at the end.
+            bool lost = _heard && _messages?.Armed == true && _observedConnection.BaseStream?.IsOpen != true &&
+                !NativeSimulationConnection.IsOwn(_observedConnection);
             _observedConnection = connection;
             _observedMav = mav;
             _observedState = state;
+            _heard = false;
+            lock (_lock) { _lastNotificationTime.Clear(); }
+            if (lost)
+            {
+                TellLoss(_messages.Aircraft, true, $"The connection on {LinkName(_messages.Aircraft.Link)} closed while system " +
+                    $"{_messages.Aircraft.System} was armed.");
+            }
+            // A lost aircraft that comes back on a new connection in flight keeps its baselines, so a change is told.
+            if (_messages != null && _silentAircraft.Contains(_messages.Aircraft) &&
+                (mav == null || _messages.Aircraft.Equals((connection, mav.sysid, mav.compid)))) { _messages.Forget(); return; }
             _messages?.Dispose();
             _messages = null;
-            _heard = false;
             ResetBaselines();
-            lock (_lock) { _lastNotificationTime.Clear(); }
-            // Another selection leaves the connection open. The own simulator of NOMAD closes its connection at the end.
-            if (armed && closed.BaseStream?.IsOpen != true && !NativeSimulationConnection.IsOwn(closed))
-            { TellLoss((closed, aircraft.sysid, aircraft.compid), true, $"The connection closed while system {aircraft.sysid} was armed."); }
+        }
+
+        private static string LinkName(MAVLinkInterface link)
+        {
+            string name = null;
+            Guard.Try("Link name", () => name = link.BaseStream?.PortName, Guard.LogOnly);
+            return string.IsNullOrEmpty(name) ? "the selected link" : name;
         }
 
         private void ResetBaselines()
@@ -69,50 +95,52 @@ namespace NOMAD.MissionPlanner
             _lastGpsFix = -1;
             _gpsSeen = false;
             _noSatellites = 0;
-            _observedTicks = Stopwatch.GetTimestamp();
+            _observedTicks = Clock();
             _lastEkfPositionValidity = -1;
             _altBand = -1;
             _lastBatterySeverity.Clear();
+            _lastBattery.Clear();
             _lastBatterySpeechTicks.Clear();
             _lastSpokenSeverity.Clear();
+            _noData.Clear();
+            lock (_lock) { _notifications.ForEach(item => item.Open = false); }
         }
 
         // The port stays open when the aircraft is off or out of range. The loss is one alert, and the other alerts then wait for
         // the first heartbeat, which gives the arm state, and for their own messages.
-        private bool AircraftHeard(MAVLinkInterface connection, MAVState mav)
+        private bool AircraftHeard(MAVState mav)
         {
-            var aircraft = (connection, mav.sysid, mav.compid);
-            if (Stopwatch.GetTimestamp() - _messages.LastTicks >= SILENT_SECONDS * Stopwatch.Frequency)
+            var aircraft = _messages.Aircraft;
+            if (Clock() - _messages.LastTicks >= SILENT_SECONDS * Stopwatch.Frequency)
             {
-                // Without a first packet, there is no aircraft that can be lost.
-                bool lost = mav.lastvalidpacket != default && !aircraft.Equals(_silent);
                 _heard = false;
                 _messages.Forget();
-                if (lost)
+                // Without a first packet, there is no aircraft that can be lost.
+                if (mav.lastvalidpacket != default && !_silentAircraft.Contains(aircraft))
                 {
                     // The last known arm state, also of an aircraft that was silent before the operator selected it.
-                    TellLoss(aircraft, mav.cs.armed, $"No data from system {mav.sysid} for {SILENT_SECONDS} s. " +
-                        "Its other alerts wait until it is back.");
+                    TellLoss(aircraft, mav.cs.armed, $"No data from system {aircraft.System} on {LinkName(aircraft.Link)} for " +
+                        $"{SILENT_SECONDS} s. Its other alerts wait until it is back.");
                 }
                 return false;
             }
             if (_heard) { return true; }
-            if (!_messages.Has(MAVLink.MAVLINK_MSG_ID.HEARTBEAT)) { return false; }
+            if (!_messages.Came((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT)) { return false; }
             _heard = true;
+            _heardTicks = Clock();
             // On the ground, the aircraft was possibly off. In flight, a change during the silence must give its alert.
             if (!_messages.Armed) { ResetBaselines(); }
-            if (aircraft.Equals(_silent))
+            if (_silentAircraft.Remove(aircraft))
             {
-                _silent = default;
-                AddNotification(NotificationSeverity.Info, NotificationCategory.Link, $"Aircraft {mav.sysid} Heard Again",
-                    $"System {mav.sysid} sends data again.", atOnce: true);
+                AddNotification(NotificationSeverity.Info, NotificationCategory.Link, $"Aircraft {aircraft.System} Heard Again",
+                    $"System {aircraft.System} sends data again on {LinkName(aircraft.Link)}.", atOnce: true);
             }
             return true;
         }
 
         private void TellLoss((MAVLinkInterface, byte System, byte) aircraft, bool armed, string message)
         {
-            _silent = aircraft;
+            _silentAircraft.Add(aircraft);
             AddNotification(armed ? NotificationSeverity.Critical : NotificationSeverity.Warning, NotificationCategory.Link,
                 $"Aircraft {aircraft.System} Not Heard", message, atOnce: true);
             if (armed) { AudioAlerts.Speak("Aircraft not heard.", component: "aircraft", ignoreRateLimit: true); }
@@ -129,7 +157,7 @@ namespace NOMAD.MissionPlanner
             // 0 satellites is an unknown count.
             _gpsSeen |= gpsFix > 0;
             bool noSatellites = satCount == 0 && gpsFix < 2 && _gpsSeen &&
-                Stopwatch.GetTimestamp() - _observedTicks >= GPS_START_SECONDS * Stopwatch.Frequency;
+                Clock() - _observedTicks >= GPS_START_SECONDS * Stopwatch.Frequency;
             int severity = !noSatellites ? 0 : SecondGpsHasFix(cs) ? 1 : 2;
             // On the ground, only a change to a worse state gives an alert. The cooldown can drop the alert, because 1 to 4
             // satellites use the same title. Then the next check tries again.
@@ -190,10 +218,51 @@ namespace NOMAD.MissionPlanner
             return age >= 0 && age < 5 && packet.ToStructure<MAVLink.mavlink_gps2_raw_t>().fix_type >= 3;
         }
 
+        // The alerts of a message stop when the message stops, because the last value is old. So an armed aircraft that does not
+        // send a message that it must send gives one alert. label: for the title. name: for the text and the voice.
+        private void CheckData(uint key, string label, string name, NotificationCategory category, Func<bool> mustSend) =>
+            Guard.Try(name + " data", () =>
+            {
+                string title = label + " No Data";
+                if (_messages.IsNew(key))
+                {
+                    if (!_noData.Remove(label)) { return; }
+                    CloseRows(title);
+                    AddNotification(NotificationSeverity.Info, category, label + " Data Again", name + ": the data is back.",
+                        atOnce: true);
+                    return;
+                }
+                bool waiting = !_messages.Came(key) &&
+                    Clock() - Math.Max(_heardTicks, _armedTicks) < AircraftMessages.OLD_SECONDS * Stopwatch.Frequency;
+                // A new arming tells it again. The row stays open after a disarm.
+                bool told = _noData.TryGetValue(label, out long arming) && arming == _armedTicks;
+                if (_armedTicks == 0 || waiting || told || !mustSend()) { return; }
+                _noData[label] = _armedTicks;
+                CloseRows(title);
+                TellNoData(title, name, category, _lastBattery.TryGetValue(name, out var last) ? last : default);
+            }, Guard.Notify);
+
+        private void TellNoData(string title, string name, NotificationCategory category, (double Voltage, int Severity) last)
+        {
+            bool critical = last.Severity == 2;
+            string value = last.Voltage > 0 ? $" Last value {last.Voltage:F1} V." : "";
+            string action = critical ? "It was critical - LAND NOW" : "Its other alerts wait until the data is back.";
+            AddNotification(critical ? NotificationSeverity.Critical : NotificationSeverity.Warning, category, title,
+                $"{name}: no data for {AircraftMessages.OLD_SECONDS} s.{value} {action}", atOnce: true, open: true);
+            if (category == NotificationCategory.Battery)
+            { AudioAlerts.Play(critical ? AlertKind.BatteryCritical : AlertKind.BatteryWarning); }
+            AudioAlerts.Speak($"{name}, no data." + (critical ? " Last value was critical. Land now." : ""),
+                component: "data." + name, ignoreRateLimit: true);
+        }
+
+        private void CloseRows(string title)
+        { lock (_lock) { _notifications.FindAll(item => item.Title == title).ForEach(item => item.Open = false); } }
+
         private void CheckOneBattery(MAVState mav, int idx, double? voltage)
         {
-            if (voltage == null) { return; } // Only the other battery sent its message.
+            if (voltage == null) { return; }
             var state = BatteryHealth.Read(mav, idx, voltage);
+            _lastBattery[$"Battery {idx}"] = (voltage.Value, state?.Severity ?? 0);
             if (state == null) return;
 
             string label = $"BATT{idx}";
@@ -244,7 +313,7 @@ namespace NOMAD.MissionPlanner
 
         private bool CanSpeakBattery(int idx)
         {
-            long now = Stopwatch.GetTimestamp();
+            long now = Clock();
             if (_lastBatterySpeechTicks.TryGetValue(idx, out var last)
                 && (now - last) / (double)Stopwatch.Frequency < BatterySpeechInterval.TotalSeconds)
             {
@@ -256,9 +325,9 @@ namespace NOMAD.MissionPlanner
 
         private void CheckEkfReport()
         {
-            int flags = _messages.EkfFlags ?? 0;
+            int flags = _messages.TakeEkfFlags();
             // The first report is normally only the baseline. An armed aircraft had a position, so no position is a loss.
-            if (_lastEkfPositionValidity == -1 && _messages.Armed && (flags & 0x18) == 0) { _lastEkfPositionValidity = 0x18; }
+            if (_lastEkfPositionValidity == -1 && _messages.Armed && flags == 0) { _lastEkfPositionValidity = 0x18; }
             CheckEKFPositionValidity(flags);
         }
 

@@ -83,9 +83,15 @@ namespace NOMAD.MissionPlanner
             ApplyPreferences(cfg.AudioAlerts, cfg.AltitudeCallouts);
         }
 
-        public static void Shutdown() => ApplyPreferences(false, false);
+        public static void Shutdown()
+        {
+            if (!ApplyPreferences(false, false).Wait(1000))
+            { Log.Error("Audio keep-warm stop failed", new TimeoutException("The audio device did not answer in 1 s.")); }
+        }
 
-        private static void ApplyPreferences(bool enabled, bool altitudeCallouts)
+        // Settings and Shutdown run on the UI thread, and a sleeping audio device can need seconds. So the loop starts and stops
+        // on another thread.
+        private static Task ApplyPreferences(bool enabled, bool altitudeCallouts)
         {
             lock (_queueLock)
             {
@@ -108,8 +114,8 @@ namespace NOMAD.MissionPlanner
                 }
             }
             _queueSignal.Set();
-            // Settings calls this on the UI thread, and a sleeping audio device can need seconds to start.
-            if (Enabled) { Task.Run(StartKeepWarm); } else { StopKeepWarm(); }
+            // An older call can come last, so the work reads the newest preference.
+            return Task.Run(() => { if (Enabled) { StartKeepWarm(); } else { StopKeepWarm(); } });
         }
 
         /// <summary>
@@ -270,6 +276,7 @@ namespace NOMAD.MissionPlanner
         {
             lock (_keepWarmLock)
             {
+                if (Enabled) { return; }
                 var player = _keepWarm;
                 _keepWarm = null;
                 if (player == null) { return; }

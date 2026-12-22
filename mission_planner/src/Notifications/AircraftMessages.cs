@@ -7,74 +7,119 @@ using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
 {
-    // The messages of one aircraft since its start or its return. Mission Planner keeps the last values of an aircraft that is
-    // silent or off, so a flight alert may use a value only after its message came again.
+    // The messages of one aircraft since its start or its return, with their times. Mission Planner keeps the last values of an
+    // aircraft that is silent or off, and of a message that stopped. So a flight alert may use only a new value.
     internal sealed class AircraftMessages : IDisposable
     {
-        private readonly object _gate = new object();
-        private readonly MAVLinkInterface _link;
-        private readonly byte _system, _component;
-        private readonly HashSet<uint> _came = new HashSet<uint>();
-        private readonly double[] _voltage = new double[2];
-        private long _lastTicks = Stopwatch.GetTimestamp();
-        private bool _armed;
-        private int? _ekfFlags;
+        // ArduPilot sends one battery in each EXTRA3 interval. With two batteries and a full radio, each one comes after 5 s.
+        internal const int OLD_SECONDS = 15;
 
-        internal AircraftMessages(MAVLinkInterface link, MAVState mav)
+        private readonly object _gate = new object();
+        private readonly Func<long> _clock;
+        private readonly Dictionary<uint, long> _ticks = new Dictionary<uint, long>();
+        private readonly HashSet<uint> _sent = new HashSet<uint>();
+        private (uint Key, long Ticks)? _newest;
+        private readonly Dictionary<uint, double> _voltage = new Dictionary<uint, double>();
+        private long _lastTicks;
+        private bool _armed;
+        private int _ekfFlags;
+        private int? _worstEkfFlags;
+
+        internal AircraftMessages((MAVLinkInterface Link, byte System, byte Component) aircraft, Func<long> clock)
         {
-            _link = link; _system = mav.sysid; _component = mav.compid;
-            _link.OnPacketReceived += Receive;
+            Aircraft = aircraft; _clock = clock; _lastTicks = clock();
+            LinkPackets.Received += Receive;
         }
 
+        internal (MAVLinkInterface Link, byte System, byte Component) Aircraft { get; }
         internal long LastTicks { get { lock (_gate) { return _lastTicks; } } }
         internal bool Armed { get { lock (_gate) { return _armed; } } }
-        internal int? EkfFlags { get { lock (_gate) { return _ekfFlags; } } }
-        internal bool Has(MAVLink.MAVLINK_MSG_ID id) { lock (_gate) { return _came.Contains((uint)id); } }
-        // Battery 1 or 2; null before its first message.
+
+        // The key of a message is its id. Battery 1 and battery 2 use the same message, so battery 2 has its own key.
+        internal static uint BatteryKey(int battery) => (uint)MAVLink.MAVLINK_MSG_ID.BATTERY_STATUS | (uint)(battery - 1) << 24;
+
+        // Since the start or the return.
+        internal bool Came(uint key) { lock (_gate) { return _ticks.ContainsKey(key); } }
+        // Also true for a message before the aircraft was silent.
+        internal bool Sent(uint key) { lock (_gate) { return _sent.Contains(key); } }
+        internal bool IsNew(uint key)
+        {
+            lock (_gate)
+            { return _ticks.TryGetValue(key, out long ticks) && _clock() - ticks < OLD_SECONDS * Stopwatch.Frequency; }
+        }
+
         internal double? Voltage(int battery)
-        { lock (_gate) { return _voltage[battery - 1] > 0 ? _voltage[battery - 1] : (double?)null; } }
+        {
+            lock (_gate)
+            {
+                uint key = BatteryKey(battery);
+                return IsNew(key) && _voltage.TryGetValue(key, out double volts) ? volts : (double?)null;
+            }
+        }
+
+        // The worst position validity since the last call, so a short loss between two checks is told.
+        internal int TakeEkfFlags()
+        {
+            lock (_gate)
+            {
+                int flags = _worstEkfFlags ?? _ekfFlags;
+                _worstEkfFlags = null;
+                return flags;
+            }
+        }
 
         internal void Forget()
-        { lock (_gate) { _came.Clear(); _ekfFlags = null; _armed = false; Array.Clear(_voltage, 0, _voltage.Length); } }
-
-        // Runs on the reader thread of Mission Planner, after Mission Planner stored the values.
-        private void Receive(object sender, MAVLink.MAVLinkMessage message)
         {
-            if (message.sysid == _system && message.compid == _component)
-            { Guard.Try("Aircraft messages", () => Store(message), Guard.Notify); }
+            lock (_gate)
+            { _ticks.Clear(); _voltage.Clear(); _newest = null; _worstEkfFlags = null; _armed = false; }
+        }
+
+        private void Receive(MAVLinkInterface link, MAVLink.MAVLinkMessage message)
+        {
+            if (!ReferenceEquals(link, Aircraft.Link)) { return; }
+            lock (_gate)
+            {
+                // Mission Planner has the values of a message at the latest when the next packet comes. Then a check may use them.
+                if (_newest is (uint key, long ticks)) { _ticks[key] = ticks; _sent.Add(key); }
+                _newest = null;
+                if (message.sysid == Aircraft.System && message.compid == Aircraft.Component) { Store(message); }
+            }
         }
 
         private void Store(MAVLink.MAVLinkMessage message)
         {
-            lock (_gate)
+            _lastTicks = _clock();
+            uint key = message.msgid;
+            switch ((MAVLink.MAVLINK_MSG_ID)message.msgid)
             {
-                _lastTicks = Stopwatch.GetTimestamp();
-                switch ((MAVLink.MAVLINK_MSG_ID)message.msgid)
-                {
-                    case MAVLink.MAVLINK_MSG_ID.HEARTBEAT:
-                        _armed = (message.ToStructure<MAVLink.mavlink_heartbeat_t>().base_mode &
-                            (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0;
-                        break;
-                    case MAVLink.MAVLINK_MSG_ID.EKF_STATUS_REPORT:
-                        _ekfFlags = message.ToStructure<MAVLink.mavlink_ekf_status_report_t>().flags;
-                        break;
-                    case MAVLink.MAVLINK_MSG_ID.BATTERY_STATUS:
-                        var battery = message.ToStructure<MAVLink.mavlink_battery_status_t>();
-                        if (battery.id < _voltage.Length) { _voltage[battery.id] = Filter(_voltage[battery.id], battery); }
-                        break;
-                }
-                _came.Add(message.msgid);
+                case MAVLink.MAVLINK_MSG_ID.HEARTBEAT:
+                    _armed = (message.ToStructure<MAVLink.mavlink_heartbeat_t>().base_mode &
+                        (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0;
+                    break;
+                case MAVLink.MAVLINK_MSG_ID.EKF_STATUS_REPORT:
+                    _ekfFlags = message.ToStructure<MAVLink.mavlink_ekf_status_report_t>().flags & 0x18;
+                    _worstEkfFlags = Math.Min(_worstEkfFlags ?? _ekfFlags, _ekfFlags);
+                    break;
+                case MAVLink.MAVLINK_MSG_ID.BATTERY_STATUS:
+                    var battery = message.ToStructure<MAVLink.mavlink_battery_status_t>();
+                    key = BatteryKey(battery.id + 1);
+                    if (!StoreVoltage(key, battery)) { return; }
+                    break;
             }
+            _newest = (key, _lastTicks);
         }
 
-        // The filter of Mission Planner. Its own value starts from the voltage of the battery before a battery change.
-        private static double Filter(double old, MAVLink.mavlink_battery_status_t battery)
+        // A message without a voltage is not data of the battery.
+        private bool StoreVoltage(uint key, MAVLink.mavlink_battery_status_t battery)
         {
             double volts = battery.voltages.Concat(battery.voltages_ext).Where(cell => cell != ushort.MaxValue)
                 .Sum(cell => cell / 1000.0);
-            return old > 0 ? volts * 0.4 + old * 0.6 : volts;
+            if (volts <= 0) { _voltage.Remove(key); return false; }
+            // The filter of Mission Planner. Its own value starts from the voltage of the battery before a battery change.
+            _voltage[key] = IsNew(key) && _voltage.TryGetValue(key, out double old) ? volts * 0.4 + old * 0.6 : volts;
+            return true;
         }
 
-        public void Dispose() => _link.OnPacketReceived -= Receive;
+        public void Dispose() => LinkPackets.Received -= Receive;
     }
 }

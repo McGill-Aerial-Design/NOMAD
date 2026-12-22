@@ -154,6 +154,33 @@ internal static class AudioAlertsTests
         Stop();
         Require(System.Media.SoundPlayer.Looping == null, "Mute did not end the silent loop");
     }
+    // An audio device that does not answer keeps the lock of the loop. Settings and Shutdown must not wait for it on the UI
+    // thread.
+    private static void SlowDevice()
+    {
+        StartWithLoop();
+        var device = typeof(AudioAlerts).GetField("_keepWarmLock", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        using (var held = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        {
+            var slow = new Thread(() => { lock (device) { held.Set(); release.Wait(20000); } }) { IsBackground = true };
+            slow.Start();
+            Require(held.Wait(5000), "The slow device did not start");
+            var ui = new Thread(() =>
+            {
+                AudioAlerts.ApplyConfig(new NOMADConfig { AudioAlerts = false });
+                AudioAlerts.ApplyConfig(new NOMADConfig());
+                AudioAlerts.Shutdown();
+            }) { IsBackground = true };
+            ui.Start();
+            bool ended = ui.Join(10000);
+            release.Set();
+            Require(ended, "Settings or Shutdown waited for a slow audio device");
+        }
+        Wait(() => System.Media.SoundPlayer.Looping == null, "The loop did not end after the slow device came back");
+        Require(Log.Errors.Any(line => line.StartsWith("Audio keep-warm stop failed")), "The log does not have the slow device");
+        Stop();
+    }
     private static int Main()
     {
         StartWithLoop();
@@ -162,7 +189,7 @@ internal static class AudioAlertsTests
         Require(System.Speech.Synthesis.SpeechSynthesizer.Speaking.Wait(2000), "First speech did not start");
         AudioAlerts.Speak("queued before mute", ignoreRateLimit: true);
         AudioAlerts.ApplyConfig(new NOMADConfig { AudioAlerts = false });
-        Require(System.Media.SoundPlayer.Players.All(player => player.Stopped && player.Disposed && !player.Stream.CanRead),
+        Wait(() => System.Media.SoundPlayer.Players.All(player => player.Stopped && player.Disposed && !player.Stream.CanRead),
             "Mute retained the keep-warm player or owned WAV stream");
         System.Speech.Synthesis.SpeechSynthesizer.ReleaseSpeech.Set();
         Stop();
@@ -247,6 +274,7 @@ internal static class AudioAlertsTests
         LostVoice();
         CooldownClocks();
         LoopAfterBeep();
+        SlowDevice();
         Console.WriteLine("PASS audio mute, stale initialization, reenable, altitude, resource retirement, lost voice and silent loop");
         return 0;
     }

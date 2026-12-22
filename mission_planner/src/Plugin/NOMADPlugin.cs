@@ -88,6 +88,7 @@ namespace NOMAD.MissionPlanner
                 // Notification service runs plugin-wide so battery / GPS
                 // alerts (including audio + TTS) fire regardless of which NOMAD tab
                 // is open — and even when the user is on a non-NOMAD MP screen.
+                LinkPackets.Watch(MainV2.comPort);
                 _notificationService = new NotificationService();
                 NotificationService.Shared = _notificationService;
                 _notificationService.StartMonitoring();

@@ -46,6 +46,8 @@ namespace NOMAD.MissionPlanner
         public string Id { get; set; }
         // The name of the NOMAD work that failed; null for all other notifications.
         internal string FailedWork { get; set; }
+        // The state of this alert did not end. Its row is the first one, and a full list does not drop it.
+        internal bool Open { get; set; }
         // Each key has one toast.
         internal string Key => FailedWork ?? $"{Category}_{Title}";
         // Failed NOMAD work makes room for the flight alerts. The loss of a link is a flight alert.
@@ -86,7 +88,8 @@ namespace NOMAD.MissionPlanner
         private readonly object _lock = new object();
         private readonly Dictionary<string, long> _lastNotificationTime = new Dictionary<string, long>();
         private Timer _monitorTimer;
-        private bool _disposed;
+        private volatile bool _disposed;
+        internal Func<long> Clock = Stopwatch.GetTimestamp; // A test gives its own clock.
         private int _pollGuard;
 
         private MAVLinkInterface _observedConnection;
@@ -95,14 +98,20 @@ namespace NOMAD.MissionPlanner
         private AircraftMessages _messages;
         // A heartbeat came since the start or the return of this aircraft.
         private bool _heard;
-        // The aircraft of the last "Aircraft Not Heard", until it is back. Two aircraft can have the same system id.
-        private (MAVLinkInterface Link, byte System, byte Component) _silent;
+        private long _heardTicks;
+        private long _armedTicks; // 0: disarmed.
+        // The aircraft with the alert "Aircraft Not Heard", until they are back. Two aircraft can have the same system id.
+        private readonly HashSet<(MAVLinkInterface, byte, byte)> _silentAircraft = new HashSet<(MAVLinkInterface, byte, byte)>();
         private int _lastEkfPositionValidity = -1;
         private int _lastGpsFix = -1;
         private bool _gpsSeen;
         private int _noSatellites;
         private long _observedTicks;
         private readonly Dictionary<int, int> _lastBatterySeverity = new Dictionary<int, int>();
+        private readonly Dictionary<string, (double Voltage, int Severity)> _lastBattery =
+            new Dictionary<string, (double Voltage, int Severity)>();
+        // The messages that stopped, with the arming for which it was told.
+        private readonly Dictionary<string, long> _noData = new Dictionary<string, long>();
         private readonly Dictionary<int, long> _lastBatterySpeechTicks = new Dictionary<int, long>();
         private readonly Dictionary<int, int> _lastSpokenSeverity = new Dictionary<int, int>();
         private static readonly TimeSpan BatterySpeechInterval = TimeSpan.FromSeconds(10);
@@ -160,26 +169,28 @@ namespace NOMAD.MissionPlanner
 
         // Returns false when the cooldown dropped the notification. The cooldown is for a state that stays; atOnce is for a
         // change that the operator must see each time. In the cooldown, such a change replaces its row, so a value that changes
-        // each second does not push the other alerts out of the list.
+        // each second does not push the other alerts out of the list. Only a critical alert replaces a critical row.
         public bool AddNotification(NotificationSeverity severity, NotificationCategory category, string title, string message,
-            bool atOnce = false)
+            bool atOnce = false, bool open = false)
         {
             var notification = new Notification
             {
                 Severity = severity,
                 Category = category,
                 Title = title,
-                Message = message
+                Message = message,
+                Open = open
             };
 
             string key = notification.Key;
             lock (_lock)
             {
-                long now = Stopwatch.GetTimestamp();
+                long now = Clock();
                 bool cooling = _lastNotificationTime.TryGetValue(key, out long last) &&
                     (now - last) / (double)Stopwatch.Frequency < NOTIFICATION_COOLDOWN_SECONDS;
                 if (cooling && !atOnce) { return false; }
-                int row = cooling ? _notifications.FindLastIndex(item => item.Key == key) : -1;
+                int row = cooling ? _notifications.FindLastIndex(item => item.Key == key &&
+                    (severity == NotificationSeverity.Critical || item.Severity != NotificationSeverity.Critical)) : -1;
                 if (row >= 0) { _notifications.RemoveAt(row); }
                 AddRow(notification);
                 if (!cooling) { _lastNotificationTime[key] = now; }

@@ -173,7 +173,8 @@ hidden repeats. One failed action has one toast and one row, with the newest tex
 shows alerts before failed actions. The cooldown of the flight alerts is separate.
 The cooldown is for a state that stays, for example a low battery. Use `atOnce` for a change that the operator must see
 each time. `cs.connected` only says that the port is open, and Mission Planner keeps the last values. So a flight check runs
-only after `AircraftMessages` has its message since the start or the return of the aircraft. The table in
+only while `AircraftMessages` has a new message. Read packets through `LinkPackets`, not through an event of
+`MAVLinkInterface`: these events have no lock, so a late subscription can stop the values of Mission Planner. The table in
 [Operations](operations.md#flight-alerts) is the rule for each alert.
 Each flight check of `NotificationService` and each card of the Dashboard has its own `Guard`, so one failure does not stop
 the others. Code that shows a notification uses `Guard.LogOnly`.

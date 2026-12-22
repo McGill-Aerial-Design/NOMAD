@@ -25,7 +25,7 @@ internal static partial class PluginUiTests
         {
             var call = (IMethodCallMessage)message;
             var type = ((System.Reflection.MethodInfo)call.MethodBase).ReturnType;
-            object result = call.MethodName == "get_IsOpen" ? Open :
+            object result = call.MethodName == "get_IsOpen" ? Open : call.MethodName == "get_PortName" ? "COM9" :
                 type.IsValueType && type != typeof(void) ? Activator.CreateInstance(type) : null;
             return new ReturnMessage(result, null, 0, call.LogicalCallContext, call);
         }
@@ -51,9 +51,16 @@ internal static partial class PluginUiTests
             var packet = new MAVLink.MAVLinkMessage(Parse.GenerateMAVLinkPacket20(id, message, false, _system, _component));
             var mav = Link.MAVlist[_system, _component];
             mav.addPacket(packet);
-            ((EventHandler<MAVLink.MAVLinkMessage>)HiddenField(Link, "_OnPacketReceived"))?.Invoke(Link, packet);
+            Raise(packet);
             mav.lastvalidpacket = DateTime.UtcNow;
         }
+
+        // The next packet on the link, from a different system. Then Mission Planner has stored the last message.
+        internal void Next() => Raise(new MAVLink.MAVLinkMessage(Parse.GenerateMAVLinkPacket20(MessageId.SYSTEM_TIME,
+            new MAVLink.mavlink_system_time_t(), false, 99, 1)));
+
+        private void Raise(MAVLink.MAVLinkMessage packet) =>
+            ((EventHandler<MAVLink.MAVLinkMessage>)HiddenField(Link, "_OnPacketReceived"))?.Invoke(Link, packet);
 
         internal void Heartbeat() => Send(MessageId.HEARTBEAT, new MAVLink.mavlink_heartbeat_t { type = (byte)MAVLink.MAV_TYPE.QUADROTOR,
             autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA, base_mode = (byte)(Armed ? 128 : 0), mavlink_version = 3 });
@@ -63,7 +70,7 @@ internal static partial class PluginUiTests
         internal void Battery(double volts, int number = 1)
         {
             var cells = Enumerable.Repeat(ushort.MaxValue, 10).ToArray();
-            cells[0] = (ushort)(volts * 1000);
+            if (volts > 0) { cells[0] = (ushort)(volts * 1000); }
             Send(MessageId.BATTERY_STATUS, new MAVLink.mavlink_battery_status_t { id = (byte)(number - 1), voltages = cells,
                 voltages_ext = new ushort[4], current_consumed = -1 });
         }
@@ -73,6 +80,8 @@ internal static partial class PluginUiTests
     private sealed class Monitor : IDisposable
     {
         private readonly NotificationService _service;
+        private long _now = Stopwatch.GetTimestamp();
+        private Aircraft _selected;
         private readonly global::MissionPlanner.MAVLinkInterface _previous = global::MissionPlanner.MainV2.comPort;
         private readonly bool _sound = AudioAlerts.Enabled, _speech = AudioAlerts.SpeechEnabled;
         private readonly object _worker = Audio("_speechWorker").GetValue(null);
@@ -84,6 +93,7 @@ internal static partial class PluginUiTests
         internal Monitor(NotificationService service, Aircraft aircraft)
         {
             _service = service;
+            service.Clock = () => _now;
             Audio("_speechWorker").SetValue(null, new Thread(() => { }));
             foreach (AlertKind kind in Enum.GetValues(typeof(AlertKind)))
             { ((IDictionary)Audio("_lastPlayed").GetValue(null))[kind] = Stopwatch.GetTimestamp() + 3600 * Stopwatch.Frequency; }
@@ -93,6 +103,7 @@ internal static partial class PluginUiTests
 
         internal void Select(Aircraft aircraft)
         {
+            _selected = aircraft;
             global::MissionPlanner.MainV2.comPort = aircraft.Link;
             Tick();
         }
@@ -100,21 +111,15 @@ internal static partial class PluginUiTests
         internal void Tick() => CallHidden(_service, "MonitorTimer_Elapsed", null, null);
 
         // Each message, and then one check.
-        internal void After(params Action[] messages) { foreach (var send in messages) { send(); } Tick(); }
-
-        // In place of a wait. The cooldowns, the voice limits and the last packet get older.
-        internal void Wait(int seconds)
+        internal void After(params Action[] messages)
         {
-            long ticks = seconds * Stopwatch.Frequency;
-            foreach (string name in new[] { "_lastNotificationTime", "_lastBatterySpeechTicks" })
-            {
-                var times = (IDictionary)HiddenField(_service, name);
-                foreach (object key in times.Keys.Cast<object>().ToArray()) { times[key] = (long)times[key] - ticks; }
-            }
-            SetHidden(_service, "_observedTicks", (long)HiddenField(_service, "_observedTicks") - ticks);
-            object messages = HiddenField(_service, "_messages");
-            if (messages != null) { SetHidden(messages, "_lastTicks", (long)HiddenField(messages, "_lastTicks") - ticks); }
+            foreach (var send in messages) { send(); }
+            _selected.Next();
+            Tick();
         }
+
+        // The service has the clock of this fixture, so a stall of the computer changes nothing.
+        internal void Wait(double seconds) => _now += (long)(seconds * Stopwatch.Frequency);
 
         internal void Lose() { Wait(40); Tick(); }
 
@@ -172,7 +177,8 @@ internal static partial class PluginUiTests
         monitor.After(() => aircraft.Ekf(0)); monitor.After(() => aircraft.Ekf(0));
         Check(Rows() == EkfLost, "A lost position must give one alert: " + Rows());
         monitor.After(() => aircraft.Ekf(0x18)); monitor.After(() => aircraft.Ekf(0));
-        Check(Rows() == "Info " + EkfChanged + " | " + EkfLost, "The second loss of the position is not the newest row: " + Rows());
+        Check(Rows() == "Info " + EkfChanged + " | " + EkfLost,
+            "The second loss of the position is not the newest row: " + Rows());
     }
 
     // An EKF that changes each second tells each change, and does not push the other alerts out of the list.
@@ -228,9 +234,11 @@ internal static partial class PluginUiTests
         service.NotificationAdded += (sender, args) => told++;
         for (int i = 0; i < 5; i++) { Fix(5); Fix(6); }
         Fix(5); Fix(5);
-        Check(told == 2 && Rows() == FixWorse + " | " + FixBetter, "An RTK fix that changes each second repeats its alerts: " + told);
+        Check(told == 2 && Rows() == FixWorse + " | " + FixBetter,
+            "An RTK fix that changes each second repeats its alerts: " + told);
         monitor.Wait(31); Fix(5);
-        Check(Rows() == FixWorse + " | " + FixBetter + " | " + FixWorse, "A change that the cooldown dropped was never told: " + Rows());
+        Check(Rows() == FixWorse + " | " + FixBetter + " | " + FixWorse,
+            "A change that the cooldown dropped was never told: " + Rows());
     }
 
     private static void SilentAircraft(NotificationService service, string log)
@@ -247,16 +255,22 @@ internal static partial class PluginUiTests
         monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20));
         string phrases = monitor.Phrases();
         Check(batteries == 1 && phrases.StartsWith("Battery 1 critical"), "A critical battery gave no alert: " + phrases);
-        monitor.Wait(3); monitor.Tick();
-        Check(Rows() == "", "3 s without a packet are not a loss.");
-        monitor.Lose(); monitor.Lose(); monitor.Lose();
+        monitor.Wait(4.9); monitor.Tick();
+        Check(Rows() == "", "4.9 s without a packet are not a loss.");
+        monitor.Wait(0.1); monitor.Tick();
+        Check(Rows() == "Critical Aircraft 1 Not Heard", "5 s without a packet gave no loss: " + Rows());
+        Check(service.Notifications[0].Message.Contains("on COM9"),
+            "The loss does not name the link: " + service.Notifications[0].Message);
+        monitor.Lose(); monitor.Lose();
         phrases = monitor.Phrases();
-        Check(batteries == 1 && !phrases.Contains("Battery"), "The battery alarm repeats old values of a silent aircraft: " + phrases);
+        Check(batteries == 1 && !phrases.Contains("Battery"),
+            "The battery alarm repeats old values of a silent aircraft: " + phrases);
         Check(Rows() == "Critical Aircraft 1 Not Heard" && phrases == "Aircraft not heard.",
             "The loss of an armed aircraft must give one critical alert and one phrase: " + Rows() + " / " + phrases);
 
         monitor.After(aircraft.Heartbeat);
-        Check(Rows() == "Critical Aircraft 1 Not Heard | Info Aircraft 1 Heard Again", "The return is not told, or the loss is gone: " + Rows());
+        Check(Rows() == "Critical Aircraft 1 Not Heard | Info Aircraft 1 Heard Again",
+            "The return is not told, or the loss is gone: " + Rows());
 
         aircraft.Armed = false;
         monitor.After(aircraft.Heartbeat);
@@ -273,8 +287,9 @@ internal static partial class PluginUiTests
         using var monitor = new Monitor(service, aircraft);
         string Rows() => AlertRows(service, NotificationCategory.Battery);
         monitor.After(aircraft.Heartbeat, () => aircraft.Battery(15));
-        Check(Rows() == "Critical BATT1 Critical", "A critical battery gave no alert, or battery 2 has one without its message: " + Rows());
-        monitor.Lose();
+        Check(Rows() == "Critical BATT1 Critical",
+            "A critical battery gave no alert, or battery 2 has one without its message: " + Rows());
+        monitor.Wait(6); monitor.Tick(); // The change is faster than the 15 s after which each value is old.
         service.ClearAll(); monitor.Phrases();
         monitor.After(aircraft.Heartbeat); monitor.After(aircraft.Heartbeat, () => aircraft.Battery(25.2, 2));
         Check(Rows() == "", "The voltage of the old battery gave an alert after the return: " + Rows());
@@ -298,11 +313,288 @@ internal static partial class PluginUiTests
         Check(monitor.Phrases().StartsWith("Battery 1 low"), "A low battery gave no phrase.");
         monitor.Wait(3); Volts(20.5);
         string phrases = monitor.Phrases();
-        Check(phrases.StartsWith("Battery 1 critical"), "3 s after the low phrase, the critical phrase did not come: '" + phrases + "'");
+        Check(phrases.StartsWith("Battery 1 critical"),
+            "3 s after the low phrase, the critical phrase did not come: '" + phrases + "'");
         monitor.Wait(4); Volts(20.5); monitor.Wait(4); Volts(20.5);
         Check(monitor.Phrases() == "", "The critical phrase repeats in less than 10 s.");
         monitor.Wait(3); Volts(20.5);
         Check(monitor.Phrases().StartsWith("Battery 1 critical"), "The critical phrase does not repeat after 10 s.");
+    }
+
+    private const string NoData = "Warning BATT1 No Data", CriticalNoData = "Critical BATT1 No Data";
+
+    private static void BatteryNoData(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft); SetBattery(aircraft, 2);
+        using var monitor = new Monitor(service, aircraft);
+        string Rows() => AlertRows(service, NotificationCategory.Battery);
+        void Second() => monitor.After(aircraft.Heartbeat, () => aircraft.Battery(25, 2));
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(25), () => aircraft.Battery(25, 2));
+        monitor.Wait(14.9); Second();
+        Check(Rows() == "", "14.9 s without the message of battery 1 gave: " + Rows());
+        monitor.Wait(0.1); Second();
+        string phrases = monitor.Phrases();
+        Check(Rows() == NoData && phrases == "Battery 1, no data." && service.Notifications[0].Message.Contains("Last value 25.0 V."),
+            "15 s without the message of battery 1 gave: " + Rows() + " / " + phrases);
+        for (int i = 0; i < 5; i++) { monitor.Wait(14); Second(); }
+        Check(Rows() == NoData && monitor.Phrases() == "", "The alert repeats: " + Rows());
+        monitor.After(() => aircraft.Battery(25));
+        Check(Rows() == NoData + " | Info BATT1 Data Again", "The new data did not end the alert: " + Rows());
+
+        // On the ground there is no alert. The next arming tells it.
+        service.ClearAll();
+        aircraft.Armed = false; Second();
+        for (int i = 0; i < 3; i++) { monitor.Wait(14); Second(); }
+        Check(Rows() == "", "A disarmed aircraft gave: " + Rows());
+        aircraft.Armed = true; Second();
+        Check(Rows() == NoData, "An arming without battery data gave: " + Rows());
+    }
+
+    // The alarm of a critical battery must not go quiet without a last word.
+    private static void CriticalBatteryNoData(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20));
+        Check(monitor.Phrases().StartsWith("Battery 1 critical"), "A critical battery gave no phrase.");
+        monitor.Wait(15); monitor.After(aircraft.Heartbeat);
+        string phrases = monitor.Phrases();
+        var row = service.Notifications[0];
+        Check(row.Severity + " " + row.Title == CriticalNoData && row.Message.Contains("LAND NOW") &&
+            phrases == "Battery 1, no data. Last value was critical. Land now.",
+            "A critical battery without data gave: " + row.Severity + " " + row.Title + " / " + phrases);
+        monitor.Wait(31); monitor.After(aircraft.Heartbeat);
+        Check(monitor.Phrases() == "", "The alarm repeats the old value.");
+
+        for (int i = 0; i < 150; i++)
+        { service.AddNotification(NotificationSeverity.Warning, NotificationCategory.GPS, "Row " + i, "Fixture"); }
+        using var panel = new NotificationPanel(service);
+        var first = (Notification)((System.Windows.FrameworkElement)((System.Windows.Controls.Panel)
+            HiddenField(panel, "_notificationListPanel")).Children[0]).Tag;
+        Check(first.Title == "BATT1 No Data" && service.Notifications.Count == 100,
+            "150 other alerts pushed the open alert out. The first row is " + first.Title);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20));
+        Check(monitor.Phrases().Contains("Battery 1 critical") && !service.Notifications.Any(item => item.Open),
+            "The critical alarm did not come back with the data, or the old row is still open.");
+    }
+
+    // The aircraft has a battery monitor, but its stream does not send the message (for example MAV1_EXTRA3 = 0).
+    private static void BatteryNeverSent(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft();
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        string Rows() => AlertRows(service, NotificationCategory.Battery);
+        monitor.After(aircraft.Heartbeat);
+        for (int i = 0; i < 15; i++) { monitor.Wait(4); monitor.After(aircraft.Heartbeat); }
+        aircraft.Armed = true; monitor.After(aircraft.Heartbeat);
+        monitor.Wait(14); monitor.After(aircraft.Heartbeat);
+        Check(Rows() == "", "The 15 s do not start at the arming: " + Rows());
+        monitor.Wait(1); monitor.After(aircraft.Heartbeat);
+        Check(Rows() == NoData, "A battery that never sent its data gave: " + Rows());
+    }
+
+    // The parameters are not loaded, so the battery monitor is not known.
+    private static void BatteryUnknown(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        using var monitor = new Monitor(service, aircraft);
+        string Rows() => AlertRows(service, NotificationCategory.Battery);
+        monitor.After(aircraft.Heartbeat); monitor.Wait(60); monitor.After(aircraft.Heartbeat);
+        Check(Rows() == "", "A battery that is not known and never sent its data gave: " + Rows());
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(25));
+        monitor.Wait(15); monitor.After(aircraft.Heartbeat);
+        Check(Rows() == NoData, "A battery that sent its data before gave: " + Rows());
+    }
+
+    // ArduPilot does not send a battery that has bit 8 of its options.
+    private static void HiddenBattery(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft);
+        aircraft.Link.MAV.param.Add(new MAVLink.MAVLinkParam("BATT_OPTIONS", 256, MAVLink.MAV_PARAM_TYPE.REAL32));
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat); monitor.Wait(60); monitor.After(aircraft.Heartbeat);
+        Check(service.Notifications.Count == 0,
+            "A battery that ArduPilot must not send gave: " + AlertRows(service, NotificationCategory.Battery));
+    }
+
+    // All cells empty: the battery monitor has no voltage.
+    private static void BatteryWithoutVoltage(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        string Rows() => AlertRows(service, NotificationCategory.Battery);
+        void Volts(double volts) => monitor.After(aircraft.Heartbeat, () => aircraft.Battery(volts));
+        Volts(25.2); Volts(0); Volts(25.2);
+        Check(Rows() == "" && monitor.Phrases() == "",
+            "A message without a voltage gave an alarm of a full battery: " + Rows());
+        for (int i = 0; i < 4; i++) { monitor.Wait(4); Volts(0); }
+        Check(Rows() == NoData, "16 s without a voltage gave: " + Rows());
+    }
+
+    private static void GpsAndEkfNoData(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        using var monitor = new Monitor(service, aircraft);
+        string Rows() => AlertRows(service, NotificationCategory.GPS) + " / " + AlertRows(service, NotificationCategory.EKF);
+        monitor.After(aircraft.Heartbeat); monitor.Wait(60); monitor.After(aircraft.Heartbeat);
+        Check(Rows() == " / ", "Messages that never came gave: " + Rows());
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3, 3), () => aircraft.Ekf(0x18));
+        const string Few = "Critical GPS Critical";
+        Check(Rows() == Few + " / ", "3 satellites gave: " + Rows());
+        for (int i = 0; i < 5; i++) { monitor.Wait(15); monitor.After(aircraft.Heartbeat); }
+        Check(Rows() == Few + " | Warning GPS No Data / Warning EKF No Data", "Stopped messages gave: " + Rows());
+        string phrases = monitor.Phrases();
+        Check(phrases == "GPS, no data. | EKF, no data.", "Stopped messages said: " + phrases);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3), () => aircraft.Ekf(0x18));
+        Check(Rows().EndsWith("Info GPS Data Again / Warning EKF No Data | Info EKF Data Again"),
+            "The new messages gave: " + Rows());
+    }
+
+    // These two checks also wait for their own message, and stop with it.
+    private static void RangefinderAndAltitude(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        using var monitor = new Monitor(service, aircraft);
+        var state = aircraft.Link.MAV.cs;
+        void Values() { state.sonarrange = 150; state.alt = 55; }
+        string Rows() => AlertRows(service, NotificationCategory.OpticalFlow);
+        Values(); monitor.After(aircraft.Heartbeat);
+        Check(Rows() == "" && (int)HiddenField(service, "_altBand") == -1,
+            "Values without their message were used: " + Rows());
+        monitor.After(aircraft.Heartbeat, () => aircraft.Send(MessageId.RANGEFINDER, new MAVLink.mavlink_rangefinder_t { distance = 150 }),
+            () => aircraft.Send(MessageId.GLOBAL_POSITION_INT, new MAVLink.mavlink_global_position_int_t { relative_alt = 55000 }));
+        Check(Rows() == "Warning Rangefinder Issue" && (int)HiddenField(service, "_altBand") != -1,
+            "New values were not used: " + Rows());
+        service.ClearAll();
+        monitor.Wait(40); aircraft.Heartbeat(); monitor.After(aircraft.Heartbeat);
+        Check(Rows() == "", "A rangefinder message that stopped gave: " + Rows());
+    }
+
+    // The next packet proves that Mission Planner stored the values of a message.
+    private static void ValueNotStored(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat);
+        aircraft.Gps(3, 3); monitor.Tick();
+        Check(service.Notifications.Count == 0, "A check used a message before the next packet.");
+        monitor.After();
+        Check(AlertRows(service, NotificationCategory.GPS) == "Critical GPS Critical",
+            "The next packet did not start the check.");
+    }
+
+    private static void ShortEkfLoss(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Ekf(0x18));
+        monitor.After(() => aircraft.Ekf(0), () => aircraft.Ekf(0x18));
+        Check(AlertRows(service, NotificationCategory.EKF) == EkfLost, "A loss between two checks was not told.");
+        monitor.Tick();
+        Check(AlertRows(service, NotificationCategory.EKF) == EkfLost + " | Info " + EkfChanged,
+            "The return after a short loss was not told.");
+    }
+
+    // The connection closes in flight. Mission Planner makes a new aircraft object for the new connection.
+    private static void ReconnectInFlight(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(6), () => aircraft.Ekf(0x18));
+        aircraft.Port.Open = false; monitor.Tick();
+        aircraft.Link.MAVlist.Clear(); aircraft.Link.MAVlist.AddHiddenList(1, 1);
+        aircraft.Port.Open = true;
+        aircraft.Link.sysidcurrent = 0; aircraft.Link.compidcurrent = 0; monitor.Tick();
+        aircraft.Link.sysidcurrent = 1; aircraft.Link.compidcurrent = 1; monitor.Tick();
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(1), () => aircraft.Ekf(0x10));
+        Check(AlertRows(service, NotificationCategory.GPS) == FixWorse && AlertRows(service, NotificationCategory.EKF) == "Warning " + EkfChanged,
+            "A new connection in flight forgot the state before: " + AlertRows(service, NotificationCategory.GPS) + " / " +
+            AlertRows(service, NotificationCategory.EKF));
+        Check((bool)HiddenField(service, "_gpsSeen"), "A new connection in flight forgot that the aircraft has a GPS.");
+    }
+
+    // Lost in flight, and it is on the ground when it comes back.
+    private static void DisarmedReturn(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(6), () => aircraft.Ekf(0x18));
+        monitor.Lose();
+        aircraft.Armed = false;
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(1), () => aircraft.Ekf(0));
+        string rows = string.Join(" | ", service.Notifications.Reverse().Select(item => item.Severity + " " + item.Title));
+        Check(rows == "Critical Aircraft 1 Not Heard | Info Aircraft 1 Heard Again", "A disarmed return gave: " + rows);
+    }
+
+    private static void TwoSilentAircraft(NotificationService service, string log)
+    {
+        Aircraft first = new Aircraft { Armed = true }, second = new Aircraft(2) { Armed = true };
+        using var monitor = new Monitor(service, first);
+        monitor.After(first.Heartbeat); monitor.Lose();
+        monitor.Select(second); monitor.After(second.Heartbeat); monitor.Lose();
+        monitor.Select(first); monitor.Lose();
+        monitor.After(first.Heartbeat);
+        monitor.Select(second); monitor.After(second.Heartbeat);
+        string rows = AlertRows(service, NotificationCategory.Link);
+        Check(rows == "Critical Aircraft 1 Not Heard | Critical Aircraft 2 Not Heard | Info Aircraft 1 Heard Again | Info Aircraft 2 Heard Again",
+            "Two silent aircraft gave: " + rows);
+    }
+
+    private static void CriticalRow(NotificationService service, string log)
+    {
+        void Add(NotificationSeverity severity) => service.AddNotification(severity, NotificationCategory.Link, "Loss", "Fixture", atOnce: true);
+        Add(NotificationSeverity.Critical); Add(NotificationSeverity.Warning); Add(NotificationSeverity.Warning);
+        string rows = AlertRows(service, NotificationCategory.Link);
+        Check(rows == "Critical Loss | Warning Loss", "A warning replaced a critical row, or its own row stayed: " + rows);
+    }
+
+    // One subscription for each link object, also after many selections, and packets from another thread.
+    private static void PacketThreads(NotificationService service, string log)
+    {
+        Aircraft first = new Aircraft { Armed = true }, second = new Aircraft(2) { Armed = true };
+        using var monitor = new Monitor(service, first);
+        int Handlers(Aircraft aircraft) => ((EventHandler<MAVLink.MAVLinkMessage>)HiddenField(aircraft.Link, "_OnPacketReceived"))
+            .GetInvocationList().Count(handler => handler.Method.DeclaringType.Assembly == typeof(NOMADConfig).Assembly);
+        bool stop = false;
+        Exception failure = null;
+        int sent = 0;
+        var reader = new Thread(() =>
+        {
+            try
+            {
+                while (!Volatile.Read(ref stop))
+                {
+                    foreach (var aircraft in new[] { first, second }) { aircraft.Heartbeat(); aircraft.Ekf(0x18); aircraft.Battery(25); }
+                    sent++;
+                }
+            }
+            catch (Exception error) { failure = error; }
+        }) { IsBackground = true };
+        reader.Start();
+        try
+        {
+            for (int i = 0; i < 100; i++) { monitor.Select(i % 2 == 0 ? second : first); monitor.Tick(); }
+            Check(SpinWait.SpinUntil(() => Volatile.Read(ref sent) > 10, 10000), "The packet thread did not send.");
+            service.Dispose();
+            int before = Volatile.Read(ref sent);
+            Check(SpinWait.SpinUntil(() => Volatile.Read(ref sent) > before + 10, 10000),
+                "The packets stopped at the end of the service.");
+        }
+        finally { Volatile.Write(ref stop, true); }
+        Check(reader.Join(10000) && failure == null, "The packet thread failed: " + failure);
+        Check(Handlers(first) == 1 && Handlers(second) == 1,
+            "NOMAD has " + Handlers(first) + " and " + Handlers(second) + " handlers, not one.");
+        Check(!service.Notifications.Any(item => item.Title.Contains("failed")),
+            "A packet gave a failure: " + service.Notifications.FirstOrDefault()?.Message);
+
+        int rows = service.Notifications.Count;
+        monitor.Lose();
+        Check(service.Notifications.Count == rows, "A check after the end of the service gave an alert.");
     }
 
     private static void ClosedConnection(NotificationService service, string log)
@@ -314,7 +606,7 @@ internal static partial class PluginUiTests
         aircraft.Port.Open = false;
         monitor.Tick(); monitor.Tick();
         Check(Rows() == "Critical Aircraft 1 Not Heard" && monitor.Phrases() == "Aircraft not heard." &&
-            service.Notifications[0].Message == "The connection closed while system 1 was armed.",
+            service.Notifications[0].Message == "The connection on COM9 closed while system 1 was armed.",
             "The connection closed in flight, and the rows are: " + Rows());
         aircraft.Port.Open = true;
         monitor.Tick(); monitor.After(aircraft.Heartbeat);
@@ -393,7 +685,8 @@ internal static partial class PluginUiTests
         using var monitor = new Monitor(service, aircraft);
         monitor.After(aircraft.Heartbeat, () => aircraft.Battery(15), () => aircraft.Ekf(0)); monitor.Tick();
         monitor.Lose();
-        Check(service.Notifications.Count == 0, "The playback of a log gave a flight alert: " + service.Notifications.FirstOrDefault()?.Title);
+        Check(service.Notifications.Count == 0,
+            "The playback of a log gave a flight alert: " + service.Notifications.FirstOrDefault()?.Title);
     }
 
     // The order in which a new notice closes an old one: failed work, the oldest warning, the oldest critical alert.
