@@ -265,9 +265,10 @@ function Invoke-WithNotifications([scriptblock]$Test) {
     try { & $Test } finally { $shared.SetValue($null, $previous, $null); $service.Dispose() }
 }
 
+# An empty text without a notification. A cast to a string gives $null there, and $null is not equal to ''.
 function Get-OldValuesNotice {
-    return [string]($service.Notifications | Where-Object { $_.Title -eq 'This window uses old aircraft settings' } |
-        ForEach-Object { $_.Message })
+    return @($service.Notifications | Where-Object { $_.Title -eq 'This window uses old aircraft settings' } |
+        ForEach-Object { $_.Message }) -join ''
 }
 
 function Get-OldProfile {
@@ -667,8 +668,15 @@ function Test-DamagedFileAtSave {
     Assert-SaveRefused $profiles @('profiles.json')
 }
 
-# Windows refuses the write or the read. The notification has the cause, without the folder of the operator.
+function Read-FixtureLog {
+    $flush = $Plugin.GetType('NOMAD.MissionPlanner.Log', $true).GetMethod('Flush', [Reflection.BindingFlags]'Static,NonPublic')
+    if (-not $flush.Invoke($null, [object[]]@(30000))) { throw 'The log did not finish.' }
+    return [IO.File]::ReadAllText($fixtureLogPath)
+}
+
+# Windows refuses the write or the read. The notification and the log have the cause, without the folder of the operator.
 function Test-RefusedFileCause {
+    $before = Read-FixtureLog
     $notify = $Plugin.GetType('NOMAD.MissionPlanner.Guard', $true).GetMethod('NotifyClick', [Reflection.BindingFlags]'Static,NonPublic')
     foreach ($case in @(@('Read', 'Configuration was not saved. '), @('None', 'NOMAD cannot read profiles.json. '))) {
         Invoke-WithNotifications {
@@ -683,6 +691,11 @@ function Test-RefusedFileCause {
                 $shown.Contains('.tmp')) { throw ('The operator does not get the cause, or gets a path: ' + $shown) }
         }
     }
+    $lines = (Read-FixtureLog).Substring($before.Length)
+    foreach ($text in 'Configuration was not saved. ', 'NOMAD cannot read profiles.json. ') {
+        if (-not $lines.Contains($text)) { throw ('The log does not have the cause: ' + $text) }
+    }
+    if ($lines.Contains($directory)) { throw 'The log has the folder of the operator.' }
 }
 
 function Invoke-AircraftProfileUiTests {
