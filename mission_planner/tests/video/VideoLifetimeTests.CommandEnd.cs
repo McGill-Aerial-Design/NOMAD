@@ -272,7 +272,9 @@ internal static partial class VideoLifetimeTests
         }
         WaitUi(Task.Factory.StartNew(() =>
         {
-            FlightCommand.Close(flight.Peer.Config, 500);
+            // Not the 500 ms of the exit: a late write on a slow computer would leave less than 100 ms of it.
+            // CommandEndOnBlockedLink tests that limit.
+            FlightCommand.Close(flight.Peer.Config, 5000);
             Interlocked.Exchange(ref closed, Stopwatch.GetTimestamp());
             Interlocked.Exchange(ref written, flight.Link.WrittenTicks);
         }, TaskCreationOptions.LongRunning), "the end of " + flight.Name);
