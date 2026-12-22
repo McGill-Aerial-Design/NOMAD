@@ -166,6 +166,8 @@ internal static partial class VideoLifetimeTests
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);
             Run("delayed tracking stays centered through aircraft yaw and reversal", DelayedTrackingResponse);
+            Run("lock order: a lost target during a gimbal request ends fly follow", LostTargetDuringGimbalRequest);
+            Run("lock order: the end of a flight command does not wait for the output lock", CommandEndNeedsNoOutputLock);
             Run("busy native requests retain elapsed visual steering time", TrackingBusyVisualTime);
             Run("fresh 30 Hz tracking samples reach bounded native requests", TrackingRequestCadence);
             Run("Object orbit bounds sustained centering and delayed transients", ObjectOrbitResponse);

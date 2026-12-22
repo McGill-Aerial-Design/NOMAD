@@ -186,6 +186,8 @@ frame results remain matched to their source frame.
 Each source has one native receiver across its camera, UDP or RTSP viewers.
 Native custom output helpers execute off UI, outside the short controller state lock,
 with one shared reservation held until actual native completion.
+Lock order: the output lock comes before the tracking lock of a player, so code in the tracking lock, and the end of a
+flight command, never takes the output lock.
 
 Stop invalidates presentation and steering immediately. `VideoSession.Completion`
 observes asynchronous native cleanup; no UI caller joins a worker. The owned media
