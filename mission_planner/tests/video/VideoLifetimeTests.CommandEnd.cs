@@ -34,7 +34,7 @@ internal static partial class VideoLifetimeTests
             {
                 if (call.MethodName == "Write")
                 {
-                    if (Stall) { Entered.Set(); Release.Wait(TimeSpan.FromSeconds(30)); }
+                    if (Stall) { Entered.Set(); Release.Wait(); }  // Dispose of the flight releases it.
                     if (Fault != null) { throw Fault; }
                 }
                 var args = call.Args;
@@ -145,7 +145,8 @@ internal static partial class VideoLifetimeTests
             Link.Stall = true; Update();
             Check(Link.Entered.Wait(5000), "The second velocity did not reach the link: " + Status);
             Update();
-            Check(Active && Follow.PendingSends == 2, "No velocity waits behind the stalled one: " + Follow.PendingSends);
+            Check(Active && Follow.PendingSends == 2, "No velocity waits behind the stalled one: " + Follow.PendingSends +
+                "; " + Sent);
         }
 
         internal void EndStall() { Link.Stall = false; Link.Release.Set(); }
@@ -235,6 +236,22 @@ internal static partial class VideoLifetimeTests
         flight.EndStall();
         flight.ReadAll();
         flight.CheckHold(2, "Exit on a blocked link");
+    });
+
+    // One command runs at a time. A restart while the hold waits puts its velocities behind the hold, not in its place.
+    private static void CommandRestartKeepsTheHold() => ForBoth(flight =>
+    {
+        flight.Fly(true);
+        string refusal = new TargetFollowController(flight.Peer.Config).Start();
+        Check(refusal == "Stop " + flight.Name + " first: one NOMAD flight command runs at a time.",
+            "A second command started during " + flight.Name + ": " + refusal);
+        typeof(EmbeddedVideoPlayer).GetMethod("StopFollowing", Private).Invoke(flight.Player, null);
+        flight.Start(); flight.Update();
+        flight.EndStall();
+        flight.ReadAll();
+        var sent = flight.Wire.ToArray();
+        Check(sent.Length == 4 && sent[2].vx == 0 && sent[3].vx > .5, "A restart of " + flight.Name +
+            " must put the hold before the new velocity: " + flight.Sent);
     });
 
     // Runs action in each open Settings window. Returns how many opened.
