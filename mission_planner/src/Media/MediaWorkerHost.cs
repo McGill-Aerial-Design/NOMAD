@@ -358,7 +358,11 @@ namespace NOMAD.MissionPlanner
                     // loss can leave a damaged file here. Each start checks the hash and replaces such a file.
                     try
                     {
-                        if (File.Exists(path) && !SameHash(path, entry.Value)) { File.Delete(path); }
+                        if (File.Exists(path) && !SameHash(path, entry.Value))
+                        {
+                            // Windows does not delete a read-only file.
+                            File.SetAttributes(path, FileAttributes.Normal); File.Delete(path);
+                        }
                         File.Move(temporary, path);
                     }
                     catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)

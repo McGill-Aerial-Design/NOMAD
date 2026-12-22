@@ -234,6 +234,7 @@ internal static partial class VideoLifetimeTests
                 Check(held.Contains("NOMADMediaWorker.exe.config") && held.Contains("Close any other Mission Planner"),
                     "A held damaged worker file did not give the operator a clear error: " + held);
             }
+            File.SetAttributes(cached, FileAttributes.ReadOnly);
             // A shutdown whose exit wait times out still closes the process handle once the child exits.
             using (var detector = new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
             stalled = CurrentMediaWorker();
