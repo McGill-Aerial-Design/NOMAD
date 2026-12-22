@@ -62,6 +62,12 @@ internal static partial class VideoLifetimeTests
             Task<MediaWorkerDetector> handshake = null;
             try
             {
+                // The first start in a folder writes and scans the 255 MB worker file, and the first call compiles the
+                // JSON code. On a busy PC this takes longer than the 10 s below, also with a free pool. Do it first, so
+                // that the time below shows only a start that waits for the pool.
+                MediaWorkerHost.RequestStart();
+                using (new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
+                MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the pool is occupied");
                 Check(ThreadPool.SetMinThreads(2, minimumIo) && ThreadPool.SetMaxThreads(2, maximumIo),
                     "Could not establish the two-worker heartbeat fixture");
                 first = Task.Run(() => { occupied.Signal(); release.Wait(); });
@@ -77,6 +83,8 @@ internal static partial class VideoLifetimeTests
                 Thread.Sleep(2500);
                 Check(!worker.Process.HasExited && MediaWorkerHost.WorkerEpoch == epoch,
                     "An exhausted parent pool killed the native worker heartbeat");
+                Check(GetField<string>(worker, "_lastPing") != "no ping yet",
+                    "The worker supervision waits for the exhausted parent pool");
                 using (var image = new Bitmap(64, 48))
                 { Check(detector.Detect(image, CancellationToken.None).Count == 0,
                     "Native operations failed while the parent pool remained occupied"); }
@@ -142,15 +150,8 @@ internal static partial class VideoLifetimeTests
                     "$p = Get-Process -Id " + Process.GetCurrentProcess().Id + "; " +
                     "$s = $n::NtSuspendProcess($p.Handle); Start-Sleep -Milliseconds 3000; " +
                     "$r = $n::NtResumeProcess($p.Handle); exit $(if ($s -eq 0 -and $r -eq 0) { 0 } else { 1 })";
-                // A CI runner once returned success from NtSuspendProcess without freezing this process. The
-                // worker checks below need a proven suspension, so the fixture tries once more and reports both.
-                var gaps = new List<double>();
-                for (int attempt = 0; attempt < 2 && (gaps.Count == 0 || gaps[gaps.Count - 1] <= 2.5); attempt++)
-                {
-                    gaps.Add(SuspendParent(suspend));
-                }
-                Check(gaps[gaps.Count - 1] > 2.5,
-                    "The parent was not suspended for 2.5 s: longest gaps " + string.Join(", ", gaps) + " s");
+                double gap = SuspendParent(suspend);
+                Check(gap > 2.5, "The parent was not suspended for 2.5 s: longest gap " + gap + " s");
                 Thread.Sleep(500);
                 Check(!worker.Process.HasExited && !worker.IsFailed && MediaWorkerHost.WorkerEpoch == epoch,
                     "A 3 s parent suspension stopped the media worker: " + MediaWorkerHost.LastFailure);
@@ -176,11 +177,16 @@ internal static partial class VideoLifetimeTests
         {
             var ticker = Task.Factory.StartNew(() =>
             {
-                while (!stop.Wait(20))
+                // Windows gives an interrupted wait its remaining time after the resume. The helper can exit before
+                // that time ends, so the sample after the stop signal also counts: it can hold the suspension.
+                bool stopped;
+                do
                 {
+                    stopped = stop.Wait(20);
                     long now = Stopwatch.GetTimestamp();
                     gap = Math.Max(gap, now - last); last = now;
                 }
+                while (!stopped);
             }, TaskCreationOptions.LongRunning);
             var start = new ProcessStartInfo("powershell.exe",
                 "-NoProfile -NonInteractive -Command \"" + script.Replace("\"", "\\\"") + "\"")
