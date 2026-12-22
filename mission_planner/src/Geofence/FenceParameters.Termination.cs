@@ -26,7 +26,7 @@ namespace NOMAD.MissionPlanner
                 EnsureCurrentRead();
                 if (!await termination.CheckConfigurationAsync().ConfigureAwait(false))
                 { TerminationStatus = "Unavailable: native TERMINATE capability could not be verified."; return; }
-                float limit = await _target.ReadParameterAsync(_descentLimit).ConfigureAwait(false);
+                float limit = await ReadParameterAsync(_descentLimit).ConfigureAwait(false);
                 EnsureCurrentRead();
                 if (!Finite(limit) || limit < 2)
                 { TerminationStatus = "Unavailable: native descent capability is below 2 m/s or invalid."; return; }
@@ -96,10 +96,10 @@ namespace NOMAD.MissionPlanner
             {
                 foreach (var parameter in Parameters.Where(p => p.Name.StartsWith("AFS_", StringComparison.Ordinal)))
                 {
-                    if (await _target.ReadParameterAsync(parameter.Name).ConfigureAwait(false) != parameter.Value) { return false; }
+                    if (await ReadParameterAsync(parameter.Name).ConfigureAwait(false) != parameter.Value) { return false; }
                 }
             }
-            float limit = await _target.ReadParameterAsync(_descentLimit).ConfigureAwait(false);
+            float limit = await ReadParameterAsync(_descentLimit).ConfigureAwait(false);
             return CanApply && _termination.CanConfigure(_target.Generation) && Finite(limit) && limit >= rate;
         }
 

@@ -77,7 +77,7 @@ namespace NOMAD.MissionPlanner
         {
             int verified = 0;
             string pending = "none";
-            bool refreshTermination = false;
+            bool refreshTermination = false, writing = false;
             try
             {
                 if (changes.Count == 0) { return "No aircraft settings changed."; }
@@ -109,9 +109,11 @@ namespace NOMAD.MissionPlanner
                     if (parameter.Name.StartsWith("AFS_", StringComparison.Ordinal) &&
                         !await CheckTerminationChangesAsync(changes, parameter.Name == "AFS_ENABLE").ConfigureAwait(false))
                     { throw new InvalidOperationException("Native termination capability or descent limit changed."); }
+                    writing = true;
                     await WriteVerifiedAsync(parameter.Name, changes[parameter.Name], active,
                         () => !parameter.Name.StartsWith("AFS_", StringComparison.Ordinal) ||
                             _termination.CanConfigure(_target.Generation)).ConfigureAwait(false);
+                    writing = false;
                     parameter.Value = changes[parameter.Name];
                     verified++;
                 }
@@ -121,7 +123,8 @@ namespace NOMAD.MissionPlanner
             {
                 lock (_gate) { _requiresRead = true; }
                 return $"Stopped at {pending}; {verified} setting(s) verified. " + error.Message +
-                    " The current setting may have changed; read again before retrying. No rollback was attempted.";
+                    (writing && !(error is OutputController.ParameterNotSentException) ? $" {pending} may have changed." : "") +
+                    " Read again before retrying. No rollback was attempted.";
             }
             finally
             {

@@ -187,9 +187,13 @@ internal static partial class NativeFenceParametersTests
             }
             peer.Values["WP_SPD_DN"] = 3;
             peer.Heartbeat(false); peer.Pump(30);
-            string applied = peer.Apply(configured);
+            // Mission Planner has a request of its own when the operator applies the settings.
+            peer.Connection.giveComport = true;
+            var busy = new Thread(() => { Thread.Sleep(400); peer.Connection.giveComport = false; });
+            busy.Start();
+            string applied = peer.Apply(configured); busy.Join();
             Check(applied.StartsWith("Verified 4") && peer.Written.SequenceEqual(new[] { "AFS_TERM_ACTION", "AFS_TERM_RATE",
-                "AFS_RC_FAIL_TIME", "AFS_ENABLE" }), "Native controlled action/config are readback-verified before enabling");
+                "AFS_RC_FAIL_TIME", "AFS_ENABLE" }), "Native controlled action/config are readback-verified before enabling: " + applied);
             Check(peer.Written.All(name => name.StartsWith("AFS_")) && peer.OtherCommands == 0,
                 "Setup writes no ordinary landing/rate/RC-channel/GCS parameters and requests no flight mode");
             Check(!(bool)shared.GetType().GetProperty("CanRequest", Hidden).GetValue(shared),
@@ -205,7 +209,7 @@ internal static partial class NativeFenceParametersTests
             peer.IgnoreValue = true;
             int writes = peer.Writes;
             string refused = peer.Apply(new Dictionary<string, float> { ["AFS_TERM_RATE"] = 2.8f, ["AFS_RC_FAIL_TIME"] = 2 });
-            Check(refused.Contains("Stopped at AFS_TERM_RATE") && peer.Writes == writes + 1 && peer.Values["AFS_RC_FAIL_TIME"] == 4.5f,
+            Check(refused.Contains("Stopped at AFS_TERM_RATE") && refused.Contains("AFS_TERM_RATE may have changed") && peer.Writes == writes + 1 && peer.Values["AFS_RC_FAIL_TIME"] == 4.5f,
                 "AFS echo/readback mismatch stops the remaining writes: " + refused + "; writes=" + (peer.Writes - writes));
         }
         using (var peer = new Peer(true))
