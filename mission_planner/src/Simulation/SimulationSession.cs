@@ -208,12 +208,17 @@ namespace NOMAD.MissionPlanner
                 if (!canceled)
                 {
                     run.Failure = error.Message;
-                    try { File.WriteAllText(Path.Combine(run.Directory, "startup-error.log"), error.ToString()); }
-                    catch (Exception logError) when (logError is IOException || logError is UnauthorizedAccessException) { }
                     Update(run, "Failed", error.Message + " Open the session logs for details.");
                 }
                 run.Started.TrySetResult(true);
-                await StopAsync(run).ConfigureAwait(false);
+                // The stop starts first: the text of an error reads symbols from the disk.
+                var stopped = StopAsync(run);
+                if (!canceled)
+                {
+                    try { File.WriteAllText(Path.Combine(run.Directory, "startup-error.log"), error.ToString()); }
+                    catch (Exception logError) when (logError is IOException || logError is UnauthorizedAccessException) { }
+                }
+                await stopped.ConfigureAwait(false);
                 if (!canceled) { throw; }
             }
         }

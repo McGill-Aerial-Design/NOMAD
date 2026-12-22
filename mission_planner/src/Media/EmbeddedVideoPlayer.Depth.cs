@@ -136,7 +136,7 @@ namespace NOMAD.MissionPlanner
             try { _flightFollow.Update(verified, ageSeconds, _input, image, contact, camera, depthRange); }
             catch (Exception error)
             {
-                // The hold goes first: the text of a fault reads symbols from the disk.
+                // The hold goes first: nothing of the report of a fault may delay it.
                 try
                 {
                     _flightFollow.Stop("Fly follow stopped: fault in the follow update (" + error.GetType().Name +

@@ -34,24 +34,30 @@ internal static partial class VideoLifetimeTests
         int.TryParse(Environment.GetEnvironmentVariable("NOMAD_LATENCY_FPS"), out int fps) && fps > 0 ? fps : 30;
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    // Holds NOMAD's log file until it is disposed or for 3 s, as a blocked disk does.
+    // Holds NOMAD's log file until it is disposed, as a blocked disk does. The limit only ends a test that hangs: it is
+    // longer than all waits inside one block, and Holds() fails when it passed.
     private sealed class BlockedLog : IDisposable
     {
         private readonly ManualResetEventSlim _held = new ManualResetEventSlim(), _release = new ManualResetEventSlim();
         private readonly Thread _holder;
+        private volatile bool _early;
 
         internal BlockedLog()
         {
             object file = typeof(Log).GetField("_fileLock", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
-            _holder = new Thread(() => { lock (file) { _held.Set(); _release.Wait(3000); } }) { IsBackground = true };
+            _holder = new Thread(() => { lock (file) { _held.Set(); _early = !_release.Wait(30000); } })
+            { IsBackground = true };
             _holder.Start(); _held.Wait();
             Log.Info("The test blocks the log file"); // The writer waits with this line, so the later ones stay queued.
         }
+
+        internal void Holds() => Check(!_early, "The test released the log file too early, so this case proves nothing");
 
         // The text of an error reads symbols from the disk, 0.5 s on a slow one. The UI thread sends the obstacles after a
         // fault, so the thread of the log must make the text.
         internal void ErrorWithoutText(string way)
         {
+            Holds();
             var queue = (Queue<(DateTime Time, string Message, Exception Error)>)typeof(Log)
                 .GetField("_waiting", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
             lock (queue)
