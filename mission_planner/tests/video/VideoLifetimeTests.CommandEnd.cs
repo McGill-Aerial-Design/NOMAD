@@ -23,7 +23,9 @@ internal static partial class VideoLifetimeTests
         private readonly ICommsSerial _link;
         internal readonly ManualResetEventSlim Entered = new ManualResetEventSlim(), Release = new ManualResetEventSlim();
         internal volatile bool Stall;
-        internal volatile Exception Fault, StateFault;
+        internal volatile Exception Fault;
+        // IsOpen throws on this thread only: the peer reads the same link on its own thread.
+        internal volatile Thread StateFault;
 
         internal FaultLink(ICommsSerial link) : base(typeof(ICommsSerial)) { _link = link; }
 
@@ -37,7 +39,8 @@ internal static partial class VideoLifetimeTests
                     if (Stall) { Entered.Set(); Release.Wait(); }  // Dispose of the flight releases it.
                     if (Fault != null) { throw Fault; }
                 }
-                if (call.MethodName == "get_IsOpen" && StateFault != null) { throw StateFault; }
+                if (call.MethodName == "get_IsOpen" && StateFault == Thread.CurrentThread)
+                { throw new ObjectDisposedException("Injected link state fault"); }
                 var args = call.Args;
                 object result = call.MethodBase.Invoke(_link, args);
                 return new ReturnMessage(result, args, args.Length, call.LogicalCallContext, call);
@@ -131,23 +134,12 @@ internal static partial class VideoLifetimeTests
             return _goTo.Start(goal.Latitude, goal.Longitude, FollowCamera(_epoch, Stopwatch.GetTimestamp()), false, true, .1);
         }
 
-        // A new position, and at least one send period (0.1 s) since the last update.
+        // A new position, and at least one send period (0.1 s) since the last update. The peer sees only the selected
+        // aircraft: after another selection, the update ends the command and needs no position.
         private void Position()
         {
-            object Last() => Peer.Connection.MAVlist[201, 42].getPacketLast(
-                (uint)MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT);
-            var before = Last();
-            Peer.MotionPosition(45, 0, 150, 100); Peer.Pump(120);
-            Peer.Until(() => Last() != before, "a new position");
-        }
-
-        // A slow test computer must not make the last heartbeat too old for a hold.
-        internal void NewHeartbeat()
-        {
-            object Last() => Peer.Connection.MAVlist[201, 42].getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT);
-            var before = Last();
-            Peer.Heartbeat(4);
-            Peer.Until(() => Last() != before, "a new heartbeat");
+            Peer.Pump(100);
+            if (Peer.Connection.sysidcurrent == 201) { Peer.Position(45, 0, 150, 100); }
         }
 
         // One update: it commands a velocity north. It does not wait for the link.
@@ -260,7 +252,8 @@ internal static partial class VideoLifetimeTests
             "Exit must wait 500 ms for a blocked link, and it took " + clock.ElapsedMilliseconds + " ms");
         Check(!flight.Active && flight.Status.EndsWith("; sending a zero-velocity setpoint.", StringComparison.Ordinal),
             "The hold waits in a blocked link, but the status is: " + flight.Status);
-        flight.NewHeartbeat();
+        // A slow exit must not make the last heartbeat too old for the hold.
+        flight.Peer.Refresh();
         flight.EndStall();
         flight.ReadAll();
         flight.CheckHold(2, "Exit on a blocked link");
@@ -307,7 +300,7 @@ internal static partial class VideoLifetimeTests
         flight.CheckHold(1, "A stop when no thread can start");
         SetField(sender, "_start", start);
         flight.Start();
-        flight.Link.StateFault = new ObjectDisposedException("Injected link state fault");
+        flight.Link.StateFault = Thread.CurrentThread;
         FlightCommand.Close(flight.Peer.Config, 500);
         flight.Link.StateFault = null;
         Check(!flight.Active && flight.Status.EndsWith(" stopped: NOMAD closed; no hold sent: a fault before the write " +
@@ -417,21 +410,8 @@ internal static partial class VideoLifetimeTests
     private static void CommandEndsAtSettingsSave() => ForBoth(flight =>
     {
         long before = OutputController.Generation;
-        // Mission Planner reads the link on its own thread: the heartbeat stays fresh while Save holds the UI thread.
-        using (var saved = new ManualResetEventSlim())
-        {
-            Task reader = null;
-            int opened = OpenSettings(flight, form =>
-            {
-                flight.Fly(true);
-                reader = Task.Factory.StartNew(() => { while (!saved.IsSet) { flight.Peer.Pump(20, false); } },
-                    TaskCreationOptions.LongRunning);
-                form.DialogResult = DialogResult.OK;
-            });
-            saved.Set();
-            Check(opened == 1, "Settings opened " + opened + " times");
-            WaitUi(reader, "the link reader");
-        }
+        int opened = OpenSettings(flight, form => { flight.Fly(true); form.DialogResult = DialogResult.OK; });
+        Check(opened == 1, "Settings opened " + opened + " times");
         Check(!flight.Active && flight.Status.Contains(" stopped: Settings saved;"), "Save did not end " + flight.Name +
             ": " + flight.Status);
         Check(OutputController.Generation > before && !ReferenceEquals(GetField<NOMADConfig>(flight.Plugin, "_config"),
@@ -490,7 +470,7 @@ internal static partial class VideoLifetimeTests
                 ForBoth(flight =>
                 {
                     flight.Fly(false);
-                    flight.Peer.Heartbeat(mode, armed); flight.Peer.Pump(100);
+                    flight.Peer.Heartbeat(mode, armed); flight.Peer.Refresh();
                     if (end == "exit") { flight.ExitPlugin(); }
                     else
                     {

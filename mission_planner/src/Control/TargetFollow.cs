@@ -582,9 +582,7 @@ namespace NOMAD.MissionPlanner
                 }
                 catch (Exception error)
                 {
-                    // Not on this thread: a slow disk must not delay a hold that waits.
-                    string failure = "Fly follow send failed: " + error.GetType().Name;
-                    System.Threading.Tasks.Task.Run(() => Log.Error(failure));
+                    Log.Error("Fly follow send failed: " + error.GetType().Name);
                     if (!setpoint) { next = batch.Length; }
                 }
             }

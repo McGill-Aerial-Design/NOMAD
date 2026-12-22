@@ -2,7 +2,6 @@
 using System;
 using System.Globalization;
 using System.Threading;
-using System.Threading.Tasks;
 
 namespace NOMAD.MissionPlanner
 {
@@ -144,9 +143,7 @@ namespace NOMAD.MissionPlanner
             lock (Gate) { _outcome = outcome; if (_current == this) { _current = null; } }
             _finished.Set();
             _output.Release();
-            string text = EndText;
-            // Not on this thread: a slow disk must not delay the exit or the next setpoint.
-            Task.Run(() => Log.Info(text));
+            Log.Info(EndText);
             _onFinished?.Invoke();
         }
 
