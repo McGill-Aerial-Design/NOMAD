@@ -40,7 +40,7 @@ unless shown otherwise.
 | Video | `Media/VideoSession` owns bounded analysis/display lanes; `MediaWorkerHost` owns the child; `SharedVideoCapture` shares each source; views own presentation |
 | Vision | `Vision/IVideoDetector`, `IVisualTracker`, `VisualTrackerFactory`: model and tracker boundaries |
 | Links | `Connectivity/MAVLinkConnectionManager` projects the router in `infra/transport/ground_router/` through `IRouterStatusProvider` |
-| Views | `Views/`, `Panels/`, `UI/WpfUi`, `WpfTheme`, `NOMADTheme`, `NOMADViewBase`, `UiAsync`; `IUpdatableView` is declared in `Plugin/NOMADMainScreen.cs` |
+| Views | `Views/`, `Panels/`, `UI/WpfUi`, `WpfTheme`, `NOMADTheme`, `NOMADViewBase`, `UiAsync`, `Guard`; `IUpdatableView` is declared in `Plugin/NOMADMainScreen.cs` |
 | Simulation | `Simulation/` owns the optional page/session; `scripts/simulation/` supplies development launchers |
 
 Read the owning symbol, callers and closest tests before changing behavior.
@@ -161,7 +161,18 @@ own menu, HUD and fence map remain native host controls. This UI targets Windows
 
 Views refreshed by the main screen implement
 `IUpdatableView`. Use `UiAsync` to observe event-handler errors and marshal synchronous
-updates to an existing UI handle. Unsubscribe events and dispose timers, frames,
+updates to an existing UI handle. `UiAsync` and the `WpfUi.Action` buttons use `Guard`. For a failure, `Guard` runs
+the report that the caller gives and then writes the full error to the log. A cause is the exception type, its `HResult`,
+its text without digits, and the place in the deepest NOMAD method of the stack. All come from the base exception. If that
+has no NOMAD method, the nearest wrapper that has one gives the place.
+The log and the notifications show a new cause at once. The log shows the same cause again after 30 s, with a count.
+Use `Guard.NotifyClick` for a click: the same cause shows again after 1 s. Use `Guard.Notify` for a timer or an update: the
+same cause shows again after 30 s. If a failure stops, the log and the notifications do not show the number of its last
+hidden repeats. One failed action has one toast and one row, with the newest text. The notification list
+shows alerts before failed actions. The cooldown of the flight alerts is separate.
+A cancellation that arrives at `Guard` is a failure, because a timeout can arrive as a cancellation. If the owner cancels
+its own work, the owner catches the cancellation with a `when` on its own token.
+Unsubscribe events and dispose timers, frames,
 capture leases and cancellation sources with their owner. Fence cached callbacks
 by the plugin session; hiding a view does not retire a shared owner.
 

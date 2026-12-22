@@ -87,7 +87,7 @@ namespace NOMAD.MissionPlanner
             }
             catch (Exception ex)
             {
-                Log.Debug($"Toast show failed — {ex.Message}");
+                Log.Error("Toast show failed", ex);
             }
         }
 
@@ -95,10 +95,16 @@ namespace NOMAD.MissionPlanner
         {
             if (_mainForm == null || _mainForm.IsDisposed) return;
 
-            // Cap how many stack up; drop the oldest first.
+            // One failed work has one toast: a new report replaces the old one.
+            if (n.FailedWork != null) { _open.Find(t => t.FailedWork == n.FailedWork)?.Close(); }
+
+            // Cap how many stack up; drop the oldest failure first. A failed click never closes a flight alert: when all
+            // toasts are flight alerts, it adds one toast.
             while (_open.Count >= MAX_VISIBLE)
             {
-                _open[0].Close();
+                var oldest = _open.Find(t => t.FailedWork != null) ?? (n.FailedWork == null ? _open[0] : null);
+                if (oldest == null) { break; }
+                oldest.Close();
             }
 
             var toast = new ToastForm(n);
@@ -135,6 +141,7 @@ namespace NOMAD.MissionPlanner
         private sealed class ToastForm : Form
         {
             private readonly Timer _dismissTimer;
+            internal readonly string FailedWork;
 
             protected override bool ShowWithoutActivation => true;
 
@@ -153,6 +160,7 @@ namespace NOMAD.MissionPlanner
             public ToastForm(Notification n)
             {
                 bool critical = n.Severity == NotificationSeverity.Critical;
+                FailedWork = n.FailedWork;
 
                 FormBorderStyle = FormBorderStyle.None;
                 StartPosition = FormStartPosition.Manual;
