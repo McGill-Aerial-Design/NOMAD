@@ -110,6 +110,7 @@ namespace NOMAD.MissionPlanner
             catch (Exception error) when (MediaWorkerFolders.IsFileError(error))
             {
                 // Another Mission Planner can remove this folder just before the hold. Then extract the files again.
+                Log.Warn("Media worker files are not ready, NOMAD tries again: " + error.Message);
                 Thread.Sleep(200);
                 bundle = ExtractBundle();
             }
@@ -142,7 +143,7 @@ namespace NOMAD.MissionPlanner
                 // Native calls must not occupy the pool needed to keep their worker alive.
                 Task.Factory.StartNew(worker.Supervise, CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
-                Task.Factory.StartNew(() => MediaWorkerFolders.RemoveOldVersions(bundle), CancellationToken.None,
+                Task.Factory.StartNew(() => RemoveOldFolders(worker, bundle, data), CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 return worker;
             }
@@ -165,6 +166,16 @@ namespace NOMAD.MissionPlanner
                 }
                 throw;
             }
+        }
+
+        // The worker owns the names of the vision folders that this version uses.
+        private static void RemoveOldFolders(Worker worker, string bundle, string data)
+        {
+            MediaWorkerFolders.RemoveOldVersions(bundle);
+            MediaMessage reply;
+            try { reply = worker.Control.Call(new MediaMessage { Operation = "vision-folders" }, CancellationToken.None); }
+            catch (IOException error) { Log.Warn("Old vision folders were not checked: " + error.Message); return; }
+            MediaWorkerFolders.RemoveOldVision(Path.Combine(data, "vision"), reply.Text.Split('|'));
         }
 
         private static string Quote(string value)

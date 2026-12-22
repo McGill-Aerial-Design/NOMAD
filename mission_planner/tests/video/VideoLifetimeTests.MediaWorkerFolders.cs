@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NOMAD.MissionPlanner;
@@ -42,7 +43,7 @@ internal static partial class VideoLifetimeTests
             hold = MediaWorkerFolders.Hold(held);
             ChangeAccess(locked, access => access.AddAccessRule(deny));
 
-            MediaWorkerFolders.RemoveOldVersions(current);
+            string[] log = LogLines(() => MediaWorkerFolders.RemoveOldVersions(current));
 
             foreach (string gone in new[] { old, empty, stopped })
             { Check(!Directory.Exists(gone), "An old worker folder stayed: " + gone); }
@@ -52,6 +53,12 @@ internal static partial class VideoLifetimeTests
                     "The cleanup removed files from " + kept);
             }
             Check(Directory.Exists(junction), "The cleanup removed a junction");
+            foreach (string used in new[] { running, held })
+            { Check(LogOf(log, used).EndsWith(": stays: in use"), "No reason for a used folder: " + LogOf(log, used)); }
+            foreach (string kept in new[] { denied, otherFile, otherFolder })
+            { Check(LogOf(log, kept).Contains(": stays: "), "No reason for a kept folder: " + LogOf(log, kept)); }
+            Check(LogOf(log, old).EndsWith(": removed") && log.Length == 8, "The cleanup must log one line for each old " +
+                "folder: " + string.Join(" | ", log));
             Check(!process.HasExited, "The process in the used folder stopped");
             Check(File.Exists(Path.Combine(otherFile, "operator notes.txt")), "The cleanup removed an operator file");
         }
@@ -64,6 +71,40 @@ internal static partial class VideoLifetimeTests
             if (Directory.Exists(junction)) { Directory.Delete(junction); }
             DeleteFixtureDirectory(root);
         }
+    }
+
+    private static void OldVisionFolders()
+    {
+        string root = NewWorkerRoot("vision"), vision = Path.Combine(root, "vision");
+        const string currentName = "onnxruntime-1.24.4-dml-35d9ffb1351e";
+        string current = VisionFolder(vision, currentName);
+        string used = VisionFolder(vision, "onnxruntime-1.24.4-dml-e7eedec6a6f2");
+        string old = VisionFolder(vision, "onnxruntime-1.31.0-0c42dc4e278f");
+        string foreign = VisionFolder(vision, "my-models"), otherFile = VisionFolder(vision, "vittrack-000000000000");
+        File.WriteAllText(Path.Combine(otherFile, "my_model.onnx"), "keep");
+        string part = Path.Combine(current, "NOMAD.VisionCrt", "msvcp140.dll." + Guid.NewGuid().ToString("N") + ".tmp");
+        string fresh = Path.Combine(current, Guid.NewGuid().ToString("N") + ".tmp");
+        File.WriteAllText(part, "part"); File.WriteAllText(fresh, "part");
+        File.SetLastWriteTimeUtc(part, DateTime.UtcNow.AddHours(-1));
+        try
+        {
+            string[] log;
+            using (File.OpenRead(Path.Combine(used, "NOMAD.VisionCrt", "msvcp140.dll")))
+            { log = LogLines(() => MediaWorkerFolders.RemoveOldVision(vision, new[] { currentName })); }
+            Check(!Directory.Exists(old), "An old vision folder stayed");
+            foreach (string kept in new[] { current, used, foreign, otherFile })
+            {
+                Check(File.Exists(Path.Combine(kept, "onnxruntime.dll")) &&
+                    File.Exists(Path.Combine(kept, "NOMAD.VisionCrt", "msvcp140.dll")),
+                    "The cleanup removed files from " + kept);
+            }
+            Check(!File.Exists(part), "The part of a killed extraction stayed on the disk");
+            Check(File.Exists(fresh), "The part of a running extraction was removed");
+            Check(log.Length == 4 && LogOf(log, used).EndsWith(": stays: in use") && LogOf(log, old).EndsWith(": removed") &&
+                LogOf(log, current).Contains("removed 1 part") && LogOf(log, otherFile).Contains("not from NOMAD"),
+                "The cleanup log is wrong: " + string.Join(" | ", log));
+        }
+        finally { DeleteFixtureDirectory(root); }
     }
 
     // Two cleanups run at the same time while a third program extracts an old version again and again.
@@ -118,6 +159,7 @@ internal static partial class VideoLifetimeTests
     {
         string root = NewWorkerRoot("start"), media = Path.Combine(root, "media");
         string old = WorkerFolder(media, HashName('a')), other = HashName('b');
+        string oldVision = VisionFolder(Path.Combine(root, "vision"), "onnxruntime-1.31.0-0c42dc4e278f");
         MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = root;
         try
         {
@@ -127,6 +169,10 @@ internal static partial class VideoLifetimeTests
                 var clock = Stopwatch.StartNew();
                 while (Directory.Exists(old) && clock.ElapsedMilliseconds < 10000) { Thread.Sleep(20); }
                 Check(!Directory.Exists(old), "The worker start did not remove the old folder");
+                while (Directory.Exists(oldVision) && clock.ElapsedMilliseconds < 10000) { Thread.Sleep(20); }
+                Check(!Directory.Exists(oldVision), "The worker start did not remove the old vision folder");
+                Check(WorkerVisionFolders().Length == 7 && WorkerVisionFolders().All(name =>
+                    Regex.IsMatch(name, MediaWorkerFolders.VisionFolderName)), "The cleanup does not know a vision folder name");
                 string current = Directory.GetDirectories(media).Single();
                 MediaWorkerFolders.RemoveOldVersions(Path.Combine(media, other));
                 Check(MediaWorkerFolders.BundleFiles.All(name => File.Exists(Path.Combine(current, name))),
@@ -150,6 +196,69 @@ internal static partial class VideoLifetimeTests
             MediaWorkerHost.RequestStart();
             DeleteFixtureDirectory(root);
         }
+    }
+
+    // The real detector load in the worker, with a damaged model in its cache.
+    private static void DamagedVisionFile()
+    {
+        string root = NewWorkerRoot("damaged"), message = null;
+        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = root;
+        try
+        {
+            MediaWorkerHost.RequestStart();
+            using (new MediaWorkerDetector("fixture:ok", CancellationToken.None))
+            {
+                string runtime = WorkerVisionFolders().Single(name => name.StartsWith("onnxruntime-"));
+                string model = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "vision", runtime)).FullName,
+                    "yolox_nano.onnx");
+                File.WriteAllText(model, "damaged");
+                using (new FileStream(model, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    try { new MediaWorkerDetector("", CancellationToken.None).Dispose(); }
+                    catch (InvalidOperationException error) { message = error.Message; }
+                }
+                Check(message != null && message.Contains("yolox_nano.onnx could not be written (Windows error 32)"),
+                    "The operator text does not name the damaged file in use: " + message);
+                new MediaWorkerDetector("", CancellationToken.None).Dispose();
+                Check(VisionModelProfile.Hash(File.ReadAllBytes(model)) == VisionModelProfile.BuiltinHash,
+                    "The worker did not replace the damaged model");
+            }
+        }
+        finally
+        {
+            try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "damaged file fixture cleanup"); }
+            finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(root);
+        }
+    }
+
+    private static string[] WorkerVisionFolders() => CurrentMediaWorker().Control.Call(
+        new MediaMessage { Operation = "vision-folders" }, CancellationToken.None).Text.Split('|');
+
+    // The plugin log also goes to the console.
+    private static string[] LogLines(Action action)
+    {
+        var console = Console.Out;
+        using (var text = new StringWriter())
+        {
+            Console.SetOut(text);
+            try { action(); } finally { Console.SetOut(console); }
+            return text.ToString().Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(line => line.Contains("Old files in ")).ToArray();
+        }
+    }
+
+    private static string LogOf(string[] log, string folder) =>
+        log.SingleOrDefault(line => line.Contains("\\" + Path.GetFileName(folder) + ":")) ?? "no line";
+
+    private static string VisionFolder(string parent, string name)
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(parent, name)).FullName;
+        string runtime = Directory.CreateDirectory(Path.Combine(folder, "NOMAD.VisionCrt")).FullName;
+        File.WriteAllText(Path.Combine(folder, "onnxruntime.dll"), "library");
+        File.WriteAllText(Path.Combine(runtime, "msvcp140.dll"), "library");
+        return folder;
     }
 
     private static string NewWorkerRoot(string name) => Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),
