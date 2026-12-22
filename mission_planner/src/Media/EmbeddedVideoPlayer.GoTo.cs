@@ -97,7 +97,7 @@ namespace NOMAD.MissionPlanner
             _goTo.Update(camera, age, aircraftMinusCamera, _input);
         }
 
-        internal static string GoToBadge(string status) => status.Replace("; zero-velocity setpoint sent", "");
+        internal static string GoToBadge(string status) => status.Replace(FlightCommand.HoldWritten, "");
 
         // The goal as a label on its ground point in the frame on screen, or at the top when it is out of view.
         private void PaintGoToGoal(VideoSurface surface, Media.DrawingContext graphics)

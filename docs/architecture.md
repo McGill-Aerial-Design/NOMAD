@@ -33,6 +33,7 @@ unless shown otherwise.
 | Plugin lifecycle | `Plugin/NOMADPlugin.cs` and partials: Init, Loaded, Loop, Exit, menus and shared owners |
 | Aircraft configuration | `Config/NOMADProfiles.cs`, `NOMADConfig`, `NOMADStorage`: validated drafts, selected profile, atomic persistence and host data paths |
 | Native dispatch | `Control/OutputController.cs` and `.Payload.cs`: connection identity, generations, write eligibility and native host helpers |
+| Flight commands | `Control/FlightCommand.cs`: the one active fly follow or fly to here, its setpoints and its stop hold; `TargetFollow` and `PlannedGoToController` compute the velocities |
 | Custom controls | `GimbalController`, `PayloadController`, `TerminationController`; `Input/` owns HID sampling and bindings |
 | Controls | `Control/ControlMapping*`: team mapping, comparison, confirmed correction and readback; `TransmitterTest` and `Input/GroundInputTest`: preflight test |
 | Fence setup | `Geofence/`: polygon validation, native editor drafts and `FenceParameters` read/write/readback |
@@ -202,6 +203,8 @@ frame results remain matched to their source frame.
 Each source has one native receiver across its camera, UDP or RTSP viewers.
 Native custom output helpers execute off UI, outside the short controller state lock,
 with one shared reservation held until actual native completion.
+Lock order: the output lock comes before the tracking lock of a player, so code in the tracking lock, and the end of a
+flight command, never takes the output lock.
 
 Stop invalidates presentation and steering immediately. `VideoSession.Completion`
 observes asynchronous native cleanup; no UI caller joins a worker. The owned media

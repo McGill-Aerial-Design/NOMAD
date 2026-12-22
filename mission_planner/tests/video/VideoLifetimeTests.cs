@@ -150,6 +150,26 @@ internal static partial class VideoLifetimeTests
             Run("fly to here start, yaw first, motion, pole, arrival and one command at a time", PlannedGoToFlight);
             Run("fly to here stop, pilot mode change, fault and missing map frame", PlannedGoToEnds);
             Run("a video view fault sends each hold before it logs, also after a failed stop", ViewFaultHolds);
+            Run("command end: plugin exit writes one hold before the link closes", () => CommandEndsAtExit(false));
+            Run("command end: plugin exit drops a queued velocity and writes one hold", () => CommandEndsAtExit(true));
+            Run("command end: the exit keeps the link open after the hold", () => CommandEndKeepsTheLinkOpen(false));
+            Run("command end: an exit right after a stop keeps the link open", () => CommandEndKeepsTheLinkOpen(true));
+            Run("command end: a blocked link does not block the exit, and the status waits", CommandEndOnBlockedLink);
+            Run("command end: a restart does not replace the hold", CommandRestartKeepsTheHold);
+            Run("command end: a failed thread start refuses the command and loses no hold", CommandWithoutThreadStart);
+            Run("command end: a full thread pool does not delay the hold", CommandEndWithFullThreadPool);
+            Run("command end: Settings Save writes one hold", CommandEndsAtSettingsSave);
+            Run("command end: another aircraft on the link; the hold goes to the old one", CommandEndsAtAircraftChange);
+            Run("command end: another link; the hold goes to the old aircraft", CommandEndsAtLinkChange);
+            Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);
+            Run("command end: a disconnect or a failed write says that no hold went out", CommandEndWithoutHold);
+            Run("command end: the hold is checked again when it is written", CommandEndChecksAtTheWrite);
+            Run("command end: another window sends no obstacle points during fly follow",
+                () => CommandWithholdsPointsOfAnotherPlayer(true));
+            Run("command end: another window sends no obstacle points during fly to here",
+                () => CommandWithholdsPointsOfAnotherPlayer(false));
+            Run("command end: exit with no command sends nothing", ExitWithoutCommandSendsNothing);
+            Run("command end: Settings opens only after the stop", SettingsWaitForTheCommandEnd);
             Run("fly to here preflight: shared items, go-to items, avoidance division", PlannedGoToPreflight);
             Run("fly to here in a live player: map menu host, refusal, button and badge", PlannedGoToInPlayer);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
@@ -164,6 +184,8 @@ internal static partial class VideoLifetimeTests
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);
             Run("delayed tracking stays centered through aircraft yaw and reversal", DelayedTrackingResponse);
+            Run("lock order: a lost target during a gimbal request ends fly follow", LostTargetDuringGimbalRequest);
+            Run("lock order: the end of a flight command does not wait for the output lock", CommandEndNeedsNoOutputLock);
             Run("busy native requests retain elapsed visual steering time", TrackingBusyVisualTime);
             Run("fresh 30 Hz tracking samples reach bounded native requests", TrackingRequestCadence);
             Run("Object orbit bounds sustained centering and delayed transients", ObjectOrbitResponse);

@@ -33,7 +33,7 @@ namespace NOMAD.MissionPlanner
 
         private void InitializeDepth()
         {
-            _flightFollow = new TargetFollowController(_aircraft) { Map = _map };
+            _flightFollow = new TargetFollowController(_aircraft) { Map = _map, CommandFinished = QueueCommandEnd };
             InitializePreflight();
             InitializeGoTo();
             _ = FlightReady; // starts the load
@@ -63,6 +63,11 @@ namespace NOMAD.MissionPlanner
             _flightFollow.Stop("Fly follow stopped: " + reason);
             lock (_visionGate) { RecordTrackingEvent("fly-follow-stopped"); }
         }
+
+        // Any thread: the hold at the end of a command was written, or is known not to go out. The status bar shows it
+        // also when the frame timer stopped.
+        private void QueueCommandEnd() => Dispatcher.BeginInvoke(new Action(() =>
+        { if (!IsDisposed) { Guarded(UpdateVisionStatus); } }));
 
         private void EnableDepth(bool enabled)
         {
@@ -250,16 +255,10 @@ namespace NOMAD.MissionPlanner
         private void SendObstacles(VideoMotionSnapshot motion, double seconds, long now)
         {
             _lastSent = Remembered(motion?.Aircraft, motion?.Body, seconds) ?? new List<float[]>();
-            _flightFollow.SendObstacles(OutputController.CaptureTarget(_aircraft), _lastSent, motion?.Body,
-                () => PlannerCommands);
+            _flightFollow.SendObstacles(OutputController.CaptureTarget(_aircraft), _lastSent, motion?.Body);
             _lastObstacleSendTicks = now;
         }
 
-        // The one owner of the rule: true while NOMAD's planner commands the aircraft (fly follow or fly to here, holds
-        // included). Then the planner and its stop rule are the only avoidance on NOMAD's setpoints and no
-        // OBSTACLE_DISTANCE_3D goes out: ArduCopter 4.7.3 SITL with both on blocked or hit trunks (docs/video.md). The
-        // sender thread reads it too, so a batch in progress stops at the start.
-        private bool PlannerCommands => _flightFollow?.Active == true || _goTo?.Active == true;
         private bool _plannerCommanded;
 
         // Confirmed obstacles go to ArduPilot every 0.2 s, at any depth rate, so proximity stays healthy and the link
@@ -267,11 +266,12 @@ namespace NOMAD.MissionPlanner
         // at once, or NearerSendSeconds after the last such send. Only while the depth lane works; when it stops,
         // ArduPilot sees the data stop too. The pose is the depth frame's when one was just applied and is current
         // (under 0.5 s), else the frame on screen: a CPU depth frame is older, and the points must be around the
-        // aircraft as it is now. None while NOMAD's planner commands; when it stops, the remembered points go at once.
+        // aircraft as it is now. None while NOMAD's planner commands, also from another video window; when it stops, the
+        // remembered points go at once.
         private void SendObstaclesWhenDue(VideoDepthSample applied, bool nearer)
         {
             long ticks = Stopwatch.GetTimestamp();
-            bool commands = PlannerCommands, released = _plannerCommanded && !commands;
+            bool commands = FlightCommand.Commanding, released = _plannerCommanded && !commands;
             _plannerCommanded = commands;
             if (commands) { _nearerWaits = false; return; }
             _nearerWaits |= nearer;
@@ -367,7 +367,7 @@ namespace NOMAD.MissionPlanner
             {
                 // Read-only: NOMAD never writes these parameters.
                 string avoidance = TargetFollowController.AvoidanceAdvice(OutputController.CaptureTarget(_aircraft));
-                depth += "\n" + (PlannerCommands ? PlannerAvoids + ": ArduPilot gets no points now." :
+                depth += "\n" + (FlightCommand.Commanding ? PlannerAvoids + ": ArduPilot gets no points now." :
                     avoidance != null ? avoidance + " See the Fly follow preflight (the mark beside Fly follow)." :
                     "ArduPilot avoidance uses these points in Loiter and on Guided commands that NOMAD does not send. " +
                     "Guided \"Fly to here\" of Mission Planner also needs OA_TYPE = 1 and GUID_OPTIONS bit 6 (64).");

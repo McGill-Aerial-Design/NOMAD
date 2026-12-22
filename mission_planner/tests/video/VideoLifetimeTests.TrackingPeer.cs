@@ -93,6 +93,9 @@ internal static partial class VideoLifetimeTests
                     "</values></param></parameters></vehicles></paramfile>");
             }
             _previousConnection = OutputController.CurrentConnection;
+            // A new aircraft got no obstacle points of an earlier case, so a command has no quiet start.
+            typeof(TargetFollowController).GetField("_obstacleWrittenTicks", System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic).SetValue(null, 0L);
             _listener.Start();
             _serial.client = new TcpClient("127.0.0.1", ((IPEndPoint)_listener.LocalEndpoint).Port);
             _server = _listener.AcceptTcpClient();

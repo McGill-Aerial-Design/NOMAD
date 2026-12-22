@@ -49,7 +49,8 @@ namespace NOMAD.MissionPlanner
             typeof(EmbeddedVideoPlayer), typeof(TargetFollowController), typeof(TargetFollowLaw),
             typeof(TargetVelocityEstimate), typeof(PlannedGoToController), typeof(PlannedGoToLaw), typeof(PathPlanner),
             typeof(VelocityResponse), typeof(AircraftMotion), typeof(FollowRoute), typeof(FollowPreflight),
-            typeof(LatestSender), typeof(OutputController), typeof(ObstacleMemory), typeof(GroundProjection),
+            typeof(FlightCommand), typeof(LatestSender), typeof(OutputController), typeof(ObstacleMemory),
+            typeof(GroundProjection),
         };
 
         // Compiles the methods of a type and of its nested types, without a call.
