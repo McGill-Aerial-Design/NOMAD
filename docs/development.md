@@ -56,6 +56,7 @@ assemblies; UI checks run in isolated STA fixtures and router checks use loopbac
 | Build/tooling | `test-plugin-build-only`, `build-plugin-only`, `lint-plugin` |
 | Core boundary (sources without host or UI types) | `test-plugin-core` |
 | Profiles/configuration/storage | `test-plugin-config-validation` (includes aircraft profiles, storage, setup editors and health observations); `test-aircraft-profiles` for a focused run |
+| Team repositories and flight logs | `test-plugin-team` (local Git repositories, no network) |
 | Gimbal/payload/HID | `test-plugin-gimbal`, `test-plugin-payload`, `test-plugin-gimbal-ui` |
 | UI and routing | `test-plugin-ui`, `test-plugin-router-ui`, `test-ground-router-logic` |
 | Fence/editor | `test-plugin-geometry`, `test-plugin-fence` |

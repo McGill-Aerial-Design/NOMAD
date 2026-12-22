@@ -185,7 +185,7 @@ internal static class UiStates
         Set(controller, "_mav", mav);
         // Two minutes ahead: the heartbeat stays fresh while the images are taken.
         Set(controller, "_heartbeat", Stopwatch.GetTimestamp() + 120 * Stopwatch.Frequency);
-        Set(controller, "_supported", true); Set(controller, "_selectable", true);
+        Set(controller, "_supported", true); Set(controller, "_selectable", true); Set(controller, "_installed", true);
         Set(controller, "_armed", armed);
         Set(controller, "_mode", (uint?)44); Set(controller, "_observedMode", (uint?)observed);
         return controller;

@@ -129,6 +129,7 @@ namespace NOMAD.MissionPlanner
                 // built in NOMADPlugin.Startup.cs.
                 AddFlightDataMenuItems();
                 AddMainMenuItems();
+                ApplyFlightLogSettings();
 
                 // Keep startup non-blocking; show popup only in DebugMode
                 if (_config.DebugMode)
@@ -203,6 +204,8 @@ namespace NOMAD.MissionPlanner
         {
             OutputController.RefreshConnection();
             _termination?.UpdateBinding();
+            var flights = _flights;
+            flights?.Update(FlightSample.Read(MainV2.Comports.ToArray(), MainV2.comPort, flights.Recorded), _config);
             return true;
         }
 
@@ -216,6 +219,7 @@ namespace NOMAD.MissionPlanner
             AudioAlerts.Shutdown();
             if (Host?.MainForm != null) { Host.MainForm.FormClosed -= OnHostClosed; }
             StopCustomControls();
+            _flights?.Dispose(); _flights = null;
             NOMADMainScreen.SetSimulationFactory(null);
             _simulationSession?.Dispose(); _simulationSession = null;
             ShutdownVideo(true);
@@ -332,6 +336,9 @@ namespace NOMAD.MissionPlanner
                         }
                     };
                     if (form.ShowDialog() != DialogResult.OK || !IsActiveSession(session)) { return; }
+                    // Without these versions, the team window asks to compare again. The profiles are already safe.
+                    try { form.SaveTeamVersions(); }
+                    catch (Exception error) { Log.Error("Team versions were not saved: " + error.Message); }
                     StopHudVideo();
                     GimbalJoystickWindow.CloseSingleton();
                     _gimbalArrowKeyFilter?.Dispose();
@@ -365,6 +372,7 @@ namespace NOMAD.MissionPlanner
                     try { previousService?.RestartWithConfig(); }
                     catch (Exception error) { Log.Error("Previous joystick restart failed: " + error.Message); }
                 }
+                if (IsActiveSession(session)) { ApplyFlightLogSettings(); }
                 _savingSettings = false;
             }
         }
