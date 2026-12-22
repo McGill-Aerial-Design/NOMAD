@@ -134,7 +134,8 @@ internal static partial class VideoLifetimeTests
             Run("a video view fault sends each hold before it logs, also after a failed stop", ViewFaultHolds);
             Run("command end: plugin exit writes one hold before the link closes", () => CommandEndsAtExit(false));
             Run("command end: plugin exit drops a queued velocity and writes one hold", () => CommandEndsAtExit(true));
-            Run("command end: the exit keeps the link open after the hold", CommandEndKeepsTheLinkOpen);
+            Run("command end: the exit keeps the link open after the hold", () => CommandEndKeepsTheLinkOpen(false));
+            Run("command end: an exit right after a stop keeps the link open", () => CommandEndKeepsTheLinkOpen(true));
             Run("command end: a blocked link does not block the exit, and the status waits", CommandEndOnBlockedLink);
             Run("command end: a restart does not replace the hold", CommandRestartKeepsTheHold);
             Run("command end: a failed thread start refuses the command and loses no hold", CommandWithoutThreadStart);

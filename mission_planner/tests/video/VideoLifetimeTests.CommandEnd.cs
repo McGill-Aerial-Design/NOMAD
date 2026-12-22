@@ -25,6 +25,9 @@ internal static partial class VideoLifetimeTests
         // CloseInWrite: the link closes and the write says nothing, as Mission Planner's TCP link does.
         internal volatile bool Stall, CloseInWrite;
         internal volatile Exception Fault;
+        private long _writtenTicks;
+        // Stopwatch time after the last write returned.
+        internal long WrittenTicks => Interlocked.Read(ref _writtenTicks);
         // IsOpen throws on this thread only: the peer reads the same link on its own thread.
         internal volatile Thread StateFault;
 
@@ -49,6 +52,7 @@ internal static partial class VideoLifetimeTests
                 { throw new ObjectDisposedException("Injected link state fault"); }
                 var args = call.Args;
                 object result = call.MethodBase.Invoke(_link, args);
+                if (call.MethodName == "Write") { Interlocked.Exchange(ref _writtenTicks, Stopwatch.GetTimestamp()); }
                 return new ReturnMessage(result, args, args.Length, call.LogicalCallContext, call);
             }
             catch (System.Reflection.TargetInvocationException error) { return new ReturnMessage(error.InnerException, call); }
@@ -256,19 +260,26 @@ internal static partial class VideoLifetimeTests
     });
 
     // Mission Planner closes the link after the exit, and a link that closes at once can lose the hold.
-    private static void CommandEndKeepsTheLinkOpen() => ForBoth(flight =>
+    // stopped: the operator stopped the command just before the exit, so its hold is already written.
+    private static void CommandEndKeepsTheLinkOpen(bool stopped) => ForBoth(flight =>
     {
         flight.Fly(false);
-        long closed = 0;
+        long closed = 0, written = 0;
+        if (stopped)
+        {
+            flight.Stop();
+            Check(SpinWait.SpinUntil(() => !FlightCommand.Commanding, 5000), "The hold was not written: " + flight.Status);
+        }
         WaitUi(Task.Factory.StartNew(() =>
         {
             FlightCommand.Close(flight.Peer.Config, 500);
             Interlocked.Exchange(ref closed, Stopwatch.GetTimestamp());
+            Interlocked.Exchange(ref written, flight.Link.WrittenTicks);
         }, TaskCreationOptions.LongRunning), "the end of " + flight.Name);
         flight.ReadAll();
         flight.CheckHold(1, "Close");
-        double open = (closed - flight.HoldTicks) * 1000.0 / Stopwatch.Frequency;
-        Check(open >= 80, "The link could close " + open.ToString("0") + " ms after the hold of " + flight.Name);
+        double open = (closed - written) * 1000.0 / Stopwatch.Frequency;
+        Check(open >= 90, "The link could close " + open.ToString("0") + " ms after the hold of " + flight.Name);
     });
 
     // A TCP write has no timeout: the close goes on, and the status claims nothing until the write returned.
@@ -299,6 +310,8 @@ internal static partial class VideoLifetimeTests
         flight.Start(); flight.Update();
         flight.EndStall();
         flight.ReadAll();
+        // The end of the first command must not free the obstacle points: the second one flies.
+        Check(flight.Active && FlightCommand.Commanding, "The first hold released the points during a new " + flight.Name);
         var sent = flight.Wire.ToArray();
         Check(sent.Length == 4 && sent[2].vx == 0 && sent[3].vx > .5, "A restart of " + flight.Name +
             " must put the hold before the new velocity: " + flight.Sent);

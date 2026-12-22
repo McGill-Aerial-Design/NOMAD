@@ -20,6 +20,8 @@ namespace NOMAD.MissionPlanner
         private static FlightCommand _current;
         // Started commands whose end is not known: the active one, and one before it whose hold waits. Written in Gate.
         private static volatile int _unfinished;
+        // Stopwatch time after the write of the last hold; 0 before the first one.
+        private static long _holdTicks;
         // The profile of a plugin session that ended: no command starts with it.
         private static NOMADConfig _closed;
 
@@ -130,6 +132,7 @@ namespace NOMAD.MissionPlanner
                         Target.Component);
                     // Mission Planner hides the error of a closed or failed TCP stream; the stream then reads closed.
                     outcome = LinkOpen ? HoldWritten + "." : NothingSent("the link closed during the write");
+                    Interlocked.Exchange(ref _holdTicks, Stopwatch.GetTimestamp());
                 }
             }
             catch (Exception error)
@@ -177,17 +180,23 @@ namespace NOMAD.MissionPlanner
 
         // Plugin exit, on Mission Planner's plugin thread: Mission Planner closes the link after it. The sender thread
         // writes the hold, so the wait has a limit: a stalled TCP write has none and must not stop the close.
-        // milliseconds: the limit for the write and the time after it, together.
+        // milliseconds: the limit for the write and the time after it, together. The time after it counts also for a hold
+        // that was written just before the exit.
         internal static void Close(NOMADConfig profile, int milliseconds)
         {
             FlightCommand command;
             lock (Gate) { _closed = profile; command = _current; }
-            if (command == null) { return; }
             var clock = Stopwatch.StartNew();
-            command.End(command._stopped + "NOMAD closed");
-            if (!command._finished.Wait(milliseconds) || command._outcome != HoldWritten + ".") { return; }
-            int left = milliseconds - (int)clock.ElapsedMilliseconds;
-            if (left > 0) { Thread.Sleep(Math.Min(SettleMilliseconds, left)); }
+            if (command != null)
+            {
+                command.End(command._stopped + "NOMAD closed");
+                if (!command._finished.Wait(milliseconds)) { return; }
+            }
+            long written = Interlocked.Read(ref _holdTicks);
+            if (written == 0) { return; }
+            double settled = (Stopwatch.GetTimestamp() - written) * 1000.0 / Stopwatch.Frequency;
+            double left = Math.Min(SettleMilliseconds - settled, milliseconds - clock.Elapsed.TotalMilliseconds);
+            if (left > 0) { Thread.Sleep((int)Math.Ceiling(left)); }
         }
     }
 }
