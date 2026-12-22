@@ -241,6 +241,7 @@ function Invoke-AircraftProfileTests {
         'Test-SameName', 'Test-NoticeEnds', 'Test-FirstSaves', 'Test-BackupOnly', 'Test-MissingFile', 'Test-BusyFile',
         'Test-AbandonedSave', 'Test-DamagedFileAtSave', 'Test-RefusedFileCause')) {
         [IO.File]::WriteAllText($primary, $validPrimary)
+        Write-Host ('Profile case: ' + $case)
         try { & $case } catch { $failed += $case + ': ' + $_.Exception.Message }
     }
     [IO.File]::WriteAllText($primary, $validPrimary)
@@ -603,6 +604,38 @@ function Get-WriterName($Profiles) {
     return [string]$profilesType.GetProperty('WriterName', [Reflection.BindingFlags]'Instance,NonPublic').GetValue($Profiles, $null)
 }
 
+# Has the file from the return of this function until Dispose. Without a release, the thread ends like a window that ended.
+# Not a second PowerShell runspace: the assembly resolver of these checks is a script block. On a thread without a runspace
+# it calls itself without an end, and the process stops with a stack overflow.
+function New-WriterHolder([string]$Name, [bool]$Release) {
+    if (-not ('NomadWriterHolder' -as [type])) {
+        Add-Type @'
+using System;
+using System.Threading;
+public sealed class NomadWriterHolder : IDisposable
+{
+    private readonly ManualResetEvent _taken = new ManualResetEvent(false), _done = new ManualResetEvent(false);
+    private readonly Thread _thread;
+    public NomadWriterHolder(string name, bool release)
+    {
+        _thread = new Thread(() =>
+        {
+            var writer = new Mutex(false, name);
+            if (!writer.WaitOne(10000)) { return; }
+            _taken.Set();
+            _done.WaitOne(60000);
+            if (release) { writer.ReleaseMutex(); }
+        }) { IsBackground = true };
+        _thread.Start();
+        if (!_taken.WaitOne(30000)) { throw new TimeoutException("The fixture did not take the file."); }
+    }
+    public void Dispose() { _done.Set(); _thread.Join(); }
+}
+'@
+    }
+    return [NomadWriterHolder]::new($Name, $Release)
+}
+
 # The other window ended in the middle of its save.
 function Test-AbandonedSave {
     $profiles = Load-Profiles
@@ -610,11 +643,7 @@ function Test-AbandonedSave {
     # Without this handle, Windows deletes the name with the thread that has it.
     $kept = [Threading.Mutex]::new($false, $name)
     try {
-        $holder = [PowerShell]::Create()
-        [void]$holder.AddScript('param($name) $mutex = [Threading.Mutex]::new($false, $name); $mutex.WaitOne(0)').AddArgument($name)
-        $taken = $holder.Invoke()
-        $holder.Runspace.Dispose(); $holder.Dispose()
-        if (-not $taken[0]) { throw 'The fixture did not take the file.' }
+        (New-WriterHolder $name $false).Dispose()
         $profiles.Selected.Config.ReceiverType = 'After'; $profiles.Save()
     } finally { $kept.Dispose() }
     if ((Load-Profiles).Selected.Config.ReceiverType -ne 'After') { throw 'A window that ended keeps the file.' }
@@ -625,17 +654,10 @@ function Test-BusyFile {
     $profiles = Load-Profiles
     $wait = $profilesType.GetField('WaitMilliseconds', [Reflection.BindingFlags]'Static,NonPublic')
     if ($null -eq $wait -or $wait.GetRawConstantValue() -gt 500) { throw 'A save can stop the window of the operator too long.' }
-    $holder = [PowerShell]::Create()
-    $taken = [Threading.ManualResetEvent]::new($false); $done = [Threading.ManualResetEvent]::new($false)
-    [void]$holder.AddScript({ param($taken, $done, $name)
-        $mutex = [Threading.Mutex]::new($false, $name)
-        [void]$mutex.WaitOne(); [void]$taken.Set(); [void]$done.WaitOne(60000); $mutex.ReleaseMutex(); $mutex.Dispose()
-    }).AddArgument($taken).AddArgument($done).AddArgument((Get-WriterName $profiles))
-    $running = $holder.BeginInvoke()
+    $holder = New-WriterHolder (Get-WriterName $profiles) $true
     try {
-        if (-not $taken.WaitOne(30000)) { throw 'The fixture did not hold the file.' }
         Assert-SaveRefused $profiles @('saves the profiles now', 'Try again')
-    } finally { [void]$done.Set(); [void]$holder.EndInvoke($running); $holder.Dispose() }
+    } finally { $holder.Dispose() }
     $profiles.Save()
 }
 
