@@ -34,14 +34,15 @@ insert(
 
     // Each gap: ms from the start of the case, its length, the part in which the whole program stopped, pages from the
     // disk and the part with a disk stop.
+    // UI and program gaps only while the aircraft is connected: the cleanup after the case blocks the UI on purpose.
     internal string Soak(bool passed)
     {
         lock (_gate)
         {
             long start = _cases[0].Start;
             string Gaps(string kind, int over) => "[" + string.Join(",", _gaps.Where(gap => gap.Kind == kind &&
-                gap.Ms > over && gap.End > start).OrderBy(gap => gap.Start).Select(gap => "[" +
-                SoakProbe.Offset(gap.Start, start) + "," + SoakProbe.Number(gap.Ms) + "," +
+                gap.Ms > over && gap.End > start && (gap.Aircraft || kind == "disk")).OrderBy(gap => gap.Start)
+                .Select(gap => "[" + SoakProbe.Offset(gap.Start, start) + "," + SoakProbe.Number(gap.Ms) + "," +
                 SoakProbe.Number(Within("program", gap)) + "," + unchecked(gap.After.DiskPages - gap.Before.DiskPages) +
                 "," + SoakProbe.Number(Within("disk", gap)) + "]")) + "]";
             return "{\\"passed\\":" + (passed ? "true" : "false") +
