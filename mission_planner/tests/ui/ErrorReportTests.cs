@@ -915,7 +915,14 @@ internal static partial class PluginUiTests
             ("lte", "", Quiet), ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
         Sequence("change with a loss", ("radio", "radio lte", "Link connected: radio"),
             ("lte", "lte", "! radio lost the aircraft. Active link: lte"), ("lte", "lte", Quiet),
-            ("lte", "radio lte", "Active link: lte"), ("lte", "lte", Quiet), ("radio", "radio lte", "Active link: radio"));
+            ("lte", "radio lte", "Active link: lte"), ("lte", "lte", "! radio lost the aircraft. Active link: lte"),
+            ("lte", "lte", Quiet), ("lte", "radio lte", "Active link: lte"), ("radio", "radio lte", "Active link: radio"));
+        Sequence("backup link that never had the aircraft", ("radio", "radio lte", "Link connected: radio"),
+            ("radio", "radio", Quiet), ("radio", "radio lte", Quiet), ("radio", "radio", Quiet));
+        Sequence("loss of the backup link and of the active link", ("radio", "radio", "Link connected: radio"),
+            ("lte", "lte", "! radio lost the aircraft. Active link: lte"), ("lte", "", "! Aircraft not heard on lte. No other link has the aircraft."),
+            ("lte", "lte", "Link connected: lte"), ("lte", "radio lte", "Active link: lte"),
+            ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
         Sequence("change a moment after the loss", ("radio", "radio lte", "Link connected: radio"),
             ("radio", "lte", "! Aircraft not heard on radio. lte has the aircraft."),
             ("lte", "lte", "! radio lost the aircraft. Active link: lte"));

@@ -29,8 +29,9 @@ namespace NOMAD.MissionPlanner
             // The link that was the last one with the aircraft while it was active; null before the first.
             internal string Last;
             internal bool Lost;
-            // The link in "<link> lost the aircraft", while that is the shown notice.
+            // The link that lost the aircraft while it was active, until it is active again. Back: it hears the aircraft again.
             internal string Gone;
+            internal bool Back;
             // Ticks since a link heard the aircraft for the first time, up to StartTicks.
             internal int Ticks;
             internal Notice Shown;
@@ -42,16 +43,21 @@ namespace NOMAD.MissionPlanner
             if (heard.Contains(active))
             {
                 bool back = old.Gone != null && heard.Contains(old.Gone);
-                if (active == old.Last && !old.Lost && !back) { return (old, null); }
-                bool returned = old.Lost && active == old.Last;
-                var notice = old.Last == null || returned ? new Notice { Title = "Link connected: " + active } :
-                    heard.Contains(old.Last) ? new Notice { Title = "Active link: " + active } :
-                    new Notice { Warning = true, Title = old.Last + " lost the aircraft", Text = "Active link: " + active };
-                string gone = notice.Warning ? old.Last : null;
-                return (new State { Last = active, Gone = gone, Ticks = StartTicks, Shown = notice }, notice);
+                bool changed = active != old.Last;
+                if (!changed && !old.Lost && back == old.Back) { return (old, null); }
+                // The active link changed because of a loss, or the link that came back is lost again.
+                string loser = changed ? (old.Last != null && !heard.Contains(old.Last) ? old.Last : null) :
+                    !old.Lost && old.Back ? old.Gone : null;
+                var notice = loser != null ?
+                    new Notice { Warning = true, Title = loser + " lost the aircraft", Text = "Active link: " + active } :
+                    new Notice { Title = (old.Last == null || (old.Lost && !changed) ? "Link connected: " : "Active link: ") + active };
+                string gone = loser ?? (old.Gone == active ? null : old.Gone);
+                return (new State { Last = active, Gone = gone, Back = gone != null && heard.Contains(gone),
+                    Ticks = StartTicks, Shown = notice }, notice);
             }
             int ticks = old.Ticks == 0 && heard.Count == 0 ? 0 : System.Math.Min(old.Ticks + 1, StartTicks);
-            var waiting = new State { Last = old.Last, Lost = old.Lost, Gone = old.Gone, Ticks = ticks, Shown = old.Shown };
+            var waiting = new State { Last = old.Last, Lost = old.Lost, Gone = old.Gone, Back = old.Back,
+                Ticks = ticks, Shown = old.Shown };
             // Without a heartbeat, the router can select a link that never had the aircraft, only to announce itself.
             string silent = active == LinkType.None || (heard.Count == 0 && old.Last != null) ? old.Last : active;
             // The router selects a link again before the next tick when the last link still hears the aircraft.
@@ -63,7 +69,8 @@ namespace NOMAD.MissionPlanner
                     string.Join(", ", heard) + (heard.Count == 1 ? " has" : " have") + " the aircraft.",
             };
             bool same = old.Lost && old.Shown.Key == lost.Key;
-            return (new State { Last = old.Last, Lost = true, Ticks = ticks, Shown = same ? old.Shown : lost }, same ? null : lost);
+            return (new State { Last = old.Last, Lost = true, Gone = old.Gone, Back = old.Back, Ticks = ticks,
+                Shown = same ? old.Shown : lost }, same ? null : lost);
         }
 
         private State _state = new State();
