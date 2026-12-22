@@ -450,7 +450,11 @@ internal static partial class VideoLifetimeTests
         var open = FlyFollowBench(new List<double[]>(), BenchLatency);
         Console.WriteLine("open field: {0:0.0} s, path ratio {1:0.000}", open.Seconds, open.Length / straight);
         Check(open.Reached && open.Length / straight < 1.01, "Follow must fly straight across an empty field");
-        Console.WriteLine("case   depth  aircraft lat_s seeds reach collide minClear time_s pathRatio oracleRatio plan_us");
+        // One flight alone: a flight beside others on all cores measures the load of the computer, not the planner.
+        var timed = FlyFollowBench(BenchForest(1, true), BenchLatency);
+        Console.WriteLine("plan time, one walled flight: mean {0:0} us, largest {1:0} us", timed.PlanTicks / timed.Plans *
+            tick, timed.PlanMaxTicks * tick);
+        Console.WriteLine("case   depth  aircraft lat_s seeds reach collide minClear time_s pathRatio oracleRatio");
         // NOMAD stops sending (a stall or link loss) part way: ArduCopter flies the last setpoint for GUID_TIMEOUT and
         // then stops. The stop rule assumed that, so no run may collide.
         int stallHits = 0;
@@ -487,11 +491,11 @@ internal static partial class VideoLifetimeTests
                 var oracle = flown.Select(item => item.Oracle).ToList();
                 var reached = runs.Where(r => r.Reached).ToList();
                 string row = string.Format(
-                    "{0,-6} {11,-6} {12,-8} {1,5:0.0} {2,5} {3,5} {4,7} {5,8:0.00} {6,6:0.0} {7,9:0.000} {8,11:0.000}  {9,6:0}/{10:0}",
+                    "{0,-6} {9,-6} {10,-8} {1,5:0.0} {2,5} {3,5} {4,7} {5,8:0.00} {6,6:0.0} {7,9:0.000} {8,11:0.000}",
                     walled ? "walled" : "forest", latency, runs.Count, reached.Count, runs.Sum(r => r.Collisions),
                     runs.Min(r => r.Clearance), reached.Count > 0 ? reached.Average(r => r.Seconds) : double.NaN,
                     reached.Count > 0 ? reached.Average(r => r.Length / straight) : double.NaN, oracle.Average(),
-                    runs.Sum(r => r.PlanTicks) / runs.Sum(r => r.Plans) * tick, runs.Max(r => r.PlanMaxTicks) * tick, depthError ? "error" : "exact",
+                    depthError ? "error" : "exact",
                     (aircraft == MiddleAircraft ? "middle" : aircraft == PathPlanner.Fast ? "fast" :
                     aircraft == PathPlanner.Slow ? "slow" : aircraft == PathPlanner.Fastest ? "fastest" :
                     aircraft == PathPlanner.Slowest ? "slowest" : aircraft == FasterAircraft ? "faster" : "slower") +
