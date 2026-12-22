@@ -71,6 +71,11 @@ internal static class UiFindings
         {
             if (node is UIElement element && (element.Visibility != Visibility.Visible || element.Opacity == 0)) { return; }
             Seen.Add(node.GetType());
+            if (node is TextBlock lost && !string.IsNullOrWhiteSpace(lost.Text) && (lost.ActualWidth <= 0 || lost.ActualHeight <= 0))
+            {
+                Report(found, "clipped-text", Describe(lost), "The text has no room at all",
+                    lost.TransformToAncestor(frame).TransformBounds(new Rect(lost.RenderSize)), origin, place);
+            }
             if (node is FrameworkElement item && item.ActualWidth > 0 && item.ActualHeight > 0)
             {
                 var bounds = item.TransformToAncestor(frame).TransformBounds(new Rect(item.RenderSize));
@@ -250,6 +255,7 @@ internal static class UiFindings
             Text(Long));
         Prove("truncated-text", new TextBox { Text = Long, Width = 60 }, new TextBox { Text = "Short", Width = 60 });
         Prove("clipped-text", new Border { Height = 8, Child = Text(Long) }, new Border { Height = 40, Child = Text(Long) });
+        Prove("clipped-text", new Border { Width = 40, Child = new TextBlock { Text = Long, Width = 0 } }, new Border { Child = Text(Long) });
         var scrolled = new ScrollViewer { Height = 30, Content = new Border { Height = 200, Child = Text(Long) } };
         Prove("clipped-text", new Border { Width = 40, Child = new StackPanel { Children = { Text(Long) } } }, scrolled);
         Canvas Placed(double left)
