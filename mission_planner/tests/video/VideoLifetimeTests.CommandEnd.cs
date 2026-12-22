@@ -207,14 +207,16 @@ internal static partial class VideoLifetimeTests
         }
 
         // velocities moving setpoints and then exactly one hold, all for the aircraft that NOMAD commanded.
-        internal void CheckHold(int velocities, string end)
+        internal void CheckHold(int velocities, string end, bool oldHeartbeat = false)
         {
             var sent = Wire.ToArray();
             Check(sent.Length == velocities + 1 && sent.Take(velocities).All(value => value.vx > .5) &&
                 sent.Last().vx == 0 && sent.Last().vy == 0 && sent.Last().vz == 0 && (sent.Last().type_mask & 1024) != 0 &&
                 sent.All(value => value.target_system == 201 && value.target_component == 42),
                 end + " during " + Name + " must put " + velocities + " velocities and one hold on the link, not: " + Sent);
-            Check(!Active && Status.EndsWith("; zero-velocity setpoint written to the link.", StringComparison.Ordinal),
+            Check(!Active && (oldHeartbeat ? Status.Contains("; zero-velocity setpoint written to the link; the last " +
+                "heartbeat is ") && Status.EndsWith(OldHeartbeat, StringComparison.Ordinal) :
+                Status.EndsWith("; zero-velocity setpoint written to the link.", StringComparison.Ordinal)),
                 end + " during " + Name + " wrote the hold, but the status is: " + Status);
         }
 
@@ -462,8 +464,11 @@ internal static partial class VideoLifetimeTests
             ": " + flight.Status);
         Check(OutputController.Generation > before && !ReferenceEquals(GetField<NOMADConfig>(flight.Plugin, "_config"),
             flight.Peer.Config), "Settings Save did not apply the profile");
-        flight.Update();
+        // Save asks the aircraft for its version. That request waits in the stalled write and stops Mission Planner's
+        // reader, so the link must be free before the next update, which waits for a position.
         flight.EndStall();
+        flight.ReadAll();
+        flight.Update();
         flight.ReadAll();
         flight.CheckHold(2, "Settings Save");
     });
@@ -530,7 +535,9 @@ internal static partial class VideoLifetimeTests
                     flight.ReadAll();
                     string state = end + " with mode " + mode + ", armed " + armed + " during " + flight.Name + ": ";
                     Check(flight.Wire.Count == 1, state + "NOMAD sent a setpoint: " + flight.Sent);
-                    Check(!flight.Active && flight.Status.EndsWith(" no command sent.", StringComparison.OrdinalIgnoreCase),
+                    string reason = armed ? "the mode is LOITER, not GUIDED" : "the aircraft is disarmed";
+                    Check(!flight.Active && flight.Status.Contains(reason) &&
+                        flight.Status.IndexOf("no command sent", StringComparison.OrdinalIgnoreCase) > 0,
                         state + flight.Status);
                 });
             }
@@ -576,7 +583,7 @@ internal static partial class VideoLifetimeTests
             flight.Peer.Heartbeat(5); flight.Peer.Refresh();
             flight.EndStall(); flight.ReadAll();
             Check(flight.Wire.Count == 2 && flight.Wire.All(value => value.vx > .5) &&
-                flight.Status.EndsWith("; no command sent.", StringComparison.Ordinal),
+                flight.Status.EndsWith("; no command sent: the mode is LOITER, not GUIDED.", StringComparison.Ordinal),
                 "The pilot selected LOITER while the hold waited: " + flight.Sent);
         });
         ForBoth(flight =>
@@ -588,6 +595,95 @@ internal static partial class VideoLifetimeTests
                 "GUID_TIMEOUT (0.5 s).", StringComparison.Ordinal), "The link closed during the hold write: " + flight.Status);
         });
     }
+
+    private const string OldHeartbeat = " s old, so the aircraft may have a different mode or not get it. Take over by " +
+        "radio if it does not stop.";
+
+    // As when the heartbeats are lost, or when a stalled write stops Mission Planner's reader.
+    private static void WaitForOldHeartbeat(FlyingCommand flight)
+    {
+        flight.Peer.StreamHeartbeat = false;
+        flight.Peer.Until(() => (DateTime.UtcNow - flight.Peer.Latest(MAVLink.MAVLINK_MSG_ID.HEARTBEAT).rxtime)
+            .TotalSeconds > 4, "an old heartbeat");
+    }
+
+    // Runs test with an alert service and a main window, as in Mission Planner. alerted: waits until the one alert, in the
+    // list and as a toast, has the final status of the command.
+    private static void WithAlerts(Action<FlyingCommand, Action> test) => ForBoth(flight =>
+    {
+        var shared = NotificationService.Shared;
+        using (var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000) })
+        using (var service = new NotificationService())
+        {
+            owner.Show();
+            NotificationToast.Attach(service, owner);
+            NotificationService.Shared = service;
+            try
+            {
+                test(flight, () => WaitUi(() => service.Notifications.Count == 1 &&
+                    service.Notifications[0].Severity == NotificationSeverity.Critical &&
+                    service.Notifications[0].Title == "Take over by radio if it flies on" &&
+                    service.Notifications[0].Message == flight.Status &&
+                    Application.OpenForms.Cast<Form>().Count(form => form.GetType().Name == "ToastForm") == 1,
+                    "the one alert of " + flight.Name));
+            }
+            finally { NotificationService.Shared = shared; NotificationToast.Detach(); }
+        }
+    });
+
+    // The hold after a long stall: the newest heartbeat is old, but it says armed and GUIDED, so the hold goes out.
+    private static void OldHeartbeatKeepsTheHold() => WithAlerts((flight, alerted) =>
+    {
+        OpenSettings(flight, form => { flight.Fly(true); form.DialogResult = DialogResult.OK; });
+        Check(!flight.Active && flight.Status.EndsWith("; sending a zero-velocity setpoint.", StringComparison.Ordinal),
+            "The hold waits in a stalled link, but the status is: " + flight.Status);
+        WaitForOldHeartbeat(flight);
+        flight.EndStall();
+        flight.ReadAll();
+        flight.CheckHold(2, "Settings Save on a link that stalled for 4 s", oldHeartbeat: true);
+        alerted();
+    });
+
+    // Only the heartbeats of the aircraft are lost, in flight: the command ends with a hold and an alert.
+    private static void LostHeartbeatEndsWithAHold() => WithAlerts((flight, alerted) =>
+    {
+        flight.Fly(false);
+        WaitForOldHeartbeat(flight);
+        Check(flight.Active, "Nothing ended the command yet: " + flight.Status);
+        // Not flight.Update(): its new position comes with a new heartbeat.
+        if (flight.Name == "fly follow")
+        { flight.Follow.Update(true, 0, FollowLens, new Size(640, 480), null, null); }
+        else { GetField<PlannedGoToController>(flight.Player, "_goTo").Update(null, 0, null, FollowLens); }
+        flight.ReadAll();
+        flight.CheckHold(1, "A lost heartbeat", oldHeartbeat: true);
+        Check(flight.Status.Contains(" stopped: heartbeat lost; "), "The reason: " + flight.Status);
+        alerted();
+    });
+
+    // Mission Planner sent its own guided target after the command ended: the hold must not stop that flight, and no
+    // late velocity of NOMAD may follow it.
+    private static void NewerGuidedTargetGetsNoHold() => ForBoth(flight =>
+    {
+        flight.Fly(false); flight.ReadAll();
+        flight.Link.Stall = true;
+        // Another sender of Mission Planner holds the link, so the velocity waits for its write.
+        var other = Task.Factory.StartNew(() => flight.Peer.Connection.sendPacket(new MAVLink.mavlink_heartbeat_t(), 201, 42),
+            TaskCreationOptions.LongRunning);
+        Check(flight.Link.Entered.Wait(5000), "The other write did not reach the link");
+        flight.Update();
+        flight.Stop();
+        var target = Task.Factory.StartNew(() => flight.Peer.Connection.setPositionTargetGlobalInt(201, 42, true, false,
+            false, false, MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT_INT, 45.001, .001, 50, 0, 0, 0, 0, 0),
+            TaskCreationOptions.LongRunning);
+        flight.Peer.Until(() => flight.Peer.Connection.MAV.GuidedMode.x != 0, "the guided target of Mission Planner");
+        flight.EndStall();
+        WaitUi(Task.WhenAll(other, target), "the writes of Mission Planner");
+        flight.ReadAll();
+        Check(flight.Wire.Count == 1 && flight.Status.EndsWith("; no command sent: Mission Planner sent a newer guided " +
+            "target.", StringComparison.Ordinal), "A newer guided target of Mission Planner: " + flight.Sent);
+        Check(!FlightCommand.Commanding, "Obstacle points stay withheld after the end");
+    });
 
     // A second video window on the same aircraft, for example a closed pop-out, keeps Depth on. Its obstacle points are
     // withheld as those of the commanding window, and the quiet start counts them.

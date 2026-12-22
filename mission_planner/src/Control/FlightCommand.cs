@@ -14,7 +14,7 @@ namespace NOMAD.MissionPlanner
         // On the link, not at the aircraft: there is no acknowledgement. On UDP, Mission Planner hides each send error
         // and the link stays open, so NOMAD says this also when the write failed.
         internal const string HoldWritten = "; zero-velocity setpoint written to the link";
-        private const string HoldWaits = "; sending a zero-velocity setpoint.", NotOurs = "; no command sent.";
+        private const string HoldWaits = "; sending a zero-velocity setpoint.", NotOurs = "; no command sent: ";
         private static readonly object Gate = new object();
         // The active command, or the last one while its hold is not finished.
         private static FlightCommand _current;
@@ -35,6 +35,9 @@ namespace NOMAD.MissionPlanner
         private volatile string _outcome = HoldWaits;
         private volatile bool _ended;
         private bool _started;
+        private volatile bool _alerted;
+        // Mission Planner's own guided target at the end of the command.
+        private MAVLink.mavlink_mission_item_int_t _guidedAtEnd;
 
         internal OutputController.NativeTarget Target { get; }
         internal bool Active => !_ended;
@@ -84,6 +87,7 @@ namespace NOMAD.MissionPlanner
 
         private bool Write(object setpoint)
         {
+            WaitForLink();
             if (_ended || !Target.IsCurrent) { return false; }
             Target.Connection.sendPacket(setpoint, Target.System, Target.Component);
             return true;
@@ -98,8 +102,14 @@ namespace NOMAD.MissionPlanner
             string refusal;
             try
             {
-                refusal = HoldRefusal();
-                if (refusal == null) { _output.Hold(WriteHold, _holdWritten); return true; }
+                _guidedAtEnd = GuidedTarget;
+                refusal = HoldRefusal(out double heartbeatAge);
+                if (refusal == null)
+                {
+                    _output.Hold(WriteHold, _holdWritten);
+                    if (heartbeatAge > TargetFollowController.HeartbeatSeconds) { Alert(); }
+                    return true;
+                }
             }
             catch (Exception error) { refusal = NothingSent("a fault before the write (" + error.GetType().Name + ")"); }
             Finish(refusal);
@@ -123,27 +133,53 @@ namespace NOMAD.MissionPlanner
         private bool WriteHold()
         {
             string outcome;
+            bool written = false;
             try
             {
-                outcome = HoldRefusal();
+                WaitForLink();
+                outcome = HoldRefusal(out double heartbeatAge);
+                // It flies there now, and the hold would stop it.
+                if (outcome == null && !GuidedTarget.Equals(_guidedAtEnd))
+                { outcome = NotOurs + "Mission Planner sent a newer guided target."; }
                 if (outcome == null)
                 {
                     Target.Connection.sendPacket(TargetFollowController.Setpoint(Target, 0, 0, null), Target.System,
                         Target.Component);
                     // Mission Planner hides the error of a closed or failed TCP stream; the stream then reads closed.
-                    outcome = LinkOpen ? HoldWritten + "." : NothingSent("the link closed during the write");
+                    written = LinkOpen;
+                    outcome = !written ? NothingSent("the link closed during the write") : HoldWritten +
+                        (heartbeatAge > TargetFollowController.HeartbeatSeconds ? OldHeartbeat(heartbeatAge) : ".");
                     Interlocked.Exchange(ref _holdTicks, Stopwatch.GetTimestamp());
                 }
             }
             catch (Exception error)
             { outcome = NothingSent("the write failed (" + error.GetType().Name + ")"); }
             Finish(outcome);
-            return outcome == HoldWritten + ".";
+            return written;
         }
 
+        // Sender thread. A write of Mission Planner can hold the link for a long time. What is true after that wait
+        // decides, so it is before the check. The lock is not kept: Mission Planner raises its packet event without it.
+        private void WaitForLink() { lock (Target.Connection.writelock) { } }
+
         // The hold goes to the captured aircraft on its own link, so it does not need the current selection or profile.
-        private string HoldRefusal() => !LinkOpen ? NothingSent("the link is closed or read-only") :
-            TargetFollowController.Refusal(Target) != null ? NotOurs : null;
+        // The newest heartbeat decides, also when it is old: Mission Planner reads no heartbeat while a write is
+        // stalled, and an aircraft that flew NOMAD's velocity a moment ago needs the hold more than silence.
+        private string HoldRefusal(out double heartbeatAge)
+        {
+            string refusal = TargetFollowController.Refusal(Target, out heartbeatAge);
+            return !LinkOpen ? NothingSent("the link is closed or read-only") :
+                refusal == TargetFollowController.NoHeartbeat ? NothingSent(refusal.TrimEnd('.')) :
+                refusal != null ? NotOurs + refusal : null;
+        }
+
+        private MAVLink.mavlink_mission_item_int_t GuidedTarget =>
+            Target.Connection.MAVlist[Target.System, Target.Component].GuidedMode;
+
+        private static string OldHeartbeat(double age) => "; " + (double.IsInfinity(age) ?
+            "the age of the last heartbeat is not known" :
+            "the last heartbeat is " + age.ToString("0", CultureInfo.InvariantCulture) + " s old") +
+            ", so the aircraft may have a different mode or not get it. Take over by radio if it does not stop.";
 
         private bool LinkOpen => Target.Connection.BaseStream == Target.Stream &&
             Target.Connection.BaseStream?.IsOpen == true && !Target.Connection.ReadOnly && !Target.Connection.logreadmode;
@@ -162,6 +198,25 @@ namespace NOMAD.MissionPlanner
             _finished.Set();
             Log.Info(EndText);
             _onFinished?.Invoke();
+            // Quiet when the pilot or Mission Planner has the aircraft, or when the hold is on a link that works. An
+            // alert that is on the screen gets the final status.
+            bool settled = outcome.Length == 0 || outcome == HoldWritten + "." ||
+                outcome.StartsWith(NotOurs, StringComparison.Ordinal);
+            if (_alerted || !settled) { Alert(); }
+        }
+
+        // The aircraft possibly still flies: a red toast, a row in the Dashboard and speech, with the newest status. On
+        // the pool, because End can run in the output lock and a toast opens a window. The hold is queued before it.
+        private void Alert()
+        {
+            _alerted = true;
+            ThreadPool.QueueUserWorkItem(state => Guard.Try("Flight command alert", () =>
+            {
+                NotificationService.Shared?.ShowFailure("Flight command end", "Take over by radio if it flies on", EndText,
+                    NotificationSeverity.Critical, NotificationCategory.Link);
+                AudioAlerts.Speak("NOMAD stopped " + _name + ". Take over by radio if the aircraft flies on.",
+                    "flight command");
+            }, Guard.LogOnly));
         }
 
         internal static void EndCurrent(string why)

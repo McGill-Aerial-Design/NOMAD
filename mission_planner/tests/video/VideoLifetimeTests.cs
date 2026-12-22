@@ -165,6 +165,9 @@ internal static partial class VideoLifetimeTests
             Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);
             Run("command end: a disconnect or a failed write says that no hold went out", CommandEndWithoutHold);
             Run("command end: the hold is checked again when it is written", CommandEndChecksAtTheWrite);
+            Run("command end: an old heartbeat keeps the hold", OldHeartbeatKeepsTheHold);
+            Run("command end: a lost heartbeat ends with a hold and an alert", LostHeartbeatEndsWithAHold);
+            Run("command end: a newer guided target of Mission Planner gets no hold", NewerGuidedTargetGetsNoHold);
             Run("command end: another window sends no obstacle points during fly follow",
                 () => CommandWithholdsPointsOfAnotherPlayer(true));
             Run("command end: another window sends no obstacle points during fly to here",

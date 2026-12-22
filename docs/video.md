@@ -852,14 +852,31 @@ arming is as before: turn on **Depth** before you arm.
 #### End of a NOMAD command
 
 When fly follow or fly to here ends, NOMAD sends no more velocities and writes one zero-velocity setpoint (the hold).
-It does this only while the aircraft is still an armed ArduCopter in GUIDED with a fresh heartbeat.
+It does this only when the newest heartbeat says that the aircraft is an armed ArduCopter in GUIDED.
 The operator stop, a lost target, a video end, a fault, **Save** in Settings and the exit of Mission Planner all do this.
 
 - **Exit:** Mission Planner closes the link after NOMAD exits. NOMAD waits up to 500 ms for the hold.
   In this time, it keeps the link open for 100 ms after the write, because a link that closes at once can lose the hold.
 - **Another aircraft or link:** the hold goes to the aircraft that NOMAD commanded, if its own link is still open.
 - **Pilot mode change or disarm:** NOMAD sends nothing.
+- **Lost heartbeat:** after 3.5 s without a heartbeat, NOMAD ends the command, sends the hold and shows a red alert.
+  Mission Planner reads no heartbeat while a write to a link is stalled. Thus an old heartbeat does not show that the
+  pilot has the aircraft.
+- **Stalled link:** the hold waits. NOMAD checks again immediately before the write. It sends no hold after a new
+  heartbeat with a different mode, or after a new guided target from Mission Planner (**Fly To Here**).
 - **Disconnect or lost link:** a hold is not possible. The aircraft stops after `GUID_TIMEOUT`.
+
+A red alert "Take over by radio if it flies on" shows when the heartbeat is old or when no hold went out. It is a toast,
+a row in the Dashboard and, with audio alerts on, speech. It does not show when the pilot has the aircraft.
+
+Limits of the hold:
+
+- ArduCopter also accepts the hold in AUTO while a mission item lets a computer guide the aircraft (`NAV_GUIDED_ENABLE`
+  or `NAV_SCRIPT_TIME`), and in FOLLOW, GUIDED_NOGPS and AVOID_ADSB. With an old heartbeat, NOMAD does not know that the
+  pilot selected one of these modes. The hold can then disturb that flight. In LOITER, ALT_HOLD, RTL, LAND and the other
+  modes, ArduCopter ignores the hold.
+- NOMAD does not see a command that another ground station sends, or a second Mission Planner target at the same point.
+  The hold then stops that flight.
 
 The status shows the result:
 
@@ -867,7 +884,8 @@ The status shows the result:
 |---|---|
 | "sending a zero-velocity setpoint" | The hold waits for the link |
 | "zero-velocity setpoint written to the link" | The write ended without an error. The aircraft does not acknowledge it. On UDP, Mission Planner hides send errors, so the hold can be lost |
-| "no command sent" | The aircraft was not NOMAD's to command |
+| "zero-velocity setpoint written to the link; the last heartbeat is N s old" | As above, but NOMAD does not know the present mode. Take over by radio if the aircraft does not stop |
+| "no command sent" and the reason | The aircraft was disarmed, in a different mode or not an ArduCopter, or it flies to a newer guided target |
 | "no hold sent", the cause and the `GUID_TIMEOUT` value | The link was closed, or the write or its preparation failed |
 
 Distance that the aircraft flew after NOMAD stopped sending setpoints, straight and level (SITL, measured):
