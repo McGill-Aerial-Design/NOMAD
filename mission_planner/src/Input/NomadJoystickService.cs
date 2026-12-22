@@ -83,8 +83,9 @@ namespace NOMAD.MissionPlanner
                     { _positions[binding.Id] = 0.5; }
                 }
             }
+            // The page also shows the controls while the aircraft is armed.
+            Test?.Observe(samples);
             if (!testing) { return false; }
-            Test.Observe(samples);
             var lost = _touched.Where(touched => Test.Lost(touched.Input)).ToList();
             if (lost.Count > 0)
             {

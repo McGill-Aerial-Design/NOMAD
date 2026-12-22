@@ -100,7 +100,7 @@ namespace NOMAD.MissionPlanner
             bool all = _transmitter != null && _tiles.All(tile => tile.Item.Passed && !tile.Item.Problem);
             _testStatus.Text = (all ? "✓ Every control works. Check that each one does what you expect." :
                 Tested() + (_session == null ? "" : " Aircraft mode now: " + _session.Mode + ".")) +
-                (_session?.Armed == true ? " The aircraft is armed, so ground station controls work normally." : "");
+                (_session?.Armed == true ? " The aircraft is armed. Center each ground station control, and it works again." : "");
             _testStatus.Foreground = all ? WpfTheme.Success : WpfTheme.Text;
         }
 
@@ -117,7 +117,8 @@ namespace NOMAD.MissionPlanner
                 var bar = new ProgressBar { Maximum = 1, Height = 6, BorderThickness = new Thickness(0),
                     Background = WpfTheme.Input, Foreground = WpfTheme.Info };
                 var content = new DockPanel { LastChildFill = true };
-                foreach (var bottom in new UIElement[] { bar, state }) { DockPanel.SetDock(bottom, System.Windows.Controls.Dock.Bottom); content.Children.Add(bottom); }
+                foreach (var bottom in new UIElement[] { bar, state })
+                { DockPanel.SetDock(bottom, System.Windows.Controls.Dock.Bottom); content.Children.Add(bottom); }
                 DockPanel.SetDock(name, System.Windows.Controls.Dock.Top); content.Children.Add(name); content.Children.Add(function);
                 var tile = WpfUi.Card(content);
                 tile.Width = 190; tile.MinHeight = 112; tile.Margin = new Thickness(0, 0, NOMADTheme.GAP, NOMADTheme.GAP);
