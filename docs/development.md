@@ -121,6 +121,8 @@ The JSON report in `build/tests/perf` names what each section leaves out. Use 30
   Compare the medians. One run can differ from another by more than 200 ms.
 - `unexplained_ms` is the startup time that no step in the list explains. If its median is larger than the
   differences between its runs, `Init` has a step that the list does not have. Add the step to the list.
+- If other programs use more than 15% of the CPU before the run, the report has `idle: false` and the command shows a
+  warning. Do not compare those times.
 - The command sets no limits on the times. It fails when it cannot measure a section. It also fails when the Video
   page shows less than 15 frames each second for 10 seconds, because the picture is then frozen or too slow.
 
