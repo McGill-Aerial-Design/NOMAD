@@ -104,8 +104,8 @@ namespace NOMAD.MissionPlanner
                     var paths = change(Folder);
                     if (paths.Count == 0) { return false; }
                     // A .gitignore of the team or of this computer must not stop these files.
-                    await GitAsync(QueryLimit, token, new[] { "add", "--force", "--sparse",
-                        "--" }.Concat(paths).ToArray()).ConfigureAwait(false);
+                    var add = new[] { "add", "--force", "--sparse", "--" }.Concat(paths).ToArray();
+                    await GitAsync(QueryLimit, token, add).ConfigureAwait(false);
                     var difference = await TeamGit.RunAsync(Folder, false, QueryLimit, token, "diff", "--cached",
                         "--quiet").ConfigureAwait(false);
                     if (difference.Ok) { return false; }

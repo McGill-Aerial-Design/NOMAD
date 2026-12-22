@@ -141,6 +141,17 @@ internal static partial class TeamTests
         Check(item.State == FlightState.Waiting && item.Record.EndReason.Contains("closed") && item.Record.ArmedSeconds >= 30 &&
             item.Record.End >= Noon.AddSeconds(45), "A stopped session lost its flight or a part of it");
         Directory.Delete(item.Folder, true);
+
+        // The radio link is lost for 11 minutes. Then Mission Planner stops.
+        recorder = new FlightRecorder(); Fly(recorder, 0, 45);
+        for (int second = 46; second <= 706; second++)
+        { var lost = Sample(second); lost.Armed = null; recorder.Update(lost, Aircraft()); }
+        Field<FileStream>(recorder, "_inUse").Dispose();
+        FlightRecorder.CloseUnfinished();
+        item = FlightLog.List().Single();
+        Check(item.Closed >= Noon.AddSeconds(706) && item.Record.End < Noon.AddSeconds(70),
+            "A stopped session forgot how long the radio link was lost: closed " + item.Closed + ", end " + item.Record.End);
+        Directory.Delete(item.Folder, true);
     }
 
     private static string LogFile(string name)

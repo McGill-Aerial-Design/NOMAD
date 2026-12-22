@@ -12,8 +12,8 @@ namespace NOMAD.MissionPlanner
         public string ConfigurationRepository { get; set; } = "";
         public string FlightLogRepository { get; set; } = "";
         // The team version that each aircraft on this computer started from. A different team version is newer.
-        public Dictionary<string, string> Synced { get; set; } = new Dictionary<string,
-            string>(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> Synced { get; set; } =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         internal string SyncedVersion(string aircraft) => Synced.TryGetValue(aircraft, out string version) ?
             version : null;

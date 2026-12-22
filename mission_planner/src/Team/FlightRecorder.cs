@@ -31,8 +31,10 @@ namespace NOMAD.MissionPlanner
             {
                 sample.LinkOpen = true;
                 foreach (var other in connection.MAVlist)
-                { if (!IsSimulated(other) && IsArmed(other) is bool armed) { sample.AnyArmed = armed ||
-                    sample.AnyArmed == true; } }
+                {
+                    if (!IsSimulated(other) && IsArmed(other) is bool armed)
+                    { sample.AnyArmed = armed || sample.AnyArmed == true; }
+                }
             }
             if (recorded != null)
             {
@@ -112,7 +114,7 @@ namespace NOMAD.MissionPlanner
                         var newest = FlightLog.Load(item.Folder);
                         if (newest.State != FlightState.Recording) { continue; }
                         // The last save can be this old. The telemetry log has the rest.
-                        newest.Closed = newest.Record.End += SavePeriod;
+                        newest.Record.End += SavePeriod; newest.Closed += SavePeriod;
                         Close(newest, "Mission Planner closed", FlightState.Waiting);
                     }
                 }
@@ -138,7 +140,7 @@ namespace NOMAD.MissionPlanner
             }
             // The parameters of a simulator can come after its first heartbeat.
             if (sample.Simulated) { Close(_flight, "Simulated", FlightState.Discarded); Release(); return; }
-            if (sample.Armed == null) { return; } // The radio link is lost. The aircraft can still fly.
+            if (sample.Armed == null) { SaveSometimes(); return; } // The radio link is lost. The aircraft can still fly.
             var record = _flight.Record;
             // The clock of a laptop can go back when it gets internet time.
             double step = Math.Max(0, (sample.Now - _lastSample).TotalSeconds);
@@ -157,7 +159,14 @@ namespace NOMAD.MissionPlanner
             AddEnd(sample);
             record.MaxAltitudeM = Math.Round(Math.Max(record.MaxAltitudeM, sample.AltitudeM), 1);
             AddMode(record, sample);
-            if ((sample.Now - _lastSave).Duration() >= SavePeriod) { FlightLog.Save(_flight); _lastSave = sample.Now; }
+            SaveSometimes();
+        }
+
+        // After a crash of Mission Planner, the last save is all that NOMAD knows about the time of the disconnect.
+        private void SaveSometimes()
+        {
+            if ((_now - _lastSave).Duration() < SavePeriod) { return; }
+            _flight.Closed = _now; FlightLog.Save(_flight); _lastSave = _now;
         }
 
         private void Start(FlightSample sample, NOMADConfig config)
@@ -165,7 +174,7 @@ namespace NOMAD.MissionPlanner
             string id = Guid.NewGuid().ToString("N").Substring(0, 6);
             var flight = new FlightItem
             {
-                TelemetryLog = sample.TelemetryLog, Vehicle = sample.Vehicle,
+                TelemetryLog = sample.TelemetryLog, Vehicle = sample.Vehicle, Closed = sample.Now,
                 Folder = Path.Combine(FlightLog.Root, sample.Now.ToString("yyyyMMdd-HHmmss-",
                     CultureInfo.InvariantCulture) + id),
                 Record = new FlightRecord
