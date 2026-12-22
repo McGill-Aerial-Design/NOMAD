@@ -1210,8 +1210,8 @@ It moves only when the goal is inside the camera view less 5° on each side.
 In flight, the aircraft heading follows the planned course, so the camera looks where the aircraft goes.
 The planner, the stop rule, the holds and the `GUID_TIMEOUT` rollout are the same as for fly follow.
 Within 2 m of the goal, NOMAD sends one zero-velocity setpoint, and fly to here ends.
-These events also end it: **Stop fly to here**, a mode change, disarm, a link change, gimbal tracking, a closed
-**Video** page and a fault in its update.
+These events also end it: **Stop fly to here**, the joystick action "Stop all following", a mode change, disarm, a link
+change, gimbal tracking, a closed **Video** page, video that stops, ends or fails, and a fault in its update.
 The status says "zero-velocity setpoint sent" only when NOMAD sent one.
 The badge at the top centre shows the state, for example "GO TO: starting, waiting 2.1 s for ArduPilot to clear
 NOMAD's points", "GO TO: 43 m" or "GO TO HOLDING:" and the reason.
