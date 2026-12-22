@@ -45,6 +45,9 @@ namespace NOMAD.MissionPlanner
         // Its warning names AVOID_MARGIN.
         internal string OtherProximity { get; set; }
         internal double? AvoidMargin { get; set; }
+        // The camera delay of the video profile, and why the operator must measure it (null: it is good).
+        internal int? CameraDelayMs { get; set; }
+        internal string CameraDelayProblem { get; set; }
     }
 
     // The fly follow or fly to here start checks, in refusal order. Items only fly to here has end in GoToMark; the
@@ -114,6 +117,14 @@ namespace NOMAD.MissionPlanner
                 "NOMAD or the link stops. Set 0.5 in the Mission Planner parameter page.", unknown));
             items.Add(new PreflightItem("Obstacle avoidance", "NOMAD planner only", "no other avoidance on NOMAD's " +
                 "commands", PreflightState.Warn, Division));
+            if (input.CameraDelayMs.HasValue)
+            {
+                items.Add(new PreflightItem("Camera delay", input.CameraDelayMs == 0 && input.CameraDelayProblem != null ?
+                    "not measured" : input.CameraDelayMs + " ms", "measured with the present jitter buffer",
+                    input.CameraDelayProblem == null ? PreflightState.Pass : PreflightState.Warn,
+                    input.CameraDelayProblem + " A wrong camera delay puts obstacles and the target in a wrong place " +
+                    "while the aircraft moves. Click More → Measure delay."));
+            }
             items.Add(Advice("PRX1_TYPE", input.ProximityType, value => value == 2, "2: MAVLink proximity data from NOMAD",
                 "ArduPilot brakes for NOMAD's obstacle points when you fly manually only with PRX1_TYPE = 2 (proximity " +
                 "from MAVLink). Set it in the Mission Planner parameter page."));

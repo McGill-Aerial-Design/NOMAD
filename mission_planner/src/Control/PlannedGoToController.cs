@@ -32,14 +32,15 @@ namespace NOMAD.MissionPlanner
         { _config = config; _output = output; }
 
         // The fly to here start checks: the shared fly follow items and the go-to items (FollowPreflight.GoToMark).
-        // scanSeconds: the measured depth scan interval; null before it is measured.
-        internal List<PreflightItem> Preflight(bool tracking, bool depthOn, double? scanSeconds) =>
+        // scanSeconds: the measured depth scan interval; null before it is measured. camera: for the camera delay warning.
+        internal List<PreflightItem> Preflight(bool tracking, bool depthOn, double? scanSeconds,
+            VideoInputProfile camera = null) =>
             TargetFollowController.Preflight(OutputController.CaptureTarget(_config), goTo: new FollowPreflightInput
             {
                 GoTo = true, Tracking = tracking, DepthOn = depthOn, DepthScanSeconds = scanSeconds,
                 ScanGap = _output.ObstacleGap,
                 ScanFresh = Seconds(Stopwatch.GetTimestamp() - _output.ObstacleTicks) <= MaximumObstacleAge,
-            });
+            }, camera: camera);
 
         // Returns a refusal reason, or null when the go-to started. camera: the pose of the frame on screen. A new
         // go-to replaces a running one.

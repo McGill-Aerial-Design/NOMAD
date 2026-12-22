@@ -25,7 +25,12 @@ namespace NOMAD.MissionPlanner
         // "CPU" (default) or "GPU": EfficientTAM video memory on an NVIDIA DirectX 12 GPU for Object tracking.
         public string ObjectTracker { get; set; } = "CPU";
         public bool GroundPredictionEnabled { get; set; }
+        // From a gimbal command to the receipt of the picture that shows it, with the receiver buffer. 0: not measured.
         public int CameraDelayEstimateMs { get; set; }
+        // The marker of such a measurement: the LatencyMs that it includes. Null for a value of an older version, which
+        // left the buffer out. Older versions refuse a profile with an unknown field, so null is not written.
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public int? CameraDelayLatencyMs { get; set; }
         // Pinhole: the camera's horizontal FOV. Fisheye: the horizontal FOV of the rectified pinhole image.
         public int HorizontalFovDeg { get; set; } = 90;
         // "Pinhole" (default) or "Fisheye": an OpenCV fisheye calibration (FisheyeLens) at LensWidth x LensHeight.
@@ -63,6 +68,20 @@ namespace NOMAD.MissionPlanner
             LensK1 = lens?.K1 ?? 0; LensK2 = lens?.K2 ?? 0; LensK3 = lens?.K3 ?? 0; LensK4 = lens?.K4 ?? 0;
         }
 
+        internal const int MaximumCameraDelayMs = 2000;
+
+        internal void SetMeasuredCameraDelay(int milliseconds)
+        { CameraDelayEstimateMs = milliseconds; CameraDelayLatencyMs = LatencyMs; }
+
+        // For the gain of the servo tracking: an old or missing measurement does not include the receiver buffer.
+        internal int TotalDelayMs => CameraDelayLatencyMs.HasValue ? CameraDelayEstimateMs : LatencyMs + CameraDelayEstimateMs;
+
+        // Why the operator must measure the camera delay; null when the measurement is good.
+        internal string CameraDelayProblem => CameraDelayLatencyMs == LatencyMs ? null :
+            CameraDelayLatencyMs.HasValue ? "The jitter buffer changed after the measurement: measure it again." :
+            CameraDelayEstimateMs != 0 ? "An older NOMAD version left out the jitter buffer: measure it again." :
+            "Not measured.";
+
         internal VideoInputProfile Copy()
         {
             var copy = (VideoInputProfile)MemberwiseClone();
@@ -90,7 +109,7 @@ namespace NOMAD.MissionPlanner
             if (ObjectTracker != "CPU" && ObjectTracker != "GPU")
             { throw new JsonSerializationException("Object tracker must be CPU or GPU."); }
             if ((TrackingMode != "Object" && TrackingMode != "Area") || CameraDelayEstimateMs < 0 ||
-                CameraDelayEstimateMs > 2000)
+                CameraDelayEstimateMs > MaximumCameraDelayMs || CameraDelayLatencyMs < 0 || CameraDelayLatencyMs > 5000)
             { throw new JsonSerializationException("Review tracking mode and camera delay (0..2000 ms)."); }
             if (DetectorModelProfilePath == null || DetectorModelProfilePath.Length > 1024 ||
                 DetectorModelProfilePath.Any(char.IsControl) || HorizontalFovDeg < 5 || HorizontalFovDeg > 170 ||

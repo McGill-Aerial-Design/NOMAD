@@ -25,7 +25,22 @@ namespace NOMAD.MissionPlanner
             { SetTrackingStatus("Play live video before measuring camera delay"); return null; }
             CancelFollow();
             RetireTracking("Measuring camera delay");
+            var check = new GimbalController.OperatorCheck();
             _measuringDelay = true;
+            int? Stop(string reason)
+            {
+                string outside = check.Stopped;
+                if (outside != null)
+                {
+                    reason = "Camera delay check stopped: " + outside;
+                    // The next stick sample clears the status bar, so the reason is also a notification.
+                    Log.Warn(reason);
+                    NotificationService.Shared?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System,
+                        reason, "The camera delay did not change. NOMAD sends no more commands of this check.");
+                }
+                SetTrackingStatus(reason);
+                return null;
+            }
             float pitch = GimbalController.TargetPitchDeg, roll = GimbalController.TargetRollDeg;
             float yaw = GimbalController.TargetYawDeg, current = pitch;
             float moved = CameraDelayProbe.StepTarget(pitch, _input.PitchMinDeg, _input.PitchMaxDeg);
@@ -36,41 +51,47 @@ namespace NOMAD.MissionPlanner
                 {
                     SetTrackingStatus("Measuring camera delay " + (trial + 1) + "/" + CameraDelayProbe.Trials +
                         "; keep the scene still");
-                    var still = await StillSceneAsync();
-                    if (still.Baseline == null)
-                    { SetTrackingStatus("Camera delay check stopped: the scene or video is not still"); return null; }
+                    var still = await StillSceneAsync(check);
+                    if (still.Baseline == null || check.Stopped != null)
+                    { return Stop("Camera delay check stopped: the scene or video is not still"); }
                     float target = trial % 2 == 0 ? moved : pitch;
                     long sent = Stopwatch.GetTimestamp();
-                    var result = await GimbalController.RequestScreenTargetAsync(target, roll, yaw);
+                    var result = await check.SendAsync(target, roll, yaw);
                     ValidateUiThread();
-                    if (!result.Submitted)
-                    { SetTrackingStatus("Camera delay check stopped: " + result.Message); return null; }
+                    if (!result.Submitted) { return Stop("Camera delay check stopped: " + result.Message); }
                     current = target;
-                    long? changed = await FirstChangeAsync(still.Baseline, still.Threshold, sent);
-                    if (!changed.HasValue)
-                    { SetTrackingStatus("No scene change within 3 s; check that the gimbal moves this camera"); return null; }
+                    long? changed = await FirstChangeAsync(check, still.Baseline, still.Threshold, sent);
+                    // Another input can also change the scene, so its picture does not count.
+                    if (!changed.HasValue || check.Stopped != null)
+                    { return Stop("No scene change within 3 s; check that the gimbal moves this camera"); }
                     trials.Add((changed.Value - sent) / (double)Stopwatch.Frequency);
                 }
-                int delay = CameraDelayProbe.Estimate(trials, _input.LatencyMs);
+                int delay = CameraDelayProbe.Estimate(trials);
+                if (delay > VideoInputProfile.MaximumCameraDelayMs)
+                {
+                    return Stop("Camera delay not saved: " + delay + " ms is more than " +
+                        VideoInputProfile.MaximumCameraDelayMs + " ms. Use a smaller jitter buffer");
+                }
                 SetTrackingStatus("Camera delay measured: " + delay + " ms");
                 return delay;
             }
             finally
             {
                 _measuringDelay = false;
-                if (current != pitch) { _ = GimbalController.RequestScreenTargetAsync(pitch, roll, yaw); }
+                // After a change from outside this sends nothing: the gimbal then belongs to somebody else.
+                if (current != pitch) { _ = check.SendAsync(pitch, roll, yaw); }
             }
         }
 
         internal void ApplyCameraDelay(int milliseconds)
         {
             ValidateUiThread();
-            _input.CameraDelayEstimateMs = milliseconds;
+            _input.SetMeasuredCameraDelay(milliseconds);
             _session.ConfigureTracking(_input);
         }
 
         // Waits for consecutive quiet frames, then returns the last as the baseline and a noise-based threshold.
-        private async Task<(float[] Baseline, float Threshold)> StillSceneAsync()
+        private async Task<(float[] Baseline, float Threshold)> StillSceneAsync(GimbalController.OperatorCheck check)
         {
             var quiet = new Queue<float>();
             float[] previous = null;
@@ -78,7 +99,7 @@ namespace NOMAD.MissionPlanner
             var clock = Stopwatch.StartNew();
             while (clock.Elapsed.TotalSeconds < SettleTimeoutSeconds)
             {
-                var frame = await NextFrameAsync(sequence);
+                var frame = await NextFrameAsync(check, sequence);
                 if (frame == null) { break; }
                 sequence = frame.Sequence;
                 var sample = CameraDelayProbe.Sample(frame.Image);
@@ -94,13 +115,14 @@ namespace NOMAD.MissionPlanner
             return (null, 0);
         }
 
-        private async Task<long?> FirstChangeAsync(float[] baseline, float threshold, long sentTicks)
+        private async Task<long?> FirstChangeAsync(GimbalController.OperatorCheck check, float[] baseline, float threshold,
+            long sentTicks)
         {
             long sequence = _displayedVideoFrame?.Sequence ?? -1;
             var clock = Stopwatch.StartNew();
             while (clock.Elapsed.TotalSeconds < ChangeTimeoutSeconds)
             {
-                var frame = await NextFrameAsync(sequence);
+                var frame = await NextFrameAsync(check, sequence);
                 if (frame == null) { return null; }
                 sequence = frame.Sequence;
                 if (frame.ReceivedTicks > sentTicks &&
@@ -110,15 +132,16 @@ namespace NOMAD.MissionPlanner
             return null;
         }
 
-        // The next fresh displayed frame; frames are only read on the UI thread, where they are replaced.
-        private async Task<VideoFrame> NextFrameAsync(long afterSequence)
+        // The next fresh displayed frame, or null when the video or the check stops. Frames are only read on the UI
+        // thread, where they are replaced.
+        private async Task<VideoFrame> NextFrameAsync(GimbalController.OperatorCheck check, long afterSequence)
         {
             var clock = Stopwatch.StartNew();
             while (clock.Elapsed.TotalSeconds < 1)
             {
                 await Task.Delay(5);
                 ValidateUiThread();
-                if (IsDisposed || _session.State != VideoState.Streaming) { return null; }
+                if (IsDisposed || check.Stopped != null || _session.State != VideoState.Streaming) { return null; }
                 var frame = _displayedVideoFrame;
                 if (frame?.Fresh == true && frame.Sequence > afterSequence) { return frame; }
             }
