@@ -150,7 +150,8 @@ internal static partial class NativeFenceParametersTests
             peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
             var parameters = Field<IList>(peer.Controller, "Parameters");
             Check(parameters.Count == 9 && peer.ModeRequests == 2 && peer.Writes == 0,
-                "Advertised disabled extension exposes supported settings without enabling it");
+                "Advertised disabled extension exposes supported settings without enabling it: " + parameters.Count +
+                " parameters, " + peer.ModeRequests + " mode requests, " + peer.Writes + " writes");
             object action = parameters.Cast<object>().Single(p => Field<string>(p, "Name") == "AFS_TERM_ACTION");
             Check(Field<IList>(action, "Options").Count == 1 && (bool)Call(action, "Allows", 44f) &&
                 !(bool)Call(action, "Allows", 42f), "Only controlled action44 is selectable, never a motor-cut action");
