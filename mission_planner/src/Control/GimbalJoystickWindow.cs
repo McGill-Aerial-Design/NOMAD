@@ -83,6 +83,7 @@ namespace NOMAD.MissionPlanner
         {
             Text = "Gimbal Joystick - " + config.AircraftName;
             _mountMode = GimbalController.SelectedMode;
+            _modeLabel = ModeLabel(_mountMode);
             StartPosition = FormStartPosition.Manual;
             FormBorderStyle = FormBorderStyle.SizableToolWindow;
             MinimumSize = new Size(300, 470);

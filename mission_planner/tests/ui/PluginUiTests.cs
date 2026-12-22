@@ -95,6 +95,8 @@ internal static class PluginUiTests
         SettingsInputPause();
         GimbalScreenAxes();
         GimbalPreferenceFailure(directory);
+        GimbalSelectedModeAtOpen();
+        TerminationInstructionFits();
         InputEditorInterpretation(directory);
         using (var form = new InactiveRenderForm { ClientSize = new Size(300, 120), StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), ShowInTaskbar = false })
@@ -542,6 +544,102 @@ internal static class PluginUiTests
             Capture(window, directory, "gimbal-save-recovered.png", window.Size);
         }
         finally { window.Close(); OutputController.Shutdown(); NotificationService.Shared = previous; }
+    }
+
+    // The window must name the mount mode that is selected when it opens.
+    private static void GimbalSelectedModeAtOpen()
+    {
+        foreach (var (mode, name) in new[] { (MountMode.Retract, "RETRACT"), (MountMode.Neutral, "NEUTRAL"),
+            (MountMode.RcTargeting, "RC"), (MountMode.MavlinkTargeting, "MAVLINK") })
+        {
+            var config = new NOMADConfig { AircraftName = "Mount mode fixture", GimbalMountMode = (int)mode };
+            OutputController.Initialize(config); GimbalController.ApplyProfile(config);
+            var type = typeof(GimbalJoystickWindow);
+            using var window = (Form)type.GetConstructor(Hidden, null, new[] { typeof(NOMADConfig) }, null)
+                .Invoke(new object[] { config });
+            try
+            {
+                ((System.Windows.Forms.Timer)type.GetField("_streamTimer", Hidden).GetValue(window)).Stop();
+                string shown = ((System.Windows.Controls.TextBlock)type.GetField("_lblMode", Hidden).GetValue(window)).Text;
+                Check(shown == "Selected mode: " + name,
+                    "Gimbal window opened in mode " + mode + " but shows '" + shown + "'.");
+            }
+            finally { window.Close(); OutputController.Shutdown(); }
+        }
+    }
+
+    // The Dashboard card must show the full instruction at the minimum pop-out window size (900 x 600).
+    // Mission Planner is not DPI aware, so Windows can give it a smaller layout size at a high scale.
+    private static void TerminationInstructionFits()
+    {
+        const string instruction = "Hover · press/release both Shifts to review";
+        var config = new NOMADConfig { AircraftName = "Termination layout fixture" };
+        using var controller = new TerminationController(config);
+        typeof(TerminationController).GetField("_installed", Hidden).SetValue(controller, true);
+        var previous = NotificationService.Shared;
+        using var service = new NotificationService();
+        NotificationService.Shared = service;
+        NOMADMainScreen.SetTerminationController(controller);
+        try
+        {
+            using var host = new InactiveRenderForm
+            {
+                FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+                Location = new Point(-20000, -20000), ShowInTaskbar = false,
+            };
+            using var screen = new NOMADMainScreen(config) { Dock = DockStyle.Fill };
+            host.Controls.Add(screen);
+            host.Show(); Application.DoEvents();
+            typeof(NOMADMainScreen).GetMethod("ShowView", Hidden).Invoke(screen, new object[] { "Dashboard" });
+            Application.DoEvents();
+            var view = typeof(NOMADMainScreen).GetField("_dashboardView", Hidden).GetValue(screen);
+            var widget = (TerminationWidget)typeof(NOMADDashboardView).GetField("_terminationWidget", Hidden).GetValue(view);
+            // The sample timer and the Dashboard refresh must not replace the text under test.
+            ((System.Windows.Forms.Timer)typeof(TerminationWidget).GetField("_timer", Hidden).GetValue(widget)).Stop();
+            var status = (System.Windows.Controls.TextBlock)typeof(TerminationWidget).GetField("_status", Hidden).GetValue(widget);
+            foreach (int scale in new[] { 100, 125, 150, 200 })
+            {
+                host.ClientSize = new Size(900 * 100 / scale, 600 * 100 / scale);
+                host.PerformLayout(); Application.DoEvents();
+                status.Text = instruction;
+                widget.UpdateLayout(); Application.DoEvents(); widget.UpdateLayout();
+                var root = (System.Windows.Media.Visual)System.Windows.PresentationSource.FromVisual(widget).RootVisual;
+                var full = status.TransformToAncestor(root).TransformBounds(new System.Windows.Rect(status.RenderSize));
+                var shown = VisibleBounds(status, root);
+                Check(full.Height > 0 && full.Height - shown.Height < 1 && full.Width - shown.Width < 1,
+                    $"Termination instruction is cut at {scale} %: shows {shown.Width:0} x {shown.Height:0} of " +
+                    $"{full.Width:0} x {full.Height:0}.");
+            }
+            // A text change must not take the card away from the cursor: that cancels the gesture.
+            host.ClientSize = new Size(900, 600);
+            status.Text = instruction;
+            host.PerformLayout(); Application.DoEvents(); widget.UpdateLayout();
+            double hovered = widget.ActualHeight;
+            widget.SampleState(true, false, false, 0);
+            Application.DoEvents(); widget.UpdateLayout();
+            Check(status.Text != instruction && widget.ActualHeight >= hovered,
+                $"The termination card shrank under the cursor: {hovered:0} to {widget.ActualHeight:0}.");
+            widget.SampleState(false, false, false, 50);
+            Application.DoEvents(); widget.UpdateLayout();
+            Check(widget.ActualHeight < hovered, "The card kept its height after the cursor left.");
+        }
+        finally { NOMADMainScreen.SetTerminationController(null); NotificationService.Shared = previous; }
+    }
+
+    // The part of an element that the layout clips of its ancestors leave visible.
+    private static System.Windows.Rect VisibleBounds(System.Windows.FrameworkElement element,
+        System.Windows.Media.Visual root)
+    {
+        var visible = element.TransformToAncestor(root).TransformBounds(new System.Windows.Rect(element.RenderSize));
+        for (System.Windows.DependencyObject node = element; node != null && node != root;
+            node = System.Windows.Media.VisualTreeHelper.GetParent(node))
+        {
+            if (!(node is System.Windows.FrameworkElement item)) { continue; }
+            var clip = System.Windows.Controls.Primitives.LayoutInformation.GetLayoutClip(item)?.Bounds;
+            if (clip.HasValue) { visible.Intersect(item.TransformToAncestor(root).TransformBounds(clip.Value)); }
+        }
+        visible.Intersect(new System.Windows.Rect(((System.Windows.FrameworkElement)root).RenderSize));
+        return visible.IsEmpty ? new System.Windows.Rect(0, 0, 0, 0) : visible;
     }
 
     private static void Gesture()

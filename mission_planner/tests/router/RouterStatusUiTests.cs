@@ -33,6 +33,7 @@ internal static class RouterStatusUiTests
         };
         Run("dashboard router summary", DashboardSummary);
         Run("link panel subscription and bounded log lifetime", LinkPanelLifetime);
+        Run("link panel log uses one clock", LinkPanelLogClock);
         Run("Links view availability", LinksViewAvailability);
         Run("settings save preserves router and unload session", SettingsRouterLifetime);
         Run("aircraft profile retires cached views", AircraftProfileRetiresCachedViews);
@@ -99,6 +100,24 @@ internal static class RouterStatusUiTests
                 "stale menu callbacks cannot recreate plugin owners");
         }
         NOMADMainScreen.SetStaticConfig(null);
+    }
+
+    // The router stamps a failover in UTC. The log must show it in local time, as for the other lines.
+    private static void LinkPanelLogClock()
+    {
+        using var manager = new MAVLinkConnectionManager();
+        using var panel = new LinkHealthPanel(manager, new NOMADConfig());
+        var handle = panel.Handle;
+        var log = (Wpf.ListBox)typeof(LinkHealthPanel).GetField("_log", PrivateInstance).GetValue(panel);
+        var failover = (EventHandler<FailoverEventArgs>)typeof(MAVLinkConnectionManager)
+            .GetField("FailoverOccurred", PrivateInstance).GetValue(manager);
+        var utc = new DateTime(2026, 6, 15, 12, 0, 0, DateTimeKind.Utc);
+        failover(manager, new FailoverEventArgs { FromLink = "radio", ToLink = "lte", Reason = "poor", Timestamp = utc });
+        string expected = "[" + utc.ToLocalTime().ToString("HH:mm:ss") + "] radio";
+        if (utc.ToLocalTime().Hour == utc.Hour)
+        { Console.WriteLine("NOT PROVEN: this computer uses UTC, so the log clock check cannot find a UTC line."); }
+        Check(log.Items.Count == 1 && log.Items[0].ToString().StartsWith(expected),
+            "Failover line must start with '" + expected + "' but is '" + log.Items[0] + "'.");
     }
 
     private static void LinkPanelLifetime()

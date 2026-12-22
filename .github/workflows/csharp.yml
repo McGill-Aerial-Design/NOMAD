@@ -86,6 +86,9 @@ jobs:
           name: unchecked-build
       - name: Run retained product gates
         run: |
+          # The runner uses UTC. The clock checks need a local time that is different.
+          tzutil /s 'Eastern Standard Time'
+          if ($LASTEXITCODE -ne 0) { throw 'The time zone was not set.' }
           foreach ($name in '${{ matrix.checks }}' -split '\s+') {
             $check = if ($name -in 'simulation_host', 'ground_router') { "test_$name" } else { "test_plugin_$name" }
             $watch = [Diagnostics.Stopwatch]::StartNew()
