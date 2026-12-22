@@ -17,14 +17,14 @@ namespace NOMAD.MissionPlanner
         }
 
         // Has no limit of its own: the caller decides when to show the failure again. With Info, the row says that the
-        // failure ended, and the toast of the failure closes.
+        // failure ended, and the toast of the failure closes. Without a toast, only the row changes.
         internal void ShowFailure(string work, string title, string message,
-            NotificationSeverity severity = NotificationSeverity.Warning)
+            NotificationSeverity severity = NotificationSeverity.Warning, bool toast = true)
         {
             var notification = new Notification
             {
                 Severity = severity, Category = NotificationCategory.System,
-                Title = title, Message = message, FailedWork = work,
+                Title = title, Message = message, FailedWork = work, RowOnly = !toast,
             };
             lock (_lock)
             {

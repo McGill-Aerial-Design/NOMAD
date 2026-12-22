@@ -24,6 +24,7 @@ namespace NOMAD.MissionPlanner
         public string TransportType { get; set; }
         public bool IsEnabled { get; set; }
         public bool IsConnected { get; set; }
+        public bool IsHeard { get; set; }
         public bool IsStale { get; set; }
         public LinkHealth Health { get; set; }
         public double LatencyMs { get; set; }
@@ -101,6 +102,8 @@ namespace NOMAD.MissionPlanner
         public event EventHandler<FailoverEventArgs> FailoverOccurred;
         public event EventHandler<string> ActiveLinkChanged;
         public event EventHandler<string> LogMessage;
+        // After each status tick of the router, on its thread.
+        internal event EventHandler StatusUpdated;
         public string RouterMode => "Plugin";
         public bool IsMonitoring => _router?.IsRunning == true;
         public bool IsRouterAvailable => IsMonitoring;
@@ -180,6 +183,7 @@ namespace NOMAD.MissionPlanner
         private void OnStatsUpdated(object sender, EventArgs args)
         {
             if (sender != _router) { return; }
+            StatusUpdated?.Invoke(this, EventArgs.Empty);
             foreach (var stats in LinkStatistics)
             {
                 if (sender != _router) { return; }
@@ -191,7 +195,7 @@ namespace NOMAD.MissionPlanner
         private static LinkStatistics ToStatistics(LinkSourceStats source) => new LinkStatistics
         {
             Type = source.Type, Name = source.Name, Endpoint = source.Endpoint, TransportType = source.Transport,
-            IsEnabled = source.Enabled, IsConnected = source.IsConnected, Health = source.Health,
+            IsEnabled = source.Enabled, IsConnected = source.IsConnected, IsHeard = source.IsHeard, Health = source.Health,
             LatencyMs = source.LatencyMs, PacketLossPercent = source.PacketLossPercent,
             PacketsReceived = source.FramesForwarded, PacketsDuplicate = source.FramesDuplicate,
             BytesReceived = source.BytesReceived, BytesSent = source.BytesSentOutbound,

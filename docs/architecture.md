@@ -172,6 +172,8 @@ hidden repeats. One failed action has one toast and one row, with the newest tex
 shows alerts before failed actions. The cooldown of the flight alerts is separate.
 Each flight check of `NotificationService` and each card of the Dashboard has its own `Guard`, so one failure does not stop
 the others. Code that shows a notification uses `Guard.LogOnly`.
+`LinkNotices` tells the operator if a link loses the aircraft. It uses the heartbeats of each link after each router tick. It
+does not use the link that the router selects as proof of an aircraft.
 A cancellation that arrives at `Guard` is a failure, because a timeout can arrive as a cancellation. If the owner cancels
 its own work, the owner catches the cancellation with a `when` on its own token.
 Unsubscribe events and dispose timers, frames,

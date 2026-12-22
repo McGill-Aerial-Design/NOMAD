@@ -222,6 +222,7 @@ namespace NOMAD.MissionPlanner
                 s.DataRateBps = s.DataRateBps * .6 + rate * .4;
                 link.PreviousBytes = s.BytesReceived;
                 s.IsConnected = Usable(link, now);
+                s.IsHeard = s.IsConnected && now - link.LastHeartbeat <= HeartbeatLostSec;
                 ClassifyHealth(s, now - link.LastPacket, now - link.LastHeartbeat);
                 bool healthy = s.IsConnected && s.Health <= LinkHealth.Fair;
                 if (!healthy)
@@ -255,7 +256,7 @@ namespace NOMAD.MissionPlanner
             }
             if (!Usable(current, now))
             {
-                SetActiveLink(best?.Config.Id ?? LinkType.None, LinkLost);
+                SetActiveLink(best?.Config.Id ?? LinkType.None, "active link unavailable");
                 return;
             }
             if (best == null || best == current || !_cfg.AutoReconnectPreferred)

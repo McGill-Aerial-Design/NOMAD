@@ -51,7 +51,7 @@ namespace NOMAD.MissionPlanner
                     _connectionManager.Dispose();
                     _connectionManager = null;
                     Log.Info("Plugin router stopped");
-                    NotificationService.Shared?.RemoveFailure(LinkNotice);
+                    NotificationService.Shared?.RemoveFailure(LinkNotices.Work);
                 }
                 return;
             }
@@ -64,8 +64,9 @@ namespace NOMAD.MissionPlanner
             }
 
             _connectionManager.UpdateConfig(BuildLinkConfig());
-            // The old router stopped, so its last change is not true for the new links.
-            NotificationService.Shared?.RemoveFailure(LinkNotice);
+            // The old router stopped, so its last notice is not true for the new links.
+            _linkNotices = new LinkNotices();
+            NotificationService.Shared?.RemoveFailure(LinkNotices.Work);
             _connectionManager.StartMonitoring();
             Log.Info("Plugin router restarted");
         }
@@ -213,7 +214,7 @@ namespace NOMAD.MissionPlanner
             };
         }
 
-        private const string LinkNotice = "Link failover";
+        private LinkNotices _linkNotices;
 
         // For the plugin start: NOMAD continues without the router.
         private void InitializeConnectionManager() =>
@@ -223,6 +224,8 @@ namespace NOMAD.MissionPlanner
         {
             _connectionManager = new MAVLinkConnectionManager(BuildLinkConfig());
             _connectionManager.FailoverOccurred += OnLinkFailover;
+            _linkNotices = new LinkNotices();
+            _connectionManager.StatusUpdated += OnLinkStatus;
             _connectionManager.ActiveLinkChanged += (s, newLink) =>
             {
                 Log.Info($"Active link changed to {newLink}");
@@ -230,31 +233,17 @@ namespace NOMAD.MissionPlanner
             _connectionManager.StartMonitoring();
         }
 
-        // Runs on the router thread. The Mission Planner message list has no lock, so only NOMAD notifications show the
-        // change. The newest change replaces the one before it, because an old active link is false information.
-        private static void OnLinkFailover(object sender, FailoverEventArgs change)
-        {
+        // The Mission Planner message list has no lock, so the router thread does not write to it.
+        private static void OnLinkFailover(object sender, FailoverEventArgs change) =>
             Log.Info($"Link failover {change.FromLink} → {change.ToLink}: {change.Reason}");
-            // The log has the change already, and the Links page shows it.
-            Guard.Try("Link failover notice", () => ShowLinkChange((MAVLinkConnectionManager)sender, change), Guard.LogOnly);
-        }
 
-        // The router starts with a link that can be closed or silent. Its loss is not a warning before a link had data.
-        private static void ShowLinkChange(MAVLinkConnectionManager manager, FailoverEventArgs change)
+        // Runs on the router thread after each status tick.
+        private void OnLinkStatus(object sender, EventArgs args) => Guard.Try("Link monitoring", () =>
         {
-            var used = manager.LinkStatistics.Where(link => link.PacketsReceived + link.PacketsDuplicate > 0)
-                .Select(link => link.Type).ToList();
-            bool lost = change.Reason == GroundLinkRouter.LinkLost;
-            if (lost && used.Count == 0) { return; }
-            void Show(string title, string message, NotificationSeverity severity) =>
-                NotificationService.Shared?.ShowFailure(LinkNotice, title, message, severity);
-            if (change.ToLink == LinkType.None)
-            { Show("No active link", change.FromLink + " unavailable", NotificationSeverity.Warning); }
-            else if (lost && used.Contains(change.FromLink))
-            { Show($"{change.FromLink} unavailable. Active link: {change.ToLink}", change.Reason, NotificationSeverity.Warning); }
-            else if (lost) { Show("Link connected: " + change.ToLink, "", NotificationSeverity.Info); }
-            else { Show("Active link: " + change.ToLink, change.Reason, NotificationSeverity.Info); }
-        }
+            var manager = (MAVLinkConnectionManager)sender;
+            _linkNotices.Update(manager.ActiveLink,
+                manager.LinkStatistics.Where(link => link.IsHeard).Select(link => link.Type).ToList());
+        }, Guard.Notify);
 
         /// <summary>
         /// Shows the Link Health Panel in a separate window.

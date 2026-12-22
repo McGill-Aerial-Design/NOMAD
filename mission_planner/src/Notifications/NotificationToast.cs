@@ -89,7 +89,7 @@ namespace NOMAD.MissionPlanner
 
             // One failed work has one toast: a new report replaces the old one.
             if (n.FailedWork != null) { _open.Find(t => t.FailedWork == n.FailedWork)?.Close(); }
-            if (n.Severity == NotificationSeverity.Info) { return; }
+            if (n.Severity == NotificationSeverity.Info || n.RowOnly) { return; }
 
             // Cap how many stack up; drop the oldest failure first. A failed click never closes a flight alert: when all
             // toasts are flight alerts, it adds one toast.
