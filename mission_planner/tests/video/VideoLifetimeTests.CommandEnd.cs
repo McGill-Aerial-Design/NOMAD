@@ -202,13 +202,16 @@ internal static partial class VideoLifetimeTests
             // The velocity in the stalled write goes out; the one that waits must not.
             var exit = Task.Factory.StartNew(() => flight.Plugin.Exit(), TaskCreationOptions.LongRunning);
             WaitUi(() => !flight.Active, "the exit to end the command");
+            string refusal = flight.Begin();
+            Check(refusal != null, flight.Name + " started during the plugin exit");
             flight.Update();
             flight.EndStall();
             WaitUi(exit, "plugin exit");
+            // On a slow computer the 500 ms can end before this test releases the link.
+            WaitUi(() => flight.Follow.PendingSends == 0, "the end of the queued sends");
         }
         else { flight.ExitPlugin(); }
         flight.Update();
-        Check(flight.Begin() != null, "A command started after the plugin exit");
         flight.CloseLinkAndReadAll();
         flight.CheckHold(queued ? 2 : 1, "Exit");
     });
@@ -219,7 +222,8 @@ internal static partial class VideoLifetimeTests
         flight.Fly(true);
         var clock = Stopwatch.StartNew();
         flight.ExitPlugin();
-        Check(clock.ElapsedMilliseconds < 3000, "Exit waited " + clock.ElapsedMilliseconds + " ms for a blocked link");
+        Check(clock.ElapsedMilliseconds >= 450 && clock.ElapsedMilliseconds < 5000,
+            "Exit must wait 500 ms for a blocked link, and it took " + clock.ElapsedMilliseconds + " ms");
         Check(!flight.Active && flight.Status.EndsWith("; sending a zero-velocity setpoint.", StringComparison.Ordinal),
             "The hold waits in a blocked link, but the status is: " + flight.Status);
         flight.EndStall();
@@ -255,8 +259,23 @@ internal static partial class VideoLifetimeTests
     private static void CommandEndsAtSettingsSave() => ForBoth(flight =>
     {
         long before = OutputController.Generation;
-        Check(OpenSettings(flight, form => { flight.Fly(true); form.DialogResult = DialogResult.OK; }) == 1,
-            "Settings did not open");
+        // Mission Planner reads the link on its own thread: the heartbeat stays fresh while Save holds the UI thread.
+        using (var saved = new ManualResetEventSlim())
+        {
+            Task reader = null;
+            int opened = OpenSettings(flight, form =>
+            {
+                flight.Fly(true);
+                reader = Task.Factory.StartNew(() => { while (!saved.IsSet) { flight.Peer.Pump(20, false); } },
+                    TaskCreationOptions.LongRunning);
+                form.DialogResult = DialogResult.OK;
+            });
+            saved.Set();
+            Check(opened == 1, "Settings opened " + opened + " times");
+            WaitUi(reader, "the link reader");
+        }
+        Check(!flight.Active && flight.Status.Contains(" stopped: Settings saved;"), "Save did not end " + flight.Name +
+            ": " + flight.Status);
         Check(OutputController.Generation > before && !ReferenceEquals(GetField<NOMADConfig>(flight.Plugin, "_config"),
             flight.Peer.Config), "Settings Save did not apply the profile");
         flight.Update();

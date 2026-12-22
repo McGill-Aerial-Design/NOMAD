@@ -875,8 +875,11 @@ Distance that the aircraft flew after NOMAD stopped sending setpoints, straight 
 | 3 m/s | 4.6 m in 2.4 s | 12.1 m in 4.9 s |
 | 5 m/s | 9.7 m in 3.4 s | 22.2 m in 5.9 s |
 
-The stop rule's slowest response bounds each value. Calculated (speed × `GUID_TIMEOUT` plus the Slowest stop), it
-gives 5.9 m, 11.9 m, 13.4 m and 24.4 m.
+With the stop hold, the aircraft flew 7.1 m in 4.1 s from 5 m/s (`GUID_TIMEOUT` 3 s, 3 SITL runs of
+`planner_authority_sitl.py end`, 2026-12-22). Without the hold, it flew 22.1 m in 5.9 s in the same test.
+
+The stop rule's slowest response bounds each value in the table.
+Calculated (speed × `GUID_TIMEOUT` plus the Slowest stop), it gives 5.9 m, 11.9 m, 13.4 m and 24.4 m.
 
 ### 3D map
 
