@@ -609,6 +609,14 @@ internal static class NativeTerminationTests
             Require(shown(widget) && peer.CanRequest && string.Join(",", peer.DiscoveryIndices) == "1,2,2,2,1,2,3",
                 "Installed termination stayed hidden after a weak link: " + string.Join(",", peer.DiscoveryIndices));
         }
+        using (var peer = new Peer(initial => { initial.LoseRecords = 3; initial.LostRecord = 3; }))
+        using (var widget = card(peer))
+        {
+            Require(shown(widget) && !peer.CanRequest, "A record that was lost after the termination record hid the card, or it allowed a request");
+            peer.Connection.sysidcurrent = 202; peer.UpdateBinding();
+            int requests = peer.DiscoveryIndices.Count; peer.Pump(5600);
+            Require(!shown(widget) && peer.DiscoveryIndices.Count == requests, "The mode list of the previous aircraft was read again");
+        }
         using (var peer = new Peer(initial => initial.Enabled = 0))
         using (var widget = card(peer))
         {
@@ -684,7 +692,7 @@ internal static class NativeTerminationTests
         internal bool StartBusy, SendBoundHeartbeat = true;
         internal byte ModeCount = 3;
         internal int DiscoveryDelayMilliseconds;
-        internal int LoseRecords;
+        internal int LoseRecords, LostRecord = 2;
         internal byte InvalidIndex;
         internal uint ModeProperties;
         internal readonly List<int> DiscoveryIndices = new List<int>();
@@ -824,7 +832,7 @@ internal static class NativeTerminationTests
                             if (HoldDiscovery && command.param2 == 2)
                             { DiscoverySeen.Set(); Require(ReleaseDiscovery.Wait(5000), "Held indexed discovery deadline"); }
                         }
-                        bool lost = discovery && command.param2 == 2 && LoseRecords > 0;
+                        bool lost = discovery && command.param2 == LostRecord && LoseRecords > 0;
                         if (lost) { LoseRecords--; }
                         if (discovery && Announce && !AfterAck && !lost) { SendModeRecord((byte)command.param2); }
                         if (command.command == (ushort)MAVLink.MAV_CMD.DO_SET_MODE)

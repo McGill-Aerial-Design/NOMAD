@@ -99,7 +99,7 @@ namespace NOMAD.MissionPlanner
         }
 
         // An incomplete mode list does not show that the aircraft has no termination, and the operator cannot see a hidden
-        // card. So the scan repeats until one list is complete. Settings reads do not wait for these repeats.
+        // card. So the scan repeats until one list is complete. A settings read waits only for a scan that runs now.
         private async Task RetryDiscoveryAsync(OutputController.NativeTarget target, int revision)
         {
             for (int delay = FirstRetryMilliseconds; ; delay = Math.Min(2 * delay, LastRetryMilliseconds))
@@ -182,7 +182,7 @@ namespace NOMAD.MissionPlanner
                         _ambiguous |= _mode.HasValue && _mode.Value != mode.custom_mode;
                         // Remember out-of-order IDs for conflicts without establishing selectability.
                         if (expected || !_mode.HasValue) { _mode = mode.custom_mode; _name = name; }
-                        if (expected && _requestedIndex != 0) { _seenTermination = true; }
+                        if (expected && _requestedIndex != 0) { _seenTermination = _installed = true; }
                     }
                     if (_requestedIndex != 0 && expected)
                     {
@@ -393,7 +393,6 @@ namespace NOMAD.MissionPlanner
                 bool advertised = await DiscoverModesAsync(target, clock).ConfigureAwait(false);
                 if (!advertised) { return SetOutcome(target, "Native capability discovery was incomplete or invalid."); }
                 if (!target.IsCurrent) { return false; }
-                lock (_gate) { if (ReferenceEquals(_target, target)) { _installed = true; } }
                 float enabled = await ReadWhenAvailableAsync(target, () => target.ReadParameterAsync("AFS_ENABLE"), clock)
                     .ConfigureAwait(false);
                 float action = await ReadWhenAvailableAsync(target, () => target.ReadParameterAsync("AFS_TERM_ACTION"), clock)
