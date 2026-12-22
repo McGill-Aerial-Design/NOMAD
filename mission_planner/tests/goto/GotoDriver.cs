@@ -13,12 +13,16 @@ namespace NOMAD.MissionPlanner
     // degrees along the SITL heading, 4 Hz, 40 m, 1-degree rays, exact depth, 0.3 s late) feeds the real
     // ObstacleMemory. Each 10 Hz command is PlannedGoToController's: the real PlannedGoToLaw (yaw first, gain 0.5,
     // speed cap, arrival), the view limit, the real PathPlanner and stop rule, and the rate-limited yaw to the course.
+    // The camera pose of a command is that of the frame on screen, Frame seconds old: the oldest that the controller
+    // accepts (MaximumFrameAge). A position report comes each reportEvery seconds, reportDelay seconds late. The
+    // aircraft is at the report plus its velocity for its age, as in TargetFollowController.TryAircraft.
     // LimitToView and NextYaw are copied from TargetFollowLaw: TargetFollow.cs needs MAVLink and OutputController.
-    // Usage: GotoDriver <corridor.json> <GUID_TIMEOUT s> <speed m/s>. Protocol: SitlAircraft in PlannerBench.cs, with
-    // a yaw (degrees) after CMD and the SITL heading (degrees) after STATE.
+    // Usage: GotoDriver <corridor.json> <GUID_TIMEOUT s> <speed m/s> [reportEvery s] [reportDelay s].
+    // Protocol: SitlAircraft in PlannerBench.cs, with a yaw (degrees) after CMD and the SITL heading (degrees) after
+    // STATE.
     internal static class GotoDriver
     {
-        private const double Step = .05, Command = .1, Scan = .25, Latency = .3, View = 90, Timeout = 150;
+        private const double Step = .05, Command = .1, Scan = .25, Latency = .3, Frame = .5, View = 90, Timeout = 150;
         private const double HomeLatitude = 45, HomeLongitude = 0, EarthRadius = 6378137, Degrees = 180 / Math.PI;
 
         private static int Main(string[] args)
@@ -26,6 +30,7 @@ namespace NOMAD.MissionPlanner
             var corridor = JObject.Parse(File.ReadAllText(args[0]));
             double hold = double.Parse(args[1], CultureInfo.InvariantCulture);
             double speed = double.Parse(args[2], CultureInfo.InvariantCulture);
+            int every = args.Length > 3 ? Math.Max(1, Steps(args[3])) : 1, late = args.Length > 4 ? Steps(args[4]) : 0;
             var trees = corridor["trees"].Concat(corridor["walls"]).Select(t => t.ToObject<double[]>()).ToList();
             double goalNorth = (double)corridor["goal"][0], goalEast = (double)corridor["goal"][1];
             var sent = new List<(double Seconds, double North, double East)> { (double.NegativeInfinity, 0, 0) };
@@ -36,15 +41,19 @@ namespace NOMAD.MissionPlanner
             double nextCommand = Step, nextScan = Step, time = 0, halfView = View / 2 - 5, yaw = double.NaN;
             double yawRate = Math.Min(30, .7 * new VideoInputProfile().TrackingMaxRateDegSec);
             bool reached = false, first = true;
+            var frames = new List<GroundCameraEstimate>();
+            var states = new List<double[]>();
+            int seenReport = 0;
+            double an = 0, ae = 0;
             for (; time < Timeout; time += Step)
             {
-                double gn = goalNorth - north, ge = goalEast - east;
                 LatLon(north, east, out double latitude, out double longitude);
+                var camera = new GroundCameraEstimate(epoch, latitude, longitude, 110, 100, -10, 0, heading, 1, "goto", 0,
+                    HomeLatitude, HomeLongitude);
+                frames.Add(camera); states.Add(new[] { north, east, vn, ve });
                 if (time >= nextScan)
                 {
                     nextScan += Scan;
-                    var camera = new GroundCameraEstimate(epoch, latitude, longitude, 110, 100, -10, 0, heading, 1,
-                        "goto", 0, HomeLatitude, HomeLongitude);
                     pending.Enqueue((time + Latency, camera, ScanFrom(trees, north, east, heading)));
                 }
                 while (pending.Count > 0 && pending.Peek().Due <= time)
@@ -56,20 +65,32 @@ namespace NOMAD.MissionPlanner
                 if (time >= nextCommand)
                 {
                     nextCommand += Command;
-                    var phase = PlannedGoToLaw.Step(gn, ge, heading, halfView, speed, .5, out cn, out ce,
+                    var frame = frames[Math.Max(0, frames.Count - 1 - (int)Math.Round(Frame / Step))];
+                    int newest = Math.Max(0, (states.Count - 1 - late) / every * every);
+                    double age = (states.Count - 1 - newest) * Step, rvn = states[newest][2], rve = states[newest][3];
+                    double placeNorth = states[newest][0] + rvn * age, placeEast = states[newest][1] + rve * age;
+                    double gn = goalNorth - placeNorth, ge = goalEast - placeEast;
+                    LatLon(placeNorth, placeEast, out latitude, out longitude);
+                    if (newest != seenReport)
+                    {
+                        an = (rvn - seenNorth) / ((newest - seenReport) * Step);
+                        ae = (rve - seenEast) / ((newest - seenReport) * Step);
+                        seenNorth = rvn; seenEast = rve; seenReport = newest;
+                    }
+                    var phase = PlannedGoToLaw.Step(gn, ge, frame.HeadingDegrees, halfView, speed, .5, out cn, out ce,
                         out double bearing);
                     if (phase == GoToPhase.Arrived)
                     { Console.WriteLine("SITL> CMD 0 0 " + Text(first ? heading : yaw)); reached = true; break; }
-                    var near = map.Near(east, north, 10, PathPlanner.RadiusMeters + PathPlanner.ComfortMeters,
-                        DepthObstacles.BelowClearanceMeters, time);
-                    var motion = new AircraftMotion(vn, ve, (vn - seenNorth) / Command, (ve - seenEast) / Command,
-                        sent.Where(command => time - command.Seconds < 1).Select(command =>
-                            new[] { time - command.Seconds, command.North, command.East }).ToList(), hold, 0);
-                    seenNorth = vn; seenEast = ve;
-                    if (phase == GoToPhase.Fly)
+                    var near = DepthObstacles.ForPlan(map, frame, latitude, longitude, 110, time, out _, out _);
+                    var motion = new AircraftMotion(rvn, rve, an, ae,
+                        sent.Where(command => time - command.Seconds < 2).Select(command =>
+                            new[] { time - command.Seconds, command.North, command.East }).ToList(), hold, age);
+                    // Without a scan in the map, the controller holds.
+                    if (phase == GoToPhase.Fly && near != null)
                     {
-                        LimitToView(cn, ce, heading, halfView, out cn, out ce);
-                        PathPlanner.Plan(cn, ce, gn, ge, motion, near, heading, halfView, out cn, out ce, out _);
+                        LimitToView(cn, ce, frame.HeadingDegrees, halfView, out cn, out ce);
+                        PathPlanner.Plan(cn, ce, gn, ge, motion, near, frame.HeadingDegrees, halfView, out cn, out ce,
+                            out _);
                     }
                     else { cn = ce = 0; }
                     // The camera is fixed forward: the aircraft yaw is the camera course.
@@ -95,6 +116,9 @@ namespace NOMAD.MissionPlanner
                 reached ? 1 : 0, time));
             return 0;
         }
+
+        private static int Steps(string seconds) =>
+            (int)Math.Round(double.Parse(seconds, CultureInfo.InvariantCulture) / Step);
 
         private static string Text(double value) => value.ToString("R", CultureInfo.InvariantCulture);
 

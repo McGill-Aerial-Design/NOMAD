@@ -24,6 +24,7 @@ avoidance acts; --param NAME=VALUE (for example AVOID_MARGIN=2) sets ArduPilot p
 points in the hover before the go-to, then no proximity message while the go-to flies. --quiet S waits S s with
 no message before the first setpoint (the plugin's quiet start). With --driver, --stall stops
 forwarding the driver's setpoints at that time; the run ends GUID_TIMEOUT + 6 s later.
+--report-every and --report-late give the driver a position report each so many seconds, so many seconds late.
 """
 
 import argparse
@@ -101,6 +102,8 @@ def fly(
     variant: str = "nomad",
     withhold: bool = False,
     quiet: float = 0.0,
+    report_every: float = STEP,
+    report_late: float = 0.0,
 ) -> str:
     h.INSTANCE = instance  # each run is its own process, so the module global is its own
     work = Path(tempfile.mkdtemp(prefix="nomad-planner-"))
@@ -132,6 +135,7 @@ def fly(
                 prefeed(link, feed, origin)
                 time.sleep(quiet)  # the plugin's quiet start: no message until ArduPilot drops the points
             command = shlex.split(driver) + [str(corridor_dir / f"{case}-seed{seed}.json"), repr(hold), repr(speed)]
+            command += [repr(report_every), repr(report_late)]
         started = time.monotonic()
         harness = subprocess.Popen(
             command,
@@ -177,6 +181,7 @@ def fly(
             record = {"scenario": case, "seed": seed, "feed": "nomad-planner", "variant": variant, "speed": speed}
             record |= {"params": params, "face": face, "plugin_points": plugin_points, "withhold": withhold}
             record |= {"stall_s": stall, "quiet_s": quiet}
+            record |= {"report_every_s": report_every, "report_late_s": report_late}
             record |= {"hold_s": hold, "reached": reached, "seconds": time.monotonic() - started}
             record |= {"clearance_m": track.clearance, "collisions": track.collisions, "path_m": track.length}
             record |= {"oracle_m": oracle, "path_over_oracle": track.length / oracle if oracle else None}
@@ -271,6 +276,8 @@ def main() -> int:
     parser.add_argument("--variant", default="nomad", help="variant name in --results")
     parser.add_argument("--withhold", action="store_true", help="the plugin's feed: no points while the go-to flies")
     parser.add_argument("--quiet", type=float, default=0.0, help="with --withhold: seconds before the first setpoint")
+    parser.add_argument("--report-every", type=float, default=STEP, help="with --driver: seconds between positions")
+    parser.add_argument("--report-late", type=float, default=0.0, help="with --driver: delay of each position, s")
     args = parser.parse_args()
     params = {name: float(value) for name, value in (item.split("=", 1) for item in args.param)}
     first, last = (int(value) for value in args.seeds.split("-"))
@@ -298,6 +305,8 @@ def main() -> int:
                 args.variant,
                 args.withhold,
                 args.quiet,
+                args.report_every,
+                args.report_late,
             )
             for index, seed in enumerate(seeds)
         ]

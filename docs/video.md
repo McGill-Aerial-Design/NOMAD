@@ -989,7 +989,7 @@ The path, the range and the height start where the aircraft is now. This is the 
 velocity for its age. NOMAD holds when the report is 1 s old or older. The pose of the video frame can be 0.5 s old,
 or 2.5 m behind at 5 m/s. Thus NOMAD takes only the heading of the camera view from it.
 The path keeps 1 m from each obstacle point and prefers the middle of a gap.
-The aircraft itself can pass nearer (0.47 m from a trunk surface in the benchmark below).
+The aircraft itself can pass nearer (0.38 m from a trunk surface in the benchmark below).
 The path stays inside the camera view. If no such path exists, the aircraft holds.
 If the straight line is clear, NOMAD does not change the command.
 Otherwise the aircraft flies toward the path point 1 s ahead and slows before turns.
@@ -1078,6 +1078,8 @@ The benchmark flies fly follow through seeded trunk corridors, 30 m wide, to a t
 A trunk always blocks the straight line. Trunks are at least 3 m apart.
 In the walled case, walls close both sides and the start.
 A synthetic camera (90° view, 4 Hz, 40 m) feeds the obstacle memory 0.3 s or 0.5 s late.
+The camera heading comes from a frame that is 0.5 s old. This is the oldest frame that NOMAD accepts.
+In the "old report" rows, a position report comes each 0.5 s and is 0.5 s late, thus 0.5 s to 0.95 s old.
 Depth is exact, or it has the error that Gazebo tier 2 measured on trunks:
 −20% at 6 m to +15% at 28 m, plus 5% noise.
 The real obstacle memory, follow law, planner and stop rule command the aircraft.
@@ -1090,68 +1092,82 @@ planner's own responses. After each setpoint, a stop must still be possible. The
 The model aircraft use the responses of the stop rule, a middle one, and two outside the envelope:
 "faster" (no delay, 0.15 s, 7.5 m/s², 12 m/s³) and "slower" (0.5 s, 0.7 s, 1.8 m/s², 3.2 m/s³).
 `GUID_TIMEOUT` is 0.5 s unless the table says 3 s. Results for 10 seeds, open and walled corridors together
-(20 runs a row, 2026-12-10):
+(20 runs for each aircraft, 2026-12-22):
 
 | Aircraft | Depth, delay | Reached | Collisions | Nearest trunk | Mean time |
 |---|---|---|---|---|---|
-| Middle | Exact, 0.3 s | 20 | 0 | 0.84 m | 21.3 s |
-| Middle | Exact, 0.5 s | 19 | 0 | 0.50 m | 21.3 s |
-| Middle | Error, 0.3 s | 20 | 0 | 0.97 m | 25.9 s |
-| Fast, Slow | Exact, 0.3 s | 40 | 0 | 0.80 m | 21.4 s |
-| Fastest, Slowest | Exact, 0.3 s | 38 | 0 | 0.72 m | 22.1 s |
-| Middle, `GUID_TIMEOUT` 3 s | Exact, 0.3 s | 20 | 0 | 0.74 m | 30.0 s |
-| Faster, slower (outside) | Exact, 0.3 s | 40 | 0 | 0.47 m | 26.4 s |
-| Stall: NOMAD sends nothing after 4 s to 16 s | Exact, 0.3 s | — | 0 of 60 | 0.80 m | — |
+| Middle | Exact, 0.3 s | 20 | 0 | 0.82 m | 21.5 s |
+| Middle | Exact, 0.5 s | 20 | 0 | 0.86 m | 21.8 s |
+| Middle | Error, 0.3 s | 20 | 0 | 0.91 m | 26.6 s |
+| Fast, Slow | Exact, 0.3 s | 39 | 0 | 0.78 m | 22.1 s |
+| Fastest, Slowest | Exact, 0.3 s | 40 | 0 | 0.69 m | 24.1 s |
+| Middle, `GUID_TIMEOUT` 3 s | Exact, 0.3 s | 20 | 0 | 0.77 m | 30.0 s |
+| Faster, slower (outside) | Exact, 0.3 s | 39 | 0 | 0.38 m | 26.8 s |
+| Stall: NOMAD sends nothing after 4 s to 16 s | Exact, 0.3 s | — | 0 of 60 | 0.86 m | — |
 
-The 3 runs that did not reach hold in front of a trunk that closes the camera view. That is safe.
-The path is 1.03 to 1.11 times the straight line. The oracle path is 1.012 times.
-A plan takes 2 ms to 4 ms on average and 14 ms at most (4 responses, 0.01 s steps). A setpoint lasts 100 ms.
+Two runs did not reach the target in 120 s.
+The path is 1.04 to 1.11 times the straight line. The oracle path is 1.012 times.
+A plan took 8 ms on average and 14 ms at most, with other programs on the CPU. A setpoint lasts 100 ms.
+
+The case "path planner with old poses" (set `NOMAD_PLANNER_AGE=1`) changes the age of the frame and of the position
+report. Each row has the middle, fast and slow aircraft, 10 seeds, open and walled (60 runs, 2026-12-22).
+"Before" is the version that measured the obstacles from the pose of the frame:
+
+| Frame age | Report age | Reached | Collisions | Nearest trunk | Before: reached | Collisions | Nearest trunk |
+|---|---|---|---|---|---|---|---|
+| 0 s | 0 s | 59 | 0 | 0.80 m | 59 | 0 | 0.80 m |
+| 0.2 s | 0 s | 58 | 0 | 0.80 m | 58 | 0 | 0.73 m |
+| 0.3 s | 0 s | 59 | 0 | 0.71 m | 59 | 0 | 0.59 m |
+| 0.4 s | 0 s | 59 | 0 | 0.70 m | 60 | 0 | 0.44 m |
+| 0.5 s | 0 s | 59 | 0 | 0.78 m | 60 | 7 | −0.15 m |
+| 0.5 s | 0.1 s to 0.15 s | 59 | 0 | 0.71 m | 59 | 0 | 0.52 m |
+| 0.5 s | 0 s to 0.45 s | 60 | 0 | 0.53 m | 59 | 0 | 0.68 m |
+| 0.5 s | 0.2 s to 0.65 s | 58 | 0 | 0.59 m | 54 | 0 | 0.77 m |
+| 0.5 s | 0.5 s to 0.95 s | 59 | 0 | 0.35 m | 59 | 0 | 0.46 m |
+
+In the last three rows, the version before had more clearance. An old report still costs clearance now. Reports 0.5 s to 0.95 s old leave no margin to the 0.35 m vehicle radius.
 
 The 10-seed result for the slower aircraft is not a safe result. With 40 seeds, it hits trunks at all
 depth scan rates. The stop rule does not include this aircraft. Results for exact depth, open and walled
-corridors together (2026-12-11). Each rate uses the same seeds. The bench time step is 0.05 s:
+corridors together (2026-12-22). Each rate uses the same seeds. The bench time step is 0.05 s:
 
 | Depth scan, delay | In envelope: reached of 180 | Collisions | Nearest trunk | Slower: reached of 80 | Collisions | Nearest trunk |
 |---|---|---|---|---|---|---|
-| 4 Hz, 0.3 s | 177 | 0 | 0.69 m | 69 | 5 | −0.28 m |
-| 10 Hz, 0.27 s | 179 | 0 | 0.68 m | 72 | 10 | −0.17 m |
-| 15 Hz, 0.27 s | 170 | 0 | 0.73 m | 72 | 7 | 0.18 m |
-| 30 Hz, 0.27 s | 177 | 0 | 0.63 m | 72 | 8 | −0.02 m |
-| 30 Hz, 0.27 s, removal after 0.4 s | 179 | 0 | 0.65 m | 75 | 7 | 0.05 m |
+| 4 Hz, 0.3 s | 177 | 0 | 0.74 m | 73 | 2 | −0.23 m |
+| 10 Hz, 0.27 s | 175 | 0 | 0.74 m | 73 | 8 | 0.03 m |
+| 15 Hz, 0.27 s | 174 | 0 | 0.66 m | 69 | 5 | 0.32 m |
+| 30 Hz, 0.27 s | 174 | 0 | 0.41 m | 73 | 6 | 0.19 m |
 
-The first four rows remove a seen-through cell after 0.1 s. The last row uses the present rule.
-In the envelope, the bench lost a trunk within 5 m 497 times at 30 Hz with 0.1 s, 35 times with 0.4 s and
-14 times at 4 Hz.
+At 30 Hz, one run in the envelope came nearer than 0.45 m.
 
 "In envelope" is the middle, fast and slow aircraft, 30 seeds each. The slower aircraft uses 40 seeds.
-The mean time to the target is 21.7 s to 21.9 s in the envelope and 33.8 s to 35.4 s for the slower aircraft.
-At 15 Hz, the slow aircraft reached 50 of 60.
-Seed by seed, 30 Hz gives the slower aircraft more clearance than 4 Hz on 47 of 80 runs (mean change −0.007 m).
-At 30 Hz with a 0.3 s delay, the slower aircraft has 4 collisions. A small change in the model changes the count.
+The mean time to the target is 21.8 s to 22.2 s in the envelope and 33.9 s to 35.5 s for the slower aircraft.
+The earlier bench (2026-12-11, no age of the frame) also gave these results:
+the bench lost a trunk within 5 m 497 times at 30 Hz with cell removal after 0.1 s, and 35 times with the present 0.4 s.
 Every trunk that the slower aircraft hit was first in the obstacle memory 3.8 s or more before the contact.
 Thus, the cause is the response of the aircraft, not a late obstacle.
 
 CPU depth gives one depth frame every 0.6 s to 0.7 s, about 0.7 s late. The case
 "path planner at slow depth scan rates" (set `NOMAD_PLANNER_CPU=1`) flies the in-envelope aircraft at slower rates.
-It uses 30 seeds, open and walled corridors (180 runs a row, exact depth, 2026-12-11).
+It uses 30 seeds, open and walled corridors (180 runs a row, exact depth, 2026-12-22).
 The bench has no 1 s obstacle age hold, so it shows the effect of the scan rate alone:
 
 | Depth scan, delay | Speed | Reached of 180 | Collisions | Nearest trunk | Runs nearer than 1 m | Mean time |
 |---|---|---|---|---|---|---|
-| 2.5 Hz (0.4 s), 0.5 s | 5 m/s | 178 | 6 | 0.08 m | 92 | 22.4 s |
-| 1.5 Hz (0.65 s), 0.7 s | 5 m/s | 175 | 59 | −0.32 m | 145 | 22.7 s |
-| 1.5 Hz (0.65 s), 0.9 s | 5 m/s | 170 | 67 | −0.31 m | 146 | 23.2 s |
-| 1.5 Hz (0.65 s), 0.7 s | 3 m/s | 172 | 2 | 0.03 m | 71 | 29.6 s |
-| 1.5 Hz (0.65 s), 0.7 s | 2 m/s | 177 | 0 | 0.68 m | 68 | 41.9 s |
+| 2.5 Hz (0.4 s), 0.5 s | 5 m/s | 173 | 12 | −0.30 m | 90 | 22.8 s |
+| 1.5 Hz (0.65 s), 0.7 s | 5 m/s | 172 | 30 | −0.27 m | 123 | 23.4 s |
+| 1.5 Hz (0.65 s), 0.9 s | 5 m/s | 175 | 60 | −0.29 m | 131 | 23.0 s |
+| 1.5 Hz (0.65 s), 0.7 s | 3 m/s | 180 | 2 | −0.06 m | 73 | 30.3 s |
+| 1.5 Hz (0.65 s), 0.7 s | 2 m/s | 180 | 0 | 0.50 m | 55 | 42.7 s |
 
-At the default 5 m/s, 0.25 s (4 Hz, the tables above) is the slowest rate with 0 collisions. At 0.4 s, 6 runs hit.
+At the default 5 m/s, 0.25 s (4 Hz, the tables above) is the slowest rate with 0 collisions. At 0.4 s, there are 12.
 Thus fly follow needs one depth frame every 0.25 s or less. The preflight refuses a slower rate.
-At CPU rate, 2 m/s gave 0 collisions with 0.68 m clearance, near the 4 Hz result (0.69 m). NOMAD does not use it:
+At CPU rate, 2 m/s gave 0 collisions with 0.50 m clearance (0.74 m at 4 Hz). NOMAD does not use it:
 - No tested speed keeps 1 m from the trunks at CPU rate.
 - At CPU rate the obstacle scan becomes about 1.35 s old before the next one. The 1 s age limit then holds the
   aircraft between scans, and the bench does not model this hold.
 
-Progress on the same model aircraft (in-envelope runs, 2026-12-10):
+Progress on the same model aircraft (in-envelope runs, 2026-12-10, bench without an age of the frame):
 
 | Version | Collisions | Reached |
 |---|---|---|
@@ -1173,7 +1189,8 @@ so only NOMAD avoids the trunks.
 2. Run `python scripts/simulation/follow_planner_sitl.py --sitl "%USERPROFILE%/Documents/Mission Planner/sitl"`.
 3. Add `--walled`, `--hold 3` (`GUID_TIMEOUT`) or `--stall 3` (NOMAD stops sending) for the other cases.
 
-Results for seeds 1 to 10 (2026-12-10). A stall run stops NOMAD at 3 s + 1.3 s × seed:
+Results for seeds 1 to 10 (2026-12-10, before the bench had an age of the frame).
+A stall run stops NOMAD at 3 s + 1.3 s × seed:
 
 | Case | Runs | Reached | Collisions | Nearest trunk | Mean time |
 |---|---|---|---|---|---|
