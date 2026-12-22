@@ -322,6 +322,9 @@ internal static class PluginUiTests
             var candidate = (JArray)typeof(InputBindingEditorForm).GetMethod("BuildCandidate", Hidden).Invoke(editor, null);
             Check(candidate[0]["Id"].Value<string>() == "stable" && candidate[0]["Source"].Value<string>() == source,
                 "Input editor roundtrip changed source or stable identity.");
+            var actions = (System.Windows.Controls.ComboBox)typeof(InputBindingEditorForm).GetField("_action", Hidden).GetValue(editor);
+            Check(actions.Items.Cast<KeyValuePair<string, string>>().Any(item => item.Key == "nomad:detect") == (source != "Axis"),
+                "NOMAD actions must be offered for buttons and switches only: " + source);
             var device = (System.Windows.Controls.ComboBox)typeof(InputBindingEditorForm).GetField("_device", Hidden).GetValue(editor);
             Check(((KeyValuePair<string, string>)device.SelectedItem).Value.StartsWith("Unavailable:"), "Missing device was not visibly unavailable.");
             var axisDetection = new InputListenState(System.Diagnostics.Stopwatch.GetTimestamp());

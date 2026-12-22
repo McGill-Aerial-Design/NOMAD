@@ -33,7 +33,7 @@ namespace NOMAD.MissionPlanner
             int separator = action?.LastIndexOf(':') ?? -1;
             id = separator > 0 ? action.Substring(0, separator) : "";
             operation = separator > 0 ? action.Substring(separator + 1) : "";
-            return id != "" && operation != "" && !Gimbal(action);
+            return id != "" && operation != "" && !Gimbal(action) && !NomadActions.Contains(action);
         }
         internal bool Authorizes(string id, string operation)
         {
@@ -90,6 +90,11 @@ namespace NOMAD.MissionPlanner
                 if (Gimbal(action))
                 {
                     if (!Continuous) { throw Invalid("Gimbal movement requires a continuous axis."); }
+                    continue;
+                }
+                if (NomadActions.Contains(action))
+                {
+                    if (Continuous) { throw Invalid("A NOMAD action requires a button or a switch."); }
                     continue;
                 }
                 if (!Split(action, out var id, out var operation) || !Regex.IsMatch(id, @"\A[a-zA-Z0-9_.-]{1,64}\z") ||

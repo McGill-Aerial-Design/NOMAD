@@ -278,12 +278,20 @@ internal static partial class VideoLifetimeTests
             StartPosition = System.Windows.Forms.FormStartPosition.Manual, Location = new System.Drawing.Point(-2000, -2000),
             ClientSize = new System.Drawing.Size(900, 600) })
         using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "GoTo", Url = "udp://@:5600" },
-            true, System.Threading.CancellationToken.None, () => pipeline,
+            true, System.Threading.CancellationToken.None, () => pipeline, new NOMADConfig(),
             createTracker: (token, mode) => new FakeVisualTracker()))
         {
             form.Controls.Add(WpfUi.Host(player)); form.Show(); System.Windows.Forms.Application.DoEvents();
             reached = EmbeddedVideoPlayer.GoToHost;
             Check(reached == player, "The map menu does not reach the player with controls");
+            using (var second = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Second", Url = "udp://@:5601" },
+                true, System.Threading.CancellationToken.None, () => new FakeVideoPipeline(), new NOMADConfig(),
+                createTracker: (token, mode) => new FakeVisualTracker()))
+            { Check(EmbeddedVideoPlayer.GoToHost == second, "A second Video page is not reached"); }
+            using (new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Simulation", Url = "udp://@:5602" },
+                true, System.Threading.CancellationToken.None, () => new FakeVideoPipeline(), createTracker: (token, mode) => new FakeVisualTracker()))
+            { Check(EmbeddedVideoPlayer.GoToHost == player, "A preview without an aircraft took the joystick actions"); }
+            Check(EmbeddedVideoPlayer.GoToHost == player, "Closing a second Video page disconnected the first one");
             string refusal = player.GoToRefusal();
             Check(refusal == "Fly to here needs Depth on: NOMAD's planner avoids only the obstacles that Depth mapped.",
                 "The go-to refusal is not the first failing item: " + refusal);

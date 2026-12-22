@@ -37,10 +37,10 @@ namespace NOMAD.MissionPlanner
             try { pass(); }
             catch (Exception error)
             {
-                _frameTimer.Stop();
                 Log.Error("Video view disabled after a callback failure: " + error);
                 try
                 {
+                    StopFrameUpdates("the video view failed");
                     RetireTracking("Video view failed; restart video before selecting again");
                     ClearGeo("Geo snapshots cleared: the video failed.");
                     _session.Stop();
@@ -50,6 +50,13 @@ namespace NOMAD.MissionPlanner
                 }
                 catch (Exception cleanup) { Log.Error("Video view cleanup failed: " + cleanup); }
             }
+        }
+
+        // Fly to here is updated once per frame. Without frames it must stop with a hold, not keep its last setpoint.
+        private void StopFrameUpdates(string reason)
+        {
+            _frameTimer.Stop();
+            StopGoTo(reason);
         }
 
         private void RefreshFrame()
@@ -103,7 +110,7 @@ namespace NOMAD.MissionPlanner
                 RetireTracking("Video ended; select again after restarting");
                 ClearGeo("Geo snapshots cleared: the video stopped.");
                 ClearVideoDisplayAndDisposeBuffers();
-                _frameTimer.Stop();
+                StopFrameUpdates("the video ended");
                 _lblStatus.Text = _session.Error == null ? "Stopped" : $"Error: {_session.Error}";
                 _lblStatus.Foreground = _session.Error == null ? WpfTheme.SecondaryText : WpfTheme.Error;
             }
