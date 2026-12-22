@@ -141,6 +141,7 @@ internal static class NativeTerminationTests
                 Require(peer.Connection.MAV.cs.mode == knownMode, "Disposed observer still changed native mode naming");
             }
             NegativeScenarios();
+            PayloadSafeScenarios();
             IndexedDiscoveryScenarios();
             ConfigurationDiscoveryScenarios();
             ConnectionDiscoveryScenarios();
@@ -162,6 +163,45 @@ internal static class NativeTerminationTests
 
     private static void Require(bool condition, string diagnostic)
     { if (!condition) { throw new InvalidOperationException(diagnostic); } }
+
+    // Termination goes before a payload Safe that is not confirmed.
+    private static void PayloadSafeScenarios()
+    {
+        using (var peer = new Peer())
+        {
+            // The Safe has not ended, but the link is free between two of its sends.
+            Output.GetMethod("BeginSafe", HiddenStatic).Invoke(null, null);
+            try
+            {
+                string outcome = peer.Request();
+                Require(outcome.Contains("Command accepted") && peer.ModeCommands == 1,
+                    "A payload Safe that is not confirmed held the termination on a free link: " + outcome);
+            }
+            finally { Output.GetMethod("EndSafe", HiddenStatic).Invoke(null, null); }
+        }
+        using (var peer = new Peer(initial => initial.Config.ActuatorDefinitions = Newtonsoft.Json.Linq.JArray.Parse(
+            "[{id:'a',name:'a',behavior:'ServoToggle',channel:9,safe_pwm:1000,hazardous:false,confirmation_count:0}," +
+            "{id:'b',name:'b',behavior:'ServoToggle',channel:10,safe_pwm:1000,hazardous:false,confirmation_count:0}]")))
+        {
+            var payload = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.PayloadController", true);
+            payload.GetMethod("ApplyProfile", HiddenStatic).Invoke(null, new object[] { peer.Config });
+            object owner = payload.GetProperty("Current", HiddenStatic).GetValue(null);
+            Task<string> Safe(string id) => (Task<string>)payload.GetMethod("ActAsync", HiddenInstance)
+                .Invoke(owner, new object[] { id, "safe", null, "ui", null, null });
+            var captured = peer.Capture();
+            var first = Safe("a");
+            Require(peer.ServoSeen.Wait(5000), "The first Safe did not go out");
+            var second = Safe("b");
+            string outcome = peer.Request(captured);
+            Require(outcome.Contains("Command accepted") && peer.ModeCommands == 1,
+                "Two payload Safes without an answer held the termination: " + outcome);
+            peer.AnswerServo = true;
+            Require(peer.Complete(first).Contains("not confirmed") && peer.Complete(second).Contains("Safe accepted"),
+                "The termination changed the result of a payload Safe: " + first.Result + " | " + second.Result);
+            payload.GetMethod("Shutdown", HiddenStatic).Invoke(null, null);
+        }
+        Console.WriteLine("PASS termination goes before payload Safes without an answer");
+    }
 
     private static void NegativeScenarios()
     {
@@ -721,6 +761,8 @@ internal static class NativeTerminationTests
         internal readonly ManualResetEventSlim ReleaseRate = new ManualResetEventSlim();
         internal readonly ManualResetEventSlim DiscoverySeen = new ManualResetEventSlim();
         internal readonly ManualResetEventSlim ReleaseDiscovery = new ManualResetEventSlim();
+        internal volatile bool AnswerServo;
+        internal readonly ManualResetEventSlim ServoSeen = new ManualResetEventSlim();
         internal uint Mode = 29;
         internal byte System = 201;
         internal float Rate = 2.2f;
@@ -839,6 +881,12 @@ internal static class NativeTerminationTests
                         var command = packet.ToStructure<MAVLink.mavlink_command_long_t>();
                         bool discovery = command.command == (ushort)MAVLink.MAV_CMD.REQUEST_MESSAGE && command.param1 == 435;
                         bool setMode = command.command == (ushort)MAVLink.MAV_CMD.DO_SET_MODE;
+                        if (command.command == (ushort)MAVLink.MAV_CMD.DO_SET_SERVO)
+                        {
+                            ServoSeen.Set();
+                            if (AnswerServo)
+                            { Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t { command = command.command }); }
+                        }
                         if (!discovery && !setMode && command.command != 185) { continue; }
                         Require(command.target_system == System && command.target_component == 42,
                             $"Wrong synthetic target: command {command.command}, system {command.target_system}, component {command.target_component}");

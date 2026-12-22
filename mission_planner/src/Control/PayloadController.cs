@@ -295,31 +295,44 @@ namespace NOMAD.MissionPlanner
 
         // A Safe goes out at once, also on a busy link. While the link is busy, it is written directly each second. When the
         // link is free, one normal Safe with ACK and native retries always follows: Mission Planner can send a pending
-        // activation again after the direct write. Only the ACK of the normal Safe unlocks the payload.
+        // activation again after the direct write. Only the ACK of the normal Safe unlocks the payload. If that ACK can be
+        // the answer to a different command, the Safe goes out again when no such answer can come.
         private async Task<string> SafeAsync(PayloadDefinition definition, State state,
             OutputController.NativeTarget target, Task activation)
         {
             var command = definition.Relay ? MAVLink.MAV_CMD.DO_SET_RELAY : MAVLink.MAV_CMD.DO_SET_SERVO;
             float safe = definition.Relay ? 0 : definition.Safe;
-            bool attempted = false, accepted = false, current = false;
+            bool attempted = false, accepted = false, current = false, ackInDoubt = false;
             long? lastWrite = null;
             string outcome = null;
             try
             {
                 while (outcome == null && target.IsCurrent)
                 {
+                    // A write now would put the next ACK in doubt again, or that of a different payload.
+                    if (ackInDoubt && (target.LateAckPossible(command) || OutputController.SafeUsesLink))
+                    { await Task.Delay(SafePollMs).ConfigureAwait(false); }
                     // The activation writes its own state last, so its end comes before the normal Safe.
-                    if (activation.IsCompleted && !target.LinkBusy)
+                    else if (activation.IsCompleted && !target.SafeMustWait)
                     {
                         SafeStatus(definition, state, target, "Sending Safe. Not confirmed yet.");
                         try
                         {
-                            accepted = await target.SendAsync(command, definition.Channel, safe, safe: true).ConfigureAwait(false);
+                            bool? ack = await target.SendSafeAsync(command, definition.Channel, safe).ConfigureAwait(false);
                             attempted = true;
-                            outcome = accepted ? "Safe accepted." : "The aircraft rejected Safe. Check payload.";
+                            ackInDoubt = !ack.HasValue;
+                            accepted = ack == true;
+                            if (ackInDoubt)
+                            {
+                                lock (_gate) { if (state.Safe == target) { state.TargetPwm = null; } }
+                                SafeStatus(definition, state, target, "Safe sent, not confirmed: the ACK can be that of a " +
+                                    "different command. NOMAD sends it again after 2 s.");
+                            }
+                            else { outcome = accepted ? "Safe accepted." : "The aircraft rejected Safe. Check payload."; }
                         }
                         // A different request took the link first.
-                        catch (OutputController.NativeRequestBusyException) { }
+                        catch (OutputController.NativeRequestBusyException)
+                        { await Task.Delay(SafePollMs).ConfigureAwait(false); }
                         catch (Exception error)
                         {
                             attempted |= !(error is OutputController.CommandNotSentException);
@@ -337,14 +350,14 @@ namespace NOMAD.MissionPlanner
                         {
                             if (target.WriteDirect(command, definition.Channel, safe))
                             {
-                                SafeStatus(definition, state, target,
-                                    "Safe sent, not confirmed: the link is busy. NOMAD sends it again each second.");
+                                SafeStatus(definition, state, target, "Safe sent, not confirmed: the link is busy. " +
+                                    "NOMAD sends it again " + (ackInDoubt ? "after 2 s." : "each second."));
                             }
                         }
                         catch (Exception error)
                         {
                             SafeStatus(definition, state, target, "Safe not confirmed: the last write failed. " +
-                                "NOMAD tries again each second. " + error.Message);
+                                "NOMAD tries again " + (ackInDoubt ? "after 2 s. " : "each second. ") + error.Message);
                         }
                     }
                     else { await Task.Delay(SafePollMs).ConfigureAwait(false); }

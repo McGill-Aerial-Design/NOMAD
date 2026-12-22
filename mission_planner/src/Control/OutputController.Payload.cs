@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Diagnostics;
 using System.Threading.Tasks;
 using MissionPlanner;
 
@@ -23,6 +24,20 @@ namespace NOMAD.MissionPlanner
                 "Mission Planner is busy with a different request. No parameter was sent."
                 : "The aircraft, its armed state or the input changed. No parameter was sent.") { Busy = busy; }
         }
+        // The native request of a payload Safe uses the link now.
+        private static bool _safeUsesLink;
+        // Longer than the four sends of doCommandAsync with 2 s each.
+        private const int SafeRequestLimitMs = 10000;
+        // A termination request waits only for a payload Safe that uses the link now. No other Safe goes before it.
+        internal static async Task BeginTerminationAsync()
+        {
+            lock (Gate) { _terminations++; }
+            var clock = Stopwatch.StartNew();
+            while (SafeUsesLink && clock.ElapsedMilliseconds < SafeRequestLimitMs)
+            { await Task.Delay(20).ConfigureAwait(false); }
+        }
+        internal static void EndTermination() { lock (Gate) { _terminations--; } }
+        internal static bool SafeUsesLink { get { lock (Gate) { return _safeUsesLink; } } }
         internal sealed class NativeTarget
         {
             internal MAVLinkInterface Connection;
@@ -46,9 +61,14 @@ namespace NOMAD.MissionPlanner
 
             internal bool NativeRequestBusy
             {
-                get { lock (Gate) { return LinkBusy || _safeRequests != 0; } }
+                get { lock (Gate) { return LinkBusy || _safeRequests != 0 || _terminations != 0; } }
             }
-            // A request uses the link now. A Safe looks only at this; each other request also waits for the Safe.
+            // A Safe waits only for a request that uses the link now and for a termination request.
+            internal bool SafeMustWait
+            {
+                get { lock (Gate) { return LinkBusy || _terminations != 0; } }
+            }
+            // A request uses the link now.
             internal bool LinkBusy
             {
                 get { lock (Gate) { return _payloadBusy || Connection.giveComport; } }
@@ -59,14 +79,35 @@ namespace NOMAD.MissionPlanner
             // This can wait for a stalled link. Never call it on the user interface thread or under Gate.
             internal bool WriteDirect(MAVLink.MAV_CMD command, float p1, float p2)
             {
-                Connection.sendPacket(new MAVLink.mavlink_command_long_t { target_system = System,
-                    target_component = Component, command = (ushort)command, param1 = p1, param2 = p2 }, System, Component);
+                // The ACK can come before sendPacket returns, and a stalled write can end late.
+                ExpectLateAck(command);
+                try
+                {
+                    Connection.sendPacket(new MAVLink.mavlink_command_long_t { target_system = System,
+                        target_component = Component, command = (ushort)command, param1 = p1, param2 = p2 }, System, Component);
+                }
+                finally { ExpectLateAck(command); }
                 return IsCurrent;
             }
 
-            // safe: a payload Safe, which only a request that already uses the link can delay.
+            // An ACK of an earlier command of this type can still come.
+            internal bool LateAckPossible(MAVLink.MAV_CMD command) =>
+                LateAckSince(command, Stopwatch.GetTimestamp() - AckWait);
+
+            // first: a termination request. Only a request that already uses the link can stop it.
             internal async Task<bool> SendAsync(MAVLink.MAV_CMD command, float p1, float p2,
-                float p3 = 0, float p4 = 0, Func<bool> current = null, bool safe = false)
+                float p3 = 0, float p4 = 0, Func<bool> current = null, bool first = false) =>
+                (await RequestAsync(command, p1, p2, p3, p4, current, first, false).ConfigureAwait(false)).Accepted;
+
+            // Null: an ACK came, but it can be that of a different command.
+            internal async Task<bool?> SendSafeAsync(MAVLink.MAV_CMD command, float p1, float p2)
+            {
+                var ack = await RequestAsync(command, p1, p2, 0, 0, null, true, true).ConfigureAwait(false);
+                return ack.Own ? ack.Accepted : (bool?)null;
+            }
+
+            private async Task<(bool Accepted, bool Own)> RequestAsync(MAVLink.MAV_CMD command, float p1, float p2,
+                float p3, float p4, Func<bool> current, bool first, bool safe)
             {
                 lock (Gate)
                 {
@@ -74,8 +115,9 @@ namespace NOMAD.MissionPlanner
                     {
                         throw new CommandNotSentException();
                     }
-                    if (safe ? LinkBusy : NativeRequestBusy) { throw new NativeRequestBusyException(); }
+                    if (safe ? SafeMustWait : first ? LinkBusy : NativeRequestBusy) { throw new NativeRequestBusyException(); }
                     _payloadBusy = true;
+                    _safeUsesLink = safe;
                 }
                 try
                 {
@@ -85,13 +127,13 @@ namespace NOMAD.MissionPlanner
                         {
                             if (!IsCurrent || current?.Invoke() == false)
                             { throw new CommandNotSentException(); }
-                            if (Connection.giveComport || (!safe && _safeRequests != 0)) { throw new NativeRequestBusyException(); }
+                            if (Connection.giveComport || (!first && _safeRequests != 0)) { throw new NativeRequestBusyException(); }
                         }
-                        return await Connection.doCommandAsync(System, Component, command,
-                            p1, p2, p3, p4, 0, 0, 0, true).ConfigureAwait(false);
+                        return await CommandAsync(Connection, System, Component, command, p1, p2, p3, p4, true)
+                            .ConfigureAwait(false);
                     }).ConfigureAwait(false);
                 }
-                finally { lock (Gate) { _payloadBusy = false; } }
+                finally { lock (Gate) { _payloadBusy = _safeUsesLink = false; } }
             }
 
             internal async Task<float> ReadParameterAsync(string name)

@@ -128,6 +128,7 @@ aircraft IDs and profile generation are required. Aircraft entry checks remain o
 The action uses MP's native `DO_SET_MODE` helper with the advertised numeric ID.
 It has no command-185/disarm fallback or application retry. MP retains normal ACK
 waits/retries; a dispatched helper can finish after profile change or unload.
+The request goes before a [payload Safe](safety.md#payload-safe).
 Inspect an uncertain outcome before another deliberate request.
 
 ACK acceptance and observed mode are separate. NOMAD names TERMINATE only after

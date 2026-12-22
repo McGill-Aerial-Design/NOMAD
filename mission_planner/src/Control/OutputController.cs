@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using MissionPlanner;
@@ -53,6 +54,33 @@ namespace NOMAD.MissionPlanner
         private static int _safeRequests;
         internal static void BeginSafe() { lock (Gate) { _safeRequests++; } }
         internal static void EndSafe() { lock (Gate) { _safeRequests--; } }
+        // Termination requests that have not ended. While there is one, no payload Safe takes the link.
+        private static int _terminations;
+        // Mission Planner matches an ACK by command only. doCommandAsync waits 2000 ms for an ACK, then it takes the ACK as
+        // lost and sends the command again. NOMAD uses the same time as the longest time that an ACK is on its way.
+        private static readonly long AckWait = 2 * Stopwatch.Frequency;
+        // For each command type, the last time that NOMAD wrote or ended a command whose ACK can still come.
+        private static readonly Dictionary<MAVLink.MAV_CMD, long> LateAcks = new Dictionary<MAVLink.MAV_CMD, long>();
+        private static void ExpectLateAck(MAVLink.MAV_CMD command)
+        { lock (Gate) { LateAcks[command] = Stopwatch.GetTimestamp(); } }
+        private static bool LateAckSince(MAVLink.MAV_CMD command, long time)
+        { lock (Gate) { return LateAcks.TryGetValue(command, out long last) && last > time; } }
+        // Own: the ACK is that of this command. It is false if an ACK of a different command could come in its place.
+        private static async Task<(bool Accepted, bool Own)> CommandAsync(MAVLinkInterface connection, byte system,
+            byte component, MAVLink.MAV_CMD command, float p1, float p2, float p3, float p4, bool acknowledge)
+        {
+            long start = Stopwatch.GetTimestamp();
+            bool own = false;
+            try
+            {
+                bool accepted = await connection.doCommandAsync(system, component, command, p1, p2, p3, p4, 0, 0, 0,
+                    acknowledge).ConfigureAwait(false);
+                own = acknowledge && !LateAckSince(command, start - AckWait);
+                return (accepted, own);
+            }
+            // Without its own ACK in the first attempt, this command leaves an ACK on its way.
+            finally { if (!own || Stopwatch.GetTimestamp() - start >= AckWait) { ExpectLateAck(command); } }
+        }
         internal static long Generation
         {
             get
@@ -215,7 +243,7 @@ namespace NOMAD.MissionPlanner
                     !axis.TryPwm(axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw, out _))))
                 { return Result(GimbalRequestOutcome.NotSent, "Servo gimbals require calibrated angle targets; no command was sent."); }
                 // Busy is returned only before invoking any native command helper.
-                if (_payloadBusy || _safeRequests != 0 || connection.giveComport)
+                if (_payloadBusy || _safeRequests != 0 || _terminations != 0 || connection.giveComport)
                 { return Result(GimbalRequestOutcome.Busy, "Mission Planner is busy; no gimbal command was sent."); }
                 system = (byte)_system;
                 component = (byte)_component;
@@ -263,8 +291,8 @@ namespace NOMAD.MissionPlanner
                             }
                             axis.TryPwm(axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw, out int pwm);
                             dispatched = true;
-                            if (!await connection.doCommandAsync(system, component, MAVLink.MAV_CMD.DO_SET_SERVO,
-                                axis.Channel, pwm, 0, 0, 0, 0, 0, acknowledgeServos).ConfigureAwait(false))
+                            if (!(await CommandAsync(connection, system, component, MAVLink.MAV_CMD.DO_SET_SERVO,
+                                axis.Channel, pwm, 0, 0, acknowledgeServos).ConfigureAwait(false)).Accepted)
                             { return Result(GimbalRequestOutcome.Unknown, "Servo target not confirmed; check before retrying."); }
                         }
                         lock (Gate)

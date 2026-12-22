@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
@@ -9,7 +10,7 @@ using NOMAD.MissionPlanner;
 
 public class MAVLink
 {
-    public enum MAV_CMD { DO_MOUNT_CONFIGURE, DO_SET_SERVO, DO_SET_RELAY, DO_REPEAT_SERVO, DO_REPEAT_RELAY }
+    public enum MAV_CMD { DO_MOUNT_CONFIGURE, DO_SET_SERVO, DO_SET_RELAY, DO_REPEAT_SERVO, DO_REPEAT_RELAY, DO_SET_MODE }
     public struct mavlink_command_long_t
     {
         public float param1, param2, param3, param4, param5, param6, param7;
@@ -125,6 +126,9 @@ internal static partial class PayloadTests
     private static (NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) Reset(params JObject[] definitions)
     {
         PayloadController.Shutdown(); OutputController.Shutdown();
+        // An ACK of the case before cannot come on the new link.
+        ((System.Collections.IDictionary)typeof(OutputController).GetField("LateAcks",
+            BindingFlags.Static | BindingFlags.NonPublic).GetValue(null)).Clear();
         var config = new NOMADConfig { ActuatorDefinitions = new JArray(definitions) };
         var connection = new MissionPlanner.MAVLinkInterface();
         MissionPlanner.MainV2.comPort = connection;
@@ -134,7 +138,7 @@ internal static partial class PayloadTests
     private static string Act(PayloadController owner, string id, string operation, double? value = null) =>
         owner.ActAsync(id, operation, value).GetAwaiter().GetResult();
     private static void Wait(Task task)
-    { Check(task.Wait(5000), "Native test deadline exceeded"); }
+    { Check(task.Wait(10000), "Native test deadline exceeded"); }
     private static void WaitCommands(MissionPlanner.MAVLinkInterface connection, int expected, string action)
     {
         Check(SpinWait.SpinUntil(() => { lock (connection.Commands) { return connection.Commands.Count >= expected; } }, 5000),

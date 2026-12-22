@@ -520,7 +520,18 @@ namespace NOMAD.MissionPlanner
                 $"{_config.AircraftName} (system {_target.System}, component {_target.Component})"; } }
         }
 
+        // Termination goes before a payload Safe. All checks run after the wait for a Safe that uses the link.
         internal async Task<string> RequestAsync(long generation, uint mode)
+        {
+            try
+            {
+                await OutputController.BeginTerminationAsync().ConfigureAwait(false);
+                return await SendRequestAsync(generation, mode).ConfigureAwait(false);
+            }
+            finally { OutputController.EndTermination(); }
+        }
+
+        private async Task<string> SendRequestAsync(long generation, uint mode)
         {
             OutputController.NativeTarget target;
             lock (_gate) { target = _target; }
@@ -537,7 +548,7 @@ namespace NOMAD.MissionPlanner
             {
                 bool accepted = await target.SendAsync(MAVLink.MAV_CMD.DO_SET_MODE,
                     (float)MAVLink.MAV_MODE_FLAG.CUSTOM_MODE_ENABLED, mode,
-                    current: () => { lock (_gate) { return CanSend(target, mode); } }).ConfigureAwait(false);
+                    current: () => { lock (_gate) { return CanSend(target, mode); } }, first: true).ConfigureAwait(false);
                 bool current = target.IsCurrent;
                 lock (_gate) { current &= ReferenceEquals(_target, target) && _bindingRevision == generation; }
                 string outcome = !current ? "Aircraft changed; original request outcome is uncertain. Do not replay." :
