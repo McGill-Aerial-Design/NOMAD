@@ -33,7 +33,6 @@ namespace NOMAD.MissionPlanner
             BackColor = NOMADTheme.BG_DARK;
             ForeColor = NOMADTheme.TEXT_PRIMARY;
             var layout = new Wpf.StackPanel();
-            Add(layout, WpfUi.Section("FENCE SETUP"));
             var polygon = Group(layout, "Polygon draft");
             _order = new Wpf.ComboBox { Width = 240, HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
             _order.Items.Add("Latitude, longitude"); _order.Items.Add("Longitude, latitude");

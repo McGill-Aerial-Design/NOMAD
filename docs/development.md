@@ -251,7 +251,7 @@ Real capture, exposure latency and mount response need separate acceptance.
 
 ## Manual native simulator acceptance
 
-The optional **Testing & Simulation** page uses a separately prepared WSL workspace.
+The optional **Testing & simulation** page uses a separately prepared WSL workspace.
 [Simulation tools](https://github.com/McGill-Aerial-Design/NOMAD/blob/main/scripts/simulation/README.md)
 cover preparation, scenarios, owned headless/rendered checks and backend limits.
 Normal plugin startup requires no simulator, WSL or Python.

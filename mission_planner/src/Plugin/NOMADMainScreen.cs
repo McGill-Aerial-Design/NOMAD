@@ -36,14 +36,6 @@ namespace NOMAD.MissionPlanner
     public partial class NOMADMainScreen : MyUserControl, IActivate, IDeactivate
     {
         // ============================================================
-        // Constants
-        // ============================================================
-
-        private const int SIDEBAR_WIDTH = 200;
-        private static readonly Color SIDEBAR_BG = Color.FromArgb(16, 16, 18);
-        private static readonly Color CONTENT_BG = NOMADTheme.BG_DARK;
-
-        // ============================================================
         // Fields
         // ============================================================
 
@@ -65,10 +57,14 @@ namespace NOMAD.MissionPlanner
         private Button _btnLinks;
         private Button _btnSimulation;
         private Label _aircraftLabel;
+        // The header of a page that does not have a WpfPage frame.
+        private readonly PageHeader _pageHeader = new PageHeader
+            { Margin = new System.Windows.Thickness(NOMADTheme.PAD, NOMADTheme.GAP, NOMADTheme.PAD, 0) };
+        private Control _pageHeaderHost;
 
         // Content views
         private UserControl _currentView;
-        private string _currentViewName = "Dashboard";
+        private string _currentViewName = "Dashboard", _pageTitle = "";
         private NOMADDashboardView _dashboardView;
         private NOMADControlsView _controlsView;
         private NativeFenceSetupView _boundaryView;
@@ -256,44 +252,17 @@ namespace NOMAD.MissionPlanner
 
         private void UpdateSidebarButtonState(string viewName)
         {
-            // Reset all buttons to default state
-            var buttons = new[]
+            _pageTitle = "";
+            foreach (var (button, view) in new[] { (_btnDashboard, "Dashboard"), (_btnControls, "Controls"), (_btnBoundaries, "Boundaries"),
+                (_btnVideo, "Video"), (_btnLinks, "Links"), (_btnSimulation, "Simulation") })
             {
-                _btnDashboard,
-                _btnControls,
-                _btnBoundaries,
-                _btnVideo,
-                _btnLinks,
-                _btnSimulation,
-            };
-            foreach (var btn in buttons)
-            {
-                if (btn != null)
-                {
-                    btn.Background = WpfTheme.Background;
-                    btn.Foreground = WpfTheme.SecondaryText;
-                }
+                SelectRow(button, view == viewName);
+                if (view == viewName) { _pageTitle = (string)button.Content; }
             }
-
-            // Highlight active button
-            Button activeBtn = null;
-            switch (viewName)
-            {
-                case "Dashboard": activeBtn = _btnDashboard; break;
-                case "Controls": activeBtn = _btnControls; break;
-                case "Boundaries": activeBtn = _btnBoundaries; break;
-                case "Video": activeBtn = _btnVideo; break;
-                case "Links": activeBtn = _btnLinks; break;
-                case "Simulation": activeBtn = _btnSimulation; break;
-            }
-
-            if (activeBtn != null)
-            {
-                activeBtn.Background = WpfTheme.Accent;
-                activeBtn.Foreground = WpfTheme.Text;
-            }
+            ShowPageHeader();
         }
 
+        private void ShowPageHeader() => _pageHeader.Show(_pageTitle, AircraftName);
 
         // ============================================================
         // Update Timer
@@ -318,6 +287,7 @@ namespace NOMAD.MissionPlanner
         private void UpdateTimer_Tick(object sender, EventArgs e)
         {
             RefreshConfiguration();
+            ShowPageHeader();
             _dashboardView?.RefreshVideoInput();
             _videoView?.UpdateData();
             // Update the current view if it supports updates
@@ -337,7 +307,7 @@ namespace NOMAD.MissionPlanner
             _observedStaticConfig = _staticConfig;
             _observedStaticConnectionManager = _staticConnectionManager;
             _config = _staticConfig;
-            _aircraftLabel.Text = "Aircraft: " + _config.AircraftName;
+            ShowAircraftLabel();
             _connectionManager = _staticConnectionManager;
             _viewContainer.Controls.Clear();
             _dashboardView?.Dispose();

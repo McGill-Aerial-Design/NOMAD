@@ -1171,7 +1171,7 @@ internal static partial class PluginUiTests
             using var screen = new NOMADMainScreen(config);
             Check(simulationOwners == 0, "Constructing the normal screen created a simulation owner.");
             var simulationButton = (System.Windows.Controls.Button)typeof(NOMADMainScreen).GetField("_btnSimulation", Hidden).GetValue(screen);
-            Check((string)simulationButton.Content == "Testing & Simulation",
+            Check((string)simulationButton.Content == "Testing & simulation",
                 "Simulation navigation lost its label or treated the ampersand as a shortcut.");
             using var settings = new NOMADSettingsForm(new NOMADProfiles(config));
             using var payload = new PayloadEditorForm(new JArray(), -1, "synthetic");
