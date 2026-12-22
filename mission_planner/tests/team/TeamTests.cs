@@ -38,11 +38,14 @@ internal static partial class TeamTests
     private static void Run()
     {
         Settings.CustomUserDataDirectory = Path.Combine(_work, "data");
+        NotificationService.Shared = new NotificationService();
         Addresses();
         Quoting();
         SharedProfileHasNoSecrets();
         LoadKeepsThisComputersValues();
         TwoComputers();
+        SameNameInOtherLetters();
+        DamagedAircraftDoesNotStopTheOthers();
         Race();
         PublicOrUnreachableRepositoryStops();
         InterruptedRunRecovers();
@@ -53,6 +56,7 @@ internal static partial class TeamTests
         AircraftWindow();
         LoadIntoSettings();
         TelemetryCut();
+        SamplesFromMissionPlanner();
         FlightRecords();
         FlightIsSentAfterDisconnect();
         FlightsReachTheTeam();
@@ -139,10 +143,17 @@ internal static partial class TeamTests
         string text = shared.Profile.ToString();
         Check(!text.Contains("w0rd") && !text.Contains("pilot") && !text.Contains("someone"), "A shared profile kept a password or a local path: " + text);
         Check(text.Contains("rtsp://10.0.0.5:8554/main?profile=1") && shared.NeedsSignIn.Single() == "Front", "The address or its sign-in mark was lost");
-        Check(!text.Contains("COM7") && shared.NeedsModel.Single() == "Front", "A shared profile kept the port of one computer, or it forgot the model");
+        Check(!text.Contains("COM7"), "A shared profile kept the port of one computer");
+        // The editors keep a camera and a port after a change to a different type.
+        var changed = Aircraft();
+        changed.VideoInputs[0].CaptureDevicePath = @"\\?\usb#vid_9";
+        changed.RouterLinks[0].Transport = "UDP"; changed.RouterLinks[0].BindAddress = "192.168.7.31";
+        text = TeamProfiles.Share(changed).Profile.ToString();
+        Check(!text.Contains("vid_9") && !text.Contains("COM7") && !text.Contains("192.168.7.31"), "A shared profile kept a value of one computer: " + text);
         Check(TeamProfiles.Share(Aircraft(url: "udp://@:5600")).NeedsSignIn.Count == 0 && TeamProfiles.WithoutSignIn("udp://@:5600") == "udp://@:5600",
             "A normal UDP address was handled as a sign-in");
-        foreach (string url in new[] { "rtsp://10.0.0.5/user=admin_password=x", "rtsp://10.0.0.5/live?token=abc", "rtsp://10.0.0.5/live?PWD=1" })
+        foreach (string url in new[] { "rtsp://10.0.0.5/user=admin_password=x", "rtsp://10.0.0.5/live?token=abc", "rtsp://10.0.0.5/live?PWD=1",
+            "http://10.0.0.5/video?usr=admin&psw=1234", "http://10.0.0.5/v?loginuse=a&loginpas=b", "http://10.0.0.5/v?u=admin&p=1234", "rtsp://10.0.0.5/user=admin&x" })
         { Throws<FormatException>(() => TeamProfiles.Share(Aircraft(url: url)), "can contain a password"); }
         foreach (string name in new[] { "..", "a/b", @"a\b", "CON", "com1.x", "name.", " x", "a:b", "x*", "", ".git" })
         { Throws<FormatException>(() => TeamProfiles.FolderName(name), "aircraft name"); }
@@ -169,6 +180,19 @@ internal static partial class TeamTests
         own.VideoInputs[0].Url = "rtsp://pilot:x@10.9.9.9/other";
         config = TeamProfiles.ForThisComputer(shared, own, notes);
         Check(!config.VideoInputs[0].Url.Contains("pilot") && notes.Count == 1, "A password went to a different camera address");
+        var network = Aircraft(); network.RouterLinks[0].Transport = "UDP"; network.RouterLinks[0].Port = 14550; network.RouterLinks[0].BindAddress = "192.168.7.31";
+        notes.Clear(); config = TeamProfiles.ForThisComputer(TeamProfiles.Share(network), null, notes);
+        Check(config.RouterLinks[0].BindAddress == "192.0.2.1" && notes.Any(note => note.Contains("local bind address")), "A new computer was not told to enter its address: " + string.Join("|", notes));
+        config = TeamProfiles.ForThisComputer(TeamProfiles.Share(network), network, notes);
+        Check(config.RouterLinks[0].BindAddress == "192.168.7.31", "The own address was replaced");
+        network.RouterLinks[0].BindAddress = "0.0.0.0"; notes.Clear();
+        config = TeamProfiles.ForThisComputer(TeamProfiles.Share(network), null, notes);
+        Check(config.RouterLinks[0].BindAddress == "0.0.0.0" && !notes.Any(note => note.Contains("address")), "A normal bind address was handled as an own value");
+        var stick = Aircraft(); stick.Inputs = JArray.Parse("[{\"Id\":\"a\",\"Name\":\"Drop\",\"Enabled\":true,\"Device\":\"Stick A\",\"Source\":\"Button\",\"Action\":\"drop:activate\"}]");
+        notes.Clear(); config = TeamProfiles.ForThisComputer(TeamProfiles.Share(stick), Aircraft(), notes);
+        Check(notes.Single().Contains("Connect the joystick \"Stick A\"") && (string)config.Inputs[0]["Device"] == "Stick A", "A new joystick was not named: " + string.Join("|", notes));
+        notes.Clear(); TeamProfiles.ForThisComputer(TeamProfiles.Share(stick), stick, notes);
+        Check(notes.Count == 0, "A known joystick got a note: " + string.Join("|", notes));
         var camera = Aircraft();
         camera.VideoInputs[0].SourceType = "Camera"; camera.VideoInputs[0].CaptureDevicePath = @"\\?\usb#vid_1&pid_2#global";
         notes.Clear(); TeamProfiles.ForThisComputer(TeamProfiles.Share(camera), null, notes);
@@ -185,32 +209,70 @@ internal static partial class TeamTests
         var none = CancellationToken.None;
         Check(Wait(TeamProfiles.ListAsync(first, none)).Count == 0, "A new repository had aircraft");
         Throws<FormatException>(() => Wait(TeamProfiles.SaveAsync(first, Aircraft(), null, " ", null, none)), "reason");
-        string saved = Wait(TeamProfiles.SaveAsync(first, Aircraft(), null, "First setup", "RC5_OPTION,153\n", none));
+        string saved = Wait(TeamProfiles.SaveAsync(first, Aircraft(), null, "First setup", "RC5_OPTION,153\n", none)).Version;
         var seen = Wait(TeamProfiles.ListAsync(second, none)).Single();
         Check(seen.AircraftName == "MegaQuad V1" && seen.Reason == "First setup" && seen.SavedBy == "Test Pilot" && seen.SavedAt.EndsWith("UTC") &&
             seen.Parameters == "RC5_OPTION,153\n" && seen.Version == saved, "The second computer did not get the aircraft");
         string commits = Git(remote, "rev-list", "--count", "main");
-        Check(Wait(TeamProfiles.SaveAsync(second, Aircraft(), seen.Version, "Same", null, none)) == saved &&
+        Check(Wait(TeamProfiles.SaveAsync(second, Aircraft(), seen.Version, "Same", null, none)).Version == saved &&
             Git(remote, "rev-list", "--count", "main") == commits, "A save without a change made a commit");
 
         var changed = Aircraft(); changed.VideoInputs[0].LatencyMs = 250;
         var lines = TeamProfiles.Differences(seen.Profile, TeamProfiles.Share(changed).Profile);
         Check(lines.Count == 1 && lines[0].Contains("LatencyMs: 100 → 250"), "Differences are wrong: " + string.Join("|", lines));
-        Check(Wait(TeamProfiles.SaveAsync(second, changed, seen.Version, "More latency", null, none)) != saved, "The change was not sent");
+        Check(Wait(TeamProfiles.SaveAsync(second, changed, seen.Version, "More latency", null, none)).Version != saved, "The change was not sent");
         // The first computer still has the old version in mind.
         Throws<InvalidOperationException>(() => Wait(TeamProfiles.SaveAsync(first, Aircraft(), seen.Version, "Old", null, none)), "Another person saved");
         Throws<InvalidOperationException>(() => Wait(TeamProfiles.SaveAsync(first, Aircraft(), null, "Old", null, none)), "Another person saved");
         var latest = Wait(TeamProfiles.ListAsync(first, none)).Single();
         Check((int)latest.Profile["VideoInputs"][0]["LatencyMs"] == 250 && latest.Parameters == seen.Parameters, "A refused save changed the team version");
-        string withParameters = Wait(TeamProfiles.SaveAsync(first, changed, latest.Version, "Tuning", "RC5_OPTION,0\n", none));
+        string withParameters = Wait(TeamProfiles.SaveAsync(first, changed, latest.Version, "Tuning", "RC5_OPTION,0\n", none)).Version;
         latest = Wait(TeamProfiles.ListAsync(second, none)).Single();
         Check(withParameters != seen.Version && latest.Version == withParameters && latest.Reason == "Tuning", "A parameter change kept the old reason: " + latest.Reason);
         Check(string.Join("|", TeamParameters.Differences("A,1\nB,2\n", "B,3\nC,4\n")) == "A: 1 → not there|B: 2 → 3|C: not there → 4", "Parameter differences are wrong");
+        Check(TeamParameters.Differences("A,1\nA,2\nnot a line\n", "A,2\n").Count == 0, "A repeated parameter was not read as in Mission Planner");
+        Check(TeamParameters.Format(new Dictionary<string, double> { ["B"] = 0.1f, ["A"] = 3, ["STAT_BOOTCNT"] = 7 }) == "A,3\nB,0.1\n", "The parameter file has the wrong format");
         var open = Aircraft(url: "rtsp://10.0.0.5:8554/main?profile=1"); open.VideoInputs[0].LatencyMs = 250;
-        string noSignIn = Wait(TeamProfiles.SaveAsync(first, open, latest.Version, "No camera password", null, none));
+        string noSignIn = Wait(TeamProfiles.SaveAsync(first, open, latest.Version, "No camera password", null, none)).Version;
         Check(noSignIn != latest.Version && Wait(TeamProfiles.ListAsync(second, none)).Single().NeedsSignIn.Count == 0, "A change of the sign-in mark was not sent");
         Throws<InvalidOperationException>(() => Wait(TeamProfiles.SaveAsync(second, Aircraft(), latest.Version, "Old", null, none)), "Another person saved");
         Check(!Git(remote, "log", "-p", "--all").Contains("w0rd"), "A password is in the repository history");
+    }
+
+    // Windows sees "Megaquad V1" and "MegaQuad V1" as one folder, and Git does not.
+    private static void SameNameInOtherLetters()
+    {
+        string remote = NewRemote(); var none = CancellationToken.None;
+        var first = Computer(remote, "upper"); var second = Computer(remote, "lower");
+        string version = Wait(TeamProfiles.SaveAsync(first, Aircraft(), null, "First", null, none)).Version;
+        var mine = Aircraft("Megaquad V1"); mine.VideoInputs[0].LatencyMs = 250;
+        Wait(TeamProfiles.SaveAsync(second, mine, version, "Other letters", "A,1\n", none));
+        var team = Wait(TeamProfiles.ListAsync(first, none)).Single();
+        Check((int)team.Profile["VideoInputs"][0]["LatencyMs"] == 250 && team.Parameters == "A,1\n" && team.Reason == "Other letters",
+            "A save with other letters in the name did not reach the team");
+    }
+
+    // For example after a person changed a file on the web page.
+    private static void DamagedAircraftDoesNotStopTheOthers()
+    {
+        string remote = NewRemote(); var none = CancellationToken.None;
+        var computer = Computer(remote, "damaged");
+        Wait(TeamProfiles.SaveAsync(computer, Aircraft(), null, "First", null, none));
+        foreach (string text in new[] { "{ \"AircraftName\": ", "{}", "{ \"AircraftName\": \"Different\", \"Profile\": {} }" })
+        {
+            Wait(computer.PublishAsync("Damage", root =>
+            {
+                Directory.CreateDirectory(Path.Combine(root, "aircraft", "Broken"));
+                File.WriteAllText(Path.Combine(root, "aircraft", "Broken", TeamProfiles.ProfileFile), text);
+                return new[] { "aircraft/Broken/" + TeamProfiles.ProfileFile };
+            }, none));
+            var team = Wait(TeamProfiles.ListAsync(computer, none));
+            var broken = team.Single(item => item.AircraftName == "Broken");
+            Check(team.Single(item => item.AircraftName == "MegaQuad V1").Problem == null && broken.Problem.Contains("\"Broken\" cannot be read"),
+                "A damaged aircraft stopped the others, or it has no name: " + broken.Problem);
+            Check(Wait(TeamProfiles.SaveAsync(computer, Aircraft("Broken"), broken.Version, "Repair", null, none)).Problem == null &&
+                Wait(TeamProfiles.ListAsync(computer, none)).All(item => item.Problem == null), "A new save did not repair the aircraft");
+        }
     }
 
     // Another computer sends between our refresh and our push.

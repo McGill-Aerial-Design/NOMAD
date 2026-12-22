@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using MissionPlanner;
 using NOMAD.MissionPlanner;
 using Wpf = System.Windows.Controls;
 
@@ -59,10 +60,10 @@ internal static partial class TeamTests
         { Check(FlightSample.LogPath(open) == path && FlightSample.LogPath(null) == "", "The log path of Mission Planner was not found"); }
     }
 
-    private static FlightSample Sample(double seconds, bool armed = true, string mode = "Loiter", string log = "") => new FlightSample
+    private static FlightSample Sample(double seconds, bool armed = true, string mode = "Loiter", string log = "", double? altitude = null) => new FlightSample
     {
-        Now = Noon.AddSeconds(seconds), LinkOpen = true, Connected = true, Armed = armed, AnyArmed = armed, Vehicle = 257, Mode = mode, Firmware = "ArduCopter V4.6", TelemetryLog = log,
-        AltitudeM = seconds, BatteryV = 25 - seconds / 100,
+        Now = Noon.AddSeconds(seconds), LinkOpen = true, Connected = true, Armed = armed, AnyArmed = armed, Vehicle = 26 << 8 | 1, Mode = mode, Firmware = "ArduCopter V4.6", TelemetryLog = log,
+        AltitudeM = altitude ?? seconds, BatteryV = 25 - seconds / 100,
     };
 
     private static void Fly(FlightRecorder recorder, int from, int to, string mode = "Loiter")
@@ -81,7 +82,7 @@ internal static partial class TeamTests
         Check(recorder.Recording, "The record closed before the time for a second arm");
         recorder.Update(Sample(121, armed: false), Aircraft());
         var item = FlightLog.List().Single(); var record = item.Record;
-        Check(!recorder.Recording && item.State == FlightState.Waiting && record.EndReason == "Disarmed" && record.AircraftName == "MegaQuad V1",
+        Check(!recorder.Recording && item.State == FlightState.Waiting && record.EndReason == "Disarmed" && record.AircraftName == "MegaQuad V1" && record.SystemId == 26,
             "The flight did not close");
         Check(record.Start == Noon.AddSeconds(1) && record.End == Noon.AddSeconds(111) && record.ArmedSeconds == 50 && record.MaxAltitudeM == 110,
             "Flight times are wrong: " + record.ArmedSeconds + " s armed, end " + record.End);
@@ -90,21 +91,26 @@ internal static partial class TeamTests
         Check(profile.Contains("MegaQuad V1") && !profile.Contains("w0rd"), "The flight profile is wrong or has a password");
         Directory.Delete(item.Folder, true);
 
+        // A crash soon after takeoff is a flight.
         Fly(recorder, 0, 20); recorder.Update(Sample(21, false), Aircraft()); recorder.Finish("Test");
+        Check(FlightLog.List().Single().State == FlightState.Waiting, "NOMAD deleted a short flight that left the ground");
+        Directory.Delete(FlightLog.List().Single().Folder, true);
+        Action bench = () => { for (int second = 0; second <= 20; second++) { recorder.Update(Sample(second, altitude: 0.4), Aircraft()); } };
+        bench(); recorder.Update(Sample(21, false, altitude: 0.4), Aircraft()); recorder.Finish("Test");
         Check(FlightLog.List().Count == 0, "A short arm on the bench made a flight");
         FlightLog.DeleteDiscarded(); Check(Directory.GetDirectories(FlightLog.Root).Length == 0, "A short arm left a folder");
         // The file is in use at the end of a short arm. The aircraft arms again, and the save works again.
-        Fly(recorder, 0, 20); recorder.Update(Sample(21, false), Aircraft());
+        bench(); recorder.Update(Sample(21, false, altitude: 0.4), Aircraft());
         using (new FileStream(Path.Combine(FlightLog.List().Single().Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.Read))
         { Throws<IOException>(() => recorder.Update(Sample(32, false), Aircraft()), ""); }
         Fly(recorder, 33, 50);
-        Check(FlightLog.List().Single().State == FlightState.Recording && !FlightLog.List().Single().Landed, "The disk says that a flying aircraft landed");
+        Check(FlightLog.List().Single().State == FlightState.Recording, "The disk says that a flight in the air ended");
         // The simulator sends its parameters late.
         var late = Sample(51); late.Simulated = true; recorder.Update(late, Aircraft());
         Check(!recorder.Recording && FlightLog.List().Count == 0, "NOMAD kept the flight of a simulator"); FlightLog.DeleteDiscarded();
         // The connection closes soon after takeoff.
         Fly(recorder, 0, 20); recorder.Update(new FlightSample { Now = Noon.AddSeconds(21) }, Aircraft());
-        item = FlightLog.List().Single(); Check(!item.Landed && item.Record.EndReason.Contains("connection"), "A flight with a lost connection was deleted or marked as landed");
+        item = FlightLog.List().Single(); Check(item.State == FlightState.Waiting && item.Record.EndReason.Contains("connection"), "A flight with a lost connection was deleted");
         Directory.Delete(item.Folder, true);
         // The radio is silent for a long time, then the operator disconnects.
         Fly(recorder, 0, 40);
@@ -112,7 +118,7 @@ internal static partial class TeamTests
         { var lost = Sample(second); lost.Armed = lost.AnyArmed = null; recorder.Update(lost, Aircraft()); }
         Check(recorder.Recording, "A silent radio was used as a landing");
         recorder.Update(new FlightSample { Now = Noon.AddSeconds(91) }, Aircraft());
-        item = FlightLog.List().Single(); Check(!item.Landed, "A flight with a silent radio was marked as landed");
+        item = FlightLog.List().Single(); Check(item.Record.EndReason.Contains("connection"), "A silent radio was recorded as a landing");
         Directory.Delete(item.Folder, true);
         // The clock goes back one hour, and the radio link stops for a time.
         Fly(recorder, 0, 40); recorder.Update(Sample(-3600), Aircraft());
@@ -120,7 +126,7 @@ internal static partial class TeamTests
         Check(recorder.Recording, "A silent aircraft closed the record");
         recorder.Update(Sample(-3580, false), Aircraft()); recorder.Update(Sample(-3569, false), Aircraft());
         item = FlightLog.List().Single();
-        Check(item.Landed && item.Record.Start == Noon.AddHours(-1) && item.Record.End == Noon.AddSeconds(40), "A clock change made a wrong time range");
+        Check(item.Record.EndReason == "Disarmed" && item.Record.Start == Noon.AddHours(-1) && item.Record.End == Noon.AddSeconds(40), "A clock change made a wrong time range");
         Directory.Delete(item.Folder, true);
         var simulated = Sample(0); simulated.Simulated = true; recorder.Update(simulated, Aircraft());
         Check(!recorder.Recording, "A simulated aircraft made a record");
@@ -132,8 +138,8 @@ internal static partial class TeamTests
         Field<FileStream>(recorder, "_inUse").Dispose();
         FlightRecorder.CloseUnfinished();
         item = FlightLog.List().Single();
-        Check(item.State == FlightState.Waiting && item.Record.EndReason.Contains("closed") && item.Record.ArmedSeconds >= 30 && !item.Landed &&
-            item.Record.End >= Noon.AddSeconds(45), "A stopped session lost its flight, a part of it, or the unknown landing");
+        Check(item.State == FlightState.Waiting && item.Record.EndReason.Contains("closed") && item.Record.ArmedSeconds >= 30 &&
+            item.Record.End >= Noon.AddSeconds(45), "A stopped session lost its flight or a part of it");
         Directory.Delete(item.Folder, true);
     }
 
@@ -161,51 +167,41 @@ internal static partial class TeamTests
             using (new FileStream(log, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
                 fly(logs, 0, 40, true); fly(logs, 41, 60, false);
-                Check(logs.Sending.IsCompleted && only().State == FlightState.Waiting && only().Message == "" && only().Landed,
+                Check(logs.Sending.IsCompleted && only().State == FlightState.Waiting && only().Message == "",
                     "NOMAD tried to send while Mission Planner was connected: " + only().Message);
-                Throws<InvalidOperationException>(() => logs.SendNow(false), "Disconnect");
+                Throws<InvalidOperationException>(() => logs.SendNow(), "Disconnect");
+                Check(logs.Hold().Contains("after you disconnect"), "The window does not say what to do while it is connected");
             }
             closed(logs, 61); Check(only().State == FlightState.Waiting, "NOMAD did not wait for the log file to close");
             closed(logs, 67); Check(only().State == FlightState.Sent, "The flight waited for the next try: " + only().Message);
             Directory.Delete(only().Folder, true);
 
-            // The connection closes in flight, and the operator connects again. Before the first heartbeat, nothing is known.
-            fly(logs, 100, 140, true); closed(logs, 141);
-            var unknown = Sample(150, false, log: log); unknown.Armed = unknown.AnyArmed = null;
-            logs.Update(unknown, Aircraft()); closed(logs, 151); closed(logs, 9000);
-            Check(only().State == FlightState.Waiting && !only().Landed, "NOMAD sent files while the aircraft could fly");
-            Throws<InvalidOperationException>(() => logs.SendNow(false), "did not see");
-        }
-        // Mission Planner starts again, and a different aircraft is on the ground.
-        using (var logs = new FlightLogs("test", canSignIn => computer("soon")))
-        {
-            closed(logs, 9100); closed(logs, 9200);
-            var other = Sample(9201, false, log: log); other.Vehicle = 513;
-            logs.Update(other, Aircraft()); closed(logs, 9202); closed(logs, 9210);
-            Check(only().State == FlightState.Waiting && logs.NeedsLandingConfirmation, "A restart or another aircraft released the flight");
-            logs.Update(Sample(9211, false, log: log), Aircraft()); closed(logs, 9212); closed(logs, 9220);
-            Check(only().State == FlightState.Sent && !logs.NeedsLandingConfirmation, "The flight was not sent after the aircraft was seen disarmed");
-            var item = only(); item.State = FlightState.Waiting; item.Landed = false; FlightLog.Save(item);
-            Wait(logs.SendNow(true).ContinueWith(task => 0));
-            Check(only().State == FlightState.Sent, "The operator could not send a flight without a seen landing");
+            // The connection closes in flight. The operator can need the internet to connect again.
+            fly(logs, 100, 140, true); closed(logs, 141); closed(logs, 700);
+            Check(only().State == FlightState.Waiting && logs.Hold().Contains("Send now"), "NOMAD used the internet while the aircraft could fly");
+            // Before the first heartbeat, nothing is known.
+            var unknown = Sample(710, log: log); unknown.Armed = unknown.AnyArmed = null;
+            logs.Update(unknown, Aircraft()); closed(logs, 711); closed(logs, 717);
+            Check(only().State == FlightState.Sent, "NOMAD kept the flight of an old connection: " + only().Message);
+            Directory.Delete(only().Folder, true);
+            fly(logs, 800, 840, true); closed(logs, 841); closed(logs, 841 + 601);
+            Check(only().State == FlightState.Sent, "NOMAD did not send a flight that ended without a landing");
+            var item = only(); item.State = FlightState.Waiting; FlightLog.Save(item);
+            Wait(logs.SendNow().ContinueWith(task => 0));
+            Check(only().State == FlightState.Sent, "The operator could not send a flight");
+            // A different aircraft is armed at the disconnect.
+            item.State = FlightState.Waiting; FlightLog.Save(item);
+            var second2 = Sample(2000, false, log: log); second2.AnyArmed = true; logs.Update(second2, Aircraft());
+            closed(logs, 2001); closed(logs, 2100); Check(only().State == FlightState.Waiting, "NOMAD did not wait for the other aircraft");
 
             // A second window records a flight.
-            item = only(); item.State = FlightState.Waiting; FlightLog.Save(item);
             var recorder = new FlightRecorder(); Fly(recorder, 9300, 9340);
             closed(logs, 9900); closed(logs, 19000);
             Check(FlightLog.List().Single(entry => entry.Record.Id == item.Record.Id).State == FlightState.Waiting, "One window sent files while the other one recorded");
-            Throws<InvalidOperationException>(() => logs.SendNow(true), "Another Mission Planner window");
+            Throws<InvalidOperationException>(() => logs.SendNow(), "Another Mission Planner window");
             recorder.Update(Sample(9341, false), Aircraft()); recorder.Finish("Test");
             closed(logs, 29000);
             Check(FlightLog.List().All(entry => entry.State == FlightState.Sent), "The flights of two windows were not sent");
-            foreach (var entry in FlightLog.List()) { Directory.Delete(entry.Folder, true); }
-
-            // NOMAD cannot read the record of a flight that can still be in the air.
-            fly(logs, 29100, 29140, true); fly(logs, 29141, 29160, false); fly(logs, 29200, 29240, true);
-            logs.Update(new FlightSample { Now = Noon.AddSeconds(29241), AnyArmed = false }, Aircraft());
-            using (new FileStream(Path.Combine(FlightLog.List()[0].Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.None))
-            { closed(logs, 29250); Throws<IOException>(() => logs.SendNow(false), "being used"); }
-            Check(FlightLog.List().All(entry => entry.State == FlightState.Waiting), "NOMAD sent a flight while it could not read a different one");
             foreach (var entry in FlightLog.List()) { Directory.Delete(entry.Folder, true); }
 
             // Mission Planner moves the log after the disconnect. NOMAD can look too early.
@@ -225,39 +221,26 @@ internal static partial class TeamTests
             var stopped = new FlightRecorder(); Fly(stopped, 100, 140); stopped.Dispose();
             Check(only().State == FlightState.Recording, "The test does not leave an open record");
             closed(logs, 9000); closed(logs, 9700);
-            Check(only().State == FlightState.Waiting && !only().Landed && logs.NeedsLandingConfirmation, "The flight of a stopped window blocks without a reason");
-            Wait(logs.SendNow(true).ContinueWith(task => 0)); Check(only().State == FlightState.Sent, "Send now did not send the flight of a stopped window: " + only().Message);
+            Check(only().State == FlightState.Sent && only().Record.EndReason.Contains("closed"), "The flight of a stopped window was not sent: " + only().Message);
             Directory.Delete(only().Folder, true);
 
             // The file of a flight is damaged by a power loss.
-            fly(logs, 100, 140, true); fly(logs, 141, 160, false); fly(logs, 200, 240, true); logs.Update(new FlightSample { Now = Noon.AddSeconds(241), AnyArmed = false }, Aircraft());
+            fly(logs, 100, 140, true); fly(logs, 141, 160, false); fly(logs, 200, 240, true); logs.Update(new FlightSample { Now = Noon.AddSeconds(241) }, Aircraft());
             File.WriteAllBytes(Path.Combine(FlightLog.List()[0].Folder, FlightLog.ItemFile), new byte[300]);
             // Windows deletes this file when its owner stops, but not after a power loss.
             File.WriteAllText(Path.Combine(FlightLog.List()[0].Folder, FlightLog.LockFile), "");
-            closed(logs, 250); closed(logs, 9000);
-            var both = FlightLog.List();
-            Check(both.Count == 2 && both.All(entry => entry.State == FlightState.Waiting) && logs.NeedsLandingConfirmation && logs.Hold(both).Contains("different flight"),
-                "A damaged record released the flights, or it is hidden");
-            Wait(logs.SendNow(true).ContinueWith(task => 0)); closed(logs, 9700); closed(logs, 99999);
-            Check(FlightLog.List().All(entry => entry.State == FlightState.Sent) && FlightLog.List().Any(entry => entry.Record.Missing.Any(line => line.Contains("damaged"))),
-                "A damaged record was not sent after the confirmation");
+            closed(logs, 250); closed(logs, 9000); closed(logs, 99999);
+            Check(FlightLog.List().Count == 2 && FlightLog.List().All(entry => entry.State == FlightState.Sent) &&
+                FlightLog.List().Any(entry => entry.Record.Missing.Any(line => line.Contains("damaged"))), "A damaged record was not sent, or it is hidden");
             foreach (var entry in FlightLog.List()) { Directory.Delete(entry.Folder, true); }
-
-            // A different aircraft is armed at the disconnect.
-            fly(logs, 100, 140, true); fly(logs, 141, 160, false);
-            var second2 = Sample(161, false, log: log); second2.AnyArmed = true; logs.Update(second2, Aircraft());
-            Check(logs.Hold(FlightLog.List()).Contains("after you disconnect"), "The window does not say what to do while it is connected");
-            closed(logs, 162); closed(logs, 9000);
-            Check(only().State == FlightState.Waiting && logs.Hold(FlightLog.List()).Contains("armed at the disconnect") && logs.NeedsLandingConfirmation, "The window does not say why it waits");
-            Wait(logs.SendNow(true).ContinueWith(task => 0)); Check(only().State == FlightState.Sent, "Send now did not send");
-            Directory.Delete(only().Folder, true);
 
             // One save fails, because another program reads the file. Then the first flight has a file that NOMAD cannot read.
             fly(logs, 30000, 30010, true);
             using (new FileStream(Path.Combine(only().Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.Read))
-            { fly(logs, 30011, 30040, true); Check(logs.Problem != "", "A failed save was hidden"); }
+            { fly(logs, 30011, 30040, true); Check(logs.Problem != "" && NotificationService.Shared.Notifications.Count(note => note.Category == NotificationCategory.System &&
+                note.Message.Contains("cannot write the flight record")) == 1, "A failed save was hidden, or it was reported again and again"); }
             fly(logs, 30041, 30080, true); Check(logs.Problem == "", "NOMAD did not try the save again");
-            fly(logs, 30081, 30100, false); Check(only().Record.ArmedSeconds == 80 && only().Landed, "One failed save damaged the record");
+            fly(logs, 30081, 30100, false); Check(only().Record.ArmedSeconds == 80 && only().Record.EndReason == "Disarmed", "One failed save damaged the record");
             fly(logs, 30200, 30240, true); fly(logs, 30241, 30260, false);
             var flights = FlightLog.List();
             using (new FileStream(Path.Combine(flights[1].Folder, FlightLog.ProfileFile), FileMode.Open, FileAccess.Read, FileShare.None))
@@ -304,7 +287,7 @@ internal static partial class TeamTests
         var busy = new FlightRecorder(); Fly(busy, 0, 40);
         using (var stop = new CancellationTokenSource())
         {
-            var reader = System.Threading.Tasks.Task.Run(() => { while (!stop.IsCancellationRequested) { if (FlightLog.List(all: true).Count != 1) { throw new InvalidOperationException("A record was not there for a moment"); } } });
+            var reader = System.Threading.Tasks.Task.Run(() => { while (!stop.IsCancellationRequested) { if (FlightLog.List().Count != 1) { throw new InvalidOperationException("A record was not there for a moment"); } } });
             var flight = FlightLog.List().Single();
             for (int i = 0; i < 200; i++) { FlightLog.Save(flight); Thread.Sleep(10); }
             stop.Cancel(); Wait(reader.ContinueWith(task => { if (task.IsFaulted) { throw task.Exception; } return 0; }));
@@ -323,10 +306,9 @@ internal static partial class TeamTests
         Action<double, bool> update = (seconds, armed) => logs.Update(Sample(seconds, armed, log: log), Aircraft());
         for (int second = 0; second <= 40; second++) { update(second, true); }
         Action<double> closed = seconds => { logs.Update(new FlightSample { Now = Noon.AddSeconds(seconds) }, Aircraft()); Wait(logs.Sending.ContinueWith(task => 0)); };
-        Throws<InvalidOperationException>(() => logs.SendNow(false), "Disconnect");
-        // The connection stops in flight. The aircraft can still fly.
+        // The connection stops in flight, and the operator connects again on the ground.
         logs.Update(new FlightSample { Now = Noon.AddSeconds(41) }, Aircraft());
-        logs.Update(new FlightSample { Now = Noon.AddSeconds(5000) }, Aircraft());
+        logs.Update(new FlightSample { Now = Noon.AddSeconds(300) }, Aircraft());
         Check(logs.Sending.IsCompleted && FlightLog.List().Single().State == FlightState.Waiting, "NOMAD sent files while the aircraft could fly");
         offline = true;
         update(5001, false); closed(5002); closed(5008);
@@ -376,12 +358,6 @@ internal static partial class TeamTests
             Check(state.Contains("cannot be reached") && state.Contains("Missing: telemetry") && Field<Wpf.Button>(form, "_add").IsEnabled, "The list hides a problem: " + state);
             Check(Field<Wpf.TextBlock>(form, "_status").Text == state, "The full state is not visible");
             Capture(form, "flights");
-            bool asked = false, answer = false; form.ConfirmLanding = () => { asked = true; return answer; };
-            bad.Landed = false; FlightLog.Save(bad); form.ShowFlights(FlightLog.List());
-            Check(((string[])list.Items[0])[3].Contains("did not see"), "The list hides a flight without a landing");
-            Click(Field<Wpf.Button>(form, "_send"));
-            Check(asked && FlightLog.List().Single().State == FlightState.Waiting, "Send now did not ask, or it ignored No");
-            answer = true;
             Click(Field<Wpf.Button>(form, "_send"));
             Until(() => ((string[])list.Items[0])[3].StartsWith("Sent"), "Send now did not send");
             form.Close();
@@ -392,4 +368,58 @@ internal static partial class TeamTests
     }
 
     private static string Files(string remote) => Git(remote, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", "main");
+
+    // Heartbeats as Mission Planner has them after a real connection.
+    private static MAVLinkInterface Connection(System.Net.Sockets.TcpListener server, byte system, bool armed, out MAVState aircraft, MAVLink.MAV_AUTOPILOT autopilot = MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA)
+    {
+        var serial = new MissionPlanner.Comms.TcpSerial { client = new System.Net.Sockets.TcpClient("127.0.0.1", ((System.Net.IPEndPoint)server.LocalEndpoint).Port) };
+        var connection = new MAVLinkInterface { BaseStream = serial, sysidcurrent = system, compidcurrent = 1 };
+        connection.MAVlist[system, 1] = new MAVState(connection, system, 1);
+        aircraft = connection.MAVlist[system, 1];
+        Beat(aircraft, armed, autopilot);
+        return connection;
+    }
+
+    private static void Beat(MAVState aircraft, bool armed, MAVLink.MAV_AUTOPILOT autopilot = MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA, double age = 0)
+    {
+        var bytes = new MAVLink.MavlinkParse().GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
+        { autopilot = (byte)autopilot, base_mode = (byte)(armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) }, false, aircraft.sysid, aircraft.compid);
+        aircraft.addPacket(new MAVLink.MAVLinkMessage(bytes, DateTime.UtcNow.AddSeconds(-age)));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void SamplesFromMissionPlanner()
+    {
+        var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); server.Start();
+        try
+        {
+            var first = Connection(server, 26, true, out var quad); var second = Connection(server, 27, false, out var plane);
+            var all = new[] { first, second };
+            var sample = FlightSample.Read(all, first, null);
+            Check(sample.LinkOpen && sample.Connected && sample.Armed == true && sample.AnyArmed == true && sample.Vehicle == (26 << 8 | 1) && !sample.Simulated,
+                "An armed aircraft was read wrong: " + sample.Armed + " " + sample.Vehicle);
+            sample = FlightSample.Read(all, second, null);
+            Check(sample.Armed == false && sample.AnyArmed == true && sample.Vehicle == (27 << 8 | 1), "The second connection was read wrong");
+            Beat(quad, false);
+            Check(FlightSample.Read(all, second, null).AnyArmed == false, "A disarmed aircraft is still armed");
+            Beat(quad, true, age: 10);
+            sample = FlightSample.Read(all, first, null);
+            Check(sample.Connected && sample.Armed == null && sample.AnyArmed == false, "An old heartbeat was used");
+            Beat(quad, true, MAVLink.MAV_AUTOPILOT.INVALID);
+            Check(FlightSample.Read(all, first, null).Armed == null, "A ground station was read as an armed aircraft");
+            // The recorded flight stays on its own aircraft when the operator selects a different one.
+            Beat(quad, true); first.logfile = new BufferedStream(new FileStream(LogFile("read.tlog"), FileMode.Open));
+            var recorded = new FlightItem { Vehicle = 26 << 8 | 1, TelemetryLog = Path.Combine(_work, "read.tlog") };
+            sample = FlightSample.Read(all, second, recorded);
+            Check(sample.Vehicle == (26 << 8 | 1) && sample.Armed == true && sample.TelemetryLog == recorded.TelemetryLog, "The record moved to the selected aircraft");
+            quad.param.Add(new MAVLink.MAVLinkParam("SIM_SPEEDUP", 1, MAVLink.MAV_PARAM_TYPE.REAL32));
+            sample = FlightSample.Read(all, first, null);
+            Check(sample.Simulated && sample.AnyArmed == false, "A simulator was read as a real aircraft");
+            first.logfile.Dispose(); first.logfile = null; first.BaseStream.Close();
+            sample = FlightSample.Read(new[] { first }, first, null);
+            Check(!sample.LinkOpen && !sample.Connected && sample.Armed == null, "A closed connection was read as open");
+            second.BaseStream.Close();
+        }
+        finally { server.Stop(); }
+    }
 }

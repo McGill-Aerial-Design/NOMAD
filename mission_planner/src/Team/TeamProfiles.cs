@@ -23,21 +23,48 @@ namespace NOMAD.MissionPlanner
         public string Reason { get; set; } = "";
         // Video inputs whose user name and password were left out.
         public List<string> NeedsSignIn { get; set; } = new List<string>();
-        // Video inputs with a detector model that is a file of one computer.
-        public List<string> NeedsModel { get; set; } = new List<string>();
         public JObject Profile { get; set; }
-        [JsonIgnore] internal string Version, Parameters;
+        // Problem: why the files of this aircraft cannot be used, else null. A new save replaces them.
+        [JsonIgnore] internal string Version, Parameters, Problem;
     }
 
     internal static class TeamProfiles
     {
         internal const string ProfileFile = "nomad-profile.json", ParameterFile = "aircraft.param";
-        // In the team repository, these stand for a value that each computer has for itself. They pass the validation.
-        private const string AnyPort = "COM?", AnyCamera = @"\\?\select-the-camera";
+
+        // A setting that each computer has for itself. The team repository gets Marker, which passes the validation but
+        // does not work, so nobody uses the value of a different computer by accident.
+        private sealed class OwnSetting
+        {
+            internal string List, Key, Field, Marker, Note;
+            internal string Unset; // What a computer without its own value gets.
+            internal Func<JObject, bool> Used = item => true;
+            internal bool IsOwn(JObject item) => Used(item) && !Common.Contains((string)item[Field]) && (string)item[Field] != Marker;
+        }
+
+        // These are the same on each computer.
+        private static readonly string[] Common = { null, "", "0.0.0.0", "127.0.0.1" };
+        private static readonly OwnSetting[] OwnSettings =
+        {
+            new OwnSetting { List = nameof(NOMADConfig.VideoInputs), Key = nameof(VideoInputProfile.Name), Field = nameof(VideoInputProfile.DetectorModelProfilePath),
+                Marker = @"C:\select-the-model", Unset = "", Note = "Select the detector model of video input" },
+            new OwnSetting { List = nameof(NOMADConfig.VideoInputs), Key = nameof(VideoInputProfile.Name), Field = nameof(VideoInputProfile.CaptureDevicePath),
+                Marker = @"\\?\select-the-camera", Unset = @"\\?\select-the-camera", Note = "Select the camera of video input",
+                Used = item => (string)item[nameof(VideoInputProfile.SourceType)] == "Camera" },
+            new OwnSetting { List = nameof(NOMADConfig.RouterLinks), Key = nameof(LinkConfig.Id), Field = nameof(LinkConfig.Device),
+                Marker = "COM?", Unset = "COM?", Note = "Enter the COM port of link",
+                Used = item => (string)item[nameof(LinkConfig.Transport)] == "COM" },
+            // No computer has an address of 192.0.2.x: it is only for examples (RFC 5737).
+            new OwnSetting { List = nameof(NOMADConfig.RouterLinks), Key = nameof(LinkConfig.Id), Field = nameof(LinkConfig.BindAddress),
+                Marker = "192.0.2.1", Unset = "192.0.2.1", Note = "Enter the local bind address of link",
+                Used = item => (string)item[nameof(LinkConfig.Transport)] == "UDP" },
+        };
+
         private static readonly Regex FolderRule = new Regex(@"^[\p{L}\p{N}](?:[\p{L}\p{N} ._()+-]{0,78}[\p{L}\p{N})+])?$");
         private static readonly Regex Reserved = new Regex(@"^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$", RegexOptions.IgnoreCase);
-        // Some cameras take the password in the path or the query.
-        private static readonly Regex SecretText = new Regex("pass|pwd|token|secret|auth|apikey", RegexOptions.IgnoreCase);
+        // Some cameras take the user name and the password in the path or the query.
+        private static readonly Regex SecretText = new Regex(
+            "pass|pas=|pwd|psw|pw=|token|secret|auth|apikey|key=|user=|username|usr=|login|[?&;][up]=", RegexOptions.IgnoreCase);
 
         internal static bool IsFolderName(string aircraft) => FolderRule.IsMatch(aircraft ?? "") && !Reserved.IsMatch(aircraft);
 
@@ -53,7 +80,7 @@ namespace NOMAD.MissionPlanner
         {
             FolderName(config.AircraftName);
             var shared = new TeamProfile { AircraftName = config.AircraftName, Profile = JObject.FromObject(config) };
-            foreach (var input in Inputs(shared.Profile))
+            foreach (var input in Items(shared.Profile, nameof(NOMADConfig.VideoInputs)))
             {
                 string name = (string)input[nameof(VideoInputProfile.Name)], url = (string)input[nameof(VideoInputProfile.Url)];
                 string open = WithoutSignIn(url);
@@ -61,11 +88,16 @@ namespace NOMAD.MissionPlanner
                 if (SecretText.IsMatch(open))
                 { throw new FormatException("The address of video input \"" + name + "\" can contain a password. Put it before the host, as in rtsp://user:password@host."); }
                 input[nameof(VideoInputProfile.Url)] = open;
-                if (!string.IsNullOrEmpty((string)input[nameof(VideoInputProfile.DetectorModelProfilePath)])) { shared.NeedsModel.Add(name); }
-                input[nameof(VideoInputProfile.DetectorModelProfilePath)] = "";
-                if (IsCamera(input)) { input[nameof(VideoInputProfile.CaptureDevicePath)] = AnyCamera; }
             }
-            foreach (var link in SerialLinks(shared.Profile)) { link[nameof(LinkConfig.Device)] = AnyPort; }
+            foreach (var setting in OwnSettings)
+            {
+                foreach (var item in Items(shared.Profile, setting.List))
+                {
+                    if (setting.IsOwn(item)) { item[setting.Field] = setting.Marker; }
+                    // A camera or a port can stay in the profile after a change to a different type.
+                    else if (!setting.Used(item)) { item[setting.Field] = setting.Field == nameof(LinkConfig.BindAddress) ? "0.0.0.0" : ""; }
+                }
+            }
             return shared;
         }
 
@@ -74,41 +106,43 @@ namespace NOMAD.MissionPlanner
         {
             var profile = (JObject)shared.Profile.DeepClone();
             var own = local == null ? null : JObject.FromObject(local);
-            foreach (var input in Inputs(profile))
+            foreach (var input in Items(profile, nameof(NOMADConfig.VideoInputs)))
             {
                 string name = (string)input[nameof(VideoInputProfile.Name)];
-                var mine = own == null ? null : Inputs(own).FirstOrDefault(item =>
-                    string.Equals((string)item[nameof(VideoInputProfile.Name)], name, StringComparison.OrdinalIgnoreCase));
+                var mine = Same(own, nameof(NOMADConfig.VideoInputs), nameof(VideoInputProfile.Name), input);
                 string url = (string)input[nameof(VideoInputProfile.Url)], myUrl = (string)mine?[nameof(VideoInputProfile.Url)];
                 bool sameAddress = myUrl != null && myUrl != url && WithoutSignIn(myUrl) == url;
                 if (sameAddress) { input[nameof(VideoInputProfile.Url)] = myUrl; }
                 else if (shared.NeedsSignIn.Contains(name)) { notes.Add("Enter the user name and password of video input \"" + name + "\"."); }
-                string model = (string)mine?[nameof(VideoInputProfile.DetectorModelProfilePath)] ?? "";
-                input[nameof(VideoInputProfile.DetectorModelProfilePath)] = model;
-                if (model == "" && shared.NeedsModel.Contains(name)) { notes.Add("Select the detector model of video input \"" + name + "\"."); }
-                if (!IsCamera(input)) { continue; }
-                if (mine != null && IsCamera(mine))
-                { input[nameof(VideoInputProfile.CaptureDevicePath)] = mine[nameof(VideoInputProfile.CaptureDevicePath)]; }
-                else { notes.Add("Select the camera of video input \"" + name + "\"."); }
             }
-            foreach (var link in SerialLinks(profile))
+            foreach (var setting in OwnSettings)
             {
-                var mine = own == null ? null : SerialLinks(own).FirstOrDefault(item =>
-                    (string)item[nameof(LinkConfig.Id)] == (string)link[nameof(LinkConfig.Id)]);
-                if (mine != null) { link[nameof(LinkConfig.Device)] = mine[nameof(LinkConfig.Device)]; }
-                else { notes.Add("Enter the COM port of link \"" + (string)link[nameof(LinkConfig.Name)] + "\"."); }
+                foreach (var item in Items(profile, setting.List).Where(setting.Used))
+                {
+                    var mine = Same(own, setting.List, setting.Key, item);
+                    if (mine != null && setting.IsOwn(mine)) { item[setting.Field] = mine[setting.Field]; continue; }
+                    if ((string)item[setting.Field] != setting.Marker) { continue; }
+                    item[setting.Field] = setting.Unset;
+                    notes.Add(setting.Note + " \"" + (string)item["Name"] + "\".");
+                }
             }
+            // The team shares its joystick names, because a team usually has the same type at each ground station.
+            var joysticks = own == null ? new HashSet<string>() : Joysticks(own);
+            notes.AddRange(Joysticks(profile).Where(name => !joysticks.Contains(name))
+                .Select(name => "Connect the joystick \"" + name + "\", or select yours for its controls."));
             var config = NOMADConfig.Deserialize(profile.ToString());
             if (config.AircraftName != shared.AircraftName) { throw new InvalidDataException("The team profile has two different aircraft names."); }
             return config;
         }
 
-        private static IEnumerable<JObject> Inputs(JObject profile) =>
-            (profile[nameof(NOMADConfig.VideoInputs)] as JArray ?? new JArray()).OfType<JObject>();
-        private static bool IsCamera(JObject input) => (string)input[nameof(VideoInputProfile.SourceType)] == "Camera";
-        private static IEnumerable<JObject> SerialLinks(JObject profile) =>
-            (profile[nameof(NOMADConfig.RouterLinks)] as JArray ?? new JArray()).OfType<JObject>()
-                .Where(link => (string)link[nameof(LinkConfig.Transport)] == "COM");
+        private static IEnumerable<JObject> Items(JObject profile, string list) => (profile[list] as JArray ?? new JArray()).OfType<JObject>();
+
+        private static JObject Same(JObject profile, string list, string key, JObject item) => profile == null ? null :
+            Items(profile, list).FirstOrDefault(other => string.Equals((string)other[key], (string)item[key], StringComparison.OrdinalIgnoreCase));
+
+        private static HashSet<string> Joysticks(JObject profile) => new HashSet<string>(Items(profile, nameof(NOMADConfig.Inputs))
+            .Where(input => (bool?)input[nameof(InputBinding.Enabled)] == true).Select(input => (string)input[nameof(InputBinding.Device)]),
+            StringComparer.OrdinalIgnoreCase);
 
         // An @ at the start, as in udp://@:5600, is not a sign-in. Everything else up to the last @ of the host part is the sign-in, also when a password contains : or @.
         internal static string WithoutSignIn(string url)
@@ -153,10 +187,17 @@ namespace NOMAD.MissionPlanner
         {
             string path = Path.Combine(directory, ProfileFile);
             if (!File.Exists(path)) { return null; }
-            string text = File.ReadAllText(path);
-            var profile = JsonConvert.DeserializeObject<TeamProfile>(text, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
-            if (profile?.Profile == null || profile.NeedsSignIn == null || profile.NeedsModel == null || !string.Equals(profile.AircraftName, Path.GetFileName(directory), StringComparison.OrdinalIgnoreCase))
-            { throw new InvalidDataException("The team profile in \"" + Path.GetFileName(directory) + "\" is not complete."); }
+            string text = File.ReadAllText(path), name = Path.GetFileName(directory), problem = null;
+            TeamProfile profile = null;
+            try
+            {
+                profile = JsonConvert.DeserializeObject<TeamProfile>(text, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
+                if (profile?.Profile == null || profile.NeedsSignIn == null || !string.Equals(profile.AircraftName, name, StringComparison.OrdinalIgnoreCase))
+                { problem = "The file is not complete, or it is for a different aircraft."; }
+            }
+            catch (JsonException error) { problem = error.Message; }
+            // One damaged file must not stop the work with the other aircraft.
+            if (problem != null) { profile = new TeamProfile { AircraftName = name, Problem = "The team profile of \"" + name + "\" cannot be read. " + problem }; }
             string parameters = Path.Combine(directory, ParameterFile);
             profile.Parameters = File.Exists(parameters) ? File.ReadAllText(parameters) : null;
             using (var hash = SHA256.Create())
@@ -165,8 +206,8 @@ namespace NOMAD.MissionPlanner
         }
 
         // `seen` is the version that the operator compared with, or null for a new aircraft. A different version in the
-        // repository stops the save. Null `parameters` keeps the parameter file of the team. Returns the version that the team has now.
-        internal static async Task<string> SaveAsync(TeamRepository repository, NOMADConfig config, string seen, string reason,
+        // repository stops the save. Null `parameters` keeps the parameter file of the team. Returns what the team has now.
+        internal static async Task<TeamProfile> SaveAsync(TeamRepository repository, NOMADConfig config, string seen, string reason,
             string parameters, CancellationToken token)
         {
             if (string.IsNullOrWhiteSpace(reason)) { throw new FormatException("Enter a short reason for this change."); }
@@ -174,10 +215,14 @@ namespace NOMAD.MissionPlanner
             shared.Reason = reason.Trim();
             shared.SavedBy = await repository.UserNameAsync(token).ConfigureAwait(false);
             shared.SavedAt = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
-            string folder = FolderName(config.AircraftName);
-            string version = null;
-            await repository.PublishAsync(config.AircraftName + ": " + shared.Reason, root =>
+            TeamProfile stored = null;
+            bool changed = false;
+            bool sent = await repository.PublishAsync(config.AircraftName + ": " + shared.Reason, root =>
             {
+                // "Quad" and "quad" are the same folder on Windows, but Git needs the name that it already has.
+                string all = Path.Combine(root, "aircraft");
+                string folder = FolderName((Directory.Exists(all) ? Directory.GetDirectories(all).Select(Path.GetFileName) : new string[0])
+                    .FirstOrDefault(name => string.Equals(name, config.AircraftName, StringComparison.OrdinalIgnoreCase)) ?? config.AircraftName);
                 string directory = Path.Combine(root, folder.Replace('/', Path.DirectorySeparatorChar));
                 var current = Directory.Exists(directory) ? Read(directory) : null;
                 if (current?.Version != seen) { throw new InvalidOperationException("Another person saved this aircraft. Compare again before you save."); }
@@ -186,7 +231,7 @@ namespace NOMAD.MissionPlanner
                 bool newParameters = parameters != null && parameters != current?.Parameters;
                 // The profile file also has the name, the date and the reason of the newest change.
                 if (current == null || newParameters || !JToken.DeepEquals(current.Profile, shared.Profile) ||
-                    !current.NeedsSignIn.SequenceEqual(shared.NeedsSignIn) || !current.NeedsModel.SequenceEqual(shared.NeedsModel))
+                    !current.NeedsSignIn.SequenceEqual(shared.NeedsSignIn))
                 {
                     File.WriteAllText(Path.Combine(directory, ProfileFile), JsonConvert.SerializeObject(shared, Formatting.Indented));
                     written.Add(folder + "/" + ProfileFile);
@@ -196,10 +241,12 @@ namespace NOMAD.MissionPlanner
                     File.WriteAllText(Path.Combine(directory, ParameterFile), parameters);
                     written.Add(folder + "/" + ParameterFile);
                 }
-                version = Read(directory).Version;
+                stored = Read(directory);
+                changed = written.Count > 0;
                 return written;
             }, token).ConfigureAwait(false);
-            return version;
+            if (changed && !sent) { throw new IOException("Git did not see the change, so the team did not get it."); }
+            return stored;
         }
     }
 }

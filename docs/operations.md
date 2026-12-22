@@ -141,11 +141,13 @@ Limits:
 
 - NOMAD uses the installed Git. Git keeps the sign-in, and NOMAD does not store it.
 - NOMAD does not send to a repository that opens without a sign-in.
-- NOMAD does not send camera passwords, COM ports, local camera devices or detector model paths. If a password can be
-  in another part of a camera address, NOMAD stops the save. Do not put secrets in names or notes.
+- NOMAD does not send camera passwords, COM ports, local bind addresses, local camera devices or detector model paths.
+  If a password can be in another part of a camera address, NOMAD stops the save. Do not put secrets in names or notes.
 - Each computer keeps its own values for these items. After a load, NOMAD tells you which of them to enter.
+- NOMAD sends the joystick names. If your joystick has a different name, NOMAD tells you after a load.
+- If a file in the repository is damaged, NOMAD shows the problem for that aircraft. Save the aircraft again to replace it.
 - NOMAD does not write the saved parameters to an aircraft. Use Mission Planner to compare and write them.
-- NOMAD does not open the team window while the aircraft is armed.
+- NOMAD does not open the team windows while a connected aircraft is armed.
 
 The files are `aircraft/<name>/nomad-profile.json` and `aircraft/<name>/aircraft.param`.
 
@@ -157,11 +159,16 @@ anything.
 - A record starts when the aircraft arms. It ends 10 seconds after the aircraft disarms, or when the connection closes.
 - NOMAD records the selected aircraft. If you select a different aircraft in flight, the record of the first one continues.
   NOMAD does not record the second aircraft at the same time.
-- NOMAD does not keep a record of less than 30 seconds armed, or of a simulated aircraft.
+- The aircraft name and the profile come from the active NOMAD profile. Select the correct profile before the flight.
+  `flight.json` also has the MAVLink system ID of the aircraft.
+- NOMAD does not keep a record of a simulated aircraft. It also does not keep an arm of less than 30 seconds that stays
+  below 2 m.
 - NOMAD sends nothing while Mission Planner is connected. Mission Planner also locks its telemetry log until then.
-- If an aircraft is armed when you disconnect, NOMAD waits. This is also true for an aircraft that it does not record.
-- If the connection closes in flight, NOMAD waits. It sends the flight after it sees this aircraft disarmed, or after you
-  click **Send now** and confirm that the aircraft is on the ground. This is also true after a restart.
+  A new connection stops a send.
+- If an aircraft is armed when the connection closes, NOMAD waits 10 minutes, because you can need the internet to connect
+  again. Click **Send now** to send earlier.
+- If NOMAD cannot write a record, a notification gives the reason.
+- NOMAD keeps each flight on this computer after it sends it. To make space, click **Open folder** and delete old flights.
 - Without internet, the flight stays on this computer. NOMAD tries again each 10 minutes.
 
 **NOMAD** menu, **Tools**, **Flights…** shows each flight and its state. **Send now** also opens the Git sign-in if it is

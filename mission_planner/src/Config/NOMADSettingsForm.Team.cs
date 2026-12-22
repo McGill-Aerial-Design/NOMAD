@@ -13,13 +13,18 @@ namespace NOMAD.MissionPlanner
         // Null until the operator opens a team window.
         private TeamSettings _team;
 
-        private static bool Armed => MainV2.comPort?.BaseStream?.IsOpen == true && MainV2.comPort.MAV.cs.armed;
+        // Mission Planner can have more than one connection, and a connection can have more than one aircraft.
+        private static void RefuseWhileArmed()
+        {
+            if (MainV2.Comports.Any(connection => connection.BaseStream?.IsOpen == true && connection.MAVlist.Any(aircraft => aircraft.cs.armed)))
+            { throw new InvalidOperationException("Disarm each aircraft first. NOMAD does not use the team repository during a flight."); }
+        }
 
         private void TeamAircraft_Click(object sender, EventArgs args)
         {
             try
             {
-                if (Armed) { throw new InvalidOperationException("Disarm the aircraft first. NOMAD does not use the team repository during a flight."); }
+                RefuseWhileArmed();
                 SaveSettings();
                 _team = _team ?? TeamSettings.Load();
                 if (_team.ConfigurationRepository == "") { TeamRepositories(); }
@@ -68,6 +73,7 @@ namespace NOMAD.MissionPlanner
 
         private void TeamRepositories()
         {
+            RefuseWhileArmed();
             // A separate copy: Cancel must not change the addresses, and Save must not store versions that are still a draft.
             var edited = TeamSettings.Load();
             using (var form = new TeamRepositoriesForm(edited))

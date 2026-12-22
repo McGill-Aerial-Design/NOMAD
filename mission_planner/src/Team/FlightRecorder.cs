@@ -16,7 +16,7 @@ namespace NOMAD.MissionPlanner
         internal DateTimeOffset Now;
         // LinkOpen is for all connections of Mission Planner. Connected is for the connection of this aircraft.
         internal bool LinkOpen, Connected, Simulated;
-        // From a new heartbeat, or null. Mission Planner shows "disarmed" before the first heartbeat, and that is not a landing.
+        // From a new heartbeat, or null. Mission Planner shows "disarmed" before the first heartbeat.
         internal bool? Armed, AnyArmed;
         internal int Vehicle;
         internal string Mode, Firmware, TelemetryLog;
@@ -74,6 +74,7 @@ namespace NOMAD.MissionPlanner
         private static readonly TimeSpan SavePeriod = TimeSpan.FromSeconds(15);
         private const double RearmSeconds = 10, MaxStepSeconds = 5;
         internal const int ShortestFlightSeconds = 30;
+        private const double GroundAltitudeM = 2;
         private FlightItem _flight;
         // Another Mission Planner window can see that this flight is not finished.
         private FileStream _inUse;
@@ -96,12 +97,17 @@ namespace NOMAD.MissionPlanner
             {
                 try
                 {
-                    Use(item.Folder).Dispose();
-                    // The last save can be this old. The telemetry log has the rest.
-                    item.Record.End += SavePeriod;
-                    Close(item, "Mission Planner closed", false, FlightState.Waiting);
+                    using (Use(item.Folder))
+                    {
+                        // Its window can have closed the record after the list was read.
+                        var newest = FlightLog.Load(item.Folder);
+                        if (newest.State != FlightState.Recording) { continue; }
+                        // The last save can be this old. The telemetry log has the rest.
+                        newest.Record.End += SavePeriod;
+                        Close(newest, "Mission Planner closed", FlightState.Waiting);
+                    }
                 }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is JsonException)
                 { Log.Info("Flight record " + item.Folder + " stays open: " + error.Message); } // Another window records it now.
             }
         }
@@ -118,7 +124,7 @@ namespace NOMAD.MissionPlanner
                 return;
             }
             // The parameters of a simulator can come after its first heartbeat.
-            if (sample.Simulated) { Close(_flight, "Simulated", true, FlightState.Discarded); Release(); return; }
+            if (sample.Simulated) { Close(_flight, "Simulated", FlightState.Discarded); Release(); return; }
             if (sample.Armed == null) { return; } // The radio link is lost. The aircraft can still fly.
             var record = _flight.Record;
             // The clock of a laptop can go back when it gets internet time.
@@ -150,7 +156,7 @@ namespace NOMAD.MissionPlanner
                 Folder = Path.Combine(FlightLog.Root, sample.Now.ToString("yyyyMMdd-HHmmss-", CultureInfo.InvariantCulture) + id),
                 Record = new FlightRecord
                 {
-                    Id = id, AircraftName = config.AircraftName, NomadVersion = NomadRelease.Version, Firmware = sample.Firmware,
+                    Id = id, AircraftName = config.AircraftName, SystemId = sample.Vehicle >> 8, NomadVersion = NomadRelease.Version, Firmware = sample.Firmware,
                     Start = sample.Now, End = sample.Now, BatteryStartV = Math.Round(sample.BatteryV, 2), BatteryEndV = Math.Round(sample.BatteryV, 2),
                 },
             };
@@ -192,10 +198,10 @@ namespace NOMAD.MissionPlanner
         internal void Finish(string reason)
         {
             if (_flight == null) { return; }
-            bool landed = _disarmedSeconds != null;
-            // A short arm on the bench is not a flight.
-            Close(_flight, landed ? "Disarmed" : reason, landed,
-                landed && _armedSeconds < ShortestFlightSeconds ? FlightState.Discarded : FlightState.Waiting);
+            bool disarmed = _disarmedSeconds != null;
+            // A short arm on the bench is not a flight. A crash soon after takeoff is.
+            bool bench = disarmed && _armedSeconds < ShortestFlightSeconds && _flight.Record.MaxAltitudeM < GroundAltitudeM;
+            Close(_flight, disarmed ? "Disarmed" : reason, bench ? FlightState.Discarded : FlightState.Waiting);
             Release();
         }
 
@@ -204,12 +210,12 @@ namespace NOMAD.MissionPlanner
         // An unfinished flight stays on the disk as "Recording", and CloseUnfinished closes it.
         public void Dispose() { Release(); }
 
-        private static void Close(FlightItem flight, string reason, bool landed, FlightState state)
+        private static void Close(FlightItem flight, string reason, FlightState state)
         {
-            flight.Record.EndReason = reason; flight.Landed = landed; flight.State = state;
+            flight.Record.EndReason = reason; flight.State = state;
             try { FlightLog.Save(flight); }
             // The aircraft can arm again before the next try.
-            catch { flight.Record.EndReason = ""; flight.Landed = false; flight.State = FlightState.Recording; throw; }
+            catch { flight.Record.EndReason = ""; flight.State = FlightState.Recording; throw; }
         }
     }
 }

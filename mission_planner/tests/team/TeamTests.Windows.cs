@@ -95,6 +95,26 @@ internal static partial class TeamTests
                 "The team did not get the save");
             form.Close();
         }
+        // The operator loads one aircraft. A damaged one is explained and cannot be loaded.
+        Wait(other.PublishAsync("Damage", root =>
+        {
+            Directory.CreateDirectory(Path.Combine(root, "aircraft", "Broken"));
+            File.WriteAllText(Path.Combine(root, "aircraft", "Broken", TeamProfiles.ProfileFile), "{");
+            return new[] { "aircraft/Broken/" + TeamProfiles.ProfileFile };
+        }, none));
+        using (var form = new TeamAircraftForm(new NOMADProfiles(Aircraft("Other")), settings, mine, null, ""))
+        {
+            var load = Field<Wpf.Button>(form, "_load"); var aircraft = Field<Wpf.ComboBox>(form, "_aircraft");
+            ShowHidden(form);
+            Until(() => aircraft.Items.Count == 4, "The window did not list each aircraft");
+            aircraft.SelectedItem = "Broken";
+            Check(!load.IsEnabled && Field<Wpf.TextBlock>(form, "_saved").Text.Contains("cannot be read"), "A damaged aircraft was not explained");
+            Capture(form, "aircraft-damaged");
+            aircraft.SelectedItem = "MegaQuad V1"; Click(load);
+            Check(form.DialogResult == DialogResult.OK && form.Loaded.AircraftName == "MegaQuad V1" && form.Loaded.VideoInputs[0].LatencyMs == 250 &&
+                form.LoadedVersion == settings.SyncedVersion("MegaQuad V1") && form.Notes.Count == 3, "The load is wrong: " + string.Join("|", form.Notes));
+            form.Close();
+        }
         using (var form = new TeamAircraftForm(new NOMADProfiles(Aircraft("Other")), settings,
             new TeamRepository("https://no-such-host.invalid/a/b", Path.Combine(_work, "offline"), false, false, null), null, ""))
         {

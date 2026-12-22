@@ -6,6 +6,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 
 namespace NOMAD.MissionPlanner
@@ -14,7 +15,9 @@ namespace NOMAD.MissionPlanner
     internal sealed class FlightRecord
     {
         public string Id { get; set; } = "";
+        // From the active NOMAD profile. If the operator forgot to change the profile, SystemId shows the real aircraft.
         public string AircraftName { get; set; } = "";
+        public int SystemId { get; set; }
         public string NomadVersion { get; set; } = "";
         public string Firmware { get; set; } = "";
         public DateTimeOffset Start { get; set; }
@@ -41,8 +44,6 @@ namespace NOMAD.MissionPlanner
         public string TelemetryLog { get; set; } = "";
         // MAVLink system and component.
         public int Vehicle { get; set; }
-        // False until NOMAD sees this aircraft disarmed. Until then it can still fly, also after a restart.
-        public bool Landed { get; set; }
         [JsonIgnore] internal string Folder;
     }
 
@@ -56,19 +57,31 @@ namespace NOMAD.MissionPlanner
 
         internal static string Root => Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "flights");
 
-        // all: stop if a record cannot be read. That flight can still be in the air.
-        internal static List<FlightItem> List(bool all = false)
+        // One user of the flight files at a time, also if two Mission Planner windows are open: a send, or a log that the
+        // operator adds. A send can take minutes.
+        internal static async Task<FileStream> OwnAsync(CancellationToken token)
+        {
+            Directory.CreateDirectory(Root);
+            for (; ; await Task.Delay(200, token).ConfigureAwait(false))
+            {
+                try
+                {
+                    return new FileStream(Path.Combine(Root, "send.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                        FileShare.None, 1, FileOptions.DeleteOnClose);
+                }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { }
+            }
+        }
+
+        internal static List<FlightItem> List()
         {
             var items = new List<FlightItem>();
             if (!Directory.Exists(Root)) { return items; }
             foreach (string folder in Directory.GetDirectories(Root))
             {
-                string path = Path.Combine(folder, ItemFile);
                 try
                 {
-                    var item = JsonConvert.DeserializeObject<FlightItem>(Read(path));
-                    if (item?.Record == null) { throw new JsonException("The file is empty."); }
-                    item.Folder = folder;
+                    var item = Load(folder);
                     if (item.State != FlightState.Discarded) { items.Add(item); }
                 }
                 catch (FileNotFoundException) { Log.Warn("The folder " + folder + " has no flight record."); }
@@ -77,13 +90,21 @@ namespace NOMAD.MissionPlanner
                     Log.Error("Flight record " + folder + " is damaged: " + error.Message);
                     items.Add(Damaged(folder));
                 }
-                catch (Exception error) when (!all && (error is IOException || error is UnauthorizedAccessException))
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                 { Log.Error("Flight record " + folder + " cannot be read: " + error.Message); }
             }
             return items.OrderByDescending(item => item.Record.Start).ToList();
         }
 
-        // For example after a power loss. The flight stays in the list, because the aircraft can still fly.
+        internal static FlightItem Load(string folder)
+        {
+            var item = JsonConvert.DeserializeObject<FlightItem>(Read(Path.Combine(folder, ItemFile)));
+            if (item?.Record == null) { throw new JsonException("The file is empty."); }
+            item.Folder = folder;
+            return item;
+        }
+
+        // For example after a power loss. The telemetry log of the flight can still be good.
         private static FlightItem Damaged(string folder)
         {
             string name = Path.GetFileName(folder);

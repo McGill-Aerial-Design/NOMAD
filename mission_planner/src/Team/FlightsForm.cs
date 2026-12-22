@@ -22,19 +22,16 @@ namespace NOMAD.MissionPlanner
         private readonly Wpf.Button _send, _add, _open;
         private List<FlightItem> _flights = new List<FlightItem>();
         private bool _busy;
-        internal Func<bool> ConfirmLanding;
 
         internal FlightsForm(FlightLogs logs)
         {
             _logs = logs;
-            ConfirmLanding = () => MessageBox.Show(this, "NOMAD did not see the aircraft land. Is every aircraft on the ground and disarmed?",
-                "Send flights", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
             Text = "Flights"; ClientSize = new Size(820, 520); MinimumSize = new Size(640, 400);
             StartPosition = FormStartPosition.CenterParent;
             var root = new Wpf.DockPanel { Margin = new Thickness(12) };
             var bottom = new Wpf.StackPanel();
             _status = WpfUi.Text(""); bottom.Children.Add(_status);
-            _send = WpfUi.Action("Send now", SendNow);
+            _send = WpfUi.Action("Send now", () => Run("Sending…", _logs.SendNow));
             _add = WpfUi.Action("Add aircraft log…", AddAircraftLog);
             _open = WpfUi.Action("Open folder", () => Process.Start("explorer.exe", "\"" + Selected.Folder + "\""));
             var close = WpfUi.Action("Close", Close); close.IsCancel = true;
@@ -103,8 +100,7 @@ namespace NOMAD.MissionPlanner
         private string Describe(FlightItem flight)
         {
             string state = flight.State == FlightState.Recording ? "In flight" : flight.State == FlightState.Sent ? "Sent"
-                : !flight.Landed ? "Waiting. NOMAD did not see the aircraft land. Connect it while it is disarmed, or click Send now."
-                : flight.Message == "" ? "Waiting. " + _logs.Hold(_flights) : "Waiting. " + flight.Message;
+                : flight.Message == "" ? "Waiting. " + _logs.Hold() : "Waiting. " + flight.Message;
             return flight.Record.Missing.Count == 0 ? state : state + " Missing: " + string.Join("; ", flight.Record.Missing);
         }
 
@@ -113,15 +109,6 @@ namespace NOMAD.MissionPlanner
             _send.IsEnabled = !_busy && _flights.Any(flight => flight.State == FlightState.Waiting);
             _add.IsEnabled = !_busy && Selected != null && Selected.State != FlightState.Recording;
             _open.IsEnabled = Selected != null;
-        }
-
-        private void SendNow()
-        {
-            bool confirm;
-            try { confirm = _logs.NeedsLandingConfirmation; }
-            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { _status.Text = error.Message; return; }
-            if (confirm && !ConfirmLanding()) { return; }
-            Run("Sending…", () => _logs.SendNow(confirm));
         }
 
         private void AddAircraftLog()
