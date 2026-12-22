@@ -74,7 +74,7 @@ namespace NOMAD.MissionPlanner
         private static readonly TimeSpan SavePeriod = TimeSpan.FromSeconds(15);
         private const double RearmSeconds = 10, MaxStepSeconds = 5;
         internal const int ShortestFlightSeconds = 30;
-        internal const string NomadClosed = "NOMAD closed", HostClosed = "Mission Planner closed";
+        internal const string Disarmed = "Disarmed";
         private const double GroundAltitudeM = 2;
         private FlightItem _flight;
         // Another Mission Planner window can see that this flight is not finished.
@@ -105,7 +105,7 @@ namespace NOMAD.MissionPlanner
                         if (newest.State != FlightState.Recording) { continue; }
                         // The last save can be this old. The telemetry log has the rest.
                         newest.Record.End += SavePeriod;
-                        Close(newest, HostClosed, FlightState.Waiting);
+                        Close(newest, "Mission Planner closed", FlightState.Waiting);
                     }
                 }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is JsonException)
@@ -118,7 +118,7 @@ namespace NOMAD.MissionPlanner
 
         internal void Update(FlightSample sample, NOMADConfig config)
         {
-            if (_flight != null && (!sample.Connected || sample.TelemetryLog != _flight.TelemetryLog)) { Finish("The connection closed"); }
+            if (_flight != null && (!sample.Connected || sample.TelemetryLog != _flight.TelemetryLog)) { Finish("The connection closed"); return; }
             if (_flight == null)
             {
                 if (sample.Armed == true && !sample.Simulated) { Start(sample, config); }
@@ -136,7 +136,7 @@ namespace NOMAD.MissionPlanner
             {
                 _disarmedSeconds = _disarmedSeconds == null ? 0 : _disarmedSeconds + step;
                 if (_disarmedSeconds == 0) { AddEnd(sample); }
-                if (_disarmedSeconds >= RearmSeconds) { Finish("Disarmed"); }
+                if (_disarmedSeconds >= RearmSeconds) { Finish(Disarmed); }
                 return;
             }
             _disarmedSeconds = null;
@@ -202,7 +202,7 @@ namespace NOMAD.MissionPlanner
             bool disarmed = _disarmedSeconds != null;
             // A short arm on the bench is not a flight. A crash soon after takeoff is.
             bool bench = disarmed && _armedSeconds < ShortestFlightSeconds && _flight.Record.MaxAltitudeM < GroundAltitudeM;
-            Close(_flight, disarmed ? "Disarmed" : reason, bench ? FlightState.Discarded : FlightState.Waiting);
+            Close(_flight, disarmed ? Disarmed : reason, bench ? FlightState.Discarded : FlightState.Waiting);
             Release();
         }
 

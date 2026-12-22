@@ -182,6 +182,8 @@ internal static partial class TeamTests
             // Before the first heartbeat, nothing is known.
             var unknown = Sample(710, log: log); unknown.Armed = unknown.AnyArmed = null;
             logs.Update(unknown, Aircraft()); closed(logs, 711); closed(logs, 717);
+            Check(only().State == FlightState.Waiting, "A connection without a heartbeat ended the wait");
+            closed(logs, 745);
             Check(only().State == FlightState.Sent, "NOMAD kept the flight of an old connection: " + only().Message);
             Directory.Delete(only().Folder, true);
             fly(logs, 800, 840, true); closed(logs, 841); closed(logs, 841 + 601);
@@ -237,7 +239,7 @@ internal static partial class TeamTests
             // One save fails, because another program reads the file. Then the first flight has a file that NOMAD cannot read.
             fly(logs, 30000, 30010, true);
             using (new FileStream(Path.Combine(only().Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.Read))
-            { fly(logs, 30011, 30040, true); Check(logs.Problem != "" && NotificationService.Shared.Notifications.Count(note => note.Category == NotificationCategory.System &&
+            { fly(logs, 30011, 30040, true); Check(logs.Problem.Contains("another process") && NotificationService.Shared.Notifications.Count(note => note.Category == NotificationCategory.System &&
                 note.Message.Contains("cannot write the flight record")) == 1, "A failed save was hidden, or it was reported again and again"); }
             fly(logs, 30041, 30080, true); Check(logs.Problem == "", "NOMAD did not try the save again");
             fly(logs, 30081, 30100, false); Check(only().Record.ArmedSeconds == 80 && only().Record.EndReason == "Disarmed", "One failed save damaged the record");
@@ -256,17 +258,27 @@ internal static partial class TeamTests
         fly(old, 0, 40, true);
         using (new FileStream(Path.Combine(only().Folder, FlightLog.ItemFile), FileMode.Open, FileAccess.Read, FileShare.Read)) { old.Dispose(); }
         Check(!FlightLog.IsRecording(), "A closed service keeps the record");
-        // Mission Planner starts again, and the aircraft can still fly.
+        foreach (var entry in FlightLog.List()) { Directory.Delete(entry.Folder, true); }
+        // The link closes in flight. A second window is open, and then Mission Planner starts again.
+        using (var lost = new FlightLogs("test", canSignIn => computer("soon")))
+        using (var idle = new FlightLogs("test", canSignIn => computer("soon")))
+        {
+            closed(idle, -30); closed(idle, -20);
+            fly(lost, 0, 40, true); closed(lost, 41);
+            Check(FlightLog.List().Count == 1, "The end of the connection started a second flight");
+            closed(idle, 590); Check(only().State == FlightState.Waiting, "A second window used the internet while the aircraft could fly");
+        }
+        // The link closes in flight, and a restart does not end the wait.
         using (var logs = new FlightLogs("test", canSignIn => computer("soon")))
         {
-            closed(logs, 50); closed(logs, 70); closed(logs, 640);
+            closed(logs, 50); closed(logs, 70); closed(logs, 630);
             Check(only().State == FlightState.Waiting && only().Message == "" && logs.Hold().Contains("Send now"), "A restart in flight sent the flight: " + only().State + only().Message);
         }
         // One flight cannot be sent by Git. The next try starts with the other flight.
         int calls = 0;
         using (var logs = new FlightLogs("test", canSignIn => calls++ == 0 ? new TeamRepository("https://no-such-host.invalid/a/b", Path.Combine(_work, "bad"), false, true, null) : computer("soon")))
         {
-            fly(logs, 100, 140, true); fly(logs, 141, 160, false); closed(logs, 161); closed(logs, 167);
+            fly(logs, 100, 140, true); fly(logs, 141, 160, false); closed(logs, 161); closed(logs, 167); closed(logs, 645);
             var flights = FlightLog.List(); Check(flights.Count == 2 && flights[1].Message != "" && flights[0].Message == "", "The first send did not stop at the oldest flight");
             string order = ""; logs.Changed += () => { foreach (var entry in FlightLog.List().Where(entry => entry.State == FlightState.Sent && !order.Contains(entry.Record.Id))) { order += entry.Record.Id + " "; } };
             closed(logs, 9000);
@@ -325,7 +337,7 @@ internal static partial class TeamTests
         closed(5008 + 601);
         item = FlightLog.List().Single();
         string folder = "flights/2027/2027-02-14/1200-MegaQuad V1-" + item.Record.Id;
-        Check(item.State == FlightState.Sent && item.Message == "" && Files(remote) == "README.md\n" + folder + "/flight.json\n" + folder +
+        Check(item.State == FlightState.Sent && item.Message == "" && Files(remote) == ".gitignore\nREADME.md\n" + folder + "/flight.json\n" + folder +
             "/nomad-profile.json\n" + folder + "/telemetry.tlog.zip", "The team did not get the flight: " + item.Message + Files(remote));
         string sent = Git(remote, "show", "main:" + folder + "/flight.json");
         Check(sent.Contains("\"ArmedSeconds\": 40") && !sent.Contains(_work.Replace("\\", "\\\\")), "The sent record is wrong: " + sent);
