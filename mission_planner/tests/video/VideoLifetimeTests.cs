@@ -47,8 +47,8 @@ internal static partial class VideoLifetimeTests
                 return Summarize();
             }
             Run("shared video leaves a bounded thread pool available", VideoThreadPoolAvailability);
-            Run("native worker first start in a new folder needs no pool thread", MediaWorkerColdStartWithoutPool);
             Run("native worker startup and heartbeat survive an exhausted parent pool", MediaWorkerPoolStarvation);
+            Run("native worker first start in a new folder needs no pool thread", MediaWorkerColdStartWithoutPool);
             Run("native worker outlives a 3 s parent suspension", MediaWorkerSuspendedParent);
             Run("native worker shutdown retires process handles without a subsequent open", MediaWorkerShutdownHandles);
             Run("fixture directory delete fails on a live worker and waits for a held file", FixtureDirectoryCleanup);

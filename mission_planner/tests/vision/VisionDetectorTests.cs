@@ -290,6 +290,8 @@ internal static class VisionDetectorTests
             try { action(); return (Exception)null; }
             catch (Exception error) { return error; }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        // The five seconds start at the cancellation, not at the work before it.
+        SpinWait.SpinUntil(() => canceled.IsCancellationRequested || task.IsCompleted, TimeSpan.FromMinutes(1));
         Check(task.Wait(5000), "Native " + operation + " must complete within five seconds after cancellation.");
         Check(canceled.IsCancellationRequested, "Native " + operation + " did not log the line that cancels it.");
         Check(task.Result is OnnxRuntimeException &&

@@ -49,7 +49,8 @@ internal static partial class VideoLifetimeTests
 
     // The first start in a new folder also writes and scans the 255 MB worker file. It must not need a pool thread for
     // any of this. A start that needs one never ends while the pool is occupied, so the limit only has to be far above
-    // the slowest disk and scan (56 s measured). It is not a limit for the speed of a start: the warm case has that.
+    // the slowest disk and scan (56 s measured). It is not a limit for the speed of a start: the warm case has that. The
+    // 2 s limits of the worker connection apply here too, so this case runs after the pool case, which compiles that code.
     private static void MediaWorkerColdStartWithoutPool()
     {
         ThreadPool.GetMinThreads(out int minimum, out int minimumIo);
@@ -72,7 +73,7 @@ internal static partial class VideoLifetimeTests
                 MediaWorkerHost.RequestStart();
                 startup = Task.Factory.StartNew(() => new MediaWorkerDetector("fixture:ok", CancellationToken.None),
                     CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-                bool ended = SpinWait.SpinUntil(() => startup.IsCompleted, TimeSpan.FromMinutes(5));
+                bool ended = SpinWait.SpinUntil(() => startup.IsCompleted, TimeSpan.FromMinutes(3));
                 Check(ended, "The first start in a new folder waits for an occupied pool");
                 using (startup.GetAwaiter().GetResult()) { }
             }
@@ -80,9 +81,13 @@ internal static partial class VideoLifetimeTests
             {
                 release.Set();
                 ThreadPool.SetMaxThreads(maximum, maximumIo); ThreadPool.SetMinThreads(minimum, minimumIo);
-                Wait(Task.WhenAll(workers), "occupied pool worker release");
-                if (startup != null) { WaitUi(() => startup.IsCompleted, "cold start retirement"); }
-                try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "cold fixture worker exit"); }
+                try
+                {
+                    Wait(Task.WhenAll(workers), "occupied pool worker release");
+                    // A start that waited for the pool unpacks only now, and the shutdown needs its end.
+                    if (startup != null) { SpinWait.SpinUntil(() => startup.IsCompleted, TimeSpan.FromMinutes(1)); }
+                    MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "cold fixture worker exit");
+                }
                 finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
                 MediaWorkerHost.RequestStart();
                 DeleteFixtureDirectory(directory);
