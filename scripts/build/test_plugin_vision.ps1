@@ -45,7 +45,7 @@ try {
     Remove-Item -LiteralPath $loadDir -Recurse -Force
 }
 $exe = Join-Path $outDir 'VisionDetectorTests.exe'
-$sources = @('VideoDetection', 'VisionDetectorFactory', 'VisionModelProfile', 'VisionRuntime', 'VisionUnpacker',
+$sources = @('VideoDetection', 'VisionDetectorFactory', 'VisionModelProfile', 'VisionRuntime', 'VisionUnpacker', 'WorkerGate',
     'YoloXVideoDetector', 'IVisualTracker', 'VisualTrackerFactory', 'ObjectVisualTracker', 'FrozenAppearance', 'VisualTrackingImage',
     'AreaVisualTracker', 'AreaVisualTracker.Matching', 'ObjectRecoveryReference', 'ObjectForeground',
     'ObjectVisualTracker.Appearance', 'ObjectVisualTracker.Motion', 'CpuTemplateTracker', 'VisualFeatureMatching',

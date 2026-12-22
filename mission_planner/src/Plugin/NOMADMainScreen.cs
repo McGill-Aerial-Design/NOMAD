@@ -36,14 +36,6 @@ namespace NOMAD.MissionPlanner
     public partial class NOMADMainScreen : MyUserControl, IActivate, IDeactivate
     {
         // ============================================================
-        // Constants
-        // ============================================================
-
-        private const int SIDEBAR_WIDTH = 200;
-        private static readonly Color SIDEBAR_BG = Color.FromArgb(16, 16, 18);
-        private static readonly Color CONTENT_BG = NOMADTheme.BG_DARK;
-
-        // ============================================================
         // Fields
         // ============================================================
 
@@ -65,10 +57,13 @@ namespace NOMAD.MissionPlanner
         private Button _btnLinks;
         private Button _btnSimulation;
         private Label _aircraftLabel;
+        private readonly PageHeader _pageHeader = new PageHeader
+            { Margin = new System.Windows.Thickness(NOMADTheme.PAD, NOMADTheme.GAP, NOMADTheme.PAD, 0) };
+        private Control _pageHeaderHost;
 
         // Content views
         private UserControl _currentView;
-        private string _currentViewName = "Dashboard";
+        private string _currentViewName = "Dashboard", _pageTitle = "";
         private NOMADDashboardView _dashboardView;
         private NOMADControlsView _controlsView;
         private NativeFenceSetupView _boundaryView;
@@ -81,6 +76,8 @@ namespace NOMAD.MissionPlanner
 
         // Update timer
         private System.Windows.Forms.Timer _updateTimer;
+        // The operator can select a different aircraft. The interval of the other timer is a setting, and it can be 5 s.
+        private readonly System.Windows.Forms.Timer _headerTimer = new System.Windows.Forms.Timer { Interval = 500 };
 
         // Static configuration (set by the plugin before this screen is shown)
         private static System.Threading.CancellationToken _videoShutdown;
@@ -153,6 +150,7 @@ namespace NOMAD.MissionPlanner
             _observedStaticConnectionManager = _staticConnectionManager;
 
             InitializeUI();
+            _headerTimer.Tick += (sender, args) => ShowPageHeader();
 
             // Don't start timer yet - wait for Activate()
         }
@@ -169,6 +167,7 @@ namespace NOMAD.MissionPlanner
             RefreshConfiguration();
             StartUpdateTimer();
             ShowView(_currentViewName);
+            ShowPageHeader();
             _dashboardView?.RefreshVideoInput();
             _videoView?.UpdateData();
         }
@@ -256,44 +255,18 @@ namespace NOMAD.MissionPlanner
 
         private void UpdateSidebarButtonState(string viewName)
         {
-            // Reset all buttons to default state
-            var buttons = new[]
+            _pageTitle = "";
+            foreach (var (button, view) in new[] { (_btnDashboard, "Dashboard"), (_btnControls, "Controls"), (_btnBoundaries, "Boundaries"),
+                (_btnVideo, "Video"), (_btnLinks, "Links"), (_btnSimulation, "Simulation") })
             {
-                _btnDashboard,
-                _btnControls,
-                _btnBoundaries,
-                _btnVideo,
-                _btnLinks,
-                _btnSimulation,
-            };
-            foreach (var btn in buttons)
-            {
-                if (btn != null)
-                {
-                    btn.Background = WpfTheme.Background;
-                    btn.Foreground = WpfTheme.SecondaryText;
-                }
+                SelectRow(button, view == viewName);
+                if (view == viewName) { _pageTitle = (string)button.Content; }
             }
-
-            // Highlight active button
-            Button activeBtn = null;
-            switch (viewName)
-            {
-                case "Dashboard": activeBtn = _btnDashboard; break;
-                case "Controls": activeBtn = _btnControls; break;
-                case "Boundaries": activeBtn = _btnBoundaries; break;
-                case "Video": activeBtn = _btnVideo; break;
-                case "Links": activeBtn = _btnLinks; break;
-                case "Simulation": activeBtn = _btnSimulation; break;
-            }
-
-            if (activeBtn != null)
-            {
-                activeBtn.Background = WpfTheme.Accent;
-                activeBtn.Foreground = WpfTheme.Text;
-            }
+            ShowPageHeader();
         }
 
+        // Mission Planner can close the link during the read. That must not stop a change of the page.
+        private void ShowPageHeader() => Guard.Try("Page header", () => _pageHeader.Show(_pageTitle), Guard.Notify);
 
         // ============================================================
         // Update Timer
@@ -308,11 +281,13 @@ namespace NOMAD.MissionPlanner
                 _updateTimer.Tick += UpdateTimer_Tick;
             }
             _updateTimer.Start();
+            _headerTimer.Start();
         }
 
         private void StopUpdateTimer()
         {
             _updateTimer?.Stop();
+            _headerTimer.Stop();
         }
 
         private void UpdateTimer_Tick(object sender, EventArgs e)
@@ -337,7 +312,7 @@ namespace NOMAD.MissionPlanner
             _observedStaticConfig = _staticConfig;
             _observedStaticConnectionManager = _staticConnectionManager;
             _config = _staticConfig;
-            _aircraftLabel.Text = "Aircraft: " + _config.AircraftName;
+            ShowAircraftLabel();
             _connectionManager = _staticConnectionManager;
             _viewContainer.Controls.Clear();
             _dashboardView?.Dispose();
@@ -370,6 +345,7 @@ namespace NOMAD.MissionPlanner
             {
                 _updateTimer?.Stop();
                 _updateTimer?.Dispose();
+                _headerTimer.Dispose();
 
                 _dashboardView?.Dispose();
                 _controlsView?.Dispose();

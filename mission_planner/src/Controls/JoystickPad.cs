@@ -29,6 +29,8 @@ namespace NOMAD.MissionPlanner
             _capture = capture ?? CaptureMouse;
             _release = release ?? ReleaseMouseCapture;
             Focusable = true;
+            // It has no function for a key, so Tab does not stop at it.
+            KeyboardNavigation.SetIsTabStop(this, false);
             IsEnabledChanged += (sender, args) => { if (!IsEnabled) { ResetStick(); _release(); } };
             Unloaded += (sender, args) => { ResetStick(); _release(); };
         }

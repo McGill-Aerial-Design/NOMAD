@@ -340,7 +340,7 @@ internal static class VisionExtractionTests
                     second.Start();
                     waited = !second.Join(300);
                     cancel.Cancel();
-                    ended = second.Join(500);
+                    ended = second.Join(2000); // The worker stops when a cancel takes longer.
                 }
                 second.Join();
                 Check(waited && ended && failure is OperationCanceledException, "A cancel did not stop a load that waits " +

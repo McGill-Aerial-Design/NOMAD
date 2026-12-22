@@ -542,6 +542,68 @@ internal static partial class VideoLifetimeTests
     }
 
 
+    // The first estimate with the airframe model loads this model, and tracking on the GPU waits for it. The operator can
+    // stop tracking or the second estimate during this load. Then the worker must not stop, because it has all video.
+    private static void CanceledWaitForTheGpu()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-gpu-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+        Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", "6000"); // The load of the model.
+        try
+        {
+            using (Bitmap first = new Bitmap(64, 48), second = new Bitmap(64, 48))
+            using (var loading = new MediaWorkerDepth(first.Size, CancellationToken.None))
+            {
+                long epoch = MediaWorkerHost.WorkerEpoch;
+                foreach (string operation in new[] { "track", "estimate" })
+                {
+                    var load = Task.Factory.StartNew(() => loading.Estimate(first, false, CancellationToken.None, out _),
+                        TaskCreationOptions.LongRunning);
+                    WaitMedia(() => ActiveOperations("estimate") == 1, "the load that holds the GPU");
+                    using (var cancel = new CancellationTokenSource())
+                    {
+                        IDisposable stopped;
+                        Action wait;
+                        if (operation == "track")
+                        {
+                            var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Area, true);
+                            stopped = tracker; wait = () => tracker.Update(second, cancel.Token);
+                        }
+                        else
+                        {
+                            var depth = new MediaWorkerDepth(second.Size, CancellationToken.None);
+                            stopped = depth; wait = () => depth.Estimate(second, false, cancel.Token, out _);
+                        }
+                        var waiting = Task.Factory.StartNew(wait, TaskCreationOptions.LongRunning);
+                        WaitMedia(() => ActiveOperations(operation) == (operation == "track" ? 1 : 2), "a waiting " + operation);
+                        Check(!load.IsCompleted, "The load ended before the cancel of " + operation);
+                        cancel.Cancel();
+                        stopped.Dispose(); // Waits until the worker closed the operation, or stops the worker.
+                        Check(!load.IsCompleted && !CurrentMediaWorker().IsFailed, "The cancel of a waiting " + operation +
+                            " stopped the worker: " + MediaWorkerHost.LastFailure);
+                        Exception failure = null;
+                        try { waiting.Wait(); } catch (AggregateException error) { failure = error.GetBaseException(); }
+                        Check(failure is OperationCanceledException, "The waiting " + operation + " was not canceled: " + failure);
+                    }
+                    Check(load.Wait(20000) && load.Result.Length == MediaWorkerDepth.Columns * MediaWorkerDepth.Rows &&
+                        MediaWorkerHost.WorkerEpoch == epoch, "The load did not end in the same worker");
+                }
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
+            MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "GPU gate worker exit");
+            MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null;
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
+    private static int ActiveOperations(string name) =>
+        (MediaWorkerHost.FixtureStats().Text ?? "").Split(',').Count(operation => operation == name);
+
     private static void MediaWorkerHeldOperations()
     {
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-held-" + Guid.NewGuid().ToString("N"));

@@ -63,7 +63,12 @@ namespace NOMAD.MissionPlanner
                 _axes.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 UIElement[] cells = { row.Use, new TextBlock { Text = name }, row.Channel, row.MinimumPwm,
                     row.MaximumPwm, row.MinimumAngle, row.MaximumAngle, row.Reverse };
-                for (int i = 0; i < cells.Length; i++) Add(cells[i], index, i);
+                string[] names = { "use", null, "channel", "minimum PWM", "maximum PWM", "minimum degrees", "maximum degrees", "reverse" };
+                for (int i = 0; i < cells.Length; i++)
+                {
+                    if (names[i] != null) { System.Windows.Automation.AutomationProperties.SetName(cells[i], name + " " + names[i]); }
+                    Add(cells[i], index, i);
+                }
             }
             _enabled.Checked += (s, e) => _axes.IsEnabled = true;
             _enabled.Unchecked += (s, e) => _axes.IsEnabled = false;
