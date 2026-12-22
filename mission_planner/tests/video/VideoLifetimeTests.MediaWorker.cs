@@ -423,6 +423,23 @@ internal static partial class VideoLifetimeTests
                 Check(worker.WaitForExit(2000), "NOMAD did not stop the suspended worker");
                 CheckWorkerStopLog("it did not answer a control request within 2 s, so NOMAD stopped it", "detector:idle");
             }
+            MediaWorkerHost.RequestStart(); MediaWorkerHost.LastFailure = null;
+            using (var detector = new MediaWorkerDetector("fixture:ok", CancellationToken.None))
+            {
+                var worker = CurrentMediaWorker();
+                WaitMedia(() => GetField<string>(worker, "_lastPing").Contains("detector:idle"), "a ping of the detector");
+                // Within 400 ms, NOMAD sends the next ping. A changed epoch then makes its reply a stale one.
+                Check(NtSuspendProcess(worker.Process.Handle) == 0, "The worker was not suspended");
+                Thread.Sleep(400);
+                Check(Interlocked.Read(ref worker.ControlStarted) != 0, "No ping waits for the suspended worker");
+                typeof(MediaWorkerHost.Worker).GetField("Epoch", System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic).SetValue(worker, worker.Epoch + 1000);
+                Check(NtResumeProcess(worker.Process.Handle) == 0, "The worker was not resumed");
+                WaitMedia(() => worker.IsFailed, "the end of a worker with a stale reply", 10000);
+                string log = CheckWorkerStopLog("its control channel failed, so NOMAD stopped it", "detector:idle");
+                Check(log.Contains("Media worker control failed: System.IO.InvalidDataException: Stale media reply."),
+                    "The log does not have the control error");
+            }
         }
         finally
         {
@@ -528,19 +545,23 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    private static void CheckWorkerStopLog(string reason, string state)
+    private static string CheckWorkerStopLog(string reason, string state)
     {
         Check(MediaWorkerHost.LastFailure == reason, "The worker stop has no true reason: " +
             (MediaWorkerHost.LastFailure ?? "none") + "; expected: " + reason);
         Check(Log.Flush(5000), "The worker stop was not logged in 5 s");
         string path = (string)typeof(Log).GetField("_logPath", System.Reflection.BindingFlags.Static |
             System.Reflection.BindingFlags.NonPublic).GetValue(null);
-        string last = File.ReadAllLines(path).Last(line => line.Contains("Media worker stopped: "));
+        string log = File.ReadAllText(path);
+        string last = log.Split('\n').Last(line => line.Contains("Media worker stopped: "));
         Check(last.Contains(reason + ". Last state: ") && last.Contains(state), "The log does not explain the stop: " + last);
+        return log;
     }
 
     [DllImport("ntdll.dll")]
     private static extern int NtSuspendProcess(IntPtr process);
+    [DllImport("ntdll.dll")]
+    private static extern int NtResumeProcess(IntPtr process);
 
     private static void MediaWorkerIsolation()
     {

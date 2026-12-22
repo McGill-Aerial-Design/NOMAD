@@ -313,7 +313,15 @@ namespace NOMAD.MissionPlanner
                         Thread.Sleep(250);
                     }
                 }
-                catch { if (Volatile.Read(ref _shutdown) == 0) { Fail("its control channel failed"); } }
+                // The channel has logged this stop with its reason.
+                catch (MediaWorkerException) { if (Volatile.Read(ref _shutdown) == 0) { Fail("its control channel failed"); } }
+                // For example, a bad or stale reply.
+                catch (Exception error)
+                {
+                    if (Volatile.Read(ref _shutdown) != 0) { return; }
+                    Log.Error("Media worker control failed", error);
+                    Fail("its control channel failed");
+                }
             }
 
             // The limit is what this caller saw. A worker that ends by itself gives its exit code in place of it.
