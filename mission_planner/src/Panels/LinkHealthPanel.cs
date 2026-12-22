@@ -64,33 +64,36 @@ namespace NOMAD.MissionPlanner
         private void OnLogMessage(object sender, string message) => UiAsync.RunSync(this,
             () => AppendLog(DateTime.Now, message), "Link log");
 
-        private void RefreshAll()
+        private void RefreshAll() => Guard.Try("Link status", ShowLinks, (name, error) =>
         {
-            try
+            _active.Text = "Active: unavailable"; _active.Foreground = WpfTheme.Warning;
+            _status.Text = "Link status is not updated: " + error.GetBaseException().Message;
+            _status.Foreground = WpfTheme.Error;
+        });
+
+        private void ShowLinks()
+        {
+            var links = _provider.LinkStatistics; var active = _provider.ActiveLink; var ovr = _provider.ManualOverride;
+            _active.Text = !_provider.IsRouterAvailable ? "Active: unavailable" : $"Active: {(active == LinkType.None ? "—" : active.ToString())}";
+            _active.Foreground = !_provider.IsRouterAvailable || string.IsNullOrEmpty(active) ? WpfTheme.Warning : WpfTheme.Text;
+            _status.Text = LinkStatusDisplay.FormatRouterStatus(_provider.IsMonitoring, links);
+            _status.Foreground = _provider.IsRouterAvailable ? WpfTheme.SecondaryText : WpfTheme.Error;
+            _endpoint.Text = $"Mode: {_provider.RouterMode}   Local: {_provider.LocalMergedEndpoint}   " +
+                "(set Mission Planner to UDP Client / UDPCl to this port)";
+            if (LinkStatusDisplay.HasMembershipChanged(links, _cards.Keys))
             {
-                var links = _provider.LinkStatistics; var active = _provider.ActiveLink; var ovr = _provider.ManualOverride;
-                _active.Text = !_provider.IsRouterAvailable ? "Active: unavailable" : $"Active: {(active == LinkType.None ? "—" : active.ToString())}";
-                _active.Foreground = !_provider.IsRouterAvailable || string.IsNullOrEmpty(active) ? WpfTheme.Warning : WpfTheme.Text;
-                _status.Text = LinkStatusDisplay.FormatRouterStatus(_provider.IsMonitoring, links);
-                _status.Foreground = _provider.IsRouterAvailable ? WpfTheme.SecondaryText : WpfTheme.Error;
-                _endpoint.Text = $"Mode: {_provider.RouterMode}   Local: {_provider.LocalMergedEndpoint}   " +
-                    "(set Mission Planner to UDP Client / UDPCl to this port)";
-                if (LinkStatusDisplay.HasMembershipChanged(links, _cards.Keys))
-                {
-                    _cards.Clear(); _links.Children.Clear();
-                    foreach (var stats in links)
-                    {
-                        var id = stats.Type; var card = new LinkCard(stats.Name);
-                        card.SetActiveRequested += (s, e) => _provider.SwitchToLink(id);
-                        _cards.Add(id, card); _links.Children.Add(card);
-                    }
-                }
+                _cards.Clear(); _links.Children.Clear();
                 foreach (var stats in links)
-                    if (_cards.TryGetValue(stats.Type, out var card)) card.Update(stats, active == stats.Type, ovr == stats.Type);
-                _override.Text = ovr == LinkType.None ? "" : $"Manual override → {ovr}";
-                _release.Visibility = ovr == LinkType.None ? Visibility.Collapsed : Visibility.Visible;
+                {
+                    var id = stats.Type; var card = new LinkCard(stats.Name);
+                    card.SetActiveRequested += (s, e) => _provider.SwitchToLink(id);
+                    _cards.Add(id, card); _links.Children.Add(card);
+                }
             }
-            catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"NOMAD: link panel refresh failed - {ex}"); }
+            foreach (var stats in links)
+                if (_cards.TryGetValue(stats.Type, out var card)) card.Update(stats, active == stats.Type, ovr == stats.Type);
+            _override.Text = ovr == LinkType.None ? "" : $"Manual override → {ovr}";
+            _release.Visibility = ovr == LinkType.None ? Visibility.Collapsed : Visibility.Visible;
         }
         // All lines show local time. The router stamps a failover in UTC.
         private void AppendLog(DateTime localTime, string text)
@@ -98,15 +101,12 @@ namespace NOMAD.MissionPlanner
             _log.Items.Add($"[{localTime:HH:mm:ss}] {text}"); while (_log.Items.Count > 200) _log.Items.RemoveAt(0);
             _log.ScrollIntoView(_log.Items[_log.Items.Count - 1]);
         }
+        // The button reports a failure, for example when a different program holds the clipboard.
         private void CopyEndpoint()
         {
-            try
-            {
-                Forms.Clipboard.SetText(_provider.LocalMergedEndpoint); _copied.Text = "copied";
-                var timer = new Forms.Timer { Interval = 1500 };
-                timer.Tick += (s, e) => { _copied.Text = ""; timer.Stop(); timer.Dispose(); }; timer.Start();
-            }
-            catch { }
+            Forms.Clipboard.SetText(_provider.LocalMergedEndpoint); _copied.Text = "copied";
+            var timer = new Forms.Timer { Interval = 1500 };
+            timer.Tick += (s, e) => { _copied.Text = ""; timer.Stop(); timer.Dispose(); }; timer.Start();
         }
         protected override void Dispose(bool disposing)
         {

@@ -70,6 +70,14 @@ internal static partial class PluginUiTests
         Case("failed flight check", FailedFlightCheck);
         Case("failed toast", FailedToast);
         Case("failed card", FailedCard);
+        Case("failed link status", FailedLinkStatus);
+        Case("busy clipboard", BusyClipboard);
+        Case("router port in use", RouterPortInUse);
+        Case("HUD video failure", HudVideoFailure);
+        Case("no HUD video input", NoHudVideoInput);
+        Case("video selection failure", VideoSelectionFailure);
+        Case("link failover", LinkFailover);
+        Case("failed link window", FailedLinkWindow);
         Check(failures.Count == 0, "Error reports: " + string.Join(Environment.NewLine, failures));
     }
 
@@ -688,6 +696,170 @@ internal static partial class PluginUiTests
             Check(links.Text.Contains("stopped"), "The card did not come back: " + links.Text);
         }
         finally { SetHidden(manager, "_router", null); }
+    }
+
+    private static void FailedLinkStatus(NotificationService service, string log)
+    {
+        using var manager = new MAVLinkConnectionManager();
+        using var panel = new LinkHealthPanel(manager, new NOMADConfig());
+        BreakRouter(manager);
+        try
+        {
+            CallHidden(panel, "RefreshAll");
+            string status = ((System.Windows.Controls.TextBlock)HiddenField(panel, "_status")).Text;
+            Check(status.StartsWith("Link status is not updated: "), "A link panel that cannot update still shows: " + status);
+        }
+        finally { SetHidden(manager, "_router", null); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool OpenClipboard(IntPtr window);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool CloseClipboard();
+
+    // The copy fails, so this test does not change the clipboard of the user.
+    private static void BusyClipboard(NotificationService service, string log)
+    {
+        using var manager = new MAVLinkConnectionManager();
+        using var panel = new LinkHealthPanel(manager, new NOMADConfig());
+        using var held = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holder = new Thread(() =>
+        {
+            using var window = new Control();
+            var handle = window.Handle;
+            if (!SpinWait.SpinUntil(() => OpenClipboard(handle), 5000)) { return; }
+            held.Set(); release.Wait(20000); CloseClipboard();
+        }) { IsBackground = true };
+        holder.SetApartmentState(ApartmentState.STA);
+        holder.Start();
+        try
+        {
+            Check(held.Wait(6000), "The fixture could not hold the clipboard.");
+            var page = panel.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child;
+            WpfTree(page).OfType<System.Windows.Controls.Button>().Single(button => (button.Content as string) == "Copy")
+                .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check(Shows(service, "Copy failed"), "A failed copy gave no notification.");
+            Check(((System.Windows.Controls.TextBlock)HiddenField(panel, "_copied")).Text == "", "A failed copy shows 'copied'.");
+        }
+        finally { release.Set(); holder.Join(2000); }
+    }
+
+    // The three ways to start the router: the plugin start, the first save, and a save with an old router.
+    private static void RouterPortInUse(NotificationService service, string log)
+    {
+        using var busy = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        var plugin = new NOMADPlugin();
+        var config = new NOMADConfig { RouterClientEnabled = true,
+            RouterLocalPort = ((System.Net.IPEndPoint)busy.Client.LocalEndPoint).Port };
+        config.RouterLinks.Add(new LinkConfig { Id = "radio", Transport = "COM", Device = "COM-none" });
+        SetHidden(plugin, "_config", config);
+        int shown = 0;
+        service.NotificationAdded += (sender, args) => { if (args.Notification.Title.StartsWith("Link router failed")) { shown++; } };
+        var hidden = new List<string>();
+        void Expect(string step)
+        {
+            if (shown != 1) { hidden.Add(step); }
+            shown = 0; AgeReports(HiddenField(service, "_failures"), 31);
+        }
+        try
+        {
+            CallHidden(plugin, "InitializeConnectionManager"); Expect("the plugin start");
+            SetHidden(plugin, "_connectionManager", null);
+            CallHidden(plugin, "ApplyRouterClientSettings", true); Expect("the first save");
+            CallHidden(plugin, "ApplyRouterClientSettings", true); Expect("the next save");
+            Check(hidden.Count == 0, "A used port did not give one notification for: " + string.Join(", ", hidden));
+            string text = ReadLog(log);
+            Check(!text.Contains("router started") && !text.Contains("router restarted"), "The log says that the router runs.");
+        }
+        finally { plugin.ConnectionManager?.Dispose(); NOMADMainScreen.SetStaticConfig(null); }
+    }
+
+    private static void NoHudVideoInput(NotificationService service, string log)
+    {
+        using var session = new CancellationTokenSource();
+        var plugin = new NOMADPlugin();
+        SetHidden(plugin, "_videoShutdown", session);
+        SetHidden(plugin, "_config", new NOMADConfig());
+        plugin.StartHudVideo();
+        Check(service.Notifications.Count == 0, "The automatic start without a video input gave a notification.");
+        plugin.ToggleHudVideo();
+        Check(Shows(service, "HUD video did not start", "Settings"), "A click without a video input gave no notification.");
+    }
+
+    private static void HudVideoFailure(NotificationService service, string log)
+    {
+        using var session = new CancellationTokenSource();
+        var plugin = new NOMADPlugin();
+        SetHidden(plugin, "_videoShutdown", session);
+        SetHidden(plugin, "_config", new NOMADConfig { SelectedVideoInputName = "Bad",
+            VideoInputs = new List<VideoInputProfile> { new VideoInputProfile { Name = "Bad", Url = "not an address" } } });
+        plugin.ToggleHudVideo();
+        Check(Shows(service, "HUD video failed"), "A video input with a bad address gave no notification.");
+    }
+
+    private static void VideoSelectionFailure(NotificationService service, string log)
+    {
+        using var session = new CancellationTokenSource();
+        using var hud = new PictureBox();
+        var profiles = new NOMADProfiles(new NOMADConfig { SelectedVideoInputName = "Front", VideoInputs =
+            new List<VideoInputProfile> { new VideoInputProfile { Name = "Front", Url = "rtsp://front.invalid/live" },
+                new VideoInputProfile { Name = "Down", Url = "rtsp://down.invalid/live" } } });
+        var config = profiles.Selected.Config;
+        var plugin = new NOMADPlugin();
+        SetHidden(profiles, "_path", log + ".profiles.json");
+        SetHidden(plugin, "_videoShutdown", session);
+        SetHidden(plugin, "_profiles", profiles);
+        SetHidden(plugin, "_config", config);
+        int reads = 0;
+        using var video = new HudVideoPlayer(hud, frame => { },
+            () => reads++ == 0 ? throw new InvalidOperationException("HUD cause") : (System.Drawing.Image)null, () => null);
+        SetHidden(plugin, "_hudVideo", video);
+        try
+        {
+            Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Down"), "The saved selection was refused.");
+            Check(Shows(service, "HUD video failed", "HUD cause"), "A HUD that keeps the old camera gave no notification.");
+            Check(HiddenField(plugin, "_hudVideo") == null, "The HUD video of the old camera did not stop.");
+            SetHidden(profiles, "_path", Path.Combine(log, "profiles.json")); // The log is a file, not a folder.
+            Check(!(bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Front") && config.SelectedVideoInputName == "Down",
+                "A selection that was not saved is active.");
+            Check(Shows(service, "Video input selection failed"), "A selection that was not saved gave no cause.");
+            var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Down",
+                (Action<VideoInputProfile>)(input => input.CameraDelayEstimateMs = 50));
+            Pump(() => change.IsCompleted);
+            Check(change.IsCompleted && !change.Result && Shows(service, "Video input change failed"),
+                "A camera setting that was not saved gave no cause.");
+            Check(!(bool)HiddenField(plugin, "_savingSettings"), "A failed save blocks the settings.");
+        }
+        finally { GimbalController.ApplyProfile(new NOMADConfig()); }
+    }
+
+    // The router changes the link on its own thread. An old active link must not stay on the screen.
+    private static void LinkFailover(NotificationService service, string log)
+    {
+        var plugin = new NOMADPlugin();
+        SetHidden(plugin, "_config", new NOMADConfig());
+        CallHidden(plugin, "InitializeConnectionManager");
+        using var manager = plugin.ConnectionManager;
+        var failover = (EventHandler<FailoverEventArgs>)HiddenField(manager, "FailoverOccurred");
+        void Change(string from, string to) => Check(Task.Run(() => failover(manager, new FailoverEventArgs
+        { FromLink = from, ToLink = to, Reason = "active link unavailable" })).Wait(2000), "The failover blocked the router.");
+        Change("radio", "lte"); Change("lte", "radio"); Change("radio", "lte");
+        Check(service.Notifications.Count == 1 && Shows(service, "Active link: lte", "active link unavailable"),
+            "Three failovers do not show the active link: " + string.Join(", ", service.Notifications.Select(item => item.Title)));
+        Change("lte", LinkType.None);
+        Check(service.Notifications.Count == 1 && Shows(service, "No active link"), "The loss of the last link is not shown.");
+    }
+
+    private static void FailedLinkWindow(NotificationService service, string log)
+    {
+        using var session = new CancellationTokenSource();
+        using var manager = new MAVLinkConnectionManager();
+        var plugin = new NOMADPlugin();
+        SetHidden(plugin, "_videoShutdown", session);
+        SetHidden(plugin, "_connectionManager", manager);
+        CallHidden(plugin, "ShowLinkHealthPanel"); // Without a configuration, the panel cannot open.
+        Check(Shows(service, "Link status window failed"), "A window that did not open gave no notification.");
     }
 
     private static string ReadLog(string path)

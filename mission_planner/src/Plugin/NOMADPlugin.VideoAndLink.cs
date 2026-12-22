@@ -32,44 +32,38 @@ namespace NOMAD.MissionPlanner
         /// </summary>
         private void ApplyRouterClientSettings(bool settingsChanged)
         {
-            try
-            {
-                if (!settingsChanged) { return; }
-                if (!_config.RouterClientEnabled)
-                {
-                    if (_connectionManager != null)
-                    {
-                        _connectionManager.StopMonitoring();
-                        _connectionManager.Dispose();
-                        _connectionManager = null;
-                        Log.Info("Plugin router stopped");
-                    }
-                    return;
-                }
+            if (settingsChanged) { Guard.Try("Link router", UpdateConnectionManager, Guard.NotifyClick); }
+            // _connectionManager may have been recreated or nulled above;
+            // refresh the statics so the next MainSwitcher-created NOMAD
+            // screen (and its Links view) sees the live instance instead of
+            // the stale one captured at plugin load.
+            NOMADMainScreen.SetStaticConfig(_config, _connectionManager);
+        }
 
-                if (_connectionManager == null)
+        private void UpdateConnectionManager()
+        {
+            if (!_config.RouterClientEnabled)
+            {
+                if (_connectionManager != null)
                 {
-                    InitializeConnectionManager();
-                    Log.Info("Plugin router started");
-                    return;
+                    _connectionManager.StopMonitoring();
+                    _connectionManager.Dispose();
+                    _connectionManager = null;
+                    Log.Info("Plugin router stopped");
                 }
+                return;
+            }
 
-                _connectionManager.UpdateConfig(BuildLinkConfig());
-                _connectionManager.StartMonitoring();
-                Log.Info("Plugin router restarted");
-            }
-            catch (Exception ex)
+            if (_connectionManager == null)
             {
-                Log.Error($"Failed to apply router client settings — {ex.Message}");
+                StartConnectionManager();
+                Log.Info("Plugin router started");
+                return;
             }
-            finally
-            {
-                // _connectionManager may have been recreated or nulled above;
-                // refresh the statics so the next MainSwitcher-created NOMAD
-                // screen (and its Links view) sees the live instance instead of
-                // the stale one captured at plugin load.
-                NOMADMainScreen.SetStaticConfig(_config, _connectionManager);
-            }
+
+            _connectionManager.UpdateConfig(BuildLinkConfig());
+            _connectionManager.StartMonitoring();
+            Log.Info("Plugin router restarted");
         }
 
         // ============================================================
@@ -87,18 +81,18 @@ namespace NOMAD.MissionPlanner
                 Host.MainForm.Invoke((Action)StartHudVideo);
                 return;
             }
-            try
+            if (_videoShutdown == null || _videoShutdown.IsCancellationRequested || _hudVideoStarted)
             {
-                if (_videoShutdown == null || _videoShutdown.IsCancellationRequested || _hudVideoStarted)
-                {
-                    return;
-                }
-                var input = _config.SelectedVideoInput;
-                if (input == null)
-                {
-                    Log.Info("HUD video: no video URL configured");
-                    return;
-                }
+                return;
+            }
+            var input = _config.SelectedVideoInput;
+            if (input == null)
+            {
+                Log.Info("HUD video: no video URL configured");
+                return;
+            }
+            bool started = Guard.Try("HUD video", () =>
+            {
                 string pipeline = BuildHudVideoPipeline(input);
 
                 _hudVideo?.Dispose();
@@ -106,13 +100,8 @@ namespace NOMAD.MissionPlanner
                 _hudVideo = new HudVideoPlayer((Control)(object)hud, frame => hud.bgimage = frame,
                     () => hud.bgimage, MediaWorkerPipeline.Create);
                 _hudVideo.Start(pipeline, VideoPipeline.ShareKey(input));
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"HUD video failed to start — {ex.Message}");
-                _hudVideo?.Dispose();
-                _hudVideo = null;
-            }
+            }, Guard.NotifyClick);
+            if (!started) { StopHudVideo(); }
         }
 
         /// <summary>
@@ -125,15 +114,10 @@ namespace NOMAD.MissionPlanner
                 Host.MainForm.Invoke((Action)StopHudVideo);
                 return;
             }
-            try
-            {
-                _hudVideo?.Dispose();
-                _hudVideo = null;
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"HUD video failed to stop — {ex.Message}");
-            }
+            var hud = _hudVideo;
+            _hudVideo = null;
+            // A failed stop can leave the last picture on the HUD, and it looks live, so the operator must know.
+            Guard.Try("HUD video stop", () => hud?.Dispose(), Guard.NotifyClick);
         }
 
         /// <summary>
@@ -144,6 +128,11 @@ namespace NOMAD.MissionPlanner
             if (_hudVideoStarted)
             {
                 StopHudVideo();
+            }
+            else if (_config.SelectedVideoInput == null)
+            {
+                NotificationService.Shared?.ShowFailure("HUD video", "HUD video did not start",
+                    "No video input is selected. Configure one in Settings → Video.");
             }
             else
             {
@@ -158,18 +147,18 @@ namespace NOMAD.MissionPlanner
             { return false; }
             string previous = config.SelectedVideoInputName;
             config.SelectedVideoInputName = name;
-            try { _profiles.Save(); }
-            catch (Exception error)
+            if (!Guard.Try("Video input selection", _profiles.Save, (work, error) =>
             {
                 config.SelectedVideoInputName = previous;
-                Log.Error("Active video input was not saved: " + error.Message);
-                return false;
-            }
+                Guard.NotifyClick(work, error);
+            })) { return false; }
             GimbalJoystickWindow.CloseSingleton();
             GimbalController.ApplyProfile(config);
-            try { _hudVideo?.UpdateInput(BuildHudVideoPipeline(config.SelectedVideoInput),
-                VideoPipeline.ShareKey(config.SelectedVideoInput)); }
-            catch (Exception error) { Log.Error("Video selection saved; HUD source change failed: " + error.Message); }
+            bool changed = Guard.Try("HUD video", () => _hudVideo?.UpdateInput(
+                BuildHudVideoPipeline(config.SelectedVideoInput),
+                VideoPipeline.ShareKey(config.SelectedVideoInput)), Guard.NotifyClick);
+            // The HUD must not show the old camera after the operator selected a different one.
+            if (!changed) { StopHudVideo(); }
             return true;
         }
 
@@ -182,23 +171,20 @@ namespace NOMAD.MissionPlanner
                 input == null || !string.Equals(input.Name, inputName, StringComparison.OrdinalIgnoreCase)) { return false; }
             var session = _videoShutdown;
             _savingSettings = true;
-            try
+            bool saved = false;
+            await Guard.TryAsync("Video input change", async () =>
             {
                 var snapshot = _profiles.Clone();
                 change(snapshot.Selected.Config.SelectedVideoInput);
                 snapshot.Selected.Config.SelectedVideoInput.Validate();
                 await Task.Run(() => snapshot.Save());
                 if (!IsActiveSession(session) || !ReferenceEquals(config, _config) ||
-                    !ReferenceEquals(input, config.SelectedVideoInput)) { return false; }
+                    !ReferenceEquals(input, config.SelectedVideoInput)) { return; }
                 change(input);
-                return true;
-            }
-            catch (Exception error)
-            {
-                Log.Error("Video input change was not saved: " + error.Message);
-                return false;
-            }
-            finally { _savingSettings = false; }
+                saved = true;
+            }, Guard.NotifyClick);
+            _savingSettings = false;
+            return saved;
         }
 
         private static string BuildHudVideoPipeline(VideoInputProfile input)
@@ -223,40 +209,30 @@ namespace NOMAD.MissionPlanner
             };
         }
 
-        private void InitializeConnectionManager()
+        // For the plugin start: NOMAD continues without the router.
+        private void InitializeConnectionManager() =>
+            Guard.Try("Link router", StartConnectionManager, Guard.Notify);
+
+        private void StartConnectionManager()
         {
-            try
+            _connectionManager = new MAVLinkConnectionManager(BuildLinkConfig());
+            _connectionManager.FailoverOccurred += OnLinkFailover;
+            _connectionManager.ActiveLinkChanged += (s, newLink) =>
             {
-                var linkConfig = BuildLinkConfig();
+                Log.Info($"Active link changed to {newLink}");
+            };
+            _connectionManager.StartMonitoring();
+        }
 
-                _connectionManager = new MAVLinkConnectionManager(linkConfig);
-
-                _connectionManager.FailoverOccurred += (s, e) =>
-                {
-                    Log.Info($"Link failover {e.FromLink} → {e.ToLink}: {e.Reason}");
-
-                    try
-                    {
-                        MainV2.comPort?.MAV?.cs?.messages?.Add((DateTime.Now,
-                            $"NOMAD: Failover to {e.ToLink} - {e.Reason}"));
-                    }
-                    catch
-                    {
-
-                    }
-                };
-
-                _connectionManager.ActiveLinkChanged += (s, newLink) =>
-                {
-                    Log.Info($"Active link changed to {newLink}");
-                };
-
-                _connectionManager.StartMonitoring();
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"Failed to initialize connection manager — {ex.Message}");
-            }
+        // Runs on the router thread. The Mission Planner message list has no lock, so only NOMAD notifications show the
+        // change. The newest change replaces the one before it, because an old active link is false information.
+        private static void OnLinkFailover(object sender, FailoverEventArgs change)
+        {
+            Log.Info($"Link failover {change.FromLink} → {change.ToLink}: {change.Reason}");
+            string title = change.ToLink == LinkType.None ? "No active link" : "Active link: " + change.ToLink;
+            // The log has the change already, and the Links page shows it.
+            Guard.Try("Link failover notice", () =>
+                NotificationService.Shared?.ShowFailure("Link failover", title, change.Reason), Guard.LogOnly);
         }
 
         /// <summary>
@@ -271,7 +247,7 @@ namespace NOMAD.MissionPlanner
                 return;
             }
 
-            try
+            Guard.Try("Link status window", () =>
             {
                 if (_connectionManager == null)
                 {
@@ -295,11 +271,7 @@ namespace NOMAD.MissionPlanner
                 form.Controls.Add(linkPanel);
 
                 form.Show(Host.MainForm);
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"Failed to show link health panel — {ex.Message}");
-            }
+            }, Guard.NotifyClick);
         }
 
         /// <summary>
