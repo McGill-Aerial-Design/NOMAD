@@ -57,8 +57,8 @@ namespace NOMAD.MissionPlanner
                     try { step(); }
                     catch (Exception cleanup) { failed.Add(cleanup); }
                 }
-                Log.Error("Video view disabled after a callback failure: " + error);
-                foreach (var cleanup in failed) { Log.Error("Video view cleanup failed: " + cleanup); }
+                Log.Error("Video view disabled after a callback failure", error);
+                foreach (var cleanup in failed) { Log.Error("Video view cleanup failed", cleanup); }
             }
         }
 

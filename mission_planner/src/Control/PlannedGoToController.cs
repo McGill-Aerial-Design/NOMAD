@@ -81,7 +81,7 @@ namespace NOMAD.MissionPlanner
             {
                 // The hold goes first: the text of a fault reads symbols from the disk.
                 try { Stop("GO TO stopped: fault in the go-to update (" + error.GetType().Name + "; see the log)"); }
-                finally { Log.Error("Fly to here stopped after a fault in its update: " + error); }
+                finally { Log.Error("Fly to here stopped after a fault in its update", error); }
             }
         }
 
