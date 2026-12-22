@@ -12,7 +12,7 @@ namespace NOMAD.MissionPlanner
     internal sealed class AircraftMessages : IDisposable
     {
         // ArduPilot sends one battery in each EXTRA3 interval. With two batteries and a full radio, each one comes after 5 s.
-        // During a parameter, file or mission transfer, ArduPilot makes each interval 4 times longer. After the transfer, each
+        // During a transfer of a parameter list, files or a mission, ArduPilot makes each interval 4 times longer. After the transfer, each
         // message needs time to come at its normal rate, so the longer limit stays for some time.
         private const int OLD_SECONDS = 15, OLD_IN_TRANSFER_SECONDS = 30, TRANSFER_SECONDS = 15;
 
@@ -126,6 +126,10 @@ namespace NOMAD.MissionPlanner
                     _worstEkfFlags = Math.Min(_worstEkfFlags ?? _ekfFlags, _ekfFlags);
                     break;
                 case MAVLink.MAVLINK_MSG_ID.PARAM_VALUE:
+                    // Only a parameter list makes the messages slow. The answer to a read by name has no index.
+                    if (message.ToStructure<MAVLink.mavlink_param_value_t>().param_index != ushort.MaxValue)
+                    { _transferTicks = _lastTicks; }
+                    break;
                 case MAVLink.MAVLINK_MSG_ID.FILE_TRANSFER_PROTOCOL:
                 case MAVLink.MAVLINK_MSG_ID.MISSION_REQUEST:
                 case MAVLink.MAVLINK_MSG_ID.MISSION_REQUEST_INT:

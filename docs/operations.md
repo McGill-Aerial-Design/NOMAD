@@ -220,9 +220,11 @@ Start a new repository each season, because Git keeps each log permanently.
 
 NOMAD checks the aircraft that is selected in Mission Planner one time each second. Each check uses only its own message
 from the aircraft. It starts when this message comes after the start or the return of the aircraft, and it stops when the
-message is older than 15 s. So the last value of a silent aircraft or of a stopped message gives no alert. During
-a transfer of parameters, files or a mission, ArduPilot sends each message 4 times slower. The limit is then 30 s, until 15 s
-after the transfer.
+message is older than 15 s. So the last value of a silent aircraft or of a stopped message gives no alert.
+
+During a transfer of the parameter list, files or a mission, ArduPilot sends each message 4 times slower. The limit is then
+30 s, until 15 s after the transfer. If the radio is already full when a parameter download starts, one false **No Data**
+alert is possible.
 
 | Alert | Message | Starts | Repeats | Ends |
 |---|---|---|---|---|

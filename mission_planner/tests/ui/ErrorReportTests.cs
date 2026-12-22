@@ -94,6 +94,7 @@ internal static partial class PluginUiTests
         Case("monitor without voltage", MonitorWithoutVoltage);
         Case("slow transfer", SlowTransfer);
         Case("end of a transfer", EndOfTransfer);
+        Case("read by name", ReadByName);
         Case("no data voice", NoDataVoice);
         Case("fast fall", FastFall);
         Case("loss with a critical battery", LossWithCriticalBattery);

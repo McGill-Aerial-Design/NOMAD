@@ -486,6 +486,23 @@ internal static partial class PluginUiTests
         Check(Rows() == NoData, "A battery that stopped during a transfer gave: " + Rows());
     }
 
+    // The termination check reads parameters by name in flight. This does not make the messages slow.
+    private static void ReadByName(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        string Rows() => AlertRows(service, NotificationCategory.Battery);
+        void Read() => aircraft.Send(MessageId.PARAM_VALUE,
+            new MAVLink.mavlink_param_value_t { param_id = new byte[16], param_index = ushort.MaxValue });
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(25), Read);
+        monitor.Wait(5); monitor.After(aircraft.Heartbeat, Read);
+        monitor.Wait(5); monitor.After(aircraft.Heartbeat, Read);
+        Check(Rows() == "", "10 s after the last value, battery 1 gave: " + Rows());
+        monitor.Wait(5); monitor.After(aircraft.Heartbeat, Read);
+        Check(Rows() == NoData, "15 s after the last value, with a read by name each 5 s, battery 1 gave: " + Rows());
+    }
+
     // A message that stops and comes back again and again: the rows follow it, but the voice speaks one time in 60 s.
     private static void NoDataVoice(NotificationService service, string log)
     {
