@@ -150,7 +150,9 @@ namespace NOMAD.MissionPlanner
             _observedStaticConnectionManager = _staticConnectionManager;
 
             InitializeUI();
-            _headerTimer.Tick += (sender, args) => Guard.Try("Page header", ShowPageHeader, Guard.Notify);
+            // It also runs while this screen is hidden: an aircraft can arm and lose its link at that time.
+            _headerTimer.Tick += (sender, args) => ShowPageHeader();
+            _headerTimer.Start();
 
             // Don't start timer yet - wait for Activate()
         }
@@ -265,7 +267,8 @@ namespace NOMAD.MissionPlanner
             ShowPageHeader();
         }
 
-        private void ShowPageHeader() => _pageHeader.Show(_pageTitle);
+        // Mission Planner can change its list of links during the read. That must not stop a change of the page.
+        private void ShowPageHeader() => Guard.Try("Page header", () => _pageHeader.Show(_pageTitle), Guard.Notify);
 
         // ============================================================
         // Update Timer
@@ -280,13 +283,11 @@ namespace NOMAD.MissionPlanner
                 _updateTimer.Tick += UpdateTimer_Tick;
             }
             _updateTimer.Start();
-            _headerTimer.Start();
         }
 
         private void StopUpdateTimer()
         {
             _updateTimer?.Stop();
-            _headerTimer.Stop();
         }
 
         private void UpdateTimer_Tick(object sender, EventArgs e)

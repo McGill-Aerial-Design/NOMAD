@@ -109,7 +109,7 @@ internal static class UiStates
     private static MAVState Aircraft(NOMADConfig config, bool connected)
     {
         // A new controller for each state: no target survives from the state before.
-        PayloadController.Shutdown(); OutputController.Shutdown();
+        PayloadController.Shutdown(); OutputController.Shutdown(); ArmReader.Memory.Clear();
         var port = new MAVLinkInterface();
         if (connected)
         {
@@ -240,6 +240,7 @@ internal static class UiStates
             var badges = new System.Windows.Controls.WrapPanel { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
             foreach (ArmState state in Enum.GetValues(typeof(ArmState)))
             { var badge = new ArmBadge { Margin = new System.Windows.Thickness(0, 0, 24, 0) }; badge.Show(state); badges.Children.Add(badge); }
+            var old = new ArmBadge(); old.Show(ArmState.Unknown, "System 1 was armed 12 s ago, link closed"); badges.Children.Add(old);
             body.Add(badges);
             body.Add(States(state => new WpfButton { Content = state }));
             body.Add(States(state => new WpfButton { Content = "Selected", Background = WpfTheme.Accent }));
@@ -358,6 +359,18 @@ internal static class UiStates
             }
             return Terminator(wide, Telemetry(wide, "AVOID_ADSB", true, 6, 21, 24.4, 4000), true);
         });
+        // Mission Planner closed the link of an armed aircraft. A second aircraft on that link was armed too.
+        RenderPluginUi.Page("dashboard", "link-closed", () =>
+        {
+            NotificationService.Shared = new NotificationService();
+            Telemetry(saved, "RTL", true, 6, 20, 24, 3000); _beating = null; ArmReader.Memory.Clear();
+            var now = DateTime.UtcNow;
+            ArmReader.Memory.Hear(1, true, now.AddSeconds(-12), now); ArmReader.Memory.Hear(2, true, now.AddMinutes(-4), now);
+            MainV2.comPort.MAVlist.Clear(); Set(MainV2.comPort, "_baseStream", null);
+            var manager = ErrorRouter(saved);
+            return Screen(saved, manager, "Dashboard", "_dashboardView", new NOMADDashboardView(saved, manager,
+                CancellationToken.None, () => new FakePipeline(FakePipeline.Mode.Fails)));
+        }, control => Call(control, "ShowPageHeader"));
         // The smallest pop-out window, with each text of the termination card. A different aircraft is armed.
         foreach (var (state, armed, observed, words) in new (string, bool, uint, string)[] { ("ready", true, 0, null), ("disarmed", false, 0, null),
             ("observed", true, 44, null), ("release-keys", true, 0, "Release both Shift keys to review."), ("checking", true, 0, "Checking support…"),

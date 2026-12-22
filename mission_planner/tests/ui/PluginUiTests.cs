@@ -93,6 +93,8 @@ internal static partial class PluginUiTests
         using (var bridge = WpfUi.Host(padded))
         { Check(padded.Margin == new System.Windows.Thickness(12), "The native bridge removed the WPF page padding."); }
         ThemeContrast();
+        ArmSequences();
+        ArmAcrossLinks();
         HeaderArmState();
         HeaderOnScreen();
         LongMenu();
@@ -1063,16 +1065,17 @@ internal static partial class PluginUiTests
             $"enabled {Ratio(NOMADTheme.CONTROL_EDGE, NOMADTheme.CARD_BG):0.00}:1.");
         Check(Ratio(NOMADTheme.TEXT_PRIMARY, NOMADTheme.TEXT_DISABLED) > 1.8, "Disabled text looks like the text of an enabled control.");
         Check(Ratio(NOMADTheme.CONTROL_EDGE, NOMADTheme.CARD_BORDER) > 2, "The edge of a disabled control looks like an enabled one.");
-        DisabledLook();
+        DisabledLook(Ratio);
         Check(Ratio(NOMADTheme.HOVER_BG, NOMADTheme.BUTTON_BG) > 1.1, "The pointer does not change a button.");
     }
 
     // A disabled button or field must show it with its edge and fill, because its text is readable.
-    private static void DisabledLook()
+    private static void DisabledLook(Func<Color, Color, double> ratio)
     {
         var controls = new System.Windows.Controls.Control[] { new System.Windows.Controls.Button { Content = "Example" },
             new System.Windows.Controls.Button { Content = "Selected", Background = WpfTheme.Accent },
-            new System.Windows.Controls.TextBox { Text = "Example" }, new System.Windows.Controls.ComboBox() };
+            new System.Windows.Controls.TextBox { Text = "Example" }, new System.Windows.Controls.ComboBox(),
+            new System.Windows.Controls.ListBox { ItemsSource = new[] { "Example" } } };
         var root = new System.Windows.Controls.StackPanel();
         foreach (var control in controls) { root.Children.Add(control); }
         using var window = new InactiveRenderForm { ClientSize = new Size(300, 200), StartPosition = FormStartPosition.Manual,
@@ -1082,11 +1085,22 @@ internal static partial class PluginUiTests
         string Look(System.Windows.DependencyObject part) => string.Concat(Enumerable.Range(0, System.Windows.Media.VisualTreeHelper.GetChildrenCount(part))
             .Select(index => System.Windows.Media.VisualTreeHelper.GetChild(part, index))
             .Select(child => (child is System.Windows.Controls.Border border ? border.BorderBrush + "/" + border.Background + " " : "") + Look(child)));
+        // The layer for the pointer has no opacity at this time.
+        IEnumerable<System.Windows.Media.Color> Fills(System.Windows.DependencyObject part) => Enumerable
+            .Range(0, System.Windows.Media.VisualTreeHelper.GetChildrenCount(part))
+            .Select(index => System.Windows.Media.VisualTreeHelper.GetChild(part, index)).SelectMany(child => Fills(child).Concat(
+                child is System.Windows.Controls.Border { Opacity: > 0, Visibility: System.Windows.Visibility.Visible, Background: System.Windows.Media.SolidColorBrush { Color: { A: 255 } } fill } ?
+                    new[] { fill.Color } : new System.Windows.Media.Color[0]));
         foreach (var control in controls)
         {
             string enabled = Look(control);
             control.IsEnabled = false; Application.DoEvents();
             Check(Look(control) != enabled, "A disabled " + control.GetType().Name + " has the edge and fill of an enabled one.");
+            foreach (var fill in Fills(control))
+            {
+                Check(ratio(NOMADTheme.TEXT_DISABLED, Color.FromArgb(fill.R, fill.G, fill.B)) >= 4.5,
+                    "The text of a disabled " + control.GetType().Name + " is not readable on its fill " + fill + ".");
+            }
         }
     }
 
@@ -1101,6 +1115,7 @@ internal static partial class PluginUiTests
 
         internal SyntheticLink(byte selected)
         {
+            ArmReader.Memory.Clear();
             _stream.Start();
             _client = new System.Net.Sockets.TcpClient("127.0.0.1", ((System.Net.IPEndPoint)_stream.LocalEndpoint).Port);
             Port = new MAVLinkInterface { BaseStream = new global::MissionPlanner.Comms.TcpSerial { autoReconnect = false, client = _client } };
@@ -1119,7 +1134,87 @@ internal static partial class PluginUiTests
             mav.addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow.AddSeconds(-age)));
         }
 
+        internal void Close() => Port.BaseStream.Close();
+
         public void Dispose() { OutputController.CurrentConnection = _current; _client.Dispose(); _stream.Stop(); }
+    }
+
+    // One aircraft through a sequence of heartbeats, with given times. "at" is the time in seconds.
+    private static void ArmSequences()
+    {
+        var start = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        DateTime At(double seconds) => start.AddSeconds(seconds);
+        var none = new int[0]; var one = new[] { 1 }; var both = new[] { 1, 2 };
+        void Expect(ArmMemory memory, int selected, bool open, int[] linked, double at, string words, string others, string reason)
+        {
+            var view = memory.View(selected, open, linked, At(at));
+            string shown = view.Words ?? view.State.ToString();
+            Check(shown == words && view.OtherWords == others, $"{reason}: '{shown}' and '{view.OtherWords}' in place of '{words}' and '{others}'");
+        }
+
+        var memory = new ArmMemory();
+        Expect(memory, 0, false, none, 0, "None", "", "nothing was heard");
+        Expect(memory, 1, true, none, 0, "Unknown", "", "an open link without a heartbeat");
+        memory.Hear(1, true, At(0), At(0));
+        Expect(memory, 1, true, one, 3, "Armed", "", "a new heartbeat");
+        Expect(memory, 1, false, none, 12, "System 1 was armed 12 s ago, link closed", "", "the link closed while the aircraft was armed");
+        Expect(memory, 1, true, one, 13, "System 1 was armed 13 s ago, no signal", "", "the aircraft is silent on an open link");
+        Expect(memory, 2, true, new[] { 2 }, 125, "Unknown", "System 1 was armed 2 min ago, link closed", "the operator selects a different aircraft");
+        Expect(memory, 1, false, none, 30 * 60 - 1, "System 1 was armed 29 min ago, link closed", "", "just before the limit");
+        Expect(memory, 1, false, none, 30 * 60 + 1, "None", "", "after the limit");
+        // The same aircraft connects again on a new link.
+        memory.Hear(1, false, At(200), At(200));
+        Expect(memory, 1, true, one, 201, "Disarmed", "", "the aircraft came back disarmed");
+        Expect(memory, 1, false, none, 210, "None", "", "a disarmed aircraft disconnects");
+
+        // Two links have the same aircraft. The slow one gives an older heartbeat, and it is read last.
+        memory = new ArmMemory(); memory.Hear(1, false, At(20), At(20)); memory.Hear(1, true, At(10), At(20));
+        Expect(memory, 1, true, one, 20, "Disarmed", "", "an older link says armed");
+
+        memory = new ArmMemory(); memory.Hear(1, false, At(0), At(0)); memory.Hear(2, true, At(0), At(0));
+        Expect(memory, 1, true, both, 1, "Disarmed", "System 2 is ARMED", "a different aircraft is armed");
+        memory.Hear(1, false, At(10), At(10));
+        Expect(memory, 1, true, both, 10, "Disarmed", "System 2 was armed 10 s ago, no signal", "the different aircraft goes silent");
+        memory.Hear(3, true, At(10), At(10));
+        Expect(memory, 1, true, both, 10, "Disarmed", "System 3 is ARMED · System 2 was armed 10 s ago, no signal", "one is armed and one is silent");
+        memory.Hear(2, true, At(11), At(11)); memory.Hear(3, false, At(11), At(11));
+        Expect(memory, 1, true, both, 11, "Disarmed", "System 2 is ARMED", "the silent aircraft comes back");
+        // The computer sets its clock back. The next heartbeat still counts.
+        memory.Hear(2, false, At(-100), At(-100)); memory.Hear(1, false, At(-100), At(-100));
+        Expect(memory, 1, true, both, -100, "Disarmed", "", "the clock went back");
+    }
+
+    // The same through the header and the links of Mission Planner.
+    private static void ArmAcrossLinks()
+    {
+        var header = new PageHeader();
+        string Header() { header.Show("Dashboard"); return string.Join(" | ", new[] { header.Arm, header.Others }
+            .Where(badge => badge.Visibility == System.Windows.Visibility.Visible).Select(badge => badge.Words.Text)); }
+        using (var link = new SyntheticLink(1))
+        {
+            link.Heartbeat(1, true, 10); link.Close();
+            string shown = Header();
+            Check(shown == "System 1 was armed 10 s ago, link closed", "The link closed while the aircraft was armed, and the header says: " + shown);
+        }
+        using (var second = new SyntheticLink(1))
+        using (var first = new SyntheticLink(1))
+        {
+            global::MissionPlanner.MainV2.Comports.Add(second.Port);
+            try
+            {
+                second.Heartbeat(1, true, 10); first.Heartbeat(1, false);
+                Check(Header() == "DISARMED", "The aircraft disarmed on one link, but the header says: " + Header());
+                // Mission Planner forgets a second link that closes.
+                second.Heartbeat(7, true); Header(); second.Close(); global::MissionPlanner.MainV2.Comports.Remove(second.Port);
+                Check(Header() == "DISARMED | System 7 is ARMED", "An armed aircraft disappears with its link: " + Header());
+            }
+            finally { global::MissionPlanner.MainV2.Comports.Remove(second.Port); }
+        }
+        using (var playback = new SyntheticLink(1))
+        {
+            playback.Heartbeat(1, true); playback.Port.logreadmode = true;
+            Check(Header() == "No aircraft", "A log playback looks like an aircraft: " + Header());
+        }
     }
 
     // The header on each page. An old arm state must never look like the present one.
@@ -1130,7 +1225,7 @@ internal static partial class PluginUiTests
         void Expect(string words, string reason)
         {
             header.Show("Dashboard", "Quadcopter");
-            Check(header.Arm.Words.Text == words, $"The header says '{header.Arm.Words.Text}' in place of '{words}': {reason}");
+            Check(System.Text.RegularExpressions.Regex.Replace(header.Arm.Words.Text, @"\d+ s ago", "4 s ago") == words, $"The header says '{header.Arm.Words.Text}' in place of '{words}': {reason}");
         }
         var live = OutputController.CurrentConnection;
         OutputController.CurrentConnection = () => null;
@@ -1143,9 +1238,11 @@ internal static partial class PluginUiTests
         link.Heartbeat(1, true); Expect("ARMED", "a new heartbeat says so");
         Check(header.Arm.Background == WpfTheme.Text, "ARMED is not a filled badge.");
         link.Port.MAV.cs.armed = true;
-        link.Heartbeat(1, true, 4); Expect("Arm state not known", "the last heartbeat is 4 s old");
+        ArmReader.Memory.Clear();
+        link.Heartbeat(1, true, 4); Expect("System 1 was armed 4 s ago, no signal", "the last heartbeat is 4 s old");
         Check(header.Arm.Background == System.Windows.Media.Brushes.Transparent, "An old ARMED is still a filled badge.");
         link.Heartbeat(1, false, 4); Expect("Arm state not known", "the last heartbeat is 4 s old");
+        ArmReader.Memory.Clear();
         link.Heartbeat(1, true, 0, MAVLink.MAV_AUTOPILOT.INVALID); Expect("Arm state not known", "a ground station is not an aircraft");
     }
 
@@ -1153,7 +1250,6 @@ internal static partial class PluginUiTests
     private static void HeaderOnScreen()
     {
         using var link = new SyntheticLink(2);
-        link.Heartbeat(1, true); link.Heartbeat(2, false);
         using var service = new NotificationService();
         var previous = NotificationService.Shared;
         NotificationService.Shared = service;
@@ -1167,14 +1263,15 @@ internal static partial class PluginUiTests
             host.Controls.Add(screen); host.Show();
             var bar = (Control)typeof(NOMADMainScreen).GetField("_pageHeaderHost", Hidden).GetValue(screen);
             string Header() => string.Join(" | ", Texts(((System.Windows.Forms.Integration.ElementHost)bar).Child));
-            screen.Activate(); Application.DoEvents();
+            // A busy computer can need seconds to make the screen, and a heartbeat is new for 3.5 s.
+            link.Heartbeat(1, true); link.Heartbeat(2, false); screen.Activate(); Application.DoEvents();
             Check(!Header().Contains("Survey Copter"), "The NOMAD profile looks like the live aircraft: " + Header());
             var parts = (PageHeader)typeof(NOMADMainScreen).GetField("_pageHeader", Hidden).GetValue(screen);
             Check(parts.Subject.Text == "System 2" && parts.Arm.Words.Text == "DISARMED", "The header does not name the selected system: " + Header());
             Check(Header().Contains("System 1 is ARMED"), "The header does not show a different armed aircraft: " + Header());
-            link.Heartbeat(1, true, 10); screen.Activate();
-            Check(Header().Contains("System 1 was armed and is silent"), "An armed aircraft that goes silent disappears: " + Header());
-            link.Heartbeat(1, false); screen.Activate();
+            ArmReader.Memory.Clear(); link.Heartbeat(2, false); link.Heartbeat(1, true, 10); screen.Activate();
+            Check(Header().Contains("System 1 was armed 10 s ago, no signal"), "An armed aircraft that goes silent disappears: " + Header());
+            link.Heartbeat(1, false); link.Heartbeat(2, false); screen.Activate();
             Check(!Header().Contains("System 1"), "A disarmed aircraft that is not selected takes attention: " + Header());
             screen.Deactivate(); link.Heartbeat(2, true); screen.Activate();
             Check(Header().Contains("| ARMED"), "The old arm state stays after a return to the screen: " + Header());

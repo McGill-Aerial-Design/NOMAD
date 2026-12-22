@@ -154,7 +154,9 @@ Aircraft labels describe configuration and do not establish live aircraft identi
 
 NOMAD-owned controls use WPF. `NOMADTheme` has all colors, sizes and spaces, `WpfTheme.xaml` has the control styles, and
 `WpfUi` has the shared parts. `PageHeader` shows on each page the system that is selected in Mission Planner, and its arm
-state from a heartbeat of the last 3.5 seconds. It also names each other aircraft on the links that is armed.
+state from a heartbeat of the last 3.5 seconds. `ArmReader` keeps the newest heartbeat of each system over all links. If an
+armed aircraft goes silent or its link closes, the header shows for 30 minutes when the aircraft was armed. The header also
+names each other aircraft that is armed.
 Thin WinForms shells retain Mission Planner's screen, modal owner, foreground and lifecycle APIs.
 WPF `ElementHost` controls sit beside the native video viewport; do not nest a WinForms
 viewport inside WPF inside Mission Planner. The plugin creates no WPF `Application`
