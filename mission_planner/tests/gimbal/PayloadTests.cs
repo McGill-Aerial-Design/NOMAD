@@ -720,6 +720,8 @@ internal static class PayloadTests
             fixture.Connection.Commands.Clear(); NomadJoystickService.Test = test; armed = true;
             Tick(false); Tick(true);
             Check(fixture.Connection.Commands.Count > 0, "The test blocked a control on an armed aircraft");
+            Check(item.Active && item.State == "Light", "The page did not show a control on an armed aircraft");
+            Tick(false); Check(!item.Active && item.State == "Off", "The page did not show the release on an armed aircraft");
             armed = false; Tick(false); Tick(false); service.ObserveTest(Pressed(false)); armed = true; Tick(false); Tick(true); armed = false;
             fixture.Connection.Commands.Clear(); Tick(true); Wait(PayloadController.Current.WaitForPendingAsync());
             Check(fixture.Connection.Commands.Count > 0 && fixture.Connection.Commands.All(command => command.Second == 1000), "A held control did not go to Safe when the test took it");

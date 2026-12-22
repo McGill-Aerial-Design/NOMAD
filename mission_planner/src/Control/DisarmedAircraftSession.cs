@@ -63,17 +63,19 @@ namespace NOMAD.MissionPlanner
             if (!_target.IsCurrent) { throw new InvalidOperationException("Aircraft changed; read again."); }
         }
 
-        // Mission Planner and NOMAD share one request at a time. Wait a short time for the present one.
-        private async Task WaitForRequestAsync()
+        // Mission Planner and NOMAD share one request at a time. A busy connection sent nothing, so try again for 3 s.
+        private static async Task<T> WhenFreeAsync<T>(Func<Task<T>> request)
         {
-            for (int index = 0; index < 60 && _target.NativeRequestBusy; index++) { await Task.Delay(50).ConfigureAwait(false); }
+            for (int attempt = 1; ; attempt++)
+            {
+                try { return await request().ConfigureAwait(false); }
+                catch (OutputController.NativeRequestBusyException) when (attempt < 60) { }
+                catch (OutputController.ParameterNotSentException error) when (error.Busy && attempt < 60) { }
+                await Task.Delay(50).ConfigureAwait(false);
+            }
         }
 
-        protected async Task<float> ReadParameterAsync(string name)
-        {
-            await WaitForRequestAsync().ConfigureAwait(false);
-            return await _target.ReadParameterAsync(name).ConfigureAwait(false);
-        }
+        protected Task<float> ReadParameterAsync(string name) => WhenFreeAsync(() => _target.ReadParameterAsync(name));
 
         // The operator reviewed "expected"; stop if the aircraft no longer has it.
         protected async Task RequireUnchangedAsync(string name, float expected, Func<bool> active)
@@ -85,9 +87,8 @@ namespace NOMAD.MissionPlanner
 
         protected async Task WriteVerifiedAsync(string name, float value, Func<bool> active, Func<bool> allowed = null)
         {
-            await WaitForRequestAsync().ConfigureAwait(false);
-            bool accepted = await _target.WriteParameterAsync(name, value,
-                () => CanApply && active?.Invoke() == true && allowed?.Invoke() != false).ConfigureAwait(false);
+            bool accepted = await WhenFreeAsync(() => _target.WriteParameterAsync(name, value,
+                () => CanApply && active?.Invoke() == true && allowed?.Invoke() != false)).ConfigureAwait(false);
             if (!accepted) { throw new InvalidOperationException("Mission Planner did not accept the setting."); }
             float observed = await ReadParameterAsync(name).ConfigureAwait(false);
             if (!CanApply || active?.Invoke() != true || observed != value)
