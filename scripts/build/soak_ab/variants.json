@@ -1,0 +1,5 @@
+{
+  "A": { "commit": "e691400ff58a49858ac710cc541d1afc85ef2508", "text": "main + witness" },
+  "B": { "commit": "a66b28c908a6984c9c22fcac6e4bb479f5634369", "text": "hold-on-exit 1564d978 + witness" },
+  "C": { "commit": "8460d1c9fc61a34df136b9dbc36e8a093365fa36", "text": "hold-on-exit + one sender thread + witness" }
+}

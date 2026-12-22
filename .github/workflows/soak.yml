@@ -1,18 +1,17 @@
-# Repeats the timing-sensitive Windows gates on many runners and counts how often each case fails.
-# Start it by hand from the Actions tab. A pull request that changes the soak itself also runs it.
+# Only on the throwaway branch soak-hold: "obstacle pipeline latency" on three variants of the product.
+# Each runner runs each variant 3 times in alternating order, so all variants see the same computers.
 name: soak
 
 on:
   workflow_dispatch:
     inputs:
       runs:
-        description: Number of repeats (1-40)
+        description: Number of runners (1-40)
         default: "20"
   pull_request:
     paths:
       - .github/workflows/soak.yml
-      - .github/actions/stage-mission-planner/**
-      - scripts/build/soak_report.py
+      - scripts/build/soak_ab/**
 
 permissions:
   contents: read
@@ -30,8 +29,12 @@ jobs:
     runs-on: windows-latest
     outputs:
       runs: ${{ steps.runs.outputs.runs }}
+      count: ${{ steps.runs.outputs.count }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # The variants are commits of this branch.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - id: runs
         env:
           RUNS: ${{ inputs.runs || '20' }}
@@ -39,54 +42,43 @@ jobs:
           $count = [int]$env:RUNS
           if ($count -lt 1 -or $count -gt 40) { throw "runs must be 1-40, not $count" }
           "runs=[$((1..$count) -join ',')]" >> $env:GITHUB_OUTPUT
+          "count=$count" >> $env:GITHUB_OUTPUT
       - uses: microsoft/setup-msbuild@v3
       - uses: ./.github/actions/stage-mission-planner
-      - name: Build product DLL (never install)
-        run: powershell -NoProfile -File scripts/build/build_plugin_windows.ps1
+      - name: Build the three variants (never install)
+        run: scripts/build/soak_ab/soak_ab.ps1 -Build
       - uses: actions/upload-artifact@v6
         with:
-          name: nomad-plugin
-          # The video gate also inspects the worker. The artifact root is mission_planner.
+          name: variants
+          # The test program needs its plugin, the media worker and the files that it reads from the tree.
           path: |
-            mission_planner/src/bin/Release/NOMADPlugin.dll
-            mission_planner/media_worker/bin/Release/NOMADMediaWorker.exe
+            build/soak-ab/*/mission_planner
+            !build/soak-ab/*/mission_planner/**/obj/**
           if-no-files-found: error
           retention-days: 1
 
   repeat:
     needs: build
     runs-on: windows-latest
-    timeout-minutes: 35  # A normal repeat needs 13 to 23.
+    timeout-minutes: 40  # Nine runs of about 1 minute.
     strategy:
       fail-fast: false
       matrix:
         run: ${{ fromJSON(needs.build.outputs.runs) }}
     steps:
       - uses: actions/checkout@v5
-      - uses: microsoft/setup-msbuild@v3
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/stage-mission-planner
       - uses: actions/download-artifact@v6
         with:
-          name: nomad-plugin
-          path: mission_planner
-      - name: Run the gates
-        run: |
-          # The report finds each run and attempt by this folder.
-          $run = 'soak/soak-${{ matrix.run }}-attempt-${{ github.run_attempt }}'
-          New-Item -ItemType Directory $run | Out-Null
-          $failed = @()
-          & powershell -NoProfile -File scripts/build/test_plugin_simulation.ps1 2>&1 | ForEach-Object { "$_" } | Tee-Object "$run/simulation.log"
-          if ($LASTEXITCODE -ne 0) { $failed += 'simulation' }
-          & powershell -NoProfile -File scripts/build/test_plugin_video.ps1 -KeepGoing 2>&1 | ForEach-Object { "$_" } | Tee-Object "$run/video.log"
-          if ($LASTEXITCODE -ne 0) { $failed += 'video' }
-          & powershell -NoProfile -File scripts/build/test_plugin_vision.ps1 2>&1 | ForEach-Object { "$_" } | Tee-Object "$run/vision.log"
-          if ($LASTEXITCODE -ne 0) { $failed += 'vision' }
-          @{ run = ${{ matrix.run }}; failed = $failed } | ConvertTo-Json | Set-Content "$run/result.json"
-          if ($failed) { throw "Failed gates: $($failed -join ', ')" }
+          name: variants
+          path: build/soak-ab
+      - name: Run the variants
+        run: scripts/build/soak_ab/soak_ab.ps1 -Run ${{ matrix.run }}
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          # One artifact for each attempt: "Re-run failed jobs" must not replace a failed result.
           name: soak-${{ matrix.run }}-attempt-${{ github.run_attempt }}
           path: soak
           if-no-files-found: error
@@ -97,13 +89,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/download-artifact@v6
         with:
           pattern: soak-*
           path: soak
           merge-multiple: true
-      - name: Count the failures
+      - name: Compare the variants
         run: |
-          python3 scripts/build/soak_report.py soak --runs '${{ needs.build.outputs.runs }}' |
+          python3 scripts/build/soak_ab/report.py soak ${{ needs.build.outputs.count }} |
             Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           exit $LASTEXITCODE
