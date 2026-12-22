@@ -434,6 +434,8 @@ internal static partial class NativeFenceParametersTests
         private Exception _failure;
         internal IDisposable Controller;
         internal int Writes, Packets, ModeRequests, OtherCommands;
+        internal volatile bool LoseAnswers;
+        internal Action<string> OnWrite;
         internal bool IgnoreValue, RetireAfterWrite, LowerLimitAfterWrite;
         internal bool Announce = true, Selectable = true;
         internal MAVLink.MAV_TYPE AircraftType = MAVLink.MAV_TYPE.QUADROTOR;
@@ -509,7 +511,7 @@ internal static partial class NativeFenceParametersTests
                         Check(request.target_system == 201 && request.target_component == 42, "Read addressed captured target");
                         string name = Encoding.ASCII.GetString(request.param_id).TrimEnd('\0');
                         ReadNames.Add(name);
-                        Parameter(name, Values[name]);
+                        if (!LoseAnswers) { Parameter(name, Values[name]); }
                         Heartbeat(_armedState);
                     }
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_SET)
@@ -519,6 +521,7 @@ internal static partial class NativeFenceParametersTests
                         string name = Encoding.ASCII.GetString(request.param_id).TrimEnd('\0');
                         Writes++;
                         Written.Add(name);
+                        OnWrite?.Invoke(name);
                         if (!IgnoreValue) { Values[name] = request.param_value; }
                         if (LowerLimitAfterWrite) { LowerLimitAfterWrite = false; Values["WP_SPD_DN"] = 2; }
                         if (RetireAfterWrite)
@@ -526,7 +529,7 @@ internal static partial class NativeFenceParametersTests
                             RetireAfterWrite = false;
                             Output.GetMethod("Initialize", Static).Invoke(null, new object[] { Config });
                         }
-                        Parameter(name, Values[name]);
+                        if (!LoseAnswers) { Parameter(name, Values[name]); }
                         Heartbeat(_armedState);
                     }
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG)

@@ -112,10 +112,12 @@ A correction can put a different function under a switch that the pilot knows. C
 6. Do the preflight test.
 
 NOMAD reads each corrected value back from the aircraft. **Undo** writes the original values again. It is available until
-the connection or the profile changes. If you leave the page during a correction, the remaining changes are not sent.
+the connection or the profile changes. If you go to a different NOMAD
+page during a correction, the correction continues and a notification gives the result. If you leave NOMAD, the remaining
+changes are not sent.
 
-NOMAD does not correct a yellow line, because a person must choose the function of that channel. Change it in Mission
-Planner.
+NOMAD does not correct a yellow line. A person must choose the function of that channel, or the aircraft does not have
+that parameter. The line gives the reason. Change it in Mission Planner.
 
 ## Preflight test
 
@@ -131,10 +133,11 @@ and from the active NOMAD profile.
 7. Move the arm switch last. It arms the aircraft.
 8. Make sure that each control has a check mark and the correct function.
 
-- A stick gets a check mark only when it gets to its calibrated ends. If it does not, calibrate the radio in Mission
+- A stick gets a check mark only when it gets near its two calibrated ends (within 10%). If it does not, calibrate the radio in Mission
   Planner.
 - The transmitter still controls the aircraft during the test. A mode button changes the mode.
 - Ground station controls do nothing during the test. If a control holds a payload when the test starts, that payload goes
   to Safe.
-- When the aircraft arms, the ground station controls work again. Put each one in its center position first.
+- When the aircraft arms, the ground station controls work again. Put each one in its center position first. When it
+  disarms, the test takes them again, and a payload that a control holds goes to Safe.
 - The test stops when you go to a different page, when an aircraft connects, or when the aircraft does not respond.

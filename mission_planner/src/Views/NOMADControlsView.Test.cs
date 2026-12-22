@@ -43,7 +43,7 @@ namespace NOMAD.MissionPlanner
             if (_session?.Responding == false) { _testStatus.Text = "The aircraft does not respond. Try again."; return; }
             var session = _session;
             _transmitter = session?.Loaded == true ? new TransmitterTest(session.Read, session.Describe) : null;
-            _ground = new GroundInputTest(_config, () => _session?.Armed == true,
+            _ground = new GroundInputTest(_config, ControlsMustWork,
                 action => InputBindingEditorForm.ActionLabel(_config, action));
             NomadJoystickService.Test = _ground;
             _tiles.Clear(); _testTiles.Children.Clear();
@@ -52,6 +52,10 @@ namespace NOMAD.MissionPlanner
             SetTestButton("Stop test");
             _testTimer.Start(); ObserveTest();
         }
+
+        // The joystick asks this before each input. The page notices a new aircraft later, so an unknown aircraft counts as armed.
+        private bool ControlsMustWork() => _session == null ? OutputController.CaptureTarget(_config) != null :
+            !_session.IsCurrent || _session.Armed;
 
         // The check marks stay on screen after a stop, so the result can be read.
         internal void StopTest(string reason)
@@ -94,8 +98,8 @@ namespace NOMAD.MissionPlanner
                 tile.BorderBrush = item.Active ? WpfTheme.Info : item.Passed ? WpfTheme.Success : WpfTheme.Outline;
             }
             bool all = _transmitter != null && _tiles.All(tile => tile.Item.Passed && !tile.Item.Problem);
-            _testStatus.Text = all ? "✓ Every control works. Check that each one does what you expect." :
-                Tested() + (_session == null ? "" : " Aircraft mode now: " + _session.Mode + ".") +
+            _testStatus.Text = (all ? "✓ Every control works. Check that each one does what you expect." :
+                Tested() + (_session == null ? "" : " Aircraft mode now: " + _session.Mode + ".")) +
                 (_session?.Armed == true ? " The aircraft is armed, so ground station controls work normally." : "");
             _testStatus.Foreground = all ? WpfTheme.Success : WpfTheme.Text;
         }

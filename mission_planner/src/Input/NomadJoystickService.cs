@@ -74,11 +74,14 @@ namespace NOMAD.MissionPlanner
                 if (testing) { _touched.RemoveWhere(touched => !_states.TryGetValue(touched.Input, out var state) || state.Direction == 0); }
                 // Each control must return to neutral before it acts again, on both sides of a test.
                 ResetInputs(testing); _testing = testing;
-                // A centered axis keeps its payload where it is until the operator moves the axis.
+                // A centered axis keeps its payload where it is until the operator moves the axis or the device is lost.
                 if (!testing)
                 {
                     foreach (var binding in InputBinding.Parse(_config.Inputs).Where(binding => binding.Enabled && binding.Continuous))
-                    { _positions[binding.Id] = 0.5; }
+                    {
+                        _positions[binding.Id] = 0.5;
+                        if (InputBinding.Split(binding.Action, out var id, out _)) { _touched.Add((id, binding.Id)); }
+                    }
                 }
             }
             if (testing) { Test.Observe(samples); }

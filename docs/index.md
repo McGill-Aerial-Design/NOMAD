@@ -20,7 +20,7 @@ the live aircraft before using custom controls.
 | [Architecture](architecture.md) | Source ownership, Mission Planner telemetry/commands and reusable helpers |
 | [Development](development.md) | Build prerequisites, executable checks and simulator entry points |
 | [Safety and qualification](safety.md) | Interlocks, software evidence and aircraft acceptance |
-| [Control mapping](control-mapping.md) | Standard sticks, switches and flight modes, and the parameter file check |
+| [Control mapping](control-mapping.md) | Standard sticks, switches and flight modes, and the Controls page that checks, corrects and tests them |
 | [Native termination](native-termination.md) | Optional firmware, commissioning, operation and release procedure |
 | [Product scope and AEAC tasks](prd.md) | Workflows and unresolved organizer questions |
 | [CONOPS traceability](conops-requirements.md) | Versioned source requirements and required evidence |

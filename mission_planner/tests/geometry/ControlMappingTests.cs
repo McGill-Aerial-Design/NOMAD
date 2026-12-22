@@ -37,7 +37,7 @@ internal static partial class NativeFenceParametersTests
     }
 
     // Each difference as "NAME=value", or "NAME=?" when a person must choose.
-    private static string Differences(int kind, string changes = "")
+    private static string Differences(int kind, string changes = "", string field = "Expected")
     {
         var values = Standard(kind);
         foreach (string change in changes.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
@@ -49,7 +49,7 @@ internal static partial class NativeFenceParametersTests
         object aircraft = Mapping.GetMethod("Identify", Static).Invoke(null, new object[] { read });
         Check(aircraft?.ToString() == Kinds[kind], "Parameters identify a " + Kinds[kind]);
         return string.Join(" ", ((IEnumerable)Mapping.GetMethod("Compare", Static).Invoke(null, new[] { aircraft, read })).Cast<object>()
-            .Select(item => Field<string>(item, "Name") + "=" + (Field<double?>(item, "Expected")?.ToString() ?? "?")));
+            .Select(item => Field<string>(item, "Name") + "=" + (field == "Why" ? Field<string>(item, "Why") : Field<double?>(item, "Expected")?.ToString() ?? "?")));
     }
 
     private static void TestControlMapping(string directory, string guide)
@@ -76,6 +76,9 @@ internal static partial class NativeFenceParametersTests
             ("Q_RTL_MODE=0", "Q_RTL_MODE=1"), ("Q_RTL_MODE=3", "Q_RTL_MODE=1"), ("RTL_AUTOLAND=2", "RTL_AUTOLAND=0"),
             ("Q_GUIDED_MODE=0", "Q_GUIDED_MODE=1"), ("Q_OPTIONS=32", ""), ("Q_OPTIONS=36", "Q_OPTIONS=32"),
         }) { Check(Differences(1, changes) == expected, changes + " gave: " + Differences(1, changes)); }
+        foreach (var (changes, removed) in new[] { ("RC5_OPTION=31", true), ("RC8_OPTION=213 RC10_OPTION=28", true),
+            ("RC5_OPTION=31 RC13_OPTION=31", false), ("RC6_OPTION=213 RC10_OPTION=0", false), ("RC5_OPTION=0", false) })
+        { Check(Differences(0, changes, "Why").Contains("This removes the present function") == removed, "A lost function is not announced: " + changes + " gave: " + Differences(0, changes) + ": " + Differences(0, changes, "Why")); }
         for (int button = 1; button <= 6; button++)
         {
             Check(Mode(button, 0).Number != 3 && Mode(button, 1).Number != 10 && Mode(button, 2).Number != 10, "No button starts a mission");
@@ -217,6 +220,21 @@ internal static partial class NativeFenceParametersTests
                 Check(peer.Values["FLTMODE1"] == 17 && peer.Values["Q_RTL_MODE"] == 0 && peer.Values["RC5_OPTION"] == 0 && peer.Values["RC7_OPTION"] == 153,
                     "Undo restores every original value after an undo that stopped: " + question);
             }
+            // The second write reaches the aircraft, but its answers are lost: Undo asks the aircraft and restores both.
+            peer.Heartbeat(false); peer.Pump(40); Update(); int count = 0;
+            peer.OnWrite = name => { if (++count == 2) { peer.LoseAnswers = true; } };
+            Finish((Task)Call(view, "FixAsync")); peer.OnWrite = null;
+            Check(Text("_result").Contains("after 1 of 4") && Text("_result").Contains("can also have changed"), "A lost answer is reported: " + Text("_result"));
+            peer.Heartbeat(false); peer.Pump(40); Update(); Finish((Task)Call(view, "UndoAsync"));
+            Check(Text("_result").StartsWith("The aircraft did not answer"), "Undo does not guess: " + Text("_result"));
+            peer.LoseAnswers = false; peer.Heartbeat(false); peer.Pump(40); Update(); Finish((Task)Call(view, "UndoAsync"));
+            Check(peer.Values["FLTMODE1"] == 17 && peer.Values["Q_RTL_MODE"] == 0 && peer.Values["RC5_OPTION"] == 0 && Text("_result").StartsWith("Restored"),
+                "Undo restores a setting that was never confirmed: " + Text("_result"));
+            // The aircraft arms while a correction waits for the link.
+            peer.Heartbeat(false); peer.Pump(40); Update(); writes = peer.Writes; peer.Connection.giveComport = true;
+            var arming = (Task)Call(view, "FixAsync"); Thread.Sleep(100); peer.Heartbeat(true); peer.Connection.giveComport = false; Finish(arming);
+            Check(peer.Writes == writes && Text("_result").Contains("after 0 of 4") && !Text("_result").Contains("can also"),
+                "An aircraft that arms during the wait is not changed: " + Text("_result"));
             peer.Heartbeat(false); peer.Pump(40); Update();
 
             peer.Channels(1500, 1500, 1100, 1500, 1000, 1500, 1000, 1158); peer.Pump(60); Update();
@@ -227,6 +245,12 @@ internal static partial class NativeFenceParametersTests
             { peer.Channels(roll, 1500, 1100, 1500, 1000, 1500, 2000, 1293); peer.Pump(60); Call(view, "ObserveTest"); }
             Check(Text("_testStatus").StartsWith("3 of 13") && Text("_testStatus").Contains("Aircraft mode"), "Moved controls pass: " + Text("_testStatus"));
             Save("controls-test");
+            bool Suppressed() => (bool)Call(service.GetValue(null), "Suppresses", peer.Config);
+            Check(Suppressed(), "The ground controls only light up during the test");
+            peer.Heartbeat(true); peer.Pump(40);
+            Check(!Suppressed(), "The ground controls must work as soon as the aircraft arms"); Call(view, "ObserveTest");
+            Check(Text("_testStatus").Contains("The aircraft is armed"), "The page says that the controls work: " + Text("_testStatus"));
+            peer.Heartbeat(false); peer.Pump(40); Check(Suppressed(), "The test takes the controls again after the aircraft disarms");
             view.Visible = false; Application.DoEvents();
             Check(service.GetValue(null) == null && Text("_testStatus").Contains("left this page"), "Leaving the page gives the controls back");
             view.Visible = true; Call(view, "StartTest"); Check(service.GetValue(null) != null, "The test starts again");
@@ -246,7 +270,8 @@ internal static partial class NativeFenceParametersTests
             Check(service.GetValue(null) == null, "A lost aircraft stops the test");
             Call(view, "StartTest"); Check(service.GetValue(null) != null, "Ground station controls can be tested without an aircraft");
             Call(view, "ObserveTest"); Check(!Text("_testStatus").Contains("Every control works"), "A test without an aircraft is not complete");
-            peer.Connection.ReadOnly = false; Update();
+            Check(Suppressed(), "The ground controls only light up without an aircraft"); peer.Connection.ReadOnly = false;
+            Check(!Suppressed(), "The ground controls must work before the page sees the new aircraft"); Update();
             Check(service.GetValue(null) == null && Text("_testStatus").Contains("An aircraft connected"),
                 "A new aircraft ends the test, so its controls work when it arms");
         }

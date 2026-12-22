@@ -29,6 +29,9 @@ namespace NOMAD.MissionPlanner
             (float)typeof(global::MissionPlanner.CurrentState).GetProperty("ch" + number + "in").GetValue(State.cs);
         internal string Mode => State.cs.mode;
 
+        // Mission Planner keeps the old value when the answer to a write is lost. A read from the aircraft corrects it.
+        internal Task RefreshAsync(string name) => ReadParameterAsync(name);
+
         // Mission Planner's own name for a value, such as a flight mode or a switch function.
         internal string Describe(string name, double? value)
         {
@@ -57,6 +60,7 @@ namespace NOMAD.MissionPlanner
             }
             catch (Exception error)
             {
+                if (error is OutputController.ParameterNotSentException) { sent.RemoveAt(sent.Count - 1); }
                 lock (_gate) { _requiresRead = true; }
                 Log.Warn("Control mapping write stopped at " + pending + ": " + error.Message);
                 return $"Stopped at {pending} after {verified} of {changes.Count} changes. {error.Message}" +

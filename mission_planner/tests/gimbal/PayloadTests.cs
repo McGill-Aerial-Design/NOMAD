@@ -722,7 +722,7 @@ internal static class PayloadTests
             Check(fixture.Connection.Commands.Count > 0, "The test blocked a control on an armed aircraft");
             armed = false; Tick(false); Tick(false); service.ObserveTest(Pressed(false)); armed = true; Tick(false); Tick(true); armed = false;
             fixture.Connection.Commands.Clear(); Tick(true); Wait(PayloadController.Current.WaitForPendingAsync());
-            Check(fixture.Connection.Commands.All(command => command.Second == 1000), "A held control did not go to Safe when the test took it");
+            Check(fixture.Connection.Commands.Count > 0 && fixture.Connection.Commands.All(command => command.Second == 1000), "A held control did not go to Safe when the test took it");
             fixture.Connection.Commands.Clear();
             NomadJoystickService.Test = new GroundInputTest(new NOMADConfig(), () => false, action => action);
             Tick(false); Tick(true);
@@ -745,6 +745,10 @@ internal static class PayloadTests
             Check(test.Items.Single().Passed, "Both ends of an axis did not pass");
             NomadJoystickService.Test = null; Move(0); Move(0);
             Check(fixture.Connection.Commands.Count == 0, "A centered axis moved its payload when the test stopped");
+            Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState>()); Wait(PayloadController.Current.WaitForPendingAsync());
+            Check(fixture.Connection.Commands.Count == 1 && fixture.Connection.Commands[0].Second == 1000,
+                "A device that was lost after the test did not send Safe");
+            fixture.Connection.Commands.Clear(); Move(0); fixture.Connection.Commands.Clear();
             Move(1); Check(fixture.Connection.Commands.Count == 1, "The axis did not work after the test");
         }
         finally { NomadJoystickService.Test = null; }

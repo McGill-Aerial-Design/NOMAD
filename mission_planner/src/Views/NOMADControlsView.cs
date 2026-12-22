@@ -22,6 +22,8 @@ namespace NOMAD.MissionPlanner
         // The values from before the corrections. They outlive the page, because Mission Planner closes it when the operator leaves.
         private static readonly Dictionary<string, float> Originals = new Dictionary<string, float>();
         private static long _originalsGeneration;
+        // A setting that was sent, but the aircraft did not confirm it.
+        private static string _unconfirmed;
         private readonly TextBlock _status, _hint, _result;
         private readonly Button _fix, _undoButton;
         private readonly Grid _rows;
@@ -122,7 +124,7 @@ namespace NOMAD.MissionPlanner
         private void ShowActions()
         {
             _fix.Visibility = _differences.Any(item => item.CanFix) ? Visibility.Visible : Visibility.Collapsed;
-            _undoButton.Visibility = UndoChanges().Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            _undoButton.Visibility = UndoChanges().Count > 0 || (_unconfirmed != null && _session?.Generation == _originalsGeneration) ? Visibility.Visible : Visibility.Collapsed;
             _fix.IsEnabled = _undoButton.IsEnabled = !_busy && _session?.CanApply == true;
         }
 
@@ -143,12 +145,28 @@ namespace NOMAD.MissionPlanner
                 .OrderBy(item => item.Value == 0 ? 1 : 0)
                 .Select(item => new ParameterChange { Name = item.Key, Before = (float)_session.Read(item.Key), After = item.Value }).ToList();
 
-        internal Task UndoAsync()
+        internal async Task UndoAsync()
         {
+            if (!await ConfirmLastWriteAsync()) { return; }
             var changes = UndoChanges();
-            return WriteAsync(changes, "Remove the propellers first.\n\nNOMAD writes the previous settings to " + _session?.TargetDescription +
+            await WriteAsync(changes, "Remove the propellers first.\n\nNOMAD writes the previous settings to " + _session?.TargetDescription +
                 ":\n\n" + string.Join("\n", changes.Select(change => "• " + change.Name + ": " + _session.Describe(change.Name, change.Before) + " → " +
                 _session.Describe(change.Name, change.After))), "Restored and verified {0}. Restart the aircraft.");
+        }
+
+        // Reads a setting that was sent without an answer, so Undo knows if the aircraft has it.
+        private async Task<bool> ConfirmLastWriteAsync()
+        {
+            if (_unconfirmed == null) { return true; }
+            if (!Active || _busy || _session?.CanApply != true) { return false; }
+            _busy = true; ShowActions();
+            try { await _session.RefreshAsync(_unconfirmed); _unconfirmed = null; return Active; }
+            catch (Exception error)
+            {
+                if (Active) { _result.Text = "The aircraft did not answer. Try again. " + error.Message; _result.Foreground = WpfTheme.Error; }
+                return false;
+            }
+            finally { _busy = false; if (Active) { UpdateData(); } }
         }
 
         private async Task WriteAsync(List<ParameterChange> changes, string question, string success)
@@ -162,17 +180,20 @@ namespace NOMAD.MissionPlanner
                 if (!Confirm(question) || !Active) { return; }
                 _result.Text = "Writing " + changes.Count + " settings…"; _result.Foreground = WpfTheme.Text;
                 string problem = await session.WriteAsync(changes, () => Active, sent);
-                if (_originalsGeneration != session.Generation) { Originals.Clear(); _originalsGeneration = session.Generation; }
+                if (_originalsGeneration != session.Generation) { Originals.Clear(); _unconfirmed = null; _originalsGeneration = session.Generation; }
                 foreach (var change in sent.Where(change => !Originals.ContainsKey(change.Name))) { Originals.Add(change.Name, change.Before); }
-                if (!Active)
+                if (problem != null) { _unconfirmed = sent.LastOrDefault()?.Name ?? _unconfirmed; }
+                string result = problem ?? string.Format(success, sent.Count == 1 ? "1 setting" : sent.Count + " settings");
+                // The operator can be on a different page now.
+                if (!Active || FindForm() == null || !Visible)
                 {
-                    if (problem != null)
-                    { NotificationService.Shared?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System, "Controls", problem); }
-                    return;
+                    NotificationService.Shared?.AddNotification(problem == null ? NotificationSeverity.Info : NotificationSeverity.Warning,
+                        NotificationCategory.System, "Controls", result);
                 }
-                _result.Text = problem ?? string.Format(success, sent.Count == 1 ? "1 setting" : sent.Count + " settings");
+                if (!Active) { return; }
+                _result.Text = result;
                 _result.Foreground = problem == null ? WpfTheme.Success : WpfTheme.Error;
-                // A stopped write needs a new session, which compares the aircraft again.
+                // A new session starts with a new comparison.
                 if (problem != null) { CloseSession(); }
             }
             finally { _busy = false; if (Active) { UpdateData(); } }
