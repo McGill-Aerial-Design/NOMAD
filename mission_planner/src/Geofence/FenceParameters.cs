@@ -122,7 +122,7 @@ namespace NOMAD.MissionPlanner
             catch (Exception error)
             {
                 lock (_gate) { _requiresRead = true; }
-                return $"Stopped at {pending}; {verified} setting(s) verified. " + error.Message +
+                return $"Stopped at {pending}; {verified} setting(s) verified. " + error.Message.TrimEnd('.') + "." +
                     (writing && !(error is OutputController.ParameterNotSentException) ? $" {pending} may have changed." : "") +
                     " Read again before retrying. No rollback was attempted.";
             }

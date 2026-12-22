@@ -91,7 +91,7 @@ internal static partial class NativeFenceParametersTests
                 Check(peer.Writes == writes && invalid.Contains("Invalid"), "Nonfinite settings rejected without writes");
                 peer.Heartbeat(true); peer.Pump(40);
                 string armed = peer.Apply(new Dictionary<string, float> { ["FENCE_MARGIN"] = 4 });
-                Check(peer.Writes == writes && armed.Contains("0 setting(s) verified"), "Armed aircraft refuses writes");
+                Check(peer.Writes == writes && armed.Contains("0 setting(s) verified") && !armed.Contains("may have changed"), "Armed aircraft refuses writes");
                 controller.Dispose();
                 peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
                 peer.Finish((Task)Call(peer.Controller, "ReadAsync", (object)null));
@@ -258,7 +258,7 @@ internal static partial class NativeFenceParametersTests
             peer.LowerLimitAfterWrite = true;
             string limited = peer.Apply(new Dictionary<string, float>
                 { ["AFS_TERM_ACTION"] = 44, ["AFS_TERM_RATE"] = 2.8f, ["AFS_ENABLE"] = 1 });
-            Check(peer.Writes == 1 && limited.Contains("Stopped at AFS_TERM_RATE") && peer.Values["AFS_ENABLE"] == 0 &&
+            Check(peer.Writes == 1 && limited.Contains("Stopped at AFS_TERM_RATE") && !limited.Contains("may have changed") && peer.Values["AFS_ENABLE"] == 0 &&
                 peer.Values["AFS_TERM_RATE"] == 2.2f, "Descent capability reduced during sequence blocks rate/enabling writes");
         }
     }

@@ -152,6 +152,21 @@ internal static partial class TeamTests
         Check(item.Closed >= Noon.AddSeconds(706) && item.Record.End < Noon.AddSeconds(70),
             "A stopped session forgot how long the radio link was lost: closed " + item.Closed + ", end " + item.Record.End);
         Directory.Delete(item.Folder, true);
+
+        // The link comes back, and Mission Planner stops 12 seconds later. The second time, the aircraft is on the ground.
+        foreach (bool armed in new[] { true, false })
+        {
+            recorder = new FlightRecorder(); Fly(recorder, 0, 45);
+            for (int second = 46; second <= 706; second++)
+            { var lost = Sample(second); lost.Armed = null; recorder.Update(lost, Aircraft()); }
+            for (int second = 707; second <= (armed ? 719 : 712); second++) { recorder.Update(Sample(second, armed), Aircraft()); }
+            Field<FileStream>(recorder, "_inUse").Dispose();
+            FlightRecorder.CloseUnfinished();
+            item = FlightLog.List().Single();
+            Check(item.Record.End >= Noon.AddSeconds(armed ? 719 : 707),
+                "The record lost the time after the link came back, armed " + armed + ": end " + item.Record.End);
+            Directory.Delete(item.Folder, true);
+        }
     }
 
     private static string LogFile(string name)

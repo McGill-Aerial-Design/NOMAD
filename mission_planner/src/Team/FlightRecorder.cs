@@ -145,11 +145,12 @@ namespace NOMAD.MissionPlanner
             // The clock of a laptop can go back when it gets internet time.
             double step = Math.Max(0, (sample.Now - _lastSample).TotalSeconds);
             _lastSample = sample.Now;
+            if (step > MaxStepSeconds) { _lastSave = default; } // The link is back: save the new end now.
             if (sample.Now < record.Start) { record.Start = sample.Now; }
             if (sample.Armed == false)
             {
                 _disarmedSeconds = _disarmedSeconds == null ? 0 : _disarmedSeconds + step;
-                if (_disarmedSeconds == 0) { AddEnd(sample); }
+                if (_disarmedSeconds == 0) { AddEnd(sample); SaveSometimes(); }
                 if (_disarmedSeconds >= RearmSeconds) { Finish(Disarmed); }
                 return;
             }
