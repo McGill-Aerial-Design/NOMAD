@@ -26,6 +26,7 @@ namespace NOMAD.MissionPlanner
         private static bool _startRequested;
         private static Task _shutdownCompletion = Task.CompletedTask;
         private static volatile Worker _current;
+        private static FileStream _folderHold;
         private static int _failures, _shutdown;
         private static long _nextEpoch;
         internal static bool FixtureMode;
@@ -104,7 +105,14 @@ namespace NOMAD.MissionPlanner
 
         private static Worker StartWorker()
         {
-            string bundle = ExtractBundle();
+            string bundle;
+            try { bundle = ExtractBundle(); }
+            catch (Exception error) when (MediaWorkerFolders.IsFileError(error))
+            {
+                // Another Mission Planner can remove this folder just before the hold. Then extract the files again.
+                Thread.Sleep(200);
+                bundle = ExtractBundle();
+            }
             string secret;
             using (var random = RandomNumberGenerator.Create())
             { var bytes = new byte[24]; random.GetBytes(bytes); secret = BitConverter.ToString(bytes).Replace("-", ""); }
@@ -133,6 +141,8 @@ namespace NOMAD.MissionPlanner
                 worker.Control = new MediaChannel(worker, true, CancellationToken.None);
                 // Native calls must not occupy the pool needed to keep their worker alive.
                 Task.Factory.StartNew(worker.Supervise, CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                Task.Factory.StartNew(() => MediaWorkerFolders.RemoveOldVersions(bundle), CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 return worker;
             }
@@ -186,7 +196,7 @@ namespace NOMAD.MissionPlanner
                         if (!exited) { throw new InvalidOperationException("Owned media worker did not exit."); }
                         _current = null;
                     }
-                    finally { MediaPixels.ReleasePool(); Launch.Release(); }
+                    finally { MediaPixels.ReleasePool(); _folderHold?.Dispose(); Launch.Release(); }
                 });
             }
         }
@@ -329,16 +339,16 @@ namespace NOMAD.MissionPlanner
             var files = JsonConvert.DeserializeObject<Dictionary<string, string>>(text);
             if (files == null || files.Count != 7 || !files.ContainsKey("NOMADMediaWorker.exe"))
             { throw new IOException("Media bundle is invalid."); }
-            var allowed = new[] { "NOMADMediaWorker.exe", "NOMADMediaWorker.exe.config", "Newtonsoft.Json.dll",
-                "System.Memory.dll", "System.Buffers.dll", "System.Numerics.Vectors.dll", "System.Runtime.CompilerServices.Unsafe.dll" };
-            if (files.Keys.Any(name => !allowed.Contains(name)) || files.Values.Any(hash => hash == null ||
-                hash.Length != 64 || hash.Any(c => !Uri.IsHexDigit(c)))) { throw new IOException("Media bundle is invalid."); }
+            if (files.Keys.Any(name => !MediaWorkerFolders.BundleFiles.Contains(name)) || files.Values.Any(hash =>
+                hash == null || hash.Length != 64 || hash.Any(c => !Uri.IsHexDigit(c))))
+            { throw new IOException("Media bundle is invalid."); }
             string root = FixtureDirectory ?? Path.GetDirectoryName(NOMADStorage.PluginsDirectory);
             string identity;
             using (var sha = SHA256.Create())
             { identity = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(text))).Replace("-", ""); }
             string directory = Path.Combine(root, "media", identity);
             GuardPath(directory); Directory.CreateDirectory(directory); GuardPath(directory);
+            _folderHold?.Dispose(); _folderHold = MediaWorkerFolders.Hold(directory);
             foreach (var entry in files)
             {
                 if (Path.GetFileName(entry.Key) != entry.Key || entry.Value.Length != 64 ||

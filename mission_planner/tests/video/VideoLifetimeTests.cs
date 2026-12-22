@@ -55,6 +55,9 @@ internal static partial class VideoLifetimeTests
             Run("native worker outlives a 3 s parent suspension", MediaWorkerSuspendedParent);
             Run("native worker shutdown retires process handles without a subsequent open", MediaWorkerShutdownHandles);
             Run("fixture directory delete fails on a live worker and waits for a held file", FixtureDirectoryCleanup);
+            Run("old media worker folders go; current, used, foreign and linked folders stay", OldWorkerFolders);
+            Run("old media worker folder removal beside a second Mission Planner", OldWorkerFoldersRace);
+            Run("media worker start removes old folders and holds its own", OldWorkerFoldersAtStart);
             Run("native worker start that fails after launch stops the launched child", MediaWorkerFailedStart);
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);

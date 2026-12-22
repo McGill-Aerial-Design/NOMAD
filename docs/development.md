@@ -44,6 +44,10 @@ The installed plugin extracts verified assets and performs no downloads. `Vision
 first needs it, and checks the unpacked bytes against the pinned SHA-256. The file gets its final name only after this
 check. If an extraction stops, the next start extracts the file again. A later start removes the part that stayed,
 when the part is older than 10 minutes.
+Each plugin version extracts the worker to its own folder in `media`, in the Mission Planner data folder. The folder
+name is the hash of the bundle. After the worker starts, `MediaWorkerFolders` removes the folders of other versions.
+It keeps a folder that a process uses, a folder with other files or another name, and each link. From the
+first video start until it closes, Mission Planner holds the folder of its version.
 `VisionRuntime` retains native C-runtime isolation inside the child (GStreamer can
 also load a conflicting C runtime);
 it requires an installed System32 Visual C++ runtime 14.44 or later.
