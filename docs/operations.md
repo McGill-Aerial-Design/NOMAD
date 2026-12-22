@@ -188,7 +188,8 @@ anything.
 - Keep Mission Planner open until **Flights…** shows "Sent". If you close it before that, NOMAD sends the flight after the
   next start.
 - If an aircraft is armed when the connection or Mission Planner closes, NOMAD waits 10 minutes, because you can need the
-  internet to connect again. Click **Send now** to send earlier.
+  internet to connect again. The wait is for all Mission Planner windows, and it continues after a restart. Click
+  **Send now** to send earlier.
 - If NOMAD cannot write a record, a notification gives the reason.
 - NOMAD keeps each flight on this computer after it sends it. To make space, click **Open folder** and delete old flights.
 - Without internet, the flight stays on this computer. NOMAD tries again each 10 minutes.

@@ -33,6 +33,7 @@ namespace NOMAD.MissionPlanner
                 using (var form = new TeamAircraftForm(Profiles, _team, new TeamRepository(_team.ConfigurationRepository, true),
                     TeamParameters.Read(connection), "system " + connection?.MAV?.sysid))
                 {
+                    form.BeforeSave = RefuseWhileArmed;
                     var result = form.ShowDialog(this);
                     StoreSentVersions(form.SavedToTeam);
                     if (result != DialogResult.OK) { return; }

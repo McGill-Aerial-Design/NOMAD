@@ -59,22 +59,17 @@ namespace NOMAD.MissionPlanner
             if (changed) { Changed?.Invoke(); }
         }
 
-        // The flights of earlier runs. Not on the UI thread, because there can be many.
-        private void Start(DateTimeOffset now)
-        {
-            FlightRecorder.CloseUnfinished();
-            FlightLog.DeleteDiscarded();
-            // Mission Planner closed in flight: the aircraft can still fly, as after a disconnect.
-            var newest = FlightLog.List().FirstOrDefault()?.Record;
-            _armed = (newest?.EndReason == FlightRecorder.NomadClosed || newest?.EndReason == FlightRecorder.HostClosed) &&
-                now - newest.End < RetryPeriod;
-        }
-
         private void Record(FlightSample sample, NOMADConfig config)
         {
             try
             {
-                if (!_started) { Start(sample.Now); _started = true; }
+                if (!_started)
+                {
+                    // The flights of earlier runs. Not on the UI thread, because there can be many.
+                    FlightRecorder.CloseUnfinished();
+                    FlightLog.DeleteDiscarded();
+                    _started = true;
+                }
                 bool recording = _recorder.Recording;
                 _recorder.Update(sample, config);
                 if (recording && !_recorder.Recording) { FlightLog.DeleteDiscarded(); }
@@ -83,12 +78,13 @@ namespace NOMAD.MissionPlanner
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
             {
                 // The next sample tries again.
+                string cause = error.GetBaseException().Message;
                 if (Problem == "")
                 {
                     NotificationService.Shared?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System, "Flights",
-                        "NOMAD cannot write the flight record: " + error.Message);
+                        "NOMAD cannot write the flight record: " + cause);
                 }
-                Problem = error.Message;
+                Problem = cause;
             }
         }
 
@@ -124,10 +120,11 @@ namespace NOMAD.MissionPlanner
             _sendingStop?.Dispose();
             _sendingStop = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
             var token = _sendingStop.Token;
-            Sending = Task.Run(() => SendAsync(canSignIn, token));
+            Sending = Task.Run(() => SendAsync(now, canSignIn, token));
         }
 
-        private async Task SendAsync(bool canSignIn, CancellationToken token)
+        // clicked: the operator decided to use the internet now.
+        private async Task SendAsync(DateTimeOffset now, bool clicked, CancellationToken token)
         {
             FlightItem item = null;
             try
@@ -136,9 +133,18 @@ namespace NOMAD.MissionPlanner
                 {
                     FlightRecorder.CloseUnfinished(); // Another window can have stopped.
                     if (FlightLog.IsRecording()) { return; }
-                    var repository = _repository(canSignIn);
+                    var flights = FlightLog.List();
+                    // The records are for all windows, also after a restart. The aircraft of such a flight can still fly.
+                    var open = flights.FirstOrDefault(flight => flight.Record.EndReason != FlightRecorder.Disarmed &&
+                        (now - flight.Record.End).Duration() < RetryPeriod);
+                    if (open != null && !clicked)
+                    {
+                        lock (_gate) { _nextSend = open.Record.End + RetryPeriod; }
+                        return;
+                    }
+                    var repository = _repository(clicked);
                     // The oldest flight first. The flight that failed last goes last, so that it does not block the others.
-                    foreach (var next in FlightLog.List().Where(flight => flight.State == FlightState.Waiting).Reverse().OrderBy(flight => flight.LastFailure))
+                    foreach (var next in flights.Where(flight => flight.State == FlightState.Waiting).Reverse().OrderBy(flight => flight.LastFailure))
                     {
                         item = next;
                         // A problem with the files of one flight must not stop the other flights.
@@ -203,7 +209,7 @@ namespace NOMAD.MissionPlanner
                 if (_closed) { return; }
                 _closed = true;
                 _closing.Cancel();
-                try { _recorder.Finish(FlightRecorder.NomadClosed); }
+                try { _recorder.Finish("NOMAD closed"); }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                 { Log.Error("The last flight record was not closed: " + error.Message); }
                 finally { _recorder.Dispose(); }
