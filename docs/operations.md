@@ -135,12 +135,6 @@ and missions. Disconnect Mission Planner before applying a different aircraft pr
 or changed physical routes. Saving unrelated settings does not restart those routes.
 Reconnect explicitly and verify the live aircraft before using custom controls.
 
-## Controls check and preflight test
-
-The **Controls** page compares the connected aircraft with the [team control mapping](control-mapping.md) and corrects a
-disarmed aircraft after a confirmation. The preflight test on the same page shows each transmitter and ground station
-control with its function while you move it. Ground station controls do nothing during the test.
-
 ### Team repositories (optional)
 
 A team can keep its aircraft profiles in one private GitHub repository, and its flight logs in a second one. Each
@@ -212,6 +206,12 @@ Each flight has a folder `flights/<year>/<date>/<time>-<aircraft>-<id>`:
 NOMAD removes messages that can hold a signing key, a passkey, a Wi-Fi password or a camera address from the telemetry
 log. The logs contain the position of the aircraft. GitHub refuses large files, so NOMAD does not send a log above 95 MB after compression.
 Start a new repository each season, because Git keeps each log permanently.
+
+## Controls check and preflight test
+
+The **Controls** page compares the connected aircraft with the [team control mapping](control-mapping.md) and corrects a
+disarmed aircraft after a confirmation. The preflight test on the same page shows each transmitter and ground station
+control with its function while you move it. Ground station controls do nothing during the test.
 
 ## Native fence setup
 

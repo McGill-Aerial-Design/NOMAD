@@ -53,8 +53,8 @@ internal static class UiStates
     {
         try
         {
-            Dashboard(); Fence(); Video(); Links(); Simulation(repository);
-            Settings(); Editors(); Gimbal(); Actuators(); Termination(); Toasts(); Map();
+            Dashboard(); Fence(); ControlMappingPage(); Video(); Links(); Simulation(repository);
+            Settings(); Editors(); Gimbal(); Actuators(); Termination(); Team(); Toasts(); Map();
         }
         finally { PayloadController.Shutdown(); OutputController.Shutdown(); }
     }
@@ -305,6 +305,63 @@ internal static class UiStates
             new[] { "Max altitude", "Circle centered on Home", "Inclusion/exclusion polygons" });
         Add("AFS_TERM_ACTION", "Terminate action", 44, "", 0);
         Add("AFS_TERM_RATE", "Terminate rate", 2, "Hz", 50);
+    }
+
+    // The parameters that Mission Planner loaded give the comparison. The preflight test reads the channel values.
+    private static void ControlMappingPage()
+    {
+        void Shot(string state, NOMADConfig config, Dictionary<string, double> changes, bool test = false)
+        {
+            NOMADControlsView view = null;
+            RenderPluginUi.Page("controls", state, () =>
+            {
+                var mav = Aircraft(config, changes != null);
+                if (changes != null) { LoadMapping(mav, changes); }
+                view = new NOMADControlsView(config, CancellationToken.None);
+                var session = Get(view, "_session");
+                if (session != null)
+                {
+                    // A disarmed heartbeat that stays fresh while the images are taken.
+                    typeof(DisarmedAircraftSession).GetField("_heartbeat", Hidden)
+                        .SetValue(session, Stopwatch.GetTimestamp() + 120 * Stopwatch.Frequency);
+                    typeof(DisarmedAircraftSession).GetField("_armed", Hidden).SetValue(session, false);
+                    view.UpdateData();
+                }
+                return Screen(config, null, "Controls", "_controlsView", view);
+            }, control =>
+            {
+                if (!test) { return; }
+                view.StartTest(); test = false;
+                foreach (int pulse in new[] { 1000, 2000, 1500 })
+                {
+                    for (int channel = 1; channel <= 8; channel++)
+                    { typeof(CurrentState).GetProperty("ch" + channel + "in").SetValue(MainV2.comPort.MAV.cs, pulse); }
+                    Call(view, "ObserveTest");
+                }
+            });
+        }
+        var saved = Config();
+        Shot("disconnected", saved, null);
+        Shot("healthy", saved, new Dictionary<string, double>());
+        Shot("different", saved, new Dictionary<string, double> { ["FLTMODE1"] = 17, ["Q_RTL_MODE"] = 0, ["RC5_OPTION"] = 0,
+            ["RC7_OPTION"] = 153, ["RC10_OPTION"] = 28 });
+        Shot("test", saved, new Dictionary<string, double>(), true);
+        Shot("long", Config(true), new Dictionary<string, double> { ["FLTMODE1"] = 17 }, true);
+    }
+
+    private static void LoadMapping(MAVState mav, Dictionary<string, double> changes)
+    {
+        var values = new Dictionary<string, double> { ["Q_ENABLE"] = 1, ["FLTMODE_CH"] = ControlMapping.ModeChannel };
+        for (int index = 0; index < ControlMapping.Sticks.Length; index++)
+        { values[ControlMapping.Sticks[index].Parameter] = index + 1; values["RC" + (index + 1) + "_REVERSED"] = 0; }
+        for (int index = 0; index < ControlMapping.Buttons.Length; index++)
+        { values["FLTMODE" + (index + 1)] = ControlMapping.Buttons[index].For(MappedAircraft.QuadPlane).Number; }
+        foreach (var item in ControlMapping.QuadPlane) { values[item.Parameter] = item.Value; }
+        foreach (var item in ControlMapping.Switches) { values["RC" + item.Channel + "_OPTION"] = item.Option; }
+        foreach (var item in changes) { values[item.Key] = item.Value; }
+        foreach (var item in values)
+        { mav.param.Add(new MAVLink.MAVLinkParam(item.Key, item.Value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
+        mav.param.TotalReported = values.Count;
     }
 
     private static void Video()
@@ -654,6 +711,58 @@ internal static class UiStates
         Shot("ready", () => Live(true));
         Shot("release-keys", () => Live(true), true);
         Shot("observed", () => Live(true, 44));
+    }
+
+    // The team repository is a folder that does not exist, so no window uses the network.
+    private static void Team()
+    {
+        string missing = Path.Combine(Path.GetTempPath(), "nomad-ui-render-no-repository");
+        void Aircraft(string state, NOMADConfig config, params TeamProfile[] team) => RenderPluginUi.Dialog("team-aircraft", state,
+            () => new TeamAircraftForm(new NOMADProfiles(config), new TeamSettings(),
+                new TeamRepository(missing, missing + "-copy", false, false, null), "RC5_OPTION,153\n", "system 1"), form =>
+            {
+                RenderPluginUi.Pump(20000, () => !(bool)Get(form, "_busy"));
+                RenderPluginUi.Check(!(bool)Get(form, "_busy"), "The team window did not finish its read.");
+                if (team.Length > 0) { ((TeamAircraftForm)form).ShowTeam(team.ToList()); }
+            });
+        TeamProfile Saved(NOMADConfig config, string reason)
+        {
+            var profile = TeamProfiles.Share(config);
+            profile.SavedAt = "2027-02-14 16:05"; profile.SavedBy = "Example Member"; profile.Reason = reason; profile.Version = "example";
+            return profile;
+        }
+        var mine = Config(); var theirs = Config();
+        theirs.VideoInputs[0].LatencyMs = 250; theirs.RouterPreferredLink = "lte";
+        Aircraft("error", mine);
+        Aircraft("healthy", mine, Saved(theirs, "Lower video delay after the range test"));
+        Aircraft("long", Config(true), Saved(Config(true), Long + ". " + Long));
+
+        RenderPluginUi.Dialog("team-repositories", "first-run", () => new TeamRepositoriesForm(new TeamSettings()));
+        RenderPluginUi.Dialog("team-repositories", "healthy", () => new TeamRepositoriesForm(new TeamSettings
+        { FlightLogRepository = "https://example.invalid/team/flights" }));
+
+        void Flights(string state, params FlightItem[] flights) => RenderPluginUi.Dialog("flights", state, () =>
+        {
+            foreach (var flight in flights)
+            {
+                flight.Folder = Path.Combine(FlightLog.Root, flight.Record.Start.ToString("yyyyMMdd-HHmmss") + "-" + flight.Record.Id);
+                Directory.CreateDirectory(flight.Folder); FlightLog.Save(flight);
+            }
+            return new FlightsForm(new FlightLogs("https://example.invalid/team/flights"));
+        }, form =>
+        {
+            var list = (System.Windows.Controls.DataGrid)Get(form, "_list");
+            RenderPluginUi.Pump(5000, () => list.Items.Count >= flights.Length);
+            RenderPluginUi.Check(list.Items.Count >= flights.Length, "The flight list stayed empty.");
+        });
+        FlightItem Flight(string id, int day, FlightState state, string name, string message = "") => new FlightItem
+        {
+            State = state, Message = message, Record = new FlightRecord { Id = id, AircraftName = name, ArmedSeconds = 754,
+                Start = new DateTimeOffset(2027, 2, day, 15, 30, 0, TimeSpan.Zero), End = new DateTimeOffset(2027, 2, day, 15, 43, 0, TimeSpan.Zero) },
+        };
+        Flights("first-run");
+        Flights("healthy", Flight("a1", 12, FlightState.Sent, "Survey Copter 2"), Flight("a2", 13, FlightState.Waiting, "Survey Copter 2"));
+        Flights("long", Flight("a3", 14, FlightState.Waiting, Long, "The team repository cannot be reached. Check the internet connection."));
     }
 
     private static void Toasts()
