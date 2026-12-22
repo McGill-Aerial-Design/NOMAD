@@ -4,6 +4,14 @@ description: Put the reviewed Mission Planner references and GStreamer runtime o
 runs:
   using: composite
   steps:
+    - name: Look for cmdlets in the modules of Windows first
+      shell: pwsh
+      run: |
+        # The image puts its Azure modules first in this path. A new Windows PowerShell then reads hundreds of modules
+        # before it finds its first cmdlet. That took about 20 s at the start of each of the first gates of a job.
+        $paths = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules", "$env:ProgramFiles\WindowsPowerShell\Modules"
+        "PSModulePath=$($paths -join ';')" >> $env:GITHUB_ENV
+
     - name: Read reviewed Mission Planner target
       shell: pwsh
       run: |

@@ -48,6 +48,7 @@ internal static partial class VideoLifetimeTests
                 else if (args[index] == "--list") { _list = true; }
                 else if (args[index] == "--filter" && index + 1 < args.Length) { _filter = args[++index]; }
                 else if (args[index] == "--exact" && index + 1 < args.Length) { _exact.Add(args[++index]); }
+                else if (args[index] == "--except" && index + 1 < args.Length) { _except = args[++index]; }
                 else if (args[index] == "--capture-probe" && index + 1 < args.Length) { probe = args[++index]; }
                 else if (args[index] == FirstUseArgument) { firstUse = true; }
                 else { throw new ArgumentException("Unknown video test argument: " + args[index]); }
@@ -309,9 +310,9 @@ internal static partial class VideoLifetimeTests
         { Directory.Delete(metadata, true); }
     }
 
-    private static string _filter;
+    private static string _filter, _except;
     private static readonly List<string> _exact = new List<string>();
-    private static bool _keepGoing, _list;
+    private static bool _keepGoing, _list, _excepted;
     private static int _passed, _skipped;
     private static readonly List<string> _failed = new List<string>();
 
@@ -319,9 +320,10 @@ internal static partial class VideoLifetimeTests
     // cascade from state that the first failed case left, so the first one is marked as the primary failure.
     private static void Run(string name, Action test)
     {
-        if (_list) { Console.WriteLine(name); return; }
+        if (name == _except) { _excepted = true; return; }
         if ((_filter != null && name.IndexOf(_filter, StringComparison.OrdinalIgnoreCase) < 0) ||
             (_exact.Count > 0 && !_exact.Contains(name))) { return; }
+        if (_list) { Console.WriteLine(name); return; }
         if (_failed.Count > 0 && !_keepGoing) { _skipped++; return; }
         _stalls.Begin(name);
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -346,8 +348,12 @@ internal static partial class VideoLifetimeTests
 
     private static int Summarize()
     {
+        // A case with a new name must not run in two jobs, or in none.
+        if (_except != null && !_excepted)
+        { Console.Error.WriteLine("FAIL: no video case has the name of --except: " + _except); return 1; }
         if (_list) { return 0; }
         Console.WriteLine(_stalls.Summary());
+        if (_except != null) { Console.WriteLine("Not in this run: " + _except); }
         Console.WriteLine("Video cases: passed " + _passed + ", failed " + _failed.Count + ", skipped " + _skipped +
             (_failed.Count == 0 ? "" : "; primary failure: " + _failed[0]));
         for (int index = 1; index < _failed.Count; index++) { Console.WriteLine("  also failed: " + _failed[index]); }
