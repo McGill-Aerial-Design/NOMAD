@@ -227,6 +227,11 @@ internal static partial class PluginUiTests
             for (int i = 0; i < 6; i++)
             { UiAsync.Run(null, () => Task.FromException(new IOException("Cause")), "Command " + i); }
             Check(open.Count == 4 && open.Contains(battery), "Failed clicks stacked without a limit or closed a battery warning.");
+            foreach (string alert in new[] { "GPS lost", "EKF variance", "Link lost" })
+            { service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Link, alert, "Check"); }
+            for (int i = 0; i < 3; i++)
+            { UiAsync.Run(null, () => Task.FromException(new IOException("Cause")), "Late command " + i); }
+            Check(open.Count == 5 && open.Contains(battery), "A failed click closed a flight alert, or gave more than one more toast.");
         }
         finally { NotificationToast.Detach(); }
     }

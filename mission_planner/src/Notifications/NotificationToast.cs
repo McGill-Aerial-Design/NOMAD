@@ -98,10 +98,13 @@ namespace NOMAD.MissionPlanner
             // One failed work has one toast: a new report replaces the old one.
             if (n.FailedWork != null) { _open.Find(t => t.FailedWork == n.FailedWork)?.Close(); }
 
-            // Cap how many stack up; drop the oldest failure first, so failed clicks do not hide a flight alert.
+            // Cap how many stack up; drop the oldest failure first. A failed click never closes a flight alert: when all
+            // toasts are flight alerts, it adds one toast.
             while (_open.Count >= MAX_VISIBLE)
             {
-                (_open.Find(t => t.FailedWork != null) ?? _open[0]).Close();
+                var oldest = _open.Find(t => t.FailedWork != null) ?? (n.FailedWork == null ? _open[0] : null);
+                if (oldest == null) { break; }
+                oldest.Close();
             }
 
             var toast = new ToastForm(n);
