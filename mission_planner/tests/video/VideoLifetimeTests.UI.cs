@@ -557,15 +557,23 @@ internal static partial class VideoLifetimeTests
         CheckClean(fake);
     }
 
+    // The shared receiver starts to read before its viewers change to Streaming, and a session drops a frame that comes
+    // before that. ReadEntered alone does not show that PublishFrame is accepted.
+    private static void WaitStreaming(VideoSession session) =>
+        Check(SpinWait.SpinUntil(() => session.State == VideoState.Streaming, TimeSpan.FromSeconds(10)),
+            "The session did not start to stream: " + session.State);
+
     // Frame pixels fill the image rectangle and not the letterbox; a same-size frame reuses the bitmap; Stop clears.
     private static void FramePixelsReachSurface()
     {
         var fake = new FakeVideoPipeline();
+        // A real tracker starts the media worker, and Stop then waits for that start. This case does not track.
         using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Pixels", Url = "udp://@:5600" },
-            true, CancellationToken.None, () => fake))
+            true, CancellationToken.None, () => fake, createTracker: (token, mode) => new FakeVisualTracker()))
         {
             player.StartStream(); Wait(fake.ReadEntered, "pixel video");
             var session = GetField<VideoSession>(player, "_session");
+            WaitStreaming(session);
             var size = new Size(200, 100);
             Func<Color, bool> shows = color =>
             {
@@ -605,6 +613,7 @@ internal static partial class VideoLifetimeTests
                 .Invoke(host, null);
             Check(fake.Starts == 1, "Handle recreation started a duplicate pipeline");
             var session = GetField<VideoSession>(player, "_session");
+            WaitStreaming(session);
             var frame = new Bitmap(2, 2);
             session.PublishFrame(session.Generation, frame);
             Tick(player);
