@@ -60,7 +60,10 @@ internal static partial class GroundRouterTests
             }
             var oldRouter = typeof(MAVLinkConnectionManager).GetField("_router",
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(manager);
+            manager.SelectAircraft(7);
+            CheckEq(((GroundLinkRouter)oldRouter).SelectedSystem, 7, "the router knows the selected aircraft");
             manager.UpdateConfig(new MAVLinkConnectionManager.ConnectionConfig());
+            manager.SelectAircraft(7); // Without a router, this does nothing.
             int retiredEvents = 0;
             manager.FailoverOccurred += (sender, args) => retiredEvents++;
             manager.ActiveLinkChanged += (sender, link) => retiredEvents++;

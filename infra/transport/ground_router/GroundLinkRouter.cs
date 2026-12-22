@@ -25,6 +25,8 @@ namespace NOMAD.MissionPlanner
         private double _lastTick, _lastSwitch = RouterClock.Unset;
         public string ActiveLink { get; private set; } = LinkType.None;
         public string ManualOverride { get; private set; } = LinkType.None;
+        // The system ID that is selected in Mission Planner, 0 for none. The plugin writes it from its own thread.
+        internal volatile int SelectedSystem;
         public bool IsRunning => _running;
         public RouterConfig Config => _cfg;
         public IPEndPoint LocalEndpoint => new IPEndPoint(IPAddress.Loopback, _consumers[0].Config.RouterPort);

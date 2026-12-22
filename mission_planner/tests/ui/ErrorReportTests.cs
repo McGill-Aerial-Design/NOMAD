@@ -1013,17 +1013,13 @@ internal static partial class PluginUiTests
             Send(id, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
             { type = (byte)type, autopilot = (byte)autopilot, mavlink_version = 3 }, system, component);
 
-        // In place of a wait of 8 s without a heartbeat.
-        internal void AgeHeartbeats(string id)
+        // In place of a wait of 3.5 s without the aircraft.
+        internal void LoseAircraft(string id)
         {
-            var link = Link(id);
             lock (Gate)
             {
-                foreach (string name in new[] { "LastHeartbeat", "LastAircraftHeartbeat" })
-                {
-                    var time = link.GetType().GetField(name, Hidden);
-                    time?.SetValue(link, (double)time.GetValue(link) - 9);
-                }
+                var times = (Dictionary<int, double>)HiddenField(Link(id), "Aircraft");
+                foreach (int system in times.Keys.ToList()) { times[system] -= 4; }
             }
         }
 
@@ -1059,7 +1055,7 @@ internal static partial class PluginUiTests
         Pump(() => { router.Heartbeat("radio", "lte"); return false; }, 1000);
         Pump(() => { Status(); router.Heartbeat("lte"); return false; }, 300); // The last heartbeat of the radio arrives.
         Check(router.Router.ActiveLink == "radio", "The fixture does not use the radio: " + router.Router.ActiveLink);
-        router.AgeHeartbeats("radio");
+        router.LoseAircraft("radio");
         Pump(() =>
         {
             Status(); router.Heartbeat("lte");
@@ -1071,7 +1067,7 @@ internal static partial class PluginUiTests
         Check(service.Notifications.Count == 0, "The notice of the old router stayed after a restart.");
     }
 
-    // LTE brings only the heartbeats of a sender that is not the aircraft. The router selects LTE, but the aircraft is lost.
+    // LTE brings only the heartbeats of a sender that is not the aircraft. The router stays on the radio until LTE has the aircraft.
     private static void OtherSenders(NotificationService service, string log)
     {
         void Sender(string name, byte system, byte component, MAVLink.MAV_TYPE type)
@@ -1085,15 +1081,10 @@ internal static partial class PluginUiTests
             Pump(() => { router.Heartbeat("radio"); Other(); return false; }, 1000);
             Pump(() => { Other(); return false; }, 300); // The last heartbeat of the radio arrives.
             Check(LinkRow(service).StartsWith("Info Link connected: radio"), "The fixture does not use the radio: " + LinkRow(service));
-            router.AgeHeartbeats("radio");
+            router.LoseAircraft("radio");
             var rows = new HashSet<string>();
-            Pump(() =>
-            {
-                Other(); rows.Add(LinkRow(service));
-                return router.Router.ActiveLink == "lte";
-            }, 12000);
-            Check(router.Router.ActiveLink == "lte", "The router did not select lte.");
-            Pump(() => { Other(); rows.Add(LinkRow(service)); return false; }, 1000); // About four ticks.
+            Pump(() => { Other(); rows.Add(LinkRow(service)); return false; }, 1500); // About six ticks.
+            Check(router.Router.ActiveLink == "radio", "The router left the radio for a link with only a " + name + ".");
             Check(LinkRow(service) == "Warning Aircraft not heard on radio. No other link has the aircraft.",
                 "With only a " + name + " on lte, the row shows: " + LinkRow(service));
             Check(!rows.Any(row => row.Contains("lte has the aircraft")), "A " + name + " counts as the aircraft: " + string.Join(" | ", rows));

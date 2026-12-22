@@ -79,6 +79,12 @@ internal static partial class GroundRouterTests
         Run("parser: frame split across chunk boundary", ParserChunkBoundary);
         Run("health: classification thresholds", HealthClassification);
         Run("health: only an autopilot heartbeat is the aircraft", AircraftHeartbeats);
+        Run("aircraft: other senders do not hold a link that lost the aircraft", ForeignSendersDoNotHoldLink);
+        Run("aircraft: the selected aircraft counts", SelectedAircraftCounts);
+        Run("aircraft: manual choice and return to the preferred link", ManualChoiceAndReturn);
+        Run("aircraft: a bad radio does not change the link again and again", BadRadioDoesNotFlap);
+        Run("hello: a silent peer gets heartbeats and no commands", SilentPeerGetsHello);
+        await RunAsync("hello: a silent TCP standby link gets heartbeats", SilentTcpStandbyGetsHello);
 
         await RunAsync("router: single-link forwarding, no loss / no dup", SingleLinkNoLossNoDup);
         await RunAsync("router: mirrored traffic deduped to exactly one copy", DedupMirrored);
@@ -236,6 +242,7 @@ internal static partial class GroundRouterTests
             {
                 IsOpen = true,
                 IsConnected = true,
+                IsHeard = true,
                 LastPacketTime = now,
                 LastHeartbeatTime = now,
                 FramesReceived = 1000,
@@ -251,6 +258,7 @@ internal static partial class GroundRouterTests
 
         Check(Grade(s => s.IsOpen = false) == LinkHealth.Disconnected, "closed link → Disconnected");
         Check(Grade(s => s.IsConnected = false) == LinkHealth.Disconnected, "silent link → Disconnected");
+        Check(Grade(s => s.IsHeard = false) == LinkHealth.Critical, "link without the aircraft → Critical");
         Check(Grade(s => { }) == LinkHealth.Excellent, "fresh fast link → Excellent");
         Check(Grade(s => s.LastHeartbeatTime = now.AddSeconds(-2)) == LinkHealth.Good, "heartbeat 2s stale → Good");
         Check(Grade(s => s.LastHeartbeatTime = now.AddSeconds(-3)) == LinkHealth.Fair, "heartbeat 3s stale → Fair");

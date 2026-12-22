@@ -167,6 +167,12 @@ namespace NOMAD.MissionPlanner
         }
 
         public bool SwitchToLink(string target) => _router?.SetManualOverride(target) == true;
+        // The aircraft that Mission Planner commands. The router follows only this one if a link has more than one.
+        internal void SelectAircraft(int systemId)
+        {
+            var router = _router;
+            if (router != null) { router.SelectedSystem = systemId; }
+        }
         public string GetStatusSummary() => _router?.GetStatusSummary() ?? "Router stopped; configure physical links in this profile";
         private void OnFailover(object sender, FailoverEventArgs args)
         {

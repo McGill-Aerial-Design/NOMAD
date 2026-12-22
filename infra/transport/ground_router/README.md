@@ -28,8 +28,42 @@ physical link back at the router's own loopback consumer.
 The engine retains UDP/TCP/serial transport, MAVLink frame parsing, link health,
 active-link failover/recovery, duplicate suppression and parameter-transaction pinning.
 Commands leave on one selected link. A failed send is reported without engine-level
-frame retry; MP owns higher-level command retries. Link liveness is based on received
-traffic and does not prove command authority or physical aircraft outcomes.
+frame retry; MP owns higher-level command retries. A link that has the aircraft does not
+prove command authority or physical aircraft outcomes.
+
+### When a link has the aircraft
+
+A link **has the aircraft** if a frame of its autopilot arrived in the last 3.5 s. The choice of the link, the health and
+the notices use this one rule. The flight commands of NOMAD have the same limit for the heartbeat.
+
+- An autopilot is a sender whose heartbeat has an autopilot type or component 1, and not the type of a ground station.
+- Each frame of the autopilot counts, not only its heartbeat. Thus a radio that loses many frames keeps the aircraft.
+- `RADIO_STATUS` does not count, because the radio makes it.
+- If a link has more than one aircraft, only the aircraft that is selected in Mission Planner counts.
+
+| The active link gets | Has the aircraft | Health | The router |
+|---|---|---|---|
+| Frames of the selected autopilot | Yes | From loss, rate and heartbeat | Keeps the link |
+| Only frames of a station, companion, gimbal or radio | No, after 3.5 s | Critical | Changes at once to a link that has the aircraft |
+| Only frames of a different aircraft | No, after 3.5 s | Critical | Changes at once to a link that has the selected aircraft |
+| No frames | No, after 3 s | Disconnected | Changes at once to a link that gets data |
+| No aircraft, and no other link has it | No | Critical | Keeps the link |
+| No aircraft, but the operator selected the link | No | Critical or Disconnected | Keeps the link |
+
+The operator sees "lost the aircraft" or "Aircraft not heard" in a notice. The router goes back to the preferred link when
+that link has the aircraft and a health of Fair or better for 10 s.
+
+### What a silent link gets
+
+A silent link is open but gave no frame for 3 s. It gets only the heartbeat of the ground station, never a command.
+A peer can wait for a first packet after a battery change, and only a write shows that a TCP peer is gone.
+
+- A link that was not heard since it opened gets each heartbeat.
+- A link that was heard before gets one heartbeat each 10 s, on all silent links at the same time.
+- A UDP link without `RemoteHost` gets nothing. Its peer must speak first.
+
+ArduPilot starts its ground station failsafe after 5 s without a heartbeat (`FS_GCS_TIMEOUT`). If the aircraft hears the
+station but the station does not hear the aircraft, the failsafe still starts. Do not set `FS_GCS_TIMEOUT` to 10 s or more.
 
 The manager disposes old sockets/workers before replacing routing settings.
 Unchanged settings keep physical links running. Profile changes require an explicit

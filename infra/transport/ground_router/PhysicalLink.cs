@@ -22,8 +22,9 @@ namespace NOMAD.MissionPlanner
         internal long Seen, Lost, PreviousBytes;
         internal double HealthySince = RouterClock.Unset, LastAttempt = RouterClock.Unset;
         internal double LastPacket = RouterClock.Unset, LastHeartbeat = RouterClock.Unset;
-        // Only for IsHeard. Health and routing use LastHeartbeat.
-        internal double LastAircraftHeartbeat = RouterClock.Unset;
+        // For each aircraft (system ID): the time of the last frame of its autopilot on this link.
+        internal readonly System.Collections.Generic.Dictionary<int, double> Aircraft =
+            new System.Collections.Generic.Dictionary<int, double>();
         private UdpClient _udp;
         private TcpClient _tcp;
         private Task _connecting;
@@ -239,8 +240,9 @@ namespace NOMAD.MissionPlanner
             Stats.BytesSentOutbound += bytes.Length;
         }
 
-        internal bool CanAnnounce => Stats.IsOpen && LastPacket == RouterClock.Unset &&
-            (Config.Transport != "UDP" || _remote != null);
+        // Without a fixed remote address, the peer of a UDP link speaks first.
+        internal bool CanGreet => Stats.IsOpen && (Config.Transport != "UDP" || _remote != null);
+        internal bool CanAnnounce => CanGreet && LastPacket == RouterClock.Unset;
 
         internal bool Opening => _connecting != null || _resolving != null || _portOpening != null;
 
@@ -268,7 +270,8 @@ namespace NOMAD.MissionPlanner
             Stats.LastRemote = null; Stats.LastPacketTime = DateTime.MinValue;
             _parserPeer = null;
             Stats.LastHeartbeatTime = DateTime.MinValue; HealthySince = RouterClock.Unset;
-            LastPacket = LastHeartbeat = LastAircraftHeartbeat = RouterClock.Unset;
+            LastPacket = LastHeartbeat = RouterClock.Unset;
+            Aircraft.Clear();
         }
     }
 }
