@@ -312,11 +312,16 @@ namespace NOMAD.MissionPlanner
         {
             try
             {
-                if (File.Exists(path) && !Matches(path, expectedHash)) { File.Delete(path); }
+                if (File.Exists(path) && !Matches(path, expectedHash))
+                {
+                    // Windows does not delete a read-only file.
+                    File.SetAttributes(path, FileAttributes.Normal); File.Delete(path);
+                }
                 File.Move(temporary, path);
             }
             // A second Mission Planner can write the same file first. Its good file is as good as this one.
-            catch (IOException) when (Matches(path, expectedHash)) { return; }
+            catch (Exception error) when ((error is IOException || error is UnauthorizedAccessException) &&
+                Matches(path, expectedHash)) { return; }
         }
 
         private static bool Matches(string path, string expectedHash) =>

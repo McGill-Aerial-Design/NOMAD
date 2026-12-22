@@ -82,7 +82,9 @@ internal static class VisionExtractionTests
         foreach (var damaged in new[] { new byte[0], good.Take(good.Length / 2).ToArray(), flipped })
         {
             File.WriteAllBytes(path, damaged);
-            VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None);
+            if (damaged == flipped) { File.SetAttributes(path, FileAttributes.ReadOnly); }
+            try { VisionRuntime.Extract(directory, Model, VisionModelProfile.BuiltinHash, CancellationToken.None); }
+            finally { File.SetAttributes(path, FileAttributes.Normal); }
             Check(Hash(path) == VisionModelProfile.BuiltinHash && Directory.GetFiles(directory).Length == 1,
                 "A damaged cached file of " + damaged.Length + " bytes was not replaced");
         }

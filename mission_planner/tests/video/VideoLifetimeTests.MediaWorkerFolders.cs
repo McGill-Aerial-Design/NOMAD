@@ -236,14 +236,16 @@ internal static partial class VideoLifetimeTests
     private static string[] WorkerVisionFolders() => CurrentMediaWorker().Control.Call(
         new MediaMessage { Operation = "vision-folders" }, CancellationToken.None).Text.Split('|');
 
-    // The plugin log also goes to the console.
+    // The plugin log also goes to the console, from its own thread.
     private static string[] LogLines(Action action)
     {
         var console = Console.Out;
+        Check(Log.Flush(5000), "The earlier log lines were not written");
         using (var text = new StringWriter())
         {
             Console.SetOut(text);
-            try { action(); } finally { Console.SetOut(console); }
+            try { action(); Check(Log.Flush(5000), "The log lines of the cleanup were not written"); }
+            finally { Console.SetOut(console); }
             return text.ToString().Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries)
                 .Where(line => line.Contains("Old files in ")).ToArray();
         }
