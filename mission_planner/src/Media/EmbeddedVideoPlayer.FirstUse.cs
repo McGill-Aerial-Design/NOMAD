@@ -21,7 +21,7 @@ namespace NOMAD.MissionPlanner
         private const string FlightLoading = "NOMAD still loads its flight display. Try again in some seconds.";
         private static readonly Lazy<Task> FlightDisplay = new Lazy<Task>(LoadFlightDisplay);
 
-        // Completes also after a fault, which goes to the log: the commands then load what they need on first use.
+        // Completes also after a fault, which the operator sees: the commands then load what they need on first use.
         internal static Task FlightReady => FlightDisplay.Value;
 
         private static Task LoadFlightDisplay()
@@ -29,9 +29,9 @@ namespace NOMAD.MissionPlanner
             var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var thread = new Thread(() =>
             {
-                try { CompilePlayer(); RehearseDrawing(); }
-                catch (Exception error) { Log.Error("The flight display did not load completely: " + error); }
-                finally { Dispatcher.CurrentDispatcher.InvokeShutdown(); loaded.SetResult(true); }
+                Guard.Try("Load of the flight display", () => { CompilePlayer(); RehearseDrawing(); }, Guard.Notify);
+                Dispatcher.CurrentDispatcher.InvokeShutdown();
+                loaded.SetResult(true);
             }) { IsBackground = true, Name = "NOMAD first use" };
             thread.SetApartmentState(ApartmentState.STA); // WPF elements need it.
             thread.Start();
