@@ -77,13 +77,15 @@ internal static partial class TeamTests
             replace.IsChecked = true; Click(replace);
             Check(save.IsEnabled, "The operator could not confirm the replacement");
             var aircraft = Field<Wpf.ComboBox>(form, "_aircraft");
+            var withParameters = Field<Wpf.CheckBox>(form, "_withParameters"); withParameters.IsChecked = true;
             aircraft.SelectedItem = "Second";
-            Check(!save.IsEnabled && replace.IsChecked == false, "The confirmation for one aircraft was used for another aircraft");
+            Check(!save.IsEnabled && replace.IsChecked == false && withParameters.IsChecked == false,
+                "The confirmation or the parameters for one aircraft were used for another aircraft");
             aircraft.SelectedItem = "MegaQuad V1"; replace.IsChecked = true; Click(replace);
             Click(save);
             Until(() => save.IsEnabled && status.Text != "Saving…", "The save did not end");
             Check(status.Text.Contains("reason"), "A save without a reason was accepted: " + status.Text);
-            reason.Text = "More latency"; Field<Wpf.CheckBox>(form, "_withParameters").IsChecked = true;
+            reason.Text = "More latency"; withParameters.IsChecked = true;
             Click(save); Click(replace);
             Check(!save.IsEnabled && !Field<Wpf.Button>(form, "_load").IsEnabled, "A button worked during the save");
             Until(() => status.Text != "Saving…" && save.IsEnabled, "The save did not end");
@@ -93,6 +95,17 @@ internal static partial class TeamTests
             var team = Wait(TeamProfiles.ListAsync(other, none)).Single(item => item.AircraftName == "MegaQuad V1");
             Check(team.Reason == "More latency" && team.Parameters == "RC5_OPTION,153\n" && settings.SyncedVersion("MegaQuad V1") == team.Version,
                 "The team did not get the save");
+            Check(withParameters.IsChecked == false, "The next save would also send the parameters");
+            // Another person saves while this window is open.
+            changed = Aircraft(); changed.VideoInputs[0].LatencyMs = 400;
+            Wait(TeamProfiles.SaveAsync(other, changed, team.Version, "Their change", null, none));
+            reason.Text = "My change"; Click(save);
+            Until(() => status.Text.Contains("team version changed"), "A save replaced the work of another person: " + status.Text);
+            Check(!save.IsEnabled && replace.Visibility == System.Windows.Visibility.Visible && reason.Text == "My change" &&
+                Field<Wpf.TextBox>(form, "_differences").Text.Contains("LatencyMs: 400 → 250"), "The window did not show the new team version");
+            changed.VideoInputs[0].LatencyMs = 250;
+            Wait(TeamProfiles.SaveAsync(other, changed, Wait(TeamProfiles.ListAsync(other, none)).Single(item => item.AircraftName == "MegaQuad V1").Version, "Back", null, none));
+            settings.SetSynced("MegaQuad V1", Wait(TeamProfiles.ListAsync(other, none)).Single(item => item.AircraftName == "MegaQuad V1").Version);
             form.Close();
         }
         // The operator loads one aircraft. A damaged one is explained and cannot be loaded.

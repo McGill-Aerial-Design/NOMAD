@@ -29,10 +29,18 @@ namespace NOMAD.MissionPlanner
         internal static TeamSettings Load()
         {
             if (!File.Exists(FilePath)) { return new TeamSettings(); }
-            var settings = JsonConvert.DeserializeObject<TeamSettings>(File.ReadAllText(FilePath)) ??
-                throw new InvalidDataException("The team repository settings are empty.");
-            settings.Validate();
-            return settings;
+            try
+            {
+                var settings = JsonConvert.DeserializeObject<TeamSettings>(File.ReadAllText(FilePath)) ??
+                    throw new InvalidDataException("The file is empty.");
+                settings.Validate();
+                return settings;
+            }
+            catch (Exception error) when (error is JsonException || error is FormatException || error is InvalidDataException)
+            {
+                throw new InvalidDataException("The team settings cannot be read. Delete " + FilePath +
+                    " and enter the addresses again. " + error.Message, error);
+            }
         }
 
         internal void Save()

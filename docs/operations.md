@@ -123,7 +123,7 @@ profiles. This function is off until you enter an address. The address is for th
 
 Set up a computer once:
 
-1. Install Git for Windows. Set `user.name` and `user.email` in Git.
+1. Install Git for Windows 2.34 or newer. Set `user.name` and `user.email` in Git.
 2. Open NOMAD Settings, **Preferences**, **Team repository…**.
 3. Enter the address of the repository, for example `https://github.com/team/repository`. Do not enter a token.
 4. Click **Test**. Git opens the browser for the sign-in if necessary. Then click **Save**.
