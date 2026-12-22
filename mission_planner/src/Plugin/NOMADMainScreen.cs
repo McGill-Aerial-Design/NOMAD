@@ -150,9 +150,7 @@ namespace NOMAD.MissionPlanner
             _observedStaticConnectionManager = _staticConnectionManager;
 
             InitializeUI();
-            // It also runs while this screen is hidden: an aircraft can arm and lose its link at that time.
             _headerTimer.Tick += (sender, args) => ShowPageHeader();
-            _headerTimer.Start();
 
             // Don't start timer yet - wait for Activate()
         }
@@ -283,11 +281,13 @@ namespace NOMAD.MissionPlanner
                 _updateTimer.Tick += UpdateTimer_Tick;
             }
             _updateTimer.Start();
+            _headerTimer.Start();
         }
 
         private void StopUpdateTimer()
         {
             _updateTimer?.Stop();
+            _headerTimer.Stop();
         }
 
         private void UpdateTimer_Tick(object sender, EventArgs e)

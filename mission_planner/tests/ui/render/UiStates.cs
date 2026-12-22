@@ -365,7 +365,7 @@ internal static class UiStates
             NotificationService.Shared = new NotificationService();
             Telemetry(saved, "RTL", true, 6, 20, 24, 3000); _beating = null; ArmReader.Memory.Clear();
             var now = DateTime.UtcNow;
-            ArmReader.Memory.Hear(1, true, now.AddSeconds(-12), now); ArmReader.Memory.Hear(2, true, now.AddMinutes(-4), now);
+            ArmReader.Memory.Hear(MainV2.comPort, 1, 1, true, now.AddSeconds(-12)); ArmReader.Memory.Hear(MainV2.comPort, 2, 1, true, now.AddMinutes(-4));
             MainV2.comPort.MAVlist.Clear(); Set(MainV2.comPort, "_baseStream", null);
             var manager = ErrorRouter(saved);
             // The warning of the router for the same event.

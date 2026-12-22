@@ -30,14 +30,16 @@ namespace NOMAD.MissionPlanner
             Show(ArmState.None);
         }
 
+        // "words" replaces the normal words. It can be too long for a small window, so the tooltip has all of it.
         internal void Show(ArmState state, string words = null)
         {
+            ToolTip = string.IsNullOrEmpty(words) ? null : words;
             bool armed = state == ArmState.Armed, unknown = state == ArmState.Unknown;
             words = words ?? (armed ? "ARMED" : unknown ? "Arm state not known" : state == ArmState.Disarmed ? "DISARMED" : "No aircraft");
             // The time of an old state counts up, and that is not a new state for a screen reader.
             string WithoutTime(string text) => Regex.Replace(text, @"\d+ (s|min) ago", "");
             bool changed = WithoutTime(Words.Text) != WithoutTime(words);
-            Words.Text = words; ToolTip = unknown ? words : null;
+            Words.Text = words;
             Words.FontWeight = armed || unknown ? FontWeights.SemiBold : FontWeights.Normal;
             Words.Foreground = armed ? WpfTheme.MainText : unknown ? WpfTheme.Text : WpfTheme.SecondaryText;
             Background = armed ? WpfTheme.Text : Brushes.Transparent;
