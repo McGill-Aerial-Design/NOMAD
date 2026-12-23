@@ -601,8 +601,6 @@ internal static partial class VideoLifetimeTests
             NOMADConfig Config() => GetField<NOMADConfig>(flight.Plugin, "_config");
             int Used() => (int)GetField<NOMADConfig>(PayloadController.Current, "_config").ActuatorDefinitions[0]["pwm_max"];
             string Told() => service.Notifications.FirstOrDefault(item => item.FailedWork == "Aircraft profiles")?.Message ?? "";
-            System.Windows.DependencyObject Page(Form form) =>
-                ((System.Windows.Forms.Integration.ElementHost)form.Controls[0]).Child;
             string Warning(Form form) => LogicalTree(Page(form)).OfType<System.Windows.Controls.TextBlock>()
                 .Select(block => block.Text).FirstOrDefault(text => text.StartsWith("WARNING: ") && text.Length > 9) ?? "no warning";
             // All values of the aircraft, without the camera and the arrow keys, which belong to the window.
@@ -937,6 +935,9 @@ internal static partial class VideoLifetimeTests
             finally { before.TrySetResult(""); safe.TrySetResult(""); }
         }
     }
+
+    private static System.Windows.DependencyObject Page(Form form) =>
+        ((System.Windows.Forms.Integration.ElementHost)form.Controls[0]).Child;
 
     private static void ClickSave(Form form) => LogicalTree(Page(form)).OfType<System.Windows.Controls.Button>()
         .Single(button => button.Content as string == "Save")
