@@ -73,11 +73,16 @@ internal static partial class VideoLifetimeTests
             MediaWire.Write(pipe, new MediaMessage { Operation = "hello", Secret = "fixture-secret", Text = "resource" });
             WaitMedia(() => Text().Contains("Connection refused: a wrong first message, secret or epoch."), "the refused connection");
         }
+        string refused = null;
+        try { using (new MediaWorkerDetector("fixture:private-error", CancellationToken.None)) { } }
+        catch (InvalidOperationException error) { refused = error.Message; }
+        Check(refused == MediaWire.OperationUnavailable,
+            "The operator got a different text for an unknown error: " + refused);
         // The normal end gives no line. The failed cleanup after it shows that a late line had its time.
         using (new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
         using (new MediaWorkerDetector("fixture:fail-dispose", CancellationToken.None)) { }
         WaitMedia(() => Count("Cleanup failed: ") == 2, "the second failed cleanup in the worker log");
-        Check(!Text().Contains("private path") && !Text().Contains("fixture-secret"),
+        Check(!Text().Contains("private path") && !Text().Contains("fixture-secret") && !Text().Contains("credentials"),
             "The worker log has the message of an error or a secret");
         Check(Count("Connection ") == 2, "The worker log has a normal end as a failure: " + Text());
     }

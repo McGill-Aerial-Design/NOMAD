@@ -94,7 +94,12 @@ internal static partial class VideoLifetimeTests
         Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", depthMs > 0 ? depthMs.ToString() : null);
         try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(fault, depthMs); }
         // The cleanup below can fail too, and its error would replace this one.
-        catch (Exception error) { Console.Error.WriteLine("Before the cleanup: " + error); throw; }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("Before the cleanup: " + error + Environment.NewLine + "media-worker.log: " +
+                ReadShared(Path.Combine(directory, "plugins", "NOMAD", "media-worker.log")));
+            throw;
+        }
         finally
         {
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
