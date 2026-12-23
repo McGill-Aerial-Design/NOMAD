@@ -304,7 +304,7 @@ internal static partial class PluginUiTests
         phrases = monitor.Phrases();
         Check(Rows() == "Critical Aircraft 1 Not Heard | Info Aircraft 1 Heard Again" &&
             phrases == "Battery 1, no data. Last value was critical. Land now." &&
-            service.Notifications.Any(item => item.Message.StartsWith("Battery 1: no data after the return.")),
+            service.Notifications.Any(item => item.Message.StartsWith("LAND NOW. Battery 1: no data after the return.")),
             "The return is not told, or the loss is gone, or the critical battery waits: " + Rows() + " / " + phrases);
 
         aircraft.Armed = false;
