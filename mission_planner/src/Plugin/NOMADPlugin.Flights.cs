@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
 namespace NOMAD.MissionPlanner
@@ -35,8 +36,12 @@ namespace NOMAD.MissionPlanner
                 if (address != "") { _flights = new FlightLogs(address); }
             }, (name, error) =>
             {
-                _flightsProblem = "NOMAD does not record flights. " + error.Message;
-                NotificationService.Shared?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System, "Flights", _flightsProblem);
+                // Without the folders, which contain the name of the user. The log has the full error.
+                string cause = Regex.Replace(error.Message, @"(?:[A-Za-z]:|\\)\\(?:[^\\'""\r\n]+\\)*", "");
+                _flightsProblem = (_flights == null ? "NOMAD does not record flights. " :
+                    "NOMAD did not read the team settings. It continues to use the earlier flight log repository. ") + cause;
+                NotificationService.Shared?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System,
+                    "Flights", _flightsProblem);
             });
         }
 

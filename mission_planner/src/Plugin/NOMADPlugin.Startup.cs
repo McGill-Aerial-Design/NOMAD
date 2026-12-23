@@ -54,7 +54,8 @@ namespace NOMAD.MissionPlanner
 
         /// <summary>Add NOMAD entries to the FlightData right-click map menu (if available).</summary>
         private void AddFlightDataMenuItems() =>
-            Guard.Try("NOMAD items of the map menu", BuildFlightDataMenu, Guard.Notify);
+            Guard.Try("NOMAD items of the map menu", BuildFlightDataMenu,
+                (name, error) => { Guard.Notify(name, error); RemoveFlightDataMenuItems(); });
 
         private void BuildFlightDataMenu()
         {
@@ -76,8 +77,9 @@ namespace NOMAD.MissionPlanner
             _goToItem = new ToolStripMenuItem(GoToText);
             _goToItem.Click += (s, e) => ConfirmGoTo();
             _flightDataMenuItems = new[] { openMainItem, openPopOutItem, settingsItem, linkStatusItem, _goToItem };
-            Host.FDMenuMap.Items.AddRange(_flightDataMenuItems);
+            // First the check of "fly to here", and then its item.
             Host.FDMenuMap.Opening += UpdateGoToItem;
+            Host.FDMenuMap.Items.AddRange(_flightDataMenuItems);
         }
 
         // NOMAD fly to here: a separate NOMAD command beside Mission Planner's own "Fly To Here", which it does not
@@ -146,7 +148,8 @@ namespace NOMAD.MissionPlanner
             Guard.Try("Geo snapshot pins on the map", () => FlightDataPins.Attach(Host?.FDGMapControl), Guard.Notify);
 
         /// <summary>Add the NOMAD top-level menu to the Mission Planner menu bar.</summary>
-        private void AddMainMenuItems() => Guard.Try("NOMAD menu", BuildMainMenu, Guard.Notify);
+        private void AddMainMenuItems() => Guard.Try("NOMAD menu", BuildMainMenu,
+            (name, error) => { Guard.Notify(name, error); RemoveMainMenu(); });
 
         private void BuildMainMenu()
         {
@@ -157,7 +160,6 @@ namespace NOMAD.MissionPlanner
             RemoveMainMenu();
             var nomadMenu = new NOMADMenuItem(menuStrip, IsMainScreenCurrent, ShowMainScreen);
             _nomadMenu = nomadMenu;
-            menuStrip.Items.Insert(Math.Max(0, menuStrip.Items.Count - 1), nomadMenu);
 
             var openItem = new ToolStripMenuItem("Open NOMAD");
             openItem.Click += (s, e) => ShowMainScreen();
@@ -200,6 +202,7 @@ namespace NOMAD.MissionPlanner
                 "About NOMAD"
             );
             nomadMenu.DropDownItems.Add(aboutItem);
+            menuStrip.Items.Insert(Math.Max(0, menuStrip.Items.Count - 1), nomadMenu);
         }
     }
 }

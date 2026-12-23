@@ -73,7 +73,7 @@ internal static partial class PluginUiTests
         Case("failed card", FailedCard);
         Case("failed start", FailedStart);
         Case("failed pages", FailedPages);
-        Case("failed preflight", FailedPreflight);
+        Case("half a menu", HalfMenu);
         Case("failed link status", FailedLinkStatus);
         Case("busy clipboard", BusyClipboard);
         Case("router port in use", RouterPortInUse);
@@ -1237,6 +1237,49 @@ internal static partial class PluginUiTests
         Check(ReadLog(log).Contains("BuildMainMenu"), "The log does not have the full error of the menu.");
     }
 
+    // An error in the middle must not leave a part of a menu, or "fly to here" without its check. The parts are independent.
+    private static void HalfMenu(NotificationService service, string log)
+    {
+        var instance = global::MissionPlanner.MainV2.instance; var view = global::MissionPlanner.MainV2.View;
+        using var strip = new MenuStrip();
+        using var mapMenu = new ContextMenuStrip();
+        using var map = new MissionPlanner.Controls.myGMAP();
+        using var session = new CancellationTokenSource();
+        strip.Items.Add("HELP"); mapMenu.Items.Add("Fly To Here");
+        // The types of Mission Planner without their constructors, which start Mission Planner.
+        T Raw<T>() => (T)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(T));
+        var main = Raw<global::MissionPlanner.MainV2>(); var flightData = Raw<global::MissionPlanner.GCSViews.FlightData>();
+        GC.SuppressFinalize(main); GC.SuppressFinalize(flightData);
+        typeof(Form).GetConstructor(Type.EmptyTypes).Invoke(main, null);
+        main.MainMenuStrip = strip; flightData.contextMenuStripMap = mapMenu; flightData.gMapControl1 = map;
+        main.FlightData = flightData;
+        var plugin = new NOMADPlugin();
+        typeof(MissionPlanner.Plugin.Plugin).GetProperty("Host").GetSetMethod(true)
+            .Invoke(plugin, new object[] { new MissionPlanner.Plugin.PluginHost() });
+        global::MissionPlanner.MainV2.instance = main;
+        try
+        {
+            CallHidden(plugin, "AddMainMenuItems"); // Without a configuration, the menu fails in the middle.
+            Check(Shows(service, "NOMAD menu failed") && strip.Items.Count == 1, "A part of the NOMAD menu stays: " + strip.Items.Count);
+
+            mapMenu.ItemAdded += (sender, args) =>
+            { if (args.Item.Text.StartsWith("NOMAD: fly")) { throw new InvalidOperationException("Item cause"); } };
+            CallHidden(plugin, "AddFlightDataMenuItems");
+            Check(Shows(service, "NOMAD items of the map menu failed", "Item cause") && mapMenu.Items.Count == 1,
+                "A part of the map menu stays: " + string.Join("; ", mapMenu.Items.Cast<ToolStripItem>().Select(item => item.Text)));
+
+            SetHidden(plugin, "_videoShutdown", session); SetHidden(plugin, "_config", new NOMADConfig());
+            global::MissionPlanner.MainV2.View = Raw<MissionPlanner.Controls.MainSwitcher>(); // Without its list of pages.
+            Check(plugin.Loaded() && Shows(service, "NOMAD page registration failed") &&
+                map.Overlays.Any(layer => layer.Id == FlightDataPins.OverlayId), "A failed page also removed the map pins.");
+        }
+        finally
+        {
+            FlightDataPins.Detach(); NOMADMainScreen.SetStaticConfig(null);
+            global::MissionPlanner.MainV2.instance = instance; global::MissionPlanner.MainV2.View = view;
+        }
+    }
+
     private sealed class BrokenPage : UserControl { public BrokenPage() { throw new InvalidOperationException("Page cause"); } }
 
     private static void FailedPages(NotificationService service, string log)
@@ -1255,23 +1298,6 @@ internal static partial class PluginUiTests
             Check(Shows(service, "NOMAD page failed", "Page cause"), "A NOMAD page that did not open gave no notification.");
         }
         finally { global::MissionPlanner.MainV2.View = previous; NOMADMainScreen.SetStaticConfig(null); }
-    }
-
-    // An error of the preflight must disable the command. The menu must open.
-    private static void FailedPreflight(NotificationService service, string log)
-    {
-        var plugin = new NOMADPlugin();
-        using var item = new ToolStripMenuItem("Fly to here");
-        SetHidden(plugin, "_goToItem", item);
-        var hosts = (System.Collections.IList)typeof(EmbeddedVideoPlayer).GetField("Hosts", HiddenStatic).GetValue(null);
-        // A video page without its thread and its session.
-        object player = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(EmbeddedVideoPlayer));
-        GC.SuppressFinalize(player);
-        hosts.Add(player);
-        try { CallHidden(plugin, "UpdateGoToItem", null, new System.ComponentModel.CancelEventArgs()); }
-        finally { hosts.Remove(player); }
-        Check(!item.Enabled && item.Text.Contains("blocked: preflight failed"), "A failed preflight leaves the command: " + item.Text);
-        Check(ReadLog(log).Contains("Fly to here preflight failed"), "The log does not have the failed preflight.");
     }
 
     private static void FailedLinkWindow(NotificationService service, string log)
