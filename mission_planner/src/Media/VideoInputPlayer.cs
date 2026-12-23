@@ -27,18 +27,22 @@ namespace NOMAD.MissionPlanner
         private readonly TextBlock _empty;
         private string _inputName;
         private bool _loading;
-        private bool _savingModel;
+        private bool _savingModel, _measuring;
         private long _modelRevision;
         private readonly CancellationToken _shutdown;
+        // Asks the operator before NOMAD saves a camera delay that can be too long.
+        private readonly Func<string, bool> _confirmDelay;
         internal EmbeddedVideoPlayer Player { get; }
         internal bool IsDisposed { get; private set; }
 
         internal VideoInputPlayer(NOMADConfig config, bool showControls, CancellationToken shutdown,
             Func<IVideoPipeline> createPipeline, Func<NOMADConfig, string, bool> selectInput,
             Func<NOMADConfig, string, Action<VideoInputProfile>, Task<bool>> updateInput = null,
-            Func<CancellationToken, VisualTrackingMode, IVisualTracker> createTracker = null)
+            Func<CancellationToken, VisualTrackingMode, IVisualTracker> createTracker = null,
+            Func<string, bool> confirmDelay = null)
         {
             _config = config;
+            _confirmDelay = confirmDelay ?? ConfirmDelay;
             _selectInput = selectInput;
             _updateInput = updateInput;
             _shutdown = shutdown;
@@ -106,7 +110,7 @@ namespace NOMAD.MissionPlanner
             { return; }
             if (_selectInput?.Invoke(_config, name) != true)
             {
-                const string error = "Video input was not changed or saved. Review the active profile and try again.";
+                const string error = "The camera was not changed. Close Settings or wait for the save to end, then try again.";
                 _selector.ToolTip = error;
                 ShowSelectionError(error);
             }
@@ -139,6 +143,8 @@ namespace NOMAD.MissionPlanner
             finally { _loading = false; }
             if (_inputName == input?.Name)
             {
+                // Another window measured the camera delay of this input.
+                if (input != null) { Player?.ApplyCameraDelay(input); }
                 RefreshModel(input);
                 return;
             }
@@ -181,8 +187,8 @@ namespace NOMAD.MissionPlanner
                 {
                     if (_updateInput == null || !await _updateInput(_config, input.Name,
                         value => value.DetectorModelProfilePath = selected.Path))
-                    { problem = "Model selection was not saved. Review the active aircraft and try again."; }
-                }, (name, error) => problem = "Model selection was not saved: " + error.GetBaseException().Message);
+                    { problem = "The model was not changed. Close Settings or wait for the save to end, then try again."; }
+                }, (name, error) => problem = "The model was not changed: " + error.GetBaseException().Message);
                 _savingModel = false;
                 if (IsDisposed) { return; }
                 _models.IsEnabled = _updateInput != null && !_shutdown.IsCancellationRequested;
@@ -192,31 +198,69 @@ namespace NOMAD.MissionPlanner
             };
         }
 
-        // Physical gimbal motion: the operator confirms, then the measured delay is saved to this camera.
+        // Physical gimbal motion: the operator confirms, then this camera uses the measured delay.
         private async Task MeasureCameraDelayAsync()
         {
             var input = _config.SelectedVideoInput;
-            if (input == null || Player.MeasuringDelay || _updateInput == null) { return; }
+            if (Player.MeasuringDelay) { Player.StopCameraDelayCheck(); return; }
+            if (input == null || _measuring || _updateInput == null) { return; }
             if (MessageBox.Show(WpfUi.OwnerForm(this),
-                "Point the camera at a still, well-lit scene with nothing moving.\n\n" +
-                "NOMAD will tilt the gimbal 10° four times, time how long the picture takes to change, and " +
-                "return the gimbal to its current angle.", "Measure camera delay",
+                "Point the camera at a still, well-lit scene with much detail and nothing moving.\n\n" +
+                "NOMAD tilts the gimbal by 10°, " + CameraDelayProbe.Steps + " times, for about 40 s, or longer with a slow gimbal. It compares " +
+                "the movement in the picture with the angle reports of the gimbal. Then the gimbal goes back to its " +
+                "present angle.\n\nTo stop the check, open More again and click \"Stop delay check\".", "Measure camera delay",
                 System.Windows.Forms.MessageBoxButtons.OKCancel,
                 System.Windows.Forms.MessageBoxIcon.Information) != System.Windows.Forms.DialogResult.OK) { return; }
-            var button = Player.VideoControls.MeasureDelayButton;
-            button.IsEnabled = false;
-            try
-            {
-                int? delay = await Player.MeasureCameraDelayAsync();
-                if (!delay.HasValue || IsDisposed) { return; }
-                if (await _updateInput(_config, input.Name, value => value.CameraDelayEstimateMs = delay.Value))
-                { Player.ApplyCameraDelay(delay.Value); }
-                else { Player.SetTrackingStatus("Camera delay measured but not saved; try again"); }
-            }
-            finally { if (!IsDisposed) { button.IsEnabled = true; } }
+            await SaveMeasuredDelayAsync(input);
         }
 
-        // The painted airframe is saved to this camera profile, then applied to depth.
+        // Only a complete check changes the saved delay.
+        private async Task SaveMeasuredDelayAsync(VideoInputProfile input)
+        {
+            var button = Player.VideoControls.MeasureDelayButton;
+            var text = button.Content;
+            button.Content = "Stop delay check";
+            _measuring = true;
+            try
+            {
+                var delay = await Player.MeasureCameraDelayAsync();
+                if (delay != null && !IsDisposed) { await SaveCameraDelayAsync(input, delay); }
+            }
+            finally { _measuring = false; button.Content = text; }
+        }
+
+        private async Task SaveCameraDelayAsync(VideoInputProfile input, CameraDelay delay)
+        {
+            string measured = VideoInputProfile.ProbablyLess(delay.PoseMs), before = input.CameraDelayText;
+            if (delay.LessExact && !_confirmDelay("The camera delay is " + measured + ". Saved now: " + before + ".\n\n" +
+                "NOMAD cannot see in the telemetry when this gimbal moves. The time of the movement is in the value. Thus the value can " +
+                "be up to 0.2 s too long.\n\nWith a value that is too long, NOMAD puts targets, obstacles and marks at a " +
+                "wrong position. For 0.1 s too long, the error is 1 m at 10 m/s, and 3° in a turn of 30°/s.\n\n" +
+                "Save this value?"))
+            {
+                if (!IsDisposed)
+                { Player.SetTrackingStatus("Camera delay not saved: " + measured + ". Saved now: " + before); }
+                return;
+            }
+            if (await _updateInput(_config, input.Name, value => value.SetCameraDelay(delay)))
+            {
+                var saved = _config.SelectedVideoInput;
+                if (!IsDisposed && saved != null) { Player.ApplyCameraDelay(saved); }
+            }
+            else if (!IsDisposed) { Player.SetTrackingStatus("Camera delay not used; close Settings, then measure again"); }
+            else
+            {
+                NotificationService.Shared?.ShowFailure("Camera delay", "The camera delay was not saved",
+                    "The video page closed before the save. Measure the delay again.");
+            }
+        }
+
+        // No is the default button.
+        private bool ConfirmDelay(string text) => MessageBox.Show(WpfUi.OwnerForm(this), text, "Save camera delay",
+            System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Warning,
+            System.Windows.Forms.MessageBoxDefaultButton.Button2) == System.Windows.Forms.DialogResult.Yes;
+
+        // The painted airframe goes to this camera profile and to depth.
         private async Task SaveAirframeAsync()
         {
             var input = _config.SelectedVideoInput;
@@ -224,7 +268,7 @@ namespace NOMAD.MissionPlanner
             if (input == null || text == null || IsDisposed) { return; }
             if (_updateInput != null && await _updateInput(_config, input.Name, value => value.AirframeMask = text))
             { Player.ApplyAirframe(text); }
-            else { Player.SetTrackingStatus("Airframe mask not saved; mark it again"); }
+            else { Player.SetTrackingStatus("Airframe mask not used; close Settings, then mark it again"); }
         }
 
         private void RefreshModel(VideoInputProfile input)

@@ -30,16 +30,12 @@ namespace NOMAD.MissionPlanner
             _configuration = AddAddress(body, "Aircraft configurations", settings.ConfigurationRepository, false);
             _logs = AddAddress(body, "Flight logs", settings.FlightLogRepository, true);
             _status = WpfUi.Text(""); body.Children.Add(_status);
-            var save = WpfUi.Action("Save", () =>
+            var save = WpfUi.Action("Save", () => Guard.Try("Save of the team repositories", () =>
             {
-                try
-                {
-                    _settings.SetConfigurationRepository(_configuration.Text);
-                    _settings.FlightLogRepository = _logs.Text;
-                    _settings.Save(); DialogResult = DialogResult.OK;
-                }
-                catch (Exception error) { _status.Text = error.Message; }
-            });
+                _settings.SetConfigurationRepository(_configuration.Text);
+                _settings.FlightLogRepository = _logs.Text;
+                _settings.Save(); DialogResult = DialogResult.OK;
+            }, (name, error) => _status.Text = ErrorText.WithoutFolders(error.GetBaseException().Message)));
             var cancel = WpfUi.Action("Cancel", Close);
             save.IsDefault = true; cancel.IsCancel = true;
             root.PreviewKeyDown += (sender, args) =>
@@ -62,14 +58,17 @@ namespace NOMAD.MissionPlanner
             {
                 test.IsEnabled = false; _status.Text = "Test of " + label.ToLowerInvariant() +
                     "… Git can open a sign-in window.";
-                string result;
-                try
+                string result = "";
+                await Guard.TryAsync("Test of " + label, async () =>
                 {
-                    await new TeamRepository(box.Text.Trim(), true, onlyNewFiles).TestAsync(_closing.Token);
-                    result = label + ": ready. The repository is private, and this computer can read and write it.";
-                }
-                catch (OperationCanceledException) { return; }
-                catch (Exception error) { result = label + ": " + error.Message; }
+                    try
+                    {
+                        await new TeamRepository(box.Text.Trim(), true, onlyNewFiles).TestAsync(_closing.Token);
+                        result = label + ": ready. The repository is private, and this computer can read and write it.";
+                    }
+                    catch (OperationCanceledException) when (_closing.IsCancellationRequested)
+                    { Log.Info("Test of " + label + ": the window closed before the end."); }
+                }, (name, error) => result = label + ": " + ErrorText.WithoutFolders(error.Message));
                 if (_closing.IsCancellationRequested) { return; }
                 _status.Text = result; test.IsEnabled = true;
             });

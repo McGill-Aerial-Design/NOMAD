@@ -275,7 +275,10 @@ internal static partial class VideoLifetimeTests
             value => value.TrackingMaxRateDegSec = 0, value => value.TrackingMaxRateDegSec = 61,
             value => value.DetectorModelProfilePath = "relative.json",
             value => value.TrackingMode = "area", value => value.TrackingMode = null,
-            value => value.CameraDelayEstimateMs = -1, value => value.CameraDelayEstimateMs = 2001
+            value => value.CameraDelayEstimateMs = -1, value => value.CameraDelayEstimateMs = 2001,
+            value => value.SetCameraDelay(new CameraDelay(-301, 100, false)),
+            value => value.SetCameraDelay(new CameraDelay(2001, 100, false)), value => value.PoseDelayMs = 100,
+            value => value.DelayBufferMs = 100
         })
         {
             var input = new VideoInputProfile { Name = "Owned", Url = "rtsp://owned.invalid/live" };
@@ -287,7 +290,8 @@ internal static partial class VideoLifetimeTests
             var document = new JObject { ["VideoInputs"] = new JArray(new JObject { [field] = new JArray() }) };
             ExpectInvalidVision(() => NOMADConfig.ValidateInputDocument(document));
         }
-        foreach (var field in new[] { "TrackingMode", "GroundPredictionEnabled", "CameraDelayEstimateMs" })
+        foreach (var field in new[] { "TrackingMode", "GroundPredictionEnabled", "CameraDelayEstimateMs", "PoseDelayMs",
+            "PoseDelayLessExact" })
         {
             var document = new JObject { ["VideoInputs"] = new JArray(new JObject { [field] = new JArray() }) };
             ExpectInvalidVision(() => NOMADConfig.ValidateInputDocument(document));

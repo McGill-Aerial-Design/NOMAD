@@ -103,9 +103,11 @@ internal static partial class PluginUiTests
         LongMenu();
         FieldLabels();
         Theme(directory);
+        SettingsWarning(directory);
         SettingsInputPause();
         GimbalScreenAxes();
         GimbalPreferenceFailure(directory);
+        HeldArrowKeyMovesNoControl();
         GimbalSelectedModeAtOpen();
         RefusedGimbalClickNotifies();
         TerminationInstructionFits();
@@ -546,6 +548,12 @@ internal static partial class PluginUiTests
             IntPtr after = GetForegroundWindow();
             Check(KeptForeground(foreground, after), "Gimbal screen fixture took foreground focus: " + Describe(after));
             ((System.Windows.Forms.Timer)type.GetField("_streamTimer", Hidden).GetValue(window)).Stop();
+            // A change of camera applies the profile again.
+            ((System.Windows.Controls.Slider)type.GetField("_trkRate", Hidden).GetValue(window)).Value = 10;
+            GimbalController.ApplyProfile(config);
+            Check(GimbalController.MaxRateDegSec == 10, "A change of camera set the gimbal rate of the window from 10 to " +
+                GimbalController.MaxRateDegSec + " deg/s.");
+            GimbalController.MaxRateDegSec = 60;
             var pad = (System.Windows.FrameworkElement)type.GetField("_pad", Hidden).GetValue(window);
             Check((string)pad.GetType().GetProperty("HorizontalLabel", Hidden).GetValue(pad) == "Roll" &&
                 (string)pad.GetType().GetProperty("VerticalLabel", Hidden).GetValue(pad) == "Yaw" &&
@@ -622,6 +630,95 @@ internal static partial class PluginUiTests
         }
     }
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr word, IntPtr value);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetKeyboardState(byte[] keys);
+
+    private static bool PumpUntil(Func<bool> done, int milliseconds)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!done())
+        {
+            if (clock.ElapsedMilliseconds >= milliseconds) { return false; }
+            Application.DoEvents(); System.Threading.Thread.Sleep(20);
+        }
+        return true;
+    }
+
+    // While the arrow keys move the gimbal, the control with the focus must not get them, also when a key is held.
+    private static void HeldArrowKeyMovesNoControl()
+    {
+        var profiles = new NOMADProfiles(new NOMADConfig { AircraftName = "Held key fixture", GimbalArrowKeysEnabled = true });
+        OutputController.Initialize(profiles.Selected.Config);
+        GimbalController.ApplyProfile(profiles.Selected.Config);
+        var names = new object[] { "One", "Two", "Three", "Four" };
+        using var host = new InactiveRenderForm { ClientSize = new Size(300, 500), StartPosition = FormStartPosition.Manual,
+            Location = new Point(-20000, -20000), ShowInTaskbar = false };
+        var bar = new TrackBar { Maximum = 100, Value = 50, Top = 0 };
+        var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Top = 60 };
+        combo.Items.AddRange(names); combo.SelectedIndex = 0;
+        var list = new ListBox { Top = 100, Height = 80 };
+        list.Items.AddRange(names); list.SelectedIndex = 0;
+        var number = new NumericUpDown { Maximum = 100, Value = 50, Top = 200 };
+        var slider = new System.Windows.Controls.Slider { Maximum = 100, Value = 50 };
+        var wpfCombo = new System.Windows.Controls.ComboBox { ItemsSource = names, SelectedIndex = 0 };
+        var wpfList = new System.Windows.Controls.ListBox { ItemsSource = names, SelectedIndex = 0 };
+        var panel = new System.Windows.Controls.StackPanel();
+        panel.Children.Add(slider); panel.Children.Add(wpfCombo); panel.Children.Add(wpfList);
+        var element = new System.Windows.Forms.Integration.ElementHost { Child = panel, Bounds = new Rectangle(0, 240, 280, 240) };
+        host.Controls.AddRange(new Control[] { bar, combo, list, number, element });
+        try
+        {
+            IntPtr foreground = GetForegroundWindow();
+            host.Show(); Application.DoEvents();
+            wpfList.UpdateLayout();
+            IntPtr Wpf(System.Windows.UIElement target)
+            {
+                element.Focus(); target.Focus();
+                return ((System.Windows.Interop.HwndSource)System.Windows.PresentationSource.FromVisual(target)).Handle;
+            }
+            var moved = new List<string>();
+            foreach (var item in new (string Name, Keys Key, Func<IntPtr> Focus, Func<double> Value)[]
+            {
+                ("slider", Keys.Right, () => bar.Handle, () => bar.Value),
+                ("combo box", Keys.Down, () => combo.Handle, () => combo.SelectedIndex),
+                ("list", Keys.Down, () => list.Handle, () => list.SelectedIndex),
+                ("number box", Keys.Up, () => number.Controls[1].Handle, () => (double)number.Value),
+                ("WPF slider", Keys.Right, () => Wpf(slider), () => slider.Value),
+                ("WPF combo box", Keys.Down, () => Wpf(wpfCombo), () => wpfCombo.SelectedIndex),
+                ("WPF list", Keys.Down, () => Wpf((System.Windows.UIElement)wpfList.ItemContainerGenerator.ContainerFromIndex(
+                    wpfList.SelectedIndex)), () => wpfList.SelectedIndex),
+            })
+            {
+                // An extended key that is held: bits 24 and 30.
+                void Repeat()
+                {
+                    IntPtr target = item.Focus();
+                    Application.DoEvents();
+                    // Shift, Ctrl or Alt of the real keyboard would change the key. The next message pump reads them again, so
+                    // the message goes to the filters and the control without a pump.
+                    var keyboard = new byte[256];
+                    SetKeyboardState(keyboard);
+                    var message = Message.Create(target, 0x0100, (IntPtr)item.Key, (IntPtr)(1L | 1L << 24 | 1L << 30));
+                    if (!Application.FilterMessage(ref message)) { SendMessage(target, message.Msg, message.WParam, message.LParam); }
+                    Application.DoEvents();
+                }
+                double before = item.Value();
+                Repeat();
+                Check(item.Value() != before, "The fixture key does not move the " + item.Name + ".");
+                before = item.Value();
+                using (new GimbalArrowKeyFilter(profiles)) { Repeat(); Repeat(); }
+                if (item.Value() != before) { moved.Add(item.Name + " from " + before + " to " + item.Value()); }
+            }
+            Check(moved.Count == 0, "A held arrow key of the gimbal also moved: " + string.Join(", ", moved) + ".");
+            IntPtr after = GetForegroundWindow();
+            Check(KeptForeground(foreground, after), "The held key fixture took the foreground focus: " + Describe(after));
+        }
+        finally { host.Close(); OutputController.Shutdown(); }
+    }
+
     private static void GimbalPreferenceFailure(string directory)
     {
         string blocker = Path.Combine(directory, "profile-parent-blocker");
@@ -641,9 +738,10 @@ internal static partial class PluginUiTests
         {
             var checkbox = (System.Windows.Controls.CheckBox)typeof(GimbalJoystickWindow).GetField("_chkArrowKeys", Hidden).GetValue(window);
             checkbox.IsChecked = true;
-            Check(checkbox.IsChecked != true && !GimbalArrowKeyFilter.Enabled && !profiles.Selected.Config.GimbalArrowKeysEnabled &&
-                service.Notifications.Count == 1 && service.Notifications[0].Severity == NotificationSeverity.Warning,
-                "Failed keyboard-preference save escaped the UI, retained a false checkbox, or hid its warning.");
+            Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
+                service.Notifications.Count == 1 && service.Notifications[0].Severity == NotificationSeverity.Warning &&
+                service.Notifications[0].Message.StartsWith("It is used now, but not saved: "),
+                "A failed save refused the arrow keys, or hid its warning.");
             Capture(window, directory, "gimbal-save-failure.png", window.Size);
             using var notifications = new NotificationPanel(service);
             Capture(notifications, directory, "gimbal-save-warning.png", new Size(450, 260));
@@ -651,15 +749,42 @@ internal static partial class PluginUiTests
             typeof(NOMADProfiles).GetField("_path", Hidden).SetValue(profiles, validPath);
             bool saving = true;
             filter.CanSave = () => !saving;
-            checkbox.IsChecked = true;
-            Check(checkbox.IsChecked != true && !GimbalArrowKeyFilter.Enabled && !profiles.Selected.Config.GimbalArrowKeysEnabled &&
+            checkbox.IsChecked = false;
+            Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
                 !File.Exists(validPath), "A concurrent save admitted a keyboard preference or changed its UI state.");
             saving = false;
-            checkbox.IsChecked = true;
-            Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled &&
-                NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.GimbalArrowKeysEnabled,
+            checkbox.IsChecked = false;
+            Check(checkbox.IsChecked == false && !GimbalArrowKeyFilter.Enabled &&
+                !NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.GimbalArrowKeysEnabled,
                 "Keyboard preference could not be retried after the other save completed.");
+            Check(!service.Notifications.Any(item => item.Title.StartsWith("Arrow keys changed.")),
+                "The warning stayed after the save.");
             Capture(window, directory, "gimbal-save-recovered.png", window.Size);
+            // The rate goes into the file by itself, also when the window closes before the save.
+            float Saved() => NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.JoystickGimbalMaxRateDegSec;
+            var rate = (System.Windows.Controls.Slider)typeof(GimbalJoystickWindow).GetField("_trkRate", Hidden).GetValue(window);
+            float first = Saved();
+            GimbalController.MaxRateDegSec = 33.3f;
+            Check(rate.Value == 33 && !PumpUntil(() => Saved() != first, 1200) && GimbalController.MaxRateDegSec == 33.3f,
+                "The slider changed or saved a rate that came from the profile: " + GimbalController.MaxRateDegSec + ", " + Saved());
+            GimbalController.MaxRateDegSec = first;
+            saving = true;
+            rate.Value = 31; rate.Value = 32;
+            window.Close();
+            PumpUntil(() => false, 1200);
+            Check(Saved() == first, "The rate was saved during another save.");
+            saving = false;
+            Check(PumpUntil(() => Saved() == 32, 5000), "The file has the gimbal rate " + Saved() + " deg/s, not 32.");
+            Check(!service.Notifications.Any(item => item.Title.StartsWith("Gimbal rate")), "The save of the rate gave a notification.");
+
+            void Stop() => typeof(NOMADPlugin).GetMethod("StopCustomControls", Hidden).Invoke(new NOMADPlugin(), null);
+            rate.Value = 34;
+            Stop();
+            Check(Saved() == 34, "The end of the plugin lost the gimbal rate: " + Saved());
+            saving = true; rate.Value = 35;
+            Stop();
+            saving = false;
+            Check(!PumpUntil(() => Saved() != 34, 1200), "A stopped plugin saved the gimbal rate " + Saved());
         }
         finally { window.Close(); OutputController.Shutdown(); NotificationService.Shared = previous; }
     }
@@ -772,6 +897,17 @@ internal static partial class PluginUiTests
                     $"The termination text '{words}' is cut at {scale} %: shows {shown.Width:0} x {shown.Height:0} of " +
                     $"{full.Width:0} x {full.Height:0}.");
             }
+            // The button must not cover the title at any width: the card changes its place between two of them.
+            var title = Texts(widget).Single(block => block.Text == "Terminate");
+            for (int width = 400; width <= 1400; width += 20)
+            {
+                host.ClientSize = new Size(width, 600);
+                host.PerformLayout(); Application.DoEvents(); timer.Stop(); widget.UpdateLayout();
+                var root = (System.Windows.Media.Visual)System.Windows.PresentationSource.FromVisual(widget).RootVisual;
+                var shown = VisibleBounds(title, root);
+                Check(title.ActualWidth > 0 && title.ActualWidth - shown.Width < 1,
+                    $"The title of the termination card is cut in a window of {width}: shows {shown.Width:0} of {title.ActualWidth:0}.");
+            }
             // A text change must not take the card away from the cursor: that cancels the gesture.
             host.ClientSize = new Size(900, 600);
             host.PerformLayout(); Application.DoEvents(); timer.Stop();
@@ -785,8 +921,47 @@ internal static partial class PluginUiTests
             widget.SampleState(false, false, false, 50);
             Application.DoEvents(); widget.UpdateLayout();
             Check(widget.ActualHeight < hovered, "The card kept its height after the cursor left.");
+            DashboardCardsFit(host, view, widget);
         }
         finally { NOMADMainScreen.SetTerminationController(null); NotificationService.Shared = previous; }
+    }
+
+    // The cards that lose a line of text in a window of 1180 x 760. The page does not scroll, so the operator cannot see that line.
+    // The Dashboard has no space for the cards in "expected": a new layout must make these lists empty.
+    private static void DashboardCardsFit(Form host, object view, TerminationWidget widget)
+    {
+        const string expected = "short 100: none; short 125: none; " +
+            "short 150: none; short 200: video, notifications; " +
+            "long 100: none; long 125: none; " +
+            "long 150: video, notifications; long 200: links, video, notifications";
+        // The link texts of the render states "warning" and "long".
+        string Links(string end) => $"Active: lte | {Name("Telemetry radio", end)}: Poor | {Name("LTE modem", end)}: Fair | " +
+            $"{Name("Wi-Fi bridge", end)}: Disconnected";
+        string Name(string name, string end) => end == "" ? name : (name + ": " + end).Substring(0, 78);
+        object Part(string name) => typeof(NOMADDashboardView).GetField(name, Hidden).GetValue(view);
+        System.Windows.Controls.TextBlock Label(string name) => (System.Windows.Controls.TextBlock)Part(name);
+        var cards = new (string Name, System.Windows.FrameworkElement Part)[] { ("termination", widget),
+            ("flight mode", Label("_lblFlightMode")), ("GPS", Label("_lblGpsFix")), ("battery", Label("_lblBattery")),
+            ("links", Label("_lblLinks")), ("gimbal", Label("_lblGimbalCommand")),
+            ("video", (System.Windows.FrameworkElement)Part("_videoHost")),
+            ("notifications", (System.Windows.FrameworkElement)Part("_notificationPanel")) };
+        var results = new List<string>();
+        foreach (var (text, end) in new[] { ("short", ""), ("long", "Long-range survey quadplane with a dual stabilised payload bay, field kit B") })
+        foreach (int scale in new[] { 100, 125, 150, 200 })
+        {
+            host.ClientSize = new Size(1180 * 100 / scale, 760 * 100 / scale);
+            host.PerformLayout(); Application.DoEvents();
+            // The longest texts of the render states. The update of the page must not replace them before the check.
+            Label("_lblFlightMode").Text = "AVOID_ADSB · ARMED"; Label("_lblGpsFix").Text = "RTK Fixed (21 sats)";
+            Label("_lblBattery").Text = "24.4V · 12000 mAh"; Label("_lblLinks").Text = Links(end);
+            widget.UpdateLayout(); Label("_lblLinks").UpdateLayout();
+            var root = (System.Windows.Media.Visual)System.Windows.PresentationSource.FromVisual(widget).RootVisual;
+            var cut = cards.Where(card => Texts(card.Part).Any(line => line.ActualHeight - VisibleBounds(line, root).Height >= 1))
+                .Select(card => card.Name).ToList();
+            results.Add($"{text} {scale}: " + (cut.Count == 0 ? "none" : string.Join(", ", cut)));
+        }
+        string shown = string.Join("; ", results);
+        Check(shown == expected, "The cards that do not fit in the Dashboard changed: " + shown);
     }
 
     // The part of an element that the layout clips of its ancestors leave visible.
@@ -971,6 +1146,56 @@ internal static partial class PluginUiTests
         settings.Scale(new SizeF(1.5f, 1.5f));
         calibrated.BringIntoView();
         Capture(settings, directory, "camera-calibration-review-150.png", settings.Size);
+    }
+
+    // The longest warning must be on the screen without a scroll, also in the smallest room: 1180 x 760 at 200 %.
+    private static void SettingsWarning(string directory)
+    {
+        string path = Path.Combine(directory, "settings-warning.json");
+        NOMADProfiles Window() => NOMADProfiles.LoadFromPaths(path, path + ".bak");
+        VideoInputProfile Camera(string name) => new VideoInputProfile { Name = name, Url = "rtsp://camera.invalid/live" };
+        var start = new NOMADProfiles(new NOMADConfig { AircraftName = "Example Copter", SelectedVideoInputName = "Front camera",
+            VideoInputs = new List<VideoInputProfile> { Camera("Front camera"), Camera("Rear camera") } });
+        string first = start.SelectedId;
+        start.Add(new NOMADConfig { AircraftName = "Example Plane" }); start.SelectedId = first;
+        typeof(NOMADProfiles).GetField("_path", Hidden).SetValue(start, path);
+        start.Save();
+        NOMADProfiles window = Window(), other = Window();
+        foreach (var aircraft in other.Aircraft)
+        {
+            aircraft.Config.GimbalMountMode = 3; aircraft.Config.RouterLocalPort = 14700; aircraft.Config.AudioAlerts = false;
+            aircraft.Config.VideoInputs.Clear(); aircraft.Config.SelectedVideoInputName = "";
+            aircraft.Config.ActuatorDefinitions = Newtonsoft.Json.Linq.JArray.Parse("[{\"id\":\"drop\",\"name\":\"Drop\"," +
+                "\"behavior\":\"RelayToggle\",\"channel\":0,\"safe_pwm\":1000}]");
+        }
+        other.Save();
+        var draft = window.Draft(true);
+        using (var settings = new NOMADSettingsForm(draft, window.Selected.Config))
+        {
+            Capture(settings, directory, "settings-warning.png", new Size(1180, 760));
+            settings.MinimumSize = Size.Empty;
+            Capture(settings, directory, "settings-warning-small.png", new Size(590, 380));
+            var root = (System.Windows.FrameworkElement)((System.Windows.Forms.Integration.ElementHost)settings.Controls[0]).Child;
+            var image = new System.Windows.Media.Imaging.RenderTargetBitmap(1180, 760, 192, 192, System.Windows.Media.PixelFormats.Pbgra32);
+            image.Render(root);
+            var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+            using (var stream = File.Create(Path.Combine(directory, "settings-warning-200.png"))) { png.Save(stream); }
+            var text = ((System.Windows.Controls.Panel)root).Children.OfType<System.Windows.Controls.TextBlock>()
+                .Single(block => block.Text.StartsWith("WARNING: "));
+            var place = text.TransformToAncestor(root).TransformBounds(new System.Windows.Rect(text.RenderSize));
+            Check(text.Text == "WARNING: " + draft.Notice && text.Text.Contains("payloads") && text.Text.Contains("cameras") && text.ActualHeight > 0 && place.Top >= 0 && place.Left >= 0 &&
+                place.Bottom <= 380 && place.Right <= 590, "The warning is not on the screen: " + place + " " + text.Text);
+        }
+        // The file cannot be read: only an export is possible, also after a different selection.
+        File.WriteAllText(path, "{");
+        using (var settings = new NOMADSettingsForm(window.Draft(false), window.Selected.Config))
+        {
+            object Part(string name) => typeof(NOMADSettingsForm).GetField(name, Hidden).GetValue(settings);
+            ((System.Windows.Controls.ComboBox)Part("_cmbAircraft")).SelectedIndex = 1;
+            Check(settings.Config.AircraftName == "Example Plane" && ((System.Windows.Controls.Button)Part("_actions")).IsEnabled &&
+                !((System.Windows.Controls.Button)Part("_save")).IsEnabled, "Settings can save over a file that it cannot read.");
+        }
     }
 
     // The 3D map with the real scan path: a field of flat ground and two poles, flown north past them. Each frame
@@ -1601,7 +1826,7 @@ internal static partial class PluginUiTests
                 { Dock = DockStyle.Fill };
             host.Controls.Add(screen); host.Show(); screen.Activate();
             var bar = (Control)typeof(NOMADMainScreen).GetField("_pageHeaderHost", Hidden).GetValue(screen);
-            string Header() => string.Join(" | ", Texts(((System.Windows.Forms.Integration.ElementHost)bar).Child));
+            string Header() => string.Join(" | ", Texts(((System.Windows.Forms.Integration.ElementHost)bar).Child).Select(block => block.Text));
             // The aircraft sends its heartbeat each 0.1 s, so a busy computer does not make it look silent.
             void Expect(bool armed, int seconds, string words, string reason)
             {
@@ -1620,12 +1845,12 @@ internal static partial class PluginUiTests
         finally { NotificationService.Shared = previous; }
     }
 
-    private static IEnumerable<string> Texts(System.Windows.DependencyObject part)
+    private static IEnumerable<System.Windows.Controls.TextBlock> Texts(System.Windows.DependencyObject part)
     {
         if (part is System.Windows.UIElement element && element.Visibility != System.Windows.Visibility.Visible) { yield break; }
-        if (part is System.Windows.Controls.TextBlock text && text.Text != "") { yield return text.Text; }
+        if (part is System.Windows.Controls.TextBlock text && text.Text != "") { yield return text; }
         for (int index = 0; index < System.Windows.Media.VisualTreeHelper.GetChildrenCount(part); index++)
-        { foreach (string below in Texts(System.Windows.Media.VisualTreeHelper.GetChild(part, index))) { yield return below; } }
+        { foreach (var below in Texts(System.Windows.Media.VisualTreeHelper.GetChild(part, index))) { yield return below; } }
     }
 
     // The oldest tracking events are at the end of a menu that is higher than the screen.
@@ -1702,6 +1927,7 @@ internal static partial class PluginUiTests
             Capture(screen, directory, "dashboard.png", new Size(1180, 760));
             Capture(settings, directory, "settings.png", settings.Size);
             Capture(input, directory, "input-editor.png", input.Size);
+            simulation.CreateControl(); Pump(() => HiddenField(simulation, "_wait") == null);
             Capture(simulation, directory, "simulation.png", new Size(1180, 760));
             Check(!simulationSession.Status.Active, "An inactive simulation render launched a simulator.");
             config.VideoInputs.Add(new VideoInputProfile { Name = "Example receiver", Url = "rtsp://camera.invalid/live" });

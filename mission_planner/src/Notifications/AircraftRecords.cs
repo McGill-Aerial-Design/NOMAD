@@ -18,7 +18,7 @@ namespace NOMAD.MissionPlanner
             internal long ArmedTicks; // 0: disarmed.
             internal MAVLinkInterface Link; // The link of the last heartbeat that the record used, and its time.
             internal long LinkTicks;
-            internal readonly Dictionary<int, BatteryMessage> Batteries = new Dictionary<int, BatteryMessage>();
+            internal readonly Dictionary<int, (double Lowest, double UsedMah)> Batteries = new Dictionary<int, (double, double)>();
             // The last critical limits that Mission Planner had.
             internal readonly Dictionary<int, (double Voltage, double UsedMah)> Limits = new Dictionary<int, (double, double)>();
         }
@@ -59,8 +59,7 @@ namespace NOMAD.MissionPlanner
                 {
                     record.ArmedTicks = _clock();
                     // The last message before the arming can be the last one of the flight.
-                    foreach (int number in new[] { 1, 2 })
-                    { if (LiveBattery(aircraft, number) is BatteryMessage live) { record.Batteries[number] = live; } }
+                    foreach (int number in new[] { 1, 2 }) { StoreLast(record, number, LiveBatteries(aircraft, number)); }
                 }
             }
         }
@@ -75,24 +74,32 @@ namespace NOMAD.MissionPlanner
                 if (!_records.TryGetValue(aircraft, out var record) || record.ArmedTicks == 0) { return batteries; }
                 foreach (int number in new[] { 1, 2 })
                 {
-                    var live = LiveBattery(aircraft, number);
+                    var live = LiveBatteries(aircraft, number).FirstOrDefault();
                     if (live == null && !record.Batteries.ContainsKey(number)) { continue; }
-                    var battery = live ?? record.Batteries[number];
-                    double voltage = live?.Voltage ?? battery.Lowest;
+                    var (voltage, usedMah) = live != null ? (live.Voltage, live.UsedMah) : record.Batteries[number];
                     batteries[number] = (voltage, record.Limits.TryGetValue(number, out var limits) &&
-                        (voltage <= limits.Voltage || (battery.UsedMah >= 0 && battery.UsedMah >= limits.UsedMah)));
+                        (voltage <= limits.Voltage || (usedMah >= 0 && usedMah >= limits.UsedMah)));
                 }
                 return batteries;
             }
         }
 
         // An aircraft can have two radios. The selected link is first, and then the link with the newest message.
-        private BatteryMessage LiveBattery((byte, byte) aircraft, int number)
+        private List<BatteryMessage> LiveBatteries((byte, byte) aircraft, int number)
         {
             BatteryMessage On(MAVLinkInterface link) => link != null && _links.TryGetValue(link, out var all) &&
                 all.TryGetValue(aircraft, out var messages) ? messages.LiveBattery(number) : null;
-            return On(MainV2.comPort) ??
-                MainV2.Comports.ToArray().Select(On).OrderByDescending(battery => battery?.Ticks).FirstOrDefault();
+            var selected = MainV2.comPort;
+            return new[] { On(selected) }.Concat(MainV2.Comports.ToArray().Where(link => !ReferenceEquals(link, selected))
+                .Select(On).OrderByDescending(battery => battery?.Ticks)).Where(battery => battery != null).ToList();
+        }
+
+        // The values that count if the data stops. The newest message of a link can be older than the one of another link, so
+        // these are the worst values of all links.
+        private static void StoreLast(Record record, int number, List<BatteryMessage> batteries)
+        {
+            if (batteries.Count == 0) { return; }
+            record.Batteries[number] = (batteries.Min(battery => battery.Lowest), batteries.Max(battery => battery.UsedMah));
         }
 
         // The limits that Mission Planner has now count also for a voltage from before. Without them, the last limits count.
@@ -115,7 +122,7 @@ namespace NOMAD.MissionPlanner
             lock (_gate)
             {
                 foreach (var item in _records.Where(item => item.Value.Link != null &&
-                    NativeSimulationConnection.IsOwn(item.Value.Link) && item.Value.Link.BaseStream?.IsOpen != true).ToList())
+                    NativeSimulationConnection.IsOwn(item.Value.Link) && !NotificationService.IsOpen(item.Value.Link)).ToList())
                 { _records.Remove(item.Key); }
             }
         }
@@ -133,9 +140,8 @@ namespace NOMAD.MissionPlanner
                 if (message.msgid == (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT) { StoreHeartbeat(link, message); }
                 var aircraft = (message.sysid, message.compid);
                 if (battery == null || !_records.TryGetValue(aircraft, out var record) || record.ArmedTicks == 0) { return; }
-                // The value that counts now is the last one if the data stops. A lower one of a different link is possibly newer.
-                var live = LiveBattery(aircraft, battery.Number);
-                record.Batteries[battery.Number] = live == null || battery.Lowest < live.Lowest ? battery : live;
+                // The first message after a return is not live before the next packet.
+                StoreLast(record, battery.Number, LiveBatteries(aircraft, battery.Number).Append(battery).ToList());
             }
         }
 

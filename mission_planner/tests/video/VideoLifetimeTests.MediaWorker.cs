@@ -478,8 +478,10 @@ internal static partial class VideoLifetimeTests
                 MediaWorkerHost.CrashFixture();
                 Until(() => session.TargetFault != null, "the end of the media worker");
                 Check(session.AnalysisError.StartsWith("Media worker stopped (it exited with code 74)", StringComparison.Ordinal) &&
-                    !session.AnalysisError.Contains(old) && session.TargetFault.Contains("it exited with code 74"),
-                    "After the end of the media worker: " + session.AnalysisError + " / " + session.TargetFault);
+                    !session.AnalysisError.Contains(old) && session.TargetFault.Contains("it exited with code 74") &&
+                    session.DepthStatus == "Depth off: the media worker stopped (it exited with code 74).",
+                    "After the end of the media worker: " + session.AnalysisError + " / " + session.TargetFault + " / " +
+                    session.DepthStatus);
                 session.Stop(); Wait(session.Completion, "stop after the end of the media worker");
                 Check(session.Start("fixture") && session.AnalysisError == null, "The next start shows: " + session.AnalysisError);
             }
@@ -559,6 +561,71 @@ internal static partial class VideoLifetimeTests
             try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker death fixture exit"); }
             finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
             MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
+    // A tracking call has 2 s. Windows reads code from the disk at its first use, so a disk that stops for 3.8 s
+    // ends a worker in its first tracking calls. The load of the tracker has 120 s and must read that code. A new
+    // folder makes the files of the worker new for Windows too. Without this load, Object waited for the disk 7570 times
+    // and Area 260 times.
+    private static void TrackerLoadsItsCode()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-code-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the new folder");
+        MediaWorkerHost.FixtureDirectory = directory;
+        try
+        {
+            MediaWorkerHost.RequestStart();
+            var late = new List<string>();
+            using (MediaWorkerHost.Open(CancellationToken.None)) { } // The load below is without the worker start.
+            var load = Stopwatch.StartNew();
+            using (new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Object, false))
+            { Console.WriteLine("  first load of a tracker: " + load.ElapsedMilliseconds + " ms"); }
+            using (var texture = AreaSurfaceImage())
+            using (var image = new Bitmap(1920, 1440))
+            using (var blank = new Bitmap(1920, 1440))
+            foreach (var mode in new[] { VisualTrackingMode.Object, VisualTrackingMode.Area })
+            using (var tracker = new MediaWorkerTracker(CancellationToken.None, mode, false))
+            {
+                var target = new RectangleF(660, 510, 540, 420);
+                using (var graphics = Graphics.FromImage(image))
+                {
+                    // An area needs texture in the complete picture. An object must be different from its ground.
+                    graphics.DrawImage(texture, new Rectangle(Point.Empty, image.Size));
+                    if (mode == VisualTrackingMode.Object)
+                    {
+                        graphics.Clear(Color.FromArgb(40, 40, 40));
+                        graphics.DrawImage(texture, target, new RectangleF(0, 0, 180, 140), GraphicsUnit.Pixel);
+                    }
+                }
+                int worker = CurrentMediaWorker().Id;
+                long before = StallWitness.PageReads(worker);
+                VisualTrackingResult seen = null;
+                void Step(string name, Action call)
+                {
+                    var clock = Stopwatch.StartNew(); call();
+                    long now = StallWitness.PageReads(worker);
+                    string text = mode + " " + name + ": " + (now - before) + " page reads, " + clock.ElapsedMilliseconds + " ms";
+                    Console.WriteLine("  " + text);
+                    if (now - before > 50) { late.Add(text); }
+                    before = now;
+                }
+                Step("selection", () => tracker.Initialize(image, target, CancellationToken.None));
+                Step("first frames", () => { for (int frame = 0; frame < 4; frame++) { seen = tracker.Update(image, CancellationToken.None); } });
+                Check(seen.Found, mode + " did not follow the image: " + seen.Status);
+                Step("camera turn", () => tracker.Update(image, CancellationToken.None, new VisualFrameContext(new PointF(6, 0))));
+                Step("lost target", () => seen = tracker.Update(blank, CancellationToken.None));
+                Check(!seen.Found, mode + " found its target in an empty image");
+                Step("search after a gap", () => tracker.Update(image, CancellationToken.None, new VisualFrameContext(null, true)));
+            }
+            Check(late.Count == 0, "Timed calls still load code from the disk: " + string.Join("; ", late));
+        }
+        finally
+        {
+            MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit from the new folder");
+            MediaWorkerHost.FixtureDirectory = null; MediaWorkerHost.RequestStart();
             DeleteFixtureDirectory(directory);
         }
     }
@@ -724,7 +791,6 @@ internal static partial class VideoLifetimeTests
     {
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-gpu-" + Guid.NewGuid().ToString("N"));
         string load = "NOMAD-fixture-load-" + Guid.NewGuid().ToString("N");
-        Action ignored = () => { };
         Directory.CreateDirectory(directory);
         MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
         Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD", load);
@@ -739,7 +805,6 @@ internal static partial class VideoLifetimeTests
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD", null);
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", "10000");
             MediaWorkerHost.RequestStart();
-            MediaWorkerHost.Failed += ignored; // NOMAD records why the worker stopped only when it is in use.
             using (var image = new Bitmap(64, 48))
             using (var depth = new MediaWorkerDepth(image.Size, CancellationToken.None))
             {
@@ -747,13 +812,12 @@ internal static partial class VideoLifetimeTests
                 try { depth.Estimate(image, false, CancellationToken.None, out _); }
                 catch (Exception error) { failure = error; }
                 Check(failure is MediaWorkerException && MediaWorkerHost.LastFailure ==
-                    "a depth, detection or tracking call took longer than its time budget",
+                    "a video, depth, detection or tracking call took longer than its time budget",
                     "The worker did not stop a slow estimate: " + failure + "; " + MediaWorkerHost.LastFailure);
             }
         }
         finally
         {
-            MediaWorkerHost.Failed -= ignored;
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD", null);
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
             MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "GPU gate worker exit");

@@ -57,17 +57,25 @@ namespace NOMAD.MissionPlanner
         }
 
         // Every retire or disarm of gimbal tracking ends fly follow; a pause only holds.
-        private void StopFlyFollow(string reason)
+        private void StopFlyFollow(string reason, bool fault = false)
         {
             if (_flightFollow?.Active != true) { return; }
-            _flightFollow.Stop("Fly follow stopped: " + reason);
+            _flightFollow.Stop("Fly follow stopped: " + reason, fault);
             lock (_visionGate) { RecordTrackingEvent("fly-follow-stopped"); }
         }
 
         // Any thread: the hold at the end of a command was written, or is known not to go out. The status bar shows it
-        // also when the frame timer stopped.
+        // also when the frame timer stopped. A closed window has no status bar, so a notification shows it. FlightCommand
+        // gives its own alert when the aircraft can fly on.
         private void QueueCommandEnd() => Dispatcher.BeginInvoke(new Action(() =>
-        { if (!IsDisposed) { Guarded(UpdateVisionStatus); } }));
+        {
+            if (!IsDisposed) { Guarded(UpdateVisionStatus); return; }
+            Guard.Try("Flight command notice", () =>
+            {
+                NotificationService.Shared?.ShowFailure("Flight command of a closed window", "NOMAD command ended",
+                    _goToLast ? _goTo.Status : _flightFollow.Status, NotificationSeverity.Info, NotificationCategory.Link);
+            }, Guard.LogOnly);
+        }));
 
         private void EnableDepth(bool enabled)
         {
@@ -92,6 +100,10 @@ namespace NOMAD.MissionPlanner
         // Runs once per UI frame, after the tracking sample (or none) has been applied.
         private void UpdateDepthAndFollow(VideoTrackingSample sample)
         {
+            // While learning, the obstacle memory takes no scans, so an aircraft that can fly must end it at once:
+            // a sweep can wait 8 s for an acknowledgement before it looks.
+            if (_learner != null && NotDisarmed(OutputController.CaptureTarget(_aircraft)) == AircraftArmed)
+            { StopAirframeLearning((_learnTurnWait ? "Learning" : "Sweep") + " stopped: " + AircraftArmed); }
             if (!_showControls || _flightFollow == null) { return; }
             var depth = _session.TakeDepthSample();
             bool nearer = depth != null && ApplyDepth(depth);
@@ -121,9 +133,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // Capture time of a frame: its receipt less the profile's camera delay, as well as NOMAD knows it. The depth,
-        // map and follow gates measure ages from it. Gimbal tracking keeps receipt times.
+        // map and follow gates measure ages from it. Gimbal tracking keeps receipt times. When the telemetry comes later
+        // than the picture (a negative delay), the receipt is the best known capture time.
         private long CaptureTicks(long receivedTicks) =>
-            receivedTicks - (long)(_input.CameraDelayEstimateMs / 1000.0 * Stopwatch.Frequency);
+            receivedTicks - (long)(Math.Max(0, _input.PictureDelayMs) / 1000.0 * Stopwatch.Frequency);
 
         private double CaptureAge(long receivedTicks) =>
             (Stopwatch.GetTimestamp() - CaptureTicks(receivedTicks)) / (double)Stopwatch.Frequency;
@@ -140,7 +153,7 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     _flightFollow.Stop("Fly follow stopped: fault in the follow update (" + error.GetType().Name +
-                        "; see the log)");
+                        "; see the log)", fault: true);
                 }
                 finally { Log.Error("Fly follow stopped after a fault in its update", error); }
             }
@@ -321,7 +334,7 @@ namespace NOMAD.MissionPlanner
         {
             if (_mapViewer == null || _mapViewer.IsDisposed)
             {
-                _mapViewer = new MapViewer(_map, _ground, LivePose);
+                _mapViewer = new MapViewer(_map, _ground, LivePose, _pictures);
                 _mapViewer.Show(WpfUi.OwnerForm(this));
             }
             else { _mapViewer.Activate(); }

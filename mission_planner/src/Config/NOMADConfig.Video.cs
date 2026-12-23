@@ -20,17 +20,21 @@ namespace NOMAD.MissionPlanner
             foreach (var item in inputs)
             {
                 if (!(item is JObject input)) { throw new JsonSerializationException("Video inputs must be objects."); }
+                // NOMAD 0.5.0 wrote this field in each video input. No later version uses it.
+                input.Remove("GroundPlaneHeightMeters");
                 foreach (var field in input.Properties())
                 {
                     if (field.Name == nameof(VideoInputProfile.ServoGimbalAxes))
                     { ServoGimbalAxis.Parse(field.Value); continue; }
                     var type = typeof(VideoInputProfile).GetProperty(field.Name)?.PropertyType;
+                    type = type == null ? null : Nullable.GetUnderlyingType(type) ?? type;
                     bool valid = type == typeof(string) ? field.Value.Type == JTokenType.String :
                         type == typeof(int) ? field.Value.Type == JTokenType.Integer :
                         type == typeof(double) ? (field.Value.Type == JTokenType.Integer ||
                             field.Value.Type == JTokenType.Float) :
                         type == typeof(bool) && field.Value.Type == JTokenType.Boolean;
-                    if (!valid) { throw new JsonSerializationException("Invalid video input field or type."); }
+                    if (!valid) { throw new JsonSerializationException("The field " + field.Name + " of video input \"" +
+                        input[nameof(VideoInputProfile.Name)] + "\" is unknown or has a wrong type."); }
                 }
             }
         }

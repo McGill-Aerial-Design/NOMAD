@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using NOMAD.MissionPlanner;
 
@@ -18,6 +20,7 @@ internal static partial class VisualTrackerTests
         VisionRuntime.EnsureOpenCvLoaded(CancellationToken.None);
         TrackingImagePixels();
         FeatureMatchingParity();
+        LoadDrawing();
         ObjectBackgroundAndTurning();
         using (var tile = Texture())
         using (var tracker = VisualTrackerFactory.Create(CancellationToken.None))
@@ -184,6 +187,53 @@ internal static partial class VisualTrackerTests
             for (int index = 1; index <= 3; index++)
             { Check(tracker.Update(reference, CancellationToken.None).Found == (index == 3),
                 "Object center-occlusion recovery needs three new matches"); }
+        }
+    }
+
+    // The load of the trackers must use each path, or the first real selection reads code from the disk.
+    private static void LoadDrawing()
+    {
+        foreach (var mode in new[] { VisualTrackingMode.Object, VisualTrackingMode.Area })
+        {
+            var seen = VisualTrackerFactory.FollowDrawing(mode, mode == VisualTrackingMode.Area, CancellationToken.None);
+            string all = mode + " in the load: " + string.Join(", ", seen.Select(result => result.State));
+            Check(seen[2].Found, all + ". The target is not verified");
+            Check(seen[3].Found, all + ". The camera turn loses the target");
+            Check(!seen[4].Found, all + ". The empty picture does not lose the target");
+            Check(seen[7].Found, all + ". The search does not find the target");
+        }
+        // The load is only a preparation: a tracker that refuses its drawing still loads, and the log says it.
+        const BindingFlags Hidden = BindingFlags.Static | BindingFlags.NonPublic;
+        FieldInfo target = typeof(VisualTrackerFactory).GetField("DrawnTarget", Hidden), loaded = typeof(VisualTrackerFactory).GetField("_codeLoaded", Hidden);
+        object good = target.GetValue(null); var notice = VisualTrackerFactory.LoadNotice; var told = new List<string>();
+        try
+        {
+            target.SetValue(null, new RectangleF(10, 10, 8, 8)); loaded.SetValue(null, false); VisualTrackerFactory.LoadNotice = told.Add;
+            VisualTrackerFactory.Create(CancellationToken.None).Dispose();
+            Check(told.Count == 3 && told.Count(text => text.StartsWith("The Object tracker did not verify the drawing of its load: Select a larger region")) == 2 &&
+                told[2].StartsWith("The Area tracker did not verify the drawing"), "The log does not have the refused drawings: " + string.Join("; ", told));
+            told.Clear(); target.SetValue(null, good); loaded.SetValue(null, false);
+            VisualTrackerFactory.Create(CancellationToken.None).Dispose();
+            Check(told.Count == 0, "A good load gives a log line: " + string.Join("; ", told));
+        }
+        finally { target.SetValue(null, good); VisualTrackerFactory.LoadNotice = notice; }
+    }
+
+    // In a new process and a new folder: what the first selection and the first image wait for.
+    internal static string FirstCalls(bool prepared)
+    {
+        VisionRuntime.EnsureOpenCvLoaded(CancellationToken.None);
+        if (!prepared) { typeof(VisualTrackerFactory).GetField("_codeLoaded", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, true); }
+        var clock = Stopwatch.StartNew();
+        using (var tile = Texture())
+        using (var frame = Frame(tile, 0))
+        using (var tracker = VisualTrackerFactory.Create(CancellationToken.None))
+        {
+            string text = (prepared ? "with" : "without") + " the load: load " + clock.ElapsedMilliseconds; clock.Restart();
+            tracker.Initialize(frame, Truth(0), CancellationToken.None);
+            text += " ms, first selection " + clock.ElapsedMilliseconds; clock.Restart();
+            Check(tracker.Update(frame, CancellationToken.None).Found, "The first image does not have the target");
+            return text + " ms, first image " + clock.ElapsedMilliseconds + " ms";
         }
     }
 

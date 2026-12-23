@@ -22,6 +22,7 @@ namespace NOMAD.MissionPlanner
         private static FlightCommand _current;
         // Started commands whose end is not known: the active one, and one before it whose hold waits. Written in Gate.
         private static volatile int _unfinished;
+        private static long _starts;
         // Stopwatch time after the write of the last hold; 0 before the first one.
         private static long _holdTicks;
         // The profile of a plugin session that ended: no command starts with it.
@@ -34,6 +35,8 @@ namespace NOMAD.MissionPlanner
         private readonly Action _onFinished;
         private readonly ManualResetEventSlim _finished = new ManualResetEventSlim();
         private string _reason;
+        // An error of NOMAD ended the command, so the operator gets its end also when the hold is on the link.
+        private bool _fault;
         private volatile string _outcome = HoldWaits;
         private volatile bool _ended;
         private bool _started;
@@ -66,6 +69,8 @@ namespace NOMAD.MissionPlanner
         // sender threads read it, so it takes no lock. The quiet start covers a message that passed this check just
         // before a command started.
         internal static bool Commanding => _unfinished > 0;
+        // How many commands started. A change shows a command that started and ended between two looks at Commanding.
+        internal static long Starts => Interlocked.Read(ref _starts);
 
         // name: for "Stop ... first". stopped: starts the status when the player did not end the command.
         // guidedTimeout: GUID_TIMEOUT in seconds. holdWritten: gets the Stopwatch time of the hold on the link.
@@ -96,7 +101,7 @@ namespace NOMAD.MissionPlanner
                 try { _output.Keep(); }
                 catch (Exception error)
                 { return "NOMAD could not start its setpoint sender (" + error.GetType().Name + "). Try again."; }
-                _current = this; _started = true; _unfinished++;
+                _current = this; _started = true; _unfinished++; Interlocked.Increment(ref _starts);
                 // In the lock: an end finds this command only after it, so Finish always leaves after the join.
                 LinkPackets.Sent += OnPacketSent;
                 LinkPackets.Received += OnPacketReceived;
@@ -188,9 +193,9 @@ namespace NOMAD.MissionPlanner
         // Ends the command with one hold while the aircraft is still ours to command. Does not wait for the link.
         // Returns whether the hold was queued; false also when the command had ended. Never throws: the plugin exit
         // must go on.
-        internal bool End(string reason)
+        internal bool End(string reason, bool fault = false)
         {
-            if (!Retire(reason)) { return false; }
+            if (!Retire(reason, fault)) { return false; }
             string refusal;
             try
             {
@@ -211,12 +216,12 @@ namespace NOMAD.MissionPlanner
         // Ends the command and sends nothing: the pilot has the aircraft. status is the whole text.
         internal void EndSilent(string status) { if (Retire(status)) { Finish(""); } }
 
-        private bool Retire(string reason)
+        private bool Retire(string reason, bool fault = false)
         {
             lock (Gate)
             {
                 if (_ended) { return false; }
-                _reason = reason; _ended = true;
+                _reason = reason; _fault = fault; _ended = true;
                 return true;
             }
         }
@@ -361,8 +366,10 @@ namespace NOMAD.MissionPlanner
 
         // The aircraft possibly still flies: a red toast, a row in the Dashboard and speech, with the newest status. When
         // the pilot or Mission Planner has the aircraft, or the hold is on a link that works, there is no alert, and an
-        // earlier one becomes information: its toast closes. Before its first velocity, a command moved no aircraft. The
-        // timer runs also after the end: nothing shows twice. Each aircraft has its own row.
+        // earlier one becomes information: its toast closes. After an error of NOMAD, a warning tells the end in each case.
+        // Before its first velocity, a command moved no aircraft. The timer runs also after the end: nothing shows twice.
+        // Each aircraft has its own row. A command that never flew has a different one, because it says nothing about the
+        // flight of the command before.
         private void ShowEnd()
         {
             lock (_alertGate)
@@ -373,13 +380,13 @@ namespace NOMAD.MissionPlanner
                 // Somebody has given a new target, but the hold possibly stopped that flight.
                 bool withTarget = outcome == HoldWritten + "." + TargetWithHold;
                 string text = _reason + outcome;
-                if (_alert == text || (settled && _alert == null)) { return; }
+                if (_alert == text || (settled && _alert == null && !_fault)) { return; }
                 _alert = text;
                 string row = "Flight command end " + Target.System + "." + Target.Component + " " +
-                    RuntimeHelpers.GetHashCode(Target.Connection);
-                NotificationService.Shared?.ShowFailure(row, settled ? "NOMAD command ended" :
+                    RuntimeHelpers.GetHashCode(Target.Connection) + (_flew ? "" : " not flown");
+                NotificationService.Shared?.ShowFailure(row, settled ? (_fault ? "NOMAD command stopped after an error" : "NOMAD command ended") :
                     withTarget ? "Check the new target" : "Take over by radio if it flies on", text,
-                    settled ? NotificationSeverity.Info : withTarget ? NotificationSeverity.Warning :
+                    settled && !_fault ? NotificationSeverity.Info : settled || withTarget ? NotificationSeverity.Warning :
                     NotificationSeverity.Critical, NotificationCategory.Link);
                 if (settled) { return; }
                 AudioAlerts.Speak("NOMAD stopped " + _name + (withTarget ? ". Check the new target." :

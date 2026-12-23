@@ -6,9 +6,12 @@ the gimbal. Only explicit [fly follow](#fly-follow) moves the aircraft; payload 
 ## Video inputs
 
 In **Settings -> Video**, add a named **Network stream** or **Camera / capture card**
-input and Save. Editing a definition does not switch playback. Choose the active
+input and Save. A Save starts the Dashboard video again, and the HUD video if it played. It stops the
+video on the Video page. Click **Play** there. Choose the active
 input in Dashboard or Video; that selection is saved for the aircraft and updates
-HUD and both views. A stopped player stays stopped. Removing the final input leaves
+HUD and both views. A stopped HUD or Video page stays stopped. The Dashboard always plays the selected input.
+After an error it shows the text; click the picture to play again. When the camera sends no frames, the Dashboard
+shows "Video stale; waiting for frames" on the last picture. Removing the final input leaves
 video unconfigured. Profiles use `VideoInputs` and `SelectedVideoInputName`.
 
 For local capture, click **Refresh** and choose the Windows device. Refresh reads
@@ -103,7 +106,8 @@ that folds back (is not monotonic) inside the output view.
 The calibration scales with the frame width. The aspect ratio of the frame must be in 1% of the calibration aspect
 ratio. If not, video stops with an error, for example a 4:3 HDMI mode with a 16:9 calibration. A lens change starts
 the video again with the new lens. No frame from the earlier lens gets to a view or a tracker after the change.
-Two inputs with one source and different lenses cannot play at the same time.
+Two inputs with one source and different settings cannot play at the same time. After a change, a window waits until
+the old receiver closed. If another window still uses the old settings after 5 s, the window stops with an error.
 
 For Walksnail goggles with HDMI out:
 
@@ -139,8 +143,8 @@ These calibrations support normal position servos: PWM selects an angle.
 Continuous-rotation servos need a neutral/speed calibration and are not supported
 by this position mapping. Servo tracking uses image-error PID feedback, a filtered
 derivative, limited acceleration and anti-windup to move the requested position.
-The servo's own controller still drives its motor. The camera delay estimate and
-receiver buffering reduce feedback gain for delayed imagery. Measure the camera delay
+The servo's own controller still drives its motor. A longer time from the command to the
+picture gives a lower feedback gain. The camera delay check measures this time. Do the check
 on the Video page; wrong delay or angle calibration can still cause poor tracking.
 The tracking rate setting limits requested angle change, not measured shaft speed.
 NOMAD also uses the tracking rate as the slowest speed of the gimbal. Set it at or below the real gimbal speed.
@@ -265,6 +269,8 @@ near the measured inliers before learning it.
 After visual uncertainty, three unique matches are required to resume an active
 intent. **Stop tracking**, manual input or stale imagery requires explicit
 **Start tracking** again after verification; visual recovery alone never rearms it.
+When NOMAD ends the gimbal tracking, the status bar keeps the reason until you start tracking again, select a target, click
+**Stop tracking** or move the gimbal. NOMAD also shows one alert and writes one log line.
 **Clear**, source/aircraft/profile changes discard the reference. Another view taking
 tracking ownership disarms the previous owner. These activation interlocks apply to Object too.
 Repetitive tiles, featureless surfaces, moving vegetation, parallax and large view
@@ -316,11 +322,63 @@ Fresh GPS/altitude, consistent HOME and a mount-target estimate reproject a veri
 point into a coarse search region. The amber diamond is a hint and never authorizes
 unseen-target steering. A contradictory unique visual match disables the prior.
 
-**Camera delay** is measured, not typed. Point the camera at a still scene, play live
-video and choose **⋯ → Measure delay**. NOMAD tilts the gimbal 10° four times, times
-the first changed frame after each command, saves the median less receiver buffering
-(0-2000 ms) to this camera and restores the gimbal angle. Settings shows the saved
-value. The hint requires bracketing telemetry history. Stale/missing data, changed
+**Camera delay** is measured, not typed. It is the receipt time of a picture less the receipt time of the
+telemetry of the same moment. NOMAD uses it to find the aircraft and gimbal pose of each picture. It is negative when
+the telemetry arrives after the picture. Then the gimbal pose of a picture is the last report.
+
+1. Point the camera at a still, bright scene with much detail.
+2. Click **Center** or **Look Down** in the gimbal window. The check starts from the angle that NOMAD sent last.
+3. Play live video and choose **⋯ → Measure delay**.
+4. Wait for 8 steps. To stop the check, choose **⋯ → Stop delay check**. The gimbal then goes back.
+
+Before each step, NOMAD waits until the picture is still for 3 s. Thus the late picture of an earlier movement does not
+count. In each step, the gimbal tilts 10°. NOMAD finds the time half way of the movement in the pictures and in the
+attitude reports of the gimbal. The difference is the camera delay. The time of the command and the start of the gimbal are not
+in it. NOMAD saves a value from -300 ms to 2000 ms in the camera profile. Settings shows the value.
+The status shows the new value and the value before it. If they are far apart, do the check again in another scene.
+
+The check gives a reason and saves no value in these cases:
+
+- The scene moves or has too little contrast. Choose a brighter scene with more detail.
+- The picture does not show clearly when the gimbal is half way. Choose a scene with more detail, or set a higher
+  gimbal speed for the check.
+- The autopilot sends no gimbal attitude report, or the reports are more than 150 ms apart.
+- The steps do not agree.
+
+In a simulation with 300 scenes for each link and gimbal speed, the largest error of a saved value was 27 ms on USB
+and LTE, and 56 ms on a serial telemetry link with 5% loss. No error was above 60 ms. This means fewer than about 1 of
+100 checks, not never. It is not confirmed with a real camera.
+
+A gimbal on NOMAD servo outputs does not report its angle. An autopilot mount of `MNT1_TYPE` 1 (servo), 2 (Solo),
+4 (SToRM32 with MAVLink), 7 (brushless PWM) or 13 (CADDX) reports its target, not its angle. NOMAD then uses
+the time when the aircraft received the command. Thus the time that the gimbal needs to move is in the value. In the
+simulation the value was up to 0.1 s too long for a fast gimbal and up to 0.2 s for a gimbal with 20°/s. The status,
+Settings and the preflight show "probably less". On a serial link with a very fast gimbal it was also up to 60 ms too
+short. NOMAD asks before it saves such a value:
+
+- **Yes** saves it. With a value that is too long, NOMAD puts targets, obstacles and marks at a wrong position. For 0.1 s
+  too long, the error is 1 m at 10 m/s, and 3° in a turn of 30°/s.
+- **No** keeps the saved value.
+
+**Measure again** when Settings or the preflight says so:
+
+- An older NOMAD version measured the value. NOMAD keeps it and does not correct it.
+- You changed the video source or the jitter buffer after the check.
+
+An older NOMAD version cannot read a profile with a new measurement. Before you go back to an older version, restore
+the copy of the profile file from before the update.
+
+The check does not start during a NOMAD flight command. It stops when one of these occurs:
+
+- The aircraft, its connection or the gimbal profile changes, or you save the settings.
+- You use a gimbal control, for example the joystick, **Center** or **Retract**, or gimbal tracking starts.
+- A NOMAD flight command starts, or you leave the Video page.
+
+A notification gives the reason. The check then sends nothing more, so the gimbal does not go back to its start
+angle. If the video stops, the gimbal goes back. If the link is busy at a test movement, the check stops. If it is busy
+at the return, NOMAD tries again for 2 s. A notification tells you if NOMAD could not send the gimbal back. A check that stops does not change the saved delay.
+
+The ground hint requires bracketing telemetry history. Stale/missing data, changed
 HOME/binding, shallow rays and unsupported ranges disable the hint. Visual tracking
 remains independent. No measured target coordinate is produced.
 
@@ -399,7 +457,8 @@ measured survey.
 The snapshots belong to one video stream, aircraft, connection and profile. When one of them changes, NOMAD saves
 the unsaved snapshots and then removes them. Video stop, video failure, camera input changes and a HOME or
 autopilot restart do the same. When Mission Planner closes, NOMAD saves unsaved snapshots and waits up to 3 s for
-the files.
+the files. When you close only the pop-out window, NOMAD saves them after the close. A notification tells you if that
+write fails.
 
 The Mission Planner Flight Data map shows each object as a pin and each group as a circle. The pins are read
 only. NOMAD removes them when you close the snapshots or Mission Planner.
@@ -606,7 +665,7 @@ relative to the aircraft, to a tilt between them.
 The mask uses the gimbal and aircraft pose at the capture time of the frame.
 Measure the camera delay before you fly with a mask (**More** → **Measure delay**).
 Without it, NOMAD uses the receipt time, and the mask moves before the image when the aircraft tilts.
-A servo mount reports its demand, not its angle. While the demand moves faster than **Tracking rate**, NOMAD has no
+A mount of type 1, 2, 4, 7 or 13 reports its target, not its angle. While the demand moves faster than **Tracking rate**, NOMAD has no
 gimbal pose: Depth makes no scan and is blind until the gimbal can be at the demand.
 
 In Gazebo, the aircraft body tilted 15° to 30° at 10°/s to 120°/s with a servo gimbal. The camera was level,
@@ -651,7 +710,17 @@ HOME or metric depth.
 
 While NOMAD learns, the scans are not masked, so the obstacle memory takes no new scans.
 ArduPilot gets only the obstacles that were confirmed before. During a sweep, keep the heading within 20°.
-Manual gimbal input, a refused gimbal command, arming, or **Depth** or the video off stops learning.
+A sweep stops for the same reasons as the [camera delay check](#gps-and-altitude-search-prediction): another gimbal
+control, gimbal tracking, another aircraft, connection or gimbal profile, saved settings, a NOMAD flight command, or
+another page. Arming also stops it. Without a heartbeat of the aircraft in the last 3.5 s, the sweep does not start, or it stops.
+NOMAD then sends no more gimbal commands, so the gimbal stays where it is. A notification gives the reason.
+A sweep also stops when a gimbal command is refused or gets no answer, when the link is busy for 2 s, or when
+**Depth** or the video goes off. After a refused command, the gimbal stays where it is, and a notification tells you.
+In the other cases, the gimbal goes back. A notification tells you if NOMAD could not send it back.
+The two sweeps must be for the same aircraft. If you change the aircraft, connect again or save the settings before
+**Continue**, learning ends. Start it again. It also ends when the aircraft arms, because the obstacle memory takes no
+scans while NOMAD learns.
+Between the two sweeps, you can go to another page.
 
 The model was trained on procedural multirotors in Gazebo and on real photos with no aircraft. On 57 unseen random
 multirotors that stand indoors, in a parking lot or on grass, the learned mask gets 97% of the depth cells correct
@@ -788,7 +857,9 @@ The same SITL compared other ArduPilot-owned ways to follow a target moving at 5
 
 During fly follow and fly to here, NOMAD's planner is the only obstacle avoidance on NOMAD's setpoints.
 NOMAD sends ArduPilot no `OBSTACLE_DISTANCE_3D` then. A hold inside these commands counts too.
-This applies to all video windows, also to a closed pop-out window that still has **Depth** on.
+This applies to all video windows. A close of the pop-out window ends its video, **Depth**, fly follow and fly to here.
+The NOMAD notifications then show how the command ended. If no hold went out, a red alert tells you to take over by
+radio if the aircraft flies on.
 NOMAD sends a zero-velocity setpoint for the hold. ArduCopter keeps it, and after `GUID_TIMEOUT` it stops and holds.
 Some holds end the command after 3 s (no target, no fresh obstacle scan). Others last until the cause clears or the
 operator stops: inside the standoff, no path in the camera view, or no clear turn.
@@ -860,6 +931,9 @@ The operator stop, a lost target, a video end, a fault, **Save** in Settings and
   In this time, it keeps the link open for 100 ms after the write, because a link that closes at once can lose the hold.
 - **Another aircraft or link:** the hold goes to the aircraft that NOMAD commanded, if its own link is still open.
 - **Pilot mode change or disarm:** NOMAD sends nothing.
+- **Error in NOMAD:** if fly to here did not start, a notification tells "did not start". NOMAD sends no velocity for it.
+  The notification also tells if an earlier fly to here was stopped with its hold, or continues. An error in the update of a
+  running command, or in the video view, ends the command. A notification gives the error and what the aircraft got.
 - **Lost heartbeat:** after 3.5 s without a heartbeat, NOMAD ends the command, sends the hold and shows a red alert.
   Mission Planner reads no heartbeat while a write to a link is stalled. Thus an old heartbeat does not show that the
   pilot has the aircraft.
@@ -882,6 +956,8 @@ It is a toast, a row in the Dashboard and, with audio alerts on, speech.
 There is no alert when the pilot, Mission Planner or another station has the aircraft, or before the first velocity.
 If the hold goes out after the alert, or one of them takes the aircraft, the toast closes and the row shows the final
 status.
+After an error of NOMAD, there is always a notification. It is a warning when the aircraft has the hold or when it did not
+move.
 When Mission Planner exits, you normally do not see or hear this alert, because NOMAD closes at the same time.
 The NOMAD log has the status.
 
@@ -1006,6 +1082,9 @@ Then come warnings, marked ! (amber). A warning never blocks the start:
 
 - Obstacle avoidance: "During fly follow and fly to here, NOMAD's planner is the only obstacle avoidance.
   ArduPilot avoidance acts when NOMAD does not command." This warning is always there.
+- Camera delay, when it is not measured, or when you must measure it again. The button then shows "Check" and not
+  "Ready". A camera delay of 500 ms or more blocks the start, because fly follow and fly to here do not use pictures
+  that are older than 0.5 s. This age does not include the delay of the telemetry, which NOMAD does not measure.
 - `PRX1_TYPE` (2) and `AVOID_ENABLE` (bit 1, value 2), when not set: ArduPilot brakes for NOMAD's obstacle points
   when you fly manually only with these values.
 - Other proximity sensor, when a `PRX*_TYPE` is not 0 or 2: ArduPilot also brakes at its own margin during NOMAD
@@ -1102,7 +1181,7 @@ See [How depth becomes obstacle distance](#how-depth-becomes-obstacle-distance).
 | The obstacle memory has no scan for this HOME and link (new HOME, reboot, new link or **Clear**) | Zero-velocity hold until the next scan. The planner and the stop rule need that scan |
 | No measured target for 3 s (4 s when following a prediction) | Fly follow stops. It sends one zero-velocity hold if the aircraft is still armed in GUIDED |
 | **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED. The status shows the [result](#end-of-a-nomad-command) |
-| A software fault in the fly follow update | Fly follow stops, with one zero-velocity hold under the same condition. The status bar and the log show the fault. Video, gimbal tracking and depth continue, and NOMAD sends the obstacle points to ArduPilot again |
+| A software fault in the fly follow update | Fly follow stops, with one zero-velocity hold under the same condition. A notification and the log show the fault. Video, gimbal tracking and depth continue, and NOMAD sends the obstacle points to ArduPilot again |
 | Gimbal tracking paused (target searching) | The gimbal holds. Fly follow predicts or holds as above, and resumes on the same verified target |
 | Pilot changes mode or disarms (seen at the next heartbeat) | Fly follow stops and sends nothing |
 | The operator selects another aircraft or link | Fly follow stops. The old aircraft gets one zero-velocity hold if its link is open and it is still armed in GUIDED |
@@ -1276,7 +1355,7 @@ Start checks (the fly follow checks, with these changes):
 | Obstacle scan (fly to here) | A scan in the last 1 s. Fly where Depth sees the ground ahead. |
 | Aircraft link, vehicle, armed, flight mode | ArduCopter, armed, GUIDED. |
 | `GUID_TIMEOUT` | As for fly follow. |
-| Warnings | As for fly follow: the avoidance division, `PRX1_TYPE`, `AVOID_ENABLE` and another proximity sensor. |
+| Warnings | As for fly follow: the avoidance division, camera delay, `PRX1_TYPE`, `AVOID_ENABLE` and another proximity sensor. |
 | Goal | 2 m to 300 m from the aircraft, and not within 1 m of a mapped obstacle point. |
 
 Fly follow and fly to here do not run at the same time. NOMAD refuses the second command.

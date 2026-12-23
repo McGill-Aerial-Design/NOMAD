@@ -13,14 +13,17 @@ namespace NOMAD.MissionPlanner
         internal void AddFailure(string work, Exception error, int repeatSeconds)
         {
             if (_failures.Allow(work, error, repeatSeconds, out int count))
-            { ShowFailure(work, work + " failed" + FailureLimit.Times(count), error.GetBaseException().Message); }
+            {
+                ShowFailure(work, work + " failed" + FailureLimit.Times(count),
+                    ErrorText.WithoutFolders(error.GetBaseException().Message));
+            }
         }
 
         // Has no limit of its own: the caller decides when to show the failure again. With Info, the row says that the
-        // failure ended, and the toast of the failure closes.
+        // failure ended, and the toast of the failure closes. Without a toast, only the row changes.
         internal void ShowFailure(string work, string title, string message,
             NotificationSeverity severity = NotificationSeverity.Warning,
-            NotificationCategory category = NotificationCategory.System)
+            NotificationCategory category = NotificationCategory.System, bool toast = true)
         {
             var notification = new Notification
             {
@@ -31,6 +34,7 @@ namespace NOMAD.MissionPlanner
                 _notifications.RemoveAll(item => item.FailedWork == work);
                 AddRow(notification);
             }
+            if (!toast) { NotificationsCleared?.Invoke(this, EventArgs.Empty); return; }
             NotificationAdded?.Invoke(this, new NotificationEventArgs { Notification = notification });
         }
 
