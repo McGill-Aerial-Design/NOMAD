@@ -612,8 +612,9 @@ internal static partial class PluginUiTests
                 "Refused in vertical flight by Q_WP_SPD_DN · 6 not read. Both Shifts to review",
                 "Unavailable · the aircraft gives more than one TERMINATE mode, or an invalid one",
                 "Heartbeat 100 s old · Refused in vertical flight by Q_WP_SPD_DN · 6 not read. Both Shifts to review",
-                "TERMINATE sent (10 times), not confirmed. The aircraft refused a mode command. NOMAD waits for a heartbeat. " +
-                    "Last heartbeat 10 s ago." })
+                "TERMINATE sent (10 times), not confirmed. A command was refused. Heartbeat 10 s old, NOMAD waits.",
+                "TERMINATE sent (10 times), not confirmed. A command was refused. NOMAD reads the state again.",
+                "TERMINATE not sent yet. The link does not take data. Heartbeat 100 s old." })
             foreach (int scale in new[] { 100, 125, 150, 200 })
             {
                 host.ClientSize = new Size(900 * 100 / scale, 600 * 100 / scale);

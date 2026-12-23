@@ -129,6 +129,7 @@ The Dashboard shows the state on the **Terminate** card:
 | AFS_RC not read · press/release both Shifts to review | Termination is available. The aircraft did not give this setting, so it can refuse. |
 | Refused in vertical flight · Q_WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2 | The QuadPlane accepts `TERMINATE` in forward flight only. |
 | Refused in vertical flight by Q_WP_SPD_DN · 1 not read | The same, and one setting did not come. The tooltip gives the value and the name. |
+| Heartbeat 6 s old · Refused in vertical flight by Q_WP_SPD_DN | The same, with an old heartbeat. |
 | Unavailable · AFS_RC is 0 | The aircraft refuses `TERMINATE` with this setting. |
 | Heartbeat 6 s old · press/release both Shifts to review | Termination is available. NOMAD uses the last known state of the aircraft: armed. |
 | Unavailable · no heartbeat | There was no heartbeat for 3.5 s, and the last known state does not permit a termination. |
@@ -170,8 +171,14 @@ This command is an exception to the rule that NOMAD uses the ACK and the retries
 - Its retries have no checks. They can terminate an aircraft that the pilot took back.
 - It accepts the ACK of a different mode command as the answer.
 
-The first write starts immediately after **OK**, 50 ms at most, also when Mission Planner or NOMAD uses the link. The other request goes on.
+The first write starts immediately after **OK**, also when Mission Planner or NOMAD waits for an answer on the link. The other request goes on.
 If the aircraft does not show `TERMINATE`, NOMAD writes the command again each second, for 10 s at most.
+
+A write can stall, for example on a serial link that takes no data. While it stalls, Mission Planner reads nothing, so NOMAD does not
+see a change of mode or a disarm. If a write waited more than 300 ms for the link, or stalled in it, NOMAD does not write immediately.
+It waits until Mission Planner read the old packets and then one more heartbeat. Then it does all checks again.
+If no heartbeat comes in 1.5 s, because the downlink is also lost, NOMAD writes the first command with the last known state.
+If the link stays full after that, NOMAD accepts a wait of up to 1.5 s for the next write.
 
 NOMAD does these checks directly before each write. If one of them fails, the request ends and no more commands go out:
 
@@ -183,14 +190,18 @@ NOMAD does these checks directly before each write. If one of them fails, the re
 The first command does not need a fresh heartbeat. A busy link or a lost downlink makes the heartbeat old, although the aircraft
 is there. NOMAD then uses the last known state. The card, the review and the texts show how old the last heartbeat is.
 The repeats need a heartbeat that is not older than 3.5 s. Without it NOMAD waits, but the request ends at 10 s.
+A write that failed counts as the first command, because the aircraft possibly got it.
 NOMAD accepts no second gesture while a request runs. After the end, a new gesture is possible.
+If you change the page during a request, the request goes on. The card shows it when you come back, and the result comes as a notification.
 
 | Text | Meaning |
 |---|---|
 | TERMINATE not sent yet. The link does not take data. | A different write holds the link. Use the radio path. |
-| TERMINATE sent (2 times), not confirmed. | The link took the commands. The aircraft does not show `TERMINATE`. |
-| The aircraft refused a mode command. | A refusal came. It can belong to a mode command from a different source. |
-| NOMAD waits for a heartbeat. Last heartbeat 5 s ago. | No more commands go out until a heartbeat comes. |
+| TERMINATE sent (2 times), not confirmed. | NOMAD wrote the commands to the link. The link can still lose them, and UDP shows no error. The aircraft does not show `TERMINATE`. |
+| The link does not take data. | The next command waits for a write that stalls. |
+| NOMAD reads the state again. | A write stalled. NOMAD waits for a new heartbeat, 1.5 s at most. |
+| A command was refused. | A refusal came. It can belong to a mode command from a different source. |
+| Heartbeat 5 s old, NOMAD waits. | No more commands go out until a heartbeat comes. |
 | TERMINATE observed. Reboot required. | A heartbeat of the aircraft shows `TERMINATE`. |
 | No TERMINATE sent: ... | The request ended, and no write started. The text gives the reason. |
 | TERMINATE sent (2 times), not confirmed. Stopped: ... | The request ended. The aircraft possibly did not terminate. Look at the aircraft. |

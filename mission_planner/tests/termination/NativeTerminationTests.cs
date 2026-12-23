@@ -149,6 +149,7 @@ internal static partial class NativeTerminationTests
             InstalledScenarios();
             UnreadSettingsScenarios();
             BlockedWriteScenario();
+            LatePacketScenario();
             PageCloseScenario();
             HostSubscriptionScenario();
             TwoSessionsScenario();
@@ -1101,6 +1102,23 @@ internal static partial class NativeTerminationTests
         Console.WriteLine("PASS a write that does not return holds neither the card nor the gesture");
     }
 
+    // After a change of the route, packets of the old route can come late. That is not a reboot, so it must not end a request.
+    private static void LatePacketScenario()
+    {
+        using var peer = new Peer();
+        peer.SendBootTime(60000); peer.Pump(100);
+        var captured = peer.Capture();
+        foreach (uint time in new uint[] { 57500, 60500, 58000 })
+        {
+            peer.SendBootTime(time); peer.Pump(100);
+            Require(peer.CanRequest, "A packet that came late was a reboot: " + time + "; " + peer.Status);
+        }
+        Require(peer.Request(captured) == Seen && peer.ModeCommands == 1, "A packet that came late ended the confirmation: " + peer.Status);
+        peer.SendBootTime(57000); peer.Pump(100);
+        Require(!peer.CanRequest && !peer.Status.Contains("observed"), "A reboot in small steps was not found: " + peer.Status);
+        Console.WriteLine("PASS a packet that comes late is no reboot");
+    }
+
     private static object Session(Peer peer, string name) => Activator.CreateInstance(
         typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner." + name, true), HiddenInstance, null,
         new object[] { peer.Config }, null);
@@ -1230,22 +1248,24 @@ internal static partial class NativeTerminationTests
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    // The link of Mission Planner to the synthetic aircraft. It checks each write and can stall.
+    // The link of Mission Planner to the synthetic aircraft. It checks each write. A termination frame can stall or fail.
     private sealed class PeerSerial : TcpSerial, ICommsSerial
     {
         internal Peer Peer;
         // The time when the link took the first termination frame.
         internal long FirstTermination;
+        internal volatile int Faults;
         internal readonly ManualResetEventSlim Flows = new ManualResetEventSlim(true), Stalled = new ManualResetEventSlim();
         void ICommsSerial.Write(byte[] data, int offset, int length)
         {
             Peer?.CheckWriter();
-            if (!Flows.IsSet) { Stalled.Set(); Flows.Wait(); }
-            Write(data, offset, length);
             // COMMAND_LONG with DO_SET_MODE.
             int header = data[offset] == 0xFD ? 10 : 6, id = data[offset + (header == 10 ? 7 : 5)];
-            if (id == 76 && FirstTermination == 0 && (data[offset + header + 28] | data[offset + header + 29] << 8) == 176)
-            { FirstTermination = Stopwatch.GetTimestamp(); }
+            bool termination = id == 76 && (data[offset + header + 28] | data[offset + header + 29] << 8) == 176;
+            if (termination && Faults > 0) { Faults--; throw new IOException("Synthetic fault of the link"); }
+            if (termination && !Flows.IsSet) { Stalled.Set(); Flows.Wait(); }
+            Write(data, offset, length);
+            if (termination && FirstTermination == 0) { FirstTermination = Stopwatch.GetTimestamp(); }
         }
     }
 
@@ -1256,7 +1276,11 @@ internal static partial class NativeTerminationTests
         private readonly TcpListener _listener = new TcpListener(IPAddress.Loopback, 0);
         private TcpClient _server;
         private Thread _worker;
-        private readonly object _sendGate = new object();
+        private readonly Thread _reader;
+        private readonly object _sendGate = new object(), _readGate = new object();
+        // Since when the reader writes its heartbeat. Zero: it does not write.
+        private long _readerWrites;
+        private volatile bool _ended;
         private readonly MAVLink.MavlinkParse _encoder = new MAVLink.MavlinkParse();
         private PeerSerial _serial = new PeerSerial { autoReconnect = false };
         private volatile bool _stopping;
@@ -1329,6 +1353,8 @@ internal static partial class NativeTerminationTests
             _server.ReceiveTimeout = 100;
             _worker = new Thread(Respond) { IsBackground = true };
             _worker.Start();
+            _reader = new Thread(ReadLink) { IsBackground = true };
+            _reader.Start();
             SendHeartbeat(Flying, Armed); Pump(100);
             Output.GetField("CurrentConnection", HiddenStatic).SetValue(null, new Func<MAVLinkInterface>(() => Connection));
             Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { Config });
@@ -1352,11 +1378,14 @@ internal static partial class NativeTerminationTests
                 client = new TcpClient("127.0.0.1", ((IPEndPoint)_listener.LocalEndpoint).Port) };
             _server = _listener.AcceptTcpClient();
             _server.ReceiveTimeout = 100;
-            Connection.BaseStream = replacement;
-            // The packets that the old stream still had do not come.
-            Interlocked.Exchange(ref _received, Interlocked.Read(ref _sent));
-            _serial = replacement;
             replacement.Peer = this;
+            lock (_readGate)
+            {
+                Connection.BaseStream = replacement;
+                // The packets that the old stream still had do not come.
+                Interlocked.Exchange(ref _received, Interlocked.Read(ref _sent));
+                _serial = replacement;
+            }
             _stopping = false;
             _worker = new Thread(Respond) { IsBackground = true };
             _worker.Start();
@@ -1421,19 +1450,60 @@ internal static partial class NativeTerminationTests
             return seen.IsSet;
         }
 
+        // As in Mission Planner, one thread reads the packets and also writes the heartbeat of the station each second. So it
+        // reads nothing while a different write holds the link.
+        private void ReadLink()
+        {
+            var clock = Stopwatch.StartNew();
+            for (long next = 0; !_ended;)
+            {
+                bool read = false;
+                try
+                {
+                    if (clock.ElapsedMilliseconds >= next)
+                    {
+                        next = clock.ElapsedMilliseconds + 1000;
+                        Interlocked.Exchange(ref _readerWrites, Stopwatch.GetTimestamp());
+                        Connection.sendPacket(new MAVLink.mavlink_heartbeat_t { type = (byte)MAVLink.MAV_TYPE.GCS,
+                            autopilot = (byte)MAVLink.MAV_AUTOPILOT.INVALID, mavlink_version = 3 }, System, 42);
+                    }
+                    Interlocked.Exchange(ref _readerWrites, 0);
+                    lock (_readGate)
+                    {
+                        read = (AlwaysReads || !Connection.giveComport) && _serial.BytesToRead > 0;
+                        if (read) { Connection.readPacket(); }
+                    }
+                }
+                // The test closed or replaced the link.
+                catch (Exception) { Interlocked.Exchange(ref _readerWrites, 0); }
+                if (!read) { Thread.Sleep(1); }
+            }
+        }
+
+        internal bool ReaderBlocked
+        {
+            get
+            {
+                long since = Interlocked.Read(ref _readerWrites);
+                return since != 0 && Stopwatch.GetTimestamp() - since > Stopwatch.Frequency / 10;
+            }
+        }
+
         // Runs for this time, and until Mission Planner has each packet that the aircraft sent before the call. On a slow PC,
         // this can take longer than the time, and the test then looked at the state from before a change.
         internal void Pump(int milliseconds)
         {
             var clock = Stopwatch.StartNew(); long sent = Interlocked.Read(ref _sent);
-            bool Waiting() => !Connection.giveComport && Interlocked.Read(ref _received) < sent && clock.ElapsedMilliseconds < milliseconds + 5000;
+            bool Waiting() => !Connection.giveComport && !ReaderBlocked && Interlocked.Read(ref _received) < sent &&
+                clock.ElapsedMilliseconds < milliseconds + 5000;
             while (clock.ElapsedMilliseconds < milliseconds || Waiting())
             {
-                if ((AlwaysReads || !Connection.giveComport) && _serial.BytesToRead > 0) { Connection.readPacket(); }
-                else { Thread.Sleep(1); }
+                Thread.Sleep(1);
                 if (_failure != null) { throw new InvalidOperationException("Loopback peer failed", _failure); }
                 Require(WriteFault == null, WriteFault);
             }
+            // Mission Planner and NOMAD possibly still work on the last packet.
+            if (Monitor.TryEnter(_readGate, 1000)) { Monitor.Exit(_readGate); }
         }
 
         private void Respond()
@@ -1608,11 +1678,11 @@ internal static partial class NativeTerminationTests
         public void Dispose()
         {
             DisposeController();
-            _stopping = true;
+            _stopping = _ended = true;
             ReleaseModeAck.Set(); ReleaseRate.Set(); ReleaseDiscovery.Set();
             _server.Close();
             Connection.Close();
-            Require(_worker.Join(2000), "Loopback peer did not stop");
+            Require(_worker.Join(2000) && _reader.Join(5000), "Loopback peer did not stop");
             _listener.Stop();
             ModeSeen.Dispose(); ReleaseModeAck.Dispose(); RateSeen.Dispose(); ReleaseRate.Dispose();
             DiscoverySeen.Dispose(); ReleaseDiscovery.Dispose();

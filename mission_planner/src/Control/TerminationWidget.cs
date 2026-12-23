@@ -26,7 +26,7 @@ namespace NOMAD.MissionPlanner
         private readonly Func<IWin32Window, string, DialogResult> _confirm;
         internal Task PendingReview { get; private set; } = Task.CompletedTask;
         // Busy: a review or a request runs. A check does not hold the gesture back.
-        private bool _busy, _checkRuns, _waitingForRelease, _reviewCancelled, _confirming, _requesting;
+        private bool _busy, _checkRuns, _waitingForRelease, _reviewCancelled, _confirming;
         private long _generation;
         private uint _mode;
         private string _target, _error;
@@ -82,8 +82,7 @@ namespace NOMAD.MissionPlanner
 
         private void Sample(object sender, EventArgs args)
         {
-            if (_requesting) { RefreshStatus(); }
-            if (_confirming) { return; }
+            if (_confirming) { RefreshStatus(); return; }
             bool eligible = _canInteract();
             bool left = eligible && (GetAsyncKeyState(0xA0) & 0x8000) != 0;
             bool right = eligible && (GetAsyncKeyState(0xA1) & 0x8000) != 0;
@@ -155,26 +154,32 @@ namespace NOMAD.MissionPlanner
             {
                 if (_reviewCancelled || !_canInteract() || !_controller.CanRequest) { return; }
                 var result = _confirm(WpfUi.OwnerForm(this), _target);
-                if (result != DialogResult.OK || IsDisposed || _shutdown.IsCancellationRequested) { return; }
+                if (result != DialogResult.OK) { return; }
+                if (IsDisposed || _shutdown.IsCancellationRequested)
+                { ShowResult("No TERMINATE sent: the page closed before OK." + TerminationController.Advice); return; }
                 var request = _controller.RequestAsync(_generation, _mode);
-                _requesting = true;
                 RefreshStatus();
-                string outcome = await request;
-                var owner = WpfUi.OwnerForm(this);
-                if (!IsDisposed && !_shutdown.IsCancellationRequested && owner != null)
-                {
-                    MessageBox.Show(owner, outcome, "Termination", MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
-                }
+                ShowResult(await request);
             }
-            catch (Exception)
+            catch (Exception) { ShowResult("Termination outcome is uncertain. Inspect aircraft; do not replay."); }
+            finally { _confirming = _busy = false; RefreshStatus(); }
+        }
+
+        // The page can close while the request runs. The operator must still get the result.
+        private void ShowResult(string text)
+        {
+            bool observed = text == TerminationController.ObservedText;
+            var owner = IsDisposed || _shutdown.IsCancellationRequested ? null : WpfUi.OwnerForm(this);
+            if (owner != null)
             {
-                if (!IsDisposed && !_shutdown.IsCancellationRequested)
-                { MessageBox.Show(WpfUi.OwnerForm(this),
-                    "Termination outcome is uncertain. Inspect aircraft; do not replay.",
-                    "Termination", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                MessageBox.Show(owner, text, "Termination", MessageBoxButtons.OK,
+                    observed ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                return;
             }
-            finally { _requesting = _confirming = _busy = false; RefreshStatus(); }
+            // The time makes each title different: the service drops a second notification with the same title for 30 s.
+            // An Info notification opens no window, so an observed termination is a warning.
+            NotificationService.Shared?.AddNotification(observed ? NotificationSeverity.Warning : NotificationSeverity.Critical,
+                NotificationCategory.System, "Termination " + DateTime.Now.ToString("HH:mm:ss.f"), text);
         }
 
         private static DialogResult Confirm(IWin32Window owner, string target) => MessageBox.Show(owner, ReviewText(target),
@@ -206,7 +211,7 @@ namespace NOMAD.MissionPlanner
             bool checking = _checkRuns || (unknown && _controller.Checking), attention = warning != null || age.HasValue;
             string summary;
             if (_waitingForRelease) { summary = "Release both Shift keys to review."; }
-            else if (_requesting) { summary = _controller.Status; }
+            else if (_controller?.Requesting == true) { summary = _controller.Status; }
             else if (_busy) { summary = "Request pending"; }
             else if (_controller?.Observed == true) { summary = "Observed · reboot required"; }
             else if (_controller?.CanRequest == true)
