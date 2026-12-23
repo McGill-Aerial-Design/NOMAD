@@ -335,7 +335,7 @@ namespace NOMAD.MissionPlanner
         {
             // Zero: the sender gives no target.
             if (ack.target_system != 0 && ack.target_system != MAVLinkInterface.gcssysid) { return; }
-            if (ack.command == (ushort)MAVLink.MAV_CMD.DO_SET_MODE && _request != null)
+            if (ack.command == (ushort)MAVLink.MAV_CMD.DO_SET_MODE && Running && _request.Started > 0)
             {
                 // It can be the answer to a different mode command, so it changes only the text.
                 _request.Refused = ack.result != (byte)MAVLink.MAV_RESULT.ACCEPTED && ack.result != (byte)MAVLink.MAV_RESULT.IN_PROGRESS;

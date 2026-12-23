@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using MissionPlanner;
+using ModeNames = MissionPlanner.ArduPilot.Common;
 
 namespace NOMAD.MissionPlanner
 {
@@ -24,6 +26,9 @@ namespace NOMAD.MissionPlanner
         private const uint LatePacketMs = 3000;
         // Busy: a request runs. Selectable and ambiguous: from the TERMINATE records.
         private bool _armed, _selectable, _busy, _disposed, _ambiguous;
+        // A review is open.
+        private bool _reviewing;
+        private List<KeyValuePair<int, string>> _modeNames;
         // The last aircraft had TERMINATE. It stays known without a link, so that the card can show why it is not available.
         private bool _installed;
         private int _aircraft;
@@ -49,12 +54,17 @@ namespace NOMAD.MissionPlanner
             // This reader gets each packet of each link, so it drops the others before it takes a lock.
             Action<MAVLinkInterface, MAVLink.MAVLinkMessage> reader = (link, packet) =>
             {
-                if (ReferenceEquals(link, target.Connection) && packet.sysid == target.System &&
+                if (!ReferenceEquals(link, target.Connection)) { return; }
+                bool waited = Age(Volatile.Read(ref _lastEmpty)) > OldMs, empty = WaitingBytes(link) <= UnreadBytes;
+                if (waited && !empty) { _behind = true; }
+                if (packet.sysid == target.System &&
                     packet.compid == target.Component && (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT ||
                     packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.AVAILABLE_MODES ||
                     packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_VALUE ||
                     packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_ACK ||
-                    packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SYSTEM_TIME)) { Observe(target, mav, packet); }
+                    packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SYSTEM_TIME)) { Observe(target, mav, packet, waited); }
+                // After Observe: an empty buffer means that NOMAD knows what was in it.
+                if (empty) { Volatile.Write(ref _lastEmpty, Stopwatch.GetTimestamp()); }
             };
             lock (_gate)
             {
@@ -76,7 +86,33 @@ namespace NOMAD.MissionPlanner
             Task.Run(() => ReadAircraftAsync(target));
         }
 
-        private void Observe(OutputController.NativeTarget target, MAVState mav, MAVLink.MAVLinkMessage packet)
+        // Mission Planner's one reader thread also writes its heartbeat to each link. While a write stalls, on this link or on
+        // a different one, it reads nothing: the mode that a pilot selects waits in the buffer, or is lost if the buffer is
+        // full. A packet gets its time when it is read, so its age does not show this. The empty buffer does.
+        private const int OldMs = 300;
+        // Mission Planner leaves up to this many bytes unread until more come.
+        private const int UnreadBytes = 10;
+        // When the buffer was last empty. During a review and a request the watch looks too: a quiet link gives no event.
+        private long _lastEmpty;
+        // Packets that waited were read, and no new heartbeat came after them.
+        private volatile bool _behind;
+        // The heartbeats that did not wait in the buffer, and the time of the last one.
+        private long _newHeartbeats, _newHeartbeat;
+
+        private static double Age(long stamp) => (Stopwatch.GetTimestamp() - stamp) * 1000.0 / Stopwatch.Frequency;
+
+        // Null: not known. This property of Mission Planner only reads a number, but a closed link throws.
+        private static int? WaitingBytes(MAVLinkInterface link)
+        {
+            try { return link?.BaseStream?.BytesToRead; }
+            catch (Exception) { return null; }
+        }
+
+        // Also if it is not known: OK came less than 0.1 s after the start of the watch.
+        private bool StateIsOld => _behind || Age(Volatile.Read(ref _lastEmpty)) > OldMs;
+
+        // Waited: the packet was possibly in the buffer for a longer time.
+        private void Observe(OutputController.NativeTarget target, MAVState mav, MAVLink.MAVLinkMessage packet, bool waited)
         {
             // Never take OutputController's gate while holding our gate: native dispatch guards take the reverse order.
             if (!target.IsCurrent || !ReferenceEquals(target.Connection.MAV, mav)) { return; }
@@ -105,7 +141,7 @@ namespace NOMAD.MissionPlanner
                     if (heartbeat.autopilot != (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA ||
                         packet.rxtime.Kind != DateTimeKind.Utc || age < 0 || age > 3.5) { return; }
                     _heartbeat = Stopwatch.GetTimestamp() - (long)(age * Stopwatch.Frequency);
-                    _heartbeats++;
+                    if (!waited) { _newHeartbeats++; _newHeartbeat = Stopwatch.GetTimestamp(); _behind = false; }
                     // Fixed wing, or one of the VTOL types.
                     _planeType = heartbeat.type == (byte)MAVLink.MAV_TYPE.FIXED_WING ||
                         (heartbeat.type >= (byte)MAVLink.MAV_TYPE.VTOL_DUOROTOR && heartbeat.type <= (byte)MAVLink.MAV_TYPE.VTOL_RESERVED5);
@@ -114,6 +150,8 @@ namespace NOMAD.MissionPlanner
                         ? (uint?)heartbeat.custom_mode : null;
                     // MP 1.3.83 preserves the text for unknown modes, then records the numeric heartbeat itself.
                     if (!_ambiguous && _mode.HasValue && _observedMode == _mode) { mav.cs.mode = _name; }
+                    // Each heartbeat: two changes between two looks of the watch would hide each other.
+                    if (Running) { Check(_request); }
                 }
             }
         }
@@ -204,16 +242,25 @@ namespace NOMAD.MissionPlanner
         internal bool TryCaptureRequest(out long generation, out uint mode)
         {
             bool ready;
+            MAVState mav;
             lock (_gate)
             {
                 generation = _target == null ? -1 : _bindingRevision;
                 mode = _mode ?? 0;
                 ready = !_busy && !Running && CanSend(_target, _mode);
+                mav = _mav;
+                if (ready) { _reviewing = true; Monitor.PulseAll(_gate); }
             }
+            if (!ready) { return false; }
+            // The names can come from the disk, so not after OK.
+            Guard.Try("Mode names", () => _modeNames = ModeNames.getModesList(mav.cs.firmware), Guard.LogOnly);
             // The review opens now. The request tries it again if this fails.
-            if (ready) { Guard.Try("Termination threads", StartThreads, Guard.LogOnly); }
-            return ready;
+            Guard.Try("Termination threads", StartThreads, Guard.LogOnly);
+            return true;
         }
+
+        // The review closed without OK.
+        internal void EndReview() { lock (_gate) { _reviewing = false; } }
 
         internal string TargetDescription
         {
@@ -235,8 +282,9 @@ namespace NOMAD.MissionPlanner
                 _reader = null;
                 _mode = _observedMode = null;
                 _name = _outcome = null;
-                _heartbeat = 0;
-                _armed = _busy = _none = _planeType = _reading = _waitsForLink = false;
+                _heartbeat = _lastEmpty = 0;
+                _behind = false;
+                _armed = _busy = _reviewing = _none = _planeType = _reading = _waitsForLink = false;
                 _terminations.Clear(); _settings.Clear();
                 SetMode();
                 StartAgain();

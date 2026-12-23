@@ -98,7 +98,7 @@ namespace NOMAD.MissionPlanner
             {
                 _gesture.Reset();
                 _reviewCancelled = true;
-                if (_waitingForRelease) { _waitingForRelease = _busy = false; }
+                if (_waitingForRelease) { _waitingForRelease = _busy = false; _controller?.EndReview(); }
                 RefreshStatus();
                 return;
             }
@@ -149,6 +149,7 @@ namespace NOMAD.MissionPlanner
         private async Task ConfirmAndRequestAsync()
         {
             _confirming = true;
+            bool requested = false;
             _gesture.Reset();
             try
             {
@@ -157,12 +158,19 @@ namespace NOMAD.MissionPlanner
                 if (result != DialogResult.OK) { return; }
                 if (IsDisposed || _shutdown.IsCancellationRequested)
                 { ShowResult("No TERMINATE sent: the page closed before OK." + TerminationController.Advice); return; }
+                requested = true;
                 var request = _controller.RequestAsync(_generation, _mode);
                 RefreshStatus();
                 ShowResult(await request);
             }
             catch (Exception) { ShowResult("Termination outcome is uncertain. Inspect aircraft; do not replay."); }
-            finally { _confirming = _busy = false; RefreshStatus(); }
+            finally
+            {
+                // A request ends its own review. Later, a review of a different page can be open.
+                if (!requested) { _controller.EndReview(); }
+                _confirming = _busy = false;
+                RefreshStatus();
+            }
         }
 
         // The page can close while the request runs. The operator must still get the result.
@@ -240,6 +248,7 @@ namespace NOMAD.MissionPlanner
         {
             IsDisposed = true;
             _reviewCancelled = true;
+            if (_waitingForRelease) { _controller?.EndReview(); }
             _gesture.Reset();
             _timer.Dispose();
         }

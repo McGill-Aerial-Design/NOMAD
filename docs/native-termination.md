@@ -172,15 +172,20 @@ This command is an exception to the rule that NOMAD uses the ACK and the retries
 - It accepts the ACK of a different mode command as the answer.
 
 The first write starts immediately after **OK**, also when Mission Planner or NOMAD waits for an answer on the link. The other request goes on.
-If the aircraft does not show `TERMINATE`, NOMAD writes the command again each second, for 10 s at most.
+If the aircraft does not show `TERMINATE`, NOMAD writes the command again, for 10 s at most.
 
-A write can stall, for example on a serial link that takes no data. While it stalls, Mission Planner reads nothing, so NOMAD does not
-see a change of mode or a disarm. If a write waited more than 300 ms for the link, or stalled in it, NOMAD does not write immediately.
-It waits until Mission Planner read the old packets and then one more heartbeat. Then it does all checks again.
-If no heartbeat comes in 1.5 s, because the downlink is also lost, NOMAD writes the first command with the last known state.
-If the link stays full after that, NOMAD accepts a wait of up to 1.5 s for the next write.
+Mission Planner reads all links with one thread. If a write to one link stalls, Mission Planner reads no link. The packets wait in
+the buffer, so NOMAD does not see a change of mode or a disarm. NOMAD knows the state of the aircraft only if the buffer was empty in
+the last 300 ms. A heartbeat that waited longer in the buffer is an old heartbeat.
 
-NOMAD does these checks directly before each write. If one of them fails, the request ends and no more commands go out:
+- **First command:** If the state is old, NOMAD waits one time for a new heartbeat and an empty buffer, 1.5 s at most. Then it writes
+  the command, also if no heartbeat came. If a different request holds the link and nothing reads it, data waits and this rule applies.
+- **Repeats:** A repeat is the answer to a new heartbeat that still shows the old mode and an armed aircraft. The heartbeat is not
+  older than 300 ms, the buffer is empty, and the last write was 0.9 s ago or more. Without such a heartbeat, no repeat goes out.
+
+An aircraft usually sends one heartbeat each second. Thus, the time between two commands is usually 1 s to 2 s.
+
+NOMAD does these checks directly before each write, and at each heartbeat. If one of them fails, the request ends and no more commands go out:
 
 - The aircraft, link, stream and profile are the same as at the confirmation.
 - The aircraft gave no reason to refuse `TERMINATE`: the mode is selectable, and no setting is wrong. A setting that did not come does not end the request.
@@ -189,7 +194,6 @@ NOMAD does these checks directly before each write. If one of them fails, the re
 
 The first command does not need a fresh heartbeat. A busy link or a lost downlink makes the heartbeat old, although the aircraft
 is there. NOMAD then uses the last known state. The card, the review and the texts show how old the last heartbeat is.
-The repeats need a heartbeat that is not older than 3.5 s. Without it NOMAD waits, but the request ends at 10 s.
 A write that failed counts as the first command, because the aircraft possibly got it.
 NOMAD accepts no second gesture while a request runs. After the end, a new gesture is possible.
 If you change the page during a request, the request goes on. The card shows it when you come back, and the result comes as a notification.
@@ -199,7 +203,7 @@ If you change the page during a request, the request goes on. The card shows it 
 | TERMINATE not sent yet. The link does not take data. | A different write holds the link. Use the radio path. |
 | TERMINATE sent (2 times), not confirmed. | NOMAD wrote the commands to the link. The link can still lose them, and UDP shows no error. The aircraft does not show `TERMINATE`. |
 | The link does not take data. | The next command waits for a write that stalls. |
-| NOMAD reads the state again. | A write stalled. NOMAD waits for a new heartbeat, 1.5 s at most. |
+| NOMAD reads the state again. | Data waited in the buffer. NOMAD waits for a new heartbeat, 1.5 s at most. |
 | A command was refused. | A refusal came. It can belong to a mode command from a different source. |
 | Heartbeat 5 s old, NOMAD waits. | No more commands go out until a heartbeat comes. |
 | TERMINATE observed. Reboot required. | A heartbeat of the aircraft shows `TERMINATE`. |
@@ -207,8 +211,13 @@ If you change the page during a request, the request goes on. The card shows it 
 | TERMINATE sent (2 times), not confirmed. Stopped: ... | The request ended. The aircraft possibly did not terminate. Look at the aircraft. |
 | TERMINATE possibly sent, not confirmed. Stopped: ... | The request ended while its write waited, or the write failed. |
 
+If the driver of the link does not answer, the request ends after 11 s, and the text tells this. A new request on a different link is possible.
 After each text without "observed", the radio is the direct way.
 A command that is already on its way to the aircraft can still act after the request ends. This includes a command that waits in a stalled link.
+NOMAD knows only the state that Mission Planner read. Old packets that waited in a router or a radio look new to NOMAD.
+If the pilot changes the mode in that time, a command can still go out until the packet with the new mode arrives.
+The first command waits only one time for a new state. If the link stalls again after that, the command can go out after a change of mode
+that NOMAD did not read.
 If the pilot flies with the sticks and does not change the mode, the repeats go on until the 10 s end.
 
 ## Build and reproduce

@@ -661,6 +661,7 @@ internal static partial class NativeTerminationTests
             }
             update(eligible, false, false, 40);
             FinishWidget(peer, (Task)pending.GetValue(widget));
+            Require(!Field<bool>(Controller, "_reviewing", peer.ControllerInstance), "The end of the review did not stop its watch: " + scenario);
             bool blocked = scenario == "FocusLoss" || scenario == "ReleaseFocusLoss" ||
                 scenario == "Unsupported" || scenario == "Disarmed" || scenario == "Unknown";
             Require(confirmations == (blocked ? 0 : 1), "Widget confirmation count was wrong: " + scenario);
@@ -1256,6 +1257,9 @@ internal static partial class NativeTerminationTests
         internal long FirstTermination;
         internal volatile int Faults;
         internal readonly ManualResetEventSlim Flows = new ManualResetEventSlim(true), Stalled = new ManualResetEventSlim();
+        // Reset: the driver does not tell how many bytes wait.
+        internal readonly ManualResetEventSlim Answers = new ManualResetEventSlim(true);
+        int ICommsSerial.BytesToRead { get { Answers.Wait(); return BytesToRead; } }
         void ICommsSerial.Write(byte[] data, int offset, int length)
         {
             Peer?.CheckWriter();
@@ -1281,6 +1285,10 @@ internal static partial class NativeTerminationTests
         // Since when the reader writes its heartbeat. Zero: it does not write.
         private long _readerWrites;
         private volatile bool _ended;
+        // Reset: the reader waits for a write to a different link that stalls. The lock of this link is free.
+        internal readonly ManualResetEventSlim OtherLink = new ManualResetEventSlim(true);
+        // False: the reader writes no heartbeat, so it reads also while a write holds the link.
+        internal volatile bool ReaderWrites = true;
         private readonly MAVLink.MavlinkParse _encoder = new MAVLink.MavlinkParse();
         private PeerSerial _serial = new PeerSerial { autoReconnect = false };
         private volatile bool _stopping;
@@ -1368,6 +1376,16 @@ internal static partial class NativeTerminationTests
         }
 
         internal object ControllerInstance => _controller;
+        // The controller and the profile of a different fixture use this link.
+        internal void Use(Peer owner)
+        {
+            DisposeController();
+            _controller = owner._controller;
+            Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { owner.Config });
+            UpdateBinding(); SendHeartbeat(0);
+            WaitFor(() => CanRequest, 30000, "The new link did not get ready: ");
+        }
+        internal void ReleaseController() => _controller = null;
         internal PeerSerial Serial => _serial;
         internal void ReplaceStream()
         {
@@ -1422,10 +1440,16 @@ internal static partial class NativeTerminationTests
             var args = new object[] { 0L, 0U };
             Require((bool)Controller.GetMethod("TryCaptureRequest", HiddenInstance).Invoke(_controller, args),
                 "Fixture could not capture a request");
+            // The operator reads the review. In this time NOMAD finds out if data waits unread.
+            Pump(200);
             return args;
         }
-        internal string Request(object[] capture = null) => Finish((Task<string>)Controller.GetMethod("RequestAsync",
-            HiddenInstance).Invoke(_controller, capture ?? Capture()));
+        internal string Request(object[] capture = null)
+        {
+            string outcome = Finish(BeginRequest(capture ?? Capture()));
+            Require(outcome.StartsWith("No second request") || !FirstFrameWaits, "A request ended, but payload writes still wait for it: " + outcome);
+            return outcome;
+        }
         internal Task<string> BeginRequest(object[] capture) =>
             (Task<string>)Controller.GetMethod("RequestAsync", HiddenInstance).Invoke(_controller, capture);
         internal T Complete<T>(Task<T> task) => Finish(task);
@@ -1460,10 +1484,11 @@ internal static partial class NativeTerminationTests
                 bool read = false;
                 try
                 {
-                    if (clock.ElapsedMilliseconds >= next)
+                    if (clock.ElapsedMilliseconds >= next && ReaderWrites || !OtherLink.IsSet)
                     {
                         next = clock.ElapsedMilliseconds + 1000;
                         Interlocked.Exchange(ref _readerWrites, Stopwatch.GetTimestamp());
+                        OtherLink.Wait();
                         Connection.sendPacket(new MAVLink.mavlink_heartbeat_t { type = (byte)MAVLink.MAV_TYPE.GCS,
                             autopilot = (byte)MAVLink.MAV_AUTOPILOT.INVALID, mavlink_version = 3 }, System, 42);
                     }
@@ -1629,7 +1654,7 @@ internal static partial class NativeTerminationTests
             var packet = new MAVLink.MAVLinkMessage(bytes, DateTime.UtcNow.AddSeconds(-4));
             var target = Controller.GetField("_target", HiddenInstance).GetValue(_controller);
             Controller.GetMethod("Observe", HiddenInstance).Invoke(_controller,
-                new object[] { target, Connection.MAV, packet });
+                new object[] { target, Connection.MAV, packet, false });
         }
 
         internal void SendHeartbeat(uint mode, bool armed = true, byte system = 0)
@@ -1679,6 +1704,7 @@ internal static partial class NativeTerminationTests
         {
             DisposeController();
             _stopping = _ended = true;
+            OtherLink.Set(); _serial.Answers.Set(); _serial.Flows.Set();
             ReleaseModeAck.Set(); ReleaseRate.Set(); ReleaseDiscovery.Set();
             _server.Close();
             Connection.Close();
