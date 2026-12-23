@@ -56,7 +56,7 @@ internal static partial class VideoLifetimeTests
     {
         const string cause = "Injected start fault";
         var goal = GoToGoal(60, 0);
-        foreach (string when in new[] { "before the start", "after the start", "in the stop" })
+        foreach (string when in new[] { "before the start", "before the start, in flight", "after the start", "in the stop" })
         {
             var previous = NotificationService.Shared;
             var service = NotificationService.Shared = new NotificationService();
@@ -66,25 +66,39 @@ internal static partial class VideoLifetimeTests
                 {
                     var goTo = GetField<PlannedGoToController>(flight.Player, "_goTo");
                     WaitUi(() => EmbeddedVideoPlayer.FlightReady.IsCompleted, "the flight display");
-                    if (when == "before the start")
+                    bool flying = when != "before the start";
+                    if (flying)
+                    {
+                        // The aircraft flies an earlier go-to when the operator starts a new one.
+                        flight.Start(); flight.Update();
+                        flight.Peer.Until(() => flight.Wire.Any(value => value.vx > 1), () => "the first go-to: " + flight.Sent);
+                    }
+                    if (when.StartsWith("before the start"))
                     {
                         ShowReadyFrame(flight); SetField(goTo, "_output", null);
                         string refused;
                         try { refused = flight.Player.StartGoTo(goal.Latitude, goal.Longitude); }
                         finally { SetField(goTo, "_output", flight.Follow); }
                         flight.Peer.Pump(300);
-                        Check(refused?.StartsWith("Fly to here did not start: ") == true && !goTo.Active && flight.Wire.IsEmpty,
-                            "An error before the start: " + refused + "; " + flight.Sent);
+                        var told = service.Notifications.Single();
+                        Check(refused == null && told.Title == "Fly to here did not start" && !goTo.Active &&
+                            told.Message.EndsWith(" NOMAD stopped the earlier fly to here.") == flying &&
+                            (flying ? flight.Wire.Last().vx == 0 : flight.Wire.IsEmpty),
+                            "An error " + when + ": " + refused + "; " + told.Title + ": " + told.Message + "; " + flight.Sent);
+                        if (flying) { continue; }
+                        service.ClearAll();
                         // Without a Mission Planner host, the click fails before it reaches the player.
                         typeof(NOMADPlugin).GetMethod("ConfirmGoTo", Private).Invoke(flight.Plugin, null);
                         Check(service.Notifications.Single().Title == "Fly to here did not start" && flight.Wire.IsEmpty,
                             "An error in the confirmation: " + service.Notifications.Single().Title);
                         continue;
                     }
-                    // The aircraft flies an earlier go-to when the operator starts a new one.
-                    flight.Start(); flight.Update();
-                    flight.Peer.Until(() => flight.Wire.Any(value => value.vx > 1), () => "the first go-to: " + flight.Sent);
                     ShowReadyFrame(flight);
+                    // An aircraft that possibly still flies an earlier command: the end of the new one must not hide its alert.
+                    const string red = "Take over by radio if it flies on";
+                    var link = flight.Command.Target;
+                    service.ShowFailure("Flight command end " + link.System + "." + link.Component + " " +
+                        System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(link.Connection), red, "earlier", NotificationSeverity.Critical);
                     LatestSender output = null;
                     EventHandler fault = (sender, args) =>
                     {
@@ -103,14 +117,17 @@ internal static partial class VideoLifetimeTests
                     Check(!goTo.Active, "The go-to flies on after an error " + when + ": " + flight.Status);
                     if (when == "in the stop")
                     {
-                        Check(shown?.StartsWith("Fly to here stopped after an error: " + cause) == true, "The stop hid the first cause: " + shown);
+                        Check(shown == null && service.Notifications.Any(note => note.Title == red && note.Severity == NotificationSeverity.Critical &&
+                            note.Message.StartsWith("Fly to here stopped after an error: " + cause)), "The stop hid the first cause: " + shown + "; " +
+                            string.Join("; ", service.Notifications.Select(note => note.Message)));
                         continue;
                     }
                     string end = "GO TO stopped after an error: " + cause + FlightCommand.HoldWritten + ".";
-                    flight.Peer.Until(() => service.Notifications.Count == 1 && service.Notifications[0].Message == end,
+                    flight.Peer.Until(() => service.Notifications.Any(note => note.Message == end),
                         () => "the end after an error: " + flight.Status + "; " + string.Join("; ", service.Notifications.Select(note => note.Message)));
                     flight.Peer.Pump(300);
-                    Check(shown == null && service.Notifications[0].Title == "NOMAD command stopped after an error" &&
+                    Check(service.Notifications.Any(note => note.Message == "earlier"), "The new command removed the alert of the earlier flight.");
+                    Check(shown == null && service.Notifications.Single(note => note.Message == end).Title == "NOMAD command stopped after an error" &&
                         flight.Status == end && flight.Wire.Last().vx == 0 && flight.Wire.Last().vy == 0,
                         "After an error the aircraft has: " + flight.Sent + "; " + shown);
                 }
@@ -120,18 +137,31 @@ internal static partial class VideoLifetimeTests
     }
 
     // An operator who stops a command knows it. After an error of NOMAD, the hold on the link is not enough.
-    private static void CommandUpdateErrors() => ForBoth(flight =>
+    private static void CommandUpdateErrors()
+    {
+        ForBoth(flight => CommandError(flight, false));
+        ForBoth(flight => CommandError(flight, true));
+    }
+
+    // view: the error is in the video view, not in the update of the command.
+    private static void CommandError(FlyingCommand flight, bool view)
     {
         var previous = NotificationService.Shared;
         var service = NotificationService.Shared = new NotificationService();
         try
         {
             flight.Fly(false);
+            if (view)
+            {
+                typeof(EmbeddedVideoPlayer).GetMethod("Guarded", Private).Invoke(flight.Player,
+                    new object[] { new Action(() => throw new InvalidOperationException("Injected view fault")) });
+            }
             // An obstacle memory without its cells: the planner throws inside the update.
             var broken = new ObstacleMemory();
             SetField(broken, "_epoch", GetField<object>(flight.Follow.Map, "_epoch")); SetField(broken, "_cells", null);
             flight.Follow.Map = broken;
-            if (flight.Name == "fly to here") { flight.Update(); }
+            if (view) { }
+            else if (flight.Name == "fly to here") { flight.Update(); }
             else
             {
                 flight.Peer.Pump(100); flight.Peer.Position(45, 0, 150, 100);
@@ -146,8 +176,8 @@ internal static partial class VideoLifetimeTests
             flight.CheckHold(1, "An error in the update");
             var shown = service.Notifications[0];
             Check(shown.Title == "NOMAD command stopped after an error" && shown.Severity == NotificationSeverity.Warning &&
-                shown.Message.Contains("fault in the "), "The notification is wrong: " + shown.Severity + ", " + shown.Title + ": " + shown.Message);
+                shown.Message.Contains(view ? "the video view failed (InvalidOperationException" : "fault in the "), "The notification is wrong: " + shown.Severity + ", " + shown.Title + ": " + shown.Message);
         }
         finally { NotificationService.Shared = previous; }
-    });
+    }
 }

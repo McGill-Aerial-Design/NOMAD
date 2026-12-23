@@ -57,10 +57,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // Every retire or disarm of gimbal tracking ends fly follow; a pause only holds.
-        private void StopFlyFollow(string reason)
+        private void StopFlyFollow(string reason, bool fault = false)
         {
             if (_flightFollow?.Active != true) { return; }
-            _flightFollow.Stop("Fly follow stopped: " + reason);
+            _flightFollow.Stop("Fly follow stopped: " + reason, fault);
             lock (_visionGate) { RecordTrackingEvent("fly-follow-stopped"); }
         }
 

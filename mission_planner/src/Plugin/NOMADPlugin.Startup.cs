@@ -108,7 +108,7 @@ namespace NOMAD.MissionPlanner
         }
 
         // One confirmation with distance and bearing before the aircraft moves.
-        // StartGoTo itself handles an error after the start, so each error here comes before it.
+        // StartGoTo handles its own errors, so each error here comes before it.
         private void ConfirmGoTo() => Guard.Try("Fly to here", ConfirmAndStartGoTo, (name, error) =>
             NotificationService.Shared?.ShowFailure(name, "Fly to here did not start",
                 ErrorText.WithoutFolders(error.GetBaseException().Message)));

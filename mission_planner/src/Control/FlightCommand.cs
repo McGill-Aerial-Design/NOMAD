@@ -364,7 +364,8 @@ namespace NOMAD.MissionPlanner
         // The aircraft possibly still flies: a red toast, a row in the Dashboard and speech, with the newest status. When
         // the pilot or Mission Planner has the aircraft, or the hold is on a link that works, there is no alert, and an
         // earlier one becomes information: its toast closes. Before its first velocity, a command moved no aircraft. The
-        // timer runs also after the end: nothing shows twice. Each aircraft has its own row.
+        // timer runs also after the end: nothing shows twice. Each aircraft has its own row. A command that never flew has a
+        // different one, because it says nothing about the flight of the command before.
         private void ShowEnd()
         {
             lock (_alertGate)
@@ -378,7 +379,7 @@ namespace NOMAD.MissionPlanner
                 if (_alert == text || (settled && _alert == null && !_fault)) { return; }
                 _alert = text;
                 string row = "Flight command end " + Target.System + "." + Target.Component + " " +
-                    RuntimeHelpers.GetHashCode(Target.Connection);
+                    RuntimeHelpers.GetHashCode(Target.Connection) + (_flew ? "" : " not flown");
                 NotificationService.Shared?.ShowFailure(row, settled ? (_fault ? "NOMAD command stopped after an error" : "NOMAD command ended") :
                     withTarget ? "Check the new target" : "Take over by radio if it flies on", text,
                     settled && !_fault ? NotificationSeverity.Info : settled || withTarget ? NotificationSeverity.Warning :
