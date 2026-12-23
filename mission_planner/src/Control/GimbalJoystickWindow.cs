@@ -73,7 +73,7 @@ namespace NOMAD.MissionPlanner
 
         // UI
         private JoystickPad _pad;
-        private System.Windows.Controls.TextBlock _lblPitch, _lblRoll, _lblYaw, _lblMode, _lblRate;
+        private System.Windows.Controls.TextBlock _lblPitch, _lblRoll, _lblYaw, _lblMode, _lblWait, _lblRate;
         private System.Windows.Controls.Slider _trkRate;
         private System.Windows.Controls.Button _btnRetract, _btnNeutral, _btnRcTgt, _btnMavTgt, _btnCenter, _btnLevel;
         private System.Windows.Controls.CheckBox _chkTopMost, _chkArrowKeys;
@@ -204,6 +204,8 @@ namespace NOMAD.MissionPlanner
             _lblYaw = MakeReadout("Yaw: +0.0°"); _lblMode = MakeReadout("Selected mode: MAVLINK");
             readouts.Children.Add(_lblPitch); readouts.Children.Add(_lblRoll);
             readouts.Children.Add(_lblYaw); readouts.Children.Add(_lblMode);
+            _lblWait = MakeReadout("Waits for a payload command"); _lblWait.Foreground = WpfTheme.Warning;
+            _lblWait.Visibility = System.Windows.Visibility.Hidden; readouts.Children.Add(_lblWait);
             bottom.Children.Add(readouts);
             var rate = new System.Windows.Controls.DockPanel();
             var rateTitle = WpfUi.Text("Max Rate (deg/s):");
@@ -301,6 +303,8 @@ namespace NOMAD.MissionPlanner
                 GimbalController.ApplyScreenStick(sx, sy, dt,
                     send: _mountMode == MountMode.MavlinkTargeting);
             }
+
+            _lblWait.Visibility = OutputController.ServoGimbalWaits ? System.Windows.Visibility.Visible : System.Windows.Visibility.Hidden;
 
             // Mirror controller state into our display fields (TargetChanged
             // also pushes this, but mirroring each tick keeps things visible

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading.Tasks;
 using MissionPlanner;
 
@@ -24,7 +25,7 @@ namespace NOMAD.MissionPlanner
                 "Mission Planner is busy with a different request. No parameter was sent."
                 : "The aircraft, its armed state or the input changed. No parameter was sent.") { Busy = busy; }
         }
-        // One native attempt: a normal ACK comes in this time. A command without an ACK keeps the link for 8 s or more.
+        // One native attempt: a normal ACK comes in this time. A request without an ACK keeps the link for 8 s or more.
         // A test can use a longer time to make its changes on a slow PC.
         internal static int TerminationWaitMs = 2000;
         // From here to EndTermination, no other NOMAD request takes the link. True: a NOMAD request uses the link now.
@@ -40,18 +41,32 @@ namespace NOMAD.MissionPlanner
                 await Task.Delay(20).ConfigureAwait(false);
             }
         }
-        internal static void EndTermination()
-        { lock (Gate) { _terminations--; _terminationEnded = Stopwatch.GetTimestamp(); } }
-        private static long _terminationEnded;
-        internal static bool TerminationIn(int milliseconds)
+        internal static void EndTermination() { lock (Gate) { _terminations--; } }
+        private static int? _ackReader;
+        static partial void ReadAcks(bool on)
         {
-            lock (Gate)
+            if (_ackReader.HasValue) { _connection.UnSubscribeToPacketType(_ackReader.Value); _ackReader = null; }
+            if (!on || _system < 1 || _system > 255 || _component < 1 || _component > 255) { return; }
+            object stream = _stream;
+            int system = _system, component = _component;
+            _ackReader = _connection.SubscribeToPacketType(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, packet =>
             {
-                return _terminations != 0 || (_terminationEnded != 0 &&
-                    Stopwatch.GetTimestamp() - _terminationEnded < milliseconds * (Stopwatch.Frequency / 1000.0));
-            }
+                var ack = packet.ToStructure<MAVLink.mavlink_command_ack_t>();
+                // The answer to a different ground station. 0: the aircraft does not say to whom it answers.
+                bool own = (ack.target_system == 0 || ack.target_system == MAVLinkInterface.gcssysid) &&
+                    (ack.target_component == 0 || ack.target_component == (byte)MAVLink.MAV_COMPONENT.MAV_COMP_ID_MISSIONPLANNER);
+                if (own && ack.result != (byte)MAVLink.MAV_RESULT.IN_PROGRESS)
+                {
+                    Answer(new OutputCommand { Stream = stream, System = system, Component = component,
+                        Type = (MAVLink.MAV_CMD)ack.command }, ack.result == (byte)MAVLink.MAV_RESULT.ACCEPTED);
+                }
+                return true;
+            }, (byte)system, (byte)component, false);
         }
-        internal static bool SafeUsesLink { get { lock (Gate) { return _safeUsesLink; } } }
+        internal const int AnswerPollMs = 10;
+        // The aircraft that Mission Planner selects, also when its link is closed.
+        internal static (int System, int Component) SelectedAircraft
+        { get { RefreshConnection(); lock (Gate) { return (_system, _component); } } }
         internal sealed class NativeTarget
         {
             internal MAVLinkInterface Connection;
@@ -73,63 +88,92 @@ namespace NOMAD.MissionPlanner
                 }
             }
 
+            // A request holds the link, or a termination waits for it. A payload Safe does not hold the link.
             internal bool NativeRequestBusy
-            {
-                get { lock (Gate) { return LinkBusy || SafetyRequest; } }
-            }
-            // A Safe waits only for a request that uses the link now and for a termination request.
-            internal bool SafeMustWait
             {
                 get { lock (Gate) { return LinkBusy || _terminations != 0; } }
             }
-            // A request uses the link now.
-            internal bool LinkBusy
-            {
-                get { lock (Gate) { return _payloadBusy || Connection.giveComport; } }
-            }
+            private bool LinkBusy => _payloadBusy || Connection.giveComport;
 
-            // One direct write for a Safe on a busy link: one whole frame, no ACK, no retry, giveComport unchanged.
-            // Mission Planner hides a closed link, so false means that the aircraft or link is not the same after the write.
-            // This can wait for a stalled link. Never call it on the user interface thread or under Gate.
-            internal bool WriteDirect(MAVLink.MAV_CMD command, float p1, float p2)
+            // Payload commands do not use doCommandAsync: without an answer it holds the link for 8 s, a Safe could not go
+            // out in that time, and nobody could stop its repeats. NOMAD writes one whole frame and leaves giveComport alone.
+            internal OutputCommand Open(MAVLink.MAV_CMD type, bool safe)
             {
-                long start = Stopwatch.GetTimestamp();
-                // The ACK can come before sendPacket returns, and a stalled write can end late.
-                ExpectLateAck(Stream, command, p1, p2, start);
+                var command = new OutputCommand { Stream = Stream, System = System, Component = Component, Type = type, Safe = safe };
+                lock (Gate) { OpenCommands.Add(command); }
+                return command;
+            }
+            internal static void Close(OutputCommand command) { lock (Gate) { OpenCommands.Remove(command); } }
+
+            // False: allowed refused the write, or the aircraft changed. A stalled link holds this call, so never make it on
+            // the user interface thread or under Gate. Mission Planner hides a closed link, so check IsCurrent after it.
+            internal bool Write(OutputCommand command, Func<bool> allowed, float p1, float p2, float p3 = 0, float p4 = 0,
+                byte confirmation = 0)
+            {
+                SentWrite write;
+                lock (Gate)
+                {
+                    if (!IsCurrent || !allowed()) { return false; }
+                    write = BeginWrite(command);
+                }
                 try
                 {
-                    Connection.sendPacket(new MAVLink.mavlink_command_long_t { target_system = System,
-                        target_component = Component, command = (ushort)command, param1 = p1, param2 = p2 }, System, Component);
+                    Connection.sendPacket(new MAVLink.mavlink_command_long_t { target_system = System, target_component = Component,
+                        command = (ushort)command.Type, confirmation = confirmation, param1 = p1, param2 = p2, param3 = p3,
+                        param4 = p4 }, System, Component);
                 }
-                finally { ExpectLateAck(Stream, command, p1, p2, start); }
-                return IsCurrent;
+                finally { EndWrite(write); }
+                return true;
             }
 
-            // An ACK of an earlier command of this type can still come.
-            internal bool LateAckPossible(MAVLink.MAV_CMD command) =>
-                LateAckSince(Stream, command, Stopwatch.GetTimestamp() - AckWait);
+            // One activation: refused on a busy link, then written as doCommandAsync does it, 4 times at most, 2 s apart.
+            // Null: the ACK can be that of a different command. stopped ends the repeats: nobody sends the command after that.
+            internal async Task<bool?> SendPayloadAsync(MAVLink.MAV_CMD type, float p1, float p2, float p3, float p4,
+                Func<bool> current, Func<bool> stopped)
+            {
+                bool Free() => NativeRequestBusy ? throw new NativeRequestBusyException() : true;
+                lock (Gate) { if (!IsCurrent || !current()) { throw new CommandNotSentException(); } Free(); }
+                var command = Open(type, false);
+                try
+                {
+                    for (byte repeat = 0; repeat < 4; repeat++)
+                    {
+                        byte confirmation = repeat;
+                        bool written = await Task.Run(() => Write(command, () => confirmation == 0 ? current() && Free() :
+                            !stopped(), p1, p2, p3, p4, confirmation)).ConfigureAwait(false);
+                        if (!written && repeat == 0) { throw new CommandNotSentException(); }
+                        while (written && Stopwatch.GetTimestamp() - command.WriteTime < AckWait)
+                        {
+                            lock (Gate) { if (command.Accepted.HasValue || command.InDoubt) { return command.Accepted; } }
+                            if (stopped() || !IsCurrent) { written = false; break; }
+                            await Task.Delay(AnswerPollMs).ConfigureAwait(false);
+                        }
+                        if (!written) { throw new InvalidOperationException("The aircraft or link changed before the answer."); }
+                    }
+                }
+                finally { Close(command); }
+                throw new TimeoutException("Timeout on read: the aircraft did not answer.");
+            }
 
-            // Mission Planner received a heartbeat of this aircraft after this time.
-            internal bool HeardSince(DateTime time) => Connection.MAVlist[System, Component]?
-                .getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT)?.rxtime > time;
+            // The turn of this Safe. Its first write goes at once. Then the open Safes take turns: the next one goes when no
+            // ACK can come any more, or each second (4 frames each second at most) while the aircraft does not answer.
+            internal bool SafeIsNext(OutputCommand safe)
+            {
+                lock (Gate)
+                {
+                    if (safe.WriteTime == 0) { return true; }
+                    var open = OpenCommands.Where(command => command.Safe && command.SameAck(safe)).ToList();
+                    if (open.Any(command => command.WriteTime < safe.WriteTime)) { return false; }
+                    var waiting = WaitingWrites(safe);
+                    return waiting.Count == 0 || (!waiting.Any(write => write.AfterAck) && Stopwatch.GetTimestamp() -
+                        open.Max(command => command.WriteTime) >= Stopwatch.Frequency / Math.Min(4, open.Count));
+                }
+            }
 
             // first: a termination request. Only a request that already uses the link can stop it.
             internal async Task<bool> SendAsync(MAVLink.MAV_CMD command, float p1, float p2,
-                float p3 = 0, float p4 = 0, Func<bool> current = null, bool first = false) =>
-                (await RequestAsync(command, p1, p2, p3, p4, current, first, null).ConfigureAwait(false)).Accepted;
-
-            // For payloads. Null: an ACK came, but it can be that of a different command. safeAfter: as in CommandAsync.
-            internal async Task<bool?> SendPayloadAsync(MAVLink.MAV_CMD command, float p1, float p2,
-                float p3 = 0, float p4 = 0, Func<bool> current = null, long? safeAfter = null)
+                float p3 = 0, float p4 = 0, Func<bool> current = null, bool first = false)
             {
-                var ack = await RequestAsync(command, p1, p2, p3, p4, current, safeAfter.HasValue, safeAfter).ConfigureAwait(false);
-                return ack.Own ? ack.Accepted : (bool?)null;
-            }
-
-            private async Task<(bool Accepted, bool Own)> RequestAsync(MAVLink.MAV_CMD command, float p1, float p2,
-                float p3, float p4, Func<bool> current, bool first, long? safeAfter)
-            {
-                bool safe = safeAfter.HasValue;
                 long request;
                 lock (Gate)
                 {
@@ -137,8 +181,8 @@ namespace NOMAD.MissionPlanner
                     {
                         throw new CommandNotSentException();
                     }
-                    if (safe ? SafeMustWait : first ? LinkBusy : NativeRequestBusy) { throw new NativeRequestBusyException(); }
-                    request = BeginRequest(Connection, safe);
+                    if (first ? LinkBusy : NativeRequestBusy) { throw new NativeRequestBusyException(); }
+                    request = BeginRequest(Connection);
                 }
                 try
                 {
@@ -148,10 +192,10 @@ namespace NOMAD.MissionPlanner
                         {
                             if (!IsCurrent || current?.Invoke() == false)
                             { throw new CommandNotSentException(); }
-                            if (Connection.giveComport || (!first && SafetyRequest)) { throw new NativeRequestBusyException(); }
+                            if (Connection.giveComport || (!first && _terminations != 0)) { throw new NativeRequestBusyException(); }
                         }
-                        return await CommandAsync(Connection, System, Component, command, p1, p2, p3, p4, true, safeAfter)
-                            .ConfigureAwait(false);
+                        return await ReleaseOnFaultAsync(Connection, () => Connection.doCommandAsync(System, Component, command,
+                            p1, p2, p3, p4, 0, 0, 0, true)).ConfigureAwait(false);
                     }).ConfigureAwait(false);
                 }
                 finally { EndRequest(request); }
@@ -174,7 +218,7 @@ namespace NOMAD.MissionPlanner
                         {
                             if (!IsCurrent)
                             { throw new InvalidOperationException("Aircraft changed; no parameter request was sent."); }
-                            if (Connection.giveComport || SafetyRequest) { throw new NativeRequestBusyException(); }
+                            if (Connection.giveComport || _terminations != 0) { throw new NativeRequestBusyException(); }
                         }
                         return await ReleaseOnFaultAsync(Connection, () => Connection.GetParamAsync(System, Component, name))
                             .ConfigureAwait(false);
@@ -200,7 +244,7 @@ namespace NOMAD.MissionPlanner
                         lock (Gate)
                         {
                             if (!IsCurrent || current?.Invoke() != true) { throw new ParameterNotSentException(false); }
-                            if (Connection.giveComport || SafetyRequest) { throw new ParameterNotSentException(true); }
+                            if (Connection.giveComport || _terminations != 0) { throw new ParameterNotSentException(true); }
                         }
                         // This helper clears giveComport also after a fault.
                         return await Connection.setParamAsync(System, Component, name, value, true).ConfigureAwait(false);

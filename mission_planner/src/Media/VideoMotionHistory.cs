@@ -560,7 +560,7 @@ namespace NOMAD.MissionPlanner
             "no gimbal attitude report from the autopilot in the last 0.5 s (" + _reportsRequest + ")";
 
         // Asks the autopilot for GIMBAL_DEVICE_ATTITUDE_STATUS at 20 Hz, once per link, through NOMAD's shared request slot.
-        // A busy link or a payload Safe refuses the request, and a later frame asks again.
+        // A busy link or a termination refuses the request, and a later frame asks again.
         private void RequestGimbalReports()
         {
             var attitude = _mav.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE);

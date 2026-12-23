@@ -208,7 +208,7 @@ namespace NOMAD.MissionPlanner
                 {
                     return;
                 }
-            if (generation != OutputController.Generation || binding != BindingRevision) { return; }
+            if (generation != OutputController.Generation || binding != BindingRevision || GimbalWaits()) { return; }
             long revision = RecordManualInput(rate: true);
             GimbalCommand.IntegrateStick(TargetPitchDeg, TargetRollDeg, stickX, stickY,
                 GimbalCommand.ClampRate(rate), dt, out float pitch, out float roll);
@@ -226,6 +226,13 @@ namespace NOMAD.MissionPlanner
                 _ = SendAsync(SelectedMode, pitch, roll, yaw, generation, revision, () => binding == BindingRevision);
             }
         }
+        // The target does not move while the servo gimbal waits. If not, the gimbal would jump to it after the wait.
+        private static bool GimbalWaits()
+        {
+            if (!OutputController.ServoGimbalWaits) { return false; }
+            LastCommandStatus = OutputController.GimbalWaitText;
+            return true;
+        }
         public static void SetMode(MountMode mode)
         {
             _ = SetModeAsync(mode);
@@ -242,7 +249,7 @@ namespace NOMAD.MissionPlanner
             if (!Finite(amount) || amount <= 0 || amount > MAX_MAX_RATE_DEG_SEC ||
                 !GimbalCommand.TryMapScreenAxes(ScreenHorizontalAxis, ScreenVerticalAxis,
                     ScreenHorizontalInverted, ScreenVerticalInverted, x, y, out float dp, out float dr, out float dy) ||
-                (dp == 0 && dr == 0 && dy == 0)) { return; }
+                (dp == 0 && dr == 0 && dy == 0) || GimbalWaits()) { return; }
             long generation = OutputController.Generation;
             long revision = RecordManualInput(rate);
             float pitch = ClampTarget("Pitch", TargetPitchDeg + dp * amount);

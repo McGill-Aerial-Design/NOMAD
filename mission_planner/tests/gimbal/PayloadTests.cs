@@ -17,8 +17,15 @@ public class MAVLink
         public ushort command;
         public byte target_system, target_component, confirmation;
     }
-    public enum MAVLINK_MSG_ID { HEARTBEAT }
-    public sealed class MAVLinkMessage { public DateTime rxtime; }
+    public struct mavlink_command_ack_t { public ushort command; public byte result, target_system, target_component; }
+    public enum MAV_RESULT { ACCEPTED, TEMPORARILY_REJECTED, DENIED, UNSUPPORTED, FAILED, IN_PROGRESS }
+    public enum MAV_COMPONENT { MAV_COMP_ID_MISSIONPLANNER = 190 }
+    public enum MAVLINK_MSG_ID { COMMAND_ACK }
+    public sealed class MAVLinkMessage
+    {
+        public object Payload;
+        public T ToStructure<T>() => (T)Payload;
+    }
 }
 namespace MissionPlanner
 {
@@ -30,22 +37,34 @@ namespace MissionPlanner
         public byte System, Component;
         public float First, Second, Third, Fourth;
         public bool Ack;
-    }
-    public sealed class MAVState
-    {
-        public MAVLink.MAVLinkMessage Heartbeat;
-        public MAVLink.MAVLinkMessage getPacketLast(uint id) => Heartbeat;
-    }
-    public sealed class MAVList
-    {
-        internal readonly MAVState Aircraft = new MAVState();
-        // Only the aircraft of the fixtures sends heartbeats.
-        public MAVState this[int system, int component] => system == 4 && component == 2 ? Aircraft : null;
+        // 0 for the first write of a payload command, then the number of the repeat.
+        public int Repeat;
     }
     public sealed class MAVLinkInterface
     {
-        public readonly MAVList MAVlist = new MAVList();
-        public void Hear() => MAVlist.Aircraft.Heartbeat = new MAVLink.MAVLinkMessage { rxtime = DateTime.UtcNow };
+        public static byte gcssysid = 255;
+        // Mission Planner gives each packet to the readers of its aircraft, also while a request holds the link.
+        private readonly Dictionary<int, (byte System, byte Component, Func<MAVLink.MAVLinkMessage, bool> Read)> _readers =
+            new Dictionary<int, (byte, byte, Func<MAVLink.MAVLinkMessage, bool>)>();
+        private int _reader;
+        public int SubscribeToPacketType(MAVLink.MAVLINK_MSG_ID type, Func<MAVLink.MAVLinkMessage, bool> read, byte system,
+            byte component, bool exclusive)
+        { lock (_readers) { _readers.Add(++_reader, (system, component, read)); return _reader; } }
+        public void UnSubscribeToPacketType(int id) { lock (_readers) { _readers.Remove(id); } }
+        public void Acknowledge(MAVLink.MAV_CMD kind, MAVLink.MAV_RESULT result, byte system = 4, byte component = 2,
+            byte station = 0, byte program = 0)
+        {
+            Func<MAVLink.MAVLinkMessage, bool>[] readers;
+            lock (_readers)
+            { readers = _readers.Values.Where(reader => reader.System == system && reader.Component == component).Select(reader => reader.Read).ToArray(); }
+            foreach (var read in readers)
+            {
+                read(new MAVLink.MAVLinkMessage { Payload = new MAVLink.mavlink_command_ack_t { command = (ushort)kind,
+                    result = (byte)result, target_system = station, target_component = program } });
+            }
+        }
+        private void Acknowledge(NativeCommand command, bool accepted) => Acknowledge(command.Kind,
+            accepted ? MAVLink.MAV_RESULT.ACCEPTED : MAVLink.MAV_RESULT.DENIED, command.System, command.Component);
         public TestStream BaseStream = new TestStream();
         public int sysidcurrent = 4, compidcurrent = 2;
         public bool ReadOnly, logreadmode, giveComport;
@@ -73,17 +92,26 @@ namespace MissionPlanner
                 First = p1, Second = p2, Third = p3, Fourth = p4, Ack = requireack };
             lock (Commands) { Commands.Add(command); Wire.Add(command); }
             // Mission Planner clears the flag after a command without ACK, also when another request set it.
-            if (!requireack) { giveComport = false; return await Send(command); }
+            if (!requireack) { giveComport = false; AnswerLater(command, Send(command)); return true; }
             giveComport = true;
             bool accepted;
             try { accepted = await Send(command); }
             // Mission Planner clears the flag at its own timeout. A write fault leaves it set.
             catch (Exception error) when (error.Message.StartsWith("Timeout on read"))
             { giveComport = false; Ended(command); throw; }
+            Acknowledge(command, accepted);
             giveComport = false; Ended(command);
             return accepted;
         }
-        // Direct writes, and all frames in the order in which the aircraft receives them.
+        // A frame without an answer: its task fails or does not end.
+        private async void AnswerLater(NativeCommand command, Task<bool> answer)
+        {
+            bool accepted;
+            try { accepted = await answer; }
+            catch (Exception) { return; }
+            Ended(command); Acknowledge(command, accepted);
+        }
+        // The payload commands, and all frames in the order in which the aircraft receives them.
         public readonly List<NativeCommand> Direct = new List<NativeCommand>(), Wire = new List<NativeCommand>();
         public Action<NativeCommand> OnDirect = command => { };
         // Mission Planner writes one whole frame, hides a closed stream and leaves giveComport alone.
@@ -91,11 +119,14 @@ namespace MissionPlanner
         {
             var packet = (MAVLink.mavlink_command_long_t)message;
             var command = new NativeCommand { Kind = (MAVLink.MAV_CMD)packet.command, System = packet.target_system,
-                Component = packet.target_component, First = packet.param1, Second = packet.param2 };
+                Component = packet.target_component, First = packet.param1, Second = packet.param2, Third = packet.param3,
+                Fourth = packet.param4, Ack = true, Repeat = packet.confirmation };
             OnDirect(command);
             if (!BaseStream.IsOpen) { return; }
-            lock (Commands) { Direct.Add(command); Wire.Add(command); }
+            lock (Commands) { Commands.Add(command); Direct.Add(command); Wire.Add(command); }
+            AnswerLater(command, Send(command));
         }
+        public static Task<bool> Lost => Task.FromException<bool>(new TimeoutException("Timeout on read"));
         public void setMountControl(byte system, byte component, double pitch, double roll, double yaw, bool coordinates) { }
     }
 }
@@ -150,8 +181,8 @@ internal static partial class PayloadTests
     private static (NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) Reset(params JObject[] definitions)
     {
         PayloadController.Shutdown(); OutputController.Shutdown();
-        // The termination request of an earlier case does not delay a Safe of this one.
-        typeof(OutputController).GetField("_terminationEnded", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, 0L);
+        // The locks outlive a controller, and each fixture has the same aircraft.
+        ((System.Collections.IDictionary)typeof(PayloadController).GetField("Locks", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null)).Clear();
         var config = new NOMADConfig { ActuatorDefinitions = new JArray(definitions) };
         var connection = new MissionPlanner.MAVLinkInterface();
         MissionPlanner.MainV2.comPort = connection;
@@ -420,15 +451,11 @@ internal static partial class PayloadTests
         fixture.Connection.Send = command => command.Kind == MAVLink.MAV_CMD.DO_REPEAT_RELAY ? held.Task : Task.FromResult(true);
         var pending = fixture.Owner.ActAsync("pump", "activate");
         WaitCommands(fixture.Connection, 2, "Held relay repeat");
+        Check(PayloadController.HasPendingWork, "Settings could retire an unfinished activation");
         var safe = fixture.Owner.ActAsync("pump", "safe");
-        Check(!safe.IsCompleted && fixture.Connection.Commands.Count == 2 && PayloadController.HasPendingWork,
-            "Safe raced unfinished native activation/retries or settings could retire it");
-        var gimbal = OutputController.SendGimbalTargetAsync(2, 0, 0, 0, OutputController.Generation, null).GetAwaiter().GetResult();
-        Check(!gimbal.Submitted && fixture.Connection.Commands.Count == 2, "Gimbal interfered with native payload ACK helper");
-        held.SetResult(true); Wait(pending); Wait(safe);
-        // A direct Safe during the held repeat puts the first ACK in doubt, so there can be a second normal Safe.
-        Check(fixture.Connection.Commands.Count >= 3 && fixture.Connection.Commands.Skip(2).All(command =>
-            command.Kind == MAVLink.MAV_CMD.DO_SET_RELAY && command.Second == 0), "Stop did not follow native helper completion with safe");
+        Wait(pending); Wait(safe);
+        Check(fixture.Connection.Commands.Count == 3 && fixture.Connection.Commands[2].Kind == MAVLink.MAV_CMD.DO_SET_RELAY &&
+            fixture.Connection.Commands[2].Second == 0, "Stop did not follow the held repeat with one Safe");
         fixture.Connection.Send = command => throw new TimeoutException("injected timeout");
         Act(fixture.Owner, "pump", "activate");
         int count = fixture.Connection.Commands.Count;
@@ -445,8 +472,8 @@ internal static partial class PayloadTests
         var first = fixture.Owner.ActAsync("first", "safe");
         WaitCommands(fixture.Connection, 3, "First held Safe");
         var second = fixture.Owner.ActAsync("second", "safe");
-        var drain = fixture.Owner.WaitForPendingAsync();
-        Check(!drain.IsCompleted && fixture.Connection.Commands.Count == 3 && PayloadController.HasPendingWork,
+        var drain = fixture.Owner.WaitForPendingAsync(10000);
+        Check(!drain.IsCompleted && PayloadController.HasPendingWork,
             "Settings safe-drain returned before all original-target safe commands");
         held.SetResult(true); Wait(first); Wait(second); Wait(drain);
         OutputController.Initialize(new NOMADConfig());
@@ -505,11 +532,10 @@ internal static partial class PayloadTests
         Check(fixture.Connection.Commands.All(command => command.Second == 1000),
             "Contradictory switch pair activated its different outputs instead of safe");
     }
-    // Two Safes at the same time can put the ACK of each other in doubt. Then each one goes out again.
+    // Two Safes at the same time can put the ACK of each other in doubt. Then one of them goes out again.
     private static void WaitSafes((NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) fixture)
     {
         WaitStatus(fixture.Owner, "first", "Safe accepted"); WaitStatus(fixture.Owner, "second", "Safe accepted");
-        Check(Last(fixture.Connection, 8).Ack && Last(fixture.Connection, 9).Ack, "A Safe with ACK did not go to each payload");
     }
     private static void ConflictSafetySurvivesNewInput()
     {
@@ -520,12 +546,11 @@ internal static partial class PayloadTests
         var service = new NomadJoystickService(fixture.Config);
         Buttons(service, new bool[6]);
         var held = new TaskCompletionSource<bool>();
-        // Both Safes start together, so either one can use the link first.
         fixture.Connection.Send = command => held.Task;
         Buttons(service, new[] { true, true, false, false, false, false }, false);
-        var drain = fixture.Owner.WaitForPendingAsync();
-        WaitCommands(fixture.Connection, 3, "Conflict Safe");
-        Check(!drain.IsCompleted && fixture.Connection.Commands.Count == 3, "First native Safe was not held");
+        var drain = fixture.Owner.WaitForPendingAsync(10000);
+        WaitCommands(fixture.Connection, 4, "The two Safes of the conflict");
+        Check(!drain.IsCompleted, "The Safes were not held");
         Buttons(service, new bool[6], false);
         held.SetResult(true);
         Wait(drain); WaitSafes(fixture);
@@ -534,17 +559,17 @@ internal static partial class PayloadTests
     }
     private static void RepeatSurvivesRetirement()
     {
-        var fixture = Reset(Definition("winch", "ServoBidirectional", 10, 1500));
+        var winch = Definition("winch", "ServoBidirectional", 10, 1500); winch["hold_ms"] = 1000;
+        var fixture = Reset(winch);
         var held = new TaskCompletionSource<bool>(); fixture.Connection.Send = command => held.Task;
         var pending = fixture.Owner.ActAsync("winch", "positive");
         WaitCommands(fixture.Connection, 1, "Retired native repeat");
         var next = Reset(Definition("pump", "RelayPulse", 1));
+        // The aircraft can still do the repeat of the old owner for its hold time, 1 s here.
         Act(next.Owner, "pump", "activate");
         Check(next.Connection.Commands.Count == 0, "New owner overwrote retired pending native repeat");
-        held.SetException(new TimeoutException("repeat ACK lost")); Wait(pending);
-        Act(next.Owner, "pump", "activate");
-        Check(next.Connection.Commands.Count == 0, "Unknown repeat lost its bounded reservation across owner replacement");
-        Thread.Sleep(80);
+        Wait(pending);
+        Thread.Sleep(1100);
         Act(next.Owner, "pump", "activate");
         Check(next.Connection.Commands.Count == 2, "Expired native repeat reservation never released");
         Act(next.Owner, "pump", "safe");
@@ -864,12 +889,10 @@ internal static partial class PayloadTests
                 for (int poll = 0; poll < 5; poll++) { Poll(service, samples, false); }
             }
             var drain = fixture.Owner.WaitForPendingAsync();
-            // The trim read uses the link until the direct Safe is out.
-            if (loseActiveDevice) { WaitDirect(fixture.Connection, 1, "The lost input sent no Safe during the trim read"); }
-            trim.SetResult(1500); Wait(activation); Wait(drain);
-            // The first normal Safe can get the ACK of the direct Safe during the trim read, so a second one follows.
+            // The trim read holds the link, but not the Safe.
             if (loseActiveDevice) { WaitStatus(fixture.Owner, "winch", "Safe accepted"); }
-            Check(fixture.Connection.Commands.Count == (loseActiveDevice ? 2 : 1) && Last(fixture.Connection, 10).Ack &&
+            trim.SetResult(1500); Wait(activation); Wait(drain);
+            Check(fixture.Connection.Commands.Count == 1 &&
                 fixture.Connection.Commands.All(command => command.First == 10 && command.Second == fixture.Connection.Commands[0].Second) &&
                 fixture.Connection.Commands[0].Kind == (loseActiveDevice ? MAVLink.MAV_CMD.DO_SET_SERVO : MAVLink.MAV_CMD.DO_REPEAT_SERVO) &&
                 fixture.Connection.Commands[0].Second == (loseActiveDevice ? 1500 : 2000),

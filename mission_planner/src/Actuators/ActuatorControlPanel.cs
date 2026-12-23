@@ -58,7 +58,6 @@ namespace NOMAD.MissionPlanner
                     var buttons = new System.Windows.Controls.WrapPanel { HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
                         Margin = new System.Windows.Thickness(0, 4, 0, 0) };
                     var row = new PayloadRow { Definition = definition,
-                        ControllerPwm = _owner.TargetPwm(definition.Id),
                         Pwm = new System.Windows.Controls.TextBlock { Foreground = WpfTheme.SecondaryText,
                             Margin = new System.Windows.Thickness(8, 0, 0, 0) } };
                     System.Windows.Automation.AutomationProperties.SetName(row.Pwm, definition.Name + " target PWM");
@@ -98,7 +97,7 @@ namespace NOMAD.MissionPlanner
                         {
                             if (definition.Continuous && !row.Updating && SafeSinceHold(row)) { return; }
                             int pwm = (int)row.Slider.Value;
-                            SetPwm(row, pwm);
+                            if (!row.Updating) { row.Pwm.Text = "Selected " + pwm + " µs"; }
                             if (definition.Continuous && !row.Updating)
                             {
                                 Interlocked.Increment(ref row.Revision);
@@ -119,10 +118,7 @@ namespace NOMAD.MissionPlanner
                         "safe", buttons);
                     if (!definition.Relay)
                     {
-                        if (row.ControllerPwm.HasValue || row.Slider != null)
-                        { SetPwm(row, row.ControllerPwm ?? definition.Neutral); }
-                        else { row.Pwm.Text = "Target —"; }
-                        if (_owner.SentPwm(definition.Id).HasValue) { ShowTarget(row); }
+                        ShowTarget(row);
                     }
                     layout.Children.Add(buttons);
                     var card = WpfUi.Card(layout);
@@ -136,10 +132,15 @@ namespace NOMAD.MissionPlanner
             _sliderTimer.Tick += (sender, args) => UiAsync.Run(this, async () =>
             {
                 // A gimbal command or a different aircraft ends a target without a payload command.
-                foreach (var row in _payloadRows.Values.Where(row => row.ControllerPwm.HasValue || row.SentPwm.HasValue)) { ShowTarget(row); }
+                foreach (var row in _payloadRows.Values)
+                {
+                    if (row.ControllerPwm.HasValue || row.SentPwm.HasValue) { ShowTarget(row); }
+                    // The lock of an aircraft shows again when the operator selects that aircraft.
+                    ShowOutcome(row);
+                }
                 await SendSliderAsync();
             }, "Payload slider");
-            if (_payloadRows.Values.Any(row => !row.Definition.Relay)) { _sliderTimer.Start(); }
+            if (_payloadRows.Count != 0) { _sliderTimer.Start(); }
         }
         private void AddButton(PayloadRow row, string label, string operation, System.Windows.Controls.Panel buttons)
         {
@@ -156,12 +157,6 @@ namespace NOMAD.MissionPlanner
             {
                 long revision = Interlocked.Increment(ref row.Revision); row.Pending = false;
                 double? value = operation == "position" ? Position(row) : (double?)null;
-                if (!definition.Relay)
-                {
-                    int pwm = definition.ServoPwm(operation, value); SetPwm(row, pwm);
-                    if (row.Slider != null) { SetSlider(row, pwm); }
-                    GimbalController.NotifyServoInput(_config, definition.Channel, pwm);
-                }
                 await SendAsync(definition.Id, operation, value, () => revision == Interlocked.Read(ref row.Revision));
             }, "Payload " + operation);
             buttons.Children.Add(button);
@@ -179,11 +174,17 @@ namespace NOMAD.MissionPlanner
             bool retired = SafeSinceHold(row);
             row.Held = false;
             // Show the target of the Safe again, not the position of the slider that NOMAD did not send.
-            if (retired && row.Definition.Continuous) { row.ControllerPwm = null; ShowTarget(row); }
+            if (retired && row.Definition.Continuous) { ShowTargetAgain(row); }
+        }
+        // The slider shows a value that NOMAD did not send. Show the target of the controller again.
+        private void ShowTargetAgain(PayloadRow row)
+        {
+            row.Pending = false;
+            row.ControllerPwm = row.SentPwm = null;
+            ShowTarget(row);
         }
         private static double Position(PayloadRow row) => (row.Slider.Value - row.Definition.Minimum) /
             (double)(row.Definition.Maximum - row.Definition.Minimum);
-        private static void SetPwm(PayloadRow row, int pwm) => row.Pwm.Text = "Target " + pwm + " µs";
         private async Task SendSliderAsync()
         {
             if (IsDisposed || _sliderSending) { return; }
@@ -193,15 +194,13 @@ namespace NOMAD.MissionPlanner
             int safes = row.Safes;
             if (safes != _owner.Safes(row.Definition.Id))
             {
-                // Show the target of the Safe again, not the slider value that NOMAD did not send.
-                row.Pending = false; row.ControllerPwm = null;
-                OnChanged(row.Definition.Id);
+                ShowTargetAgain(row);
                 return;
             }
             if (!Visible || !_owner.Owns(_config) || generation != OutputController.Generation ||
                 (Stopwatch.GetTimestamp() - updated) / (double)Stopwatch.Frequency >= .5)
             {
-                row.Pending = false;
+                ShowTargetAgain(row);
                 _status.Text = "Slider input expired or was retired; move it again when the output is available.";
                 _status.Visibility = System.Windows.Visibility.Visible;
                 return;
@@ -231,16 +230,17 @@ namespace NOMAD.MissionPlanner
         }
         private void ShowTarget(PayloadRow row)
         {
-            int? pwm = _owner.TargetPwm(row.Definition.Id), sent = _owner.SentPwm(row.Definition.Id);
+            int? pwm = _owner.TargetPwm(row.Definition.Id), sent = _owner.SentPwm(row.Definition.Id), shown = pwm ?? sent;
             if (pwm != row.ControllerPwm || sent != row.SentPwm)
             {
                 row.ControllerPwm = pwm; row.SentPwm = sent;
-                int? shown = pwm ?? sent;
-                if (!row.Pending && shown.HasValue)
-                { SetPwm(row, shown.Value); if (row.Slider != null) { SetSlider(row, shown.Value); } }
+                if (!row.Pending && shown.HasValue && row.Slider != null) { SetSlider(row, shown.Value); }
             }
-            if (row.Definition.Relay || row.Pending || pwm.HasValue) { return; }
-            row.Pwm.Text = sent.HasValue ? "Target " + sent + " µs, sent, not confirmed" : "Target —";
+            if (row.Definition.Relay || row.Pending) { return; }
+            // A slider value that NOMAD did not send is not a target.
+            bool selected = row.Slider != null && (shown.HasValue ? (int)row.Slider.Value != shown : !row.Definition.Continuous);
+            row.Pwm.Text = (selected ? "Selected " + (int)row.Slider.Value + " µs · " : "") + (pwm.HasValue ? "Target " + pwm + " µs" :
+                sent.HasValue ? "Target " + sent + " µs, sent, not confirmed" : "Target —");
         }
         private void ShowUnsentSafe(PayloadRow row) => row.UnsentSafe.Visibility = _owner.UnsentSafe(row.Definition.Id) ?
             System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;

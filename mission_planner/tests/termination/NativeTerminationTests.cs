@@ -165,21 +165,9 @@ internal static class NativeTerminationTests
     private static void Require(bool condition, string diagnostic)
     { if (!condition) { throw new InvalidOperationException(diagnostic); } }
 
-    // Termination goes before a payload Safe that is not confirmed.
+    // No payload command holds the link, so a termination goes out at the first gesture.
     private static void PayloadSafeScenarios()
     {
-        using (var peer = new Peer())
-        {
-            // The Safe has not ended, but the link is free between two of its sends.
-            Output.GetMethod("BeginSafe", HiddenStatic).Invoke(null, null);
-            try
-            {
-                string outcome = peer.Request();
-                Require(outcome.Contains("Command accepted") && peer.ModeCommands == 1,
-                    "A payload Safe that is not confirmed held the termination on a free link: " + outcome);
-            }
-            finally { Output.GetMethod("EndSafe", HiddenStatic).Invoke(null, null); }
-        }
         using (var peer = new Peer(initial => initial.Config.ActuatorDefinitions = Newtonsoft.Json.Linq.JArray.Parse(
             "[{id:'a',name:'a',behavior:'ServoToggle',channel:9,safe_pwm:1000,hazardous:false,confirmation_count:0}," +
             "{id:'b',name:'b',behavior:'ServoToggle',channel:10,safe_pwm:1000,hazardous:false,confirmation_count:0}]")))
@@ -187,50 +175,32 @@ internal static class NativeTerminationTests
             var payload = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.PayloadController", true);
             payload.GetMethod("ApplyProfile", HiddenStatic).Invoke(null, new object[] { peer.Config });
             object owner = payload.GetProperty("Current", HiddenStatic).GetValue(null);
-            Task<string> Safe(string id) => (Task<string>)payload.GetMethod("ActAsync", HiddenInstance)
-                .Invoke(owner, new object[] { id, "safe", null, "ui", null, null });
+            Task<string> Act(string id, string operation) => (Task<string>)payload.GetMethod("ActAsync", HiddenInstance)
+                .Invoke(owner, new object[] { id, operation, null, "ui", null, null });
             var captured = peer.Capture();
-            var clock = Stopwatch.StartNew();
-            var first = Safe("a");
-            Require(peer.ServoSeen.Wait(5000), "The first Safe did not go out");
-            var second = Safe("b");
-            // One gesture after the other. The Safes get no answer, so the first one keeps the link for its native retries.
-            long refused = 0, started;
-            string outcome;
-            do
-            {
-                started = clock.ElapsedMilliseconds;
-                outcome = peer.Request(captured);
-                if (outcome.Contains("Command accepted")) { break; }
-                Require(outcome == Busy && peer.ModeCommands == 0, "Wrong text for a termination that did not go out: " + outcome);
-                refused = clock.ElapsedMilliseconds;
-            }
-            while (clock.ElapsedMilliseconds < 30000);
-            Require(refused > 0, "The first gesture did not wait for a Safe without an answer: " + outcome);
-            Require(peer.ModeCommands == 1, "Payload Safes without an answer held each termination: " + outcome);
-            Console.WriteLine("Safes without an answer: the last refusal came at " + refused + " ms; the gesture at " +
-                started + " ms was accepted at " + clock.ElapsedMilliseconds + " ms");
+            // The aircraft answers no servo command.
+            var activation = Act("a", "activate");
+            Require(peer.ServoSeen.Wait(5000), "The activation did not go out");
+            var first = Act("a", "safe");
+            var second = Act("b", "safe");
+            string outcome = peer.Request(captured);
+            Require(outcome.Contains("Command accepted") && peer.ModeCommands == 1 && !first.IsCompleted && !second.IsCompleted,
+                "An activation and two Safes without an answer held the first termination: " + outcome);
             // The aircraft answers only the second payload. Neither its ACKs nor that of the termination confirm the first Safe.
-            var retry = payload.GetField("SafeRetryMs", HiddenStatic);
-            object time = retry.GetValue(null);
-            retry.SetValue(null, 500);
-            try
-            {
-                peer.AnswerServo = channel => channel == 10;
-                var wait = Stopwatch.StartNew();
-                while (peer.ServoAnswers[10] == 0 && wait.ElapsedMilliseconds < 12000) { peer.Pump(10); }
-                peer.Pump(1000);
-                Require(peer.ServoAnswers[10] > 0 && !first.IsCompleted && peer.ServoAnswers[9] == 0,
-                    "The ACK of a different command confirmed the first Safe: " + peer.ServoAnswers[10]);
-                // A Safe goes on until its own answer, also after a termination.
-                peer.AnswerServo = channel => true;
-                Require(peer.Complete(first).Contains("Safe accepted") && peer.Complete(second).Contains("Safe accepted") &&
-                    peer.ServoAnswers[9] > 0, "The termination ended a payload Safe: " + first.Result + " | " + second.Result);
-            }
-            finally { retry.SetValue(null, time); }
+            peer.AnswerServo = channel => channel == 10;
+            var wait = Stopwatch.StartNew();
+            while (peer.ServoAnswers[10] == 0 && wait.ElapsedMilliseconds < 12000) { peer.Pump(10); }
+            peer.Pump(1000);
+            Require(peer.ServoAnswers[10] > 0 && !first.IsCompleted && peer.ServoAnswers[9] == 0,
+                "The ACK of a different command confirmed the first Safe: " + peer.ServoAnswers[10]);
+            // A Safe goes on until its own answer, also after a termination.
+            peer.AnswerServo = channel => true;
+            Require(peer.Complete(first).Contains("Safe accepted") && peer.Complete(second).Contains("Safe accepted") &&
+                peer.ServoAnswers[9] > 0, "The termination ended a payload Safe: " + first.Result + " | " + second.Result);
+            Require(peer.Complete(activation) != null, "The activation did not end");
             payload.GetMethod("Shutdown", HiddenStatic).Invoke(null, null);
         }
-        Console.WriteLine("PASS termination goes before payload Safes without an answer");
+        Console.WriteLine("PASS termination goes out at once during payload commands without an answer");
     }
 
     private const string Busy = "Mission Planner is busy; no termination sent. Use the radio path if the aircraft must stop now.";
