@@ -7,13 +7,15 @@ using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
 {
-    // The messages of one aircraft since its start or its return, with their times. Mission Planner keeps the last values of an
-    // aircraft that is silent or off, and of a message that stopped. So a flight alert may use only a new value.
-    internal sealed class AircraftMessages : IDisposable
+    // The messages of one aircraft on one link since its start or its return, with their times. Mission Planner keeps the last
+    // values of an aircraft that is silent or off, and of a message that stopped. So a flight alert may use only a new value.
+    internal sealed class AircraftMessages
     {
+        // An aircraft without a packet for this time is silent. Its next packet is a return, and its values from before are old.
+        internal const int SILENT_SECONDS = 5;
         // ArduPilot sends one battery in each EXTRA3 interval. With two batteries and a full radio, each one comes after 5 s.
-        // During a transfer of a parameter list, files or a mission, ArduPilot makes each interval 4 times longer. After the transfer, each
-        // message needs time to come at its normal rate, so the longer limit stays for some time.
+        // During a transfer of a parameter list, files or a mission, ArduPilot makes each interval 4 times longer. After the
+        // transfer, each message needs time to come at its normal rate, so the longer limit stays for some time.
         private const int OLD_SECONDS = 15, OLD_IN_TRANSFER_SECONDS = 30, TRANSFER_SECONDS = 15;
 
         private readonly object _gate = new object();
@@ -24,19 +26,20 @@ namespace NOMAD.MissionPlanner
         private (uint Key, long Ticks)? _newest;
         private readonly Dictionary<uint, double> _voltage = new Dictionary<uint, double>();
         private readonly Dictionary<uint, double> _rawVoltage = new Dictionary<uint, double>();
-        private long _lastTicks;
+        private long _lastTicks, _startTicks, _heardTicks;
+        private object _state;
         private long? _transferTicks;
         private int _ekfFlags;
         private int? _worstEkfFlags;
 
         internal AircraftMessages((MAVLinkInterface Link, byte System, byte Component) aircraft, Func<long> clock)
-        {
-            Aircraft = aircraft; _clock = clock; _lastTicks = clock();
-            LinkPackets.Received += Receive;
-        }
+        { Aircraft = aircraft; _clock = clock; _lastTicks = clock(); }
 
         internal (MAVLinkInterface Link, byte System, byte Component) Aircraft { get; }
         internal long LastTicks { get { lock (_gate) { return _lastTicks; } } }
+        // The first packet and the first heartbeat since the start or the return; 0: none.
+        internal long StartTicks { get { lock (_gate) { return _startTicks; } } }
+        internal long HeardTicks { get { lock (_gate) { return _heardTicks; } } }
 
         // The key of a message is its id. Battery 1 and battery 2 use the same message, so battery 2 has its own key.
         internal static uint BatteryKey(int battery) => (uint)MAVLink.MAVLINK_MSG_ID.BATTERY_STATUS | (uint)(battery - 1) << 24;
@@ -63,11 +66,18 @@ namespace NOMAD.MissionPlanner
         internal bool InTransfer
         { get { lock (_gate) { return _clock() - _transferTicks < TRANSFER_SECONDS * Stopwatch.Frequency; } } }
 
-        internal double? Voltage(int battery) => NewValue(_voltage, BatteryKey(battery));
-        // The last message, without the filter.
-        internal double? RawVoltage(int battery) => NewValue(_rawVoltage, BatteryKey(battery));
-        private double? NewValue(Dictionary<uint, double> values, uint key)
-        { lock (_gate) { return IsNew(key) && values.TryGetValue(key, out double value) ? value : (double?)null; } }
+        internal double? Voltage(int battery)
+        {
+            uint key = BatteryKey(battery);
+            lock (_gate) { return IsNew(key) && _voltage.TryGetValue(key, out double value) ? value : (double?)null; }
+        }
+
+        // With the filter, and the lower one of this value and the last message.
+        internal (double Filtered, double Lowest) LastVoltage(int battery)
+        {
+            uint key = BatteryKey(battery);
+            lock (_gate) { return (_voltage[key], Math.Min(_voltage[key], _rawVoltage[key])); }
+        }
 
         // The worst position validity since the last call, so a short loss between two checks is told.
         internal int TakeEkfFlags()
@@ -80,39 +90,56 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        internal void Forget()
+        // Mission Planner makes a new state object for a new connection, and it has no values yet. So the messages start again.
+        // state: null after the connection closed. On the ground, the next aircraft can be a different one.
+        internal void UseState(object state, bool armed)
         {
             lock (_gate)
             {
-                _ticks.Clear(); _old.Clear(); _voltage.Clear(); _rawVoltage.Clear();
-                _newest = null; _worstEkfFlags = null; _transferTicks = null;
+                if (ReferenceEquals(state, _state)) { return; }
+                if (_state != null) { End(); if (!armed) { _sent.Clear(); } }
+                _state = state;
             }
+        }
+
+        private void End()
+        {
+            _ticks.Clear(); _old.Clear(); _voltage.Clear(); _rawVoltage.Clear();
+            _newest = null; _worstEkfFlags = null; _transferTicks = null;
+            _startTicks = _heardTicks = 0;
         }
 
         // The last message before a silence has no next packet. After 1 s, Mission Planner has its values too.
-        internal void Settle(bool atOnce = false)
-        { lock (_gate) { if (atOnce || _newest?.Ticks <= _clock() - Stopwatch.Frequency) { UseNewest(); } } }
+        internal void Settle() { lock (_gate) { if (_newest?.Ticks <= _clock() - Stopwatch.Frequency) { UseNewest(); } } }
 
-        private void UseNewest()
+        internal void UseNewest()
         {
-            if (_newest is (uint key, long ticks)) { _ticks[key] = ticks; _sent.Add(key); _old.Remove(key); }
-            _newest = null;
-        }
-
-        private void Receive(MAVLinkInterface link, MAVLink.MAVLinkMessage message)
-        {
-            if (!ReferenceEquals(link, Aircraft.Link)) { return; }
             lock (_gate)
             {
-                // Mission Planner has the values of a message at the latest when the next packet comes. Then a check may use them.
-                UseNewest();
-                if (message.sysid == Aircraft.System && message.compid == Aircraft.Component) { Store(message); }
+                if (_newest is (uint key, long ticks))
+                {
+                    _ticks[key] = ticks; _sent.Add(key); _old.Remove(key);
+                    if (_heardTicks == 0 && key == (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT) { _heardTicks = ticks; }
+                }
+                _newest = null;
             }
         }
 
-        private void Store(MAVLink.MAVLinkMessage message)
+        // Returns a battery message with a voltage.
+        internal MAVLink.mavlink_battery_status_t? Store(MAVLink.MAVLinkMessage message)
         {
-            _lastTicks = _clock();
+            lock (_gate)
+            {
+                if (_clock() - _lastTicks >= SILENT_SECONDS * Stopwatch.Frequency) { End(); }
+                _lastTicks = _clock();
+                if (_startTicks == 0) { _startTicks = _lastTicks; }
+                return StoreMessage(message);
+            }
+        }
+
+        private MAVLink.mavlink_battery_status_t? StoreMessage(MAVLink.MAVLinkMessage message)
+        {
+            MAVLink.mavlink_battery_status_t? result = null;
             uint key = message.msgid;
             switch ((MAVLink.MAVLINK_MSG_ID)message.msgid)
             {
@@ -133,10 +160,12 @@ namespace NOMAD.MissionPlanner
                 case MAVLink.MAVLINK_MSG_ID.BATTERY_STATUS:
                     var battery = message.ToStructure<MAVLink.mavlink_battery_status_t>();
                     key = BatteryKey(battery.id + 1);
-                    if (!StoreVoltage(key, battery)) { return; }
+                    if (!StoreVoltage(key, battery)) { return null; }
+                    result = battery;
                     break;
             }
             _newest = (key, _lastTicks);
+            return result;
         }
 
         // A message without a voltage is not data of the battery.
@@ -150,7 +179,5 @@ namespace NOMAD.MissionPlanner
             _voltage[key] = IsNew(key) && _voltage.TryGetValue(key, out double old) ? volts * 0.4 + old * 0.6 : volts;
             return true;
         }
-
-        public void Dispose() => LinkPackets.Received -= Receive;
     }
 }

@@ -96,7 +96,13 @@ internal static partial class PluginUiTests
         Case("fast reconnect", FastReconnect);
         Case("second radio", SecondRadio);
         Case("silent second radio", SilentSecondRadio);
-        Case("silent at first selection", SilentAtFirstSelection);
+        Case("changed while not selected", ChangedWhileNotSelected);
+        Case("never selected", NeverSelected);
+        Case("late heartbeat", LateHeartbeat);
+        Case("warning then critical", WarningThenCritical);
+        Case("end of a playback", EndOfPlayback);
+        Case("slow ground reconnect", SlowGroundReconnect);
+        Case("limits after a stop", LimitsAfterStop);
         Case("new battery without the handler", NewBatteryWithoutHandler);
         Case("last voltage before a close", LastVoltageBeforeClose);
         Case("voltage without limits", VoltageWithoutLimits);

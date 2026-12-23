@@ -80,7 +80,7 @@ namespace NOMAD.MissionPlanner
         private const int GPS_START_SECONDS = 30;
         private const double GPS_HDOP_WARNING = 2.0;
         private const double GPS_HDOP_CRITICAL = 4.0;
-        private const int SILENT_SECONDS = 5;
+        private const int SILENT_SECONDS = AircraftMessages.SILENT_SECONDS;
         private const int MISSED_CHECKS = 5;
         // The voice for the same alert of one aircraft. The alarm of a critical battery that cannot run repeats faster.
         private const int VOICE_SECONDS = 60, CRITICAL_REPEAT_SECONDS = 30;
@@ -99,9 +99,7 @@ namespace NOMAD.MissionPlanner
         private MAVState _observedMav;
         private CurrentState _observedState;
         private AircraftMessages _messages;
-        // A heartbeat came since the start or the return of this aircraft.
-        private bool _heard;
-        private long _heardTicks;
+        private long _heardTicks; // The start or the return of this aircraft that the checks know; 0: none.
         // The last known arm state, also in a silence.
         private readonly AircraftRecords _records;
         private long ArmedTicks => _messages == null ? 0 : _records.ArmedTicks(RecordKey); // 0: disarmed.
@@ -113,11 +111,10 @@ namespace NOMAD.MissionPlanner
         // Why no check runs, if this is told for this selection.
         private enum Outage { None, NotHeard, AlertsOff }
         private Outage _outage;
-        private long _outageArming; // The arming for which it is told.
+        private (long Arming, bool Critical) _outageTold; // The arming for which it is told.
         private DateTime _lastValidPacket;
         private long _packetTicks; // The last packet for Mission Planner.
         private int _missedChecks; // Checks for which only Mission Planner got packets.
-        private long _dataTicks; // The start of data without a heartbeat; 0: none.
         private int _lastEkfPositionValidity = -1;
         private int _lastGpsFix = -1;
         private bool _gpsSeen;
@@ -127,9 +124,9 @@ namespace NOMAD.MissionPlanner
         // The alarms that cannot run, by title, with the arming for which it was told.
         private readonly Dictionary<string, (long Arming, bool Critical)> _stoppedAlarms =
             new Dictionary<string, (long Arming, bool Critical)>();
-        // The last voice for each title.
-        private readonly Dictionary<((MAVLinkInterface Link, byte System, byte Component) Aircraft, string Title), long> _voiceTicks =
-            new Dictionary<((MAVLinkInterface Link, byte System, byte Component) Aircraft, string Title), long>();
+        // The last voice for each title. A critical phrase has its own time, so a warning before it does not delay it.
+        private readonly Dictionary<((MAVLinkInterface Link, byte System, byte Component) Aircraft, string Title, bool Critical),
+            long> _voiceTicks = new Dictionary<((MAVLinkInterface, byte, byte), string, bool), long>();
         private readonly Dictionary<int, long> _lastBatterySpeechTicks = new Dictionary<int, long>();
         private readonly Dictionary<int, int> _lastSpokenSeverity = new Dictionary<int, int>();
         private static readonly TimeSpan BatterySpeechInterval = TimeSpan.FromSeconds(10);
@@ -260,7 +257,6 @@ namespace NOMAD.MissionPlanner
             if (_disposed) return;
             _disposed = true;
             StopMonitoring();
-            _messages?.Dispose();
             _records.Dispose();
         }
     }
