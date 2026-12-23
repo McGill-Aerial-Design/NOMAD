@@ -80,12 +80,13 @@ internal static partial class VideoLifetimeTests
             typeof(EmbeddedVideoPlayer).GetMethod(method, Private).Invoke(Player, values);
 
         // The usual loss: the target is gone, and nothing else changed.
+        internal void LoseTarget() { Tracker.Found = false; Play(3); }
+
         // Auto follow can select the next target at once, from a frame that the tracker already had. So this does not wait for
         // a result of each frame.
-        internal void LoseTarget()
+        internal void Play(int frames)
         {
-            Tracker.Found = false;
-            for (int index = 0; index < 3; index++)
+            for (int index = 0; index < frames; index++)
             { Pipeline.Frames.Add(SolidVideoImage(Color.Red)); Peer.Pump(40); Tick(Player); }
         }
 
@@ -216,7 +217,7 @@ internal static partial class VideoLifetimeTests
         {
             rig.ShowDetection(); rig.Refuse(true); rig.Player.SetAutoFollow(true);
             rig.Until(() => rig.Player.TrackingStatus.Contains("no texture"), "a refused detection");
-            rig.Frames(3);
+            rig.Play(3);
             Check(rig.Player.AutoFollow, "A refused detection ends Auto follow");
             rig.Refuse(false); rig.Until(() => rig.Player.IsTracking, "a target after a refused one");
         }
