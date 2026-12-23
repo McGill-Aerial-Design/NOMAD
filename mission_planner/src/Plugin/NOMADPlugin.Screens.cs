@@ -55,6 +55,9 @@ namespace NOMAD.MissionPlanner
             }, Guard.NotifyClick);
         }
 
+        // The place of the last pop-out window.
+        private Rectangle? _popOutBounds;
+
         /// <summary>
         /// Shows the NOMAD screen in a pop-out window for multi-monitor setups.
         /// </summary>
@@ -74,14 +77,17 @@ namespace NOMAD.MissionPlanner
                 {
                     // Set static configuration for the screen
                     NOMADMainScreen.SetStaticConfig(_config, _connectionManager);
+                    // Not on a monitor that is not there now.
+                    if (_popOutBounds.HasValue && !Screen.AllScreens.Any(screen =>
+                        screen.WorkingArea.IntersectsWith(_popOutBounds.Value))) { _popOutBounds = null; }
 
                     var nomadScreen = new NOMADMainScreen(_config, _connectionManager);
 
                     _popOutForm = new NOMADForm
                     {
                         Text = "NOMAD Control - Pop Out",
-                        StartPosition = FormStartPosition.CenterScreen,
-                        Size = new Size(1200, 800),
+                        StartPosition = _popOutBounds.HasValue ? FormStartPosition.Manual : FormStartPosition.CenterScreen,
+                        Bounds = _popOutBounds ?? new Rectangle(0, 0, 1200, 800),
                         MinimumSize = new Size(900, 600),
                         Icon = Host?.MainForm?.Icon,
                     };
@@ -96,15 +102,11 @@ namespace NOMAD.MissionPlanner
                         else { nomadScreen.Deactivate(); }
                     };
 
-                    // Deactivate when hidden
-                    _popOutForm.FormClosing += (s, e) =>
-                    {
-                        if (e.CloseReason == CloseReason.UserClosing)
-                        {
-                            e.Cancel = true;
-                            _popOutForm.Hide();
-                        }
-                    };
+                    // The close disposes the window with its video, so no hidden window keeps the camera. The next one
+                    // opens at the same place.
+                    var form = _popOutForm;
+                    form.FormClosing += (s, e) =>
+                    { _popOutBounds = form.WindowState == FormWindowState.Normal ? form.Bounds : form.RestoreBounds; };
                 }
 
                 if (!_popOutForm.Visible)

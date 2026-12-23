@@ -390,6 +390,7 @@ namespace NOMAD.MissionPlanner
                     // Without these versions, the team window asks to compare again. The profiles are already safe.
                     try { form.SaveTeamVersions(); }
                     catch (Exception error) { Log.Error("Team versions were not saved: " + error.Message); }
+                    bool hudVideo = _hudVideoStarted;
                     StopHudVideo();
                     GimbalJoystickWindow.CloseSingleton();
                     _gimbalArrowKeyFilter?.Dispose();
@@ -405,6 +406,7 @@ namespace NOMAD.MissionPlanner
                     _gimbalArrowKeyFilter = new GimbalArrowKeyFilter(_profiles) { CanSave = () => !_savingSettings };
                     AudioAlerts.ApplyConfig(_config);
                     ApplyRouterClientSettings(connectionChanged);
+                    if (hudVideo && _config.SelectedVideoInput != null) { StartHudVideo(); }
                     try
                     {
                         _joystickService?.UpdateConfig(_config);
