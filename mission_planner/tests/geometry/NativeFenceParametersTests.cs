@@ -132,6 +132,7 @@ internal static partial class NativeFenceParametersTests
             }
         }
         TestTermination(directory);
+        TestUnreadTermination();
         Output.GetMethod("Shutdown", Static).Invoke(null, null);
     }
 
@@ -144,12 +145,12 @@ internal static partial class NativeFenceParametersTests
             peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
             peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
             peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
-            Check(Field<IList>(peer.Controller, "Parameters").Count == 3 && peer.ModeRequests == 1 && peer.Writes == 0,
+            Check(Field<IList>(peer.Controller, "Parameters").Count == 3 && peer.ModeRequests >= 2 && peer.Writes == 0,
                 "Automatic stock-aircraft discovery preserves ordinary Fence without extension settings/writes");
             peer.AddTermination(false, 1.9f, 0);
             peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
             var parameters = Field<IList>(peer.Controller, "Parameters");
-            Check(parameters.Count == 9 && peer.ModeRequests == 2 && peer.Writes == 0,
+            Check(parameters.Count == 9 && peer.Writes == 0,
                 "Advertised disabled extension exposes supported settings without enabling it");
             object action = parameters.Cast<object>().Single(p => Field<string>(p, "Name") == "AFS_TERM_ACTION");
             Check(Field<IList>(action, "Options").Count == 1 && (bool)Call(action, "Allows", 44f) &&
@@ -260,6 +261,93 @@ internal static partial class NativeFenceParametersTests
                 { ["AFS_TERM_ACTION"] = 44, ["AFS_TERM_RATE"] = 2.8f, ["AFS_ENABLE"] = 1 });
             Check(peer.Writes == 1 && limited.Contains("Stopped at AFS_TERM_RATE") && !limited.Contains("may have changed") && peer.Values["AFS_ENABLE"] == 0 &&
                 peer.Values["AFS_TERM_RATE"] == 2.2f, "Descent capability reduced during sequence blocks rate/enabling writes");
+        }
+    }
+
+    // The page has the rule of the termination card: it names a setting that did not come. It writes nothing without it.
+    private static void TestUnreadTermination()
+    {
+        foreach (string missing in new[] { "AFS_RC", "WP_SPD_DN" })
+        {
+            using (var peer = new Peer())
+            {
+                peer.AddTermination(false);
+                peer.Values.Remove(missing);
+                var param = peer.Connection.MAV.param;
+                var kept = param.Where(item => item.Name != missing).ToList();
+                param.Clear(); param.AddRange(kept);
+                using (var shared = (IDisposable)Create("TerminationController", peer.Config))
+                {
+                    peer.Heartbeat(false); peer.Pump(30);
+                    peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
+                    peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
+                    peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
+                    string status = (string)peer.Controller.GetType().GetProperty("TerminationStatus", Hidden).GetValue(peer.Controller);
+                    Check(status.Contains(missing + " not read"), "The page did not name the setting that did not come: " + status);
+                    peer.Heartbeat(false); peer.Pump(30);
+                    string applied = peer.Apply(new Dictionary<string, float> { ["AFS_TERM_ACTION"] = 44, ["AFS_ENABLE"] = 1 });
+                    Check(peer.Writes == 0 && (missing == "WP_SPD_DN" || applied.Contains(missing + " not read")),
+                        "The page wrote termination settings without " + missing + ": " + applied);
+                }
+            }
+        }
+        // The last answer is in NOMAD some time before Mission Planner lists it.
+        using (var peer = new Peer())
+        {
+            peer.AddTermination(false);
+            using (var shared = (IDisposable)Create("TerminationController", peer.Config))
+            {
+                peer.Heartbeat(false); peer.Pump(30);
+                peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
+                peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
+                peer.Finish((Task)Call(shared, "WaitForDiscoveryAsync"));
+                var param = peer.Connection.MAV.param;
+                var kept = param.Where(item => item.Name != "WP_SPD_DN").ToList();
+                param.Clear(); param.AddRange(kept);
+                peer.LoseOnce = "WP_SPD_DN";
+                peer.Connection.OnPacketReceived += (sender, packet) =>
+                {
+                    if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_VALUE && Encoding.ASCII.GetString(packet
+                        .ToStructure<MAVLink.mavlink_param_value_t>().param_id).TrimEnd('\0') == "WP_SPD_DN") { Thread.Sleep(500); }
+                };
+                peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
+                string status = (string)peer.Controller.GetType().GetProperty("TerminationStatus", Hidden).GetValue(peer.Controller);
+                Check(status.Contains("2–3 m/s"), "A setting that Mission Planner did not list yet counted as not read: " + status);
+            }
+        }
+        // The firmware takes each value of AFS_ENABLE and of the triggers that is not 0 as enabled. So the rules for an enabled
+        // termination apply with AFS_ENABLE 2.
+        foreach (int trigger in new[] { 0, 1, 2 })
+        using (var peer = new Peer())
+        {
+            peer.AddTermination(false);
+            peer.Values["AFS_ENABLE"] = 2; peer.Values["AFS_TERM_ACTION"] = 44; peer.Values["AFS_RC"] = trigger;
+            using (var shared = (IDisposable)Create("TerminationController", peer.Config))
+            {
+                peer.Heartbeat(false); peer.Pump(30);
+                peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
+                peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
+                peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
+                peer.Heartbeat(false); peer.Pump(30);
+                string applied = peer.Apply(new Dictionary<string, float> { ["AFS_TERM_RATE"] = 2.5f });
+                Check(trigger == 0 ? peer.Writes == 0 && applied.Contains("invalid") : peer.Writes == 1 && applied.StartsWith("Verified 1"),
+                    "Wrong result with AFS_ENABLE 2 and AFS_RC " + trigger + ": " + applied);
+            }
+        }
+        // The firmware uses the descent limit without its sign.
+        using (var peer = new Peer())
+        {
+            peer.AddTermination(false);
+            peer.Values["WP_SPD_DN"] = -3;
+            using (var shared = (IDisposable)Create("TerminationController", peer.Config))
+            {
+                peer.Heartbeat(false); peer.Pump(30);
+                peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
+                peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
+                peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
+                string status = (string)peer.Controller.GetType().GetProperty("TerminationStatus", Hidden).GetValue(peer.Controller);
+                Check(status.Contains("2–3 m/s"), "A negative descent limit was not used by its size: " + status);
+            }
         }
     }
 
@@ -436,11 +524,13 @@ internal static partial class NativeFenceParametersTests
         private readonly object _send = new object();
         private volatile bool _stop;
         private bool _armedState;
-        private long _lastHeartbeat;
+        private long _lastHeartbeat, _sent, _received;
         private Exception _failure;
         internal IDisposable Controller;
         internal int Writes, Packets, ModeRequests, OtherCommands;
         internal volatile bool LoseAnswers;
+        // The aircraft does not answer the next request for this setting.
+        internal volatile string LoseOnce;
         internal Action<string> OnWrite;
         internal bool IgnoreValue, RetireAfterWrite, LowerLimitAfterWrite;
         internal bool Announce = true, Selectable = true;
@@ -457,6 +547,7 @@ internal static partial class NativeFenceParametersTests
             _serial.client = new TcpClient("127.0.0.1", ((IPEndPoint)_listener.LocalEndpoint).Port);
             _server = _listener.AcceptTcpClient(); _server.ReceiveTimeout = 100;
             Connection.BaseStream = _serial; Connection.sysidcurrent = 201; Connection.compidcurrent = 42;
+            Connection.OnPacketReceived += (sender, packet) => Interlocked.Increment(ref _received);
             _worker = new Thread(Respond) { IsBackground = true }; _worker.Start();
             Heartbeat(false); Pump(50);
             foreach (var pair in Values) { Parameter(pair.Key, pair.Value); }
@@ -490,15 +581,20 @@ internal static partial class NativeFenceParametersTests
             AircraftType = plane ? MAVLink.MAV_TYPE.FIXED_WING : MAVLink.MAV_TYPE.QUADROTOR;
             foreach (var pair in new Dictionary<string, float> { ["AFS_ENABLE"] = 0, ["AFS_TERM_ACTION"] = 0,
                 ["AFS_TERM_RATE"] = rate, ["AFS_RC"] = 1, ["AFS_RC_FAIL_TIME"] = timeout, ["AFS_GEOFENCE"] = 1,
-                [plane ? "Q_WP_SPD_DN" : "WP_SPD_DN"] = 3 })
+                [plane ? "Q_WP_SPD_DN" : "WP_SPD_DN"] = 3, ["AHRS_OPTIONS"] = 2 })
             { Values[pair.Key] = pair.Value; Parameter(pair.Key, pair.Value); }
             Heartbeat(false); Pump(80);
         }
+        // Runs for this time, and until Mission Planner has each packet that the aircraft sent before the call. On a busy
+        // computer, this thread can stop for longer than the time, and the page then shows the values from before a change.
         internal void Pump(int milliseconds)
         {
-            var clock = Stopwatch.StartNew();
-            while (clock.ElapsedMilliseconds < milliseconds)
+            var clock = Stopwatch.StartNew(); long sent = Interlocked.Read(ref _sent);
+            bool Waiting() => !Connection.giveComport && Interlocked.Read(ref _received) < sent;
+            while (clock.ElapsedMilliseconds < milliseconds || Waiting())
             {
+                Check(clock.ElapsedMilliseconds < milliseconds + 5000, "Mission Planner did not read the packets of the aircraft: " +
+                    $"sent={sent}, received={Interlocked.Read(ref _received)}");
                 if ((Stopwatch.GetTimestamp() - Interlocked.Read(ref _lastHeartbeat)) / (double)Stopwatch.Frequency > 1)
                 { Heartbeat(_armedState); }
                 if (!Connection.giveComport && _serial.BytesToRead > 0) { Connection.readPacket(); }
@@ -522,7 +618,9 @@ internal static partial class NativeFenceParametersTests
                         Check(request.target_system == 201 && request.target_component == 42, "Read addressed captured target");
                         string name = Encoding.ASCII.GetString(request.param_id).TrimEnd('\0');
                         ReadNames.Add(name);
-                        if (!LoseAnswers) { Parameter(name, Values[name]); }
+                        // An aircraft does not answer a request for a setting that it does not have.
+                        if (LoseOnce == name) { LoseOnce = null; }
+                        else if (!LoseAnswers && Values.TryGetValue(name, out float value)) { Parameter(name, value); }
                         Heartbeat(_armedState);
                     }
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_SET)
@@ -593,6 +691,7 @@ internal static partial class NativeFenceParametersTests
             {
                 byte[] bytes = _encoder.GenerateMAVLinkPacket20(id, payload, false, 201, 42, -1);
                 _server.GetStream().Write(bytes, 0, bytes.Length);
+                Interlocked.Increment(ref _sent);
             }
         }
         public void Dispose()

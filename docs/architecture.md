@@ -153,7 +153,8 @@ Loading validates the current schema without rewriting files; saving atomically
 replaces the collection with a backup. Use `NOMADStorage` for host-resolved paths.
 Aircraft labels describe configuration and do not establish live aircraft identity.
 
-NOMAD-owned controls use WPF with the existing palette through `WpfTheme` and `WpfUi`.
+NOMAD-owned controls use WPF. `NOMADTheme` has all colors, sizes and spaces, `WpfTheme.xaml` has the control styles, and
+`WpfUi` has the shared parts. `PageHeader` shows on each page the system that is selected in Mission Planner.
 Thin WinForms shells retain Mission Planner's screen, modal owner, foreground and lifecycle APIs.
 WPF `ElementHost` controls sit beside the native video viewport; do not nest a WinForms
 viewport inside WPF inside Mission Planner. The plugin creates no WPF `Application`
@@ -171,8 +172,18 @@ Use `Guard.NotifyClick` for a click: the same cause shows again after 1 s. Use `
 same cause shows again after 30 s. If a failure stops, the log and the notifications do not show the number of its last
 hidden repeats. One failed action has one toast and one row, with the newest text. The notification list
 shows alerts before failed actions. The cooldown of the flight alerts is separate.
+The cooldown is for a state that stays, for example a low battery. Use `atOnce` for a change that the operator must see
+each time. `cs.connected` only says that the port is open, and Mission Planner keeps the last values. So a flight check runs
+only while `AircraftMessages` has a new message. `AircraftRecords` feeds these messages, the arm state and the last
+batteries with the packets of each aircraft, selected or not. Do not put a value of Mission Planner into them. The table in
+[Operations](operations.md#flight-alerts) is the rule for each alert.
 Each flight check of `NotificationService` and each card of the Dashboard has its own `Guard`, so one failure does not stop
 the others. Code that shows a notification uses `Guard.LogOnly`.
+Read packets through `LinkPackets`, not through an event of `MAVLinkInterface`: these events have no lock, so a late
+subscription can stop the values of Mission Planner.
+Never use `SubscribeToPacketType` of Mission Planner. On .NET Framework, it gives the same id to each subscriber of one
+message of one aircraft. When one of them ends its subscription, Mission Planner removes the oldest one. The heartbeats
+then do not come to a different part of NOMAD, and there is no error.
 `LinkNotices` tells the operator if a link loses the aircraft. After each router tick, it uses the last
 autopilot heartbeat of each link. A heartbeat of a ground station, a companion computer or a gimbal is not proof of an
 aircraft, and the link that the router selects is not proof. Each new loss opens the toast. The row of a link has the rank

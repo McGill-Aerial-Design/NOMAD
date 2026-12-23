@@ -136,13 +136,13 @@ namespace NOMAD.MissionPlanner
             try { _flightFollow.Update(verified, ageSeconds, _input, image, contact, camera, depthRange); }
             catch (Exception error)
             {
-                // The hold goes first: the text of a fault reads symbols from the disk.
+                // The hold goes first: nothing of the report of a fault may delay it.
                 try
                 {
                     _flightFollow.Stop("Fly follow stopped: fault in the follow update (" + error.GetType().Name +
                         "; see the log)");
                 }
-                finally { Log.Error("Fly follow stopped after a fault in its update: " + error); }
+                finally { Log.Error("Fly follow stopped after a fault in its update", error); }
             }
         }
 
@@ -389,7 +389,8 @@ namespace NOMAD.MissionPlanner
                 FlyFollowTip();
             AutomationProperties.SetName(VideoControls.FlyFollowButton, VideoControls.FlyFollowCaption.Text);
             // A failed depth model and every follow hold or stop are warnings; normal following is not.
-            if (!depthOn && depth != null && depth.StartsWith("Depth off", StringComparison.Ordinal)) { return depth; }
+            if (!depthOn && depth != null && depth.StartsWith("Depth off", StringComparison.Ordinal))
+            { return _session.AnalysisError ?? depth; }
             if (follow != _shownFollowStatus) { _shownFollowStatus = follow; _followStatusTicks = Stopwatch.GetTimestamp(); }
             bool recent = (Stopwatch.GetTimestamp() - _followStatusTicks) / (double)Stopwatch.Frequency < 10;
             bool progress = follow != null && (follow.StartsWith("Following:", StringComparison.Ordinal) ||

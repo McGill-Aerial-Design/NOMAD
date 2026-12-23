@@ -87,7 +87,7 @@ internal static partial class VideoLifetimeTests
         internal string Sent => string.Join("; ", Wire.Select(value => value.vx.ToString("0.0") + " N to " +
             value.target_system)) + " (" + Status + ")";
 
-        internal FlyingCommand(bool follow)
+        internal FlyingCommand(bool follow, Func<IVideoPipeline> camera = null)
         {
             _follows = follow; Name = follow ? "fly follow" : "fly to here";
             Link = new FaultLink(Peer.Connection.BaseStream);
@@ -113,8 +113,9 @@ internal static partial class VideoLifetimeTests
             NOMADPlugin.WatchConnection();  // As NOMADPlugin.Init, before the player.
             var shutdown = new CancellationTokenSource();
             // Not started: no frame timer runs, so each update is one that the test asks for.
-            Player = new EmbeddedVideoPlayer(FollowLens, true, shutdown.Token, () => new FakeVideoPipeline(), Peer.Config,
-                createTracker: (token, mode) => new FakeVisualTracker());
+            var lens = FollowLens.Copy(); lens.Name = "Flight"; lens.Url = "udp://@:5604";
+            Player = new EmbeddedVideoPlayer(lens, true, shutdown.Token, camera ?? (() => new FakeVideoPipeline()),
+                Peer.Config, createTracker: (token, mode) => new FakeVisualTracker());
             SetField(Plugin, "_videoShutdown", shutdown);
             SetField(Plugin, "_config", Peer.Config);
             SetField(Plugin, "_profiles", new NOMADProfiles(Peer.Config));
@@ -662,9 +663,9 @@ internal static partial class VideoLifetimeTests
                 Check(opened == 0 && flight.Active, "Settings opened during " + flight.Name + ": " + flight.Status);
                 Check(toasts.Count == 1, "The operator got " + toasts.Count + " messages");
                 var host = (System.Windows.Forms.Integration.ElementHost)toasts[0].Controls[0];
-                var text = (System.Windows.Controls.StackPanel)((System.Windows.Controls.Border)host.Child).Child;
-                Check(((System.Windows.Controls.TextBlock)text.Children[1]).Text == "Stop " + flight.Name +
-                    " first. Then open Settings.", "The message does not say what to stop");
+                var texts = LogicalTree(host.Child).OfType<System.Windows.Controls.TextBlock>().Select(block => block.Text).ToList();
+                Check(texts.Count(text => text == "Stop " + flight.Name + " first. Then open Settings.") == 1,
+                    "The message does not say what to stop: " + string.Join(" | ", texts));
                 flight.Stop();
                 flight.ReadAll();
                 flight.CheckHold(1, "Operator stop");

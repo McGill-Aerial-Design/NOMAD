@@ -88,15 +88,18 @@ namespace NOMAD.MissionPlanner
         {
             if (_mainForm == null || _mainForm.IsDisposed) return;
 
-            // One failed work has one toast: a new report replaces the old one.
-            if (n.FailedWork != null) { _open.Find(t => t.FailedWork == n.FailedWork)?.Close(); }
+            // One alert and one failed work have one toast: a new report replaces the old one. A warning never closes a critical
+            // alert.
+            bool critical = n.Severity == NotificationSeverity.Critical;
+            _open.Find(t => t.Key == n.Key && (critical || !t.Critical || n.FailedWork != null))?.Close();
             if (n.Severity == NotificationSeverity.Info) { return; }
 
-            // Cap how many stack up; drop the oldest failure first. A failed click never closes a flight alert: when all
-            // toasts are flight alerts, it adds one toast.
+            // Cap how many stack up. The order is: failed work, the oldest warning, and only for a critical alert the oldest
+            // critical one. If nothing can close, the new toast is one more.
             while (_open.Count >= MAX_VISIBLE)
             {
-                var oldest = _open.Find(t => t.GivesWay) ?? (n.GivesWay ? null : _open[0]);
+                var oldest = _open.Find(t => t.GivesWay);
+                if (oldest == null && !n.GivesWay) { oldest = _open.Find(t => !t.Critical) ?? (critical ? _open[0] : null); }
                 if (oldest == null) { break; }
                 oldest.Close();
             }
@@ -135,8 +138,8 @@ namespace NOMAD.MissionPlanner
         private sealed class ToastForm : Form
         {
             private readonly Timer _dismissTimer;
-            internal readonly string FailedWork;
-            internal readonly bool GivesWay;
+            internal readonly string Key;
+            internal readonly bool GivesWay, Critical;
 
             protected override bool ShowWithoutActivation => true;
 
@@ -155,8 +158,9 @@ namespace NOMAD.MissionPlanner
             public ToastForm(Notification n)
             {
                 bool critical = n.Severity == NotificationSeverity.Critical;
-                FailedWork = n.FailedWork;
+                Key = n.Key;
                 GivesWay = n.GivesWay;
+                Critical = critical;
 
                 FormBorderStyle = FormBorderStyle.None;
                 StartPosition = FormStartPosition.Manual;
@@ -164,22 +168,28 @@ namespace NOMAD.MissionPlanner
                 Size = new Size(TOAST_WIDTH, TOAST_HEIGHT);
                 var root = new System.Windows.Controls.Border
                 {
-                    Background = critical ? System.Windows.Media.Brushes.DarkRed : System.Windows.Media.Brushes.DarkGoldenrod,
+                    Background = WpfTheme.Card,
                     BorderBrush = critical ? WpfTheme.Error : WpfTheme.Warning,
-                    BorderThickness = new System.Windows.Thickness(5, 0, 0, 0),
+                    BorderThickness = new System.Windows.Thickness(5, 1, 1, 1),
                     Padding = new System.Windows.Thickness(9, 6, 8, 4),
                 };
-                var content = new System.Windows.Controls.StackPanel();
-                content.Children.Add(new System.Windows.Controls.TextBlock
+                var content = new System.Windows.Controls.DockPanel();
+                var mark = new StateMark(16) { Level = critical ? StateLevel.Critical : StateLevel.Warning,
+                    Margin = new System.Windows.Thickness(0, 2, NOMADTheme.GAP, 0) };
+                System.Windows.Controls.DockPanel.SetDock(mark, System.Windows.Controls.Dock.Left);
+                content.Children.Add(mark);
+                var words = new System.Windows.Controls.StackPanel();
+                content.Children.Add(words);
+                words.Children.Add(new System.Windows.Controls.TextBlock
                 {
                     Text = $"{(critical ? "CRITICAL" : "WARNING")} — {n.Title}",
                     FontWeight = System.Windows.FontWeights.Bold,
                     Foreground = WpfTheme.Text,
                     TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
                 });
-                content.Children.Add(new System.Windows.Controls.TextBlock
+                words.Children.Add(new System.Windows.Controls.TextBlock
                 {
-                    Text = n.Message ?? "", Foreground = System.Windows.Media.Brushes.Gainsboro,
+                    Text = n.Message ?? "", Foreground = WpfTheme.SecondaryText,
                     TextWrapping = System.Windows.TextWrapping.Wrap,
                     TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
                     MaxHeight = 42,

@@ -39,6 +39,28 @@ function Find-RoslynCompiler {
     return $compiler
 }
 
+# A handler for AppDomain.AssemblyResolve that loads the libraries of Mission Planner. It must be C#: a script block cannot
+# run on a thread without PowerShell. PowerShell then builds an error text, which asks this handler again without an end.
+function New-HostAssemblyResolver([string]$Folder) {
+    if (-not ('NomadHostAssemblies' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Reflection;
+public static class NomadHostAssemblies
+{
+    public static ResolveEventHandler From(string folder)
+    {
+        return (sender, request) =>
+        {
+            string file = Path.Combine(folder, new AssemblyName(request.Name).Name + ".dll");
+            return File.Exists(file) ? Assembly.LoadFrom(file) : null;
+        };
+    }
+}
+'@
+    }
+    return [NomadHostAssemblies]::From($Folder)
+}
+
 function Get-WpfTestReferences {
     foreach ($name in @('WindowsBase', 'PresentationCore', 'PresentationFramework', 'WindowsFormsIntegration',
         'System.Xaml', 'UIAutomationProvider', 'UIAutomationTypes')) {
@@ -60,7 +82,7 @@ function Get-PluginSourceHashes {
         }
     }
     foreach ($relative in @('scripts/build/build_media_worker.ps1','scripts/build/build_plugin_windows.ps1',
-        'scripts/build/windows_build_tools.ps1','scripts/build/prepare_vision.ps1')) {
+        'scripts/build/windows_build_tools.ps1','scripts/build/prepare_vision.ps1','scripts/build/VisionPacker.cs')) {
         $file = Join-Path $root $relative
         if (Test-Path -LiteralPath $file -PathType Leaf) { $hashes[$relative] = (Get-FileHash -LiteralPath $file).Hash }
     }

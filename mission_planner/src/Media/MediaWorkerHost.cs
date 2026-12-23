@@ -21,9 +21,11 @@ namespace NOMAD.MissionPlanner
     // Only background media owners call Open. UI retirement never waits for a channel or native call.
     internal static class MediaWorkerHost
     {
+        // A camera or GPU driver can hold a process after its kill.
+        private const int EndSeconds = 12;
         // A new worker loads its code from the disk before it can answer. No video runs in this time, so this wait keeps
         // no old picture or target. The 2 s limits below are for a worker that has answered and then hangs.
-        internal const int StartSeconds = 10;
+        private const int StartSeconds = 10;
         private static readonly SemaphoreSlim Launch = new SemaphoreSlim(1, 1);
         private static readonly object Lifecycle = new object();
         private static bool _startRequested;
@@ -34,6 +36,7 @@ namespace NOMAD.MissionPlanner
         private static long _nextEpoch;
         internal static bool FixtureMode;
         internal static bool FixtureHoldResourceHello, FixtureFailAttach, FixtureStallExit;
+        internal static bool FixtureFailCleanup, FixtureNoKill;
         internal static string FixtureDirectory;
         internal static long WorkerEpoch => _current?.Epoch ?? 0;
         internal static Task ShutdownCompletion => Volatile.Read(ref _shutdownCompletion);
@@ -71,8 +74,7 @@ namespace NOMAD.MissionPlanner
             {
                 token.ThrowIfCancellationRequested();
                 var shutdown = ShutdownCompletion;
-                try { shutdown.Wait(token); }
-                catch (AggregateException) when (shutdown.IsFaulted) { }
+                Task.WaitAny(new[] { shutdown }, token);
                 Launch.Wait(token);
                 try
                 {
@@ -88,7 +90,14 @@ namespace NOMAD.MissionPlanner
                     {
                         if (current != null)
                         {
-                            if (!current.WaitForExit(2000)) { throw new MediaWorkerException(); }
+                            var ending = Stopwatch.StartNew();
+                            while (!current.WaitForExit(250))
+                            {
+                                token.ThrowIfCancellationRequested();
+                                // Not a MediaWorkerException: the video would try again without an end and without a text.
+                                if (ending.Elapsed.TotalSeconds > EndSeconds)
+                                { throw new IOException(MediaWire.WorkerDidNotEnd); }
+                            }
                             current.Dispose();
                         }
                         _current = current = StartWorker(token);
@@ -140,10 +149,10 @@ namespace NOMAD.MissionPlanner
                 // Fixture: a closed job makes the real attach fail after the child has started.
                 if (FixtureMode && FixtureFailAttach) { job.Dispose(); }
                 job.Attach(process);
-                worker = new Worker(process, job, pipe, secret, epoch);
-                worker.Control = new MediaChannel(worker, true, token);
                 // The worker keeps the normal priority. Below it, other programs that fill the CPU leave it no time: it
                 // did not open its pipe in 20 s, and a running worker missed the 2 s limits.
+                worker = new Worker(process, job, pipe, secret, epoch);
+                worker.Control = new MediaChannel(worker, true, token);
                 // Native calls must not occupy the pool needed to keep their worker alive.
                 Task.Factory.StartNew(worker.Supervise, CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -196,15 +205,14 @@ namespace NOMAD.MissionPlanner
                 var prior = ShutdownCompletion;
                 _shutdownCompletion = Task.Run(() =>
                 {
-                    try { prior.GetAwaiter().GetResult(); }
-                    catch (Exception) { Log.Warn("Retrying incomplete owned media cleanup."); }
+                    Task.WaitAny(prior);
                     Launch.Wait();
                     try
                     {
                         var current = _current;
                         if (current == null) { return; }
                         current.Stop();
-                        bool exited = current.WaitForExit(FixtureMode && FixtureStallExit ? 0 : 2000);
+                        bool exited = !(FixtureMode && FixtureStallExit) && current.WaitForExit(2000);
                         // Dispose does not wait: it closes the process handle when the child exits, also after a
                         // timeout. Until then _current keeps Open from starting a second worker beside this one.
                         current.Dispose();
@@ -213,14 +221,19 @@ namespace NOMAD.MissionPlanner
                     }
                     finally { MediaPixels.ReleasePool(); _folderHold?.Dispose(); Launch.Release(); }
                 });
+                // Only the log: the next video waits again for this worker, and it shows an error if the worker does not end.
+                _shutdownCompletion.ContinueWith(failed => Log.Error("The media cleanup failed", failed.Exception),
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             }
         }
 
         internal static void CrashFixture()
         {
             if (!FixtureMode || _current == null) { throw new InvalidOperationException(); }
+            // This worker always exits, but a loaded PC can need more than 200 ms for it.
+            _current.ExitWaitMs = 5000;
             try { _current.Control.Call(new MediaMessage { Operation = "crash" }, CancellationToken.None); }
-            catch (IOException) { }
+            catch (IOException error) { Log.Info("The fixture worker ended: " + error.Message); }
         }
 
         internal sealed class Worker : IDisposable
@@ -254,24 +267,31 @@ namespace NOMAD.MissionPlanner
             }
             internal bool WaitForExit(int milliseconds) => _exited.Wait(milliseconds);
 
+            internal int ExitWaitMs = 200;
+
             // The worker's own watchdog exit codes (media_worker Program.Watch), or the limit that NOMAD saw.
             private string StopReason(string limit)
             {
                 try
                 {
                     // A broken pipe can arrive just before the exit: give the process a moment to report its code.
-                    if (!Process.WaitForExit(200)) { return limit + ", so NOMAD stopped it"; }
+                    if (!Process.WaitForExit(ExitWaitMs)) { return limit + ", so NOMAD stopped it"; }
                     switch (Process.ExitCode)
                     {
                         case 71: return "it lost its Mission Planner process";
                         case 72: return "a cancel took longer than 2 s";
-                        case 73: return "a video, depth, detection or tracking call took longer than its time limit";
+                        case 73: return "a video, depth, detection or tracking call took longer than its time budget";
                         default: return "it exited with code " + Process.ExitCode;
                     }
                 }
                 catch (InvalidOperationException) { return "its process is gone"; }
             }
-            private void CloseJob() { if (Interlocked.Exchange(ref _jobClosed, 1) == 0) { _job.Dispose(); } }
+            private void CloseJob()
+            {
+                // Fixture: the process stays, as with a driver that holds it. A later Stop ends it.
+                if (FixtureMode && FixtureNoKill) { return; }
+                if (Interlocked.Exchange(ref _jobClosed, 1) == 0) { _job.Dispose(); }
+            }
 
             private void MonitorExit()
             {
@@ -307,25 +327,18 @@ namespace NOMAD.MissionPlanner
                         { Control.Call(new MediaMessage { Operation = "cancel", Ticks = resource }, CancellationToken.None); }
                         var reply = Control.Call(new MediaMessage { Operation = "ping" }, CancellationToken.None);
                         _lastPing = reply.Text;
-                        // The worker has no log.
+                        // The log of the worker is only for its own errors, and the operator can do something about this.
                         if (reply.Warning != null && reply.Warning != warning) { Log.Warn(reply.Warning); }
                         warning = reply.Warning;
                         Thread.Sleep(250);
                     }
                 }
-                // The channel has logged this stop with its reason.
-                catch (MediaWorkerException) { if (Volatile.Read(ref _shutdown) == 0) { Fail("its control channel failed"); } }
-                // For example, a bad or stale reply.
-                catch (Exception error)
-                {
-                    if (Volatile.Read(ref _shutdown) != 0) { return; }
-                    Log.Error("Media worker control failed", error);
-                    Fail("its control channel failed");
-                }
+                catch (Exception error) { if (Volatile.Read(ref _shutdown) == 0) { Fail("its control channel failed", error); } }
             }
 
-            // The limit is what this caller saw. A worker that ends by itself gives its exit code in place of it.
-            internal void Fail(string limit)
+            // The limit and the error are what the caller saw. Only the first caller gives a cause, and a worker that ended
+            // by itself gives its exit code in place of the limit.
+            internal void Fail(string limit, Exception error = null)
             {
                 if (Interlocked.CompareExchange(ref _failed, 1, 0) != 0)
                 {
@@ -339,14 +352,19 @@ namespace NOMAD.MissionPlanner
                     if (Volatile.Read(ref _shutdown) == 0 && Volatile.Read(ref _failed) == 1)
                     { unexpected = true; Interlocked.Increment(ref _failures); handlers = Failed; }
                 }
-                // Also with no open video: a tracker or a model check can use the worker alone.
+                // Also without a video: a model can use the worker alone.
                 if (unexpected)
                 {
+                    if (error != null) { Log.Error("The connection to the media worker failed", error); }
                     LastFailure = StopReason(limit);
                     Log.Error("Media worker stopped: " + LastFailure + ". Last state: " + _lastPing);
                 }
                 if (handlers != null)
-                { foreach (Action handler in handlers.GetInvocationList()) { try { handler(); } catch { } } }
+                {
+                    // Each video must leave the failed worker, also when one of them cannot.
+                    foreach (Action handler in handlers.GetInvocationList())
+                    { Guard.Try("Video after a media worker failure", handler, Guard.Notify); }
+                }
                 Volatile.Write(ref _failed, 2); _retired.TrySetResult(true);
                 CloseJob();
                 foreach (var channel in Channels.Values) { channel.CloseTransport(); }
@@ -451,6 +469,7 @@ namespace NOMAD.MissionPlanner
         private readonly object _callGate = new object();
         private readonly object _bufferGate = new object();
         private readonly MediaWorkerHost.Worker _owner;
+        private static readonly FailureLimit Failures = new FailureLimit();
         private readonly NamedPipeClientStream _pipe;
         private readonly bool _control;
         private System.IO.MemoryMappedFiles.MemoryMappedFile _buffer;
@@ -508,6 +527,14 @@ namespace NOMAD.MissionPlanner
             catch { CloseTransport(); throw; }
         }
 
+        // A camera that starts again can fail each few seconds, so an equal cause has one entry in 30 s, with its count.
+        private static void LogFailure(string work, MediaMessage reply)
+        {
+            var cause = new COMException(reply.Detail, reply.Code);
+            if (Failures.Allow(work, cause, FailureLimit.WindowSeconds, out int count))
+            { Log.Error(work + " failed" + FailureLimit.Times(count) + ": " + reply.Detail); }
+        }
+
         internal MediaMessage Call(MediaMessage request, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -530,13 +557,15 @@ namespace NOMAD.MissionPlanner
                         token.ThrowIfCancellationRequested();
                         if (reply.Error != null)
                         { if (reply.Error == "canceled") { throw new OperationCanceledException(token); }
+                          if (reply.Refused) { throw new SelectionRefusedException(reply.Error); }
+                          LogFailure("Media worker operation " + request.Operation, reply);
                           throw new InvalidOperationException(MediaWire.OperatorError(reply.Error)); }
                         return reply;
                     }
-                    catch (IOException)
+                    catch (IOException error)
                     {
                         token.ThrowIfCancellationRequested();
-                        if (Volatile.Read(ref _disposed) == 0) { _owner.Fail("its connection ended"); }
+                        if (Volatile.Read(ref _disposed) == 0) { _owner.Fail("its connection ended", error); }
                         throw new MediaWorkerException();
                     }
                     catch (ObjectDisposedException)
@@ -566,16 +595,17 @@ namespace NOMAD.MissionPlanner
         {
             var message = new MediaMessage { Operation = operation, Bounds = bounds, Hint = context.SearchHint,
                 Discontinuous = context.Discontinuous, Ticks = MediaPixels.ReceivedTicks(image) };
+            token.ThrowIfCancellationRequested();
             if (_owner.IsFailed || Volatile.Read(ref _disposed) != 0) { throw new MediaWorkerException(); }
             try
             {
                 Buffer(message, image.Width, image.Height); MediaPixels.Write(image, message, Prefix);
                 return Call(message, token);
             }
-            catch (IOException)
+            catch (IOException error)
             {
                 token.ThrowIfCancellationRequested();
-                if (!_owner.IsFailed) { _owner.Fail("NOMAD could not give it a frame"); }
+                if (!_owner.IsFailed) { _owner.Fail("NOMAD could not give it a frame", error); }
                 throw new MediaWorkerException();
             }
         }
@@ -595,9 +625,24 @@ namespace NOMAD.MissionPlanner
             return result;
         }
 
+        // Opens a channel for one model and sends its first request.
+        internal static MediaChannel OpenFor(MediaMessage first, CancellationToken token, out MediaMessage reply)
+        {
+            var channel = MediaWorkerHost.Open(token);
+            try { reply = channel.Call(first, token); return channel; }
+            catch
+            {
+                // The caller shows the first error. StopAndWait itself stops a worker that does not clean up.
+                Guard.Try("Cleanup after a failed media request", channel.StopAndWait, Guard.LogOnly);
+                throw;
+            }
+        }
+
         internal void StopAndWait()
         {
             Dispose();
+            if (MediaWorkerHost.FixtureMode && MediaWorkerHost.FixtureFailCleanup)
+            { throw new IOException("Media cleanup did not complete."); }
             if (_resource == 0) { return; }
             var deadline = Stopwatch.StartNew();
             while (!_owner.IsFailed && deadline.ElapsedMilliseconds < 2500)
@@ -618,7 +663,8 @@ namespace NOMAD.MissionPlanner
         internal void CloseTransport()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) { return; }
-            try { _pipe.Dispose(); } catch { }
+            // The pixel buffer below must go in each case. The operator cannot do anything about a handle.
+            Guard.Try("Close of a media channel", _pipe.Dispose, Guard.LogOnly);
             lock (_bufferGate) { _buffer?.Dispose(); _buffer = null; }
             var registration = new KeyValuePair<long, MediaChannel>(_resource, this);
             ((ICollection<KeyValuePair<long, MediaChannel>>)_owner.Channels).Remove(registration);

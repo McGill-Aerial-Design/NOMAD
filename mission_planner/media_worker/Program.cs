@@ -9,6 +9,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -46,7 +47,7 @@ namespace NOMAD.MissionPlanner
             Task.Factory.StartNew(() => { parent.WaitForExit(); Environment.Exit(71); },
                 TaskCreationOptions.LongRunning);
             Task.Factory.StartNew(Watch, TaskCreationOptions.LongRunning);
-            try
+            Record("Listener", () =>
             {
                 while (true)
                 {
@@ -57,13 +58,14 @@ namespace NOMAD.MissionPlanner
                     var stream = new NamedPipeServerStream(_pipe, PipeDirection.InOut, 64, PipeTransmissionMode.Byte,
                         PipeOptions.Asynchronous, 65536, 65536, security);
                     stream.WaitForConnection();
-                    if (!GetNamedPipeClientProcessId(stream.SafePipeHandle, out uint client) || client != _parent ||
-                        Resources.Count >= 60)
-                    { stream.Dispose(); continue; }
+                    if (!GetNamedPipeClientProcessId(stream.SafePipeHandle, out uint client) || client != _parent)
+                    { Refuse("it is not from the Mission Planner of this worker."); stream.Dispose(); continue; }
+                    if (Resources.Count >= 60)
+                    { Refuse("60 resources are open."); stream.Dispose(); continue; }
                     Task.Factory.StartNew(() => Serve(stream), TaskCreationOptions.LongRunning);
                 }
-            }
-            catch { return 70; }
+            });
+            return 70;
         }
 
         private static void Watch()
@@ -86,18 +88,115 @@ namespace NOMAD.MissionPlanner
 
         private static double Seconds(long ticks) => ticks / (double)Stopwatch.Frequency;
 
+        // The last line of defense for work of this process that no request waits for.
+        private static void Record(string name, Action work)
+        {
+            try { work(); }
+            catch (Exception error) { LogError(name, error); }
+        }
+
+        private static readonly object LogGate = new object();
+        private const long MaxLogBytes = 1024 * 1024;
+        private static int _lostErrors;
+
+        // The worker does not contain Log.cs, so it has its own file beside nomad.log. The text has no message of the error,
+        // because that can have a camera address or a path of the operator.
+        private static void LogError(string name, Exception error)
+        {
+            string text = "";
+            for (var cause = error; cause != null; cause = cause.InnerException)
+            {
+                text += (text == "" ? "" : "caused by ") + cause.GetType().FullName + " 0x" + cause.HResult.ToString("X8") +
+                    Environment.NewLine + cause.StackTrace + Environment.NewLine;
+            }
+            WriteLog(name + " failed: " + text);
+        }
+
+        // On its own thread: the disk can be slow, and the parent stops this worker 200 ms after the end of a connection.
+        // An error that leaves this thread ends the worker. WriteLog handles IOException, with its path and folder types, and
+        // UnauthorizedAccessException. The path is valid, because Main made it with GetFullPath, so no other error can come.
+        private static Thread StartLog(Action write)
+        {
+            var thread = new Thread(() => write()) { IsBackground = true };
+            thread.Start();
+            return thread;
+        }
+
+        private static readonly FailureLimit Refusals = new FailureLimit();
+
+        // For a connection that this worker does not serve. The secret is not in the text. A program that tries again and
+        // again gets one line for each reason in 30 s.
+        private static void Refuse(string reason)
+        {
+            if (!Refusals.Allow("Connection", new IOException(reason), FailureLimit.WindowSeconds, out int count)) { return; }
+            StartLog(() => WriteLog("Connection refused" + FailureLimit.Times(count) + ": " + reason + Environment.NewLine));
+        }
+
+        private static void WriteLog(string text)
+        {
+            string path = Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "media-worker.log");
+            lock (LogGate)
+            {
+                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + text;
+                if (_lostErrors > 0) { line = _lostErrors + " errors before this one were lost." + Environment.NewLine + line; }
+                // NOMAD_FIXTURE_LOG_MS: each write takes this long, as on a slow disk.
+                if (_fixture && int.TryParse(Environment.GetEnvironmentVariable("NOMAD_FIXTURE_LOG_MS"), out int slowMs))
+                { Thread.Sleep(slowMs); }
+                for (int attempt = 1; ; attempt++)
+                {
+                    try { AppendLog(path, line); _lostErrors = 0; return; }
+                    // A second worker can move the full file now, so try again. A folder without write access stays an
+                    // error: the next line and the next ping have the number.
+                    catch (Exception failure) when (failure is IOException || failure is UnauthorizedAccessException)
+                    {
+                        if (attempt == 2) { _lostErrors++; return; }
+                        Thread.Sleep(50);
+                    }
+                }
+            }
+        }
+
+        private static void AppendLog(string path, string line)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            // debt: two workers that reach 1 MB at the same moment lose one old log; revisit when an operator needs two
+            // windows with full logs; then roll over under a named mutex
+            var info = new FileInfo(path);
+            if (info.Exists && info.Length >= MaxLogBytes)
+            {
+                File.Delete(path + ".old");
+                File.Move(path, path + ".old");
+            }
+            // As in Log.cs: the worker of a second Mission Planner can write this file at the same time.
+            byte[] bytes = Encoding.UTF8.GetBytes(line);
+            using (var file = new FileStream(path, FileMode.Append, FileSystemRights.AppendData,
+                FileShare.ReadWrite | FileShare.Delete, bytes.Length, FileOptions.None))
+            { file.Write(bytes, 0, bytes.Length); }
+        }
+
+        // For nomad.log, through the ping. Null when there is no problem.
+        private static string Warning()
+        {
+            int lost = Volatile.Read(ref _lostErrors);
+            string log = lost == 0 ? null : "The media worker cannot write media-worker.log. Errors that are lost: " + lost + ".";
+            return VisionRuntime.HoldWarning == null || log == null ? VisionRuntime.HoldWarning ?? log :
+                VisionRuntime.HoldWarning + " " + log;
+        }
+
         private static void Serve(NamedPipeServerStream stream)
         {
             Resource resource = null;
+            Exception cleanup = null;
             try
             {
                 var hello = MediaWire.Read(stream);
-                if (hello.Operation != "hello" || hello.Secret != _secret || hello.Epoch != _epoch) { return; }
+                if (hello.Operation != "hello" || hello.Secret != _secret || hello.Epoch != _epoch)
+                { Refuse("a wrong first message, secret or epoch."); return; }
                 bool control = hello.Text == "control";
                 if (!control)
                 {
                     resource = new Resource(Interlocked.Increment(ref _next));
-                    if (!Resources.TryAdd(resource.Id, resource)) { return; }
+                    if (!Resources.TryAdd(resource.Id, resource)) { Refuse("the number of the resource is in use."); return; }
                     if (_fixture && hello.Text == "fixture:held-hello")
                     { resource.LastOperation = "held hello"; Thread.Sleep(Timeout.Infinite); }
                 }
@@ -106,15 +205,17 @@ namespace NOMAD.MissionPlanner
                 while (stream.IsConnected)
                 {
                     var request = MediaWire.Read(stream);
-                    if (request.Epoch != _epoch || request.Resource != (resource?.Id ?? 0)) { return; }
+                    if (request.Epoch != _epoch || request.Resource != (resource?.Id ?? 0))
+                    { Refuse("a request for a different epoch or resource."); return; }
                     var reply = new MediaMessage { Request = request.Request, Resource = request.Resource, Epoch = _epoch };
                     if (control)
                     {
                         if (request.Operation == "ping")
                         {
-                            reply.Warning = VisionRuntime.HoldWarning;
+                            reply.Warning = Warning();
                             reply.Text = string.Join(",", Resources.Values.Select(value => value.LastOperation + ":" +
-                                (value.Active == 0 ? "idle" : Seconds(Stopwatch.GetTimestamp() - value.Active).ToString("F1"))));
+                                (value.Active == 0 ? "idle" :
+                                    Seconds(Stopwatch.GetTimestamp() - value.Started).ToString("F1"))));
                         }
                         else if (request.Operation == "vision-folders") { reply.Text = string.Join("|", VisionRuntime.Folders); }
                         else if (request.Operation == "closed") { reply.End = !Resources.ContainsKey(request.Ticks); }
@@ -140,8 +241,11 @@ namespace NOMAD.MissionPlanner
                         try { resource.Execute(request, reply); }
                         catch (Exception error)
                         {
-                            reply.Error = error is OperationCanceledException ? "canceled" :
+                            reply.Refused = error is SelectionRefusedException;
+                            reply.Error = error is OperationCanceledException ? "canceled" : reply.Refused ? error.Message :
                                 MediaWire.OperatorError(error.GetBaseException().Message);
+                            reply.Detail = Detail(request.Operation, error);
+                            reply.Code = error.GetBaseException().HResult;
                         }
                         finally { Interlocked.Exchange(ref resource.Active, 0); NativeProgress.Current = null; }
                     }
@@ -149,26 +253,52 @@ namespace NOMAD.MissionPlanner
                     if (resource?.Cancellation.IsCancellationRequested == true) { break; }
                 }
             }
-            catch (IOException) { }
-            catch (Exception) { }
+            // The parent closed the pipe: the usual end.
+            catch (IOException) { return; }
+            // The cause is only here, and the parent stops this worker 200 ms after the end of the pipe. So the pipe stays
+            // open until the log has the cause, but not longer than 1 s. If the disk is slower, the cause can be lost. If
+            // two connections fail on a slow disk, normally only the first cause is in the log.
+            catch (Exception error) { StartLog(() => LogError("Connection", error)).Join(1000); }
             finally
             {
                 stream.Dispose();
                 if (resource != null)
                 {
-                    resource.Begin(2000);
                     try { resource.Dispose(); }
-                    catch { }
+                    catch (Exception error) { cleanup = error; }
                     Resources.TryRemove(resource.Id, out _);
                 }
+                // Only now: Watch and the parent end the worker when this cleanup takes 2 s, and a disk can be slow.
+                if (cleanup != null) { LogError("Cleanup", cleanup); }
             }
+        }
+
+        // The text for the log of the parent. Only the operations on image data give the message: the messages of the
+        // others can contain a camera address or a path of the operator. "estimate-airframe" also loads its model.
+        private static string Detail(string operation, Exception error)
+        {
+            bool images = operation == "initialize" || operation == "track" || operation == "detect" || operation == "estimate";
+            string text = "";
+            for (var cause = error; cause != null; cause = cause.InnerException)
+            {
+                text += (cause == error ? "" : Environment.NewLine + "caused by ") + cause.GetType().Name + " 0x" +
+                    cause.HResult.ToString("X8") + (images && cause.InnerException == null ? ": " + cause.Message : "");
+                // Only types and methods: the file information of a stack has paths.
+                foreach (var frame in new StackTrace(cause, false).GetFrames() ?? Array.Empty<StackFrame>())
+                {
+                    var method = frame.GetMethod();
+                    text += Environment.NewLine + "   at " + method?.DeclaringType?.FullName + "." + method?.Name;
+                }
+            }
+            return text;
         }
 
         private sealed class Resource : IDisposable
         {
             internal readonly long Id;
             internal readonly CancellationTokenSource Cancellation = new CancellationTokenSource();
-            internal long Active, Closing;
+            // Active is the start of the budget: a step or a wait sets it again. Started stays, for the log of NOMAD.
+            internal long Active, Started, Closing;
             internal int Budget = 2000;
             private IVideoPipeline _pipeline;
             private IVideoDetector _detector;
@@ -176,7 +306,7 @@ namespace NOMAD.MissionPlanner
             private MonocularDepth _depth;
             private AirframeSegmenter _airframe;
             private bool _gpu, _fixtureDetector, _fixtureTracker, _fixtureDepth;
-            private string _fixtureModel, _kind;
+            private string _fixtureModel, _fixtureLoad, _kind;
             private int _fixturePeriod = 33, _fixtureDepthMs;
             private FisheyeLens _lens;
             private int _lensFovDeg;
@@ -190,10 +320,21 @@ namespace NOMAD.MissionPlanner
             internal Resource(long id) { Id = id; }
             internal void Begin(int budget)
             { Interlocked.Exchange(ref Active, Stopwatch.GetTimestamp()); Volatile.Write(ref Budget, budget); }
+            private void Start(string operation)
+            {
+                LastOperation = operation;
+                Interlocked.Exchange(ref Started, Stopwatch.GetTimestamp());
+                Begin(2000);
+            }
             internal void Cancel()
             {
                 if (Interlocked.CompareExchange(ref Closing, Stopwatch.GetTimestamp(), 0) != 0) { return; }
-                Task.Run(() => { try { Cancellation.Cancel(); } catch { } });
+                Task.Run(() => Record("Cancel", () =>
+                {
+                    try { Cancellation.Cancel(); }
+                    // The resource is gone already, so no work is left to cancel.
+                    catch (ObjectDisposedException) { return; }
+                }));
             }
 
             private void HoldFixture()
@@ -202,11 +343,18 @@ namespace NOMAD.MissionPlanner
                 Thread.Sleep(Timeout.Infinite);
             }
 
+            private void WaitForFixtureLoad(CancellationToken token)
+            {
+                LastOperation = "loading"; // For the test: only now this operation has the GPU.
+                using (var loaded = EventWaitHandle.OpenExisting(_fixtureLoad))
+                { WaitHandle.WaitAny(new[] { loaded, token.WaitHandle }); }
+                token.ThrowIfCancellationRequested();
+            }
+
             internal void Execute(MediaMessage request, MediaMessage reply)
             {
                 var token = Cancellation.Token; token.ThrowIfCancellationRequested();
-                LastOperation = request.Operation;
-                Begin(2000);
+                Start(request.Operation);
                 NativeProgress.Current = () => Interlocked.Exchange(ref Active, Stopwatch.GetTimestamp());
                 if (request.Operation == "pipeline" || request.Operation == "detector" || request.Operation == "tracker" ||
                     request.Operation == "depth")
@@ -273,7 +421,7 @@ namespace NOMAD.MissionPlanner
                         break;
                     case "tracker":
                         Begin(120000); _gpu = request.Gpu; _fixtureTracker = _fixture;
-                        if (_fixture && _gpu) { HoldFixture(); }
+                        if (_fixture && _gpu && request.Mode == (int)VisualTrackingMode.Object) { HoldFixture(); }
                         if (!_fixtureTracker) { _tracker = VisualTrackerFactory.Create(token, (VisualTrackingMode)request.Mode, _gpu); }
                         reply.Text = (_tracker as EfficientTamVisualTracker)?.Provider ?? "CPU";
                         break;
@@ -291,6 +439,8 @@ namespace NOMAD.MissionPlanner
                                 {
                                     _fixtureModel = request.Bounds?.X == 14 ? "fixture:hang-track" : "";
                                     if (request.Bounds?.X == 13) { HoldFixture(); }
+                                    if (request.Bounds?.X == 15) { throw new SelectionRefusedException("Drag a tighter outline."); }
+                                    if (request.Bounds?.X == 16) { throw new InvalidOperationException("Tracker fixture cause"); }
                                 }
                                 if (_fixtureTracker && request.Operation == "track" && _fixtureModel == "fixture:hang-track")
                                 { HoldFixture(); }
@@ -306,7 +456,7 @@ namespace NOMAD.MissionPlanner
                                     reply.Aim = result.AimPoint; reply.Hint = result.MotionSearchHint; reply.Text = result.Status;
                                 }
                             };
-                            if (_gpu) { Begin(120000); lock (GpuGate) { run(); } } else { run(); }
+                            if (_gpu) { Begin(120000); using (WorkerGate.Enter(GpuGate, token)) { run(); } } else { run(); }
                         }
                         finally { MediaPixels.Dispose(trackingFrame); }
                         break;
@@ -314,7 +464,11 @@ namespace NOMAD.MissionPlanner
                         Begin(120000);
                         if (_fixture)
                         {
-                            // NOMAD_FIXTURE_DEPTH_MS: each fixture estimate takes this long, as the CPU model does.
+                            // NOMAD_FIXTURE_DEPTH_LOAD: each fixture estimate first waits for this event, as the first
+                            // estimate with the airframe model waits for the load of this model.
+                            // NOMAD_FIXTURE_DEPTH_MS: then it takes this long, as the CPU model does. Only this time
+                            // counts for the 2 s of an estimate.
+                            _fixtureLoad = Environment.GetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD");
                             int.TryParse(Environment.GetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS"), out _fixtureDepthMs);
                             _fixtureDepth = true; reply.Text = "fixture"; break;
                         }
@@ -330,10 +484,11 @@ namespace NOMAD.MissionPlanner
                         try
                         {
                             Begin(120000);
-                            lock (GpuGate)
+                            using (WorkerGate.Enter(GpuGate, token))
                             {
                                 bool airframe = request.Operation == "estimate-airframe";
                                 if (airframe && _airframe == null) { _airframe = AirframeSegmenter.Create(token); }
+                                if (_fixtureDepth && _fixtureLoad != null) { WaitForFixtureLoad(token); }
                                 Begin(2000);
                                 if (_fixtureDepth && _fixtureDepthMs > 0) { Thread.Sleep(_fixtureDepthMs); }
                                 reply.Depth = _fixtureDepth ? FixtureDepth(depthFrame) :
@@ -433,9 +588,11 @@ namespace NOMAD.MissionPlanner
 
             public void Dispose()
             {
-                LastOperation = "dispose";
+                Start("dispose");
                 Cancel();
                 if (_fixture && _fixtureModel == "fixture:hang-dispose") { HoldFixture(); }
+                if (_fixture && _fixtureModel == "fixture:slow-dispose") { Thread.Sleep(1000); }
+                if (_fixture && _fixtureModel == "fixture:fail-dispose") { throw new InvalidOperationException("private path"); }
                 try { _tracker?.Dispose(); _detector?.Dispose(); _depth?.Dispose(); _airframe?.Dispose(); _pipeline?.Dispose(); }
                 finally { MediaPixels.Dispose(_pending); _pending = null; Cancellation.Dispose(); }
             }

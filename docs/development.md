@@ -36,14 +36,19 @@ Detection uses the CPU provider; GPU Object tracking is explicit per camera.
 The worker also embeds the pinned 0.7 MB ViTTrack CPU template model and Apache license
 for small or poorly separated selections and box proposals on separated ones; this
 requires no GPU or additional runtime.
-`prepare_vision.ps1` compresses each file for the worker with gzip into `build/vision/packed`. Equal inputs give equal
-bytes. The plugin and the installer do not compress the worker again, because that saves almost nothing.
+`VisionPacker.cs` packs each file for the worker with LZMS from `cabinet.dll`, into `build/vision/packed`. On one
+Windows version, equal inputs give equal bytes. The first build packs all files, which takes some minutes. A later build
+packs only a file whose input, packer or packed bytes changed. The plugin and the installer do not compress the worker
+again, because that saves almost nothing.
 The build fails if the DLL is larger than `$maximumPluginBytes` in `scripts/build/build_plugin_windows.ps1`.
 Increase this limit only when the team accepts a larger download.
 The installed plugin extracts verified assets and performs no downloads. `VisionRuntime` unpacks a file when a feature
-first needs it, and checks the unpacked bytes against the pinned SHA-256. The file gets its final name only after this
-check. If an extraction stops, the next start extracts the file again. A cached file with a wrong hash is replaced, so
-the extraction does not force the bytes to the disk. If a vision file cannot be written, the operator sees its name.
+first needs it, and checks the unpacked bytes against the pinned SHA-256. The size of each file is also pinned: when an
+input changes, update both in `VisionRuntime.Files` or `EfficientTamCore.Files`. The file gets its final name only after
+the check. `VisionUnpacker` uses only the `cabinet.dll` in System32, and needs Windows 8 or later. Each part that it
+unpacks starts the time budget of the operation again. If an extraction stops, the next start extracts the file again.
+A cached file with a wrong hash is replaced, so the extraction does not force the bytes to the disk. If a vision file
+cannot be written, the operator sees its name.
 One load of vision files runs at a time. A load that waits for another load has no time limit, but a cancel stops it.
 Each plugin version extracts the worker to its own folder in `media`, in the Mission Planner data folder. The folder
 name is the hash of the bundle. The worker extracts each set of vision files to its own folder in `vision`. This
@@ -297,7 +302,7 @@ Real capture, exposure latency and mount response need separate acceptance.
 
 ## Manual native simulator acceptance
 
-The optional **Testing & Simulation** page uses a separately prepared WSL workspace.
+The optional **Testing & simulation** page uses a separately prepared WSL workspace.
 [Simulation tools](https://github.com/McGill-Aerial-Design/NOMAD/blob/main/scripts/simulation/README.md)
 cover preparation, scenarios, owned headless/rendered checks and backend limits.
 Normal plugin startup requires no simulator, WSL or Python.

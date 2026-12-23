@@ -2,6 +2,7 @@
 using System;
 using System.Diagnostics;
 using System.Threading.Tasks;
+using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
 {
@@ -10,7 +11,6 @@ namespace NOMAD.MissionPlanner
     {
         protected readonly object _gate = new object();
         protected readonly OutputController.NativeTarget _target;
-        private readonly int _subscription;
         private long _heartbeat;
         private bool _armed = true, _disposed;
         protected bool _requiresRead;
@@ -20,23 +20,24 @@ namespace NOMAD.MissionPlanner
         {
             _target = OutputController.CaptureTarget(config) ??
                 throw new InvalidOperationException("Select a live writable aircraft before " + purpose + ".");
-            _subscription = _target.Connection.SubscribeToPacketType(MAVLink.MAVLINK_MSG_ID.HEARTBEAT,
-                Observe, _target.System, _target.Component);
+            LinkPackets.Watch(_target.Connection);
+            LinkPackets.Received += Observe;
         }
 
-        private bool Observe(MAVLink.MAVLinkMessage packet)
+        private void Observe(MAVLinkInterface link, MAVLink.MAVLinkMessage packet)
         {
+            if (!ReferenceEquals(link, _target.Connection) || packet.msgid != (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT ||
+                packet.sysid != _target.System || packet.compid != _target.Component) { return; }
             var heartbeat = packet.ToStructure<MAVLink.mavlink_heartbeat_t>();
             double age = (DateTime.UtcNow - packet.rxtime).TotalSeconds;
             if (heartbeat.autopilot != (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA ||
-                packet.rxtime.Kind != DateTimeKind.Utc || age < 0 || age > 3.5) { return true; }
+                packet.rxtime.Kind != DateTimeKind.Utc || age < 0 || age > 3.5) { return; }
             lock (_gate)
             {
-                if (_disposed) { return true; }
+                if (_disposed) { return; }
                 _heartbeat = Stopwatch.GetTimestamp() - (long)(age * Stopwatch.Frequency);
                 _armed = (heartbeat.base_mode & (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0;
             }
-            return true;
         }
 
         internal bool IsCurrent => _target.IsCurrent;
@@ -98,7 +99,7 @@ namespace NOMAD.MissionPlanner
         public void Dispose()
         {
             lock (_gate) { if (_disposed) { return; } _disposed = true; }
-            _target.Connection.UnSubscribeToPacketType(_subscription);
+            LinkPackets.Received -= Observe;
         }
     }
 }

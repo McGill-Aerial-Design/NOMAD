@@ -29,7 +29,7 @@ internal static partial class VideoLifetimeTests
         {
             _form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
                 Location = new Point(-2000, -2000), Size = new Size(800, 600) };
-            var profile = new VideoInputProfile { Name = "Overlay set", Url = "udp://@:5600", TrackingCalibrated = true,
+            var profile = new VideoInputProfile { Name = "Overlay set", Url = OwnAddress(), TrackingCalibrated = true,
                 HorizontalFovDeg = 90 };
             Player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => Pipeline, Peer.Config,
                 createTracker: (token, mode) => new FakeVisualTracker());
