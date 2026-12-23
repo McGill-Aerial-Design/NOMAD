@@ -375,10 +375,82 @@ namespace NOMAD.MissionPlanner
                     long reached = demand ? _reportedDemand.Step(ticks, pitch, roll, yaw, _profile) : ticks;
                     Add(_poses, new PoseSample(ticks, reached, pitch, roll, yaw, earth && !servo, source, servo, demand));
                     _lastPose = packet;
+                    ObserveMount();
                 }
                 return;
             }
             _poses.Clear(); _lastPose = null;
+        }
+
+        // Gives the newest mount report to the gimbal controls, with the time since which it stands still.
+        private void ObserveMount()
+        {
+            long binding = GimbalController.BindingRevision;
+            if (!_target.IsCurrent || !TryCommandAngles(_poses[_poses.Count - 1], out double pitch, out double yaw)) { return; }
+            // Straight down or up, a small movement gives a large change of the yaw.
+            bool vertical = Math.Abs(pitch) > 80;
+            long newest = _poses[_poses.Count - 1].Ticks, since = newest;
+            for (int index = _poses.Count - 2; index >= 0 && Seconds(newest - since) < SteadySeconds; index--)
+            {
+                if (Seconds(since - _poses[index].Ticks) > ReportGapSeconds ||
+                    !TryCommandAngles(_poses[index], out double before, out double yawBefore) ||
+                    Math.Abs(before - pitch) > SteadyDegrees ||
+                    (!vertical && Math.Abs(GeoMath.Wrap(yawBefore - yaw)) > SteadyDegrees)) { break; }
+                since = _poses[index].Ticks;
+            }
+            GimbalController.Observe(binding, Seconds(newest - since) < SteadySeconds ? (long?)null : since, (float)pitch,
+                vertical ? (float?)null : (float)yaw, TiltLimit(_poses[_poses.Count - 1]));
+        }
+
+        // -1 or 1 when the tilt servo is at its lower or upper limit: each command beyond that angle gives the same report.
+        private int TiltLimit(PoseSample pose)
+        {
+            if (!pose.BodyTilt) { return 0; }
+            string name = "MNT" + PrimaryMount() + "_PITCH_";
+            bool At(string end, int side) => _mav.param.ContainsKey(name + end) &&
+                side * (pose.Pitch - _mav.param[name + end].Value) > -.5;
+            return At("MIN", -1) ? -1 : At("MAX", 1) ? 1 : 0;
+        }
+        // A mount that turns faster than 0.5 deg/s does not stand still: a slow motor must not end its own command.
+        private const double SteadySeconds = 2, SteadyDegrees = 1, ReportGapSeconds = .5;
+
+        // The frames of DO_MOUNT_CONTROL: the pitch is to the horizon, the yaw is to the nose of the aircraft.
+        private bool TryCommandAngles(PoseSample pose, out double pitch, out double yaw)
+        {
+            pitch = yaw = 0;
+            if (pose.BodyTilt)
+            {
+                var body = TryHeading(pose.Ticks, out double nose) ? BodyAt(pose.Ticks, nose) : null;
+                if (body == null) { return false; }
+                pitch = ServoCommandPitch(body, pose.Pitch, pose.Yaw, HasPanServo());
+                yaw = GeoMath.Wrap(pose.Yaw);
+                return true;
+            }
+            if (!TryHeading(pose.Ticks, out double aircraft) ||
+                !TryCameraAngles(pose.Ticks, pose, aircraft, out pitch, out _, out double heading)) { return false; }
+            yaw = GeoMath.Wrap(heading - aircraft);
+            return true;
+        }
+
+        // The pitch command that gave this tilt servo angle. ArduPilot sends the yaw to the pan servo as it is, and takes the lean of
+        // the aircraft from the pitch, turned to the pan servo if there is one (AP_Mount_Servo::update_angle_outputs). The
+        // camera direction (Compose) is different: a mount without a roll servo leans with the aircraft.
+        internal static double ServoCommandPitch(BodyAttitude body, double tilt, double pan, bool hasPan)
+        {
+            double turn = hasPan ? pan * Math.PI / 180 : 0;
+            return tilt + body.PitchDegrees * Math.Cos(turn) - body.RollDegrees * Math.Sin(turn);
+        }
+
+        private bool HasPanServo()
+        {
+            // SERVOn_FUNCTION: 6 is the yaw of mount 1, 12 the yaw of mount 2.
+            int function = PrimaryMount() == 2 ? 12 : 6;
+            for (int output = 1; output <= 32; output++)
+            {
+                string name = "SERVO" + output + "_FUNCTION";
+                if (_mav.param.ContainsKey(name) && _mav.param[name].Value == function) { return true; }
+            }
+            return false;
         }
 
         private byte PrimaryMount()

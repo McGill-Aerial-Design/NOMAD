@@ -178,13 +178,14 @@ internal static partial class VideoLifetimeTests
             }
         }
 
-        internal void Attitude(float radians, byte system = 201, uint boot = 1)
+        internal void Attitude(float radians, byte system = 201, uint boot = 1, float rollDegrees = 0)
         {
             lock (_gate)
             {
                 if (system == 201) { _heading = radians; _boot = boot; _attitudeTicks = Stopwatch.GetTimestamp(); }
                 Send(MAVLink.MAVLINK_MSG_ID.ATTITUDE,
-                    new MAVLink.mavlink_attitude_t { time_boot_ms = boot, yaw = radians }, system);
+                    new MAVLink.mavlink_attitude_t { time_boot_ms = boot, yaw = radians,
+                        roll = rollDegrees * (float)Math.PI / 180 }, system);
             }
         }
 
