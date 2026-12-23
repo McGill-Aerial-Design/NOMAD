@@ -65,6 +65,8 @@ namespace NOMAD.MissionPlanner
             "unpack the vision files.";
         internal const string LensAspectMismatch = "The video frame aspect ratio is not the lens calibration " +
             "aspect ratio. Select the lens for this video mode, or Pinhole.";
+        internal const string WorkerDidNotEnd = "The stopped media worker did not end. Start the video again. " +
+            "If this continues, restart Mission Planner after landing.";
         internal const string OperationUnavailable = "Media operation unavailable; review the model or source.";
         // Only the three methods below write texts with this start. They name a NOMAD file, never an operator path.
         private const string VisionFile = "NOMAD vision file ";
@@ -78,6 +80,7 @@ namespace NOMAD.MissionPlanner
             "check the disk space, then try again.";
         internal static string OperatorError(string message) => message == NvidiaUnavailable ||
             message == VisualCppRequired || message == LzmsRequired || message == LensAspectMismatch ||
+            message == WorkerDidNotEnd ||
             message.StartsWith(VisionFile, StringComparison.Ordinal) ? message : OperationUnavailable;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly JsonSerializerSettings Settings = new JsonSerializerSettings

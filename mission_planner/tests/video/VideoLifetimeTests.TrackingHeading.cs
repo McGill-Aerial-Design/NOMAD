@@ -15,7 +15,7 @@ internal static partial class VideoLifetimeTests
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Tracking cadence", Url = "udp://@:5600",
+            var profile = new VideoInputProfile { Name = "Tracking cadence", Url = OwnAddress(),
                 TrackingCalibrated = true, TrackingMaxRateDegSec = 60 };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
@@ -50,7 +50,7 @@ internal static partial class VideoLifetimeTests
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Busy visual correction", Url = "udp://@:5600",
+            var profile = new VideoInputProfile { Name = "Busy visual correction", Url = OwnAddress(),
                 TrackingCalibrated = true, TrackingMaxRateDegSec = 60 };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
@@ -88,7 +88,7 @@ internal static partial class VideoLifetimeTests
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Heading", Url = "udp://@:5600",
+            var profile = new VideoInputProfile { Name = "Heading", Url = OwnAddress(),
                 TrackingCalibrated = true, TrackingMaxRateDegSec = 60 };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
@@ -137,6 +137,9 @@ internal static partial class VideoLifetimeTests
                         PlayerVisionFrame(player, pipeline, Color.Blue);
                         Check(player.StartTracking(), "Fault fixture could not restart explicitly");
                     }
+                    // Before the last frame, because NOMAD measures its stop from there.
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    PlayerVisionFrame(player, pipeline, Color.Blue);
                     int commands = player.SubmittedTrackingCommands;
                     peer.StreamAttitude = false;
                     if (fault == "Invalid") { peer.Attitude(float.NaN); peer.Receive(); }
@@ -148,6 +151,10 @@ internal static partial class VideoLifetimeTests
                     PlayerVisionFrame(player, pipeline, Color.Blue);
                     Check(!player.IsTracking && player.SubmittedTrackingCommands == commands,
                         fault + " aircraft attitude retained tracking or emitted another mount target");
+                    // With a stop of 0.5 s, NOMAD names the stop.
+                    Check(clock.ElapsedMilliseconds >= 500 || player.TrackingStatus ==
+                        "Gimbal tracking stopped: no new heading or heartbeat from the aircraft. Click Start tracking.",
+                        fault + " aircraft attitude: the status does not give the reason: " + player.TrackingStatus);
                 }
             }
         }

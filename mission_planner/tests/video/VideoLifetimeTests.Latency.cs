@@ -95,7 +95,15 @@ internal static partial class VideoLifetimeTests
         Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", depthMs > 0 ? depthMs.ToString() : null);
         try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(fault, depthMs, clockLoss); }
         // The cleanup below can fail too, and its error would replace this one.
-        catch (Exception error) { Console.Error.WriteLine("Before the cleanup: " + error); throw; }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("Before the cleanup: " + error);
+            string log = Path.Combine(directory, "plugins", "NOMAD", "media-worker.log");
+            // A log that cannot be read must not replace the real error.
+            try { if (File.Exists(log)) { Console.Error.WriteLine("media-worker.log: " + ReadShared(log)); } }
+            catch (IOException failure) { Console.Error.WriteLine("media-worker.log cannot be read: " + failure.Message); }
+            throw;
+        }
         finally
         {
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
@@ -110,7 +118,7 @@ internal static partial class VideoLifetimeTests
     {
         var clock = Stopwatch.StartNew();
         var size = new Size(LatencyWidth, LatencyHeight);
-        var profile = new VideoInputProfile { Name = "Latency camera", Url = "udp://@:5600", TrackingCalibrated = true,
+        var profile = new VideoInputProfile { Name = "Latency camera", Url = OwnAddress(), TrackingCalibrated = true,
             HorizontalFovDeg = 90, TrackingMaxRateDegSec = 60, DropOldFrames = true, QueueMaxBuffers = 1 };
         var flat = Enumerable.Repeat(.1f, DepthColumns * DepthRows).ToArray();
         var camera = new SyntheticCamera(LatencyPixels(flat, out _));
@@ -358,8 +366,20 @@ internal static partial class VideoLifetimeTests
                 string FollowRefusal() => FollowPreflight.Refusal((List<PreflightItem>)preflight.Invoke(player, null));
                 long StartFollow(double seconds = .2)
                 {
-                    PumpUntil(() => FollowRefusal() == null, seconds, () => "fly follow ready: " + FollowRefusal() + "; " +
-                        player.TrackingStatus);
+                    // A stop of the computer over 0.5 s ends the gimbal tracking, and only the operator starts it again. The
+                    // depth scans then need up to 3 s, as after Depth starts.
+                    void Ready(double limit) => PumpUntil(() => FollowRefusal() == null || !player.IsTracking, limit,
+                        () => "fly follow ready: " + FollowRefusal() + "; " + player.TrackingStatus);
+                    Pump(); // NOMAD sees a stop in the first pass after it.
+                    Ready(seconds);
+                    if (!player.IsTracking)
+                    {
+                        Check(player.TrackingStatus.EndsWith("stood still. Click Start tracking."),
+                            "The gimbal tracking ended without a stop of the computer: " + player.TrackingStatus);
+                        Console.WriteLine("  " + player.TrackingStatus);
+                        PumpUntil(() => player.StartTracking(), 5, () => "gimbal tracking: " + player.TrackingStatus);
+                        Ready(3);
+                    }
                     typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
                     Check(follow.Active, "Fly follow did not start: " + follow.Status + "; " + player.TrackingStatus);
                     return Stopwatch.GetTimestamp();
@@ -499,12 +519,12 @@ internal static partial class VideoLifetimeTests
                 }
                 bool Holds() => setpoints.Last().North == 0 && setpoints.Last().East == 0;
                 WayOut("fly follow operator stop", followStarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
-                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
+                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test", false }));
                 // A stop in the quiet start sends its one zero-velocity hold and no motion setpoint.
                 long restarted = StartFollow(3);
                 PumpUntil(() => Stopwatch.GetTimestamp() - restarted > Stopwatch.Frequency / 2, 2, () => "0.5 s of follow");
                 WayOut("fly follow stop in the quiet start", restarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
-                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
+                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test", false }));
                 var inQuiet = setpoints.Where(value => value.Ticks > restarted).ToList();
                 Check(inQuiet.Count <= 1 && inQuiet.All(value => value.North == 0 && value.East == 0),
                     "A stop in the quiet start sent a motion setpoint: " + string.Join("; ", inQuiet.Select(value =>

@@ -61,8 +61,10 @@ namespace NOMAD.MissionPlanner
             }
             if (_disposed) { return; }
             _notificationListPanel.Children.Clear();
-            // Alerts come first, so failed NOMAD work cannot push them out of the 50 rows. OrderBy keeps the time order.
-            foreach (var notification in _notificationService.Notifications.OrderBy(item => item.GivesWay).Take(50))
+            // Open alerts come first and failed NOMAD work comes last, so an alert stays in the 50 rows. OrderBy keeps the time
+            // order.
+            var rows = _notificationService.Notifications.OrderBy(item => item.Open ? 0 : item.GivesWay ? 2 : 1).Take(50);
+            foreach (var notification in rows)
             {
                 _notificationListPanel.Children.Add(CreateItem(notification));
             }
@@ -96,6 +98,13 @@ namespace NOMAD.MissionPlanner
                 FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap });
             content.Children.Add(new TextBlock { Text = notification.Message ?? "", Foreground = WpfTheme.SecondaryText,
                 TextWrapping = TextWrapping.Wrap });
+            if (notification.Repeats)
+            {
+                var acknowledge = WpfUi.Action("Acknowledge", () => _notificationService.Acknowledge(notification));
+                acknowledge.HorizontalAlignment = HorizontalAlignment.Left;
+                acknowledge.Margin = new Thickness(0, 6, 0, 0);
+                content.Children.Add(acknowledge);
+            }
             row.Children.Add(content);
             row.MouseLeftButtonUp += (sender, args) => { notification.IsRead = true; UpdateUnreadCount(); };
             return row;

@@ -16,6 +16,8 @@ namespace NOMAD.MissionPlanner
         internal string Coordinates = "";
         internal bool LongitudeFirst;
         internal NativePlanDrafts Drafts;
+        // The writes that the operator confirmed last. They can end after their page.
+        internal FenceParameters Applying;
     }
 
     public sealed partial class NativeFenceSetupView : UserControl
@@ -161,7 +163,7 @@ namespace NOMAD.MissionPlanner
             if (disposing)
             {
                 _parameterShutdown.Dispose();
-                _parameters?.Dispose();
+                if (_parameters != _input.Applying) { _parameters?.Dispose(); }
             }
             base.Dispose(disposing);
         }

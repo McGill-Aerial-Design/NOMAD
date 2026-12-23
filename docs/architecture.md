@@ -163,8 +163,9 @@ own menu, HUD and fence map remain native host controls. This UI targets Windows
 
 Views refreshed by the main screen implement
 `IUpdatableView`. Use `UiAsync` to observe event-handler errors and marshal synchronous
-updates to an existing UI handle. `UiAsync` and the `WpfUi.Action` buttons use `Guard`. For a failure, `Guard` runs
-the report that the caller gives and then writes the full error to the log. A cause is the exception type, its `HResult`,
+updates to an existing UI handle. For a file that the UI thread writes in flight, use `FileQueue`: it writes on the pool,
+in order, and a slow disk does not stop the setpoints. `UiAsync` and the `WpfUi.Action` buttons use `Guard`. For a
+failure, `Guard` runs the report that the caller gives and then writes the full error to the log. A cause is the exception type, its `HResult`,
 its text without digits, and the place in the deepest NOMAD method of the stack. All come from the base exception. If that
 has no NOMAD method, the nearest wrapper that has one gives the place.
 The log and the notifications show a new cause at once. The log shows the same cause again after 30 s, with a count.
@@ -172,10 +173,15 @@ Use `Guard.NotifyClick` for a click: the same cause shows again after 1 s. Use `
 same cause shows again after 30 s. If a failure stops, the log and the notifications do not show the number of its last
 hidden repeats. One failed action has one toast and one row, with the newest text. The notification list
 shows alerts before failed actions. The cooldown of the flight alerts is separate.
-Read packets through `LinkPackets`, not through an event of
-`MAVLinkInterface`: these events have no lock, so a late subscription can stop the values of Mission Planner.
+The cooldown is for a state that stays, for example a low battery. Use `atOnce` for a change that the operator must see
+each time. `cs.connected` only says that the port is open, and Mission Planner keeps the last values. So a flight check runs
+only while `AircraftMessages` has a new message. `AircraftRecords` feeds these messages, the arm state and the last
+batteries with the packets of each aircraft, selected or not. Do not put a value of Mission Planner into them. The table in
+[Operations](operations.md#flight-alerts) is the rule for each alert.
 Each flight check of `NotificationService` and each card of the Dashboard has its own `Guard`, so one failure does not stop
 the others. Code that shows a notification uses `Guard.LogOnly`.
+Read packets through `LinkPackets`, not through an event of `MAVLinkInterface`: these events have no lock, so a late
+subscription can stop the values of Mission Planner.
 Never use `SubscribeToPacketType` of Mission Planner. On .NET Framework, it gives the same id to each subscriber of one
 message of one aircraft. When one of them ends its subscription, Mission Planner removes the oldest one. The heartbeats
 then do not come to a different part of NOMAD, and there is no error.
@@ -183,6 +189,8 @@ then do not come to a different part of NOMAD, and there is no error.
 autopilot heartbeat of each link. A heartbeat of a ground station, a companion computer or a gimbal is not proof of an
 aircraft, and the link that the router selects is not proof. Each new loss opens the toast. The row of a link has the rank
 of a flight alert.
+A path can have the name of the user. The notifications of `Guard` and the log show `%USERPROFILE%` for the user folder,
+and `~` for a home folder of Linux. In a notification, a path in quotation marks keeps only its last name.
 A cancellation that arrives at `Guard` is a failure, because a timeout can arrive as a cancellation. If the owner cancels
 its own work, the owner catches the cancellation with a `when` on its own token.
 Unsubscribe events and dispose timers, frames,

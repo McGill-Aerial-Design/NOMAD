@@ -83,7 +83,11 @@ namespace NOMAD.MissionPlanner
         {
             if (!CanApply || active?.Invoke() != true) { throw new InvalidOperationException("Fresh disarmed aircraft required."); }
             float before = await ReadParameterAsync(name).ConfigureAwait(false);
-            if (before != expected) { throw new InvalidOperationException("The setting on the aircraft changed. Look at the new value, then try again."); }
+            if (before != expected)
+            {
+                throw new InvalidOperationException(FormattableString.Invariant(
+                    $"The setting on the aircraft changed from {expected} to {before}. Look at the new value, then try again."));
+            }
         }
 
         protected async Task WriteVerifiedAsync(string name, float value, Func<bool> active, Func<bool> allowed = null)

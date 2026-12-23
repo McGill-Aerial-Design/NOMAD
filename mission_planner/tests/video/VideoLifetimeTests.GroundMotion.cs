@@ -230,7 +230,7 @@ internal static partial class VideoLifetimeTests
         {
             UseServoGimbal(peer, new VideoInputProfile { Name = "Servo camera", Url = "udp://@:5600",
                 TrackingCalibrated = true });
-            GimbalController.SetTargetAngles(-45, 0);
+            SentAngles(-45);
             peer.MotionPosition(45, 0, 200, 100); peer.Receive(30);
             history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
             Check(history.Heading == null, "An unsent UI target became a camera pose");

@@ -188,7 +188,8 @@ namespace NOMAD.MissionPlanner
                     if (IsDisposed || _shutdown.IsCancellationRequested) { return; }
                     _model.Text = path; _hash.Text = hash;
                 }
-                catch (OperationCanceledException) { }
+                catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+                { Log.Info("The check of a model file stopped: the window closed."); }
                 catch (Exception) when (!_shutdown.IsCancellationRequested)
                 { MessageBox.Show(this, "Model could not be read. Choose a local ONNX file up to 256 MiB.", Text); }
                 finally
@@ -238,7 +239,7 @@ namespace NOMAD.MissionPlanner
         {
             if (!float.TryParse(field.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out float value) ||
                 float.IsNaN(value) || float.IsInfinity(value) || value < min || value > max)
-            { throw new FormatException("Enter a valid " + name + "."); }
+            { throw new FormatException("Enter a valid " + name + ". " + WpfNumberBox.DecimalHint(CultureInfo.CurrentCulture)); }
             return value;
         }
 
@@ -261,7 +262,8 @@ namespace NOMAD.MissionPlanner
                 if (!IsDisposed && !token.IsCancellationRequested)
                 { MessageBox.Show(this, "Model loads with the configured YOLOX input and output tensors.", "Model test passed"); }
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+            { Log.Info("The model test stopped: the window closed."); }
             catch (Exception error) when (!_shutdown.IsCancellationRequested && !(error is OutOfMemoryException))
             { MessageBox.Show(this, error.Message, "Model test failed", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             finally

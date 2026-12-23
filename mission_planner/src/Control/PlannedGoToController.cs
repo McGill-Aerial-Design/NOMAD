@@ -69,7 +69,8 @@ namespace NOMAD.MissionPlanner
         }
 
         // As TargetFollowController.Stop.
-        internal bool Stop(string reason) { Route = null; return _command?.End(reason) == true; }
+        internal bool Stop(string reason, bool fault = false)
+        { Route = null; return _command?.End(reason, fault) == true; }
 
         // Called once per UI frame while active. camera: the pose of the frame on screen and frameAge its age.
         // aircraftMinusCamera: the aircraft heading less the camera heading in that frame (the gimbal yaw offset).
@@ -82,7 +83,7 @@ namespace NOMAD.MissionPlanner
             catch (Exception error)
             {
                 // The hold goes first: nothing of the report of a fault may delay it.
-                try { Stop("GO TO stopped: fault in the go-to update (" + error.GetType().Name + "; see the log)"); }
+                try { Stop("GO TO stopped: fault in the go-to update (" + error.GetType().Name + "; see the log)", fault: true); }
                 finally { Log.Error("Fly to here stopped after a fault in its update", error); }
             }
         }
@@ -94,7 +95,10 @@ namespace NOMAD.MissionPlanner
             var target = _command.Target;
             if (!target.IsCurrent) { Stop("GO TO stopped: aircraft connection changed"); return; }
             AutopilotClock.Ask(target);
-            string refusal = TargetFollowController.Refusal(target);
+            // As in TargetFollowController.Update: a target of someone else, no news, and then a change by the pilot.
+            if (_command.NewGuidedTarget) { Stop("GO TO stopped: a new guided target"); return; }
+            string refusal = TargetFollowController.Refusal(target, out double heartbeatAge);
+            if (heartbeatAge > TargetFollowController.HeartbeatSeconds) { Stop("GO TO stopped: heartbeat lost"); return; }
             // The pilot changed mode or disarmed: the aircraft is no longer ours; send nothing.
             if (refusal != null) { _command.EndSilent("GO TO stopped: " + refusal + " No command sent."); return; }
             long now = Stopwatch.GetTimestamp();

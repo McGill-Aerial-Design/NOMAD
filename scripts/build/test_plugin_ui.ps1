@@ -13,7 +13,7 @@ $references += Get-WpfTestReferences
 $references += '/r:' + (Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8/Facades/netstandard.dll')
 foreach ($name in @('MissionPlanner.exe', 'MissionPlanner.Controls.dll', 'MissionPlanner.Utilities.dll',
     'Newtonsoft.Json.dll', 'Interfaces.dll', 'MissionPlanner.ArduPilot.dll', 'MissionPlanner.Comms.dll', 'MAVLink.dll',
-    'System.Memory.dll')) {
+    'System.Memory.dll', 'GMap.NET.Core.dll', 'GMap.NET.Drawing.dll', 'GMap.NET.WindowsForms.dll')) {
     $references += '/r:' + (Join-Path $hostRoot $name)
 }
 $exe = Join-Path $output 'PluginUiTests.exe'
@@ -21,6 +21,8 @@ $exe = Join-Path $output 'PluginUiTests.exe'
     ("/win32manifest:" + (Join-Path $root 'mission_planner/tests/ui/host.manifest')) @references `
     (Join-Path $root 'mission_planner/tests/ui/PluginUiTests.cs') `
     (Join-Path $root 'mission_planner/tests/ui/ErrorReportTests.cs') `
+    (Join-Path $root 'mission_planner/tests/ui/render/FakeSources.cs') `
+    (Join-Path $root 'mission_planner/tests/ui/AlertTests.cs') `
     (Join-Path $root 'mission_planner/tests/ui/ControlRender.cs')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item -LiteralPath $plugin -Destination $output -Force

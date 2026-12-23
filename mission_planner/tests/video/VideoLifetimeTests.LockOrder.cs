@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
@@ -72,11 +73,59 @@ internal static partial class VideoLifetimeTests
             Check(inGuard.Wait(10000), "The gimbal request did not reach its second input check");
             update.Invoke(player, new object[] { lost });
             if (!request.Join(15000)) { Check(false, "The gimbal request did not end: " + StackOf(request)); }
+            string end = GetField<string>(player, "_trackingEnd");
+            Check(end == (targetFault != null ? null : "Gimbal tracking stopped: Target lost. Select the target again."),
+                "The status bar has a different reason for the end of the gimbal tracking: " + end);
             Check(fault == null, "A lost target during a gimbal request: " + fault);
             flight.ReadAll();
             flight.CheckHold(1, "A lost target during a gimbal request");
             Check(flight.Status.StartsWith(expected), "Fly follow gives a different reason: " + flight.Status);
         }
+    }
+
+    // The media worker ends while the UI thread is between its first check of the target and a later branch. This holds the
+    // UI thread there: the first check needs only the session, and the next one needs the tracking lock.
+    private static void FaultDuringStatusUpdate()
+    {
+        const string fault = "Tracking stopped: the media worker stopped (test cause).";
+        var wrong = new List<string>();
+        foreach (string branch in new[] { "tracking", "verified target", "target that was verified", "new target" })
+        {
+            using (var flight = new FlyingCommand(true))
+            {
+                flight.Fly(false);
+                var player = flight.Player; var session = GetField<VideoSession>(player, "_session");
+                object tracking = GetField<object>(player, "_visionGate");
+                SetField(player, "_selectedRegion", new RectangleF(40, 30, 20, 20));
+                SetField(player, "_tracking", branch == "tracking");
+                SetField(player, "_trackingVideoGeneration", -1L);
+                SetField(player, "_regionReady", branch == "verified target");
+                SetField(player, "_selectionInitialized", branch == "target that was verified");
+                SetField(player, "_selectionStartedTicks", 1L);
+                var ui = Thread.CurrentThread;
+                var held = new ManualResetEventSlim(); bool started = false, waited = false;
+                var worker = new Thread(() =>
+                {
+                    lock (tracking)
+                    {
+                        held.Set();
+                        waited = SpinWait.SpinUntil(() => Volatile.Read(ref started) &&
+                            (ui.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0, 10000);
+                        SetField(session, "_targetFault", fault);
+                    }
+                }) { IsBackground = true };
+                worker.Start();
+                Check(held.Wait(10000), "The other thread did not take the tracking lock");
+                Volatile.Write(ref started, true);
+                typeof(EmbeddedVideoPlayer).GetMethod("UpdateVisionStatus", Private).Invoke(player, null);
+                Check(worker.Join(15000) && waited, "The UI thread did not wait for the tracking lock");
+                if (!flight.Status.StartsWith("Fly follow stopped: the media worker stopped (test cause);", StringComparison.Ordinal))
+                { wrong.Add("With a " + branch + ": " + flight.Status); continue; }
+                flight.ReadAll();
+                flight.CheckHold(1, "The end of the media worker with a " + branch);
+            }
+        }
+        Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
     }
 
     // A gimbal request that ends after its target: the first cause stays the reason of fly follow.
@@ -90,9 +139,17 @@ internal static partial class VideoLifetimeTests
                 flight.Fly(false);
                 SetField(flight.Player, "_selectedRegion", new RectangleF(40, 30, 20, 20));
                 SetField(flight.Player, "_tracking", true);
+                SetField(flight.Player, "_trackingFeedback", "Observation saved: an older text");
                 SetField(GetField<VideoSession>(flight.Player, "_session"), "_targetFault", fault);
                 typeof(EmbeddedVideoPlayer).GetMethod("RetireTrackingRequest", Private).Invoke(flight.Player,
-                    new object[] { GetField<long>(flight.Player, "_trackingRevision"), request });
+                    new object[] { GetField<long>(flight.Player, "_trackingRevision"), request, "the aircraft did not confirm the gimbal command" });
+                // A failed tracker has its own text in the status bar.
+                string end = fault != null ? null :
+                    "Gimbal tracking stopped: the aircraft did not confirm the gimbal command. Select the target again.";
+                Check(GetField<string>(flight.Player, "_trackingEnd") == end &&
+                    GetField<string>(flight.Player, "_trackingFeedback") == null,
+                    "The status bar has a different reason: " + GetField<string>(flight.Player, "_trackingFeedback") + " / " +
+                    GetField<string>(flight.Player, "_trackingEnd"));
                 Check(flight.Status.StartsWith("Fly follow stopped: " + expected + ";", StringComparison.Ordinal) &&
                     flight.Player.TrackingStatus == (fault ?? request) && !flight.Player.IsTracking,
                     "The request ended with: " + flight.Status + " / " + flight.Player.TrackingStatus);
@@ -127,7 +184,7 @@ internal static partial class VideoLifetimeTests
                 else
                 {
                     typeof(EmbeddedVideoPlayer).GetMethod(flight.Name == "fly follow" ? "StopFlyFollow" : "StopGoTo", Private)
-                        .Invoke(flight.Player, new object[] { "operator stop" });
+                        .Invoke(flight.Player, new object[] { "operator stop", false });
                 }
                 // No message pump here: a status update can wait for the output lock.
                 bool arrived = SpinWait.SpinUntil(() => flight.HoldTicks != 0, 5000);

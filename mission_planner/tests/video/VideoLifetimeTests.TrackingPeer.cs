@@ -45,6 +45,10 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // NOMAD knows the angles, as after a click on Center. Sends nothing.
+    private static void SentAngles(float pitch) =>
+        GimbalController.Record(GimbalController.BindingRevision, new GimbalDispatch(null, pitch, 0, 0));
+
     private sealed class TrackingPeer : IDisposable
     {
         internal readonly NOMADConfig Config = new NOMADConfig { AircraftName = "Synthetic tracking peer" };
@@ -67,7 +71,7 @@ internal static partial class VideoLifetimeTests
         internal (int Channel, int Pwm)[] ServoTargets { get { lock (_gate) { return _servoTargets.ToArray(); } } }
         private readonly List<(int Message, int Microseconds)> _intervals = new List<(int, int)>();
         internal (int Message, int Microseconds)[] IntervalRequests { get { lock (_gate) { return _intervals.ToArray(); } } }
-        internal volatile bool StreamAttitude = true;
+        internal volatile bool StreamAttitude = true, StreamHeartbeat = true;
         // The boot clock of the autopilot, and how it answers TIMESYNC: the delay of the request and of the answer.
         private long _bootTicks = Stopwatch.GetTimestamp();
         internal uint BootMs => 1 + (uint)((Stopwatch.GetTimestamp() - Interlocked.Read(ref _bootTicks)) * 1000 /
@@ -78,6 +82,8 @@ internal static partial class VideoLifetimeTests
         // Optional: sees each packet NOMAD sent, with the Stopwatch time the peer decoded it (on the peer thread).
         internal volatile Action<MAVLink.MAVLinkMessage, long> Observer;
         internal int ServoAckLimit = int.MaxValue, ServoAckDelayMs;
+        // Optional: the peer gives no servo ACK before this event.
+        internal volatile ManualResetEventSlim HeldServoAck;
         private float _heading;
         private uint? _boot;
         private uint _marker;
@@ -118,8 +124,10 @@ internal static partial class VideoLifetimeTests
             _link = new Thread(Link) { IsBackground = true };
             _link.Start();
             OutputController.CurrentConnection = () => Connection;
+            Config.AudioAlerts = false; AudioAlerts.Shutdown();  // No speech on the computer that runs the tests.
             OutputController.Initialize(Config);
             GimbalController.ApplyProfile(Config);
+            SentAngles(0);  // Tracking needs a known angle.
             Heartbeat(4); Pump(80);
             Until(() => Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE) != null,
                 "initial selected attitude");
@@ -176,7 +184,7 @@ internal static partial class VideoLifetimeTests
                 long now = Stopwatch.GetTimestamp();
                 if (!StreamAttitude) { return; }
                 if ((now - _attitudeTicks) / (double)Stopwatch.Frequency > .1) { Attitude(_heading, boot: _boot); }
-                if (_heartbeat.HasValue && (now - _heartbeatTicks) / (double)Stopwatch.Frequency > 1)
+                if (StreamHeartbeat && _heartbeat.HasValue && (now - _heartbeatTicks) / (double)Stopwatch.Frequency > 1)
                 { Heartbeat(_heartbeat.Value.Mode, _heartbeat.Value.Armed); }
             }
         }
@@ -327,6 +335,7 @@ internal static partial class VideoLifetimeTests
                             if (acknowledge)
                             {
                                 if (ServoAckDelayMs > 0) { Thread.Sleep(ServoAckDelayMs); }
+                                HeldServoAck?.Wait(1500);
                                 Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t
                                 { command = command.command, result = (byte)MAVLink.MAV_RESULT.ACCEPTED });
                             }
@@ -341,7 +350,7 @@ internal static partial class VideoLifetimeTests
             _workerState = "stopped";
         }
 
-        private void Send(MAVLink.MAVLINK_MSG_ID id, object payload, byte system = 201)
+        internal void Send(MAVLink.MAVLINK_MSG_ID id, object payload, byte system = 201)
         {
             lock (_gate)
             {

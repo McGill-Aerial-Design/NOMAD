@@ -478,8 +478,10 @@ internal static partial class VideoLifetimeTests
                 MediaWorkerHost.CrashFixture();
                 Until(() => session.TargetFault != null, "the end of the media worker");
                 Check(session.AnalysisError.StartsWith("Media worker stopped (it exited with code 74)", StringComparison.Ordinal) &&
-                    !session.AnalysisError.Contains(old) && session.TargetFault.Contains("it exited with code 74"),
-                    "After the end of the media worker: " + session.AnalysisError + " / " + session.TargetFault);
+                    !session.AnalysisError.Contains(old) && session.TargetFault.Contains("it exited with code 74") &&
+                    session.DepthStatus == "Depth off: the media worker stopped (it exited with code 74).",
+                    "After the end of the media worker: " + session.AnalysisError + " / " + session.TargetFault + " / " +
+                    session.DepthStatus);
                 session.Stop(); Wait(session.Completion, "stop after the end of the media worker");
                 Check(session.Start("fixture") && session.AnalysisError == null, "The next start shows: " + session.AnalysisError);
             }
@@ -508,7 +510,7 @@ internal static partial class VideoLifetimeTests
         {
             Directory.CreateDirectory(directory);
             MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory; MediaWorkerHost.RequestStart();
-            var profile = new VideoInputProfile { Name = "Worker death", Url = "udp://@:5600", TrackingCalibrated = true };
+            var profile = new VideoInputProfile { Name = "Worker death", Url = OwnAddress(), TrackingCalibrated = true };
             int holds = 0, moves = 0;
             using (var peer = new TrackingPeer())
             using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
@@ -725,7 +727,6 @@ internal static partial class VideoLifetimeTests
     {
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-gpu-" + Guid.NewGuid().ToString("N"));
         string load = "NOMAD-fixture-load-" + Guid.NewGuid().ToString("N");
-        Action ignored = () => { };
         Directory.CreateDirectory(directory);
         MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
         Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD", load);
@@ -740,7 +741,6 @@ internal static partial class VideoLifetimeTests
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD", null);
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", "10000");
             MediaWorkerHost.RequestStart();
-            MediaWorkerHost.Failed += ignored; // NOMAD records why the worker stopped only when it is in use.
             using (var image = new Bitmap(64, 48))
             using (var depth = new MediaWorkerDepth(image.Size, CancellationToken.None))
             {
@@ -748,13 +748,12 @@ internal static partial class VideoLifetimeTests
                 try { depth.Estimate(image, false, CancellationToken.None, out _); }
                 catch (Exception error) { failure = error; }
                 Check(failure is MediaWorkerException && MediaWorkerHost.LastFailure ==
-                    "a depth, detection or tracking call took longer than its time budget",
+                    "a video, depth, detection or tracking call took longer than its time budget",
                     "The worker did not stop a slow estimate: " + failure + "; " + MediaWorkerHost.LastFailure);
             }
         }
         finally
         {
-            MediaWorkerHost.Failed -= ignored;
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD", null);
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
             MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "GPU gate worker exit");
@@ -781,12 +780,13 @@ internal static partial class VideoLifetimeTests
             var tasks = new Dictionary<string, Task<bool>>();
             tasks["load"] = Task.Factory.StartNew(() => loading.Estimate(first, false, Token("load"), out _).Length > 0,
                 TaskCreationOptions.LongRunning);
-            WaitMedia(() => ActiveOperations("estimate") == 1, "the load that holds the GPU");
+            // "estimate" starts before it has the GPU. A tracker that gets the GPU first is done at once and never waits.
+            WaitMedia(() => ActiveOperations("loading") == 1, "the load that holds the GPU");
             tasks["track"] = Task.Factory.StartNew(() => tracker.Update(second, Token("track")).Found,
                 TaskCreationOptions.LongRunning);
             tasks["estimate"] = Task.Factory.StartNew(() =>
                 depth.Estimate(third, false, Token("estimate"), out _).Length > 0, TaskCreationOptions.LongRunning);
-            WaitMedia(() => ActiveOperations("track") == 1 && ActiveOperations("estimate") == 2,
+            WaitMedia(() => ActiveOperations("track") == 1 && ActiveOperations("estimate") == 1,
                 "two operations that wait for the GPU");
             // NOMAD writes this text to its log when the worker stops.
             WaitMedia(() => Regex.IsMatch(GetField<string>(worker, "_lastPing"), @"\btrack:[1-9]"),

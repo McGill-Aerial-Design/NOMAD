@@ -742,7 +742,7 @@ internal static partial class VideoLifetimeTests
             peer.ReadyToFly();
             Check(follow.Start() == null, "Fly follow did not restart: " + follow.Status);
             peer.Heartbeat(4, armed: false); peer.Receive(200);
-            Check(!follow.Stop("Fly follow stopped: test") && follow.Status.EndsWith("no command sent."),
+            Check(!follow.Stop("Fly follow stopped: test") && follow.Status.EndsWith("; no command sent: the aircraft is disarmed."),
                 "A stop after disarm claimed a hold: " + follow.Status);
             peer.Pump(300);
             Check(System.Threading.Volatile.Read(ref setpoints) == 1, "A stop after disarm sent a setpoint: " + setpoints);
