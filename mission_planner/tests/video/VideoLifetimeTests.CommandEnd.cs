@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Runtime.Remoting.Messaging;
 using System.Runtime.Remoting.Proxies;
@@ -1644,26 +1645,42 @@ internal static partial class VideoLifetimeTests
             Check(!flight.Active, "LOITER did not end the command");
             alerts.None("LOITER");
         });
-        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Static |
-            System.Reflection.BindingFlags.NonPublic;
-        var spoken = (Dictionary<string, long>)typeof(AudioAlerts).GetField("_lastSpoken", fields).GetValue(null);
-        var voice = typeof(AudioAlerts).GetField("_tts", fields);
-        object before = voice.GetValue(null), silent = Activator.CreateInstance(voice.FieldType);
-        voice.FieldType.GetMethod("SetOutputToNull").Invoke(silent, null);
-        voice.SetValue(null, silent);
+        var spoken = (Dictionary<string, long>)AudioField("_lastSpoken").GetValue(null);
         try
         {
             WithAlerts((flight, alerts) =>
             {
+                var sound = SetSilentVoice();
                 AudioAlerts.ApplyConfig(new NOMADConfig { AudioAlerts = true, AltitudeCallouts = false });
                 string phrase = "NOMAD stopped " + flight.Name + ". Take over by radio if the aircraft flies on.";
                 flight.Fly(false);
                 flight.CloseLinkAndReadAll();
                 WaitUi(() => { lock (spoken) { return spoken.ContainsKey(phrase); } }, "the spoken alert");
+                WaitUi(() => sound.Length > 1000, "the sound of the silent voice for " + flight.Name);
             });
         }
-        finally { AudioAlerts.Shutdown(); voice.SetValue(null, before); }
+        finally { AudioAlerts.Shutdown(); WaitForVoiceEnd(); }
     }
+
+    private static System.Reflection.FieldInfo AudioField(string name) => typeof(AudioAlerts).GetField(name,
+        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+
+    // The voice writes its sound into the memory, because a GitHub runner has no audio device. A new TrackingPeer turns the
+    // voice off, and its worker then disposes this synthesizer. So each flight sets a new one after the old worker ended.
+    private static MemoryStream SetSilentVoice()
+    {
+        WaitForVoiceEnd();
+        var voice = AudioField("_tts");
+        var sound = new MemoryStream();
+        object silent = Activator.CreateInstance(voice.FieldType);
+        voice.FieldType.GetMethod("SetOutputToWaveStream").Invoke(silent, new object[] { sound });
+        voice.SetValue(null, silent);
+        return sound;
+    }
+
+    // Until then, a phrase can fail and show a notification in the next case.
+    private static void WaitForVoiceEnd() =>
+        WaitUi(() => AudioField("_speechWorker").GetValue(null) == null, "the end of the voice worker");
 
     // The pilot had the aircraft before the link closed: that is the reason, and there is no alert.
     private static void ThePilotComesBeforeAClosedLink() => WithAlerts((flight, alerts) =>

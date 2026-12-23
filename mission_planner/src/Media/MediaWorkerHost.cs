@@ -38,6 +38,7 @@ namespace NOMAD.MissionPlanner
         internal static bool FixtureHoldResourceHello, FixtureFailAttach, FixtureStallExit;
         internal static bool FixtureFailCleanup, FixtureNoKill;
         internal static string FixtureDirectory;
+        internal static Action FixtureFrameReply; // Runs between the reply with a frame and the read of its pixels.
         internal static long WorkerEpoch => _current?.Epoch ?? 0;
         internal static Task ShutdownCompletion => Volatile.Read(ref _shutdownCompletion);
         internal static string DiagnosticStatus
@@ -629,9 +630,16 @@ namespace NOMAD.MissionPlanner
             if (reply.NeedBuffer || reply.Ticks <= 0 || reply.Ticks > Stopwatch.GetTimestamp() || reply.UtcTicks < 0 ||
                 reply.UtcTicks > DateTime.MaxValue.Ticks)
             { _owner.Fail("it sent a frame with invalid data"); throw new MediaWorkerException(); }
-            reply.Mapping = _mapping; reply.Capacity = _capacity;
-            var result = MediaPixels.Read(reply, Prefix); ticks = reply.Ticks; utc = new DateTime(reply.UtcTicks, DateTimeKind.Utc);
-            return result;
+            if (MediaWorkerHost.FixtureMode) { MediaWorkerHost.FixtureFrameReply?.Invoke(); }
+            // The failure of the worker closes this channel on a different thread, and its buffer then goes away.
+            lock (_bufferGate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (_buffer == null) { throw new MediaWorkerException(); }
+                reply.Mapping = _mapping; reply.Capacity = _capacity;
+                ticks = reply.Ticks; utc = new DateTime(reply.UtcTicks, DateTimeKind.Utc);
+                return MediaPixels.Read(reply, Prefix);
+            }
         }
 
         // Opens a channel for one model and sends its first request.

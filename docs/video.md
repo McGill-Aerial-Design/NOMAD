@@ -269,6 +269,8 @@ near the measured inliers before learning it.
 After visual uncertainty, three unique matches are required to resume an active
 intent. **Stop tracking**, manual input or stale imagery requires explicit
 **Start tracking** again after verification; visual recovery alone never rearms it.
+When NOMAD ends the gimbal tracking, the status bar keeps the reason until you start tracking again, select a target, click
+**Stop tracking** or move the gimbal. NOMAD also shows one alert and writes one log line.
 **Clear**, source/aircraft/profile changes discard the reference. Another view taking
 tracking ownership disarms the previous owner. These activation interlocks apply to Object too.
 Repetitive tiles, featureless surfaces, moving vegetation, parallax and large view
@@ -867,6 +869,9 @@ The operator stop, a lost target, a video end, a fault, **Save** in Settings and
   In this time, it keeps the link open for 100 ms after the write, because a link that closes at once can lose the hold.
 - **Another aircraft or link:** the hold goes to the aircraft that NOMAD commanded, if its own link is still open.
 - **Pilot mode change or disarm:** NOMAD sends nothing.
+- **Error in NOMAD:** if fly to here did not start, a notification tells "did not start". NOMAD sends no velocity for it.
+  The notification also tells if an earlier fly to here was stopped with its hold, or continues. An error in the update of a
+  running command, or in the video view, ends the command. A notification gives the error and what the aircraft got.
 - **Lost heartbeat:** after 3.5 s without a heartbeat, NOMAD ends the command, sends the hold and shows a red alert.
   Mission Planner reads no heartbeat while a write to a link is stalled. Thus an old heartbeat does not show that the
   pilot has the aircraft.
@@ -889,6 +894,8 @@ It is a toast, a row in the Dashboard and, with audio alerts on, speech.
 There is no alert when the pilot, Mission Planner or another station has the aircraft, or before the first velocity.
 If the hold goes out after the alert, or one of them takes the aircraft, the toast closes and the row shows the final
 status.
+After an error of NOMAD, there is always a notification. It is a warning when the aircraft has the hold or when it did not
+move.
 When Mission Planner exits, you normally do not see or hear this alert, because NOMAD closes at the same time.
 The NOMAD log has the status.
 
@@ -1109,7 +1116,7 @@ See [How depth becomes obstacle distance](#how-depth-becomes-obstacle-distance).
 | The obstacle memory has no scan for this HOME and link (new HOME, reboot, new link or **Clear**) | Zero-velocity hold until the next scan. The planner and the stop rule need that scan |
 | No measured target for 3 s (4 s when following a prediction) | Fly follow stops. It sends one zero-velocity hold if the aircraft is still armed in GUIDED |
 | **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED. The status shows the [result](#end-of-a-nomad-command) |
-| A software fault in the fly follow update | Fly follow stops, with one zero-velocity hold under the same condition. The status bar and the log show the fault. Video, gimbal tracking and depth continue, and NOMAD sends the obstacle points to ArduPilot again |
+| A software fault in the fly follow update | Fly follow stops, with one zero-velocity hold under the same condition. A notification and the log show the fault. Video, gimbal tracking and depth continue, and NOMAD sends the obstacle points to ArduPilot again |
 | Gimbal tracking paused (target searching) | The gimbal holds. Fly follow predicts or holds as above, and resumes on the same verified target |
 | Pilot changes mode or disarms (seen at the next heartbeat) | Fly follow stops and sends nothing |
 | The operator selects another aircraft or link | Fly follow stops. The old aircraft gets one zero-velocity hold if its link is open and it is still armed in GUIDED |

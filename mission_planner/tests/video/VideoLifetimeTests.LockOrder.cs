@@ -73,6 +73,9 @@ internal static partial class VideoLifetimeTests
             Check(inGuard.Wait(10000), "The gimbal request did not reach its second input check");
             update.Invoke(player, new object[] { lost });
             if (!request.Join(15000)) { Check(false, "The gimbal request did not end: " + StackOf(request)); }
+            string end = GetField<string>(player, "_trackingEnd");
+            Check(end == (targetFault != null ? null : "Gimbal tracking stopped: Target lost. Select the target again."),
+                "The status bar has a different reason for the end of the gimbal tracking: " + end);
             Check(fault == null, "A lost target during a gimbal request: " + fault);
             flight.ReadAll();
             flight.CheckHold(1, "A lost target during a gimbal request");
@@ -136,9 +139,17 @@ internal static partial class VideoLifetimeTests
                 flight.Fly(false);
                 SetField(flight.Player, "_selectedRegion", new RectangleF(40, 30, 20, 20));
                 SetField(flight.Player, "_tracking", true);
+                SetField(flight.Player, "_trackingFeedback", "Observation saved: an older text");
                 SetField(GetField<VideoSession>(flight.Player, "_session"), "_targetFault", fault);
                 typeof(EmbeddedVideoPlayer).GetMethod("RetireTrackingRequest", Private).Invoke(flight.Player,
-                    new object[] { GetField<long>(flight.Player, "_trackingRevision"), request });
+                    new object[] { GetField<long>(flight.Player, "_trackingRevision"), request, "the aircraft did not confirm the gimbal command" });
+                // A failed tracker has its own text in the status bar.
+                string end = fault != null ? null :
+                    "Gimbal tracking stopped: the aircraft did not confirm the gimbal command. Select the target again.";
+                Check(GetField<string>(flight.Player, "_trackingEnd") == end &&
+                    GetField<string>(flight.Player, "_trackingFeedback") == null,
+                    "The status bar has a different reason: " + GetField<string>(flight.Player, "_trackingFeedback") + " / " +
+                    GetField<string>(flight.Player, "_trackingEnd"));
                 Check(flight.Status.StartsWith("Fly follow stopped: " + expected + ";", StringComparison.Ordinal) &&
                     flight.Player.TrackingStatus == (fault ?? request) && !flight.Player.IsTracking,
                     "The request ended with: " + flight.Status + " / " + flight.Player.TrackingStatus);
@@ -173,7 +184,7 @@ internal static partial class VideoLifetimeTests
                 else
                 {
                     typeof(EmbeddedVideoPlayer).GetMethod(flight.Name == "fly follow" ? "StopFlyFollow" : "StopGoTo", Private)
-                        .Invoke(flight.Player, new object[] { "operator stop" });
+                        .Invoke(flight.Player, new object[] { "operator stop", false });
                 }
                 // No message pump here: a status update can wait for the output lock.
                 bool arrived = SpinWait.SpinUntil(() => flight.HoldTicks != 0, 5000);

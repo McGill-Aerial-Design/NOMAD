@@ -102,6 +102,7 @@ internal static partial class PluginUiTests
         SettingsInputPause();
         GimbalScreenAxes();
         GimbalPreferenceFailure(directory);
+        HeldArrowKeyMovesNoControl();
         GimbalSelectedModeAtOpen();
         RefusedGimbalClickNotifies();
         TerminationInstructionFits();
@@ -542,6 +543,12 @@ internal static partial class PluginUiTests
             IntPtr after = GetForegroundWindow();
             Check(KeptForeground(foreground, after), "Gimbal screen fixture took foreground focus: " + Describe(after));
             ((System.Windows.Forms.Timer)type.GetField("_streamTimer", Hidden).GetValue(window)).Stop();
+            // A change of camera applies the profile again.
+            ((System.Windows.Controls.Slider)type.GetField("_trkRate", Hidden).GetValue(window)).Value = 10;
+            GimbalController.ApplyProfile(config);
+            Check(GimbalController.MaxRateDegSec == 10, "A change of camera set the gimbal rate of the window from 10 to " +
+                GimbalController.MaxRateDegSec + " deg/s.");
+            GimbalController.MaxRateDegSec = 60;
             var pad = (System.Windows.FrameworkElement)type.GetField("_pad", Hidden).GetValue(window);
             Check((string)pad.GetType().GetProperty("HorizontalLabel", Hidden).GetValue(pad) == "Roll" &&
                 (string)pad.GetType().GetProperty("VerticalLabel", Hidden).GetValue(pad) == "Yaw" &&
@@ -618,6 +625,95 @@ internal static partial class PluginUiTests
         }
     }
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr word, IntPtr value);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetKeyboardState(byte[] keys);
+
+    private static bool PumpUntil(Func<bool> done, int milliseconds)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!done())
+        {
+            if (clock.ElapsedMilliseconds >= milliseconds) { return false; }
+            Application.DoEvents(); System.Threading.Thread.Sleep(20);
+        }
+        return true;
+    }
+
+    // While the arrow keys move the gimbal, the control with the focus must not get them, also when a key is held.
+    private static void HeldArrowKeyMovesNoControl()
+    {
+        var profiles = new NOMADProfiles(new NOMADConfig { AircraftName = "Held key fixture", GimbalArrowKeysEnabled = true });
+        OutputController.Initialize(profiles.Selected.Config);
+        GimbalController.ApplyProfile(profiles.Selected.Config);
+        var names = new object[] { "One", "Two", "Three", "Four" };
+        using var host = new InactiveRenderForm { ClientSize = new Size(300, 500), StartPosition = FormStartPosition.Manual,
+            Location = new Point(-20000, -20000), ShowInTaskbar = false };
+        var bar = new TrackBar { Maximum = 100, Value = 50, Top = 0 };
+        var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Top = 60 };
+        combo.Items.AddRange(names); combo.SelectedIndex = 0;
+        var list = new ListBox { Top = 100, Height = 80 };
+        list.Items.AddRange(names); list.SelectedIndex = 0;
+        var number = new NumericUpDown { Maximum = 100, Value = 50, Top = 200 };
+        var slider = new System.Windows.Controls.Slider { Maximum = 100, Value = 50 };
+        var wpfCombo = new System.Windows.Controls.ComboBox { ItemsSource = names, SelectedIndex = 0 };
+        var wpfList = new System.Windows.Controls.ListBox { ItemsSource = names, SelectedIndex = 0 };
+        var panel = new System.Windows.Controls.StackPanel();
+        panel.Children.Add(slider); panel.Children.Add(wpfCombo); panel.Children.Add(wpfList);
+        var element = new System.Windows.Forms.Integration.ElementHost { Child = panel, Bounds = new Rectangle(0, 240, 280, 240) };
+        host.Controls.AddRange(new Control[] { bar, combo, list, number, element });
+        try
+        {
+            IntPtr foreground = GetForegroundWindow();
+            host.Show(); Application.DoEvents();
+            wpfList.UpdateLayout();
+            IntPtr Wpf(System.Windows.UIElement target)
+            {
+                element.Focus(); target.Focus();
+                return ((System.Windows.Interop.HwndSource)System.Windows.PresentationSource.FromVisual(target)).Handle;
+            }
+            var moved = new List<string>();
+            foreach (var item in new (string Name, Keys Key, Func<IntPtr> Focus, Func<double> Value)[]
+            {
+                ("slider", Keys.Right, () => bar.Handle, () => bar.Value),
+                ("combo box", Keys.Down, () => combo.Handle, () => combo.SelectedIndex),
+                ("list", Keys.Down, () => list.Handle, () => list.SelectedIndex),
+                ("number box", Keys.Up, () => number.Controls[1].Handle, () => (double)number.Value),
+                ("WPF slider", Keys.Right, () => Wpf(slider), () => slider.Value),
+                ("WPF combo box", Keys.Down, () => Wpf(wpfCombo), () => wpfCombo.SelectedIndex),
+                ("WPF list", Keys.Down, () => Wpf((System.Windows.UIElement)wpfList.ItemContainerGenerator.ContainerFromIndex(
+                    wpfList.SelectedIndex)), () => wpfList.SelectedIndex),
+            })
+            {
+                // An extended key that is held: bits 24 and 30.
+                void Repeat()
+                {
+                    IntPtr target = item.Focus();
+                    Application.DoEvents();
+                    // Shift, Ctrl or Alt of the real keyboard would change the key. The next message pump reads them again, so
+                    // the message goes to the filters and the control without a pump.
+                    var keyboard = new byte[256];
+                    SetKeyboardState(keyboard);
+                    var message = Message.Create(target, 0x0100, (IntPtr)item.Key, (IntPtr)(1L | 1L << 24 | 1L << 30));
+                    if (!Application.FilterMessage(ref message)) { SendMessage(target, message.Msg, message.WParam, message.LParam); }
+                    Application.DoEvents();
+                }
+                double before = item.Value();
+                Repeat();
+                Check(item.Value() != before, "The fixture key does not move the " + item.Name + ".");
+                before = item.Value();
+                using (new GimbalArrowKeyFilter(profiles)) { Repeat(); Repeat(); }
+                if (item.Value() != before) { moved.Add(item.Name + " from " + before + " to " + item.Value()); }
+            }
+            Check(moved.Count == 0, "A held arrow key of the gimbal also moved: " + string.Join(", ", moved) + ".");
+            IntPtr after = GetForegroundWindow();
+            Check(KeptForeground(foreground, after), "The held key fixture took the foreground focus: " + Describe(after));
+        }
+        finally { host.Close(); OutputController.Shutdown(); }
+    }
+
     private static void GimbalPreferenceFailure(string directory)
     {
         string blocker = Path.Combine(directory, "profile-parent-blocker");
@@ -659,6 +755,31 @@ internal static partial class PluginUiTests
             Check(!service.Notifications.Any(item => item.Title.StartsWith("Arrow keys changed.")),
                 "The warning stayed after the save.");
             Capture(window, directory, "gimbal-save-recovered.png", window.Size);
+            // The rate goes into the file by itself, also when the window closes before the save.
+            float Saved() => NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.JoystickGimbalMaxRateDegSec;
+            var rate = (System.Windows.Controls.Slider)typeof(GimbalJoystickWindow).GetField("_trkRate", Hidden).GetValue(window);
+            float first = Saved();
+            GimbalController.MaxRateDegSec = 33.3f;
+            Check(rate.Value == 33 && !PumpUntil(() => Saved() != first, 1200) && GimbalController.MaxRateDegSec == 33.3f,
+                "The slider changed or saved a rate that came from the profile: " + GimbalController.MaxRateDegSec + ", " + Saved());
+            GimbalController.MaxRateDegSec = first;
+            saving = true;
+            rate.Value = 31; rate.Value = 32;
+            window.Close();
+            PumpUntil(() => false, 1200);
+            Check(Saved() == first, "The rate was saved during another save.");
+            saving = false;
+            Check(PumpUntil(() => Saved() == 32, 5000), "The file has the gimbal rate " + Saved() + " deg/s, not 32.");
+            Check(!service.Notifications.Any(item => item.Title.StartsWith("Gimbal rate")), "The save of the rate gave a notification.");
+
+            void Stop() => typeof(NOMADPlugin).GetMethod("StopCustomControls", Hidden).Invoke(new NOMADPlugin(), null);
+            rate.Value = 34;
+            Stop();
+            Check(Saved() == 34, "The end of the plugin lost the gimbal rate: " + Saved());
+            saving = true; rate.Value = 35;
+            Stop();
+            saving = false;
+            Check(!PumpUntil(() => Saved() != 34, 1200), "A stopped plugin saved the gimbal rate " + Saved());
         }
         finally { window.Close(); OutputController.Shutdown(); NotificationService.Shared = previous; }
     }

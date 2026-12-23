@@ -110,6 +110,8 @@ internal static partial class VideoLifetimeTests
             Run("silent video shows stale status and releases HUD pixels until fresh recovery", StaleVideoDisplay);
             Run("snapshot files preserve captures and handle write failure", SnapshotFilesAndFailure);
             Run("a failed snapshot or observation gives its cause and leaves no file", FailedPictureFiles);
+            Run("a slow disk does not stop the UI thread, and the file or its error comes later", SlowDisk);
+            Run("the detector finds its saved model in the load, not in the click", DetectionReadsItsModelLater);
             Run("video toggles fit enabled labels at enlarged fonts", VideoToggleButtonSizing);
             Run("disabled buttons remain readable and inactive in the dark theme", DisabledButtonsKeepContrast);
             Run("tracking ray geometry and calibrated image directions", TrackingRayGeometry);
@@ -208,6 +210,8 @@ internal static partial class VideoLifetimeTests
             Run("fly to here preflight: shared items, go-to items, avoidance division", PlannedGoToPreflight);
             Run("fly to here in a live player: map menu host, refusal, button and badge", PlannedGoToInPlayer);
             Run("fly to here is blocked in the map menu when its warnings fail", FailedGoToWarnings);
+            Run("fly to here after an error at its start: the text follows the state", GoToStartErrors);
+            Run("an error in the update of a command gives a notification with its end", CommandUpdateErrors);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
             Run("obstacle columns fade with the age of their cell", ObstacleColumnsFadeByAge);
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);

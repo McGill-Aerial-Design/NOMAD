@@ -42,6 +42,8 @@ internal static partial class VideoLifetimeTests
                 () => VideoRecoveryAfterFailedCleanup((token, mode) => VisualTrackerFactory.Create(token, mode)));
             Case("worker that does not end", () => WorkerAfterKill(false));
             Case("worker that ends late", () => WorkerAfterKill(true));
+            Case("frame during a failure", () => FrameDuringFailure(false));
+            Case("frame during a crash", () => FrameDuringFailure(true));
             Case("second failure", SecondWorkerFailure);
             Case("failed video", FailedVideoAfterWorker);
             Case("late exit", LateWorkerExit);
@@ -255,6 +257,34 @@ internal static partial class VideoLifetimeTests
         MediaWorkerHost.RequestStart();
     }
 
+    // The worker fails after its reply and before NOMAD reads the pixels: the video must start again on a new worker.
+    private static void FrameDuringFailure(bool crash)
+    {
+        int failed = 0;
+        using (var session = new VideoSession(MediaWorkerPipeline.Create))
+        {
+            session.Start("fixture");
+            WaitMedia(() => session.State == VideoState.Streaming, "the video before the failure", 30000);
+            var worker = CurrentMediaWorker();
+            MediaWorkerHost.FixtureFrameReply = () =>
+            {
+                if (Interlocked.Exchange(ref failed, 1) != 0) { return; }
+                if (crash) { MediaWorkerHost.CrashFixture(); }
+                else { worker.Fail("a test limit"); }
+                SpinWait.SpinUntil(() => worker.Channels.IsEmpty, 10000);
+            };
+            try
+            {
+                WaitMedia(() => session.State == VideoState.Stopped || (session.State == VideoState.Streaming &&
+                    MediaWorkerHost.WorkerEpoch > worker.Epoch), "the end of the recovery", 30000);
+                Check(session.State == VideoState.Streaming, "The video did not start again: " + session.Error);
+                Check(worker.Channels.IsEmpty, "The failure did not close the video, so this case shows nothing");
+            }
+            finally { MediaWorkerHost.FixtureFrameReply = null; }
+        }
+        MediaWorkerHost.RequestStart();
+    }
+
     // The second failure stops the video. The HUD shows only this text.
     private static void SecondWorkerFailure()
     {
@@ -322,7 +352,15 @@ internal static partial class VideoLifetimeTests
         {
             var worker = CurrentMediaWorker();
             WaitMedia(() => GetField<string>(worker, "_lastPing").Contains("detector:idle"), "a ping of the detector");
-            Check(NtSuspendProcess(worker.Process.Handle) == 0, "The worker was not suspended");
+            // The answer to an open ping can be on its way. The next ping then has the changed epoch, and the worker ends the
+            // connection. So the suspension starts without an open ping, and the next one waits for the worker.
+            for (int attempt = 1; ; attempt++)
+            {
+                Check(NtSuspendProcess(worker.Process.Handle) == 0, "The worker was not suspended");
+                if (!stale || Interlocked.Read(ref worker.ControlStarted) == 0) { break; }
+                Check(NtResumeProcess(worker.Process.Handle) == 0 && attempt < 50, "Each suspension found an open ping");
+                Thread.Sleep(20);
+            }
             if (stale)
             {
                 // A changed epoch makes the reply to this ping a stale one.
