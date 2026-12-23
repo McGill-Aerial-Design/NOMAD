@@ -58,6 +58,8 @@ namespace NOMAD.MissionPlanner
             InitializeUI();
         }
 
+        private const int SILENT_SECONDS = AircraftMessages.SILENT_SECONDS; // The same time as for the alert "Aircraft 1 Not Heard".
+
         internal void RefreshVideoInput() { _videoHost?.RefreshInput(); }
 
         public void UpdateData()
@@ -69,9 +71,13 @@ namespace NOMAD.MissionPlanner
 
         private void UpdateDataCore()
         {
-            UpdateCard("Flight mode", _lblFlightMode, () => UpdateFlightModeCard(ConnectedAircraft()?.cs));
-            UpdateCard("GPS", _lblGpsFix, () => UpdateGpsCard(ConnectedAircraft()?.cs));
-            UpdateCard("Battery", _lblBattery, UpdateBattery);
+            UpdateCard("Flight mode", _lblFlightMode, () => ShowValue(_lblFlightMode, (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT,
+                mav => UpdateFlightModeCard(mav.cs), LastMode));
+            UpdateCard("GPS", _lblGpsFix, () => ShowValue(_lblGpsFix, (uint)MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT,
+                mav => UpdateGpsCard(mav.cs), mav => Last(GpsText(mav.cs))));
+            UpdateCard("Battery", _lblBattery, () => ShowValue(_lblBattery, AircraftMessages.BatteryKey(1),
+                mav => UpdateBatteryCard(BatteryHealth.Read(mav, 1)),
+                mav => Last(BatteryHealth.Read(mav, 1) is BatteryStatus battery ? $"{battery.Voltage:F1}V" : null)));
             UpdateCard("Links", _lblLinks, UpdateLinksCard);
             UpdateCard("Gimbal", _lblGimbalCommand, UpdateGimbalCard);
             Guard.Try("Dashboard video input", RefreshVideoInput, Guard.Notify);
@@ -86,35 +92,51 @@ namespace NOMAD.MissionPlanner
                 value.Foreground = WpfTheme.Error;
             });
 
-        // Null when the selected aircraft is not connected.
-        private static MAVState ConnectedAircraft()
+        // Mission Planner keeps the last values of a message that stopped, and of an aircraft that is silent or not connected.
+        // They are not the state now, so a card then says that the state is not known, in the neutral color. The alerts use
+        // the same age of the message.
+        private void ShowValue(TextBlock card, uint message, Action<MAVState> now, Func<MAVState, string> last)
         {
-            var mav = MainV2.comPort?.MAV;
-            return mav?.cs?.connected == true ? mav : null;
+            var link = MainV2.comPort;
+            var mav = link?.MAV;
+            // A paused log playback also has no new packets.
+            if (mav?.cs?.connected == true && (link.logreadmode || (Heard(mav) && _notificationService.IsNew(link, mav, message))))
+            { now(mav); return; }
+            bool never = mav?.cs == null || mav.lastvalidpacket == default;
+            card.Text = !never ? last(mav) :
+                ReferenceEquals(card, _lblFlightMode) && mav?.cs?.connected != true ? "Not connected" : "Unknown";
+            card.Foreground = WpfTheme.SecondaryText;
         }
+
+        private static bool Heard(MAVState mav)
+        {
+            // First the packet: a newer one can come between the two reads.
+            var packet = mav.lastvalidpacket;
+            double age = (DateTime.UtcNow - packet).TotalSeconds;
+            return mav.cs.connected && age >= 0 && age < SILENT_SECONDS;
+        }
+
+        private static string Last(string value) => string.IsNullOrEmpty(value) ? "Unknown" : "Unknown · last " + value;
+
+        private static string LastMode(MAVState mav)
+        {
+            if (Heard(mav)) { return Last(ModeText(mav.cs)); } // Only the heartbeat stopped.
+            string time = mav.lastvalidpacket.ToLocalTime().ToString("HH:mm:ss");
+            string mode = string.IsNullOrEmpty(mav.cs.mode) ? "" : " · last " + ModeText(mav.cs);
+            return (mav.cs.connected ? "Not heard since " : "Not connected · last data ") + time + mode;
+        }
+
+        private static string ModeText(CurrentState cs) => cs.armed ? cs.mode + " · ARMED" : cs.mode;
 
         private void UpdateFlightModeCard(CurrentState cs)
         {
-            if (cs == null)
-            {
-                _lblFlightMode.Text = "DISCONNECTED";
-                _lblFlightMode.Foreground = WpfTheme.Error;
-                return;
-            }
-            _lblFlightMode.Text = cs.armed ? $"{cs.mode} · ARMED" : (cs.mode ?? "UNKNOWN");
+            _lblFlightMode.Text = ModeText(cs) ?? "UNKNOWN";
             _lblFlightMode.Foreground = cs.armed ? WpfTheme.Warning : WpfTheme.Text;
         }
 
-        private void UpdateGpsCard(CurrentState cs)
+        private static string GpsText(CurrentState cs)
         {
-            if (cs == null)
-            {
-                _lblGpsFix.Text = "No telemetry";
-                _lblGpsFix.Foreground = WpfTheme.SecondaryText;
-                return;
-            }
-            int gpsFix = (int)cs.gpsstatus;
-            string gpsText = gpsFix switch
+            string fix = (int)cs.gpsstatus switch
             {
                 0 => "No GPS",
                 1 => "No Fix",
@@ -125,22 +147,16 @@ namespace NOMAD.MissionPlanner
                 6 => "RTK Fixed",
                 _ => "Unknown",
             };
-            _lblGpsFix.Text = $"{gpsText} ({cs.satcount} sats)";
+            return $"{fix} ({cs.satcount} sats)";
+        }
+
+        private void UpdateGpsCard(CurrentState cs)
+        {
+            int gpsFix = (int)cs.gpsstatus;
+            _lblGpsFix.Text = GpsText(cs);
             _lblGpsFix.Foreground = gpsFix >= 3
                 ? WpfTheme.Success
                 : (gpsFix >= 1 ? WpfTheme.Warning : WpfTheme.Error);
-        }
-
-        private void UpdateBattery()
-        {
-            var mav = ConnectedAircraft();
-            if (mav == null)
-            {
-                _lblBattery.Text = "--.- V";
-                _lblBattery.Foreground = WpfTheme.SecondaryText;
-                return;
-            }
-            UpdateBatteryCard(BatteryHealth.Read(mav, 1));
         }
 
         private void UpdateBatteryCard(BatteryStatus battery)

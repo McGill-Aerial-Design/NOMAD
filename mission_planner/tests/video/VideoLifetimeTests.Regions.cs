@@ -251,7 +251,7 @@ internal static partial class VideoLifetimeTests
                 System.IO.Directory.CreateDirectory(folder);
                 try
                 {
-                    Check(player.TakeSnapshot(folder) != null, "The snapshot was not saved");
+                    Check(SaveSnapshot(player, folder) != null, "The snapshot was not saved");
                     PlayerVisionFrame(player, pipeline, Color.Blue);
                     string status = GetField<System.Windows.Controls.TextBlock>(player, "_lblStatus").Text;
                     Check(status.StartsWith("Saved: "), "The next frame replaced the snapshot result: " + status);

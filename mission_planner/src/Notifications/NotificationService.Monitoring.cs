@@ -142,7 +142,7 @@ namespace NOMAD.MissionPlanner
             _outage = Outage.None;
             _heardTicks = 0;
             bool closed;
-            lock (_lock) { closed = _notifications.Any(item => item.Open); _notifications.ForEach(item => item.Open = false); }
+            lock (_lock) { closed = _notifications.Any(item => item.Open); _notifications.ForEach(Close); _acknowledged.Clear(); }
             if (closed) { NotificationsCleared?.Invoke(this, EventArgs.Empty); } // The list shows the open rows first.
         }
 
@@ -193,6 +193,7 @@ namespace NOMAD.MissionPlanner
             // On the ground, the aircraft was possibly off. In flight, a change during the silence must give its alert.
             if (!Armed) { ResetBaselines(); }
             _heardTicks = heard;
+            lock (_lock) { _acknowledged.Clear(); }
             TellReturn(aircraft, alertsWereOff);
             return true;
         }
@@ -227,7 +228,7 @@ namespace NOMAD.MissionPlanner
             if (speak) { Say(voice, "aircraft", critical: true); } // First: a reader of the alert can fail.
             if (outage == Outage.AlertsOff && !told) { Log.Warn("Flight alerts are off. " + cause); }
             AddNotification(Armed ? NotificationSeverity.Critical : NotificationSeverity.Warning, NotificationCategory.Link,
-                title, cause, atOnce: true, open: true);
+                title, cause, atOnce: true, open: true, repeats: land);
         }
 
         private void CloseOutage()
@@ -253,11 +254,17 @@ namespace NOMAD.MissionPlanner
                 ? (Clock() - ticks) / (double)Stopwatch.Frequency : double.MaxValue;
             long arming = ArmedTicks;
             double silent = SecondsSinceVoice(critical != 0);
-            bool hold = SecondsSinceVoice(true) < CRITICAL_REPEAT_SECONDS;
+            bool acknowledged;
+            lock (_lock) { acknowledged = critical != 0 && _acknowledged.Contains(title); }
+            bool hold = acknowledged || SecondsSinceVoice(true) < CRITICAL_REPEAT_SECONDS;
             speak = arming != 0 && silent >= (critical != 0 ? BatterySpeechInterval.TotalSeconds : VOICE_SECONDS);
             bool told = _stoppedAlarms.TryGetValue(title, out var before) && (arming == 0 || (before.Arming == arming &&
                 (before.Critical == critical || (hold && (critical & ~before.Critical) == 0))));
-            if (told && (critical == 0 || !speak || (hold && (critical & ~before.Spoken) == 0))) { return false; }
+            // After a click, a battery that is good again for 30 s is a new event when it becomes critical again.
+            if (told && acknowledged && critical != before.Critical && SecondsSinceVoice(true) >= CRITICAL_REPEAT_SECONDS)
+            { _stoppedAlarms[title] = (before.Arming, critical, before.Spoken & critical); }
+            if (told && (critical == 0 || acknowledged || !speak || (hold && (critical & ~before.Spoken) == 0))) { return false; }
+            lock (_lock) { _acknowledged.Remove(title); }
             if (!hold || before.Arming != arming) { before = default; }
             _stoppedAlarms[title] = (arming, critical | before.Critical, before.Spoken | (speak ? critical : 0));
             if (!speak) { return true; }
@@ -425,7 +432,8 @@ namespace NOMAD.MissionPlanner
             if (speak) { Say(voice + (last.Critical ? " Last value was critical. Land now." : ""), title, last.Critical); }
             string value = last.Voltage > 0 ? $" Last value {last.Voltage:F1} V." : "";
             AddNotification(last.Critical ? NotificationSeverity.Critical : NotificationSeverity.Warning, category, title,
-                $"{text}{value} {(last.Critical ? "It was critical - LAND NOW" : rest)}", atOnce: true, open: true);
+                $"{text}{value} {(last.Critical ? "It was critical - LAND NOW" : rest)}", atOnce: true, open: true,
+                repeats: last.Critical);
         }
 
         private void TellAlarmWorks(string title, string endTitle, string text, NotificationCategory category)
@@ -436,7 +444,11 @@ namespace NOMAD.MissionPlanner
         }
 
         private void CloseRows(string title)
-        { lock (_lock) { _notifications.FindAll(item => item.Title == title).ForEach(item => item.Open = false); } }
+        {
+            lock (_lock) { _notifications.FindAll(item => item.Title == title).ForEach(Close); _acknowledged.Remove(title); }
+        }
+
+        private static void Close(Notification row) => row.Open = row.Repeats = false;
 
         private void CheckOneBattery(MAVState mav, int idx, double? voltage)
         {

@@ -137,6 +137,9 @@ internal static partial class VideoLifetimeTests
                         PlayerVisionFrame(player, pipeline, Color.Blue);
                         Check(player.StartTracking(), "Fault fixture could not restart explicitly");
                     }
+                    // Before the last frame, because NOMAD measures its stop from there.
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    PlayerVisionFrame(player, pipeline, Color.Blue);
                     int commands = player.SubmittedTrackingCommands;
                     peer.StreamAttitude = false;
                     if (fault == "Invalid") { peer.Attitude(float.NaN); peer.Receive(); }
@@ -148,6 +151,10 @@ internal static partial class VideoLifetimeTests
                     PlayerVisionFrame(player, pipeline, Color.Blue);
                     Check(!player.IsTracking && player.SubmittedTrackingCommands == commands,
                         fault + " aircraft attitude retained tracking or emitted another mount target");
+                    // With a stop of 0.5 s, NOMAD names the stop.
+                    Check(clock.ElapsedMilliseconds >= 500 || player.TrackingStatus ==
+                        "Gimbal tracking stopped: no new heading or heartbeat from the aircraft. Click Start tracking.",
+                        fault + " aircraft attitude: the status does not give the reason: " + player.TrackingStatus);
                 }
             }
         }

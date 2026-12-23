@@ -78,6 +78,8 @@ internal static partial class PluginUiTests
         Case("battery change", BatteryChange);
         Case("battery no data", BatteryNoData);
         Case("critical battery no data", CriticalBatteryNoData);
+        Case("acknowledge alarm", AcknowledgeAlarm);
+        Case("acknowledge one battery", AcknowledgeOneBattery);
         Case("battery never sent", BatteryNeverSent);
         Case("battery unknown", BatteryUnknown);
         Case("hidden battery", HiddenBattery);
@@ -153,6 +155,7 @@ internal static partial class PluginUiTests
         Case("failed start", FailedStart);
         Case("failed pages", FailedPages);
         Case("half a menu", HalfMenu);
+        Case("stale cards", StaleCards);
         Case("failed link status", FailedLinkStatus);
         Case("busy clipboard", BusyClipboard);
         Case("router port in use", RouterPortInUse);
@@ -439,7 +442,9 @@ internal static partial class PluginUiTests
         {
             Log.Info("waiting line");
             Pump(() => Notices() > 0, 15000);
-            Check(Notices() == 1 && service.Notifications[0].Message.Contains(lost), "A log that cannot be written gave no notification.");
+            string message = service.Notifications[0].Message;
+            Check(Notices() == 1 && message.StartsWith("nomad.log: "), "A log that cannot be written gave no notification.");
+            Check(!message.Contains(Path.GetDirectoryName(folder)), "The notification has a full path: " + message);
             Check(Printed() == 1, "The console got the waiting line " + Printed() + " times, not 1.");
             int Refused() => (int)logType.GetField("_refused", HiddenStatic).GetValue(null);
             void End() => logType.GetMethod("FlushAtEnd", HiddenStatic).Invoke(null, null);

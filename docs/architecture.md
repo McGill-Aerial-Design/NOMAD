@@ -163,8 +163,9 @@ own menu, HUD and fence map remain native host controls. This UI targets Windows
 
 Views refreshed by the main screen implement
 `IUpdatableView`. Use `UiAsync` to observe event-handler errors and marshal synchronous
-updates to an existing UI handle. `UiAsync` and the `WpfUi.Action` buttons use `Guard`. For a failure, `Guard` runs
-the report that the caller gives and then writes the full error to the log. A cause is the exception type, its `HResult`,
+updates to an existing UI handle. For a file that the UI thread writes in flight, use `FileQueue`: it writes on the pool,
+in order, and a slow disk does not stop the setpoints. `UiAsync` and the `WpfUi.Action` buttons use `Guard`. For a
+failure, `Guard` runs the report that the caller gives and then writes the full error to the log. A cause is the exception type, its `HResult`,
 its text without digits, and the place in the deepest NOMAD method of the stack. All come from the base exception. If that
 has no NOMAD method, the nearest wrapper that has one gives the place.
 The log and the notifications show a new cause at once. The log shows the same cause again after 30 s, with a count.
@@ -190,6 +191,8 @@ aircraft, and the link that the router selects is not proof. Each new loss opens
 of a flight alert. `LinkNotices` compares the IDs of the links, because two links can have the same name. Its texts use
 `MAVLinkConnectionManager.LinkName`.
 A toast grows with its text, up to 5 lines for the title and 8 lines for the message. Put the most important words first.
+A path can have the name of the user. The notifications of `Guard` and the log show `%USERPROFILE%` for the user folder,
+and `~` for a home folder of Linux. In a notification, a path in quotation marks keeps only its last name.
 A cancellation that arrives at `Guard` is a failure, because a timeout can arrive as a cancellation. If the owner cancels
 its own work, the owner catches the cancellation with a `when` on its own token.
 Unsubscribe events and dispose timers, frames,
