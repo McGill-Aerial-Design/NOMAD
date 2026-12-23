@@ -23,6 +23,11 @@ namespace NOMAD.MissionPlanner
         public string Model { get; set; }
         public string Error { get; set; }
         public string Warning { get; set; }
+        // Refused: the tracker did not accept the region, and Error says why. Detail and Code: the real error with its
+        // stack and its HResult, for the log only.
+        public bool Refused { get; set; }
+        public string Detail { get; set; }
+        public int Code { get; set; }
         public int Width { get; set; }
         public int Height { get; set; }
         public int Capacity { get; set; }
@@ -66,7 +71,8 @@ namespace NOMAD.MissionPlanner
         internal static string VisionFileDamaged(string name) =>
             VisionFile + name + " is damaged in the plugin. Install the plugin again.";
         internal static string VisionFileNotUnpacked(string name, int error) => VisionFile + name +
-            " could not be unpacked (Windows error " + error + "). Close other programs, then try again.";
+            " could not be unpacked (Windows error " + error + "). Close other programs, then try again. " +
+            "If the error stays, install the plugin again.";
         internal static string VisionFileNotWritten(string name, Exception error) => VisionFile + name +
             " could not be written (Windows error " + (error.HResult & 0xFFFF) + "). Close any other Mission Planner, " +
             "check the disk space, then try again.";

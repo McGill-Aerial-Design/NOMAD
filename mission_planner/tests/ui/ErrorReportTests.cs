@@ -975,9 +975,20 @@ internal static partial class PluginUiTests
             ("radio", "", Quiet), ("radio", "radio", "Link connected: radio"), ("radio", "", Alone));
         Sequence("announcement on a different link", ("radio", "radio", "Link connected: radio"), (None, "", Alone),
             ("lte", "", Quiet), ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
-        Sequence("change with a loss", ("radio", "radio lte", "Link connected: radio"),
-            ("lte", "lte", "! radio lost the aircraft. Active link: lte"), ("lte", "lte", Quiet),
-            ("lte", "radio lte", "Active link: lte"), ("lte", "lte", Quiet), ("radio", "radio lte", "Active link: radio"));
+        const string RadioLost = "! radio lost the aircraft. Active link: lte";
+        // The radio is back only after it hears the aircraft for the full wait.
+        var back = Wait(LinkNotices.StartTicks - 1, "lte", "radio lte").Concat(new[] { ("lte", "radio lte", "Active link: lte") });
+        var loss = new[] { ("radio", "radio lte", "Link connected: radio"), ("lte", "lte", RadioLost), ("lte", "lte", Quiet) };
+        Sequence("change with a loss", loss.Concat(back).Concat(new[] { ("lte", "radio lte", Quiet), ("lte", "lte", RadioLost),
+            ("lte", "lte", Quiet) }).Concat(back).Concat(new[] { ("radio", "radio lte", "Active link: radio") }).ToArray());
+        // A radio that comes and goes: its warning stays, without a second one.
+        var flap = Wait(LinkNotices.StartTicks - 1, "lte", "radio lte").Concat(Wait(1, "lte", "lte"));
+        Sequence("backup link that comes and goes", loss.Concat(flap).Concat(flap).Concat(flap).Concat(back).ToArray());
+        Sequence("backup link that never had the aircraft", ("radio", "radio lte", "Link connected: radio"),
+            ("radio", "radio", Quiet), ("radio", "radio lte", Quiet), ("radio", "radio", Quiet));
+        Sequence("loss of the backup link and of the active link", ("radio", "radio", "Link connected: radio"),
+            ("lte", "lte", "! radio lost the aircraft. Active link: lte"), ("lte", "", "! Aircraft not heard on lte. No other link has the aircraft."),
+            ("lte", "lte", "Link connected: lte. radio still does not hear the aircraft."), ("lte", "lte", Quiet));
         Sequence("change a moment after the loss", ("radio", "radio lte", "Link connected: radio"),
             ("radio", "lte", "! Aircraft not heard on radio. lte has the aircraft."),
             ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
