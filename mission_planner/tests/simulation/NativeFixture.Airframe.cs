@@ -165,7 +165,7 @@ namespace NOMAD.Simulation
                 // when it was acknowledged; the camera delay check in progress.
                 int tiltStep = -1, tiltRequest = 10;
                 double tiltAcknowledged = double.NaN, tiltRequested = 0;
-                System.Threading.Tasks.Task<int?> delayCheck = null;
+                System.Threading.Tasks.Task<CameraDelay> delayCheck = null;
                 // Each pose holds for its travel at the profile's gimbal rate, then for HoldSeconds.
                 Action<int> aim = index =>
                 {
@@ -195,7 +195,7 @@ namespace NOMAD.Simulation
                             records.WriteLine(json.Serialize(Record(frame, stage, pose, profile,
                                 stage == "validate" || stage == "neutral" || stage.StartsWith("tilt") ? learned : null,
                                 pipeline.CaptureFor(frame.ReceivedTicks), stage.StartsWith("tilt") ? tiltStep : -1,
-                                profile.CameraDelayEstimateMs)));
+                                profile.PictureDelayMs)));
                         }
                         while (autopilot != null && received.TryDequeue(out object message))
                         { autopilot.WriteLine(json.Serialize(new { stage, pose, message })); }
@@ -298,10 +298,11 @@ namespace NOMAD.Simulation
                             }
                             if (!delayCheck.IsCompleted) { return; }
                             Require(delayCheck.Status == System.Threading.Tasks.TaskStatus.RanToCompletion &&
-                                delayCheck.Result.HasValue, "camera_delay_not_measured: " + Hint(player));
-                            player.ApplyCameraDelay(delayCheck.Result.Value);
+                                delayCheck.Result != null, "camera_delay_not_measured: " + Hint(player));
+                            profile.SetCameraDelay(delayCheck.Result);
+                            player.ApplyCameraDelay(profile);
                             File.WriteAllText(Path.Combine(run, "camera-delay.json"), json.Serialize(new {
-                                camera_delay_ms = delayCheck.Result.Value, receiver_latency_ms = profile.LatencyMs }));
+                                camera_delay_ms = delayCheck.Result.PoseMs, receiver_latency_ms = profile.LatencyMs }));
                             next("tilt-measured"); aim(0);
                         }
                         else if (stage == "tilt" || stage == "tilt-measured")

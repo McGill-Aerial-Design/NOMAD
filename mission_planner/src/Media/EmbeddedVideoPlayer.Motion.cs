@@ -19,7 +19,7 @@ namespace NOMAD.MissionPlanner
             { detail += " | Estimated area search hint; ground " +
                 frame.Motion.Camera.GroundHeightAboveHomeMeters.ToString("0.0") + " m above HOME (" +
                 frame.Motion.Camera.GroundSource + "), camera delay " +
-                _input.CameraDelayEstimateMs + " ms; no steering authority"; }
+                _input.PictureDelayMs + " ms; no steering authority"; }
             System.Windows.Automation.AutomationProperties.SetHelpText(_surface, detail);
             return detail;
         }

@@ -180,7 +180,7 @@
                     <TextBlock Text="Camera and records" Style="{StaticResource SheetHeading}" />
                     <WrapPanel>
                         <Button x:Name="MeasureDelayButton" Content="Measure delay" AutomationProperties.Name="Measure camera delay"
-                                ToolTip="Point the camera at a still scene. NOMAD tilts the gimbal 10° four times and times the picture change." />
+                                ToolTip="Point the camera at a still scene. NOMAD tilts the gimbal 10° eight times and measures how late the picture is. Click again to stop." />
                         <Button x:Name="MarkAirframeButton" Content="Mark airframe" AutomationProperties.Name="Mark airframe"
                                 ToolTip="Paint the propellers and legs that this camera sees. Depth then ignores them at every gimbal angle." />
                         <Button x:Name="SnapshotButton" Content="Snapshot" AutomationProperties.Name="Take snapshot"

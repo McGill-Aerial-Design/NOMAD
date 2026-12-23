@@ -37,7 +37,6 @@ namespace NOMAD.MissionPlanner
         private ComboBox _cmbTrackingMode, _cmbObjectTracker;
         private CheckBox _chkGroundPrediction;
         private Label _lblCameraDelay;
-        private int _cameraDelayMs;
         private Label _lblAirframe;
         private string _airframeMask = "";
         private ComboBox _cmbLens;
@@ -203,8 +202,8 @@ namespace NOMAD.MissionPlanner
                 "comes from the flight controller's downward rangefinder or terrain data (HOME level otherwise). " +
                 "Leave off for walls. GPS/pose estimates never authorize steering.";
             AddRow(tab, "Camera delay:", _lblCameraDelay = WpfUi.Text(""));
-            _lblCameraDelay.ToolTip = "Measured on the Video page: More → Measure delay. Servo tracking and the " +
-                "ground hint use it to match frames with aircraft motion.";
+            _lblCameraDelay.ToolTip = "Measured on the Video page: More → Measure delay. Depth, fly follow, geo " +
+                "snapshots, the ground hint and servo tracking use it to match frames with aircraft motion.";
             AddRow(tab, "Airframe mask:", _lblAirframe = WpfUi.Text(""));
             _lblAirframe.ToolTip = "Painted on the Video page: More → Mark airframe. Depth ignores the directions " +
                 "where this camera sees its own propellers and legs. Each camera profile keeps its own mask.";
@@ -243,12 +242,12 @@ namespace NOMAD.MissionPlanner
             _cmbTrackingMode.SelectedItem = input?.TrackingMode ?? "Object";
             _cmbObjectTracker.SelectedIndex = input?.ObjectTracker == "GPU" ? 1 : 0;
             _chkGroundPrediction.IsChecked = input?.GroundPredictionEnabled ?? false;
-            _cameraDelayMs = input?.CameraDelayEstimateMs ?? 0;
             _airframeMask = input?.AirframeMask ?? "";
             _lblAirframe.Text = _airframeMask == "" ? "None · Video page → More → Mark airframe"
                 : "Marked (Video page → More → Mark airframe to change)";
-            _lblCameraDelay.Text = _cameraDelayMs == 0 ? "Not measured · Video page → More → Measure delay"
-                : _cameraDelayMs + " ms (measured on the Video page)";
+            _lblCameraDelay.Text = input == null ? "" : input.CameraDelayText + " · " +
+                (input.CameraDelayProblem == null ? "Measured on the Video page" :
+                input.CameraDelayProblem + " Video page → More → Measure delay");
             _numVisionFov.Value = input?.HorizontalFovDeg ?? 90;
             LoadLensChoices(input?.Lens);
             _numVisionPitchMin.Value = input?.PitchMinDeg ?? -90;
@@ -458,7 +457,6 @@ namespace NOMAD.MissionPlanner
                 TrackingMode = (string)_cmbTrackingMode.SelectedItem,
                 ObjectTracker = _cmbObjectTracker.SelectedIndex == 1 ? "GPU" : "CPU",
                 GroundPredictionEnabled = _chkGroundPrediction.IsChecked == true,
-                CameraDelayEstimateMs = _cameraDelayMs,
                 AirframeMask = _airframeMask,
                 HorizontalFovDeg = (int)_numVisionFov.Value,
                 PitchMinDeg = (int)_numVisionPitchMin.Value, PitchMaxDeg = (int)_numVisionPitchMax.Value,
@@ -469,6 +467,7 @@ namespace NOMAD.MissionPlanner
                 ServoGimbalAxes = _editingGimbalAxes.Select(axis => axis.Copy()).ToList(),
             };
             input.SetLens(_lens);
+            input.KeepCameraDelay(_editingVideoInput);
             input.Validate();
             if (Config.VideoInputs.Any(other => !ReferenceEquals(other, _editingVideoInput) &&
                 string.Equals(other.Name, input.Name, StringComparison.OrdinalIgnoreCase)))
