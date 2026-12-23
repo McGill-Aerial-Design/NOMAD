@@ -16,11 +16,15 @@ using System.Windows.Forms;
 //   disk(C:) the second process writes 4 kB through to the disk four times each second; one kind for each drive
 //   program  a thread of highest priority in this process: a stop of the process or of all its .NET threads
 //   UI       the UI thread runs no message; its CPU time, wait reason and stack tell why
+// The second process also ends this program when a case does not end. See WatchCases.
 // This file uses no type of the plugin, so that the second process stays small.
 internal sealed class StallWitness
 {
     internal const string MachineArgument = "--stall-witness";
     private const string EndMark = " .";
+    // A case that needs more time than this never ends. The longest case needs 208 s on a GitHub machine and the next one
+    // 51 s, so a slow computer does not come near.
+    private const int CaseLimitS = 600, StacksLimitMs = 60000;
     // The second process writes who used the disk in each second with this many page reads or MB.
     private const int BusyFaults = 200, BusyMegabytes = 5, MostPrograms = 5;
     private const int GapMs = 100, LongUiMs = 300, FirstLookMs = 250, NextLookMs = 500, MostLooks = 6, MostLines = 25;
@@ -81,7 +85,7 @@ internal sealed class StallWitness
         {
             _machine = Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,
                 MachineArgument + " " + Process.GetCurrentProcess().Id)
-            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardInput = true });
             new Thread(ReadMachine) { IsBackground = true }.Start();
         }
         catch (System.ComponentModel.Win32Exception) { _noMachine = true; }
@@ -101,10 +105,12 @@ internal sealed class StallWitness
         catch (System.ComponentModel.Win32Exception) { } // It ends now.
     }
 
-    // Call it on the UI thread at the start of each case.
-    internal void Begin(string name)
+    // Call it on the UI thread at the start of each case. role: of a failure, for the line that starts with FAIL.
+    internal void Begin(string name, string role)
     {
         Answer();
+        try { _machine?.StandardInput.WriteLine(role + "|" + name); }
+        catch (IOException) { _noMachine = true; }
         lock (_gate) { _caseStart = _uiLast; _cases.Add((_uiLast.Ticks, name)); _fewestCasePages = _uiLast.FreePages; }
     }
 
@@ -369,12 +375,52 @@ internal sealed class StallWitness
             }) { IsBackground = true }.Start();
         }
         new Thread(WatchPrograms) { IsBackground = true }.Start();
+        new Thread(() => WatchCases(int.Parse(programId))) { IsBackground = true }.Start();
         using (var program = Process.GetProcessById(int.Parse(programId)))
         {
             long last = Stopwatch.GetTimestamp();
             while (!program.WaitForExit(5)) { last = WriteGap("machine", last); }
         }
         return 0;
+    }
+
+    // Ends the program when one case does not end, with the stacks of its threads. The program itself cannot do that: a
+    // stopped collection or loader lock stops all of its threads. It gets a line at the start of each case.
+    private static void WatchCases(int programId)
+    {
+        string current = null;
+        var clock = new Stopwatch();
+        new Thread(() =>
+        {
+            string line;
+            while ((line = Console.ReadLine()) != null) { lock (clock) { current = line; clock.Restart(); } }
+        }) { IsBackground = true }.Start();
+        while (true)
+        {
+            Thread.Sleep(500);
+            string[] hung;
+            long elapsed;
+            lock (clock)
+            {
+                elapsed = clock.ElapsedMilliseconds;
+                if (elapsed < CaseLimitS * 1000L) { continue; }
+                hung = current.Split(new[] { '|' }, 2);
+            }
+            // The same form as each other failure, for the soak report.
+            Console.Error.WriteLine("FAIL: " + hung[1] + " (" + hung[0] + ", after " + elapsed + " ms)");
+            Console.Error.WriteLine("The case did not end in " + CaseLimitS + " s. The program ends now, so no later case runs. " +
+                "The threads of the program:");
+            string stacks = null;
+            var read = new Thread(() =>
+            {
+                try { stacks = HangReport.Stacks(programId); }
+                catch (Exception error) { stacks = "Windows did not give the stacks: " + error; }
+            }) { IsBackground = true };
+            read.Start();
+            Console.Error.WriteLine(read.Join(StacksLimitMs) ? stacks : "The stacks were not ready in 60 s.");
+            using (var program = Process.GetProcessById(programId)) { program.Kill(); program.WaitForExit(); }
+            Environment.Exit(1);
+        }
     }
 
     // Which programs use the disk, also those of the computer itself.

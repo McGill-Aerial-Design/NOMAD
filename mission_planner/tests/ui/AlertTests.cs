@@ -20,12 +20,13 @@ internal static partial class PluginUiTests
     // A port without data. It accepts each call.
     private sealed class FakePort : RealProxy
     {
-        internal bool Open = true;
+        internal bool Open = true, Fails;
         internal FakePort() : base(typeof(ICommsSerial)) { }
 
         public override IMessage Invoke(IMessage message)
         {
             var call = (IMethodCallMessage)message;
+            if (Fails) { return new ReturnMessage(new IOException("Fixture port"), call); }
             var type = ((System.Reflection.MethodInfo)call.MethodBase).ReturnType;
             object result = call.MethodName == "get_IsOpen" ? Open : call.MethodName == "get_PortName" ? "COM9" :
                 type.IsValueType && type != typeof(void) ? Activator.CreateInstance(type) : null;
@@ -299,7 +300,7 @@ internal static partial class PluginUiTests
             "The loss with a critical battery must give one row, and its phrase again after 30 s: " + Rows() + " / " + phrases +
             " / " + again);
 
-        monitor.After(aircraft.Heartbeat);
+        monitor.After(aircraft.Heartbeat); monitor.Wait(3); monitor.After(aircraft.Heartbeat);
         phrases = monitor.Phrases();
         Check(Rows() == "Critical Aircraft 1 Not Heard | Info Aircraft 1 Heard Again" &&
             phrases == "Battery 1, no data. Last value was critical. Land now." &&
@@ -1158,11 +1159,14 @@ internal static partial class PluginUiTests
     }
 
     // The selected radio comes back without battery data. The battery changes on the second radio after that. A critical one is
-    // told at once. If it is good again, the critical row ends after 30 s.
+    // told at once. If it is good again, the later alarm for no data does not tell the old critical value.
     private static void BatteryOfSecondRadio(NotificationService service, string log)
     {
         foreach (var (before, last, after, seconds, row, expected) in new[]
-            { (22.0, 20.0, 20.0, 3, CriticalNoData, "Battery 1, no data. Last value was critical. Land now."), (20.9, 20.9, 24.0, 32, NoData, "") })
+        {
+            (22.0, 20.0, 20.0, 3, CriticalNoData, "Battery 1, no data. Last value was critical. Land now."),
+            (20.9, 20.9, 24.0, 16, NoData, "Battery 1, no data."),
+        })
         {
             Aircraft first = new Aircraft { Armed = true }, second = new Aircraft { Armed = true };
             SetBattery(first);
@@ -1221,9 +1225,80 @@ internal static partial class PluginUiTests
         service.NotificationAdded += (sender, args) =>
         { if (!failed && args.Notification.Title == "Aircraft 1 Not Heard") { failed = true; throw new IOException("Fixture"); } };
         first.Port.Open = false; monitor.Select(second);
+        string phrases = monitor.Phrases();
         monitor.After(second.Heartbeat, () => second.Battery(15));
+        Check(phrases == "Aircraft not heard.", "A failed reader of the alert took its phrase: '" + phrases + "'");
         Check(failed && service.Notifications.Any(item => item.Title == "BATT1 Critical"),
             "The checks stay off after a failure at the selection. Failure: " + failed);
+    }
+
+    // The state of the first port gives a failure at each check.
+    private static void FailedPort(NotificationService service, string log)
+    {
+        Aircraft first = new Aircraft { Armed = true }, second = new Aircraft(2) { Armed = true };
+        SetBattery(second);
+        using var monitor = new Monitor(service, first);
+        monitor.After(first.Heartbeat);
+        first.Port.Fails = true; monitor.Select(second);
+        monitor.After(second.Heartbeat, () => second.Battery(15));
+        Check(service.Notifications.Any(item => item.Title == "BATT1 Critical"), "A failed port stops the checks of the next aircraft.");
+    }
+
+    // Battery 1 is spoken. Then only battery 2 is critical, then battery 1, and then battery 2 again.
+    private static void ChangingCriticalSet(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft); SetBattery(aircraft, 2);
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20), () => aircraft.Battery(22, 2)); monitor.Phrases();
+        string Silent(double seconds, int critical)
+        {
+            aircraft.Link.MAV.param["BATT_CRT_VOLT"].Value = critical == 1 ? 21 : 18;
+            aircraft.Link.MAV.param["BATT2_CRT_VOLT"].Value = critical == 2 ? 23 : 18;
+            monitor.Wait(seconds); monitor.Tick();
+            return monitor.Phrases();
+        }
+        string first = Silent(5, 1), change = Silent(1, 2), back = Silent(9, 1), second = Silent(1, 2);
+        Check(first == LostCritical && change + back == "" &&
+            second == "Aircraft not heard. Last value of Battery 2 was critical. Land now.",
+            "A critical battery that changes said: '" + string.Join("', '", first, change, back, second) + "'");
+    }
+
+    // The selected radio has 8400 mAh and 22 V. The second one has a newer and worse value: 8600 mAh, or 20 V before the arming.
+    private static void WorstOfTwoRadios(NotificationService service, string log)
+    {
+        foreach (bool arms in new[] { false, true })
+        {
+            Aircraft first = new Aircraft { Armed = !arms }, second = new Aircraft { Armed = !arms };
+            SetBattery(first);
+            first.Link.MAV.param["BATT_CAPACITY"].Value = 10000; first.Link.MAV.param["BATT_CRT_MAH"].Value = 1500;
+            using var monitor = new Monitor(service, first);
+            monitor.Add(second);
+            monitor.After(first.Heartbeat, () => first.Battery(22, 1, 8400), first.Next, second.Heartbeat,
+                () => second.Battery(arms ? 20 : 22, 1, arms ? 8400 : 8600), second.Next);
+            if (arms)
+            {
+                first.Armed = second.Armed = true;
+                monitor.Wait(1); monitor.After(first.Heartbeat, second.Heartbeat, second.Next);
+            }
+            monitor.Phrases(); monitor.Wait(5); monitor.Tick();
+            string phrases = monitor.Phrases();
+            Check(phrases == LostCritical, "The worse value of the second radio is lost: '" + phrases + "', armed after it: " + arms);
+        }
+    }
+
+    // The battery message comes 1 s after the return of an aircraft with a critical battery.
+    private static void DataAfterReturn(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20));
+        monitor.Lose(); monitor.Phrases();
+        monitor.After(aircraft.Heartbeat); monitor.Wait(1); monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20));
+        string phrases = monitor.Phrases();
+        Check(phrases.StartsWith("Battery 1 critical") && !service.Notifications.Any(item => item.Title == "BATT1 No Data"),
+            "Battery data 1 s after a return gave: '" + phrases + "', " + AlertRows(service, NotificationCategory.Battery));
     }
 
     // Battery 2 becomes critical 3 s after the phrase about battery 1.

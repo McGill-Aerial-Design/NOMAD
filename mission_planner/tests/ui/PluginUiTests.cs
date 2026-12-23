@@ -98,6 +98,7 @@ internal static partial class PluginUiTests
         LongMenu();
         FieldLabels();
         Theme(directory);
+        SettingsWarning(directory);
         SettingsInputPause();
         GimbalScreenAxes();
         GimbalPreferenceFailure(directory);
@@ -636,9 +637,10 @@ internal static partial class PluginUiTests
         {
             var checkbox = (System.Windows.Controls.CheckBox)typeof(GimbalJoystickWindow).GetField("_chkArrowKeys", Hidden).GetValue(window);
             checkbox.IsChecked = true;
-            Check(checkbox.IsChecked != true && !GimbalArrowKeyFilter.Enabled && !profiles.Selected.Config.GimbalArrowKeysEnabled &&
-                service.Notifications.Count == 1 && service.Notifications[0].Severity == NotificationSeverity.Warning,
-                "Failed keyboard-preference save escaped the UI, retained a false checkbox, or hid its warning.");
+            Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
+                service.Notifications.Count == 1 && service.Notifications[0].Severity == NotificationSeverity.Warning &&
+                service.Notifications[0].Message.StartsWith("It is used now, but not saved: "),
+                "A failed save refused the arrow keys, or hid its warning.");
             Capture(window, directory, "gimbal-save-failure.png", window.Size);
             using var notifications = new NotificationPanel(service);
             Capture(notifications, directory, "gimbal-save-warning.png", new Size(450, 260));
@@ -646,14 +648,16 @@ internal static partial class PluginUiTests
             typeof(NOMADProfiles).GetField("_path", Hidden).SetValue(profiles, validPath);
             bool saving = true;
             filter.CanSave = () => !saving;
-            checkbox.IsChecked = true;
-            Check(checkbox.IsChecked != true && !GimbalArrowKeyFilter.Enabled && !profiles.Selected.Config.GimbalArrowKeysEnabled &&
+            checkbox.IsChecked = false;
+            Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
                 !File.Exists(validPath), "A concurrent save admitted a keyboard preference or changed its UI state.");
             saving = false;
-            checkbox.IsChecked = true;
-            Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled &&
-                NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.GimbalArrowKeysEnabled,
+            checkbox.IsChecked = false;
+            Check(checkbox.IsChecked == false && !GimbalArrowKeyFilter.Enabled &&
+                !NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.GimbalArrowKeysEnabled,
                 "Keyboard preference could not be retried after the other save completed.");
+            Check(!service.Notifications.Any(item => item.Title.StartsWith("Arrow keys changed.")),
+                "The warning stayed after the save.");
             Capture(window, directory, "gimbal-save-recovered.png", window.Size);
         }
         finally { window.Close(); OutputController.Shutdown(); NotificationService.Shared = previous; }
@@ -966,6 +970,56 @@ internal static partial class PluginUiTests
         settings.Scale(new SizeF(1.5f, 1.5f));
         calibrated.BringIntoView();
         Capture(settings, directory, "camera-calibration-review-150.png", settings.Size);
+    }
+
+    // The longest warning must be on the screen without a scroll, also in the smallest room: 1180 x 760 at 200 %.
+    private static void SettingsWarning(string directory)
+    {
+        string path = Path.Combine(directory, "settings-warning.json");
+        NOMADProfiles Window() => NOMADProfiles.LoadFromPaths(path, path + ".bak");
+        VideoInputProfile Camera(string name) => new VideoInputProfile { Name = name, Url = "rtsp://camera.invalid/live" };
+        var start = new NOMADProfiles(new NOMADConfig { AircraftName = "Example Copter", SelectedVideoInputName = "Front camera",
+            VideoInputs = new List<VideoInputProfile> { Camera("Front camera"), Camera("Rear camera") } });
+        string first = start.SelectedId;
+        start.Add(new NOMADConfig { AircraftName = "Example Plane" }); start.SelectedId = first;
+        typeof(NOMADProfiles).GetField("_path", Hidden).SetValue(start, path);
+        start.Save();
+        NOMADProfiles window = Window(), other = Window();
+        foreach (var aircraft in other.Aircraft)
+        {
+            aircraft.Config.GimbalMountMode = 3; aircraft.Config.RouterLocalPort = 14700; aircraft.Config.AudioAlerts = false;
+            aircraft.Config.VideoInputs.Clear(); aircraft.Config.SelectedVideoInputName = "";
+            aircraft.Config.ActuatorDefinitions = Newtonsoft.Json.Linq.JArray.Parse("[{\"id\":\"drop\",\"name\":\"Drop\"," +
+                "\"behavior\":\"RelayToggle\",\"channel\":0,\"safe_pwm\":1000}]");
+        }
+        other.Save();
+        var draft = window.Draft(true);
+        using (var settings = new NOMADSettingsForm(draft, window.Selected.Config))
+        {
+            Capture(settings, directory, "settings-warning.png", new Size(1180, 760));
+            settings.MinimumSize = Size.Empty;
+            Capture(settings, directory, "settings-warning-small.png", new Size(590, 380));
+            var root = (System.Windows.FrameworkElement)((System.Windows.Forms.Integration.ElementHost)settings.Controls[0]).Child;
+            var image = new System.Windows.Media.Imaging.RenderTargetBitmap(1180, 760, 192, 192, System.Windows.Media.PixelFormats.Pbgra32);
+            image.Render(root);
+            var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+            using (var stream = File.Create(Path.Combine(directory, "settings-warning-200.png"))) { png.Save(stream); }
+            var text = ((System.Windows.Controls.Panel)root).Children.OfType<System.Windows.Controls.TextBlock>()
+                .Single(block => block.Text.StartsWith("WARNING: "));
+            var place = text.TransformToAncestor(root).TransformBounds(new System.Windows.Rect(text.RenderSize));
+            Check(text.Text == "WARNING: " + draft.Notice && text.Text.Contains("payloads") && text.Text.Contains("cameras") && text.ActualHeight > 0 && place.Top >= 0 && place.Left >= 0 &&
+                place.Bottom <= 380 && place.Right <= 590, "The warning is not on the screen: " + place + " " + text.Text);
+        }
+        // The file cannot be read: only an export is possible, also after a different selection.
+        File.WriteAllText(path, "{");
+        using (var settings = new NOMADSettingsForm(window.Draft(false), window.Selected.Config))
+        {
+            object Part(string name) => typeof(NOMADSettingsForm).GetField(name, Hidden).GetValue(settings);
+            ((System.Windows.Controls.ComboBox)Part("_cmbAircraft")).SelectedIndex = 1;
+            Check(settings.Config.AircraftName == "Example Plane" && ((System.Windows.Controls.Button)Part("_actions")).IsEnabled &&
+                !((System.Windows.Controls.Button)Part("_save")).IsEnabled, "Settings can save over a file that it cannot read.");
+        }
     }
 
     // The 3D map with the real scan path: a field of flat ground and two poles, flown north past them. Each frame

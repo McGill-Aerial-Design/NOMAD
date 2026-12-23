@@ -48,7 +48,6 @@ namespace NOMAD.MissionPlanner
             _cmbAircraft.Items.Clear();
             foreach (var profile in Profiles.Aircraft) _cmbAircraft.Items.Add(profile);
             _cmbAircraft.SelectedItem = Profiles.Selected;
-            _btnRemoveAircraft.IsEnabled = Profiles.Aircraft.Count > 1;
             _txtAircraftName.Text = Config.AircraftName;
             _txtFlightController.Text = Config.FlightControllerModel;
             _txtReceiver.Text = Config.ReceiverType;
@@ -71,30 +70,42 @@ namespace NOMAD.MissionPlanner
 
         private void AircraftSelectionChanged(object sender, EventArgs args)
         {
+            ShowSelection();
             if (_loadingAircraft || !(_cmbAircraft.SelectedItem is AircraftProfile next) ||
                 next.Id == Profiles.SelectedId)
             {
                 return;
             }
-            try
+            Review("Aircraft selection", "Aircraft profile requires review", () =>
             {
                 SaveSettings();
                 Profiles.SelectedId = next.Id;
                 LoadSettings();
-            }
-            catch (Exception error)
+            }, () =>
             {
                 _loadingAircraft = true;
                 _cmbAircraft.SelectedItem = Profiles.Selected;
                 _loadingAircraft = false;
-                MessageBox.Show(this, error.Message, "Aircraft profile requires review",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
+            });
+        }
+
+        // Without an aircraft in the list, only the list, the export of the values in use and Cancel work.
+        private void ShowSelection()
+        {
+            bool selected = _cmbAircraft.SelectedItem != null;
+            var line = (System.Windows.Controls.Panel)_cmbAircraft.Parent;
+            var tab = (System.Windows.Controls.Panel)line.Parent;
+            foreach (System.Windows.UIElement item in line.Children.Cast<object>().Concat(tab.Children.Cast<object>())
+                .Concat(_tabControl.Items.Cast<object>().Skip(1)).Concat(_actions.ContextMenu.Items.Cast<object>())
+                .Except(new object[] { _cmbAircraft, line, _exportInUse }))
+            { item.IsEnabled = selected; }
+            _save.IsEnabled = selected && _canSave;
+            _btnRemoveAircraft.IsEnabled = selected && Profiles.Aircraft.Count > 1;
         }
 
         private void AddAircraft(bool copy)
         {
-            try
+            Review("New aircraft profile", "Aircraft profile requires review", () =>
             {
                 SaveSettings();
                 var config = copy ? Config.Clone() : new NOMADConfig { ActuatorDefinitions = new JArray() };
@@ -102,12 +113,7 @@ namespace NOMAD.MissionPlanner
                 config.AircraftName = AvailableAircraftName(prefix);
                 Profiles.Add(config);
                 LoadSettings();
-            }
-            catch (Exception error)
-            {
-                MessageBox.Show(this, error.Message, "Aircraft profile requires review",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
+            });
         }
 
         private string AvailableAircraftName(string prefix)
