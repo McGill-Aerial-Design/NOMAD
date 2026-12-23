@@ -2,7 +2,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -53,20 +55,23 @@ namespace NOMAD.MissionPlanner
         private readonly PerspectiveCamera _camera = new PerspectiveCamera
         { FieldOfView = 60, NearPlaneDistance = .3, FarPlaneDistance = 3000 };
         private readonly TextBlock _status = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        private readonly TextBlock _saveStatus = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 6, 0, 8) };
         private readonly ComboBox _mode = new ComboBox { Width = 130, Items = { "Orbit", "Camera view" } };
         private readonly CheckBox _showCells = new CheckBox { Content = "Obstacles", IsChecked = true };
         private readonly CheckBox _showGround = new CheckBox { Content = "Ground", IsChecked = true };
         private readonly WinForms.Timer _refresh = new WinForms.Timer { Interval = 1000 };
         private readonly WinForms.Timer _live = new WinForms.Timer { Interval = 66 };
         private readonly List<Point3D> _trail = new List<Point3D>();
+        private readonly FileQueue _files;
         private double _azimuth = 45, _elevation = 35, _distance = 70;
         private Point _drag;
         private MapPose _lastPose;
         private int _groundVersion = -1;
         private int _obstacleCount, _pastCount;
 
-        internal MapViewer(ObstacleMemory map, GroundGrid ground, Func<MapPose> pose)
+        internal MapViewer(ObstacleMemory map, GroundGrid ground, Func<MapPose> pose, FileQueue files = null)
         {
+            _files = files ?? new FileQueue();
             _map = map; _ground = ground; _pose = pose;
             Text = "NOMAD 3D map"; Width = 1000; Height = 700;
             _mode.SelectedIndex = 0;
@@ -80,14 +85,13 @@ namespace NOMAD.MissionPlanner
                 "Depth from one camera cannot measure hills. For viewing only; it is not used to fly.";
             _showCells.Click += (sender, args) => Rebuild();
             _showGround.Click += (sender, args) => { _groundVersion = -1; Rebuild(); };
-            var saveCells = WpfUi.Action("Save obstacles",
-                () => Save("nomad-obstacles", path => _map.WritePly(path, Now())));
+            var saveCells = WpfUi.Action("Save obstacles", SaveObstacles);
             saveCells.ToolTip = "Save every confirmed obstacle cell as a PLY point cloud.";
             var clear = WpfUi.Action("Clear", () =>
             { _map.Clear(); _ground.Clear(); _trail.Clear(); _groundVersion = -1; Rebuild(); });
             clear.ToolTip = "Forget every obstacle, the ground and the trail.";
             var bar = new WrapPanel { Margin = new Thickness(6, 6, 6, 0) };
-            foreach (UIElement item in new UIElement[] { _mode, _showCells, _showGround, saveCells, clear })
+            foreach (UIElement item in new UIElement[] { _mode, _showCells, _showGround, saveCells, clear, _saveStatus })
             { bar.Children.Add(item); }
             _showCells.Margin = _showGround.Margin = new Thickness(6, 6, 12, 8);
             _status.Margin = new Thickness(8, 0, 8, 6);
@@ -379,17 +383,29 @@ namespace NOMAD.MissionPlanner
             return mesh;
         }
 
-        private void Save(string name, Action<string> write)
+        private void SaveObstacles()
         {
             using (var dialog = new WinForms.SaveFileDialog
             {
                 Title = "Save NOMAD 3D map", Filter = "PLY point cloud (*.ply)|*.ply",
-                FileName = name + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".ply",
+                FileName = "nomad-obstacles-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".ply",
             })
             {
                 if (dialog.ShowDialog(this) != WinForms.DialogResult.OK) { return; }
-                write(dialog.FileName);
+                UiAsync.Run(null, () => SaveObstacles(dialog.FileName), ObstacleSave);
             }
+        }
+
+        private const string ObstacleSave = "Save of the obstacles";
+        internal async Task SaveObstacles(string path)
+        {
+            // The text of a full map takes 0.3 s, so the pool makes it too.
+            var cells = _map.Mapped(Now());
+            string result = "Saved: " + Path.GetFileName(path);
+            _saveStatus.Text = "Saving…";
+            await Guard.TryAsync(ObstacleSave, () => _files.Run(() => File.WriteAllText(path, ObstacleMemory.Ply(cells))),
+                (name, error) => { result = "Not saved: " + NewFile.Cause(error); NewFile.Notify(name, error); });
+            _saveStatus.Text = result;
         }
     }
 }

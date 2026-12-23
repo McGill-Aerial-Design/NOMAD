@@ -109,7 +109,7 @@ namespace NOMAD.MissionPlanner
 
         // Stop queues one zero-velocity hold only while the aircraft is still ours to command; returns whether it did.
         // The status of a command that already ended stays: it says what went out.
-        internal bool Stop(string reason) => _command?.End(reason) == true;
+        internal bool Stop(string reason, bool fault = false) => _command?.End(reason, fault) == true;
 
         // Called with each fresh tracking result. contact is the target's ground contact pixel (bottom centre of
         // its box): the box centre sits above the ground, so its ray lands behind the target and reads too far.
@@ -121,7 +121,11 @@ namespace NOMAD.MissionPlanner
             if (!Active) { return; }
             var target = _command.Target;
             if (!target.IsCurrent) { Stop("Follow stopped: aircraft connection changed"); return; }
-            string refusal = Refusal(target);
+            // Mission Planner or another station flies the aircraft now.
+            if (_command.NewGuidedTarget) { Stop("Follow stopped: a new guided target"); return; }
+            string refusal = Refusal(target, out double heartbeatAge);
+            // No news: the aircraft can still fly the last velocity. Stop decides on the hold and shows the alert.
+            if (heartbeatAge > HeartbeatSeconds) { Stop("Follow stopped: heartbeat lost"); return; }
             // The pilot changed mode or disarmed: the aircraft is no longer ours; send nothing.
             if (refusal != null) { _command.EndSilent("Follow stopped: " + refusal + " No command sent."); return; }
             long now = Stopwatch.GetTimestamp();
@@ -397,17 +401,21 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // Null when the aircraft is an armed ArduCopter in GUIDED with a fresh heartbeat.
-        internal static string Refusal(OutputController.NativeTarget target)
+        // An older heartbeat is no news of the aircraft: a command does not start, and a running one ends.
+        internal const double HeartbeatSeconds = 3.5;
+        internal const string NoHeartbeat = "Mission Planner has no heartbeat of the aircraft.";
+
+        // What the newest heartbeat says, also when it is old: null for an armed ArduCopter in GUIDED.
+        internal static string Refusal(OutputController.NativeTarget target, out double ageSeconds)
         {
-            var heartbeat = Fresh(target, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, 3.5);
-            if (heartbeat == null) { return "no fresh heartbeat."; }
+            var heartbeat = Newest(target, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, out ageSeconds);
+            if (heartbeat == null) { return NoHeartbeat; }
             var value = heartbeat.ToStructure<MAVLink.mavlink_heartbeat_t>();
             if (value.autopilot != (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA || !IsCopter(value.type))
-            { return "follow supports ArduCopter only."; }
-            if ((value.base_mode & (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) == 0) { return "aircraft is disarmed."; }
-            if (value.custom_mode != CopterGuided) { return "select GUIDED in Mission Planner first."; }
-            return null;
+            { return "the aircraft is not an ArduCopter."; }
+            if ((value.base_mode & (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) == 0) { return "the aircraft is disarmed."; }
+            return value.custom_mode == CopterGuided ? null :
+                "the mode is " + FollowPreflight.ModeName(value.custom_mode) + ", not GUIDED.";
         }
 
         // ArduPilot uses NOMAD's obstacle points in flight NOMAD does not command (Loiter, Mission Planner commands)
@@ -427,7 +435,7 @@ namespace NOMAD.MissionPlanner
             { Tracking = tracking, Calibrated = calibrated, DepthOn = depthOn, DepthScanSeconds = depthScanSeconds };
             input.Connected = target != null && target.IsCurrent;
             if (!input.Connected) { return FollowPreflight.Check(input); }
-            var heartbeat = Fresh(target, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, 3.5);
+            var heartbeat = Fresh(target, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, HeartbeatSeconds);
             if (heartbeat != null)
             {
                 var value = heartbeat.ToStructure<MAVLink.mavlink_heartbeat_t>();
@@ -481,12 +489,22 @@ namespace NOMAD.MissionPlanner
         private static MAVLink.MAVLinkMessage Fresh(OutputController.NativeTarget target, MAVLink.MAVLINK_MSG_ID id,
             double maximumAge)
         {
+            var packet = Newest(target, id, out double age);
+            return age <= maximumAge ? packet : null;
+        }
+
+        // The last packet, of any age. ageSeconds: infinite without a packet, or when the computer clock went back.
+        private static MAVLink.MAVLinkMessage Newest(OutputController.NativeTarget target, MAVLink.MAVLINK_MSG_ID id,
+            out double ageSeconds)
+        {
+            ageSeconds = double.PositiveInfinity;
             // The captured aircraft, not the selected one: the hold at the end can go to an aircraft no longer selected.
             var packet = target.Connection.MAVlist[target.System, target.Component]?.getPacketLast((uint)id);
             if (packet == null || packet.sysid != target.System || packet.compid != target.Component ||
                 packet.rxtime.Kind != DateTimeKind.Utc) { return null; }
             double age = (DateTime.UtcNow - packet.rxtime).TotalSeconds;
-            return age >= 0 && age <= maximumAge ? packet : null;
+            if (age >= 0) { ageSeconds = age; }
+            return packet;
         }
 
         private static double Seconds(long ticks) => ticks / (double)Stopwatch.Frequency;

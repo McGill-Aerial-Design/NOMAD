@@ -98,31 +98,35 @@ namespace NOMAD.MissionPlanner
         // Mission Planner closed during these flights.
         internal static void CloseUnfinished()
         {
-            foreach (string folder in FlightLog.LockedFolders())
+            // After a power loss, a lock file can stay without an owner, also in a folder with no open record.
+            foreach (string folder in FlightLog.LockedFolders().Union(FlightLog.List().Where(item =>
+                item.State == FlightState.Recording).Select(item => item.Folder)).ToList())
             {
-                // After a power loss, the lock file stays without an owner. To open it and close it deletes it.
-                try { Use(folder).Dispose(); }
-                catch (IOException) { continue; } // Its owner records now.
+                // One bad record must not stop the other flights.
+                Guard.Try("End of flight record " + Path.GetFileName(folder), () => CloseUnfinished(folder),
+                    (name, error) => FlightLog.Keep(folder, FlightState.Recording, "NOMAD cannot close this record: ", error));
             }
-            foreach (var item in FlightLog.List().Where(item => item.State == FlightState.Recording))
+        }
+
+        private static void CloseUnfinished(string folder)
+        {
+            FileStream inUse;
+            try { inUse = Use(folder); }
+            // Another window records it now. Windows denies the access when that window has other rights, or for a moment
+            // while it deletes the file.
+            catch (Exception error) when (FlightLog.IsInUse(error) ||
+                error is UnauthorizedAccessException && FlightLog.IsFresh(folder)) { FlightLog.Forget(folder); return; }
+            // The end of this block deletes the lock file.
+            using (inUse)
             {
-                try
-                {
-                    using (Use(item.Folder))
-                    {
-                        // Its window can have closed the record after the list was read.
-                        var newest = FlightLog.Load(item.Folder);
-                        if (newest.State != FlightState.Recording) { continue; }
-                        // The last save can be this old. The telemetry log has the rest.
-                        newest.Record.End += SavePeriod + TimeSpan.FromSeconds(MaxStepSeconds);
-                        newest.Closed += SavePeriod;
-                        Close(newest, "Mission Planner closed", FlightState.Waiting);
-                    }
-                }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
-                    error is JsonException)
-                // Another window records it now.
-                { Log.Info("Flight record " + item.Folder + " stays open: " + error.Message); }
+                if (!File.Exists(Path.Combine(folder, FlightLog.ItemFile))) { return; }
+                // Its window can have closed the record after the list was read.
+                var newest = FlightLog.LoadOrDamaged(folder);
+                if (newest.State != FlightState.Recording) { return; }
+                // The last save can be this old. The telemetry log has the rest.
+                newest.Record.End += SavePeriod + TimeSpan.FromSeconds(MaxStepSeconds);
+                newest.Closed += SavePeriod;
+                Close(newest, "Mission Planner closed", FlightState.Waiting);
             }
         }
 
@@ -202,7 +206,13 @@ namespace NOMAD.MissionPlanner
                 catch (FormatException error) { flight.Record.Missing.Add("NOMAD profile: " + error.Message); }
                 FlightLog.Save(flight);
             }
-            catch { inUse?.Dispose(); Directory.Delete(flight.Folder, true); throw; } // The next sample tries again.
+            catch
+            {
+                // The next sample tries again. The operator sees the first error.
+                inUse?.Dispose();
+                Guard.Try("Delete of an empty flight record", () => Directory.Delete(flight.Folder, true), Guard.LogOnly);
+                throw;
+            }
             _disarmedSeconds = null; _armedSeconds = 0; _lastSample = _lastSave = sample.Now;
             _flight = flight; _inUse = inUse;
         }

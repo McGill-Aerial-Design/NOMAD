@@ -6,9 +6,12 @@ the gimbal. Only explicit [fly follow](#fly-follow) moves the aircraft; payload 
 ## Video inputs
 
 In **Settings -> Video**, add a named **Network stream** or **Camera / capture card**
-input and Save. Editing a definition does not switch playback. Choose the active
+input and Save. A Save starts the Dashboard video again, and the HUD video if it played. It stops the
+video on the Video page. Click **Play** there. Choose the active
 input in Dashboard or Video; that selection is saved for the aircraft and updates
-HUD and both views. A stopped player stays stopped. Removing the final input leaves
+HUD and both views. A stopped HUD or Video page stays stopped. The Dashboard always plays the selected input.
+After an error it shows the text; click the picture to play again. When the camera sends no frames, the Dashboard
+shows "Video stale; waiting for frames" on the last picture. Removing the final input leaves
 video unconfigured. Profiles use `VideoInputs` and `SelectedVideoInputName`.
 
 For local capture, click **Refresh** and choose the Windows device. Refresh reads
@@ -103,7 +106,8 @@ that folds back (is not monotonic) inside the output view.
 The calibration scales with the frame width. The aspect ratio of the frame must be in 1% of the calibration aspect
 ratio. If not, video stops with an error, for example a 4:3 HDMI mode with a 16:9 calibration. A lens change starts
 the video again with the new lens. No frame from the earlier lens gets to a view or a tracker after the change.
-Two inputs with one source and different lenses cannot play at the same time.
+Two inputs with one source and different settings cannot play at the same time. After a change, a window waits until
+the old receiver closed. If another window still uses the old settings after 5 s, the window stops with an error.
 
 For Walksnail goggles with HDMI out:
 
@@ -265,6 +269,8 @@ near the measured inliers before learning it.
 After visual uncertainty, three unique matches are required to resume an active
 intent. **Stop tracking**, manual input or stale imagery requires explicit
 **Start tracking** again after verification; visual recovery alone never rearms it.
+When NOMAD ends the gimbal tracking, the status bar keeps the reason until you start tracking again, select a target, click
+**Stop tracking** or move the gimbal. NOMAD also shows one alert and writes one log line.
 **Clear**, source/aircraft/profile changes discard the reference. Another view taking
 tracking ownership disarms the previous owner. These activation interlocks apply to Object too.
 Repetitive tiles, featureless surfaces, moving vegetation, parallax and large view
@@ -316,11 +322,25 @@ Fresh GPS/altitude, consistent HOME and a mount-target estimate reproject a veri
 point into a coarse search region. The amber diamond is a hint and never authorizes
 unseen-target steering. A contradictory unique visual match disables the prior.
 
-**Camera delay** is measured, not typed. Point the camera at a still scene, play live
-video and choose **⋯ → Measure delay**. NOMAD tilts the gimbal 10° four times, times
+**Camera delay** is measured, not typed. Point the camera at a still scene and play live
+video. Click **Center** or **Look Down** in the gimbal window: the check starts from the angle that NOMAD sent last.
+Then choose **⋯ → Measure delay**. NOMAD tilts the gimbal 10° four times. Before each tilt, it waits until the
+picture is still for 3 s, so that the late picture of an earlier movement does not count. It times
 the first changed frame after each command, saves the median less receiver buffering
 (0-2000 ms) to this camera and restores the gimbal angle. Settings shows the saved
-value. The hint requires bracketing telemetry history. Stale/missing data, changed
+value.
+
+The check does not start during a NOMAD flight command. It stops when one of these occurs:
+
+- The aircraft, its connection or the gimbal profile changes, or you save the settings.
+- You use a gimbal control, for example the joystick, **Center** or **Retract**, or gimbal tracking starts.
+- A NOMAD flight command starts, or you leave the Video page.
+
+A notification gives the reason. The check then sends nothing more, so the gimbal does not go back to its start
+angle. If the video stops, the gimbal goes back. If the link is busy at a test movement, the check stops. If it is busy
+at the return, NOMAD tries again for 2 s. A notification tells you if NOMAD could not send the gimbal back. A check that stops does not change the saved delay.
+
+The ground hint requires bracketing telemetry history. Stale/missing data, changed
 HOME/binding, shallow rays and unsupported ranges disable the hint. Visual tracking
 remains independent. No measured target coordinate is produced.
 
@@ -399,7 +419,8 @@ measured survey.
 The snapshots belong to one video stream, aircraft, connection and profile. When one of them changes, NOMAD saves
 the unsaved snapshots and then removes them. Video stop, video failure, camera input changes and a HOME or
 autopilot restart do the same. When Mission Planner closes, NOMAD saves unsaved snapshots and waits up to 3 s for
-the files.
+the files. When you close only the pop-out window, NOMAD saves them after the close. A notification tells you if that
+write fails.
 
 The Mission Planner Flight Data map shows each object as a pin and each group as a circle. The pins are read
 only. NOMAD removes them when you close the snapshots or Mission Planner.
@@ -628,7 +649,8 @@ HOME or metric depth.
 1. Set **Horizontal FOV** in the video settings to the real camera value. Turn on **Depth**.
    Put the aircraft on open ground: indoors, in a parking lot or on grass. Disarm it.
    Keep 2 m or more from walls, poles and other objects. NOMAD refuses to learn while the aircraft is armed.
-2. Click **More** → **Mark airframe** → **Learn automatically**.
+2. Click **Center** or **Look Down** in the gimbal window. The sweep starts from the angle that NOMAD sent last.
+   Click **More** → **Mark airframe** → **Learn automatically**.
    NOMAD stops tracking and sweeps the gimbal across its **Pitch limits** and yaw limits.
    It calculates the sweep steps from the camera field of view. A narrow lens needs more steps.
    Tilt steps are 15° or less, for the near parts of the aircraft (see [Airframe mask](#airframe-mask)).
@@ -650,7 +672,17 @@ HOME or metric depth.
 
 While NOMAD learns, the scans are not masked, so the obstacle memory takes no new scans.
 ArduPilot gets only the obstacles that were confirmed before. During a sweep, keep the heading within 20°.
-Manual gimbal input, a refused gimbal command, arming, or **Depth** or the video off stops learning.
+A sweep stops for the same reasons as the [camera delay check](#gps-and-altitude-search-prediction): another gimbal
+control, gimbal tracking, another aircraft, connection or gimbal profile, saved settings, a NOMAD flight command, or
+another page. Arming also stops it. Without a heartbeat of the aircraft in the last 3.5 s, the sweep does not start, or it stops.
+NOMAD then sends no more gimbal commands, so the gimbal stays where it is. A notification gives the reason.
+A sweep also stops when a gimbal command is refused or gets no answer, when the link is busy for 2 s, or when
+**Depth** or the video goes off. After a refused command, the gimbal stays where it is, and a notification tells you.
+In the other cases, the gimbal goes back. A notification tells you if NOMAD could not send it back.
+The two sweeps must be for the same aircraft. If you change the aircraft, connect again or save the settings before
+**Continue**, learning ends. Start it again. It also ends when the aircraft arms, because the obstacle memory takes no
+scans while NOMAD learns.
+Between the two sweeps, you can go to another page.
 
 The model was trained on procedural multirotors in Gazebo and on real photos with no aircraft. On 57 unseen random
 multirotors that stand indoors, in a parking lot or on grass, the learned mask gets 97% of the depth cells correct
@@ -787,7 +819,9 @@ The same SITL compared other ArduPilot-owned ways to follow a target moving at 5
 
 During fly follow and fly to here, NOMAD's planner is the only obstacle avoidance on NOMAD's setpoints.
 NOMAD sends ArduPilot no `OBSTACLE_DISTANCE_3D` then. A hold inside these commands counts too.
-This applies to all video windows, also to a closed pop-out window that still has **Depth** on.
+This applies to all video windows. A close of the pop-out window ends its video, **Depth**, fly follow and fly to here.
+The NOMAD notifications then show how the command ended. If no hold went out, a red alert tells you to take over by
+radio if the aircraft flies on.
 NOMAD sends a zero-velocity setpoint for the hold. ArduCopter keeps it, and after `GUID_TIMEOUT` it stops and holds.
 Some holds end the command after 3 s (no target, no fresh obstacle scan). Others last until the cause clears or the
 operator stops: inside the standoff, no path in the camera view, or no clear turn.
@@ -852,14 +886,62 @@ arming is as before: turn on **Depth** before you arm.
 #### End of a NOMAD command
 
 When fly follow or fly to here ends, NOMAD sends no more velocities and writes one zero-velocity setpoint (the hold).
-It does this only while the aircraft is still an armed ArduCopter in GUIDED with a fresh heartbeat.
+It does this only when the newest heartbeat says that the aircraft is an armed ArduCopter in GUIDED.
 The operator stop, a lost target, a video end, a fault, **Save** in Settings and the exit of Mission Planner all do this.
 
 - **Exit:** Mission Planner closes the link after NOMAD exits. NOMAD waits up to 500 ms for the hold.
   In this time, it keeps the link open for 100 ms after the write, because a link that closes at once can lose the hold.
 - **Another aircraft or link:** the hold goes to the aircraft that NOMAD commanded, if its own link is still open.
 - **Pilot mode change or disarm:** NOMAD sends nothing.
+- **Error in NOMAD:** if fly to here did not start, a notification tells "did not start". NOMAD sends no velocity for it.
+  The notification also tells if an earlier fly to here was stopped with its hold, or continues. An error in the update of a
+  running command, or in the video view, ends the command. A notification gives the error and what the aircraft got.
+- **Lost heartbeat:** after 3.5 s without a heartbeat, NOMAD ends the command, sends the hold and shows a red alert.
+  Mission Planner reads no heartbeat while a write to a link is stalled. Thus an old heartbeat does not show that the
+  pilot has the aircraft.
+- **Stalled link:** the hold waits. NOMAD checks the newest heartbeat again when the link is free.
+  After 1 s of waiting, it shows a red alert.
+- **Fly To Here of Mission Planner, or a guided target of another station that Mission Planner hears:** it takes the
+  aircraft from NOMAD. NOMAD ends its command and sends no velocity and no hold after it. This includes **Go to
+  location** of QGroundControl. NOMAD does not know if ArduPilot refused the target.
+  If NOMAD does not see the target of Mission Planner go out in 0.2 s, it sends the hold. A later target still wins.
+  The time that a write holds the link does not count.
+- **Fly To Here on another link of the same aircraft:** if the hold still waits, for example on a link that hangs, it does
+  not go out. NOMAD shows a red alert, because the target can be for a different aircraft with the same system number.
+  Before the end of the command, such a target changes nothing.
 - **Disconnect or lost link:** a hold is not possible. The aircraft stops after `GUID_TIMEOUT`.
+
+A red alert "Take over by radio if it flies on" shows when the aircraft can fly on: the heartbeat is old, the hold waits
+for more than 1 s, no hold went out, or NOMAD did not see a new target of Mission Planner go out.
+If a guided target came at about the same time as the hold, the alert is a warning: "Check the new target".
+It is a toast, a row in the Dashboard and, with audio alerts on, speech.
+There is no alert when the pilot, Mission Planner or another station has the aircraft, or before the first velocity.
+If the hold goes out after the alert, or one of them takes the aircraft, the toast closes and the row shows the final
+status.
+After an error of NOMAD, there is always a notification. It is a warning when the aircraft has the hold or when it did not
+move.
+When Mission Planner exits, you normally do not see or hear this alert, because NOMAD closes at the same time.
+The NOMAD log has the status.
+
+Limits of the hold:
+
+- ArduCopter also accepts the hold in AUTO while a mission item lets a computer guide the aircraft (`NAV_GUIDED_ENABLE`
+  or `NAV_SCRIPT_TIME`), and in FOLLOW, GUIDED_NOGPS and AVOID_ADSB. With an old heartbeat, NOMAD does not know that the
+  pilot selected one of these modes. The hold can then disturb that flight. In LOITER, ALT_HOLD, RTL, LAND and the other
+  modes, ArduCopter ignores the hold.
+- NOMAD does not see each command of another ground station, and it ignores `SET_POSITION_TARGET_LOCAL_NED` of another
+  station. The hold then stops that flight. Each `SET_POSITION_TARGET_GLOBAL_INT` counts, also with only a velocity.
+- A station that repeats its guided target, for example each second, ends each NOMAD command at its next target.
+- NOMAD watches the links that were open at the start of the command.
+- If a different write holds the link at the end of the command, NOMAD waits 20 ms for the report of a target. It waits
+  again while it finds the link held. All these waits together are at most 0.25 s, plus the time that the link is held.
+  For example, during a parameter download the hold can go out that much later.
+- At the exit, the time that the link is held counts in the 0.25 s. The exit still waits 500 ms at most. If the link is
+  held for longer than that, the hold can be lost.
+- On UDP, Mission Planner hides send errors. NOMAD then says that Mission Planner has the aircraft, also when its target
+  was lost.
+- The check and the write are two steps. If Mission Planner sends a target between them, a NOMAD setpoint can follow it.
+  The aircraft then holds, or flies the last velocity for `GUID_TIMEOUT` and holds. Send the target again.
 
 The status shows the result:
 
@@ -867,8 +949,12 @@ The status shows the result:
 |---|---|
 | "sending a zero-velocity setpoint" | The hold waits for the link |
 | "zero-velocity setpoint written to the link" | The write ended without an error. The aircraft does not acknowledge it. On UDP, Mission Planner hides send errors, so the hold can be lost |
-| "no command sent" | The aircraft was not NOMAD's to command |
+| "zero-velocity setpoint written to the link; the last heartbeat is N s old" | As above, but NOMAD does not know the present mode. Take over by radio if the aircraft does not stop |
+| "no command sent" and the reason | The aircraft was disarmed, in a different mode or not an ArduCopter, or Mission Planner (**Fly To Here**) or another station has it |
 | "no hold sent", the cause and the `GUID_TIMEOUT` value | The link was closed, or the write or its preparation failed |
+| "no hold sent: Mission Planner sent a guided target to the same system number on another link" | See above. Take over by radio if the aircraft flies on |
+| "A guided target came at about the same time as this hold" | The target came from Mission Planner or another station. The hold possibly stopped that flight. Send the target again if the aircraft does not fly to it |
+| "NOMAD did not see the new target of Mission Planner go out" | Mission Planner possibly could not send its target. NOMAD sent the hold. Send the target again if the aircraft does not fly to it |
 
 Distance that the aircraft flew after NOMAD stopped sending setpoints, straight and level (SITL, measured):
 
@@ -1054,7 +1140,7 @@ See [How depth becomes obstacle distance](#how-depth-becomes-obstacle-distance).
 | The obstacle memory has no scan for this HOME and link (new HOME, reboot, new link or **Clear**) | Zero-velocity hold until the next scan. The planner and the stop rule need that scan |
 | No measured target for 3 s (4 s when following a prediction) | Fly follow stops. It sends one zero-velocity hold if the aircraft is still armed in GUIDED |
 | **Stop fly follow**, gimbal tracking stopped or retired, new selection, video stopped | One zero-velocity hold if the aircraft is still armed in GUIDED. The status shows the [result](#end-of-a-nomad-command) |
-| A software fault in the fly follow update | Fly follow stops, with one zero-velocity hold under the same condition. The status bar and the log show the fault. Video, gimbal tracking and depth continue, and NOMAD sends the obstacle points to ArduPilot again |
+| A software fault in the fly follow update | Fly follow stops, with one zero-velocity hold under the same condition. A notification and the log show the fault. Video, gimbal tracking and depth continue, and NOMAD sends the obstacle points to ArduPilot again |
 | Gimbal tracking paused (target searching) | The gimbal holds. Fly follow predicts or holds as above, and resumes on the same verified target |
 | Pilot changes mode or disarms (seen at the next heartbeat) | Fly follow stops and sends nothing |
 | The operator selects another aircraft or link | Fly follow stops. The old aircraft gets one zero-velocity hold if its link is open and it is still armed in GUIDED |

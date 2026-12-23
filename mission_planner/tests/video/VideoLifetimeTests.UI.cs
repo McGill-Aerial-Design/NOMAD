@@ -230,7 +230,7 @@ internal static partial class VideoLifetimeTests
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
-            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Feedback", Url = "udp://@:5600",
+            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Feedback", Url = OwnAddress(),
                 TrackingCalibrated = true }, true, CancellationToken.None, () => pipeline,
                 createTracker: (token, mode) => new FakeVisualTracker()))
             {
@@ -239,6 +239,7 @@ internal static partial class VideoLifetimeTests
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(20, 20, 20, 20)), "Feedback target selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
+                SentAngles(0);
                 Check(!player.StartTracking(), "Tracking started without aircraft telemetry");
                 var status = GetField<Label>(player, "_lblVisionStatus");
                 Check(status.Text.Contains("fresh aircraft attitude and heartbeat"),
@@ -254,7 +255,7 @@ internal static partial class VideoLifetimeTests
     private static void StaleVideoDisplay()
     {
         var fake = new FakeVideoPipeline();
-        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Stall", Url = "udp://@:5600" },
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Stall", Url = OwnAddress() },
             true, CancellationToken.None, () => fake, createTracker: (token, mode) => new FakeVisualTracker()))
         {
             player.StartStream(); Wait(fake.ReadEntered, "stalled player startup");
@@ -319,11 +320,12 @@ internal static partial class VideoLifetimeTests
                 CancellationToken.None, () => throw new InvalidOperationException("Snapshot test must not start video.")))
             {
                 var source = new Bitmap(2, 2);
-                SetField(player, "_displayFrame", source);
+                SetField(player, "_displayedVideoFrame", new VideoFrame(source, null, 1, 1, System.Diagnostics.Stopwatch.GetTimestamp(),
+                    DateTime.UtcNow, ""));
                 source.SetPixel(0, 0, Color.Red);
-                string first = player.TakeSnapshot(directory);
+                string first = SaveSnapshot(player, directory);
                 source.SetPixel(0, 0, Color.Blue);
-                string second = player.TakeSnapshot(directory);
+                string second = SaveSnapshot(player, directory);
                 Check(first != null && second != null && first != second && Directory.GetFiles(directory).Length == 2,
                     "Repeated snapshots reused a filename or did not create two files");
                 using (var red = new Bitmap(first))
@@ -343,7 +345,7 @@ internal static partial class VideoLifetimeTests
                     Check(rejected && unchanged.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb(),
                         "A snapshot collision overwrote or removed an existing capture");
                 }
-                Check(player.TakeSnapshot(first) == null && GetField<Label>(player, "_lblStatus").Foreground == WpfTheme.Error &&
+                Check(SaveSnapshot(player, first) == null && GetField<Label>(player, "_lblStatus").Foreground == WpfTheme.Error &&
                     GetField<Label>(player, "_lblStatus").Text.Contains("could not be saved") &&
                     source.GetPixel(0, 0).ToArgb() == Color.Blue.ToArgb() && Directory.GetFiles(directory).Length == 2,
                     "A failed snapshot escaped, claimed success, changed files or disposed the displayed source");
@@ -351,7 +353,7 @@ internal static partial class VideoLifetimeTests
                 try
                 {
                     Environment.CurrentDirectory = directory;
-                    Check(player.TakeSnapshot("") == null && player.TakeSnapshot(".") == null &&
+                    Check(SaveSnapshot(player, "") == null && SaveSnapshot(player, ".") == null &&
                         GetField<Label>(player, "_lblStatus").Foreground == WpfTheme.Error &&
                         Directory.GetFiles(directory).Length == 2,
                         "An unavailable Desktop or relative destination wrote to the host working directory");
@@ -570,7 +572,7 @@ internal static partial class VideoLifetimeTests
     {
         var fake = new FakeVideoPipeline();
         // A real tracker starts the media worker, and Stop then waits for that start. This case does not track.
-        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Pixels", Url = "udp://@:5600" },
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Pixels", Url = OwnAddress() },
             true, CancellationToken.None, () => fake, createTracker: (token, mode) => new FakeVisualTracker()))
         {
             player.StartStream(); Wait(fake.ReadEntered, "pixel video");

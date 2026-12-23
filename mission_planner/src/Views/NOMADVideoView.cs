@@ -117,7 +117,8 @@ namespace NOMAD.MissionPlanner
         }
 
         public void UpdateData() { _videoHost?.RefreshInput(); }
-        internal void StopTracking() => _videoHost?.Player?.StopTracking();
+        // Another page or another Mission Planner screen takes the place of this page.
+        internal void StopTracking() => _videoHost?.Player?.LeavePage();
 
         protected override void Dispose(bool disposing)
         {

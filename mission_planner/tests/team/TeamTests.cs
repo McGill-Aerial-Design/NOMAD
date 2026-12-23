@@ -51,6 +51,7 @@ internal static partial class TeamTests
         PublicOrUnreachableRepositoryStops();
         InterruptedRunRecovers();
         SettingsFile();
+        UnreadableSettings();
         // Mission Planner's message loop gives the windows this context.
         System.Windows.Forms.WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(new System.Windows.Forms.WindowsFormsSynchronizationContext());
@@ -62,6 +63,8 @@ internal static partial class TeamTests
         FlightIsSentAfterDisconnect();
         FlightsReachTheTeam();
         SlowDiskDoesNotHoldTheWindow();
+        foreach (string folder in Directory.GetDirectories(FlightLog.Root)) { Directory.Delete(folder, true); }
+        ErrorReports();
     }
 
     private static void Check(bool condition, string message)
@@ -361,6 +364,36 @@ internal static partial class TeamTests
             catch (OperationCanceledException) { _checks++; }
         }
         Check(Wait(Computer(remote, "cancelled").ReadAsync(root => File.Exists(Path.Combine(root, "README.md")), CancellationToken.None)), "A cancelled first copy stayed broken");
+    }
+
+    // The settings can fail while NOMAD records flights. The text must then not say that it stopped.
+    private static void UnreadableSettings()
+    {
+        string folder = NOMADStorage.PluginsDirectory, file = Path.Combine(folder, "nomad_team.json");
+        var shared = NotificationService.Shared;
+        using (var logs = new FlightLogs("test", canSignIn => throw new InvalidOperationException("The test does not send")))
+        {
+            Directory.CreateDirectory(folder); File.WriteAllText(file, "{ broken");
+            try
+            {
+                foreach (var used in new[] { logs, null })
+                foreach (bool locked in new[] { false, true })
+                using (var service = new NotificationService())
+                using (locked ? new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+                {
+                    NotificationService.Shared = service;
+                    var plugin = new NOMADPlugin();
+                    typeof(NOMADPlugin).GetField("_flights", Hidden).SetValue(plugin, used);
+                    typeof(NOMADPlugin).GetMethod("ApplyFlightLogSettings", Hidden).Invoke(plugin, null);
+                    string text = service.Notifications.Single().Message;
+                    Check(ReferenceEquals(Field<FlightLogs>(plugin, "_flights"), used) && text.Contains("nomad_team.json") &&
+                        !text.Contains("\\") && text.StartsWith(used == null ? "NOMAD does not record flights. " :
+                        "NOMAD did not read the team settings. It continues to use the earlier flight log repository. "),
+                        "Unreadable settings show: " + text);
+                }
+            }
+            finally { NotificationService.Shared = shared; File.Delete(file); }
+        }
     }
 
     private static void SettingsFile()

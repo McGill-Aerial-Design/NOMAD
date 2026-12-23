@@ -31,7 +31,7 @@ internal static partial class VideoLifetimeTests
         using (var surface = AreaSurfaceImage())
         {
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Wrong area hint", Url = "udp://@:5600", TrackingMode = "Area",
+            var profile = new VideoInputProfile { Name = "Wrong area hint", Url = OwnAddress(), TrackingMode = "Area",
                 TrackingCalibrated = true, TrackingMaxRateDegSec = 60 };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new WrongHintVisualTracker(token, mode)))
@@ -129,13 +129,32 @@ internal static partial class VideoLifetimeTests
 
     private static void RetainedTrackingRuntime(VisualTrackingMode trackingMode)
     {
+        var previous = NotificationService.Shared;
+        var alerts = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using (var service = new NotificationService())
+        {
+            service.NotificationAdded += (sender, args) => alerts.Enqueue(args.Notification.Message);
+            NotificationService.Shared = service;
+            try { RetainedTrackingRuntime(trackingMode, alerts); }
+            finally { NotificationService.Shared = previous; }
+        }
+    }
+
+    // alerts: the notifications of NOMAD, one for each end of the tracking that the operator did not make.
+    private static void RetainedTrackingRuntime(VisualTrackingMode trackingMode,
+        System.Collections.Concurrent.ConcurrentQueue<string> alerts)
+    {
+        const string locked = "Region locked; click Start tracking to move the gimbal";
+        var ends = new System.Collections.Generic.List<string>();
+        string Ended(string cause) => "Gimbal tracking stopped: " + cause + ". Click Start tracking.";
+        string screen = Ended("the screen of NOMAD stood still"), video = Ended("the video stood still");
         using (var peer = new TrackingPeer())
         using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
             FakeVisualTracker visual = null;
-            var profile = new VideoInputProfile { Name = "Retained runtime", Url = "udp://@:5600", TrackingMode = trackingMode.ToString(),
+            var profile = new VideoInputProfile { Name = "Retained runtime", Url = OwnAddress(), TrackingMode = trackingMode.ToString(),
                 TrackingCalibrated = true, TrackingMaxRateDegSec = 60 };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => visual = new FakeVisualTracker { AimPoint = new PointF(50, 40) }))
@@ -214,21 +233,41 @@ internal static partial class VideoLifetimeTests
                 visual.State = VisualTrackingState.Verified; PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(!player.IsTracking && player.SubmittedTrackingCommands == commands,
                     "An explicit Stop automatically regained steering");
+                Check(player.TrackingStatus == locked, "The status after Stop: " + player.TrackingStatus);
                 peer.Heartbeat(4); peer.Receive();
                 Check(player.StartTracking(), "Explicit re-arm failed");
-                GimbalController.SetTargetAngles(0, 0);
+                GimbalController.ApplyStick(1, 0, .05f, false); SentAngles(0);
                 visual.State = VisualTrackingState.Searching; PlayerVisionFrame(player, pipeline, Color.Blue);
                 visual.State = VisualTrackingState.Verified; PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(!player.IsTracking && player.SelectedRegion.HasValue && player.SubmittedTrackingCommands == commands,
                     "Manual input erased memory or automatically regained steering");
+                Check(player.TrackingStatus == locked, "The status after a manual input: " + player.TrackingStatus);
                 Check(player.StartTracking(), "Claim fixture could not re-arm");
+                var clock = Stopwatch.StartNew();
                 GimbalController.ClaimTracking(); Tick(player);
                 Check(!player.IsTracking && player.SelectedRegion.HasValue,
                     "A newer tracking owner did not disarm the old reference's command intent");
+                // With a stop of 0.5 s, NOMAD names the stop.
+                ends.Add(player.TrackingStatus);
+                Check(ends[0] == Ended("tracking started in another video view") ||
+                    (ends[0] == screen && clock.ElapsedMilliseconds >= 500), "The status after a new owner: " + ends[0]);
+                // Tracking runs and the video stops. When the computer also stops, the step starts again.
+                clock.Restart();
+                do
+                {
+                    PlayerVisionFrame(player, pipeline, Color.Blue);
+                    Check(player.StartTracking(), "Silent-video fixture could not re-arm: " + player.TrackingStatus);
+                    peer.Until(() => !player.IsTracking, "the end of the tracking without video");
+                    ends.Add(player.TrackingStatus);
+                }
+                while (ends.Last() == screen && clock.ElapsedMilliseconds < 30000);
+                Check(ends.Last() == video, "The status without video: " + ends.Last());
+                PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.StartTracking(), "Stale-input fixture could not re-arm");
                 Thread.Sleep(550); Tick(player);
                 Check(!player.IsTracking && player.SelectedRegion.HasValue && !player.RegionReady,
                     "Stale video left automatic recovery armed or erased independent Area memory");
+                ends.Add(player.TrackingStatus);
                 peer.Heartbeat(4); peer.Attitude(0); peer.Receive();
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(!player.IsTracking && player.RegionReady && player.SubmittedTrackingCommands == commands &&
@@ -239,7 +278,12 @@ internal static partial class VideoLifetimeTests
                     ", status=" + player.TrackingStatus + ", sample=" + GetField<VideoTrackingSample>(player,
                         "_latestTrackingSample")?.AgeSeconds + ", display=" + player.DisplayedVideoFrame?.AgeSeconds +
                     ", current=" + session.IsRegionCurrent(GetField<long>(player, "_regionRevision")));
+                var bar = GetField<System.Windows.Controls.TextBlock>(player, "_lblVisionStatus");
+                Check(player.TrackingStatus == screen && bar.Text == screen && ReferenceEquals(bar.Foreground, WpfTheme.Warning),
+                    "The reason is gone after the next frame: " + player.TrackingStatus + "; bar: " + bar.Text);
                 Check(player.StartTracking(), "UI-gap fixture could not explicitly arm");
+                Check(player.TrackingStatus == "Tracking selected region" && !bar.Text.Contains("stopped"),
+                    "The old reason stays after Start tracking: " + player.TrackingStatus + "; bar: " + bar.Text);
                 peer.Pump(550, dispatchUi: false);
                 visual.State = VisualTrackingState.Searching;
                 pipeline.Frames.Add(SolidVideoImage(Color.Blue));
@@ -260,6 +304,12 @@ internal static partial class VideoLifetimeTests
                 { PlayerVisionFrame(player, pipeline, Color.Blue); }
                 Check(!player.IsTracking && player.SubmittedTrackingCommands == commands,
                     "UI-gap visual recovery automatically rearmed steering");
+                Check(player.TrackingStatus == screen, "The status after a UI gap: " + player.TrackingStatus);
+                ends.Add(screen);
+                // The alerts of Stop and of the manual input would be here too.
+                peer.Until(() => alerts.Count >= ends.Count, "an alert for each end that NOMAD made");
+                Check(alerts.SequenceEqual(ends), "The alerts are not the ends that NOMAD made: " +
+                    string.Join(" | ", alerts) + "; expected " + string.Join(" | ", ends));
                 player.SetTrackingMode(trackingMode == VisualTrackingMode.Area ? VisualTrackingMode.Object : VisualTrackingMode.Area);
                 Check(!player.SelectedRegion.HasValue && player.VideoControls.ClearButton.IsVisible,
                     "Mode replacement retained the previous Area reference");
@@ -290,10 +340,10 @@ internal static partial class VideoLifetimeTests
         using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
-            var profile = new VideoInputProfile { Name = "Camera turn", Url = "udp://@:5600", TrackingMode = "Object",
+            var profile = new VideoInputProfile { Name = "Camera turn", Url = OwnAddress(), TrackingMode = "Object",
                 TrackingCalibrated = true, TrackingMaxRateDegSec = 60 };
             UseServoGimbal(peer, profile);
-            GimbalController.SetTargetAngles(-45, 0);
+            SentAngles(-45);
             var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
                 GimbalController.ManualRevision, () => true);
             peer.Until(() => command.IsCompleted, "turn pose"); Check(command.Result.Submitted, "No turn pose");
@@ -340,10 +390,10 @@ internal static partial class VideoLifetimeTests
         using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
-            var profile = new VideoInputProfile { Name = "Ground estimate", Url = "udp://@:5600", TrackingMode = "Area",
+            var profile = new VideoInputProfile { Name = "Ground estimate", Url = OwnAddress(), TrackingMode = "Area",
                 TrackingCalibrated = true, GroundPredictionEnabled = true, TrackingMaxRateDegSec = 60 };
             UseServoGimbal(peer, profile);
-            GimbalController.SetTargetAngles(-45, 0);
+            SentAngles(-45);
             var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
                 GimbalController.ManualRevision, () => true);
             peer.Until(() => command.IsCompleted, "ground frame pose"); Check(command.Result.Submitted, "No ground pose");

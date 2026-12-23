@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -42,12 +43,16 @@ namespace NOMAD.MissionPlanner
         public FlightState State { get; set; }
         public string Message { get; set; } = "";
         public DateTimeOffset LastFailure { get; set; }
+        // The operator gets a toast with the message.
+        public bool Alert { get; set; }
         // When NOMAD closed the record. On a lost radio link this is later than the end of the record.
         public DateTimeOffset Closed { get; set; }
         public string TelemetryLog { get; set; } = "";
         // MAVLink system and component.
         public int Vehicle { get; set; }
         [JsonIgnore] internal string Folder;
+        // The file has an older state, and the message tells why.
+        [JsonIgnore] internal bool Unsaved;
     }
 
     internal static class FlightLog
@@ -58,6 +63,10 @@ namespace NOMAD.MissionPlanner
         // GitHub refuses a file of 100 MB.
         internal const long MaxFileBytes = 95L * 1024 * 1024;
         private static readonly TimeSpan BeforeStart = TimeSpan.FromSeconds(30);
+        // By folder, a state that NOMAD could not save, and why. List() puts it over the state in the file.
+        // Written is the time of the file then: a newer file is from another window, and its state is the correct one.
+        private static readonly ConcurrentDictionary<string, (FlightState State, string Text, DateTimeOffset Failed, DateTime Written)>
+            Unsaved = new ConcurrentDictionary<string, (FlightState, string, DateTimeOffset, DateTime)>();
 
         internal static string Root => Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "flights");
 
@@ -66,36 +75,50 @@ namespace NOMAD.MissionPlanner
         internal static async Task<FileStream> OwnAsync(CancellationToken token)
         {
             Directory.CreateDirectory(Root);
-            for (; ; await Task.Delay(200, token).ConfigureAwait(false))
+            // Windows denies the access for a moment while it deletes the file. A denial for 5 s does not end by itself.
+            for (int denied = 0; ; await Task.Delay(200, token).ConfigureAwait(false))
             {
                 try
                 {
                     return new FileStream(Path.Combine(Root, "send.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite,
                         FileShare.None, 1, FileOptions.DeleteOnClose);
                 }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { }
+                catch (Exception error) when (IsInUse(error) || error is UnauthorizedAccessException && ++denied < 25) { }
             }
         }
 
-        internal static List<FlightItem> List()
+        // A different program or window has the file open.
+        internal static bool IsInUse(Exception error) =>
+            error.GetBaseException() is IOException cause && (cause.HResult & 0xFFFF) == 32;
+
+        // unreadable: gets a text for each flight that is on this computer but not in the result.
+        internal static List<FlightItem> List(ICollection<string> unreadable = null)
         {
             var items = new List<FlightItem>();
             if (!Directory.Exists(Root)) { return items; }
             foreach (string folder in Directory.GetDirectories(Root))
             {
+                string name = Path.GetFileName(folder);
                 try
                 {
-                    var item = Load(folder);
+                    var item = LoadOrDamaged(folder);
+                    if (Unsaved.TryGetValue(folder, out var real))
+                    {
+                        if (real.Written != Written(folder) ||
+                            item.State != (real.State == FlightState.Sent ? FlightState.Waiting : real.State))
+                        { Forget(folder); }
+                        else { (item.State, item.Message, item.LastFailure, _) = real; item.Unsaved = true; }
+                    }
                     if (item.State != FlightState.Discarded) { items.Add(item); }
                 }
-                catch (FileNotFoundException) { Log.Warn("The folder " + folder + " has no flight record."); }
-                catch (JsonException error)
-                {
-                    Log.Error("Flight record " + folder + " is damaged: " + error.Message);
-                    items.Add(Damaged(folder));
-                }
+                // A start that failed, or a short arm that NOMAD deletes now.
+                catch (Exception error) when (error is FileNotFoundException || error is DirectoryNotFoundException)
+                { Log.Warn("The folder " + name + " has no flight record."); }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-                { Log.Error("Flight record " + folder + " cannot be read: " + error.Message); }
+                {
+                    Log.Error("Flight record " + name + " cannot be read", error);
+                    unreadable?.Add(name + ": " + ErrorText.WithoutFolders(error.Message));
+                }
             }
             return items.OrderByDescending(item => item.Record.Start).ToList();
         }
@@ -106,6 +129,13 @@ namespace NOMAD.MissionPlanner
             if (item?.Record == null) { throw new JsonException("The file is empty."); }
             item.Folder = folder;
             return item;
+        }
+
+        internal static FlightItem LoadOrDamaged(string folder)
+        {
+            try { return Load(folder); }
+            catch (JsonException error)
+            { Log.Error("Flight record " + Path.GetFileName(folder) + " is damaged", error); return Damaged(folder); }
         }
 
         // For example after a power loss. The telemetry log of the flight can still be good.
@@ -138,8 +168,17 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // A Mission Planner window on this computer records now.
-        internal static bool IsRecording() => LockedFolders().Any();
+        // A Mission Planner window on this computer records now. Windows can deny the lock file of a window with other
+        // rights, but such a window saves its record each 15 s.
+        internal static bool IsRecording() => LockedFolders().Any(folder => !Unsaved.ContainsKey(folder) || IsFresh(folder));
+
+        internal static bool IsFresh(string folder) => (DateTime.UtcNow - Written(folder)).Duration().TotalMinutes < 2;
+
+        private static DateTime Written(string folder)
+        {
+            try { return File.GetLastWriteTimeUtc(Path.Combine(folder, ItemFile)); }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { return default; }
+        }
 
         internal static IEnumerable<string> LockedFolders() => !Directory.Exists(Root) ? Enumerable.Empty<string>()
             : Directory.GetDirectories(Root).Where(folder => File.Exists(Path.Combine(folder, LockFile)));
@@ -163,9 +202,29 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        internal static void Save(FlightItem item) =>
+        internal static void Save(FlightItem item)
+        {
             NOMADConfig.WriteAtomically(Path.Combine(item.Folder, ItemFile),
                 JsonConvert.SerializeObject(item, Formatting.Indented), keepBackup: false);
+            Forget(item.Folder);
+        }
+
+        internal static void SaveOrKeep(FlightItem item)
+        {
+            try { Save(item); }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                Log.Error("The state of a flight was not saved", error);
+                Keep(item.Folder, item.State, (item.State == FlightState.Sent ? "Sent." : item.Message) +
+                    " NOMAD cannot save this state: ", error, item.LastFailure);
+            }
+        }
+
+        internal static void Keep(string folder, FlightState state, string text, Exception error,
+            DateTimeOffset failed = default) =>
+            Unsaved[folder] = (state, text + ErrorText.WithoutFolders(error.GetBaseException().Message), failed, Written(folder));
+
+        internal static void Forget(string folder) => Unsaved.TryRemove(folder, out _);
 
         internal static string TeamFolder(FlightRecord record)
         {
@@ -212,9 +271,8 @@ namespace NOMAD.MissionPlanner
 
         private static FileStream OpenLog(string path)
         {
-            const int SharingViolation = 32;
             try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
-            catch (IOException error) when ((error.HResult & 0xFFFF) == SharingViolation)
+            catch (IOException error) when (IsInUse(error))
             { throw new IOException("A Mission Planner window still writes the telemetry log. NOMAD tries again later.",
                 error); }
         }

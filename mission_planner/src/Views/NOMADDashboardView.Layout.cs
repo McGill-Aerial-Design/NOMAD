@@ -27,9 +27,9 @@ namespace NOMAD.MissionPlanner
             grid.RowDefinitions.Add(new Wpf.RowDefinition { Height = GridLength.Auto, MinHeight = 92 });
             grid.RowDefinitions.Add(new Wpf.RowDefinition());
 
-            Place(grid, CreateStatusCard("Flight Mode", "UNKNOWN", out _lblFlightMode, WpfTheme.SecondaryText), 1, 0);
-            Place(grid, CreateStatusCard("GPS", "No Fix", out _lblGpsFix, WpfTheme.Warning), 1, 1);
-            Place(grid, CreateStatusCard("Battery", "--.- V", out _lblBattery, WpfTheme.SecondaryText), 1, 2);
+            Place(grid, CreateStatusCard("Flight Mode", "Unknown", out _lblFlightMode, WpfTheme.SecondaryText), 1, 0);
+            Place(grid, CreateStatusCard("GPS", "Unknown", out _lblGpsFix, WpfTheme.SecondaryText), 1, 1);
+            Place(grid, CreateStatusCard("Battery", "Unknown", out _lblBattery, WpfTheme.SecondaryText), 1, 2);
 
             var links = CreateStatusCard("Links", "--", out _lblLinks, WpfTheme.SecondaryText, fontSize: 13);
             Place(grid, links, 2, 0);
