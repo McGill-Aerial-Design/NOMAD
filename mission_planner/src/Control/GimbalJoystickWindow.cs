@@ -126,6 +126,7 @@ namespace NOMAD.MissionPlanner
                 _streamTimer?.Stop();
                 _streamTimer?.Dispose();
                 _streamTimer = null;
+                _gimbalInput.Reset();
                 GimbalController.TargetChanged -= OnExternalTargetChanged;
                 GimbalController.MaxRateChanged -= OnExternalMaxRateChanged;
                 GimbalController.ModeChanged -= OnExternalModeChanged;
@@ -293,17 +294,14 @@ namespace NOMAD.MissionPlanner
         // ============================================================
         // Stream loop — integrate stick → target angles, send MAVLink
         // ============================================================
-        private readonly GimbalInputState _gimbalInput = new GimbalInputState();
-        private long _taken;
+        private readonly GimbalInputState _gimbalInput = new GimbalInputState(GimbalController.EndStick);
         private void OnStreamTick(object sender, EventArgs e)
         {
             float dt = 1f / STREAM_HZ;
             float sx = GimbalCommand.ApplyDeadzone(_stickX, STICK_DEADZONE);
             float sy = GimbalCommand.ApplyDeadzone(_stickY, STICK_DEADZONE);
 
-            // After a payload took the gimbal, for example with Safe, a held pad must go to its center first.
-            if (_taken != GimbalController.TakenRevision) { _taken = GimbalController.TakenRevision; _gimbalInput.Reset(); }
-            bool active = _gimbalInput.CanMove(true, sx, sy, OutputController.Generation);
+            bool active = _gimbalInput.CanMove(true, sx, sy, OutputController.Generation, GimbalController.TakenRevision);
 
             if (active)
             {

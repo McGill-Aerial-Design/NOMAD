@@ -778,7 +778,7 @@ internal static class UiStates
             RenderPluginUi.Dialog("gimbal", state, () =>
             {
                 Aircraft(config, connected);
-                GimbalController.EndInput(new GimbalDispatch(null, pitch, 0, yaw));
+                GimbalController.Record(GimbalController.BindingRevision, new GimbalDispatch(null, pitch, 0, yaw));
                 return (Form)Activator.CreateInstance(typeof(GimbalJoystickWindow), Hidden, null, new object[] { config },
                     null);
             }, null, new Size(340, 520), new Size(300, 470));

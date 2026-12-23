@@ -460,7 +460,7 @@ internal static partial class PluginUiTests
         var plugin = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(pluginType);
         pluginType.GetField("_gimbalArrowKeyFilter", Hidden).SetValue(plugin, filter);
         pluginType.GetField("_joystickService", Hidden).SetValue(plugin, new NomadJoystickService(config));
-        GimbalController.SetTargetAngles(0, 0);
+        KnownGimbalAngles();
         pluginType.GetMethod("PauseCustomInputs", Hidden).Invoke(plugin, null);
         using var list = new ComboBox(); list.Items.AddRange(new object[] { "First", "Second" }); list.SelectedIndex = 0;
         var down = Message.Create(list.Handle, 0x0100, (IntPtr)Keys.Down, IntPtr.Zero);
@@ -470,6 +470,10 @@ internal static partial class PluginUiTests
             "Settings list navigation moved gimbal or changed saved arrow preference.");
         output.GetMethod("Shutdown", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
     }
+
+    // NOMAD knows the angles, as after Center. Sends nothing.
+    private static void KnownGimbalAngles() =>
+        GimbalController.Record(GimbalController.BindingRevision, new GimbalDispatch(null, 0, 0, 0));
 
     private static void GimbalScreenAxes()
     {
@@ -527,14 +531,39 @@ internal static partial class PluginUiTests
             Check(((System.Windows.Controls.TextBlock)type.GetField("_lblYaw", Hidden).GetValue(window)).Text.Contains(.75f.ToString("0.0")),
                 "Gimbal screen omitted its updated yaw target readout.");
             // A payload Safe took a gimbal output while the pad is held.
-            GimbalController.EndInput(new GimbalDispatch(null, 0, 0, 0));
+            GimbalController.EndInput();
+            float roll = GimbalController.TargetRollDeg;
             tick.Invoke(window, new object[] { null, EventArgs.Empty });
-            Check(GimbalController.TargetRollDeg == 0, "The held pad moved the gimbal again after a payload took it.");
+            Check(GimbalController.TargetRollDeg == roll, "The held pad moved the gimbal again after a payload took it.");
             type.GetField("_stickX", Hidden).SetValue(window, 0f); type.GetField("_stickY", Hidden).SetValue(window, 0f);
             tick.Invoke(window, new object[] { null, EventArgs.Empty });
             type.GetField("_stickX", Hidden).SetValue(window, .5f);
             tick.Invoke(window, new object[] { null, EventArgs.Empty });
-            Check(GimbalController.TargetRollDeg < 0, "The pad does not move the gimbal after its center.");
+            Check(GimbalController.TargetRollDeg < roll, "The pad does not move the gimbal after its center.");
+            // The first sample cannot go out while the test holds the output lock, so the next one waits.
+            object gate = typeof(OutputController).GetField("Gate", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            var waiting = typeof(GimbalController).GetField("_waiting", BindingFlags.Static | BindingFlags.NonPublic);
+            var inflight = typeof(GimbalController).GetField("_inflight", BindingFlags.Static | BindingFlags.NonPublic);
+            foreach (string end in new[] { "release of the pad", "close of the window" })
+            {
+                Check(SpinWait.SpinUntil(() => (int)inflight.GetValue(null) == 0, 5000), "The pad command did not end.");
+                lock (gate)
+                {
+                    type.GetField("_stickX", Hidden).SetValue(window, 0f);
+                    tick.Invoke(window, new object[] { null, EventArgs.Empty });
+                    type.GetField("_stickX", Hidden).SetValue(window, .5f);
+                    tick.Invoke(window, new object[] { null, EventArgs.Empty });
+                    tick.Invoke(window, new object[] { null, EventArgs.Empty });
+                    Check(waiting.GetValue(null) != null, "No pad movement waits before the " + end + ".");
+                    if (end.StartsWith("close")) { window.Close(); }
+                    else
+                    {
+                        type.GetField("_stickX", Hidden).SetValue(window, 0f);
+                        tick.Invoke(window, new object[] { null, EventArgs.Empty });
+                    }
+                    Check(waiting.GetValue(null) == null, "A pad movement still waits after the " + end + ".");
+                }
+            }
         }
         finally { window.Close(); OutputController.Shutdown(); MainV2.comPort = previous; }
     }
@@ -547,7 +576,7 @@ internal static partial class PluginUiTests
         typeof(NOMADProfiles).GetField("_path", Hidden).SetValue(profiles, Path.Combine(blocker, "profiles.json"));
         OutputController.Initialize(profiles.Selected.Config);
         GimbalController.ApplyProfile(profiles.Selected.Config);
-        GimbalController.SetTargetAngles(0, 0);
+        KnownGimbalAngles();
         using var filter = new GimbalArrowKeyFilter(profiles);
         using var service = new NotificationService();
         var previous = NotificationService.Shared;

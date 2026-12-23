@@ -91,7 +91,7 @@ internal static partial class VideoLifetimeTests
                 TrackingCalibrated = true, TrackingMaxRateDegSec = 60, ServoGimbalAxes = new List<ServoGimbalAxis>
                 { PitchServo(), new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } } };
             peer.Config.VideoInputs.Add(input); peer.Config.SelectedVideoInputName = input.Name;
-            GimbalController.ApplyProfile(peer.Config); GimbalController.SetTargetAngles(0, 0);
+            GimbalController.ApplyProfile(peer.Config); SentAngles(0);
             var pipeline = new FakeVideoPipeline();
             FakeVisualTracker tracker = null;
             using (var player = new EmbeddedVideoPlayer(input, true, CancellationToken.None, () => pipeline, peer.Config,

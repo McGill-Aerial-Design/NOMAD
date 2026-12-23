@@ -45,6 +45,10 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // NOMAD knows the angles, as after a click on Center. Sends nothing.
+    private static void SentAngles(float pitch) =>
+        GimbalController.Record(GimbalController.BindingRevision, new GimbalDispatch(null, pitch, 0, 0));
+
     private sealed class TrackingPeer : IDisposable
     {
         internal readonly NOMADConfig Config = new NOMADConfig { AircraftName = "Synthetic tracking peer" };
@@ -111,7 +115,7 @@ internal static partial class VideoLifetimeTests
             OutputController.CurrentConnection = () => Connection;
             OutputController.Initialize(Config);
             GimbalController.ApplyProfile(Config);
-            GimbalController.SetTargetAngles(0, 0);  // As after a click on Center: tracking needs a known angle.
+            SentAngles(0);  // Tracking needs a known angle.
             Heartbeat(4); Pump(80);
             Until(() => Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE) != null,
                 "initial selected attitude");
