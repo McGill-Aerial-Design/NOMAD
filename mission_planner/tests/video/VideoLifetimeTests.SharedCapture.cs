@@ -329,6 +329,51 @@ internal static partial class VideoLifetimeTests
             Check(session.State == VideoState.Stopped && session.Error == cause,
                 "The camera error left the stream " + session.State + " with: " + session.Error);
         }
+        CameraErrorInFlight(cause);
+    }
+
+    // The same during fly to here in a view: the camera error is the reason, and not one of its results.
+    private static void CameraErrorInFlight(string cause)
+    {
+        var native = new ExclusiveCameraPipeline(); native.ReleaseDispose.Reset();
+        using (var flight = new FlyingCommand(false, () => native))
+        {
+            var player = flight.Player;
+            var session = GetField<VideoSession>(player, "_session");
+            try
+            {
+                player.StartStream();
+                flight.Peer.Until(() => session.State == VideoState.Streaming, "the camera of the view");
+                flight.Start();
+                long generation = session.Generation;
+                SetField(session, "_detectionEnabled", true); SetField(player, "_autoFollow", true);
+                native.Items.Add(Tuple.Create((Bitmap)null, 0L, default(DateTime),
+                    (Exception)new InvalidOperationException(cause)));
+                Wait(native.DisposeEntered, "native camera close entered");
+                Check(SpinWait.SpinUntil(() => session.TargetFault != null, 5000), "The view did not get the camera error");
+                // The last picture is fresh, has a target for Auto follow, and gives its depth after the error.
+                long now = Stopwatch.GetTimestamp();
+                SetField(player, "_displayedVideoFrame", new VideoFrame(SolidVideoImage(Color.Red),
+                    new[] { Box("car", .9f, 10, 10, 20) }, 1, generation, now, DateTime.UtcNow, "test",
+                    detectionRevision: session.DetectionRevision));
+                SetField(session, "_pendingDepth", new VideoDepthSample(new float[1], null, new Size(64, 48), generation,
+                    now, null));
+                flight.Follow.ObstacleTicks = 0;
+                string text = GetField<string>(player, "_trackingStatus");
+                flight.Peer.Until(() => { Tick(player); return flight.Status.Contains("no fresh obstacle scan"); }, () =>
+                    "the hold after the camera error: " + flight.Status);
+                Check(session.Generation == generation && native.Disposals == 0 && flight.Active &&
+                    flight.Status.StartsWith("GO TO HOLDING: no fresh obstacle scan (the video failed: " + cause + ")",
+                        StringComparison.Ordinal), "Fly to here gives another reason than the camera error: " + flight.Status);
+                Check(GetField<string>(player, "_trackingStatus") == text,
+                    "Auto follow replaced the text of the error with: " + GetField<string>(player, "_trackingStatus"));
+            }
+            finally { native.ReleaseDispose.Set(); }
+            flight.Peer.Until(() => { Tick(player); return !flight.Active; },
+                () => "the stop after the camera closed: " + flight.Status);
+            Check(flight.Status.StartsWith("GO TO stopped: the video ended", StringComparison.Ordinal),
+                "The end of the video gives another reason: " + flight.Status);
+        }
     }
 
     private static void SharedCameraClosingAndSourceChange()

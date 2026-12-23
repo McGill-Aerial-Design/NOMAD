@@ -31,7 +31,7 @@ namespace NOMAD.MissionPlanner
         private long _detectionRevision, _sequence;
         private long _generation;
         private VideoState _state;
-        private string _error;
+        private string _error, _streamFault;
         private readonly NOMADConfig _trackingAircraft;
         private VideoInputProfile _trackingProfile;
 
@@ -53,6 +53,9 @@ namespace NOMAD.MissionPlanner
 
         public VideoState State { get { lock (_gate) { return _state; } } }
         public string Error { get { lock (_gate) { return _error; } } }
+        // The error that ended the camera, from the error until the next stream. The state stays Streaming while the
+        // camera closes, and the last pictures can still be fresh: do not take a new target from them.
+        internal string StreamFault { get { lock (_gate) { return _streamFault; } } }
         internal string VisionError { get { lock (_gate) { return _visionError; } } }
         // For the status bar: the newest error comes first, so an old text does not hide a later one. Null: no error.
         internal string AnalysisError
@@ -140,7 +143,7 @@ namespace NOMAD.MissionPlanner
                             {
                                 generation = _generation;
                                 if (_state == VideoState.Stopping || _state == VideoState.Disposed) { return; }
-                                _state = VideoState.Streaming;
+                                _state = VideoState.Streaming; _streamFault = null;
                             }
                             ReadFrames(resource, generation, token);
                         }
@@ -294,12 +297,7 @@ namespace NOMAD.MissionPlanner
                 // Now, because the end of the lanes and of the camera can take seconds. The view would say "Video stale".
                 catch (Exception error) when (!token.IsCancellationRequested && !IsWorkerFailure(error))
                 {
-                    lock (_gate)
-                    {
-                        // The last pictures are still fresh, and Auto follow must not take a new target from them.
-                        if (_state == VideoState.Streaming) { ++_generation; }
-                        EndTarget(error.Message);
-                    }
+                    lock (_gate) { _streamFault = error.Message; EndTarget(error.Message); }
                     throw;
                 }
                 finally
