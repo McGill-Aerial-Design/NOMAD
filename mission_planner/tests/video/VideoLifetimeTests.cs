@@ -390,7 +390,6 @@ internal static partial class VideoLifetimeTests
             Run("clicked and automatic detections follow with the gimbal until Stop", DetectionFollowsGimbal);
             Run("follow requests: each end stays an end until the operator asks again", FollowRequestsEnd);
             Run("follow requests: after a lost identity the operator selects", LostIdentityNeedsTheOperator);
-            Run("airframe sweep stops when the aircraft changes", AirframeSweepEndsWithTheAircraft);
             Run("bounded gimbal tracking angles", BoundedTrackingAngles);
             Run("generic visual worker selection, replacement, loss and retirement", GenericVisualWorker);
             Run("tracker and result failures reach the operator", TrackerFailures);

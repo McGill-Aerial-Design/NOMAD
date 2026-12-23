@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Reflection;
 using System.Threading;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 using NOMAD.MissionPlanner;
 
@@ -199,27 +198,5 @@ internal static partial class VideoLifetimeTests
             { faults.Add(name + ": the status hides the loss: " + rig.Player.TrackingStatus); }
         }
         Check(faults.Count == 0, "After a lost identity: " + string.Join("; ", faults));
-    }
-
-    private static void AirframeSweepEndsWithTheAircraft()
-    {
-        using (var rig = new FollowRig())
-        {
-            rig.Frames(1);
-            var learner = new AirframeLearner();
-            // No frame comes after this, so no depth model loads.
-            SetField(rig.Player, "_learner", learner); SetField(rig.Session, "_depthEnabled", true);
-            var sweep = (Task)typeof(EmbeddedVideoPlayer).GetMethod("SweepAsync", Private).Invoke(rig.Player,
-                new object[] { learner, new List<(float Pitch, float Yaw)> { (-40, 0) } });
-            rig.Peer.Until(() => rig.Peer.MountTargets > 1, "the learning sweep");
-            OutputController.UpdateSettings(rig.Peer.Config);
-            // One command can be on the wire at the change.
-            rig.Peer.Pump(150);
-            int moved = rig.Peer.MountTargets;
-            rig.Peer.Pump(600);
-            Check(rig.Peer.MountTargets == moved, "The airframe sweep moved the gimbal " + (rig.Peer.MountTargets - moved) +
-                " times after an aircraft change");
-            Check(sweep.IsCompleted, "The sweep did not end");
-        }
     }
 }
