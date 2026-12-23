@@ -590,6 +590,8 @@ internal static partial class VideoLifetimeTests
     }
 
     // One estimate loads a model and holds the GPU. A tracker and a second estimate wait. One of the three is canceled.
+    // The load of the fixture sees its cancel, so "load" checks only that the lock is free after it. The real load of a
+    // model does not see a cancel while it builds its session.
     private static void CancelOneOfThree(string canceled, EventWaitHandle loaded)
     {
         loaded.Reset();
