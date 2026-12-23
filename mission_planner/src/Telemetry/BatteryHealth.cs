@@ -98,6 +98,13 @@ namespace NOMAD.MissionPlanner
                 ((int)GetBattParam(mav, idx, "OPTIONS") & InternalUseOnly) == 0;
         }
 
+        /// <summary>False until Mission Planner has the parameters. Then this battery has no low or critical alarm.</summary>
+        internal static bool LimitsKnown(MAVState mav, int idx)
+        {
+            bool Has(string suffix) => mav.param[(idx == 1 ? "BATT_" : $"BATT{idx}_") + suffix] != null;
+            return Has("MONITOR") && (GetBattParam(mav, idx, "MONITOR") <= 0 || (Has("LOW_VOLT") && Has("CRT_VOLT")));
+        }
+
         private static void Evaluate(BatteryStatus s, bool armed)
         {
             bool haveMah = s.HasRemainingCapacity;

@@ -13,6 +13,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Media;
 using System.Speech.Synthesis;
 using System.Threading;
@@ -55,6 +56,8 @@ namespace NOMAD.MissionPlanner
             public string Text;
             public string Component; // null => no dedup
             public long Revision;
+            public bool Critical; // Goes before the phrases that are not critical.
+            public bool Failed;
         }
         private static readonly LinkedList<SpeechItem> _speechQueue = new LinkedList<SpeechItem>();
         private static readonly object _queueLock = new object();
@@ -317,8 +320,10 @@ namespace NOMAD.MissionPlanner
         ///
         /// <paramref name="ignoreRateLimit"/> skips the identical-phrase rate limit
         /// (SpeechMinIntervalSec); it does NOT bypass the queue.
+        ///
+        /// <paramref name="critical"/> puts the phrase before all phrases that are not critical.
         /// </summary>
-        public static void Speak(string text, string component = null, bool ignoreRateLimit = false)
+        public static void Speak(string text, string component = null, bool ignoreRateLimit = false, bool critical = false)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             long revision;
@@ -340,7 +345,7 @@ namespace NOMAD.MissionPlanner
                 _lastSpoken[text] = now;
             }
 
-            EnqueueSpeech(new SpeechItem { Text = text, Component = component, Revision = revision });
+            EnqueueSpeech(new SpeechItem { Text = text, Component = component, Revision = revision, Critical = critical });
         }
 
         /// <summary>Convenience: play the beep pattern and speak a description.</summary>
@@ -369,10 +374,18 @@ namespace NOMAD.MissionPlanner
                         node = next;
                     }
                 }
-                _speechQueue.AddLast(item);
+                Insert(item);
                 EnsureSpeechWorker();
             }
             _queueSignal.Set();
+        }
+
+        // Call this with _queueLock. A critical phrase goes before each phrase that is not critical.
+        private static void Insert(SpeechItem item)
+        {
+            var next = item.Critical ? _speechQueue.First : null;
+            while (next?.Value.Critical == true) { next = next.Next; }
+            if (next != null) { _speechQueue.AddBefore(next, item); } else { _speechQueue.AddLast(item); }
         }
 
         private static void EnsureSpeechWorker()
@@ -410,7 +423,7 @@ namespace NOMAD.MissionPlanner
                     }
 
                     // After a failure, for example a lost audio device, the next phrase gets a new synthesizer.
-                    if (!Guard.Try("Voice alerts", () => SpeakNow(item), Guard.Notify)) { RetireSynth(); }
+                    if (!Guard.Try("Voice alerts", () => SpeakNow(item), Guard.Notify)) { RetireSynth(); TryAgain(item); }
                 }
             }
             finally
@@ -421,6 +434,18 @@ namespace NOMAD.MissionPlanner
                     _speechWorker = null;
                     if (Enabled && SpeechEnabled && _speechQueue.Count > 0) { EnsureSpeechWorker(); }
                 }
+            }
+        }
+
+        // One more try for a phrase that the audio device did not take. A newer phrase of the same component replaces it.
+        private static void TryAgain(SpeechItem item)
+        {
+            lock (_queueLock)
+            {
+                bool replaced = item.Component != null && _speechQueue.Any(waiting => waiting.Component == item.Component);
+                if (item.Failed || replaced || item.Revision != _speechRevision) { return; }
+                item.Failed = true;
+                Insert(item);
             }
         }
 

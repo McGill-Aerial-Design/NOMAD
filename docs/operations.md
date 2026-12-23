@@ -220,18 +220,20 @@ Start a new repository each season, because Git keeps each log permanently.
 
 NOMAD checks the aircraft that is selected in Mission Planner one time each second. Each check uses only its own message
 from the aircraft. It starts when this message comes after the start or the return of the aircraft, and it stops when the
-message is older than 15 s. So the last value of a silent aircraft or of a stopped message gives no alert.
+message is older than 15 s. So the last value of a silent aircraft or of a stopped message starts no new alarm. An alarm
+that cannot run is an alert of its own.
 
 During a transfer of the parameter list, files or a mission, ArduPilot sends each message 4 times slower. The limit is then
-30 s, until 15 s after the transfer. If the radio is already full when a parameter download starts, one false **No Data**
-alert is possible.
+30 s, until 15 s after the transfer. A message that is already old stays old until the next one. If the radio is already full
+when a parameter download starts, one false **No Data** alert is possible.
 
 | Alert | Message | Starts | Repeats | Ends |
 |---|---|---|---|---|
-| **Aircraft 1 Not Heard** (critical with voice if armed, otherwise warning) | All | 5 to 7 s after the last data, or when the connection closes while the aircraft is armed | No | **Aircraft 1 Heard Again** |
-| **Flight Alerts Off** (critical with voice if armed, otherwise warning) | All | Data for 15 s without a heartbeat after a start or a return, or packets that only Mission Planner gets. No check runs | No | **Flight Alerts On** |
-| **GPS No Data**, **EKF No Data**, **Heartbeat No Data** (warning with voice) | `GPS_RAW_INT`, `EKF_STATUS_REPORT`, `HEARTBEAT` | Armed, and no message for 15 s, if the message came before | No. A new arming tells it again | **GPS Data Again**, the same for the others |
+| **Aircraft 1 Not Heard** (critical with voice if armed, otherwise warning) | All | 5 to 7 s after the last data, or when the connection closes while the aircraft is armed. Again 5 s after each selection of this aircraft | No | **Aircraft 1 Heard Again** |
+| **Flight Alerts Off** (critical with voice if armed, otherwise warning) | All | Data for 15 s without a heartbeat after a start or a return, or packets that only Mission Planner gets. No check runs | No. A new arming tells it again | **Flight Alerts On**. After a loss: **Aircraft 1 Heard Again** |
+| **GPS No Data**, **EKF No Data**, **Heartbeat No Data** (warning with voice) | `GPS_RAW_INT`, `EKF_STATUS_REPORT`, `HEARTBEAT` | Armed, and no message for 15 s, if the message came before | No. A new arming tells it again | **GPS Data Again**, the same for the others. A loss of the aircraft replaces **Heartbeat No Data** |
 | **BATT1 No Data** (critical if the last value was critical, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Armed, and no voltage of this battery for 15 s, with tones and voice | No. A new arming tells it again | **BATT1 Data Again** |
+| **BATT1 Limits Not Loaded** (critical if the last value was critical, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Mission Planner does not have the battery parameters 15 s after the start or the return, and no download runs. At once if the last value was critical. Voice if armed | No. A new arming tells it again | **BATT1 Limits Loaded** |
 | **EKF Position Unavailable** (critical) | `EKF_STATUS_REPORT` | At once, for each loss. Also at the first report, if the aircraft is armed | No | **EKF Position Validity Changed** says what is valid |
 | **EKF Position Validity Changed** (warning) | `EKF_STATUS_REPORT` | At once, when a part of the position is lost | No | The same title without a warning |
 | **GPS Fix Degraded** (warning) | `GPS_RAW_INT` | At once when the 3D fix is lost. Also at the first report without a 3D fix, if the aircraft is armed. Other changes: at most one each 30 s | No | **GPS Fix Improved** |
@@ -246,17 +248,24 @@ alert is possible.
 - If an aircraft comes back on the ground, its first values are the new start. If it comes back in flight, NOMAD compares
   them with the values before the silence. This is also true after you connect again on the same link.
 - If it comes back on a new link in Mission Planner, you see **Aircraft 1 Heard Again**, but NOMAD does not have the values
-  before the silence. In flight, a position or a 3D fix that is lost at the first report still gives its alert. A smaller
+  before the silence, except the last battery values. In flight, a position or a 3D fix that is lost at the first report still gives its alert. A smaller
   change, for example from RTK to 3D, gives no alert.
-- If the last battery value was critical, the text and the voice of **BATT1 No Data** and of **Aircraft 1 Not Heard** say
-  "Land now", because the critical alarm stops with the data. NOMAD uses the lower one of the last message and the filtered
-  value. A message without a voltage is not data.
-- If the same message stops again in 60 s, the row and the notice follow it, but the voice does not speak. A critical last
+- If the first link is still open, for example with two radios, NOMAD does not know that it is the same aircraft. You see
+  **Aircraft 1 Heard Again** only when the aircraft comes back on the first link and you select it there.
+- If the last value of a battery was critical and the aircraft is armed, its alarm must not go quiet. Then **Aircraft 1 Not
+  Heard**, **Flight Alerts Off**, **BATT1 No Data** and **BATT1 Limits Not Loaded** say "Land now". The notice and the voice
+  come again each 30 s until the alarm runs again, the aircraft disarms, or you select a different aircraft or a log
+  playback. **Clear** does not stop them. After the aircraft is lost, NOMAD uses its last known arm state.
+- If the connection of the selected aircraft closes, Mission Planner selects another open link. The loss is then told one
+  time.
+- The last value is the lower one of the last message and the filtered value. A message without a voltage is not data.
+- If the same alert starts again in 60 s, the row and the notice follow it, but the voice does not speak. A critical last
   value always has the voice.
-- The row of a **No Data** alert stays first in the list until the data comes again, a disarmed aircraft comes back, or you
-  select a different aircraft. **Clear** also removes it.
-- If the battery parameters are not loaded, NOMAD does not know the limits, so there is no low or critical alarm. **BATT1 No
-  Data** then starts only for a battery that sent data before on this connection.
+- The voice says the phrases of critical alerts first. If the audio device refuses a phrase, NOMAD tries it one more time.
+- The row of a state that did not end stays first in the list: **Aircraft 1 Not Heard**, **Flight Alerts Off**, **No Data**
+  and **Limits Not Loaded**. It loses this place when the state ends, a disarmed aircraft comes back, or you select a different
+  aircraft. **Clear** also removes it.
+- If the battery parameters are not loaded, **BATT1 No Data** starts only for a battery that sent data before.
 - **BATT1 No Data** does not start for a monitor type that has no battery voltage: 11, 12, 18, 24, 27 and 31 of
   `BATT_MONITOR`.
 - If **Flight Alerts Off** says that NOMAD does not get the data, restart Mission Planner after the flight.

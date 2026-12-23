@@ -20,6 +20,7 @@ namespace NOMAD.MissionPlanner
         private readonly Func<long> _clock;
         private readonly Dictionary<uint, long> _ticks = new Dictionary<uint, long>();
         private readonly HashSet<uint> _sent = new HashSet<uint>();
+        private readonly HashSet<uint> _old = new HashSet<uint>();
         private (uint Key, long Ticks)? _newest;
         private readonly Dictionary<uint, double> _voltage = new Dictionary<uint, double>();
         private readonly Dictionary<uint, double> _rawVoltage = new Dictionary<uint, double>();
@@ -46,24 +47,23 @@ namespace NOMAD.MissionPlanner
         internal bool Came(uint key) { lock (_gate) { return _ticks.ContainsKey(key); } }
         // Also true for a message before the aircraft was silent.
         internal bool Sent(uint key) { lock (_gate) { return _sent.Contains(key); } }
+        // The limit is longer in a transfer. So a message that is old stays old until the next one comes.
         internal bool IsNew(uint key)
         {
             lock (_gate)
-            { return _ticks.TryGetValue(key, out long ticks) && _clock() - ticks < OldSeconds * Stopwatch.Frequency; }
+            {
+                if (!_ticks.TryGetValue(key, out long ticks) || _old.Contains(key)) { return false; }
+                if (_clock() - ticks < OldSeconds * Stopwatch.Frequency) { return true; }
+                _old.Add(key);
+                return false;
+            }
         }
 
         // The age at which a value is old.
-        internal int OldSeconds
-        {
-            get
-            {
-                lock (_gate)
-                {
-                    return _clock() - _transferTicks < TRANSFER_SECONDS * Stopwatch.Frequency
-                        ? OLD_IN_TRANSFER_SECONDS : OLD_SECONDS;
-                }
-            }
-        }
+        internal int OldSeconds => InTransfer ? OLD_IN_TRANSFER_SECONDS : OLD_SECONDS;
+        // Also some seconds after the last packet of the transfer.
+        internal bool InTransfer
+        { get { lock (_gate) { return _clock() - _transferTicks < TRANSFER_SECONDS * Stopwatch.Frequency; } } }
 
         internal double? Voltage(int battery) => NewValue(_voltage, BatteryKey(battery));
         // The last message, without the filter.
@@ -86,7 +86,7 @@ namespace NOMAD.MissionPlanner
         {
             lock (_gate)
             {
-                _ticks.Clear(); _voltage.Clear(); _rawVoltage.Clear();
+                _ticks.Clear(); _old.Clear(); _voltage.Clear(); _rawVoltage.Clear();
                 _newest = null; _worstEkfFlags = null; _transferTicks = null; _armed = false;
             }
         }
@@ -96,7 +96,7 @@ namespace NOMAD.MissionPlanner
 
         private void UseNewest()
         {
-            if (_newest is (uint key, long ticks)) { _ticks[key] = ticks; _sent.Add(key); }
+            if (_newest is (uint key, long ticks)) { _ticks[key] = ticks; _sent.Add(key); _old.Remove(key); }
             _newest = null;
         }
 

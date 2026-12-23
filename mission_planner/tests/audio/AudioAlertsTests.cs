@@ -38,6 +38,7 @@ namespace System.Speech.Synthesis
         public static readonly ManualResetEventSlim ReleaseSpeech = new ManualResetEventSlim(true);
         public static int Disposals;
         public static bool FailPreparation, FailSpeech;
+        public static int FailuresLeft;
         public int Rate { get; set; }
         public int Volume { get; set; }
         public void SetOutputToDefaultAudioDevice()
@@ -48,7 +49,8 @@ namespace System.Speech.Synthesis
         }
         public void Speak(string text)
         {
-            if (FailSpeech) { throw new InvalidOperationException("Injected lost audio device"); }
+            if (FailSpeech || Interlocked.Decrement(ref FailuresLeft) >= 0)
+            { throw new InvalidOperationException("Injected lost audio device"); }
             Spoken.Enqueue(text); Speaking.Set();
             if (!ReleaseSpeech.Wait(3000)) { throw new Exception("Speech was not released"); }
         }
@@ -125,10 +127,34 @@ internal static class AudioAlertsTests
         AudioAlerts.Speak("during the loss", ignoreRateLimit: true);
         Wait(() => NotificationService.Failures.Contains("Voice alerts: Injected lost audio device"),
             "A lost voice gave no notification");
-        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Disposals == disposals + 1, "The failed synthesizer stayed in use");
+        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Disposals == disposals + 2,
+            "A failed phrase did not get one more try, or the failed synthesizer stayed in use");
         System.Speech.Synthesis.SpeechSynthesizer.FailSpeech = false;
         AudioAlerts.Speak("after the loss", ignoreRateLimit: true);
         Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Spoken.Contains("after the loss"), "The voice did not come back");
+        Require(!System.Speech.Synthesis.SpeechSynthesizer.Spoken.Contains("during the loss"), "A phrase got more than two tries");
+        System.Speech.Synthesis.SpeechSynthesizer.FailuresLeft = 1;
+        AudioAlerts.Speak("one failure", ignoreRateLimit: true);
+        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Spoken.Contains("one failure"), "A phrase that failed one time was lost");
+        Stop();
+    }
+    // The first phrase plays while the others wait.
+    private static void CriticalFirst()
+    {
+        AudioAlerts.ApplyConfig(new NOMADConfig());
+        System.Speech.Synthesis.SpeechSynthesizer.Speaking.Reset();
+        System.Speech.Synthesis.SpeechSynthesizer.ReleaseSpeech.Reset();
+        AudioAlerts.Speak("order playing", ignoreRateLimit: true);
+        Require(System.Speech.Synthesis.SpeechSynthesizer.Speaking.Wait(2000), "The first phrase did not start");
+        AudioAlerts.Speak("order normal 1", ignoreRateLimit: true);
+        AudioAlerts.Speak("order critical 1", ignoreRateLimit: true, critical: true);
+        AudioAlerts.Speak("order normal 2", ignoreRateLimit: true);
+        AudioAlerts.Speak("order critical 2", ignoreRateLimit: true, critical: true);
+        System.Speech.Synthesis.SpeechSynthesizer.ReleaseSpeech.Set();
+        string[] Order() => System.Speech.Synthesis.SpeechSynthesizer.Spoken.Where(text => text.StartsWith("order ")).ToArray();
+        Wait(() => Order().Length == 5, "A phrase was lost");
+        Require(string.Join(", ", Order()) == "order playing, order critical 1, order critical 2, order normal 1, order normal 2",
+            "The voice order is wrong: " + string.Join(", ", Order()));
         Stop();
     }
     // The loop starts on a different thread, because Settings applies the preferences on the UI thread.
@@ -251,7 +277,7 @@ internal static class AudioAlertsTests
         System.Speech.Synthesis.SpeechSynthesizer.FailPreparation = true;
         AudioAlerts.ApplyConfig(new NOMADConfig());
         AudioAlerts.Speak("missing device", ignoreRateLimit: true);
-        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Disposals == disposals + 1,
+        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Disposals == disposals + 2,
             "Failed speech initialization leaked its synthesizer");
         System.Speech.Synthesis.SpeechSynthesizer.FailPreparation = false;
         AudioAlerts.Speak("device recovered", ignoreRateLimit: true);
@@ -272,10 +298,11 @@ internal static class AudioAlertsTests
         Require(System.Media.SoundPlayer.Players.Count == players, "A retired beep pattern opened an audio device");
         Stop();
         LostVoice();
+        CriticalFirst();
         CooldownClocks();
         LoopAfterBeep();
         SlowDevice();
-        Console.WriteLine("PASS audio mute, stale initialization, reenable, altitude, resource retirement, lost voice and silent loop");
+        Console.WriteLine("PASS audio mute, stale initialization, reenable, altitude, resource retirement, lost voice, voice order and silent loop");
         return 0;
     }
 }

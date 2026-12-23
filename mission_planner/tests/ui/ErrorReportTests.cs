@@ -89,6 +89,12 @@ internal static partial class PluginUiTests
         Case("reconnect in flight", ReconnectInFlight);
         Case("disarmed return", DisarmedReturn);
         Case("two silent aircraft", TwoSilentAircraft);
+        Case("transfer after no data", TransferAfterNoData);
+        Case("reconnect without parameters", ReconnectWithoutParameters);
+        Case("loss voice", LossVoice);
+        Case("stopped while not selected", StoppedWhileNotSelected);
+        Case("fast reconnect", FastReconnect);
+        Case("second radio", SecondRadio);
         Case("critical row", CriticalRow);
         Case("packet threads", PacketThreads);
         Case("monitor without voltage", MonitorWithoutVoltage);
