@@ -203,6 +203,12 @@ namespace NOMAD.MissionPlanner
                 "return the gimbal to its current angle.", "Measure camera delay",
                 System.Windows.Forms.MessageBoxButtons.OKCancel,
                 System.Windows.Forms.MessageBoxIcon.Information) != System.Windows.Forms.DialogResult.OK) { return; }
+            await SaveMeasuredDelayAsync(input);
+        }
+
+        // Only a complete check changes the saved delay.
+        private async Task SaveMeasuredDelayAsync(VideoInputProfile input)
+        {
             var button = Player.VideoControls.MeasureDelayButton;
             button.IsEnabled = false;
             try
