@@ -157,6 +157,9 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        // True if this message of the selected aircraft came and is not old.
+        internal bool IsNew(uint message) => _messages?.IsNew(message) == true;
+
         public bool IsMonitoring { get; private set; }
 
         public NotificationService() { _records = new AircraftRecords(() => Clock()); }

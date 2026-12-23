@@ -1776,6 +1776,14 @@ internal static partial class PluginUiTests
         Check(live.Contains("ARMED") && live.EndsWith(" | COLOR 3D Fix (17 sats) | COLOR 25.0V") && live.StartsWith("COLOR "),
             "The cards of a live aircraft show: " + live);
 
+        monitor.Wait(15); monitor.After(aircraft.Heartbeat, () => aircraft.Battery(25));
+        string stopped = Cards();
+        Check(stopped.Contains("ARMED | Unknown · last 3D Fix (17 sats) | COLOR 25.0V") &&
+            service.Notifications[0].Title == "GPS No Data", "Only the GPS message stopped, and the cards show: " + stopped);
+        monitor.Wait(15); monitor.After(() => aircraft.Gps(3, 17), () => aircraft.Battery(25));
+        string mode = Cards().Split('|')[0];
+        Check(mode.StartsWith("Unknown"), "Only the heartbeat stopped, and the flight mode card shows: " + mode);
+
         var mav = aircraft.Link.MAV;
         var last = mav.lastvalidpacket = DateTime.UtcNow.AddSeconds(-10);
         string time = last.ToLocalTime().ToString("HH:mm:ss");

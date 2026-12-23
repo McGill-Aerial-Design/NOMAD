@@ -321,7 +321,8 @@ when a parameter download starts, one false **No Data** alert is possible.
 - A warning or a critical alert opens a notice for 7 s or 12 s. A maximum of four notices is normal. A new notice closes a
   failed NOMAD action first, then the oldest warning. A warning never closes a critical alert.
 - If the aircraft is silent for 5 s, or its connection is closed, the **Flight Mode**, **GPS** and **Battery** cards on the
-  Dashboard are grey. They show the time of the last data and the last values.
+  Dashboard are grey. They show the time of the last data and the last values. A card is also grey if only its own message
+  is old. The limit is the same as for the **No Data** alert.
 - The **Notifications** card on the Dashboard shows the newest 50 rows. NOMAD keeps 100 rows until you close Mission Planner
   or click **Clear**. If the same change comes again in 30 s, its row moves to the top and has the new time.
 
