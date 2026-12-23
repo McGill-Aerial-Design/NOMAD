@@ -2,6 +2,7 @@
 // Copyright 2026 The NOMAD Authors
 
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.Globalization;
 using Newtonsoft.Json;
@@ -52,19 +53,29 @@ namespace NOMAD.MissionPlanner
                     File.Move(temporary, path);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
+                ex is ArgumentException || ex is NotSupportedException)
             {
-                Log.Error($"Failed to save config - {ex.Message}");
-                try
-                {
-                    if (created) { File.Delete(temporary); }
-                }
-                catch
-                {
-                    // Cleanup must not hide the original save failure.
-                }
-                throw new IOException("Configuration was not saved.", ex);
+                // The first error goes to the operator. A temporary file that stays changes nothing.
+                if (created) { Guard.Try("Removal of a temporary file", () => File.Delete(temporary), Guard.LogOnly); }
+                throw FileError("Configuration was not saved. ", ex);
             }
+        }
+
+        // The error for the operator, with the cause and without a path. The real error is not the inner exception, because a
+        // notification shows the text of the innermost one.
+        internal static IOException FileError(string text, Exception error)
+        {
+            // 7 is the part of an error code that says that Windows gave the error. Then the text of .NET has the full path
+            // with the name of the user, and the text of Windows has not. So the log also gets the text of Windows.
+            if ((error.HResult >> 16 & 0x1FFF) == 7)
+            {
+                text += new Win32Exception(error.HResult & 0xFFFF).Message;
+                Log.Error(text);
+                return new IOException(text);
+            }
+            Log.Error(text.Trim(), error);
+            return new IOException(text + "The error is in nomad.log (" + error.GetType().Name + ").");
         }
 
         /// <summary>Export this configuration as a portable JSON profile.</summary>

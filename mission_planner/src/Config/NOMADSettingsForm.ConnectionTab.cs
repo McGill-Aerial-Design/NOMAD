@@ -67,13 +67,13 @@ namespace NOMAD.MissionPlanner
         private void EditRouterLink(int index)
         {
             if (index < -1 || index >= Config.RouterLinks.Count) { return; }
-            try
+            Guard.Try("Link editor", () =>
             {
                 using (var editor = new RouterLinkEditorForm(RouterDraft(), index, "link_" + Guid.NewGuid().ToString("N")))
                 { if (editor.ShowDialog(this) == DialogResult.OK) { ApplyRouterDraft(editor.Candidate); } }
-            }
-            catch (Exception error) { _linkError.Text = error.Message; }
+            }, ShowLinkError);
         }
+        private void ShowLinkError(string work, Exception error) => _linkError.Text = error.Message;
         private void ApplyRouterDraft(NOMADConfig candidate)
         {
             candidate.Validate();
@@ -84,12 +84,11 @@ namespace NOMAD.MissionPlanner
         private void RemoveRouterLink()
         {
             int index = SelectedRow(_linkList); if (index < 0) { return; }
-            try
+            Guard.Try("Removal of a link", () =>
             {
                 var candidate = RouterDraft(); candidate.RouterLinks.RemoveAt(index);
                 ApplyRouterDraft(candidate);
-            }
-            catch (Exception error) { _linkError.Text = error.Message; }
+            }, ShowLinkError);
         }
     }
 }
