@@ -64,6 +64,12 @@ internal static partial class VideoLifetimeTests
             }
 
             peer.ClockUpMs = peer.ClockDownMs = 0;
+            // Mission Planner uses the same answers: the offset of the autopilot's clock from the local time of the PC.
+            peer.ReadyToFly();
+            double offset = peer.Connection.MAV.time_offset_ns / 1e9, expected =
+                (DateTime.Now - new DateTime(1970, 1, 1)).TotalSeconds - peer.BootMs / 1000.0;
+            Check(Math.Abs(offset - expected) < 1, "Mission Planner's clock offset is " + offset.ToString("0.0") +
+                " s, not " + expected.ToString("0.0") + " s");
             peer.MotionPosition(45, 0, 150, 100); peer.Receive(850);
             Refuses(" s old, and the limit is 0.65 s. Check the telemetry link",
                 "An old position must refuse the start");

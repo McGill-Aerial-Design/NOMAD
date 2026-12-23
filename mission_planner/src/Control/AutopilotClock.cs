@@ -23,8 +23,9 @@ namespace NOMAD.MissionPlanner
         private static OutputController.NativeTarget _target;
         private static long _asked;
         private static bool _sending;
-        // Send times (Stopwatch) of NOMAD's own requests with no answer yet, and its answers.
-        private static readonly List<long> Open = new List<long>();
+        // NOMAD's own requests with no answer yet, and the answers. Ts1 names a request on the link. Sent is its
+        // Stopwatch time: a change of the PC clock does not change an age.
+        private static readonly List<(long Ts1, long Sent)> Open = new List<(long, long)>();
         private static readonly List<(long Sent, double RoundTrip, double BootMs)> Answers =
             new List<(long, double, double)>();
 
@@ -41,11 +42,13 @@ namespace NOMAD.MissionPlanner
             }
             Task.Run(() =>
             {
-                long sent = Stopwatch.GetTimestamp();
-                lock (Gate) { Open.Add(sent); }
+                // Mission Planner also takes each answer, for its time_offset_ns. It expects its own form of ts1:
+                // nanoseconds from 1970 to the local time of the PC, not to UTC.
+                long ts1 = (DateTime.Now - new DateTime(1970, 1, 1)).Ticks * 100, sent = Stopwatch.GetTimestamp();
+                lock (Gate) { Open.Add((ts1, sent)); }
                 try
                 {
-                    target.Connection.sendPacket(new MAVLink.mavlink_timesync_t { tc1 = 0, ts1 = sent }, target.System,
+                    target.Connection.sendPacket(new MAVLink.mavlink_timesync_t { tc1 = 0, ts1 = ts1 }, target.System,
                         target.Component);
                 }
                 catch (Exception error) { Log.Warn("TIMESYNC request failed: " + error.GetType().Name); }
@@ -75,16 +78,19 @@ namespace NOMAD.MissionPlanner
                 _target.System != target.System || _target.Component != target.Component)
             { _target = target; Open.Clear(); Answers.Clear(); }
             long now = Stopwatch.GetTimestamp();
-            Open.RemoveAll(sent => Seconds(now - sent) > SampleSeconds);
+            Open.RemoveAll(request => Seconds(now - request.Sent) > SampleSeconds);
             Answers.RemoveAll(answer => Seconds(now - answer.Sent) > SampleSeconds);
             var packet = TargetFollowController.Fresh(target, MAVLink.MAVLINK_MSG_ID.TIMESYNC, SampleSeconds);
             if (packet == null) { return; }
             var value = packet.ToStructure<MAVLink.mavlink_timesync_t>();
-            if (value.tc1 == 0 || !Open.Remove(value.ts1)) { return; }
+            int own = Open.FindIndex(request => request.Ts1 == value.ts1);
+            if (value.tc1 == 0 || own < 0) { return; }
+            long asked = Open[own].Sent;
+            Open.RemoveAt(own);
             double boot = value.tc1 / 1e6;
             // The clock went back: the autopilot started again.
-            Answers.RemoveAll(answer => answer.Sent < value.ts1 && answer.BootMs > boot);
-            Answers.Add((value.ts1, Seconds(now - value.ts1) - (DateTime.UtcNow - packet.rxtime).TotalSeconds, boot));
+            Answers.RemoveAll(answer => answer.Sent < asked && answer.BootMs > boot);
+            Answers.Add((asked, Seconds(now - asked) - (DateTime.UtcNow - packet.rxtime).TotalSeconds, boot));
         }
 
         private static double Seconds(long ticks) => ticks / (double)Stopwatch.Frequency;
