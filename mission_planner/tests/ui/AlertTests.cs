@@ -1752,6 +1752,43 @@ internal static partial class PluginUiTests
         Check(monitor.Phrases() == "" && !service.Notifications.Any(item => item.Open), "The loss is still told in a log playback.");
     }
 
+    // Mission Planner keeps the last values. A card must not show them as the state of now.
+    private static void StaleCards(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        using var view = new NOMADDashboardView(new NOMADConfig(), null, CancellationToken.None);
+        var theme = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.WpfTheme", true);
+        object Brush(string name) => theme.GetProperty(name, HiddenStatic | System.Reflection.BindingFlags.Public).GetValue(null);
+        System.Windows.Controls.TextBlock Card(string name) => (System.Windows.Controls.TextBlock)HiddenField(view, name);
+        string Cards()
+        {
+            CallHidden(view, "UpdateDataCore");
+            return string.Join(" | ", new[] { "_lblFlightMode", "_lblGpsFix", "_lblBattery" }.Select(name =>
+                (ReferenceEquals(Card(name).Foreground, Brush("SecondaryText")) ? "" : "COLOR ") + Card(name).Text));
+        }
+        const string None = "Unknown | Unknown | Unknown";
+        string start = string.Join(" | ", new[] { "_lblFlightMode", "_lblGpsFix", "_lblBattery" }.Select(name => Card(name).Text));
+        Check(start == None && Cards() == None, "Before the first packet, the cards show: " + start + ", then " + Cards());
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3, 17), () => aircraft.Battery(25));
+        string live = Cards();
+        Check(live.Contains("ARMED") && live.EndsWith(" | COLOR 3D Fix (17 sats) | COLOR 25.0V") && live.StartsWith("COLOR "),
+            "The cards of a live aircraft show: " + live);
+
+        var mav = aircraft.Link.MAV;
+        var last = mav.lastvalidpacket = DateTime.UtcNow.AddSeconds(-10);
+        string time = last.ToLocalTime().ToString("HH:mm:ss");
+        const string Old = " | Unknown · last 3D Fix (17 sats) | Unknown · last 25.0V";
+        string silent = Cards();
+        Check(silent.StartsWith("Not heard since " + time) && silent.EndsWith(Old), "10 s after the last packet, the cards show: " + silent);
+        aircraft.Port.Open = false;
+        string closed = Cards();
+        Check(closed.StartsWith("Not connected · last data " + time) && closed.EndsWith(Old), "After the disconnect, the cards show: " + closed);
+        mav.lastvalidpacket = DateTime.UtcNow;
+        Check(Cards().EndsWith(Old), "A disconnect in the first 5 s shows live values: " + Cards());
+    }
+
     // The order in which a new notice closes an old one: failed work, the oldest warning, the oldest critical alert.
     private static void NoticeOrder(NotificationService service, string log)
     {
