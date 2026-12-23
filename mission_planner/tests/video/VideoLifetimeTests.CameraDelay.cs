@@ -710,7 +710,7 @@ internal static partial class VideoLifetimeTests
             var check = StartSweepCheck(scene, out string refusal);
             Check(check != null && !scene.Player.IsTracking, "The sweep did not take the gimbal: " + refusal);
             typeof(EmbeddedVideoPlayer).GetMethod("RetireTracking", Private).Invoke(scene.Player,
-                new object[] { "Learning the airframe mask", false });
+                new object[] { "Learning the airframe mask", null, false });
             scene.Filming = false; scene.RunFor(200);
             var sweep = RunSweep(scene, check, -3);
             scene.Run(() => scene.LastPitch == -3 || sweep.IsCompleted, "the sweep target");
