@@ -109,7 +109,7 @@ namespace NOMAD.MissionPlanner
             if (!OutputController.IsCurrentProfile(_config) || _generation != OutputController.Generation)
             { _gimbalInput.Reset(); return; }
             long gimbalBinding = GimbalController.BindingRevision;
-            if (hasGimbal && _gimbalInput.CanMove(gimbalValid, roll, pitch, _generation, gimbalBinding))
+            if (hasGimbal && _gimbalInput.CanMove(gimbalValid, roll, pitch, _generation, GimbalController.StickRevision))
             { GimbalController.ApplyStick(roll, pitch, GimbalController.MaxRateDegSec, dt, true, _generation, gimbalBinding); }
         }
         private bool Holds(InputBinding binding, string payload)
@@ -235,10 +235,10 @@ namespace NOMAD.MissionPlanner
             }
             var clock = Stopwatch.StartNew();
             await Task.WhenAll(safety).ConfigureAwait(false);
-            // A busy link can hold a Safe for a long time. An action from the same sample is then too old to move a payload.
-            bool late = clock.ElapsedMilliseconds > LateActionMs;
-            foreach (var input in events.Where(input => !Safety(input.Operation) && (!late || input.Operation == "neutral")))
+            foreach (var input in events.Where(input => !Safety(input.Operation)))
             {
+                // A Safe or the action before this one can take a long time. This action is then too old to move a payload.
+                if (input.Operation != "neutral" && clock.ElapsedMilliseconds > LateActionMs) { continue; }
                 if (_exiting || !owner.Owns(config) || generation != OutputController.Generation || revision != Interlocked.Read(ref _inputRevision)) { return; }
                 await owner.ActAsync(input.Id, input.Operation, source: "hid", inputId: input.Input,
                     inputStillCurrent: () => owner.Owns(config) && generation == OutputController.Generation && revision == Interlocked.Read(ref _inputRevision)).ConfigureAwait(false);

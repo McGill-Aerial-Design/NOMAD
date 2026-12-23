@@ -38,14 +38,21 @@ Only a [termination](native-termination.md#request-during-a-different-request) r
 3. Only the ACK of the normal Safe gives "Safe accepted" and unlocks the payload.
 4. If that ACK can be the answer to a different command, NOMAD does not count it. NOMAD waits until
    2 s pass with no such command, then it sends the Safe again. The payload stays locked until then.
+5. If no ACK comes, NOMAD does not stop. It writes the Safe directly each second.
+   It sends the normal Safe again after the next heartbeat of the aircraft, or after 10 s if no heartbeat comes.
+
+A Safe ends only when the aircraft accepts or rejects it, when the aircraft or link changes, or at exit.
+Until then, NOMAD refuses its other requests as busy, and Settings cannot save.
+If the link takes no data, a direct write does not return. The Safe goes on when the link takes data again.
 
 An ACK is in doubt if NOMAD wrote a different command of the same type in the 2 s before the Safe, or during it.
-Examples are a direct Safe, the servo gimbal stream, and a command that got no ACK in its first 2 s.
+Examples are the Safe of a different payload, the servo gimbal stream, and a command that got no ACK in its first 2 s.
+The ACK of the same Safe counts, if NOMAD wrote that Safe after the end of the last activation.
 Mission Planner also waits 2 s for an ACK before it sends a command again.
 On a quiet link or a new connection, the first ACK counts.
 
 The same rule applies to an activation. If its ACK is in doubt, the status is "Command sent, not confirmed".
-This occurs each time that servo gimbal tracking is active.
+This occurs each time that servo gimbal tracking is active. It also occurs in the 2 s after a Safe on a busy link.
 
 - A hazardous payload, or a payload that is not a servo position, then needs a Safe before its next action.
 - A nonhazardous servo position without confirmations continues. Each new position replaces the one before it.
@@ -72,7 +79,11 @@ A Safe also retires the joystick axis of its payload. Move the axis to its cente
 The status tells this while the axis is not at its center.
 A centered axis moves its payload only if the operator moved the axis off its center before.
 After a start, a reconnection, a fault or a change in Settings, a centered axis thus sends nothing.
-A Safe also stops a slider movement that NOMAD did not send yet.
+A Safe on the servo of a gimbal axis also stops the gimbal stick. Move the stick to its center before you use it again.
+A Safe also stops the slider of its payload, until you release the slider and move it again.
+
+Each payload in the Payloads panel shows its own result until its Safe is accepted. The line below the payloads
+shows only the last action. A payload with no accepted Safe also stays locked after a change in Settings.
 
 | Status | Meaning |
 |---|---|
@@ -83,7 +94,8 @@ A Safe also stops a slider movement that NOMAD did not send yet.
 | Sending Safe. Not confirmed yet. | The normal Safe waits for its ACK. |
 | Safe accepted. | The payload is unlocked. This does not show physical motion. |
 | The aircraft rejected Safe. | The payload stays locked. Check it, then send Safe again. |
-| Safe not confirmed. Check payload. | No ACK came. The payload stays locked. Send Safe again. |
+| Safe not confirmed. NOMAD sends it again until the aircraft answers. | No ACK came. The payload stays locked. The Safe goes on. |
+| No accepted Safe before the settings changed. | The payload stays locked. Check it, then send Safe. |
 | Aircraft or link changed. | The Safe ended with no ACK. The text says if it was not sent. |
 
 Mission Planner matches an ACK by command only, not by output. NOMAD knows only its own commands.

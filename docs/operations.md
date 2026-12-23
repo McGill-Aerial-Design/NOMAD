@@ -328,7 +328,7 @@ Timed servo actions read live captured-target `SERVOx_TRIM` and require it to ma
 the configured return value. Native repeats share one controller slot; the UI reports
 busy/uncertain state. Mission Planner may retry commands and complete a dispatched
 helper after Stop is requested. A [Safe goes first](safety.md#payload-safe), also on a busy link.
-If a Safe holds a button press for more than 2 s, that press moves no payload.
+If a Safe or a different action holds a button press for more than 2 s, that press moves no payload.
 A Safe ACK is software evidence, not measured motion.
 Unknown outcomes block activation replay until explicit accepted Safe. Do not assume
 external MP/mission commands preserve NOMAD's repeat reservation or commanded state.

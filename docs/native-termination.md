@@ -152,6 +152,10 @@ A Safe or a payload command that gets no ACK keeps the link for approximately 8 
 starts in the first 6 s. The last refusal can thus come 8 s after the start of that command.
 A Safe of a different payload can start this time again. Use the radio path, or make the gesture again.
 
+A Safe that got no ACK [continues](safety.md#payload-safe). Each new normal Safe can keep the link for 8 s again.
+For 10 s after a termination request, NOMAD writes such a Safe only directly. These writes do not keep the link.
+If NOMAD refuses a request, make the gesture again after 8 s at most: NOMAD then finds the link free.
+
 ## Build and reproduce
 
 Use a Linux ArduPilot development environment, its normal prerequisites/Python test

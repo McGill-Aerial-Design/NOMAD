@@ -157,6 +157,15 @@ namespace NOMAD.MissionPlanner
             return name == "Pitch" ? GimbalCommand.ClampPitch(value) : name == "Roll" ? GimbalCommand.ClampRoll(value) :
                 GimbalCommand.Clamp(value, YAW_MIN_DEG, YAW_MAX_DEG);
         }
+        private static long _retiredSticks;
+        // Each change of this value stops a held stick until the operator moves it to its center.
+        internal static long StickRevision => BindingRevision + Interlocked.Read(ref _retiredSticks);
+        // A payload Safe on the channel of a gimbal axis: a held stick must not move the payload off its Safe.
+        internal static void RetireStick(NOMADConfig config, int channel)
+        {
+            if (config.SelectedGimbalAxes?.Any(axis => axis.Channel == channel) == true)
+            { Interlocked.Increment(ref _retiredSticks); }
+        }
         internal static void NotifyServoInput(NOMADConfig config, int channel, int pwm)
         {
             if (!OutputController.IsCurrentProfile(config)) { return; }

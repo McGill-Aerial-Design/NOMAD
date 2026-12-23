@@ -294,7 +294,7 @@ namespace NOMAD.MissionPlanner
             float sx = GimbalCommand.ApplyDeadzone(_stickX, STICK_DEADZONE);
             float sy = GimbalCommand.ApplyDeadzone(_stickY, STICK_DEADZONE);
 
-            bool active = _gimbalInput.CanMove(true, sx, sy, OutputController.Generation);
+            bool active = _gimbalInput.CanMove(true, sx, sy, OutputController.Generation, GimbalController.StickRevision);
 
             if (active)
             {

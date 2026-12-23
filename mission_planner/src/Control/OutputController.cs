@@ -53,8 +53,23 @@ namespace NOMAD.MissionPlanner
         internal static event Action ConnectionChanged;
         internal static IReadOnlyList<ServoGimbalAxis> GimbalAxes
         { get { lock (Gate) { return _config?.SelectedGimbalAxes; } } }
-        // Shared reservation for one admitted host helper, including its native retries.
+        // Shared reservation for one admitted host helper, including its native retries. It belongs to the connection of the
+        // helper: a request without an answer on one connection does not hold a different one.
         private static bool _payloadBusy;
+        private static MAVLinkInterface _requestConnection;
+        private static long _request;
+        // The native request of a payload Safe uses the link now.
+        private static bool _safeUsesLink;
+        private static long BeginRequest(MAVLinkInterface connection, bool safe = false)
+        {
+            lock (Gate)
+            {
+                _payloadBusy = true; _safeUsesLink = safe; _requestConnection = connection;
+                return ++_request;
+            }
+        }
+        private static void EndRequest(long request)
+        { lock (Gate) { if (request == _request) { _payloadBusy = _safeUsesLink = false; _requestConnection = null; } } }
         // Payload Safe requests that have not ended. While there is one, each other NOMAD request is refused as busy.
         private static int _safeRequests;
         internal static void BeginSafe() { lock (Gate) { _safeRequests++; } }
@@ -66,14 +81,42 @@ namespace NOMAD.MissionPlanner
         // Mission Planner matches an ACK by command only. doCommandAsync waits 2000 ms for an ACK, then it takes the ACK as
         // lost and sends the command again. NOMAD uses the same time as the longest time that an ACK is on its way.
         private static readonly long AckWait = 2 * Stopwatch.Frequency;
-        // For each stream and command type, the last time that NOMAD wrote or ended a command whose ACK can still come.
-        // Mission Planner makes a new stream for each connection, and an ACK comes on the stream of its command.
-        private static readonly Dictionary<(object Stream, MAVLink.MAV_CMD Command), long> LateAcks =
-            new Dictionary<(object, MAVLink.MAV_CMD), long>();
-        private static void ExpectLateAck(object stream, MAVLink.MAV_CMD command)
-        { lock (Gate) { LateAcks[(stream, command)] = Stopwatch.GetTimestamp(); } }
-        private static bool LateAckSince(object stream, MAVLink.MAV_CMD command, long time)
-        { lock (Gate) { return LateAcks.TryGetValue((stream, command), out long last) && last > time; } }
+        // A command whose ACK can still come. Mission Planner makes a new stream for each connection, and an ACK comes on the
+        // stream of its command.
+        private sealed class LateAck
+        {
+            internal object Stream;
+            internal MAVLink.MAV_CMD Command;
+            internal float Channel, Value;
+            // The time before the write of a payload Safe. 0 for each other command.
+            internal long SafeStart;
+            // The time when NOMAD wrote or ended the command.
+            internal long Time;
+        }
+        private static readonly List<LateAck> LateAcks = new List<LateAck>();
+        private static void ExpectLateAck(object stream, MAVLink.MAV_CMD command, float channel, float value, long safeStart)
+        {
+            lock (Gate)
+            {
+                long now = Stopwatch.GetTimestamp();
+                // One native request takes 8 s, and each check looks back 2 s before it. The last command that is not a Safe
+                // is enough, because each one gives a doubt.
+                LateAcks.RemoveAll(ack => now - ack.Time > 10 * AckWait ||
+                    (safeStart == 0 && ack.SafeStart == 0 && ack.Stream == stream && ack.Command == command));
+                LateAcks.Add(new LateAck { Stream = stream, Command = command, Channel = channel, Value = value,
+                    SafeStart = safeStart, Time = now });
+            }
+        }
+        // With safeAfter, the same Safe does not count if NOMAD wrote it after this time: its ACK tells the same.
+        private static bool LateAckSince(object stream, MAVLink.MAV_CMD command, long time, float channel = 0, float value = 0,
+            long? safeAfter = null)
+        {
+            lock (Gate)
+            {
+                return LateAcks.Any(ack => ack.Stream == stream && ack.Command == command && ack.Time > time &&
+                    !(ack.SafeStart > safeAfter && ack.Channel == channel && ack.Value == value));
+            }
+        }
         // For each servo channel, the last gimbal command. The payload of that channel is not at its own target after it.
         private static readonly Dictionary<int, long> GimbalWrites = new Dictionary<int, long>();
         internal static bool GimbalWroteSince(int channel, long time)
@@ -95,22 +138,29 @@ namespace NOMAD.MissionPlanner
             }
         }
         // Own: the ACK is that of this command. It is false if an ACK of a different command could come in its place.
+        // safeAfter: only for a payload Safe, the end of the last activation. The ACK of the same Safe after this time counts.
         private static async Task<(bool Accepted, bool Own)> CommandAsync(MAVLinkInterface connection, byte system,
-            byte component, MAVLink.MAV_CMD command, float p1, float p2, float p3, float p4, bool acknowledge)
+            byte component, MAVLink.MAV_CMD command, float p1, float p2, float p3, float p4, bool acknowledge,
+            long? safeAfter = null)
         {
             long start = Stopwatch.GetTimestamp();
             object stream = connection.BaseStream;
-            bool own = false;
+            bool own = false, onlyAck = false;
             try
             {
                 Task<bool> Send() => connection.doCommandAsync(system, component, command, p1, p2, p3, p4, 0, 0, 0, acknowledge);
                 // Without an ACK, doCommandAsync never sets giveComport.
                 bool accepted = await (acknowledge ? ReleaseOnFaultAsync(connection, Send) : Send()).ConfigureAwait(false);
-                own = acknowledge && !LateAckSince(stream, command, start - AckWait);
+                own = acknowledge && !LateAckSince(stream, command, start - AckWait, p1, p2, safeAfter);
+                onlyAck = own && !LateAckSince(stream, command, start - AckWait);
                 return (accepted, own);
             }
-            // Without its own ACK in the first attempt, this command leaves an ACK on its way.
-            finally { if (!own || Stopwatch.GetTimestamp() - start >= AckWait) { ExpectLateAck(stream, command); } }
+            finally
+            {
+                // Without its own ACK in the first attempt, this command leaves an ACK on its way.
+                if (!onlyAck || Stopwatch.GetTimestamp() - start >= AckWait)
+                { ExpectLateAck(stream, command, p1, p2, safeAfter.HasValue ? start : 0); }
+            }
         }
         internal static long Generation
         {
@@ -168,6 +218,11 @@ namespace NOMAD.MissionPlanner
                         return;
                     }
                 Unsubscribe();
+                // The old helper goes on, and giveComport of its own connection still shows it.
+                if (_requestConnection != null && _requestConnection != connection) { EndRequest(_request); }
+                // An ACK that can still come stays: the operator can select the old link again in that time.
+                long now = Stopwatch.GetTimestamp();
+                LateAcks.RemoveAll(ack => ack.Stream != stream && now - ack.Time > AckWait);
                 _connection = connection;
                 _stream = stream;
                 _system = system;
@@ -225,6 +280,7 @@ namespace NOMAD.MissionPlanner
             MAVLinkInterface connection;
             byte system, component;
             bool configure, acknowledgeServos;
+            long request;
             IReadOnlyList<ServoGimbalAxis> binding;
             ServoGimbalAxis[] axes;
             string inputName;
@@ -284,7 +340,7 @@ namespace NOMAD.MissionPlanner
                     _servoTrackingClaim != trackingClaim.Value || _servoTrackingBinding != bindingRevision ||
                     _servoTrackingInput != inputName || !ServoGimbalAxis.Same(axes, _servoTrackingAxes);
                 if (!trackingClaim.HasValue) { _servoTrackingClaim = -1; }
-                _payloadBusy = true;
+                request = BeginRequest(connection);
             }
             try
             {
@@ -373,7 +429,7 @@ namespace NOMAD.MissionPlanner
             {
                 return Result(GimbalRequestOutcome.Unknown, "Gimbal not confirmed. Check before retrying. " + error.Message);
             }
-            finally { lock (Gate) { _payloadBusy = false; } }
+            finally { EndRequest(request); }
         }
         private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
         private static GimbalRequestResult Result(GimbalRequestOutcome outcome, string message) =>

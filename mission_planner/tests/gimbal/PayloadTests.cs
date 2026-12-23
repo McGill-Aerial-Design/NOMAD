@@ -17,6 +17,8 @@ public class MAVLink
         public ushort command;
         public byte target_system, target_component, confirmation;
     }
+    public enum MAVLINK_MSG_ID { HEARTBEAT }
+    public sealed class MAVLinkMessage { public DateTime rxtime; }
 }
 namespace MissionPlanner
 {
@@ -29,8 +31,21 @@ namespace MissionPlanner
         public float First, Second, Third, Fourth;
         public bool Ack;
     }
+    public sealed class MAVState
+    {
+        public MAVLink.MAVLinkMessage Heartbeat;
+        public MAVLink.MAVLinkMessage getPacketLast(uint id) => Heartbeat;
+    }
+    public sealed class MAVList
+    {
+        internal readonly MAVState Aircraft = new MAVState();
+        // Only the aircraft of the fixtures sends heartbeats.
+        public MAVState this[int system, int component] => system == 4 && component == 2 ? Aircraft : null;
+    }
     public sealed class MAVLinkInterface
     {
+        public readonly MAVList MAVlist = new MAVList();
+        public void Hear() => MAVlist.Aircraft.Heartbeat = new MAVLink.MAVLinkMessage { rxtime = DateTime.UtcNow };
         public TestStream BaseStream = new TestStream();
         public int sysidcurrent = 4, compidcurrent = 2;
         public bool ReadOnly, logreadmode, giveComport;
@@ -49,15 +64,24 @@ namespace MissionPlanner
         { Reads++; TrimSystem = system; TrimComponent = component; Parameter = name; return Trim(); }
         public Task<bool> setParamAsync(byte system, byte component, string name, double value, bool force) =>
             Write();
-        public Task<bool> doCommandAsync(byte system, byte component, MAVLink.MAV_CMD kind,
+        // A different request can set the flag right after the end of a command with ACK.
+        public Action<NativeCommand> Ended = command => { };
+        public async Task<bool> doCommandAsync(byte system, byte component, MAVLink.MAV_CMD kind,
             float p1, float p2, float p3, float p4, float p5, float p6, float p7, bool requireack)
         {
             var command = new NativeCommand { Kind = kind, System = system, Component = component,
                 First = p1, Second = p2, Third = p3, Fourth = p4, Ack = requireack };
             lock (Commands) { Commands.Add(command); Wire.Add(command); }
             // Mission Planner clears the flag after a command without ACK, also when another request set it.
-            if (!requireack) { giveComport = false; }
-            return Send(command);
+            if (!requireack) { giveComport = false; return await Send(command); }
+            giveComport = true;
+            bool accepted;
+            try { accepted = await Send(command); }
+            // Mission Planner clears the flag at its own timeout. A write fault leaves it set.
+            catch (Exception error) when (error.Message.StartsWith("Timeout on read"))
+            { giveComport = false; Ended(command); throw; }
+            giveComport = false; Ended(command);
+            return accepted;
         }
         // Direct writes, and all frames in the order in which the aircraft receives them.
         public readonly List<NativeCommand> Direct = new List<NativeCommand>(), Wire = new List<NativeCommand>();
@@ -126,6 +150,8 @@ internal static partial class PayloadTests
     private static (NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) Reset(params JObject[] definitions)
     {
         PayloadController.Shutdown(); OutputController.Shutdown();
+        // The termination request of an earlier case does not delay a Safe of this one.
+        typeof(OutputController).GetField("_terminationEnded", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, 0L);
         var config = new NOMADConfig { ActuatorDefinitions = new JArray(definitions) };
         var connection = new MissionPlanner.MAVLinkInterface();
         MissionPlanner.MainV2.comPort = connection;
@@ -208,17 +234,13 @@ internal static partial class PayloadTests
 
         var pulse = Definition("pump", "RelayPulse", 1); pulse["pulse_ms"] = 1500;
         fixture = Reset(pulse, Definition("winch", "ServoBidirectional", 10, 1500));
-        fixture.Connection.Send = command =>
-        {
-            if (command.Kind == MAVLink.MAV_CMD.DO_SET_RELAY) { fixture.Connection.giveComport = true; }
-            return Task.FromResult(true);
-        };
+        fixture.Connection.Ended = command =>
+        { if (command.Kind == MAVLink.MAV_CMD.DO_SET_RELAY) { fixture.Connection.giveComport = true; } };
         busy = Act(fixture.Owner, "pump", "activate");
         Check(busy.Contains("busy") && !busy.Contains("uncertain") && fixture.Connection.Commands.Count == 1 &&
             fixture.Connection.Commands[0].Kind == MAVLink.MAV_CMD.DO_SET_RELAY && fixture.Connection.Commands[0].Second == 0,
             "Busy repeat admission did not preserve the acknowledged relay OFF without activation");
         fixture.Connection.giveComport = false;
-        fixture.Connection.Send = command => Task.FromResult(true);
         Check(!PayloadController.HasPendingWork && Act(fixture.Owner, "winch", "positive").Contains("Command accepted") &&
             fixture.Connection.Commands.Count == 2 && fixture.Connection.Commands[1].Kind == MAVLink.MAV_CMD.DO_REPEAT_SERVO,
             "An unsent repeat retained the shared native repeat reservation");
