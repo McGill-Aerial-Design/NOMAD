@@ -334,14 +334,14 @@ the telemetry arrives after the picture. Then the gimbal pose of a picture is th
 Before each step, NOMAD waits until the picture is still for 3 s, so that the late picture of an earlier movement
 does not count. In each step, the gimbal tilts 10°. NOMAD finds the time half way of the movement in the pictures and in the attitude
 reports of the gimbal. The difference is the camera delay. The time of the command and the start of the gimbal are not
-in it. NOMAD saves values from -300 ms to 2000 ms in the camera profile. Settings shows the value.
+in it. NOMAD saves a value from -300 ms to 2000 ms in the camera profile. Settings shows the value.
 The status shows the new value and the value before it. If they are far apart, do the check again in another scene.
 
 The check gives a reason and saves no value in these cases:
 
 - The scene moves or has too little contrast. Choose a brighter scene with more detail.
 - The picture does not show clearly when the gimbal is half way. Choose a scene with more detail, or set a higher
-  gimbal speed for the check. A slow gimbal is less exact.
+  gimbal speed for the check.
 - The autopilot sends no gimbal attitude report, or the reports are more than 150 ms apart.
 - The steps do not agree.
 
@@ -350,9 +350,14 @@ and LTE, and 56 ms on a serial telemetry link with 5% loss. No error was above 6
 100 checks, not never. It is not confirmed with a real camera.
 
 A gimbal on NOMAD servo outputs and an autopilot servo mount (`MNT_TYPE` 1) do not report their angle. NOMAD then uses
-the time when the aircraft received the command. The value is less exact: in the simulation it was up to 0.1 s too long
-for a fast gimbal and up to 0.2 s for a gimbal with 20°/s. Settings and
-the preflight say so.
+the time when the aircraft received the command. Thus the time that the gimbal needs to move is in the value. In the
+simulation the value was up to 0.1 s too long for a fast gimbal and up to 0.2 s for a gimbal with 20°/s. The status,
+Settings and the preflight show "probably less". On a serial link with a very fast gimbal it was also up to 60 ms too
+short. NOMAD asks before it saves such a value:
+
+- **Yes** saves it. With a value that is too long, NOMAD puts targets, obstacles and marks at a wrong position. For 0.1 s
+  too long, the error is 1 m at 10 m/s, and 3° in a turn of 30°/s.
+- **No** keeps the saved value.
 
 **Measure again** when Settings or the preflight says so:
 

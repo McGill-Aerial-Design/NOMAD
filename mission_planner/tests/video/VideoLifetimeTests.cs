@@ -337,6 +337,7 @@ internal static partial class VideoLifetimeTests
             Run("camera delay check of a servo gimbal", CameraDelayCheckOfAServoGimbal);
             Run("camera delay in the video profile", CameraDelayInTheProfile);
             Run("camera delay: each open window gets a new value", MeasuredDelayReachesEachWindow);
+            Run("camera delay: the operator confirms a value that can be too long", UncertainDelayNeedsTheOperator);
             Run("camera delay: a pose after the picture", PoseAfterThePicture);
             Run("camera delay check needs a gimbal report", CameraDelayCheckNeedsAReport);
             Run("camera delay check: the operator stops it", OperatorStopsTheCameraDelayCheck);

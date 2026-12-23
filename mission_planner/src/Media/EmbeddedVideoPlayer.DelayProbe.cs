@@ -126,8 +126,8 @@ namespace NOMAD.MissionPlanner
                 string why = probe.Result(out var delay);
                 if (why != null) { return Stop(why); }
                 // The two values together show a jump between two measurements.
-                SetTrackingStatus("Camera delay measured: " + delay.PoseMs + " ms" +
-                    (delay.LessExact ? ", less exact: up to 0.2 s too long" : "") + ". Before: " + _input.CameraDelayText);
+                SetTrackingStatus("Camera delay measured: " + (delay.LessExact ? VideoInputProfile.ProbablyLess(delay.PoseMs) :
+                    delay.PoseMs + " ms") + ". Before: " + _input.CameraDelayText);
                 return delay;
             }
             finally

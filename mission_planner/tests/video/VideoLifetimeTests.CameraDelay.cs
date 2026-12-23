@@ -411,6 +411,9 @@ internal static partial class VideoLifetimeTests
             scene.Run(() => check.IsCompleted, "the complete check of a servo gimbal");
             Check(check.Result != null && check.Result.LessExact && check.Result.PoseMs >= -140 && check.Result.PoseMs <= 0,
                 "The pose delay of a servo gimbal must be about -80 ms: " + check.Result?.PoseMs + ". " + scene.Seen);
+            Check(scene.Player.TrackingStatus == "Camera delay measured: about " + check.Result.PoseMs +
+                " ms, probably less. Before: not measured", "The status does not say that the value can be too long: " +
+                scene.Player.TrackingStatus);
             Check(check.Result.CommandToPictureMs >= 200 && check.Result.CommandToPictureMs < 300,
                 "The check waited for the acknowledgement before it looked at the pictures: " +
                 check.Result.CommandToPictureMs);
@@ -457,7 +460,7 @@ internal static partial class VideoLifetimeTests
         var direct = Profile(); direct.Url = "udp://@:5600"; direct.SetCameraDelay(new CameraDelay(50, 200, true));
         direct.LatencyMs = 900;
         Check(direct.CameraDelayProblem == null && direct.SteeringDelayMs == 200 &&
-            direct.CameraDelayText == "50 ms, less exact: up to 0.2 s too long", "UDP video has no jitter buffer: " +
+            direct.CameraDelayText == "about 50 ms, probably less (no gimbal angle report)", "UDP video has no jitter buffer: " +
             direct.CameraDelayText + ", " + direct.CameraDelayProblem);
     }
 
@@ -472,6 +475,37 @@ internal static partial class VideoLifetimeTests
             Check(GetField<VideoInputProfile>(host.Player, "_input").PictureDelayMs == 120 &&
                 GetField<VideoInputProfile>(GetField<VideoSession>(host.Player, "_session"), "_trackingProfile")
                 .PictureDelayMs == 120, "An open window continues with the old camera delay");
+        }
+    }
+
+    // A value from a gimbal without an angle report can be too long, so only the operator can save it.
+    private static void UncertainDelayNeedsTheOperator()
+    {
+        foreach (var (exact, yes) in new[] { (false, false), (false, true), (true, false) })
+        {
+            var config = VideoConfig(); config.SelectedVideoInput.SetCameraDelay(new CameraDelay(80, 200, false));
+            string asked = null;
+            int saves = 0;
+            using (var host = new VideoInputPlayer(config, true, CancellationToken.None, () => new FakeVideoPipeline(), null,
+                (owner, name, change) => { saves++; change(owner.SelectedVideoInput); return Task.FromResult(true); },
+                confirmDelay: text => { asked = text; return yes; }))
+            {
+                WaitUi((Task)typeof(VideoInputPlayer).GetMethod("SaveCameraDelayAsync", Private).Invoke(host,
+                    new object[] { config.SelectedVideoInput, new CameraDelay(180, 400, !exact) }), "the save of the delay");
+                bool saved = exact || yes;
+                Check((asked == null) == exact && saves == (saved ? 1 : 0) &&
+                    config.SelectedVideoInput.PictureDelayMs == (saved ? 180 : 80), "Exact value: " + exact + ", answer yes: " +
+                    yes + ", but " + saves + " saves of " + config.SelectedVideoInput.CameraDelayText + ". Question: " + asked);
+                if (exact) { continue; }
+                Check(asked.StartsWith("The camera delay is about 180 ms, probably less. Saved now: 80 ms.", StringComparison.Ordinal) &&
+                    asked.Contains("the error is 1 m at 10 m/s"), "The question does not tell the effect: " + asked);
+                if (!yes)
+                {
+                    Check(host.Player.TrackingStatus ==
+                        "Camera delay not saved: about 180 ms, probably less. Saved now: 80 ms",
+                        "The status does not say that the old value stays: " + host.Player.TrackingStatus);
+                }
+            }
         }
     }
 
@@ -1296,21 +1330,21 @@ internal static partial class VideoLifetimeTests
             SetField(host, "_updateInput", new Func<NOMADConfig, string, Action<VideoInputProfile>, Task<bool>>(
                 (config, name, change) =>
                 {
-                    var copy = input.Copy(); change(copy); saved.Add((int)copy.CameraDelayEstimateMs);
+                    change(input); saved.Add(input.PictureDelayMs);
                     return Task.FromResult(true);
                 }));
-            double before = used.CameraDelayEstimateMs;
+            int before = used.PictureDelayMs;
             Task Measure() => (Task)typeof(VideoInputPlayer).GetMethod("SaveMeasuredDelayAsync", Private).Invoke(host,
                 new object[] { input });
             var stopped = Measure();
             scene.Run(() => scene.Player.TrackingStatus.Contains(SecondStep), "the second trial");
             GimbalController.NudgeScreenTarget(0, 1, 6);
             scene.Run(() => stopped.IsCompleted, "the end of the stopped check");
-            Check(!stopped.IsFaulted && saved.Count == 0 && used.CameraDelayEstimateMs == before,
+            Check(!stopped.IsFaulted && saved.Count == 0 && used.PictureDelayMs == before,
                 "A stopped check changed the delay: " + string.Join(",", saved) + ". " + scene.Seen);
             var complete = Measure();
             scene.Run(() => complete.IsCompleted, "the complete check");
-            Check(!complete.IsFaulted && saved.Count == 1 && saved[0] >= 200 && used.CameraDelayEstimateMs == saved[0],
+            Check(!complete.IsFaulted && saved.Count == 1 && saved[0] >= 200 && used.PictureDelayMs == saved[0],
                 "A complete check did not save its delay one time: " + string.Join(",", saved) + ". " + scene.Seen);
         }
     }

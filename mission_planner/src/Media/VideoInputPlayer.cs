@@ -30,15 +30,19 @@ namespace NOMAD.MissionPlanner
         private bool _savingModel, _measuring;
         private long _modelRevision;
         private readonly CancellationToken _shutdown;
+        // Asks the operator before NOMAD saves a camera delay that can be too long.
+        private readonly Func<string, bool> _confirmDelay;
         internal EmbeddedVideoPlayer Player { get; }
         internal bool IsDisposed { get; private set; }
 
         internal VideoInputPlayer(NOMADConfig config, bool showControls, CancellationToken shutdown,
             Func<IVideoPipeline> createPipeline, Func<NOMADConfig, string, bool> selectInput,
             Func<NOMADConfig, string, Action<VideoInputProfile>, Task<bool>> updateInput = null,
-            Func<CancellationToken, VisualTrackingMode, IVisualTracker> createTracker = null)
+            Func<CancellationToken, VisualTrackingMode, IVisualTracker> createTracker = null,
+            Func<string, bool> confirmDelay = null)
         {
             _config = config;
+            _confirmDelay = confirmDelay ?? ConfirmDelay;
             _selectInput = selectInput;
             _updateInput = updateInput;
             _shutdown = shutdown;
@@ -220,16 +224,36 @@ namespace NOMAD.MissionPlanner
             try
             {
                 var delay = await Player.MeasureCameraDelayAsync();
-                if (delay == null || IsDisposed) { return; }
-                if (await _updateInput(_config, input.Name, value => value.SetCameraDelay(delay)))
-                {
-                    var saved = _config.SelectedVideoInput;
-                    if (!IsDisposed && saved != null) { Player.ApplyCameraDelay(saved); }
-                }
-                else { Player.SetTrackingStatus("Camera delay not used; close Settings, then measure again"); }
+                if (delay != null && !IsDisposed) { await SaveCameraDelayAsync(input, delay); }
             }
             finally { _measuring = false; button.Content = text; }
         }
+
+        private async Task SaveCameraDelayAsync(VideoInputProfile input, CameraDelay delay)
+        {
+            string measured = VideoInputProfile.ProbablyLess(delay.PoseMs), before = input.CameraDelayText;
+            if (delay.LessExact && !_confirmDelay("The camera delay is " + measured + ". Saved now: " + before + ".\n\n" +
+                "This gimbal does not report its angle. The time that it needs to move is in the value. Thus the value can " +
+                "be up to 0.2 s too long.\n\nWith a value that is too long, NOMAD puts targets, obstacles and marks at a " +
+                "wrong position. For 0.1 s too long, the error is 1 m at 10 m/s, and 3° in a turn of 30°/s.\n\n" +
+                "Save this value?"))
+            {
+                if (!IsDisposed)
+                { Player.SetTrackingStatus("Camera delay not saved: " + measured + ". Saved now: " + before); }
+                return;
+            }
+            if (await _updateInput(_config, input.Name, value => value.SetCameraDelay(delay)))
+            {
+                var saved = _config.SelectedVideoInput;
+                if (!IsDisposed && saved != null) { Player.ApplyCameraDelay(saved); }
+            }
+            else if (!IsDisposed) { Player.SetTrackingStatus("Camera delay not used; close Settings, then measure again"); }
+        }
+
+        // No is the default button.
+        private bool ConfirmDelay(string text) => MessageBox.Show(WpfUi.OwnerForm(this), text, "Save camera delay",
+            System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Warning,
+            System.Windows.Forms.MessageBoxDefaultButton.Button2) == System.Windows.Forms.DialogResult.Yes;
 
         // The painted airframe goes to this camera profile and to depth.
         private async Task SaveAirframeAsync()

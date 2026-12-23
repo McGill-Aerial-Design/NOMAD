@@ -110,8 +110,11 @@ namespace NOMAD.MissionPlanner
             DelayBufferMs != BufferMs ? "The jitter buffer changed after the camera delay check. Measure it again." :
             null;
 
-        internal string CameraDelayText => (!PoseDelayMs.HasValue && CameraDelayEstimateMs == 0 ? "not measured" :
-            PictureDelayMs + " ms") + (PoseDelayLessExact == true ? ", less exact: up to 0.2 s too long" : "");
+        internal string CameraDelayText => !PoseDelayMs.HasValue && CameraDelayEstimateMs == 0 ? "not measured" :
+            PoseDelayLessExact == true ? ProbablyLess(PictureDelayMs) + " (no gimbal angle report)" : PictureDelayMs + " ms";
+
+        // Without an angle report, the time that the gimbal needs to move is in the value.
+        internal static string ProbablyLess(int milliseconds) => "about " + milliseconds + " ms, probably less";
 
         internal void SetCameraDelay(CameraDelay delay)
         {
