@@ -385,7 +385,7 @@ internal static partial class VideoLifetimeTests
     {
         using (var scene = new DelayScene(60000))
         {
-            SetField(scene.Player, "_returnSeconds", 60.0);
+            SetField(scene.Player, "_busySeconds", 60.0);
             var check = scene.Player.MeasureCameraDelayAsync();
             scene.Run(() => scene.LastPitch == 10, "the first movement");
             scene.RunFor(200);
@@ -533,6 +533,8 @@ internal static partial class VideoLifetimeTests
             scene.Filming = false; scene.RunFor(50);
             var last = scene.Player.DisplayedVideoFrame;
             var broken = new Bitmap(1, 1); broken.Dispose();
+            // Only the check may read the broken picture. The screen would fail in the test, not in the check.
+            GetField<System.Windows.UIElement>(scene.Player, "_surface").Visibility = System.Windows.Visibility.Collapsed;
             SetField(scene.Player, "_displayedVideoFrame", new VideoFrame(broken, null, last.Sequence + 1000,
                 last.Generation, Stopwatch.GetTimestamp(), DateTime.UtcNow, ""));
             scene.Run(() => check.IsCompleted, "the end of the check after a fault");
@@ -566,7 +568,7 @@ internal static partial class VideoLifetimeTests
     {
         using (var scene = new DelayScene(60000))
         {
-            SetField(scene.Player, "_returnSeconds", 60.0);
+            SetField(scene.Player, "_busySeconds", 60.0);
             var check = scene.Player.MeasureCameraDelayAsync();
             scene.Run(() => scene.LastPitch == 10, "the first movement");
             int before = scene.Commands.Length;
@@ -748,9 +750,11 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    // The gate holds the sweep after its second step. The page closes, or the operator stops and starts again.
-    private static void SweepStopsInItsPause(bool close)
+    // The gate holds the sweep after its second step. The page closes, the operator stops and starts again, or Depth goes
+    // off. No third step may go out.
+    private static void SweepStopsInItsPause(string change)
     {
+        bool close = change == "page closes";
         using (var scene = new DelayScene(100))
         {
             var gate = new TaskCompletionSource<bool>();
@@ -760,6 +764,8 @@ internal static partial class VideoLifetimeTests
             var sweep = StartSweep(scene, -60);
             scene.Run(() => steps == 2, "the pause after two steps of the sweep");
             if (close) { scene.Player.Dispose(); }
+            else if (change == "Depth off")
+            { SetField(GetField<VideoSession>(scene.Player, "_session"), "_depthEnabled", false); }
             else
             {
                 scene.Player.ToggleAirframeLearning();
@@ -776,13 +782,15 @@ internal static partial class VideoLifetimeTests
             if (!close)
             {
                 scene.Peer.Until(() => scene.LastPitch == 0, "the return of the sweep");
+                Check(scene.Commands.Count(item => item.Pitch.HasValue) == 3, "The sweep sent a step after its stop (" +
+                    change + "): " + scene.Seen);
                 Check(scene.Notes.Length == 0, "A return that was sent gave a warning: " + scene.Seen);
                 return;
             }
             scene.Peer.Pump(500);
             Check(scene.LastPitch < 0 && scene.Commands.Count(item => item.Pitch.HasValue) == 2 &&
-                scene.Notes.Length == 1 && scene.Notes[0].Title == "Airframe sweep: the gimbal did not go back" &&
-                scene.Notes[0].Message == "the Video page is hidden",
+                scene.Notes.Length == 1 && scene.Notes[0].Title == "Airframe sweep stopped: the Video page is hidden" &&
+                scene.Notes[0].Message.EndsWith("so the gimbal did not go back.", StringComparison.Ordinal),
                 "A closed page must not move the gimbal, and one notification must say so: " + scene.Seen);
         }
     }
@@ -840,8 +848,230 @@ internal static partial class VideoLifetimeTests
             string hint = scene.Player.VideoControls.AirframeHint.Text;
             Check(hint.StartsWith("Sweep stopped: " + reason, StringComparison.Ordinal),
                 "The hint does not say why the sweep stopped: " + hint);
+            Check(scene.Notes.Length == 1 && scene.Notes[0].Title == "Airframe sweep stopped: " + reason &&
+                scene.Notes[0].Message.EndsWith("so the gimbal did not go back.", StringComparison.Ordinal),
+                "One notification must say why the sweep stopped and that the gimbal did not go back: " + scene.Seen);
+        }
+    }
+
+    // The page is left while the gimbal is still at its start angle. The hint is not on the screen, so a notification
+    // gives the reason. It does not say that the gimbal is off its angle.
+    private static void SweepStopsBeforeItsFirstStep()
+    {
+        using (var scene = new DelayScene(100))
+        {
+            var sweep = StartSweep(scene, 0);
+            scene.RunFor(200);
+            Check(!sweep.IsCompleted && scene.Commands.Length == 0, "The sweep does not hold at its start. " + scene.Seen);
+            scene.HideWindow();
+            scene.Run(() => sweep.IsCompleted, "the end of the sweep on a hidden page");
+            Check(scene.Commands.Length == 0 && scene.Notes.Length == 1 && scene.Notes[0].Title ==
+                "Airframe sweep stopped: the Video page is hidden" && scene.Notes[0].Message ==
+                "NOMAD stopped its gimbal commands.", "One notification must give the reason only: " + scene.Seen);
+        }
+    }
+
+    // The third step gets no acknowledgement, so the gimbal can be at the old or at the new angle. The sweep sends it back,
+    // but not when tracking takes the gimbal meanwhile.
+    private static void SweepStepWithoutAnAnswer(bool taken)
+    {
+        using (var scene = new DelayScene(100, servo: true))
+        {
+            scene.Peer.ServoAckLimit = 2;
+            SetField(scene.Player, "_sweepPause", new Func<int, Task>(wait => Task.Delay(1)));
+            var sweep = StartSweep(scene, -60);
+            // Mission Planner sends the third step four times. The return is acknowledged again.
+            scene.Run(() => scene.Peer.ServoTargets.Length >= (taken ? 3 : 6), "a step without an acknowledgement");
+            if (taken) { GimbalController.ClaimTracking(); } else { scene.Peer.ServoAckLimit = int.MaxValue; }
+            scene.Run(() => sweep.IsCompleted, "the end of the sweep without an acknowledgement");
+            scene.RunFor(500);
+            if (!taken)
+            {
+                Check(scene.Commands.Length == 7 && scene.LastPitch == 0 && scene.Notes.Length == 0,
+                    "The gimbal can have moved, but the sweep did not send it back once: " + scene.Seen);
+                return;
+            }
+            Check(scene.LastPitch < 0 && scene.Notes.Length == 1 && scene.Notes[0].Title ==
+                "Airframe sweep stopped: gimbal tracking started" && scene.Notes[0].Message.EndsWith(
+                "NOMAD does not know if the gimbal moved.", StringComparison.Ordinal),
+                "The notification must not claim an angle: " + scene.Seen);
+        }
+    }
+
+    // A step past the limit is refused. The gimbal stays, and the operator must know it.
+    private static void SweepTellsOfARefusedStep()
+    {
+        using (var scene = new DelayScene(100))
+        {
+            SentAngles(-88);
+            SetField(scene.Player, "_sweepPause", new Func<int, Task>(wait => Task.Delay(1)));
+            var sweep = StartSweep(scene, -95);
+            scene.Run(() => sweep.IsCompleted, "the end of the sweep after a refused step");
+            scene.RunFor(300);
+            Check(scene.LastPitch < -88 && scene.LastPitch >= -90, "The sweep sent a different command after the refused " +
+                "step: " + scene.Seen);
             Check(scene.Notes.Length == 1 && scene.Notes[0].Title == "Airframe sweep: the gimbal did not go back" &&
-                scene.Notes[0].Message == reason, "One notification must say that the gimbal did not go back: " + scene.Seen);
+                scene.Notes[0].Message.StartsWith("Invalid gimbal mode or target", StringComparison.Ordinal),
+                "One notification must say that the gimbal stays, and why: " + scene.Seen);
+        }
+    }
+
+    // The link is busy when the sweep starts, as during the last command of tracking. The first step waits for it. A stop
+    // in this time sends nothing.
+    private static void SweepWaitsForTheLink(bool stopped)
+    {
+        using (var scene = new DelayScene(100))
+        {
+            SetField(scene.Player, "_busySeconds", 60.0);
+            SetField(scene.Player, "_sweepPause", new Func<int, Task>(wait => Task.Delay(1)));
+            scene.Peer.Heartbeat(4, armed: false); scene.Peer.Refresh();
+            scene.Filming = false; scene.RunFor(200);
+            var check = StartSweepCheck(scene, out string refusal);
+            Check(check != null, "The sweep did not start: " + refusal);
+            Task sweep;
+            scene.Peer.Connection.giveComport = true;
+            try
+            {
+                sweep = RunSweep(scene, check, -3);
+                scene.RunFor(500);
+                Check(!sweep.IsCompleted && scene.Commands.Length == 0, "The sweep did not wait for the link. Hint: " +
+                    scene.Player.VideoControls.AirframeHint.Text + ". " + scene.Seen);
+                if (stopped) { SetField(scene.Player, "_learner", null); }
+            }
+            finally { scene.Peer.Connection.giveComport = false; }
+            if (!stopped)
+            {
+                scene.Run(() => scene.LastPitch == -3, "the sweep target after a short busy time");
+                SetField(scene.Player, "_learner", null);
+                scene.Run(() => sweep.IsCompleted && scene.LastPitch == 0, "the return of the sweep");
+            }
+            scene.Run(() => sweep.IsCompleted, "the end of the sweep"); scene.RunFor(300);
+            Check(scene.Notes.Length == 0 && scene.Commands.Count(item => item.Pitch.HasValue) == (stopped ? 0 : 4),
+                "The sweep sent other commands, or a warning: " + scene.Seen);
+        }
+    }
+
+    // The link stays busy in the middle of the sweep. The sweep stops, and the gimbal goes back when the link is free again.
+    // When it stays busy, the operator must know that the gimbal is off its angle.
+    private static void SweepStopsOnABusyLink(bool freed)
+    {
+        using (var scene = new DelayScene(100))
+        {
+            var gate = new TaskCompletionSource<bool>();
+            int steps = 0;
+            SetField(scene.Player, "_busySeconds", .3);
+            SetField(scene.Player, "_airframeDraft", new AirframeMask());
+            SetField(scene.Player, "_sweepPause", new Func<int, Task>(wait => ++steps == 2 ? gate.Task : Task.Delay(1)));
+            var sweep = StartSweep(scene, -60);
+            scene.Run(() => steps == 2 && scene.Commands.Count(item => item.Pitch.HasValue) == 2, "two steps on the link");
+            double? last = scene.LastPitch;
+            scene.Peer.Connection.giveComport = true;
+            try
+            {
+                gate.SetResult(true);
+                scene.Run(() => scene.Player.VideoControls.AirframeHint.Text.StartsWith("Sweep stopped: gimbal command",
+                    StringComparison.Ordinal), "the stop on a busy link");
+                if (freed) { SetField(scene.Player, "_busySeconds", 60.0); }
+                else { scene.Run(() => sweep.IsCompleted, "the end of the sweep on a busy link"); }
+            }
+            finally { scene.Peer.Connection.giveComport = false; }
+            scene.Run(() => sweep.IsCompleted, "the end of the sweep"); scene.RunFor(300);
+            if (freed)
+            {
+                Check(scene.LastPitch == 0 && scene.Notes.Length == 0, "The gimbal did not go back after a busy time: " +
+                    scene.Seen);
+                return;
+            }
+            Check(scene.LastPitch == last && scene.Notes.Length == 1 && scene.Notes[0].Title ==
+                "Airframe sweep: the gimbal did not go back", "One notification must say that the gimbal did not go back: " +
+                scene.Seen);
+        }
+    }
+
+    // The operator selects a different aircraft at one of the looks at the connection while the sweep starts. NOMAD saw only
+    // the first aircraft disarmed, so the sweep must not start, or it must stop before its first command.
+    private static void SweepStartsForOneAircraftOnly()
+    {
+        using (var scene = new DelayScene(100))
+        {
+            scene.Peer.Heartbeat(4, armed: false); scene.Peer.Refresh();
+            var connection = scene.Peer.Connection;
+            var select = OutputController.CurrentConnection;
+            var ui = Thread.CurrentThread;
+            int look = 0;
+            for (bool changed = true; changed;)
+            {
+                changed = false; look++;
+                connection.sysidcurrent = 201; OutputController.RefreshConnection(); SentAngles(0);
+                int looks = 0;
+                GimbalController.OperatorCheck check;
+                string refusal;
+                OutputController.CurrentConnection = () =>
+                {
+                    if (Thread.CurrentThread == ui && ++looks == look) { changed = true; connection.sysidcurrent = 202; }
+                    return select();
+                };
+                try { check = StartSweepCheck(scene, out refusal); }
+                finally { OutputController.CurrentConnection = select; }
+                Check(changed || check != null, "The sweep of a disarmed aircraft did not start: " + refusal);
+                Check(!changed || check?.Stopped != null || check == null,
+                    "A change of the aircraft at look " + look + " does not stop the sweep");
+            }
+            Check(look > 2, "The start of a sweep looks at the connection only " + (look - 1) + " times");
+            // No heartbeat came from aircraft 202.
+            connection.sysidcurrent = 202;
+            Check(StartSweepCheck(scene, out string unknown) == null &&
+                unknown == "NOMAD does not know if the aircraft is disarmed", "An aircraft without a heartbeat: " + unknown);
+        }
+    }
+
+    // The way of the button after its question. A check that stops does not change the saved delay, a complete one does.
+    private static void OnlyACompleteCheckChangesTheDelay()
+    {
+        using (var scene = new DelayScene(300, screen: true))
+        {
+            var host = GetField<VideoInputPlayer>(GetField<NOMADVideoView>(GetField<NOMADMainScreen>(scene, "_screen"),
+                "_videoView"), "_videoHost");
+            var input = scene.Peer.Config.SelectedVideoInput;
+            var used = GetField<VideoInputProfile>(scene.Player, "_input");
+            var saved = new List<int>();
+            SetField(host, "_updateInput", new Func<NOMADConfig, string, Action<VideoInputProfile>, Task<bool>>(
+                (config, name, change) =>
+                {
+                    var copy = input.Copy(); change(copy); saved.Add((int)copy.CameraDelayEstimateMs);
+                    return Task.FromResult(true);
+                }));
+            double before = used.CameraDelayEstimateMs;
+            Task Measure() => (Task)typeof(VideoInputPlayer).GetMethod("SaveMeasuredDelayAsync", Private).Invoke(host,
+                new object[] { input });
+            var stopped = Measure();
+            scene.Run(() => scene.Player.TrackingStatus.Contains("2/4"), "the second trial");
+            GimbalController.NudgeScreenTarget(0, 1, 6);
+            scene.Run(() => stopped.IsCompleted, "the end of the stopped check");
+            Check(!stopped.IsFaulted && saved.Count == 0 && used.CameraDelayEstimateMs == before,
+                "A stopped check changed the delay: " + string.Join(",", saved) + ". " + scene.Seen);
+            var complete = Measure();
+            scene.Run(() => complete.IsCompleted, "the complete check");
+            Check(!complete.IsFaulted && saved.Count == 1 && saved[0] >= 200 && used.CameraDelayEstimateMs == saved[0],
+                "A complete check did not save its delay one time: " + string.Join(",", saved) + ". " + scene.Seen);
+        }
+    }
+
+    // The page closes while the check waits for the picture to change. What runs after it uses no closed control.
+    private static void CameraDelayCheckEndsWithItsPage()
+    {
+        using (var scene = new DelayScene(60000))
+        {
+            var check = scene.Player.MeasureCameraDelayAsync();
+            scene.Run(() => scene.LastPitch == 10, "the first movement");
+            scene.RunFor(100);
+            scene.Player.Dispose();
+            scene.Peer.Until(() => check.IsCompleted, "the end of the check after its page closed");
+            scene.Peer.Pump(300);
+            Check(!check.IsFaulted && check.Result == null && scene.LastPitch == 10 && scene.Notes.Length == 1 &&
+                scene.Notes[0].Title == "Camera delay check stopped: the Video page is hidden" &&
+                scene.Notes[0].Message.EndsWith("so the gimbal did not go back.", StringComparison.Ordinal),
+                "The closed page broke the check or moved the gimbal: " + check.Exception + ". " + scene.Seen);
         }
     }
 }

@@ -291,8 +291,22 @@ internal static partial class VideoLifetimeTests
             Run("camera delay check and airframe sweep, one after the other", GimbalChecksFollowEachOther);
             Run("airframe sweep: a fault ends learning", SweepFaultEndsLearning);
             Run("airframe sweep: a start during tracking goes on", AirframeSweepStartsDuringTracking);
-            Run("airframe sweep: the page closes in a pause", () => SweepStopsInItsPause(true));
-            Run("airframe sweep: no new start before the end", () => SweepStopsInItsPause(false));
+            Run("airframe sweep: the page closes in a pause", () => SweepStopsInItsPause("page closes"));
+            Run("airframe sweep: no new start before the end, and no step after a stop",
+                () => SweepStopsInItsPause("Stop learning"));
+            Run("airframe sweep: no step after Depth goes off", () => SweepStopsInItsPause("Depth off"));
+            Run("airframe sweep: a hidden page is told before the first step", SweepStopsBeforeItsFirstStep);
+            Run("airframe sweep: a lost acknowledgement sends the gimbal back", () => SweepStepWithoutAnAnswer(false));
+            Run("airframe sweep: a lost acknowledgement and a stop, nobody knows the angle",
+                () => SweepStepWithoutAnAnswer(true));
+            Run("airframe sweep: a refused step is told", SweepTellsOfARefusedStep);
+            Run("airframe sweep: a busy link delays the first step", () => SweepWaitsForTheLink(false));
+            Run("airframe sweep: a stop during a busy link sends nothing", () => SweepWaitsForTheLink(true));
+            Run("airframe sweep: the gimbal goes back after a busy link", () => SweepStopsOnABusyLink(true));
+            Run("airframe sweep: a link that stays busy is told", () => SweepStopsOnABusyLink(false));
+            Run("airframe sweep: another aircraft during the start", SweepStartsForOneAircraftOnly);
+            Run("camera delay check: only a complete check changes the saved delay", OnlyACompleteCheckChangesTheDelay);
+            Run("camera delay check: the page closes during a trial", CameraDelayCheckEndsWithItsPage);
             Run("camera delay check does not start during a flight command", CameraDelayCheckWaitsForTheFlight);
             Run("camera delay check sends the gimbal back after a lost acknowledgement",
                 CameraDelayCheckReturnsAfterALostAcknowledgement);

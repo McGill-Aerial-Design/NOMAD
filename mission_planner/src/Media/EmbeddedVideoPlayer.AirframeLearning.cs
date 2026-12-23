@@ -13,6 +13,7 @@ namespace NOMAD.MissionPlanner
             "aircraft headings and keeps the directions that the airframe model marks at both.";
         private const string TurnHint = "First heading done. Turn the aircraft about 90° (60° or more), keep it " +
             "still, then click Continue. Save mask or Cancel stops learning.";
+        private const string AirframeSweep = "Airframe sweep";
         private const string LearningGap = "learning the airframe mask; new obstacles are not added";
         private AirframeLearner _learner;
         // Frames captured from here on vote: the start of the current hold, or never while the gimbal moves.
@@ -102,7 +103,7 @@ namespace NOMAD.MissionPlanner
         // One pass over the sweep targets at the profile's tracking rate (the rate that the gimbal pose model trusts),
         // holding at each target, then the gimbal goes back where it was. After the first pass NOMAD waits for the
         // turn; after the second the result shows. Each reason of the check (TryStartCheck), video or Depth off, or a
-        // refused command stops learning.
+        // command that was not accepted stops learning.
         private async Task SweepAsync(AirframeLearner learner, List<(float Pitch, float Yaw)> targets,
             GimbalController.OperatorCheck check)
         {
@@ -110,7 +111,10 @@ namespace NOMAD.MissionPlanner
             if (_learnPass == 0)
             { _learnGeneration = OutputController.Generation; _learnBinding = GimbalController.BindingRevision; }
             string stop = null;
-            bool moved = false, restore = true, ended = false;
+            // away: the gimbal is off its start angle. unsure: nobody knows if the last command moved it.
+            bool away = false, unsure = false, ended = false;
+            // Why NOMAD or Mission Planner refused a step.
+            string refused = null;
             _sweeping = true;
             try
             {
@@ -124,17 +128,16 @@ namespace NOMAD.MissionPlanner
                     {
                         float step = _input.TrackingMaxRateDegSec * SweepStepMilliseconds / 1000f;
                         pitch = Toward(pitch, target.Pitch, step); yaw = Toward(yaw, target.Yaw, step);
-                        var result = await check.SendAsync(pitch, check.Roll, yaw);
-                        moved |= result.Submitted || result.Outcome == GimbalRequestOutcome.Unknown;
+                        var result = await SendWhenFreeAsync(check, pitch, yaw, () => SweepStop(learner, check, null));
                         ValidateUiThread();
+                        if (result?.Submitted == true) { away = pitch != check.Pitch || yaw != check.Yaw; }
+                        unsure = result?.Outcome == GimbalRequestOutcome.Unknown;
+                        if (result?.Outcome == GimbalRequestOutcome.NotSent) { refused = result.Message; }
                         stop = SweepStop(learner, check, result);
                         if (stop == null) { await _sweepPause(SweepStepMilliseconds); }
                     }
                     if (stop == null) { stop = await HoldAsync(learner, check); }
                 }
-                // After a refused command, NOMAD leaves the gimbal where it is. After a change from outside, the check
-                // sends nothing.
-                restore = stop?.StartsWith("gimbal command", StringComparison.Ordinal) != true;
                 if (_learner == learner && stop == null && _learnPass == 0) { AwaitTurn(); }
                 else if (_learner == learner)
                 { StopAirframeLearning(stop == null ? "Sweep finished" : "Sweep stopped: " + stop); }
@@ -144,7 +147,16 @@ namespace NOMAD.MissionPlanner
             {
                 // After a fault, the caller shows the error. The obstacle memory must take scans again.
                 if (!ended && _learner == learner) { StopAirframeLearning("Sweep stopped after a fault"); }
-                try { if (moved && restore) { await ReturnGimbalAsync("Airframe sweep", check, false); } }
+                try
+                {
+                    string outside = check.Stopped;
+                    if (outside != null)
+                    { if (stop != null || away || unsure) { TellStopped(AirframeSweep, outside, "", away, unsure); } }
+                    // After a refused step, NOMAD sends nothing more: the gimbal stays where it is.
+                    else if (refused != null)
+                    { if (away) { WarnGimbal(AirframeSweep + " return", AirframeSweep + NotBack, refused); } }
+                    else if (away || unsure) { await ReturnGimbalAsync(AirframeSweep, check); }
+                }
                 finally { _sweeping = false; }
             }
         }
@@ -185,8 +197,8 @@ namespace NOMAD.MissionPlanner
             if (_learner != learner || IsDisposed) { return "learning stopped"; }
             string outside = check.Stopped;
             if (outside != null) { return outside; }
-            if (result != null && !result.Submitted) { return "gimbal command " + result.Message; }
             if (_session.State != VideoState.Streaming || !_session.DepthEnabled) { return "video or Depth is off"; }
+            if (result != null && !result.Submitted) { return "gimbal command " + result.Message; }
             return null;
         }
 

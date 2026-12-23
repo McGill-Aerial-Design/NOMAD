@@ -330,8 +330,8 @@ The check does not start during a NOMAD flight command. It stops when one of the
 - A NOMAD flight command starts, or you leave the Video page.
 
 A notification gives the reason. The check then sends nothing more, so the gimbal does not go back to its start
-angle. If the video stops, the gimbal goes back. A notification tells you if NOMAD could not send it back. A check
-that stops does not change the saved delay.
+angle. If the video stops, the gimbal goes back. If the link is busy, NOMAD tries again for 2 s. A notification tells
+you if NOMAD could not send the gimbal back. A check that stops does not change the saved delay.
 
 The ground hint requires bracketing telemetry history. Stale/missing data, changed
 HOME/binding, shallow rays and unsupported ranges disable the hint. Visual tracking
@@ -666,10 +666,11 @@ While NOMAD learns, the scans are not masked, so the obstacle memory takes no ne
 ArduPilot gets only the obstacles that were confirmed before. During a sweep, keep the heading within 20°.
 A sweep stops for the same reasons as the [camera delay check](#gps-and-altitude-search-prediction): another gimbal
 control, gimbal tracking, another aircraft, connection or gimbal profile, saved settings, a NOMAD flight command, or
-another page. Arming also stops it.
+another page. Arming also stops it. Without a heartbeat of the aircraft, the sweep does not start.
 NOMAD then sends no more gimbal commands, so the gimbal stays where it is. A notification gives the reason.
-A refused gimbal command, or **Depth** or the video off, also stops a sweep. After **Depth** or the video off, the
-gimbal goes back.
+A sweep also stops when a gimbal command is refused or gets no answer, when the link is busy for 2 s, or when
+**Depth** or the video goes off. After a refused command, the gimbal stays where it is, and a notification tells you.
+In the other cases, the gimbal goes back. A notification tells you if NOMAD could not send it back.
 The two sweeps must be for the same aircraft. If you change the aircraft, connect again or save the settings before
 **Continue**, learning ends. Start it again.
 Between the two sweeps, you can go to another page.

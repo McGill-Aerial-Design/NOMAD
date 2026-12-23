@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
@@ -16,9 +17,11 @@ namespace NOMAD.MissionPlanner
         private const string DelayCheck = "Camera delay check";
         private const string FlightActive = "a NOMAD flight command is active", PageHidden = "the Video page is hidden";
         private const string AircraftArmed = "the aircraft is armed";
-        // How long the return of the gimbal waits for a busy link. A field, so that a test does not depend on the speed of
-        // the computer.
-        private double _returnSeconds = 2;
+        private const string DisarmUnknown = "NOMAD does not know if the aircraft is disarmed";
+        private const string NotBack = ": the gimbal did not go back";
+        // How long a command of the sweep or of a return waits for a busy link. A field, so that a test does not depend on
+        // the speed of the computer.
+        private double _busySeconds = 2;
         private bool _measuringDelay;
         // The video of the running check, and whether it ended.
         private long _delayVideo;
@@ -28,26 +31,28 @@ namespace NOMAD.MissionPlanner
 
         // Starts a gimbal movement of NOMAD: the camera delay check or the airframe sweep. Both stop for the same reasons:
         // those of OperatorCheck (aircraft, connection, profile, other gimbal input), a flight command and a page that is
-        // left. onGround: an armed aircraft too. Returns null with the reason when the movement cannot start.
+        // left. onGround: also for an aircraft that is not known to be disarmed. Returns null with the reason when the
+        // movement cannot start.
         private GimbalController.OperatorCheck TryStartCheck(bool onGround, out string refusal)
         {
             // Before the first look: what happens after this line stops the movement.
             long flights = FlightCommand.Starts, page = Interlocked.Read(ref _pageLeft);
             var aircraft = onGround ? OutputController.CaptureTarget(_aircraft) : null;
             string Outside() => FlightCommand.Commanding || flights != FlightCommand.Starts ? FlightActive :
-                page != Interlocked.Read(ref _pageLeft) ? PageHidden : Armed(aircraft) ? AircraftArmed : null;
+                page != Interlocked.Read(ref _pageLeft) ? PageHidden : onGround ? NotDisarmed(aircraft) : null;
             LookAtPage();
             refusal = Outside();
             return refusal == null ? GimbalController.OperatorCheck.TryStart(Outside, out refusal) : null;
         }
 
-        // Any thread. From the newest heartbeat; false without an aircraft.
-        private static bool Armed(OutputController.NativeTarget aircraft)
+        // Any thread. Null when the newest heartbeat of the present aircraft says that it is disarmed.
+        private static string NotDisarmed(OutputController.NativeTarget aircraft)
         {
-            var heartbeat = aircraft?.Connection.MAVlist[aircraft.System, aircraft.Component]?
-                .getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT);
-            return heartbeat != null && (heartbeat.ToStructure<MAVLink.mavlink_heartbeat_t>().base_mode &
-                (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0;
+            var heartbeat = aircraft?.IsCurrent == true ? aircraft.Connection.MAVlist[aircraft.System, aircraft.Component]?
+                .getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT) : null;
+            if (heartbeat == null) { return DisarmUnknown; }
+            return (heartbeat.ToStructure<MAVLink.mavlink_heartbeat_t>().base_mode &
+                (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0 ? AircraftArmed : null;
         }
 
         // Returns the delay in milliseconds, or null after showing why the check stopped.
@@ -71,9 +76,7 @@ namespace NOMAD.MissionPlanner
                 if (outside != null)
                 {
                     reason = outside; told = true;
-                    WarnGimbal(DelayCheck, DelayCheck + " stopped: " + outside, "The camera delay did not change. NOMAD " +
-                        "sends no more commands of this check" + (unsure ? ". NOMAD does not know if the gimbal moved." :
-                        away ? ", so the gimbal did not go back." : "."));
+                    TellStopped(DelayCheck, outside, "The camera delay did not change. ", away, unsure);
                 }
                 else if (_delayVideoLost) { reason = "no live video"; }
                 SetTrackingStatus("Camera delay check stopped: " + reason);
@@ -112,35 +115,49 @@ namespace NOMAD.MissionPlanner
             }
             finally
             {
-                try { if (away) { await ReturnGimbalAsync(DelayCheck, check, told); } }
+                try { if (away && !told) { await ReturnGimbalAsync(DelayCheck, check); } }
                 finally { _measuringDelay = false; }
             }
         }
 
+        // Sends one target of a movement. While Mission Planner or a different gimbal command is busy, it tries again for a
+        // time. stop: why nothing more may go out, or null; it runs directly before each try. Returns null when it gave a
+        // reason before the first one.
+        private async Task<GimbalRequestResult> SendWhenFreeAsync(GimbalController.OperatorCheck check, float pitch,
+            float yaw, Func<string> stop)
+        {
+            GimbalRequestResult result = null;
+            var clock = Stopwatch.StartNew();
+            while (stop() == null)
+            {
+                result = await check.SendAsync(pitch, check.Roll, yaw);
+                if (result.Outcome != GimbalRequestOutcome.Busy || clock.Elapsed.TotalSeconds >= _busySeconds) { break; }
+                await Task.Delay(100);
+            }
+            return result;
+        }
+
         // Puts the gimbal back after the check or the airframe sweep. After a change from outside this sends nothing: the
-        // gimbal then belongs to somebody else. When Mission Planner is busy, it tries again for a time. told: the operator
-        // already knows that the gimbal does not go back. The page can close during the wait: the command then still ends,
-        // and its result is only a notification, which needs no control of the page.
-        private Task ReturnGimbalAsync(string work, GimbalController.OperatorCheck check, bool told)
+        // gimbal then belongs to somebody else. The page can close during the wait: the command then still ends, and its
+        // result is only a notification, which needs no control of the page.
+        private Task ReturnGimbalAsync(string work, GimbalController.OperatorCheck check)
         {
             string unknown = work + ": NOMAD does not know if the gimbal went back";
             return Guard.TryAsync("Gimbal return: " + work, async () =>
             {
-                var clock = Stopwatch.StartNew();
-                LookAtPage();
-                var back = await check.SendAsync(check.Pitch, check.Roll, check.Yaw);
-                while (back.Outcome == GimbalRequestOutcome.Busy && check.Stopped == null &&
-                    clock.Elapsed.TotalSeconds < _returnSeconds)
-                {
-                    await Task.Delay(100);
-                    LookAtPage();
-                    back = await check.SendAsync(check.Pitch, check.Roll, check.Yaw);
-                }
-                if (back.Submitted || told) { return; }
-                WarnGimbal(work + " return", back.Outcome == GimbalRequestOutcome.Unknown ? unknown :
-                    work + ": the gimbal did not go back", check.Stopped ?? back.Message);
+                var back = await SendWhenFreeAsync(check, check.Pitch, check.Yaw,
+                    () => { LookAtPage(); return check.Stopped; });
+                if (back?.Submitted == true) { return; }
+                WarnGimbal(work + " return", back?.Outcome == GimbalRequestOutcome.Unknown ? unknown : work + NotBack,
+                    check.Stopped ?? back.Message);
             }, (name, error) => WarnGimbal(work + " return", unknown, error.GetType().Name + ": " + error.Message));
         }
+
+        // Tells why a change from outside stopped the check or the airframe sweep, and what NOMAD knows of the gimbal.
+        // away: it is off its start angle. unsure: nobody knows if the last command moved it.
+        private static void TellStopped(string work, string outside, string result, bool away, bool unsure) =>
+            WarnGimbal(work, work + " stopped: " + outside, result + "NOMAD stopped its gimbal commands" + (unsure ?
+                ". NOMAD does not know if the gimbal moved." : away ? ", so the gimbal did not go back." : "."));
 
         // The next gimbal input clears the status bar, so this is also a notification. It shows each time: an equal text
         // again in 30 s is another movement of the gimbal.
