@@ -22,10 +22,9 @@ namespace NOMAD.MissionPlanner
         private CancellationTokenSource _sendingStop;
         private DateTimeOffset _nextSend = DateTimeOffset.MinValue;
         private bool _started, _closed, _linkOpen = true, _armed;
-        // By folder, why the last send did not send a flight. Tell: the operator must get a notification.
-        private volatile Dictionary<string, (string Text, bool Tell)> _causes = new Dictionary<string, (string, bool)>();
-        // Problems that the operator knows, as ErrorText.Key. Without internet, each try fails with the same cause.
-        private readonly HashSet<string> _told = new HashSet<string>();
+        private DateTimeOffset _lastSend;
+        // Problems that the operator knows. Without internet, each try fails with the same cause.
+        private HashSet<string> _told = new HashSet<string>();
 
         internal string Address { get; }
         internal Task Sending { get; private set; } = Task.CompletedTask;
@@ -143,16 +142,17 @@ namespace NOMAD.MissionPlanner
         private async Task SendAsync(DateTimeOffset now, bool clicked, CancellationToken token)
         {
             FlightItem item = null;
-            var causes = new Dictionary<string, (string, bool)>();
             try
             {
                 using (await FlightLog.OwnAsync(token).ConfigureAwait(false))
                 {
-                    if (SendProblem != "") { SendProblem = ""; Changed?.Invoke(); }
+                    SendProblem = "";
                     FlightRecorder.CloseUnfinished(); // Another window can have stopped.
                     if (FlightLog.IsRecording()) { return; }
                     var flights = FlightLog.List();
-                    foreach (var sent in flights.Where(FlightLog.IsSent).ToList()) { SaveSent(sent); }
+                    // The team has these flights.
+                    foreach (var sent in flights.Where(flight => flight.State == FlightState.Sent && flight.Unsaved))
+                    { SaveSent(sent); }
                     // The records are for all windows, also after a restart. The aircraft of such
                     // a flight can still fly.
                     var open = flights.FirstOrDefault(flight => flight.Record.EndReason != FlightRecorder.Disarmed &&
@@ -162,11 +162,12 @@ namespace NOMAD.MissionPlanner
                         lock (_gate) { _nextSend = open.Closed + RetryPeriod; }
                         return;
                     }
+                    _lastSend = now;
                     var repository = _repository(clicked);
                     // The oldest flight first. The flight that failed last goes last, so that it
                     // does not block the others.
-                    foreach (var next in flights.Where(flight => flight.State == FlightState.Waiting &&
-                        !FlightLog.IsSent(flight)).Reverse().OrderBy(flight => flight.LastFailure))
+                    foreach (var next in flights.Where(flight =>
+                        flight.State == FlightState.Waiting).Reverse().OrderBy(flight => flight.LastFailure))
                     {
                         item = next;
                         // A problem with the files of one flight must not stop the other flights.
@@ -186,90 +187,57 @@ namespace NOMAD.MissionPlanner
                         }
                         catch (Exception error) when (files &&
                             (error is IOException || error is UnauthorizedAccessException))
-                        {
-                            // The next try is the usual end of a first problem: Mission Planner still moves its log.
-                            causes[next.Folder] = Report(next, error, tell: next.Message != "");
-                            continue;
-                        }
+                        // The first problem is usual: Mission Planner still moves its log. The next try tells it.
+                        { Report(next, error, alert: next.Message != ""); continue; }
                         SaveSent(next);
                     }
-                    _causes = causes;
                 }
             }
             // Send after this flight.
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             { lock (_gate) { _nextSend = DateTimeOffset.MinValue; } }
             // This thread owns the state of the flight, so each error must give a reason. The flight stays here.
-            catch (Exception error) when (item == null)
-            {
-                Log.Error("Flights were not sent", error);
-                SendProblem = ErrorText.WithoutFolders(error.Message);
-                Changed?.Invoke();
-            }
-            catch (Exception error) { causes[item.Folder] = Report(item, error, tell: true); _causes = causes; }
-            finally { ShowProblems(); }
+            catch (Exception error) { Report(item, error, alert: true); }
+            finally { ShowProblems(); Changed?.Invoke(); }
         }
 
-        // The team has this flight. If its file cannot be written, the next send tries only this again, without Git.
         private void SaveSent(FlightItem item)
         {
             item.State = FlightState.Sent; item.Message = "";
-            try { FlightLog.Save(item); }
-            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-            {
-                Log.Error("The state of a sent flight was not saved", error);
-                item.State = FlightState.Waiting;
-                FlightLog.SetProblem(item, FlightState.Sent,
-                    "Sent, but its state was not saved. " + ErrorText.WithoutFolders(error.Message));
-            }
+            FlightLog.SaveOrKeep(item);
             Changed?.Invoke();
         }
 
-        private (string Text, bool Tell) Report(FlightItem item, Exception problem, bool tell)
+        private void Report(FlightItem item, Exception problem, bool alert)
         {
             Log.Error("Flights were not sent", problem);
             string cause = ErrorText.WithoutFolders(problem.Message);
-            item.State = FlightState.Waiting; item.Message = cause; item.LastFailure = DateTimeOffset.Now;
-            try { FlightLog.Save(item); }
-            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-            {
-                Log.Error("The state of a flight was not saved", error);
-                // The next send does not know this failure, so it cannot tell it as a second one.
-                tell = true;
-                cause += " NOMAD also cannot save the state of this flight.";
-            }
-            Changed?.Invoke();
-            return (cause, tell);
+            if (item == null) { SendProblem = cause; return; }
+            item.State = FlightState.Waiting; item.Message = cause; item.LastFailure = _lastSend; item.Alert = alert;
+            FlightLog.SaveOrKeep(item);
         }
 
-        // Makes the two rows equal to the problems of this moment. Only a problem that the operator does not know gives a
-        // toast. An error here must not stop the send or the recorder.
+        // One row has all present problems. Only a problem that the operator does not know gives a toast.
         private void ShowProblems() => Guard.Try("Flight notification", () =>
         {
             var unreadable = new List<string>();
             var flights = FlightLog.List(unreadable);
-            var waiting = flights.Where(flight => flight.State == FlightState.Waiting && !FlightLog.IsSent(flight))
-                .ToList();
-            var last = _causes;
-            var causes = SendProblem != "" ? new List<(string Text, bool Tell)> { (SendProblem, true) }
-                : waiting.Where(flight => last.ContainsKey(flight.Folder)).Select(flight => last[flight.Folder]).ToList();
-            var texts = causes.Select(cause => cause.Text).Distinct().ToList();
-            // The send does not stop at a record that it cannot read.
-            var records = unreadable.Select(text => "NOMAD cannot read " + text + " The team possibly does not have it.")
-                .Concat(flights.Where(flight => FlightLog.Problem(flight) != null)
-                    .Select(flight => Path.GetFileName(flight.Folder) + ": " + FlightLog.Problem(flight))).ToList();
-            bool newCause, newRecord;
-            lock (_told)
-            {
-                newCause = causes.Count(cause => cause.Tell && _told.Add(ErrorText.Key(cause.Text))) > 0;
-                newRecord = records.Count(text => _told.Add(ErrorText.Key(text))) > 0;
-                // A problem that ended is new if it comes back. A flight that the last send did not try keeps its cause.
-                _told.IntersectWith(texts.Concat(records).Concat(waiting.Select(flight => flight.Message))
-                    .Select(ErrorText.Key));
-            }
-            var service = NotificationService.Shared;
-            service?.SetFailure("Flights", "Flights wait on this computer", string.Join(" ", texts), newCause);
-            service?.SetFailure("Flight records", "A flight record has a problem", string.Join(" ", records), newRecord);
+            var rows = unreadable.Select(text => (Text: "NOMAD cannot read and send " + text, Alert: true)).ToList();
+            if (SendProblem != "") { rows.Add((SendProblem, true)); }
+            rows.AddRange(flights.Where(flight => flight.Unsaved)
+                .Select(flight => (Path.GetFileName(flight.Folder) + ": " + flight.Message, true)));
+            var waiting = flights.Where(flight => flight.State == FlightState.Waiting && flight.Message != "" &&
+                !flight.Unsaved).ToList();
+            rows.AddRange(waiting.Where(flight => flight.LastFailure == _lastSend)
+                .Select(flight => (flight.Message, flight.Alert)));
+            var alerts = rows.Where(row => row.Alert).Select(row => ErrorText.Key(row.Text)).ToList();
+            bool toast = alerts.Any(key => !_told.Contains(key));
+            // A problem that ended is new if it comes back. A flight that the last send did not try keeps its cause.
+            _told = new HashSet<string>(alerts.Concat(waiting.Select(flight => ErrorText.Key(flight.Message))
+                .Where(_told.Contains)));
+            if (rows.Count == 0) { NotificationService.Shared?.RemoveFailure("Flights"); return; }
+            NotificationService.Shared?.ShowFailure("Flights", "NOMAD flights have a problem",
+                string.Join(" ", rows.Select(row => row.Text).Distinct()), toast: toast);
         }, Guard.LogOnly);
 
         internal async Task AddAircraftLogAsync(FlightItem flight, string path)
@@ -295,8 +263,7 @@ namespace NOMAD.MissionPlanner
                 _closing.Cancel();
                 try { _recorder.Finish("NOMAD closed"); }
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-                // The record stays on the disk as "Recording", and the next start closes it.
-                { Log.Error("The last flight record was not closed", error); }
+                { Log.Error("The last flight record was not closed", error); } // The next start closes it.
                 finally { _recorder.Dispose(); }
             }
         }

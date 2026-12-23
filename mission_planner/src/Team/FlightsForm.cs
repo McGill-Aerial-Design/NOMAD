@@ -110,9 +110,9 @@ namespace NOMAD.MissionPlanner
 
         private string Describe(FlightItem flight)
         {
-            string state = FlightLog.Problem(flight) ?? (flight.State == FlightState.Recording ? "In flight" :
+            string state = flight.Unsaved ? flight.Message : flight.State == FlightState.Recording ? "In flight" :
                 flight.State == FlightState.Sent ? "Sent"
-                : flight.Message == "" ? "Waiting. " + _hold : "Waiting. " + flight.Message);
+                : flight.Message == "" ? "Waiting. " + _hold : "Waiting. " + flight.Message;
             return flight.Record.Missing.Count == 0 ? state : state + " Missing: " +
                 string.Join("; ", flight.Record.Missing);
         }

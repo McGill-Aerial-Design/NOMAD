@@ -98,32 +98,13 @@ namespace NOMAD.MissionPlanner
         // Mission Planner closed during these flights.
         internal static void CloseUnfinished()
         {
-            var locked = FlightLog.LockedFolders().ToList();
-            foreach (string old in FlightLog.DeniedLocks.Keys.Except(locked))
-            { FlightLog.DeniedLocks.TryRemove(old, out _); }
-            foreach (string folder in locked) { DeleteOldLock(folder); }
-            foreach (var item in FlightLog.List().Where(item => item.State == FlightState.Recording &&
-                !FlightLog.DeniedLocks.ContainsKey(item.Folder)))
+            // After a power loss, a lock file can stay without an owner, also in a folder with no open record.
+            foreach (string folder in FlightLog.LockedFolders().Union(FlightLog.List().Where(item =>
+                item.State == FlightState.Recording).Select(item => item.Folder)).ToList())
             {
                 // One bad record must not stop the other flights.
-                Guard.Try("End of flight record " + Path.GetFileName(item.Folder), () => CloseUnfinished(item.Folder),
-                    (name, error) => FlightLog.SetProblem(item, FlightState.Waiting, "The flight ended, but NOMAD cannot " +
-                        "save this. " + ErrorText.WithoutFolders(error.GetBaseException().Message)));
-            }
-        }
-
-        // After a power loss, the lock file stays without an owner. To open it and close it deletes it.
-        private static void DeleteOldLock(string folder)
-        {
-            try { Use(folder).Dispose(); FlightLog.DeniedLocks.TryRemove(folder, out _); }
-            // Its owner records now.
-            catch (IOException error) when (FlightLog.IsInUse(error)) { FlightLog.DeniedLocks.TryRemove(folder, out _); }
-            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-            {
-                // Windows also denies the access for a moment while it deletes the file.
-                if (!File.Exists(Path.Combine(folder, FlightLog.LockFile))) { return; }
-                Log.Error("The lock of flight record " + Path.GetFileName(folder) + " cannot be opened", error);
-                FlightLog.DeniedLocks[folder] = ErrorText.WithoutFolders(error.Message);
+                Guard.Try("End of flight record " + Path.GetFileName(folder), () => CloseUnfinished(folder),
+                    (name, error) => FlightLog.Keep(folder, FlightState.Recording, "NOMAD cannot close this record: ", error));
             }
         }
 
@@ -132,12 +113,13 @@ namespace NOMAD.MissionPlanner
             FileStream inUse;
             try { inUse = Use(folder); }
             // Another window records it now.
-            catch (IOException error) when (FlightLog.IsInUse(error))
-            { Log.Info("Flight record " + Path.GetFileName(folder) + " stays open: " + error.Message); return; }
+            catch (IOException error) when (FlightLog.IsInUse(error)) { FlightLog.Forget(folder); return; }
+            // The end of this block deletes the lock file.
             using (inUse)
             {
+                if (!File.Exists(Path.Combine(folder, FlightLog.ItemFile))) { return; }
                 // Its window can have closed the record after the list was read.
-                var newest = FlightLog.Load(folder);
+                var newest = FlightLog.LoadOrDamaged(folder);
                 if (newest.State != FlightState.Recording) { return; }
                 // The last save can be this old. The telemetry log has the rest.
                 newest.Record.End += SavePeriod + TimeSpan.FromSeconds(MaxStepSeconds);
@@ -222,13 +204,11 @@ namespace NOMAD.MissionPlanner
                 catch (FormatException error) { flight.Record.Missing.Add("NOMAD profile: " + error.Message); }
                 FlightLog.Save(flight);
             }
-            // The next sample tries again.
             catch
             {
+                // The next sample tries again. The operator sees the first error.
                 inUse?.Dispose();
-                // The operator sees the first error. A folder that stays has no flight record, so nothing sends it.
-                Guard.Try("Delete of an empty flight record", () => Directory.Delete(flight.Folder, true),
-                    Guard.LogOnly);
+                Guard.Try("Delete of an empty flight record", () => Directory.Delete(flight.Folder, true), Guard.LogOnly);
                 throw;
             }
             _disarmedSeconds = null; _armedSeconds = 0; _lastSample = _lastSave = sample.Now;

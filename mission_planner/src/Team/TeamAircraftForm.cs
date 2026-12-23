@@ -16,7 +16,6 @@ namespace NOMAD.MissionPlanner
     [global::MissionPlanner.Utilities.PreventTheming]
     internal sealed class TeamAircraftForm : NOMADForm
     {
-        private const string SaveName = "Save to team";
         private readonly CancellationTokenSource _closing = new CancellationTokenSource();
         private readonly NOMADProfiles _local;
         private readonly TeamSettings _settings;
@@ -67,7 +66,7 @@ namespace NOMAD.MissionPlanner
             bottom.Children.Add(_withParameters); bottom.Children.Add(_replace);
             _status = WpfUi.Text("Reading the team repository…"); bottom.Children.Add(_status);
             _load = WpfUi.Action("Load from team", LoadSelected);
-            _save = WpfUi.Action(SaveName, SaveSelected);
+            _save = WpfUi.Action("Save to team", SaveSelected);
             var close = WpfUi.Action("Close", Close); close.IsCancel = true;
             var buttons = new Wpf.WrapPanel();
             buttons.Children.Add(_load); buttons.Children.Add(_save); buttons.Children.Add(close);
@@ -175,7 +174,7 @@ namespace NOMAD.MissionPlanner
                 ErrorText.WithoutFolders(error.Message));
         }
 
-        private Task SaveSelected() => RunAsync(SaveName, "Saving…", async () =>
+        private Task SaveSelected() => RunAsync("Save to team", "Saving…", async () =>
         {
             var local = Local; string seen = Team?.Version, reason = _reason.Text;
             string parameters = _withParameters.IsChecked == true ? _parameters : null;
@@ -212,7 +211,13 @@ namespace NOMAD.MissionPlanner
             await Guard.TryAsync(name, async () =>
             {
                 try { await work(); }
-                catch (OperationCanceledException) when (_closing.IsCancellationRequested) { ReportClosed(name); }
+                catch (OperationCanceledException) when (_closing.IsCancellationRequested)
+                {
+                    if (message == "") { Log.Info(name + ": the window closed before the end."); return; }
+                    // The team can have the profile or not, so the operator must look again.
+                    throw new OperationCanceledException("The window closed before the end. Open Team aircraft to see " +
+                        "the team version.");
+                }
             }, (_, failure) =>
             {
                 if (_closing.IsCancellationRequested) { Guard.NotifyClick(name, failure); }
@@ -221,15 +226,6 @@ namespace NOMAD.MissionPlanner
             if (_closing.IsCancellationRequested) { return; }
             SetBusy(false);
             if (error != null) { _status.Text = error; }
-        }
-
-        // The team can have the profile or not, so the operator must look again.
-        private static void ReportClosed(string name)
-        {
-            Log.Info(name + ": the window closed before the end.");
-            if (name != SaveName) { return; }
-            NotificationService.Shared?.ShowFailure(name, "Save to team stopped",
-                "The window closed before the save was complete. Open Team aircraft to see the team version.");
         }
     }
 }

@@ -43,12 +43,16 @@ namespace NOMAD.MissionPlanner
         public FlightState State { get; set; }
         public string Message { get; set; } = "";
         public DateTimeOffset LastFailure { get; set; }
+        // The operator gets a toast with the message.
+        public bool Alert { get; set; }
         // When NOMAD closed the record. On a lost radio link this is later than the end of the record.
         public DateTimeOffset Closed { get; set; }
         public string TelemetryLog { get; set; } = "";
         // MAVLink system and component.
         public int Vehicle { get; set; }
         [JsonIgnore] internal string Folder;
+        // The file has an older state, and the message tells why.
+        [JsonIgnore] internal bool Unsaved;
     }
 
     internal static class FlightLog
@@ -59,16 +63,9 @@ namespace NOMAD.MissionPlanner
         // GitHub refuses a file of 100 MB.
         internal const long MaxFileBytes = 95L * 1024 * 1024;
         private static readonly TimeSpan BeforeStart = TimeSpan.FromSeconds(30);
-        private const int OwnPauseMs = 200, DeniedTries = 25;
-
-        // By folder, why NOMAD cannot open a lock file. A lock that another window holds in the usual way is not here.
-        internal static readonly ConcurrentDictionary<string, string> DeniedLocks =
-            new ConcurrentDictionary<string, string>();
-        // Longer than the time between two saves of a recorder.
-        private static readonly TimeSpan RecorderPause = TimeSpan.FromMinutes(2);
-        // By folder, a state that NOMAD cannot save: the old state that is in the file, the real one, and the cause.
-        private static readonly ConcurrentDictionary<string, (FlightState Saved, FlightState Real, string Text)>
-            _problems = new ConcurrentDictionary<string, (FlightState, FlightState, string)>();
+        // By folder, a state that NOMAD could not save, and why. List() puts it over the state in the file.
+        private static readonly ConcurrentDictionary<string, (FlightState State, string Text, DateTimeOffset Failed)>
+            Unsaved = new ConcurrentDictionary<string, (FlightState, string, DateTimeOffset)>();
 
         internal static string Root => Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "flights");
 
@@ -77,30 +74,21 @@ namespace NOMAD.MissionPlanner
         internal static async Task<FileStream> OwnAsync(CancellationToken token)
         {
             Directory.CreateDirectory(Root);
-            int denied = 0;
-            while (true)
+            // Windows denies the access for a moment while it deletes the file. A denial for 5 s does not end by itself.
+            for (int denied = 0; ; await Task.Delay(200, token).ConfigureAwait(false))
             {
                 try
                 {
                     return new FileStream(Path.Combine(Root, "send.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite,
                         FileShare.None, 1, FileOptions.DeleteOnClose);
                 }
-                // Windows denies the access for a moment while it deletes the file. A longer denial does not end.
-                catch (Exception error) when (IsInUse(error) ||
-                    error is UnauthorizedAccessException && denied < DeniedTries)
-                {
-                    denied = error is UnauthorizedAccessException ? denied + 1 : 0;
-                    await Task.Delay(OwnPauseMs, token).ConfigureAwait(false);
-                }
+                catch (Exception error) when (IsInUse(error) || error is UnauthorizedAccessException && ++denied < 25) { }
             }
         }
 
         // A different program or window has the file open.
-        internal static bool IsInUse(Exception error)
-        {
-            const int SharingViolation = 32;
-            return error.GetBaseException() is IOException cause && (cause.HResult & 0xFFFF) == SharingViolation;
-        }
+        internal static bool IsInUse(Exception error) =>
+            error.GetBaseException() is IOException cause && (cause.HResult & 0xFFFF) == 32;
 
         // unreadable: gets a text for each flight that is on this computer but not in the result.
         internal static List<FlightItem> List(ICollection<string> unreadable = null)
@@ -113,6 +101,10 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     var item = LoadOrDamaged(folder);
+                    // A different window can have saved the file since then.
+                    if (Unsaved.TryGetValue(folder, out var real) &&
+                        item.State == (real.State == FlightState.Sent ? FlightState.Waiting : real.State))
+                    { (item.State, item.Message, item.LastFailure) = real; item.Unsaved = true; }
                     if (item.State != FlightState.Discarded) { items.Add(item); }
                 }
                 // A start that failed, or a short arm that NOMAD deletes now.
@@ -139,10 +131,7 @@ namespace NOMAD.MissionPlanner
         {
             try { return Load(folder); }
             catch (JsonException error)
-            {
-                Log.Error("Flight record " + Path.GetFileName(folder) + " is damaged", error);
-                return Damaged(folder);
-            }
+            { Log.Error("Flight record " + Path.GetFileName(folder) + " is damaged", error); return Damaged(folder); }
         }
 
         // For example after a power loss. The telemetry log of the flight can still be good.
@@ -175,13 +164,10 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // A Mission Planner window on this computer records now.
-        internal static bool IsRecording() =>
-            LockedFolders().Any(folder => !DeniedLocks.ContainsKey(folder) || IsNew(folder));
-
-        // A window with other rights, for example of an administrator, can hold a lock that this window cannot open.
-        private static bool IsNew(string folder) => new[] { LockFile, ItemFile }.Any(name =>
-            (DateTime.UtcNow - File.GetLastWriteTimeUtc(Path.Combine(folder, name))).Duration() < RecorderPause);
+        // A Mission Planner window on this computer records now. Windows can deny the lock file of a window with other
+        // rights, but such a window saves its record each 15 s.
+        internal static bool IsRecording() => LockedFolders().Any(folder => !Unsaved.ContainsKey(folder) ||
+            (DateTime.UtcNow - File.GetLastWriteTimeUtc(Path.Combine(folder, ItemFile))).Duration().TotalMinutes < 2);
 
         internal static IEnumerable<string> LockedFolders() => !Directory.Exists(Root) ? Enumerable.Empty<string>()
             : Directory.GetDirectories(Root).Where(folder => File.Exists(Path.Combine(folder, LockFile)));
@@ -207,36 +193,27 @@ namespace NOMAD.MissionPlanner
 
         internal static void Save(FlightItem item)
         {
-            try
-            {
-                NOMADConfig.WriteAtomically(Path.Combine(item.Folder, ItemFile),
-                    JsonConvert.SerializeObject(item, Formatting.Indented), keepBackup: false);
-                _problems.TryRemove(item.Folder, out _);
-            }
-            catch (IOException error)
-            {
-                throw new IOException("NOMAD cannot write the flight record. " + error.GetBaseException().Message,
-                    error);
-            }
+            NOMADConfig.WriteAtomically(Path.Combine(item.Folder, ItemFile),
+                JsonConvert.SerializeObject(item, Formatting.Indented), keepBackup: false);
+            Forget(item.Folder);
         }
 
-        // item: with the old state that its file still has.
-        internal static void SetProblem(FlightItem item, FlightState real, string text) =>
-            _problems[item.Folder] = (item.State, real, text);
-
-        // Null, or why the state in the file is not the real one. A different window can have saved the file since then.
-        internal static string Problem(FlightItem item)
+        internal static void SaveOrKeep(FlightItem item)
         {
-            if (_problems.TryGetValue(item.Folder, out var problem) && problem.Saved == item.State)
-            { return problem.Text; }
-            return item.State == FlightState.Recording && DeniedLocks.TryGetValue(item.Folder, out string cause)
-                ? "NOMAD cannot open the lock file. A Mission Planner window with other rights possibly records. " + cause
-                : null;
+            try { Save(item); }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                Log.Error("The state of a flight was not saved", error);
+                Keep(item.Folder, item.State, (item.State == FlightState.Sent ? "Sent." : item.Message) +
+                    " NOMAD cannot save this state: ", error, item.LastFailure);
+            }
         }
 
-        // The team has this flight, but its file still says that it waits.
-        internal static bool IsSent(FlightItem item) => _problems.TryGetValue(item.Folder, out var problem) &&
-            problem.Saved == item.State && problem.Real == FlightState.Sent;
+        internal static void Keep(string folder, FlightState state, string text, Exception error,
+            DateTimeOffset failed = default) =>
+            Unsaved[folder] = (state, text + ErrorText.WithoutFolders(error.GetBaseException().Message), failed);
+
+        internal static void Forget(string folder) => Unsaved.TryRemove(folder, out _);
 
         internal static string TeamFolder(FlightRecord record)
         {

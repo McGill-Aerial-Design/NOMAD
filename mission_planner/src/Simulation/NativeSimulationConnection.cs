@@ -161,14 +161,8 @@ namespace NOMAD.MissionPlanner
             { throw new InvalidOperationException("Mission Planner is closing."); }
             if (!form.InvokeRequired) { action(); return; }
             var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            form.BeginInvoke((Action)(() =>
-            {
-                if (done.Task.IsCompleted) { return; }
-                try { action(); done.TrySetResult(true); }
-                // The waiting task gets each error. After its timeout nobody waits, so the log gets it.
-                catch (Exception error)
-                { if (!done.TrySetException(error)) { Log.Error("Late simulator connection step failed", error); } }
-            }));
+            form.BeginInvoke((Action)(() => { if (done.Task.IsCompleted) { return; } try { action(); done.TrySetResult(true); }
+                catch (Exception error) { done.TrySetException(error); } }));
             if (await Task.WhenAny(done.Task, Task.Delay(5000)).ConfigureAwait(false) != done.Task)
             { done.TrySetException(new TimeoutException("Mission Planner's UI did not accept the simulation connection operation.")); }
             await done.Task.ConfigureAwait(false);
