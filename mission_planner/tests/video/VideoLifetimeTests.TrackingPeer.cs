@@ -67,7 +67,7 @@ internal static partial class VideoLifetimeTests
         internal (int Channel, int Pwm)[] ServoTargets { get { lock (_gate) { return _servoTargets.ToArray(); } } }
         private readonly List<(int Message, int Microseconds)> _intervals = new List<(int, int)>();
         internal (int Message, int Microseconds)[] IntervalRequests { get { lock (_gate) { return _intervals.ToArray(); } } }
-        internal volatile bool StreamAttitude = true;
+        internal volatile bool StreamAttitude = true, StreamHeartbeat = true;
         // Optional: sees each packet NOMAD sent, with the Stopwatch time the peer decoded it (on the peer thread).
         internal volatile Action<MAVLink.MAVLinkMessage, long> Observer;
         internal int ServoAckLimit = int.MaxValue, ServoAckDelayMs;
@@ -107,6 +107,7 @@ internal static partial class VideoLifetimeTests
             _link = new Thread(Link) { IsBackground = true };
             _link.Start();
             OutputController.CurrentConnection = () => Connection;
+            Config.AudioAlerts = false; AudioAlerts.Shutdown();  // No speech on the computer that runs the tests.
             OutputController.Initialize(Config);
             GimbalController.ApplyProfile(Config);
             Heartbeat(4); Pump(80);
@@ -165,7 +166,7 @@ internal static partial class VideoLifetimeTests
                 long now = Stopwatch.GetTimestamp();
                 if (!StreamAttitude) { return; }
                 if ((now - _attitudeTicks) / (double)Stopwatch.Frequency > .1) { Attitude(_heading, boot: _boot); }
-                if (_heartbeat.HasValue && (now - _heartbeatTicks) / (double)Stopwatch.Frequency > 1)
+                if (StreamHeartbeat && _heartbeat.HasValue && (now - _heartbeatTicks) / (double)Stopwatch.Frequency > 1)
                 { Heartbeat(_heartbeat.Value.Mode, _heartbeat.Value.Armed); }
             }
         }
@@ -305,7 +306,7 @@ internal static partial class VideoLifetimeTests
             _workerState = "stopped";
         }
 
-        private void Send(MAVLink.MAVLINK_MSG_ID id, object payload, byte system = 201)
+        internal void Send(MAVLink.MAVLINK_MSG_ID id, object payload, byte system = 201)
         {
             lock (_gate)
             {

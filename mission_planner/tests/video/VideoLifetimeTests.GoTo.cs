@@ -242,7 +242,7 @@ internal static partial class VideoLifetimeTests
             GoToStep(peer, goTo, follow, epoch);
             peer.Pump(150);
             Check(!goTo.Active && setpoints.Count == 0 &&
-                goTo.Status == "GO TO stopped: select GUIDED in Mission Planner first. No command sent.",
+                goTo.Status == "GO TO stopped: the mode is LOITER, not GUIDED. No command sent.",
                 "A pilot mode change must end the go-to without a command: " + goTo.Status + "; " + Show(setpoints));
             Check(!goTo.Stop("GO TO stopped: operator stop") && goTo.Status.EndsWith(" No command sent.",
                 StringComparison.Ordinal), "Stop after a mode change must not claim a hold: " + goTo.Status);
