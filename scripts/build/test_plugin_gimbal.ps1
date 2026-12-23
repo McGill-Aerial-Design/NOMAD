@@ -44,6 +44,7 @@ if ($result -ne 0) {
 if ($result -ne 0) { exit $result }
 $nativeSources = @(
     (Join-Path $repoRoot 'mission_planner/src/Config/ServoGimbalAxis.cs'),
+    (Join-Path $repoRoot 'mission_planner/src/Mapping/GeoMath.cs'),
     (Join-Path $repoRoot 'mission_planner/src/Control/GimbalCommand.cs'),
     (Join-Path $repoRoot 'mission_planner/src/Control/GimbalController.cs'),
     (Join-Path $repoRoot 'mission_planner/src/Input/GimbalInputState.cs'),
