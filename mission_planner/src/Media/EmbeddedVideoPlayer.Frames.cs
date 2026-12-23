@@ -47,6 +47,7 @@ namespace NOMAD.MissionPlanner
                     () => StopFrameUpdates("the video view failed"), () => StopFlyFollow(retired),
                     () => RetireTracking(retired), () => ClearGeo("Geo snapshots cleared: the video failed."),
                     () => _session.Stop(), ClearVideoDisplayAndDisposeBuffers,
+                    () => { _playbackRequested = false; ShowPlaybackButton(); },
                     () =>
                     {
                         _lblStatus.Text = "Video unavailable; restart video";

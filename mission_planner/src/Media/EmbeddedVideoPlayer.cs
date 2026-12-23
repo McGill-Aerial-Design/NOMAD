@@ -24,6 +24,7 @@ namespace NOMAD.MissionPlanner
         private Form _fullscreenForm;
         private readonly bool _showControls;
         private readonly int _uiThread = Thread.CurrentThread.ManagedThreadId;
+        private volatile bool _pluginStopped;
         private bool _isPlaying => _session.IsActive;
 
         internal EmbeddedVideoPlayer(VideoInputProfile input, bool showControls,
@@ -123,6 +124,7 @@ namespace NOMAD.MissionPlanner
 
         private void OnPluginShutdown()
         {
+            _pluginStopped = true;
             _playbackRequested = false; Interlocked.Increment(ref _playbackRevision);
             RetireTracking("Plugin stopped");
             _session.Dispose();

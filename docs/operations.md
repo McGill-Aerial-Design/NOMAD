@@ -11,19 +11,20 @@ It is a single offline Windows/.NET Framework 4.8 executable. Mission Planner mu
 installed at the reviewed version; setup does not install the host or its dependencies.
 
 1. Close Mission Planner from the installation you want to update.
-2. Before an update, copy `nomad_aircraft_profiles.json` to a private backup folder.
-   [Saved aircraft profiles](#saved-aircraft-profiles) gives its location. A rollback needs this copy.
-3. Run setup and approve the Windows administrator prompt.
-4. Confirm the detected Mission Planner folder, or use **Browse** to select a portable installation.
-5. Select **Install**, then open Mission Planner normally and review the selected aircraft profile.
+2. Run setup and approve the Windows administrator prompt.
+3. Confirm the detected Mission Planner folder, or use **Browse** to select a portable installation.
+4. Select **Install**, then open Mission Planner normally and review the selected aircraft profile.
 
 Setup validates the bundled DLL and target host, backs up an existing DLL under
 `Mission Planner/NOMAD-backups/`, replaces only `plugins/NOMADPlugin.dll` and clears its download marker.
 It does not launch Mission Planner, change profiles or configure aircraft. A failure displays its backup
 location and whether replacement may have occurred. For rollback, close Mission Planner and restore
 the saved DLL; unblock it if it carries an Internet download marker. An older version refuses profiles that a
-newer version saved, and then NOMAD does not load. So also put back the profile file that you copied before the
-update. Changes that you made after the update are not in that copy.
+newer version saved, and then NOMAD does not load. So before the first save of a new version, NOMAD keeps the old
+profile file as `nomad_aircraft_profiles.before-<version>-<date>-<time>.json` in
+[the same folder](#saved-aircraft-profiles). `<version>` is the new version. For the rollback, copy the newest one over
+`nomad_aircraft_profiles.json`. Changes that you made after the update are not in it. If there is no such file, the
+new version did not save the profiles yet. If NOMAD cannot make the copy, it shows a notification.
 
 The setup executable is currently unsigned; Windows can display an unknown-publisher or SmartScreen
 warning. Verify its published checksum and source before running it.
@@ -333,7 +334,13 @@ aircraft arms.
 
 In NOMAD → Fence Setup, paste one coordinate pair per line and choose the coordinate
 order. Open Plan and Stage select native Fence automatically; unsaved Mission, Fence
-and Rally editor rows are preserved across mode changes during this plugin session.
+and Rally editor rows are preserved across mode changes while the connection stays the same.
+Rows for one aircraft must not go to a different one. So a connect, a reconnect, a different aircraft, or Save in
+Settings with a changed aircraft or link discards the rows of the Plan types that are not on screen. The rows on screen
+stay until you change the Plan type. A notification names the rows. Rows that you draw after the change stay. If you
+change only a part of the old rows, all of them stay, and a notification tells you to review them before any Write.
+Connect before you draw a fence, or save the rows to a file.
+If Mission Planner refuses a change of the Plan type, a notification tells you why.
 Stage asks before replacing the Fence draft. Review it in native Plan, use native Write,
 then native Read to verify the aircraft fence. Save needed drafts before plugin unload.
 
@@ -342,7 +349,9 @@ supported `FENCE_*` parameters with native firmware metadata. Missing metadata i
 read-only. Apply lists changes and the captured aircraft/system/component, defaults to
 Cancel, requires a fresh disarmed heartbeat and verifies each write by a separate read.
 Writes are sequential: a failure stops remaining changes, earlier writes remain and
-the page requires a new Read before retrying. Review actual fence responses before flight;
+the page requires a new Read before retrying. If you open a different page during Apply, the confirmed
+writes continue and a notification shows the result. An armed or different aircraft, or Save in
+Settings, stops them. The warning then tells you if the fence can be off. Review actual fence responses before flight;
 parameter readback does not qualify containment or touchdown. Controlled termination
 shows supported extension settings only after native capability discovery: separate
 descent speed, controlled response 44 and AFS RC/fence triggers. See the

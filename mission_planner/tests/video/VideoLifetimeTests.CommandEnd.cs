@@ -1643,7 +1643,7 @@ internal static partial class VideoLifetimeTests
         alerts.None("A closed link after LOITER");
     });
 
-    // A second video window on the same aircraft, for example a closed pop-out, keeps Depth on. Its obstacle points are
+    // A second video window on the same aircraft, for example the pop-out, has Depth on. Its obstacle points are
     // withheld as those of the commanding window, and the quiet start counts them.
     private static void CommandWithholdsPointsOfAnotherPlayer(bool fliesFollow)
     {
