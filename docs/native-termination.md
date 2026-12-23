@@ -128,6 +128,7 @@ The Dashboard shows the state on the **Terminate** card:
 | Hover · press/release both Shifts to review | Termination is available. |
 | AFS_RC not read · press/release both Shifts to review | Termination is available. The aircraft did not give this setting, so it can refuse. |
 | Refused in vertical flight · Q_WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2 | The QuadPlane accepts `TERMINATE` in forward flight only. |
+| Refused in vertical flight by Q_WP_SPD_DN · 1 not read | The same, and one setting did not come. The tooltip gives the value and the name. |
 | Unavailable · AFS_RC is 0 | The aircraft refuses `TERMINATE` with this setting. |
 | Heartbeat 6 s old · press/release both Shifts to review | Termination is available. NOMAD uses the last known state of the aircraft: armed. |
 | Unavailable · no heartbeat | There was no heartbeat for 3.5 s, and the last known state does not permit a termination. |

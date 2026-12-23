@@ -513,17 +513,25 @@ namespace NOMAD.MissionPlanner
             }
         }
         internal bool HasSetting(string name) { lock (_gate) { return _settings.ContainsKey(name); } }
-        // The settings that the aircraft did not give, or null.
-        internal string Unread
+        // The settings that the aircraft did not give.
+        internal string[] UnreadNames
         {
             get
             {
                 lock (_gate)
                 {
-                    if (!_mode.HasValue) { return null; }
-                    var names = Settings.Where(name => !_settings.ContainsKey(name) && (Plane || name != "Q_WP_SPD_DN")).ToArray();
-                    return names.Length == 0 ? null : names[0] + (names.Length == 1 ? "" : " and " + (names.Length - 1) + " more") + " not read";
+                    return !_mode.HasValue ? new string[0] :
+                        Settings.Where(name => !_settings.ContainsKey(name) && (Plane || name != "Q_WP_SPD_DN")).ToArray();
                 }
+            }
+        }
+        // The same as a short text, or null.
+        internal string Unread
+        {
+            get
+            {
+                var names = UnreadNames;
+                return names.Length == 0 ? null : names[0] + (names.Length == 1 ? "" : " and " + (names.Length - 1) + " more") + " not read";
             }
         }
     }

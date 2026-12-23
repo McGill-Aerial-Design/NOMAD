@@ -609,11 +609,9 @@ internal static partial class PluginUiTests
                 "Observed · reboot required", "Supported · disarmed", "Unavailable · check support", "Not ready · NOMAD tries again",
                 "AFS_RC_FAIL_TIME and 5 more not read · press/release both Shifts to review",
                 "Refused in vertical flight · Q_WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2. Both Shifts to review",
-                "Refused in vertical flight · Q_WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2 · AFS_RC_FAIL_TIME and 5 more not read. " +
-                    "Both Shifts to review",
+                "Refused in vertical flight by Q_WP_SPD_DN · 6 not read. Both Shifts to review",
                 "Unavailable · the aircraft gives more than one TERMINATE mode, or an invalid one",
-                "Heartbeat 100 s old · Refused in vertical flight · Q_WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2 · AFS_RC_FAIL_TIME and 5 more " +
-                    "not read. Both Shifts to review",
+                "Heartbeat 100 s old · Refused in vertical flight by Q_WP_SPD_DN · 6 not read. Both Shifts to review",
                 "TERMINATE sent (10 times), not confirmed. The aircraft refused a mode command. NOMAD waits for a heartbeat. " +
                     "Last heartbeat 10 s ago." })
             foreach (int scale in new[] { 100, 125, 150, 200 })
