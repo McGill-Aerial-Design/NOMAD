@@ -412,12 +412,12 @@ internal static partial class VideoLifetimeTests
             Check(Math.Abs(GimbalController.TargetPitchDeg + 65) < .1 && Math.Abs(GimbalController.TargetYawDeg - 30) < .1,
                 "A servo mount at 10 deg of roll gave " + GimbalController.TargetPitchDeg + " / " + GimbalController.TargetYawDeg +
                 ", not -65 / 30");
-            // Look Down on a leaning aircraft: the servo stops at its limit, and the command is still -90 deg.
-            peer.Connection.MAV.param["MNT1_PITCH_MIN"] = new MAVLink.MAVLinkParam("MNT1_PITCH_MIN", -90, MAVLink.MAV_PARAM_TYPE.REAL32, null);
+            // Look Down on a leaning aircraft: the servo stops at its limit of -80 deg, and the command is still -90 deg.
+            peer.Connection.MAV.param["MNT1_PITCH_MIN"] = new MAVLink.MAVLinkParam("MNT1_PITCH_MIN", -80, MAVLink.MAV_PARAM_TYPE.REAL32, null);
             SentAngles(-90); clock.Restart();
             while (clock.ElapsedMilliseconds < 6000)
             {
-                peer.Attitude(0, rollDegrees: -20); peer.MotionMount(1, pitchDegrees: -90); peer.Receive(30);
+                peer.Attitude(0, rollDegrees: -20); peer.MotionMount(1, pitchDegrees: -80); peer.Receive(30);
                 history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
             }
             Check(GimbalController.TargetPitchDeg == -90, "A servo at its limit changed the command of -90 to " +
