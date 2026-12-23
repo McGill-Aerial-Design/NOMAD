@@ -233,8 +233,20 @@ namespace NOMAD.MissionPlanner
             return null;
         }
 
-        // A whole new file or the old one: a write that fails leaves an earlier save as it was.
+        // An antivirus can have a new file open for a moment, so a write tries again for 1 s. Runs away from the UI thread.
         private static void WriteReplacing(string path, string text)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
+            {
+                try { ReplaceOnce(path, text); return; }
+                catch (Exception error) when (MediaWorkerFolders.IsFileError(error) && clock.ElapsedMilliseconds < 1000)
+                { Thread.Sleep(100); }
+            }
+        }
+
+        // A whole new file or the old one: a write that fails leaves an earlier save as it was.
+        private static void ReplaceOnce(string path, string text)
         {
             string temporary = path + ".tmp";
             try

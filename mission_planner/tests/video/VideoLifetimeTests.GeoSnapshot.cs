@@ -651,13 +651,22 @@ internal static partial class VideoLifetimeTests
                         File.Exists(Path.Combine(folder, "snapshot_1.json")), "The fixture did not lose only picture 1");
                     Check(hint.StartsWith("Picture missing for snapshot 1. ") && GetField<bool>(player, "_geoUnsaved"),
                         "Save hides a lost picture: " + hint);
+                    // An antivirus has a saved file open for a moment.
+                    var held = new FileStream(Path.Combine(folder, "snapshot_2.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
+                    Check(player.ExportGeo() == null, "The second Save was refused");
+                    peer.Pump(300); Check(!player.GeoWrites.IsCompleted, "The file was not held, so this case proves nothing");
+                    held.Dispose();
+                    WaitUi(() => player.GeoWrites.IsCompleted &&
+                        !player.VideoControls.GeoHint.Text.StartsWith("Saving in "), "the result of the second Save");
+                    hint = player.VideoControls.GeoHint.Text;
+                    Check(hint.StartsWith("Picture missing for snapshot 1. "), "A file that was open for 0.3 s stopped Save: " + hint);
                 }
             }
         }
         finally
         {
             if (File.Exists(directory)) { File.Delete(directory); }
-            if (Directory.Exists(directory)) { Directory.Delete(directory, true); }
+            if (Directory.Exists(directory)) { DeleteFixtureDirectory(directory); }
         }
     }
 }
