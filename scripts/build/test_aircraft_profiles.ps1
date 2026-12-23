@@ -260,7 +260,11 @@ function Invoke-AircraftProfileUiTests {
     $outputType.GetMethod('Initialize', $static).Invoke($null, [object[]]@($alpha)) | Out-Null
     $initialGeneration = $outputType.GetProperty('Generation', $static).GetValue($null)
     $gimbalType.GetMethod('ApplyProfile', $static).Invoke($null, [object[]]@($alpha)) | Out-Null
-    $gimbalType.GetMethod('SetTargetAngles').Invoke($null, [object[]]@([single]12, [single]18)) | Out-Null
+    $dispatchType = $Plugin.GetType('NOMAD.MissionPlanner.GimbalDispatch', $true)
+    $angles = $dispatchType.GetConstructors($instance) | Where-Object { $_.GetParameters().Count -eq 4 }
+    $sent = $angles.Invoke([object[]]@($null, [double]12, [double]18, [double]0))
+    $binding = $gimbalType.GetProperty('BindingRevision', $static).GetValue($null)
+    $gimbalType.GetMethod('Record', $static).Invoke($null, [object[]]@($binding, $sent)) | Out-Null
     $arguments[0] = $profiles
     $form = $formType.GetConstructor([type[]]@($profilesType)).Invoke($arguments)
     function Profile-Control([string]$Name) {

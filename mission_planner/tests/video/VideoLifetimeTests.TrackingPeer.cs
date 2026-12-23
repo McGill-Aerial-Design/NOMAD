@@ -45,6 +45,10 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // NOMAD knows the angles, as after a click on Center. Sends nothing.
+    private static void SentAngles(float pitch) =>
+        GimbalController.Record(GimbalController.BindingRevision, new GimbalDispatch(null, pitch, 0, 0));
+
     private sealed class TrackingPeer : IDisposable
     {
         internal readonly NOMADConfig Config = new NOMADConfig { AircraftName = "Synthetic tracking peer" };
@@ -71,6 +75,8 @@ internal static partial class VideoLifetimeTests
         // Optional: sees each packet NOMAD sent, with the Stopwatch time the peer decoded it (on the peer thread).
         internal volatile Action<MAVLink.MAVLinkMessage, long> Observer;
         internal int ServoAckLimit = int.MaxValue, ServoAckDelayMs;
+        // Optional: the peer gives no servo ACK before this event.
+        internal volatile ManualResetEventSlim HeldServoAck;
         private float _heading;
         private uint _boot = 1, _marker;
         private long _attitudeTicks, _heartbeatTicks;
@@ -110,6 +116,7 @@ internal static partial class VideoLifetimeTests
             Config.AudioAlerts = false; AudioAlerts.Shutdown();  // No speech on the computer that runs the tests.
             OutputController.Initialize(Config);
             GimbalController.ApplyProfile(Config);
+            SentAngles(0);  // Tracking needs a known angle.
             Heartbeat(4); Pump(80);
             Until(() => Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE) != null,
                 "initial selected attitude");
@@ -292,6 +299,7 @@ internal static partial class VideoLifetimeTests
                             if (acknowledge)
                             {
                                 if (ServoAckDelayMs > 0) { Thread.Sleep(ServoAckDelayMs); }
+                                HeldServoAck?.Wait(1500);
                                 Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t
                                 { command = command.command, result = (byte)MAVLink.MAV_RESULT.ACCEPTED });
                             }
