@@ -410,6 +410,7 @@ notification for each held stick.
 - A movement does not replace a click that has not ended. The pad and the stick also do not replace an arrow key. They
   move the gimbal again after the click or key.
 - An arrow key moves the gimbal 2° each time you press it. A held key moves it one time, and no other control gets the key.
+- NOMAD keeps **Max Rate** when you change the camera or save the settings. The next save of the profile stores it.
 - While Mission Planner is busy, a click or an arrow key waits. The pad and the stick do not wait.
 - When a command takes more than 0.2 s, a held pad or stick does not move the target. The movement goes on after the
   command. The gimbal is thus slower on a slow link.

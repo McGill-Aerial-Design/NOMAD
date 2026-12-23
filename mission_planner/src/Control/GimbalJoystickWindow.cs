@@ -99,7 +99,7 @@ namespace NOMAD.MissionPlanner
             }
             catch { }
 
-            BuildUi();
+            BuildUi(config);
 
             // Seed local mirror from any prior integrator state so reopening the
             // window doesn't snap the readout back to 0.
@@ -195,7 +195,7 @@ namespace NOMAD.MissionPlanner
             }, "Arrow key display");
         }
 
-        private void BuildUi()
+        private void BuildUi(NOMADConfig config)
         {
             var root = new System.Windows.Controls.DockPanel { Background = WpfTheme.Card };
             var title = WpfUi.Section("GIMBAL — Rate Joystick");
@@ -226,7 +226,11 @@ namespace NOMAD.MissionPlanner
             System.Windows.Automation.AutomationProperties.SetName(_trkRate, "Max Rate (deg/s)");
             _lblRate.Text = $"{_trkRate.Value}";
             _trkRate.ValueChanged += (sender, args) =>
-            { GimbalController.MaxRateDegSec = (float)_trkRate.Value; _lblRate.Text = $"{_trkRate.Value}"; };
+            {
+                // Also in the profile, because a change of camera and Settings read the rate there.
+                GimbalController.MaxRateDegSec = config.JoystickGimbalMaxRateDegSec = (float)_trkRate.Value;
+                _lblRate.Text = $"{_trkRate.Value}";
+            };
             rate.Children.Add(_trkRate); bottom.Children.Add(rate);
             var buttons = new System.Windows.Controls.WrapPanel();
             _btnMavTgt = WpfUi.Action("MAVLink Tgt", () => GimbalController.SetMode(MountMode.MavlinkTargeting));

@@ -542,6 +542,12 @@ internal static partial class PluginUiTests
             IntPtr after = GetForegroundWindow();
             Check(KeptForeground(foreground, after), "Gimbal screen fixture took foreground focus: " + Describe(after));
             ((System.Windows.Forms.Timer)type.GetField("_streamTimer", Hidden).GetValue(window)).Stop();
+            // A change of camera applies the profile again.
+            ((System.Windows.Controls.Slider)type.GetField("_trkRate", Hidden).GetValue(window)).Value = 10;
+            GimbalController.ApplyProfile(config);
+            Check(GimbalController.MaxRateDegSec == 10, "A change of camera set the gimbal rate of the window from 10 to " +
+                GimbalController.MaxRateDegSec + " deg/s.");
+            GimbalController.MaxRateDegSec = 60;
             var pad = (System.Windows.FrameworkElement)type.GetField("_pad", Hidden).GetValue(window);
             Check((string)pad.GetType().GetProperty("HorizontalLabel", Hidden).GetValue(pad) == "Roll" &&
                 (string)pad.GetType().GetProperty("VerticalLabel", Hidden).GetValue(pad) == "Yaw" &&

@@ -95,9 +95,8 @@ namespace NOMAD.MissionPlanner
         /// Persisted max integrated angle rate (deg/s) at full stick deflection.
         /// At runtime, <see cref="GimbalController.MaxRateDegSec"/> is the
         /// authoritative value shared by the floating gimbal window, the
-        /// settings dialog, and the physical joystick service. This field is
-        /// only the on-disk snapshot — written when settings are saved,
-        /// read once on plugin start to seed the controller.
+        /// settings dialog, and the physical joystick service. The gimbal window
+        /// also writes this field, and the next save of the profile stores it.
         /// </summary>
         public float JoystickGimbalMaxRateDegSec { get; set; } = 60f;
         public string JoystickGimbalHorizontalAxis { get; set; } = "Yaw";
