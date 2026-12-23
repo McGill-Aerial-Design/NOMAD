@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
@@ -12,8 +13,15 @@ internal static partial class VideoLifetimeTests
     private static object OutputLock => typeof(OutputController).GetField("Gate",
         System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
 
+    private static void LostTargetDuringGimbalRequest() =>
+        TargetEndDuringGimbalRequest(null, "Fly follow stopped: Target lost; select again");
+
+    private static void FailedTrackerDuringGimbalRequest() =>
+        TargetEndDuringGimbalRequest(TrackerFault, "Fly follow stopped: the tracker failed. Select the target again");
+
     // A gimbal request checks its input in the output lock while the UI thread, in the tracking lock, ends fly follow.
-    private static void LostTargetDuringGimbalRequest()
+    // targetFault: null, or the reason that the session has when the sample arrives.
+    private static void TargetEndDuringGimbalRequest(string targetFault, string expected)
     {
         using (var flight = new FlyingCommand(true))
         {
@@ -26,6 +34,7 @@ internal static partial class VideoLifetimeTests
             SetField(player, "_selectedRegion", new RectangleF(40, 30, 20, 20));
             SetField(player, "_tracking", true);
             SetField(player, "_latestReceivedTicks", now);
+            SetField(session, "_targetFault", targetFault);
             long revision = GetField<long>(player, "_trackingRevision"), sequence = GetField<long>(player, "_latestSequence");
             var guard = typeof(EmbeddedVideoPlayer).GetMethod("TrackingInputCurrent", Private);
             var update = typeof(EmbeddedVideoPlayer).GetMethod("UpdateVisionSample", Private);
@@ -67,6 +76,75 @@ internal static partial class VideoLifetimeTests
             Check(fault == null, "A lost target during a gimbal request: " + fault);
             flight.ReadAll();
             flight.CheckHold(1, "A lost target during a gimbal request");
+            Check(flight.Status.StartsWith(expected), "Fly follow gives a different reason: " + flight.Status);
+        }
+    }
+
+    // The media worker ends while the UI thread is between its first check of the target and a later branch. This holds the
+    // UI thread there: the first check needs only the session, and the next one needs the tracking lock.
+    private static void FaultDuringStatusUpdate()
+    {
+        const string fault = "Tracking stopped: the media worker stopped (test cause).";
+        var wrong = new List<string>();
+        foreach (string branch in new[] { "tracking", "verified target", "target that was verified", "new target" })
+        {
+            using (var flight = new FlyingCommand(true))
+            {
+                flight.Fly(false);
+                var player = flight.Player; var session = GetField<VideoSession>(player, "_session");
+                object tracking = GetField<object>(player, "_visionGate");
+                SetField(player, "_selectedRegion", new RectangleF(40, 30, 20, 20));
+                SetField(player, "_tracking", branch == "tracking");
+                SetField(player, "_trackingVideoGeneration", -1L);
+                SetField(player, "_regionReady", branch == "verified target");
+                SetField(player, "_selectionInitialized", branch == "target that was verified");
+                SetField(player, "_selectionStartedTicks", 1L);
+                var ui = Thread.CurrentThread;
+                var held = new ManualResetEventSlim(); bool started = false, waited = false;
+                var worker = new Thread(() =>
+                {
+                    lock (tracking)
+                    {
+                        held.Set();
+                        waited = SpinWait.SpinUntil(() => Volatile.Read(ref started) &&
+                            (ui.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0, 10000);
+                        SetField(session, "_targetFault", fault);
+                    }
+                }) { IsBackground = true };
+                worker.Start();
+                Check(held.Wait(10000), "The other thread did not take the tracking lock");
+                Volatile.Write(ref started, true);
+                typeof(EmbeddedVideoPlayer).GetMethod("UpdateVisionStatus", Private).Invoke(player, null);
+                Check(worker.Join(15000) && waited, "The UI thread did not wait for the tracking lock");
+                if (!flight.Status.StartsWith("Fly follow stopped: the media worker stopped (test cause);", StringComparison.Ordinal))
+                { wrong.Add("With a " + branch + ": " + flight.Status); continue; }
+                flight.ReadAll();
+                flight.CheckHold(1, "The end of the media worker with a " + branch);
+            }
+        }
+        Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
+    // A gimbal request that ends after its target: the first cause stays the reason of fly follow.
+    private static void GimbalRequestEndsAfterItsTarget()
+    {
+        const string request = "Gimbal request not confirmed; select again before retrying";
+        foreach (var (fault, expected) in new[] { (null, request), (TrackerFault, "the tracker failed. Select the target again") })
+        {
+            using (var flight = new FlyingCommand(true))
+            {
+                flight.Fly(false);
+                SetField(flight.Player, "_selectedRegion", new RectangleF(40, 30, 20, 20));
+                SetField(flight.Player, "_tracking", true);
+                SetField(GetField<VideoSession>(flight.Player, "_session"), "_targetFault", fault);
+                typeof(EmbeddedVideoPlayer).GetMethod("RetireTrackingRequest", Private).Invoke(flight.Player,
+                    new object[] { GetField<long>(flight.Player, "_trackingRevision"), request });
+                Check(flight.Status.StartsWith("Fly follow stopped: " + expected + ";", StringComparison.Ordinal) &&
+                    flight.Player.TrackingStatus == (fault ?? request) && !flight.Player.IsTracking,
+                    "The request ended with: " + flight.Status + " / " + flight.Player.TrackingStatus);
+                flight.ReadAll();
+                flight.CheckHold(1, "The end of a gimbal request");
+            }
         }
     }
 

@@ -36,8 +36,15 @@ namespace NOMAD.MissionPlanner
                         count = Math.Min(left, PartBytes);
                         int length = Fill(packed, data, 5, token) ? BitConverter.ToInt32(data, 0) : 0, stride = data[4];
                         if (length < 1 || length > data.Length || (stride != 1 && stride != 2 && stride != 4) ||
-                            !Fill(packed, data, length, token) || !Decompress(decompressor, data, (UIntPtr)length, unpacked,
-                                (UIntPtr)count, out var written) || written != (UIntPtr)count)
+                            !Fill(packed, data, length, token))
+                        { throw new InvalidDataException(MediaWire.VisionFileDamaged(name)); }
+                        // Windows gives error 605 for damaged data, but also other errors, for example without free memory.
+                        if (!Decompress(decompressor, data, (UIntPtr)length, unpacked, (UIntPtr)count, out var written))
+                        {
+                            throw new InvalidDataException(
+                                MediaWire.VisionFileNotUnpacked(name, Marshal.GetLastWin32Error()));
+                        }
+                        if (written != (UIntPtr)count)
                         { throw new InvalidDataException(MediaWire.VisionFileDamaged(name)); }
                         Join(unpacked, joined, count, stride);
                         for (int offset = 0; offset < count; offset += BlockBytes)
@@ -90,7 +97,7 @@ namespace NOMAD.MissionPlanner
 
         [DllImport("cabinet.dll", SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern bool CreateDecompressor(uint algorithm, IntPtr allocation, out IntPtr decompressor);
-        [DllImport("cabinet.dll"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("cabinet.dll", SetLastError = true), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         private static extern bool Decompress(IntPtr decompressor, byte[] data, UIntPtr size, byte[] unpacked,
             UIntPtr capacity, out UIntPtr count);
         [DllImport("cabinet.dll"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

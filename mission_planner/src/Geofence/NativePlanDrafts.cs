@@ -64,8 +64,9 @@ namespace NOMAD.MissionPlanner
             ReferenceEquals(_port?.BaseStream, _stream) && (_mav?.sysid ?? 0) == _system &&
             (_mav?.compid ?? 0) == _component && OutputController.PlanGeneration == _generation;
 
-        private static void Warn(string message) => NotificationService.Shared?.AddNotification(NotificationSeverity.Warning,
-            NotificationCategory.System, "Plan", message, cooldownSeconds: 0);
+        // A new notification replaces the row with the same title, so the title of a loss names the types of the rows.
+        private static void Warn(string title, string message) => NotificationService.Shared?.AddNotification(
+            NotificationSeverity.Warning, NotificationCategory.System, title, message, atOnce: true);
 
         private DataGridViewRow[] Shown => _planner.Commands.Rows.Cast<DataGridViewRow>().Where(row => !row.IsNewRow).ToArray();
         private static string Values(IEnumerable<DataGridViewRow> rows) => string.Join("\n", rows.Select(row =>
@@ -90,7 +91,8 @@ namespace NOMAD.MissionPlanner
             bool warn = shown.Length > 0 && !FromBefore(shown);
             _before = shown; _beforeValues = Values(shown);
             if (hidden.Length == 0 && !warn) { return; }
-            Warn("The connection changed." + (hidden.Length > 0 ? " Plan discarded its " + hidden + " rows." : "") +
+            Warn(hidden.Length > 0 ? "Plan discarded " + hidden + " rows" : "Plan rows from before the connection change",
+                "The connection changed." + (hidden.Length > 0 ? " Plan discarded its " + hidden + " rows." : "") +
                 (warn ? " The " + Name(_mode) + " rows on screen are from before the change. A change of the Plan type " +
                     "discards them, so save them to a file first if you need them." : "") + " Review Plan before any Write.");
         }
@@ -115,7 +117,10 @@ namespace NOMAD.MissionPlanner
         private static void WarnDiscarded(IEnumerable<MAVLink.MAV_MISSION_TYPE> types)
         {
             if (types.Any())
-            { Warn("The connection changed. Plan discarded its " + Names(types) + " rows. Review Plan before any Write."); }
+            {
+                Warn("Plan discarded " + Names(types) + " rows",
+                    "The connection changed. Plan discarded its " + Names(types) + " rows. Review Plan before any Write.");
+            }
         }
 
         private void Switch(object sender, EventArgs args)
@@ -171,7 +176,7 @@ namespace NOMAD.MissionPlanner
             {
                 _changing = false;
                 // SelectFence gives its error to the Fence page. A change in Plan has only the notification.
-                if (Error != null && !_selecting) { Warn(Error); }
+                if (Error != null && !_selecting) { Warn("Plan type not changed", Error); }
             }
         }
 

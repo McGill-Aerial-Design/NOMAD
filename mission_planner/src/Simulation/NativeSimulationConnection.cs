@@ -35,6 +35,11 @@ namespace NOMAD.MissionPlanner
         private readonly Action<MAVLinkInterface> _select;
         private readonly Func<Action, Task> _ui;
         private Owned _owned;
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MAVLinkInterface, object> OwnLinks =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<MAVLinkInterface, object>();
+
+        // True also after the simulation closed the link.
+        internal static bool IsOwn(MAVLinkInterface link) => OwnLinks.TryGetValue(link, out _);
 
         internal NativeSimulationConnection() : this(() => MainV2.comPort, () => MainV2.Comports,
             link => { MainV2.comPort = link; MainV2._connectionControl?.UpdateSysIDS(); }, OnUi) { }
@@ -73,6 +78,8 @@ namespace NOMAD.MissionPlanner
             var original = _selected();
             var originalStream = original.BaseStream;
             var owner = new Owned();
+            OwnLinks.Add(owner.Link, new object());
+            LinkPackets.Watch(owner.Link);
             Volatile.Write(ref _owned, owner);
             try
             {

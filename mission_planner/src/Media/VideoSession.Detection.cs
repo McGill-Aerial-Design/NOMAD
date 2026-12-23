@@ -33,15 +33,8 @@ namespace NOMAD.MissionPlanner
                 if (_load != null)
                 {
                     if (!_load.IsCompleted) { return null; }
-                    try
-                    {
-                        var loaded = _load.GetAwaiter().GetResult();
-                        if (_revision == revision && enabled && !_source.IsCancellationRequested) { _detector = loaded; }
-                        else { loaded.Dispose(); }
-                    }
-                    catch (OperationCanceledException) { _token.ThrowIfCancellationRequested(); }
-                    catch (Exception error) { Fail(_revision, error); }
-                    finally { _load = null; }
+                    _detector = TakeLoaded();
+                    if (_revision != revision || !enabled || _source.IsCancellationRequested) { ReleaseDetector(); }
                 }
                 if (_revision != revision)
                 {
@@ -82,6 +75,16 @@ namespace NOMAD.MissionPlanner
                 finally { detector?.Dispose(); }
             }
 
+            // Waits for the load. Returns null after a load that was canceled or that failed.
+            private IVideoDetector TakeLoaded()
+            {
+                var load = _load; _load = null;
+                IVideoDetector loaded = null;
+                RunWork("Detection model", () => _source.IsCancellationRequested,
+                    () => loaded = load.GetAwaiter().GetResult(), (name, error) => Fail(_revision, error));
+                return loaded;
+            }
+
             internal CancellationToken Token => _source?.Token ?? _token;
 
             internal void Fail(long revision, Exception error)
@@ -93,11 +96,10 @@ namespace NOMAD.MissionPlanner
                     _owner._detectionLoading = false;
                     ++_owner._detectionRevision;
                     string message = MediaWire.OperatorError(error.GetBaseException().Message);
-                    _owner._visionError = message == MediaWire.OperationUnavailable
-                        ? "Selected model unavailable; video continues. Review the model or press Detect to retry."
-                        : message + " Video continues.";
+                    _owner.SetVisionError(message == MediaWire.OperationUnavailable
+                        ? "Selected model unavailable." + VideoContinues(_token) + " Review the model or press Detect to retry."
+                        : message + VideoContinues(_token));
                 }
-                Log.Error("Detection model failed", error);
             }
 
             private void ClearSource()
@@ -110,8 +112,7 @@ namespace NOMAD.MissionPlanner
             private void ReleaseDetector()
             {
                 var detector = _detector; _detector = null;
-                try { detector?.Dispose(); }
-                catch (Exception error) { Fail(_revision, error); }
+                Guard.Try("Detection model release", () => detector?.Dispose(), (name, error) => Fail(_revision, error));
             }
 
             public void Dispose()
@@ -119,12 +120,7 @@ namespace NOMAD.MissionPlanner
                 _source?.Cancel();
                 try
                 {
-                    if (_load != null)
-                    {
-                        try { _load.GetAwaiter().GetResult()?.Dispose(); }
-                        catch (OperationCanceledException) { }
-                        catch (Exception error) { Fail(_revision, error); }
-                    }
+                    if (_load != null) { _detector = TakeLoaded(); }
                     ReleaseDetector();
                 }
                 finally

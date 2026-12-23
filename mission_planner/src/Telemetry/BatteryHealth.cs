@@ -13,6 +13,7 @@
 // ============================================================
 
 using System;
+using System.Linq;
 using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
@@ -45,8 +46,9 @@ namespace NOMAD.MissionPlanner
         /// Read battery 1 or 2 from the connected vehicle and evaluate it
         /// against its own configured thresholds. Returns null when there is no
         /// MAV, the battery monitor is disabled or its voltage is unavailable.
+        /// Without a voltage from the caller, this uses the last voltage of Mission Planner, which can be old.
         /// </summary>
-        public static BatteryStatus Read(MAVState mav, int idx)
+        public static BatteryStatus Read(MAVState mav, int idx, double? voltage = null)
         {
             var cs = mav?.cs;
             if (cs == null) return null;
@@ -56,7 +58,7 @@ namespace NOMAD.MissionPlanner
             var s = new BatteryStatus { Index = idx, Configured = true };
 
             // NOMAD reads batteries 1 and 2 only.
-            s.Voltage = idx == 1 ? cs.battery_voltage : cs.battery_voltage2;
+            s.Voltage = voltage ?? (idx == 1 ? cs.battery_voltage : cs.battery_voltage2);
             if (double.IsNaN(s.Voltage) || double.IsInfinity(s.Voltage) || s.Voltage <= 0) { return null; }
             s.UsedMah = idx == 1 ? cs.battery_usedmah : cs.battery_usedmah2;
 
@@ -78,6 +80,33 @@ namespace NOMAD.MissionPlanner
 
             Evaluate(s, armed: cs.armed);
             return s;
+        }
+
+        /// <summary>
+        /// True if the aircraft must send the data of this battery. Before the parameters are loaded, this is not known. Then
+        /// only a battery that sent a message must send it again.
+        /// </summary>
+        internal static bool MustSend(MAVState mav, int idx, bool sent)
+        {
+            const int InternalUseOnly = 1 << 8; // BATT_OPTIONS: ArduPilot does not send this battery.
+            // ArduPilot 4.7.2 has no battery voltage for these monitors: 0 V for only the current (31), and a fixed 1 V or the
+            // voltage of a sensor for fuel flow (11), fuel level (12, 24), a fuel generator (18) and an EFI (27).
+            int[] withoutVoltage = { 11, 12, 18, 24, 27, 31 };
+            bool known = mav.param[(idx == 1 ? "BATT_" : $"BATT{idx}_") + "MONITOR"] != null;
+            int monitor = (int)GetBattParam(mav, idx, "MONITOR");
+            return (known ? monitor > 0 && !withoutVoltage.Contains(monitor) : sent) &&
+                ((int)GetBattParam(mav, idx, "OPTIONS") & InternalUseOnly) == 0;
+        }
+
+        /// <summary>
+        /// False until Mission Planner has all limits. It can also have some of them, because it stores each parameter that
+        /// comes.
+        /// </summary>
+        internal static bool LimitsKnown(MAVState mav, int idx)
+        {
+            bool Has(string suffix) => mav.param[(idx == 1 ? "BATT_" : $"BATT{idx}_") + suffix] != null;
+            return Has("MONITOR") && (GetBattParam(mav, idx, "MONITOR") <= 0 ||
+                new[] { "LOW_VOLT", "CRT_VOLT", "CAPACITY", "LOW_MAH", "CRT_MAH" }.All(Has));
         }
 
         private static void Evaluate(BatteryStatus s, bool armed)

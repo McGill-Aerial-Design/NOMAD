@@ -87,7 +87,7 @@ internal static partial class VideoLifetimeTests
         using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), ClientSize = new Size(900, 600) })
         {
-            var input = new VideoInputProfile { Name = "Streaming servo", Url = "udp://@:5600",
+            var input = new VideoInputProfile { Name = "Streaming servo", Url = OwnAddress(),
                 TrackingCalibrated = true, TrackingMaxRateDegSec = 60, ServoGimbalAxes = new List<ServoGimbalAxis>
                 { PitchServo(), new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } } };
             peer.Config.VideoInputs.Add(input); peer.Config.SelectedVideoInputName = input.Name;
@@ -195,7 +195,7 @@ internal static partial class VideoLifetimeTests
         using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), ClientSize = new Size(900, 600) })
         {
-            var input = new VideoInputProfile { Name = "Servo camera", Url = "udp://@:5600", TrackingCalibrated = true,
+            var input = new VideoInputProfile { Name = "Servo camera", Url = OwnAddress(), TrackingCalibrated = true,
                 ServoGimbalAxes = new List<ServoGimbalAxis> { PitchServo(), new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } } };
             peer.Config.VideoInputs.Add(input); peer.Config.SelectedVideoInputName = input.Name;
             GimbalController.ApplyProfile(peer.Config);
