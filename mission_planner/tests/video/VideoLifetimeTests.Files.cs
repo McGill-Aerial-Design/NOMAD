@@ -79,6 +79,7 @@ internal static partial class VideoLifetimeTests
     private static string SaveSnapshot(EmbeddedVideoPlayer player, string directory) =>
         WaitUi(player.SaveSnapshotAsync(directory), "the snapshot");
 
+    // The trackers are not real, because a real one starts a media worker that these cases do not need.
     // The disk does not answer: the UI thread goes on, and the file or its error comes later.
     private static void SlowDisk()
     {
@@ -88,16 +89,17 @@ internal static partial class VideoLifetimeTests
         using var service = new NotificationService();
         NotificationService.Shared = service;
         using var disk = new ManualResetEventSlim();
+        FileQueue files = null, geoFiles = null;
         try
         {
             var pipeline = new FakeVideoPipeline();
             System.Threading.Tasks.Task<string> saved, failed;
             using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Slow disk", Url = OwnAddress() }, true,
-                CancellationToken.None, () => pipeline))
+                CancellationToken.None, () => pipeline, createTracker: (token, mode) => new FakeVisualTracker()))
             {
                 player.StartStream(); Wait(pipeline.ReadEntered, "slow disk source");
                 PlayerVisionFrame(player, pipeline, Color.Red);
-                var files = GetField<FileQueue>(player, "_pictures");
+                files = GetField<FileQueue>(player, "_pictures"); geoFiles = GetField<FileQueue>(player, "_files");
                 _ = files.Run(disk.Wait);
                 saved = player.SaveSnapshotAsync(directory);
                 failed = player.SaveSnapshotAsync(Path.Combine(directory, "none"));
@@ -132,7 +134,7 @@ internal static partial class VideoLifetimeTests
                 Check(WaitUi(player.SaveSnapshotAsync(directory), "the fourth snapshot") == null && service.Notifications.Any(note =>
                     note.Title == "Snapshot failed" && note.Message.Contains("The last snapshots are not saved yet")), "A fourth snapshot waits too");
                 bool geo = false;
-                WaitUi(GetField<FileQueue>(player, "_files").Run(() => geo = true), "a geo file during a slow snapshot");
+                WaitUi(geoFiles.Run(() => geo = true), "a geo file during a slow snapshot");
                 Check(geo && waiting.All(task => !task.IsCompleted), "A geo file waited for the folder of the snapshots");
                 // The video fails during the write: its text stays.
                 var label = GetField<Label>(player, "_lblStatus");
@@ -154,7 +156,13 @@ internal static partial class VideoLifetimeTests
             Check(WaitUi(failed, "the failed snapshot of a closed window") == null &&
                 service.Notifications.Any(note => note.Title == "Snapshot failed"), "A closed window hid the failure of its snapshot");
         }
-        finally { disk.Set(); NotificationService.Shared = shared; Directory.Delete(directory, true); }
+        finally
+        {
+            disk.Set(); NotificationService.Shared = shared;
+            // A write that still runs would keep the folder, and its error would hide the failed check.
+            files?.Wait(10000); geoFiles?.Wait(10000);
+            Directory.Delete(directory, true);
+        }
     }
 
     // The operator saves other classes for the built-in model while the detection is on. The read of this file is in the load.
@@ -164,7 +172,7 @@ internal static partial class VideoLifetimeTests
         string file = new VisionModelCatalog().BuiltinPath;
         Check(!File.Exists(file), "The test does not start without a saved model");
         using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Model", Url = OwnAddress() }, true, CancellationToken.None,
-            () => pipeline, createDetector: (path, token) => { Volatile.Write(ref loaded, path); return new FakeDetector(); }))
+            () => pipeline, createTracker: (token, mode) => new FakeVisualTracker(), createDetector: (path, token) => { Volatile.Write(ref loaded, path); return new FakeDetector(); }))
         {
             player.StartStream(); Wait(pipeline.ReadEntered, "model source");
             player.EnableDetection(true);
