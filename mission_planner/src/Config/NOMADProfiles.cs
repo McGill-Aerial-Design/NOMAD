@@ -18,8 +18,8 @@ namespace NOMAD.MissionPlanner
 
     public sealed partial class NOMADProfiles
     {
-        private static readonly string DirectoryPath = NOMADStorage.PluginsDirectory;
-        private string _path = Path.Combine(DirectoryPath, "nomad_aircraft_profiles.json");
+        private static readonly string DefaultPath = Path.Combine(NOMADStorage.PluginsDirectory, "nomad_aircraft_profiles.json");
+        private string _path = DefaultPath;
 
         public List<AircraftProfile> Aircraft { get; set; } = new List<AircraftProfile>();
         public string SelectedId { get; set; } = "";
@@ -38,17 +38,13 @@ namespace NOMAD.MissionPlanner
             Add(config);
         }
 
-        public static NOMADProfiles Load()
-        {
-            var path = Path.Combine(DirectoryPath, "nomad_aircraft_profiles.json");
-            return LoadFromPaths(path, path + ".bak");
-        }
+        public static NOMADProfiles Load() => LoadFromPaths(DefaultPath, DefaultPath + ".bak");
 
         internal static NOMADProfiles LoadFromPaths(string primary, string backup)
         {
             NOMADProfiles profiles = null;
             // During a save, the primary file can be missing for a moment, and then the backup is not the right one.
-            Locked(primary, LoadWaitMilliseconds, "Close the other Mission Planner window, then start again.", () =>
+            Locked(primary, LoadWaitMilliseconds, "Start this Mission Planner again.", () =>
             {
                 string source = File.Exists(primary) ? primary : File.Exists(backup) ? backup : null;
                 profiles = source == null ? new NOMADProfiles(new NOMADConfig()) : ReadFile(source);
@@ -60,22 +56,10 @@ namespace NOMAD.MissionPlanner
             return profiles;
         }
 
-        // For the start, when the notifications work.
-        internal void TellBackup()
-        {
-            if (_stored.BackupTime == null) { return; }
-            string time = _stored.BackupTime.Value.ToString("yyyy-MM-dd HH:mm");
-            Log.Warn("The aircraft profile file is missing. NOMAD uses its backup of " + time + ".");
-            NotificationService.Shared?.ShowFailure(MissingFile, "NOMAD uses old aircraft profiles",
-                "The profile file is missing, so NOMAD uses its backup " + Path.GetFileName(_path) + ".bak of " + time +
-                ". The last save is not in it, for example a new PWM limit. Check each aircraft in Settings before you fly, " +
-                "then click Save.");
-        }
-
         public NOMADProfiles Clone()
         {
             var clone = Deserialize(Text(this));
-            clone._path = _path; clone._stored = _stored; clone.Refused = Refused;
+            clone._path = _path; clone._stored = _stored;
             return clone;
         }
 
@@ -203,7 +187,9 @@ namespace NOMAD.MissionPlanner
                 !Selected.Config.HasSameRouterSettings(active.Selected.Config);
             if (connectionChanged && connectionOpen)
             {
-                throw new InvalidOperationException("Disconnect Mission Planner before changing aircraft or physical links.");
+                bool file = _stored.Content?.Find(active.SelectedId)?.Config.HasSameRouterSettings(active.Selected.Config) == false;
+                throw new InvalidOperationException("Disconnect Mission Planner before changing aircraft or physical links." +
+                    (file ? " The profile file has other links than this window uses." : ""));
             }
             return connectionChanged;
         }

@@ -869,7 +869,8 @@ internal static partial class PluginUiTests
             Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Down"), "The saved selection was refused.");
             Check(Shows(service, "HUD video failed", "HUD cause"), "A HUD that keeps the old camera gave no notification.");
             Check(HiddenField(plugin, "_hudVideo") == null, "The HUD video of the old camera did not stop.");
-            SetHidden(profiles, "_path", Path.Combine(log, "profiles.json")); // The log is a file, not a folder.
+            // Windows refuses a write while this handle is open.
+            using var held = File.Open(log + ".profiles.json", FileMode.Open, FileAccess.Read, FileShare.Read);
             Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Front") && config.SelectedVideoInputName == "Front",
                 "A camera did not change, because the file cannot have it.");
             Check(Shows(service, "Camera changed. Not saved", "It is used now, but not saved: Configuration was not saved. ") &&

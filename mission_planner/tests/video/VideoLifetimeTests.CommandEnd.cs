@@ -503,77 +503,103 @@ internal static partial class VideoLifetimeTests
         flight.CheckHold(2, "Settings Save");
     });
 
-    // A different window corrects PWM limits while this window is open.
+    // A different window changes the profile file while this window is open, through Loop, Settings and a camera change.
     private static void SettingsUseThePresentFile()
     {
+        var previous = NotificationService.Shared;
+        using (var service = new NotificationService())
         using (var flight = new FlyingCommand(true))
         {
-            var window = GetField<NOMADProfiles>(flight.Plugin, "_profiles");
-            string path = GetField<string>(window, "_path"), one = window.SelectedId;
+            var start = GetField<NOMADProfiles>(flight.Plugin, "_profiles");
+            string path = GetField<string>(start, "_path"), one = start.SelectedId;
             Newtonsoft.Json.Linq.JArray Limit(int pwm) => Newtonsoft.Json.Linq.JArray.Parse(
                 "[{\"id\":\"drop\",\"name\":\"Drop\",\"behavior\":\"ServoToggle\",\"channel\":9,\"pwm_min\":1100," +
                 "\"pwm_max\":" + pwm + ",\"safe_pwm\":1100}]");
-            window.Selected.Config.ActuatorDefinitions = Limit(1900);
-            string two = window.Add(new NOMADConfig { AircraftName = "Two", ActuatorDefinitions = Limit(1900) }).Id;
-            window.SelectedId = one;
-            window.Save();
-            var before = window.Selected.Config;
+            var before = start.Selected.Config;
+            before.ActuatorDefinitions = Limit(1900);
+            before.VideoInputs = TwoInputs().VideoInputs; before.SelectedVideoInputName = "Synthetic";
+            string two = start.Add(new NOMADConfig { AircraftName = "Two", ActuatorDefinitions = Limit(1600) }).Id;
+            start.SelectedId = one;
+            start.Save();
             SetField(flight.Plugin, "_config", before);
             OutputController.Initialize(before); PayloadController.ApplyProfile(before);
-            void Correct(string id, int pwm)
+            void OtherWindow(Action<NOMADProfiles> change)
             {
                 var other = NOMADProfiles.LoadFromPaths(path, path + ".bak");
-                other.Aircraft.Single(aircraft => aircraft.Id == id).Config.ActuatorDefinitions = Limit(pwm);
-                other.Save();
+                other.SelectedId = one; change(other); other.Save();
             }
+            NOMADConfig Config() => GetField<NOMADConfig>(flight.Plugin, "_config");
             int Used() => (int)GetField<NOMADConfig>(PayloadController.Current, "_config").ActuatorDefinitions[0]["pwm_max"];
+            string Told() => service.Notifications.FirstOrDefault(item => item.FailedWork == "Aircraft profiles")?.Message ?? "";
             string Warning(Form form) => LogicalTree(((System.Windows.Forms.Integration.ElementHost)form.Controls[0]).Child)
                 .OfType<System.Windows.Controls.TextBlock>().Select(block => block.Text)
-                .FirstOrDefault(text => text.StartsWith("WARNING: ")) ?? "no warning";
-
-            Correct(one, 1500);
-            string shown = "";
-            Check(OpenSettings(flight, form => { shown = Warning(form); form.DialogResult = DialogResult.Cancel; }) == 1,
-                "Settings did not open");
-            Check(Used() == 1900 && ReferenceEquals(GetField<NOMADConfig>(flight.Plugin, "_config"), before),
-                "Cancel changed the aircraft: " + Used());
-            OpenSettings(flight, form => form.DialogResult = DialogResult.OK);
-            Check(Used() == 1500, "Save did not use the new limit of the connected aircraft: " + Used());
-            Check(shown.Contains("Save changes the outputs of the connected aircraft \"" + before.AircraftName + "\" at once."),
-                "Settings does not say what Save does: " + shown);
-
-            Correct(one, 1400);
-            // This window learns at its save that it has old values. The connect tells it again, one time.
-            var previous = NotificationService.Shared;
-            using (var service = new NotificationService())
+                .FirstOrDefault(text => text.StartsWith("WARNING: ") && text.Length > 9) ?? "no warning";
+            try
             {
-                NotificationService.Shared = service;
-                try
+                OtherWindow(other =>
                 {
-                    GetField<NOMADProfiles>(flight.Plugin, "_profiles").SaveChoice("Camera changed.");
-                    bool Told() => service.Notifications.Any(item => item.Title == "This window uses old aircraft settings");
-                    Check(Told(), "The save did not tell that this window has old values");
-                    foreach (bool connect in new[] { true, false })
-                    {
-                        service.RemoveFailure("Aircraft profiles");
-                        flight.Plugin.Loop();
-                        Check(Told() == connect, connect ? "The connect did not tell that this window has old values" :
-                            "NOMAD tells the old values without a new connect");
-                    }
-                }
-                finally { NotificationService.Shared = previous; }
-            }
+                    other.Selected.Config.ActuatorDefinitions = Limit(1500);
+                    other.Selected.Config.SelectedVideoInputName = "Alternate"; other.Selected.Config.GimbalArrowKeysEnabled = true;
+                });
+                NotificationService.Shared = service;
+                // This window saved nothing since then.
+                flight.Plugin.Loop();
+                Check(Told().StartsWith("\"" + before.AircraftName + "\": on the ground, open Settings and click Save.") &&
+                    Told().Contains("payloads"), "The connect does not tell a corrected limit: " + Told());
+                service.RemoveFailure("Aircraft profiles");
+                flight.Plugin.Loop();
+                Check(Told() == "", "NOMAD tells it again without a new connect: " + Told());
 
-            Correct(two, 1600);
-            flight.Peer.Connection.Close();  // NOMAD changes the aircraft only without a connection.
-            OpenSettings(flight, form =>
-            {
-                var list = GetField<System.Windows.Controls.ComboBox>(form, "_cmbAircraft");
-                list.SelectedItem = list.Items.Cast<AircraftProfile>().Single(aircraft => aircraft.Id == two);
-                form.DialogResult = DialogResult.OK;
-            });
-            Check(GetField<NOMADProfiles>(flight.Plugin, "_profiles").SelectedId == two && Used() == 1600,
-                "The selected aircraft does not have its new limit: " + Used());
+                string shown = "";
+                Check(OpenSettings(flight, form => { shown = Warning(form); form.DialogResult = DialogResult.Cancel; }) == 1,
+                    "Settings did not open");
+                Check(shown.Contains("Save changes the outputs of the connected aircraft \"" + before.AircraftName + "\" at once.") &&
+                    shown.Contains("payloads") && !shown.Contains("selected camera") && !shown.Contains("arrow keys"),
+                    "Settings does not say what Save does: " + shown);
+                Check(Used() == 1900 && ReferenceEquals(Config(), before), "Cancel changed the aircraft: " + Used());
+                Check(Told().Contains("payloads"), "Cancel does not tell that this window has old values: " + Told());
+
+                OpenSettings(flight, form => form.DialogResult = DialogResult.OK);
+                Check(Used() == 1500, "Save did not use the new limit of the connected aircraft: " + Used());
+                Check(Config().SelectedVideoInputName == "Synthetic" && !Config().GimbalArrowKeysEnabled,
+                    "Save took the camera or the arrow keys of the other window: " + Config().SelectedVideoInputName);
+                Check(Told() == "", "The notice stayed after Save: " + Told());
+
+                string backup = System.IO.File.ReadAllText(path + ".bak");
+                System.IO.File.Delete(path);
+                foreach (string camera in new[] { "Alternate", "Synthetic", "Alternate" })
+                {
+                    typeof(NOMADPlugin).GetMethod("SelectActiveVideoInput", Private).Invoke(flight.Plugin,
+                        new object[] { Config(), camera });
+                    Check(Config().SelectedVideoInputName == camera, "The camera did not change without the file: " + camera);
+                }
+                Check(!System.IO.File.Exists(path) && System.IO.File.ReadAllText(path + ".bak") == backup,
+                    "A camera change made a new file, or destroyed the last good backup");
+                Check(service.Notifications.Any(item => item.Title == "Camera changed. Not saved" &&
+                    item.Message.Contains("The profile file is missing")), "The operator does not know that the file is missing");
+                OpenSettings(flight, form => { shown = Warning(form); form.DialogResult = DialogResult.OK; });
+                Check(shown.Contains("The profile file is missing") && System.IO.File.Exists(path) &&
+                    service.Notifications.Count == 0, "Settings does not say that the file is missing, or did not make it: " + shown);
+
+                OtherWindow(other => other.RemoveSelected());
+                flight.Peer.Connection.Close();  // NOMAD changes the aircraft only without a connection.
+                OpenSettings(flight, form =>
+                {
+                    var list = GetField<System.Windows.Controls.ComboBox>(form, "_cmbAircraft");
+                    var root = ((System.Windows.Forms.Integration.ElementHost)form.Controls[0]).Child;
+                    string Enabled() => string.Join(", ", LogicalTree(root).OfType<System.Windows.Controls.Button>()
+                        .Where(button => button.IsEnabled).Select(button => button.Content as string).OrderBy(name => name));
+                    Check(list.SelectedItem == null && list.IsEnabled && Enabled() == "Cancel",
+                        "Without an aircraft, Settings allows: " + Enabled());
+                    list.SelectedItem = list.Items.Cast<AircraftProfile>().Single(aircraft => aircraft.Id == two);
+                    Check(new[] { "New", "Copy", "Profile actions", "Save" }.All(name => Enabled().Contains(name)),
+                        "After the selection, Settings allows only: " + Enabled());
+                    form.DialogResult = DialogResult.OK;
+                });
+                Check(GetField<NOMADProfiles>(flight.Plugin, "_profiles").SelectedId == two && Used() == 1600,
+                    "The selected aircraft does not have its limit: " + Used());
+            }
+            finally { NotificationService.Shared = previous; }
         }
     }
 

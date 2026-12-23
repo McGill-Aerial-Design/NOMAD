@@ -28,19 +28,22 @@ namespace NOMAD.MissionPlanner
         private CheckBox _chkAutoStartHudVideo, _chkRouterClientEnabled, _chkDebugMode, _chkAudioAlerts, _chkAltitudeCallouts;
         private NumericUpDown _numRouterLocalPort, _numJoyGimbalMaxRate;
         private Label _profileContext;
+        private readonly bool _canSave;
+        private Button _save, _actions;
 
         public NOMADProfiles Profiles { get; private set; }
         public NOMADConfig Config { get => Profiles.Selected.Config; private set => Profiles.Selected.Config = value; }
 
-        public NOMADSettingsForm(NOMADProfiles profiles) : this(profiles, "") { }
+        public NOMADSettingsForm(NOMADProfiles profiles) :
+            this(new SettingsDraft { Profiles = (profiles ?? new NOMADProfiles(null)).Clone() }) { }
 
-        internal NOMADSettingsForm(NOMADProfiles profiles, string notice)
+        internal NOMADSettingsForm(SettingsDraft draft)
         {
-            Profiles = (profiles ?? new NOMADProfiles(null)).Clone();
-            string refused = Profiles.Refused;
-            InitializeComponents(notice);
+            Profiles = draft.Profiles;
+            _canSave = draft.CanSave;
+            InitializeComponents(draft.Notice);
             LoadSettings();
-            if (refused == NOMADProfiles.SelectFirst) { _cmbAircraft.SelectedItem = null; Profiles.Refused = refused; }
+            if (!draft.HasAircraft) { _cmbAircraft.SelectedItem = null; }
         }
 
         private void InitializeComponents(string notice)
@@ -59,7 +62,7 @@ namespace NOMAD.MissionPlanner
             warning.Foreground = WpfTheme.Warning; warning.Visibility = notice == "" ? Visibility.Collapsed : Visibility.Visible;
             DockPanel.SetDock(warning, System.Windows.Controls.Dock.Top); root.Children.Add(warning);
             var footer = new DockPanel(); DockPanel.SetDock(footer, System.Windows.Controls.Dock.Bottom);
-            var actions = WpfUi.Action("Profile actions ▾", () => { });
+            var actions = _actions = WpfUi.Action("Profile actions ▾", () => { });
             var menu = new ContextMenu();
             var reset = new MenuItem { Header = "Reset profile…" }; reset.Click += BtnReset_Click; menu.Items.Add(reset);
             menu.Items.Add(new Separator());
@@ -70,7 +73,7 @@ namespace NOMAD.MissionPlanner
             actions.ContextMenu = menu; actions.Click += (sender, args) => { menu.PlacementTarget = actions; menu.IsOpen = true; };
             DockPanel.SetDock(actions, System.Windows.Controls.Dock.Left); footer.Children.Add(actions);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            var save = WpfUi.Action("Save", () =>
+            var save = _save = WpfUi.Action("Save", () =>
             {
                 if (Review("Save of the settings", "Configuration requires review", SaveSettings)) { DialogResult = DialogResult.OK; }
             });

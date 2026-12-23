@@ -34,7 +34,8 @@ namespace NOMAD.MissionPlanner
                 {
                     form.BeforeSave = config => { RefuseWhileArmed(); RefuseOtherValues(config); };
                     var result = form.ShowDialog(this);
-                    StoreSentVersions(form.SavedToTeam);
+                    // Its failure must not lose the loaded aircraft.
+                    Review("Team versions", "Team aircraft", () => StoreSentVersions(form.SavedToTeam));
                     if (result != DialogResult.OK) { return; }
                     LoadTeamAircraft(form.Loaded, form.LoadedVersion);
                     MessageBox.Show(this, string.Join("\n", new[] { "\"" + form.Loaded.AircraftName + "\" is loaded. Review it, then click Save to use it." }
@@ -46,11 +47,10 @@ namespace NOMAD.MissionPlanner
         // A second window can have old values, and a draft can still change. The team gets only what the profile file has.
         internal static void RefuseOtherValues(NOMADConfig config)
         {
-            var saved = NOMADProfiles.Load().Aircraft.FirstOrDefault(item => item.Name == config.AircraftName)?.Config;
-            if (NOMADProfiles.Settings(saved) != NOMADProfiles.Settings(config))
+            if (!NOMADProfiles.FileHas(config))
             {
                 throw new InvalidOperationException("The profile file has other values for \"" + config.AircraftName +
-                    "\". Click Save in Settings first. If that save is refused, restart this Mission Planner.");
+                    "\". Click Save in Settings first.");
             }
         }
 
@@ -58,10 +58,8 @@ namespace NOMAD.MissionPlanner
         internal void StoreSentVersions(IReadOnlyCollection<NOMADConfig> sent)
         {
             if (sent.Count == 0) { return; }
-            var disk = NOMADProfiles.Load();
             var stored = TeamSettings.Load();
-            foreach (var config in sent.Where(config => disk.Aircraft.Any(item => item.Name == config.AircraftName &&
-                NOMADProfiles.Settings(item.Config) == NOMADProfiles.Settings(config))))
+            foreach (var config in sent.Where(NOMADProfiles.FileHas))
             { stored.SetSynced(config.AircraftName, _team.SyncedVersion(config.AircraftName)); }
             stored.Save();
         }

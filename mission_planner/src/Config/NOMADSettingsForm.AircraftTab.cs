@@ -48,7 +48,6 @@ namespace NOMAD.MissionPlanner
             _cmbAircraft.Items.Clear();
             foreach (var profile in Profiles.Aircraft) _cmbAircraft.Items.Add(profile);
             _cmbAircraft.SelectedItem = Profiles.Selected;
-            _btnRemoveAircraft.IsEnabled = Profiles.Aircraft.Count > 1;
             _txtAircraftName.Text = Config.AircraftName;
             _txtFlightController.Text = Config.FlightControllerModel;
             _txtReceiver.Text = Config.ReceiverType;
@@ -71,9 +70,12 @@ namespace NOMAD.MissionPlanner
 
         private void AircraftSelectionChanged(object sender, EventArgs args)
         {
-            if (_loadingAircraft || !(_cmbAircraft.SelectedItem is AircraftProfile next)) { return; }
-            if (Profiles.Refused == NOMADProfiles.SelectFirst) { Profiles.Refused = null; }
-            if (next.Id == Profiles.SelectedId) { return; }
+            ShowSelection();
+            if (_loadingAircraft || !(_cmbAircraft.SelectedItem is AircraftProfile next) ||
+                next.Id == Profiles.SelectedId)
+            {
+                return;
+            }
             Review("Aircraft selection", "Aircraft profile requires review", () =>
             {
                 SaveSettings();
@@ -85,6 +87,19 @@ namespace NOMAD.MissionPlanner
                 _cmbAircraft.SelectedItem = Profiles.Selected;
                 _loadingAircraft = false;
             });
+        }
+
+        // Without an aircraft in the list, only the list and Cancel work.
+        private void ShowSelection()
+        {
+            bool selected = _cmbAircraft.SelectedItem != null;
+            var line = (System.Windows.Controls.Panel)_cmbAircraft.Parent;
+            var tab = (System.Windows.Controls.Panel)line.Parent;
+            foreach (System.Windows.UIElement item in line.Children.Cast<object>().Concat(tab.Children.Cast<object>())
+                .Concat(_tabControl.Items.Cast<object>().Skip(1)).Except(new object[] { _cmbAircraft, line }))
+            { item.IsEnabled = selected; }
+            _actions.IsEnabled = selected; _save.IsEnabled = selected && _canSave;
+            _btnRemoveAircraft.IsEnabled = selected && Profiles.Aircraft.Count > 1;
         }
 
         private void AddAircraft(bool copy)

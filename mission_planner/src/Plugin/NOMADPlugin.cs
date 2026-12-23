@@ -96,7 +96,7 @@ namespace NOMAD.MissionPlanner
                 // Toast overlay: warnings pop bottom-right
                 // on every MP page, not just inside the NOMAD screen.
                 NotificationToast.Attach(_notificationService, Host?.MainForm);
-                _profiles.TellBackup();
+                _profiles.CheckFile();
                 // Apply saved audio preferences (master mute, altitude callouts)
                 // before anything speaks.
                 AudioAlerts.ApplyConfig(_config);
@@ -206,13 +206,14 @@ namespace NOMAD.MissionPlanner
         /// </summary>
         public override bool Loop()
         {
-            bool connected = MainV2.comPort?.BaseStream?.IsOpen == true;
-            if (connected && !_connected) { _profiles?.RepeatOldValues(); }
-            _connected = connected;
             OutputController.RefreshConnection();
             _termination?.UpdateBinding();
             var flights = CurrentFlights();
             flights?.Update(FlightSample.Read(MainV2.Comports.ToArray(), MainV2.comPort, flights.Recorded), _config);
+            // Last, because it can wait for the file.
+            bool connected = MainV2.comPort?.BaseStream?.IsOpen == true;
+            if (connected && !_connected) { _profiles?.CheckFile(); }
+            _connected = connected;
             return true;
         }
 
@@ -349,8 +350,7 @@ namespace NOMAD.MissionPlanner
                 await (PayloadController.Current?.WaitForPendingAsync() ?? System.Threading.Tasks.Task.CompletedTask);
                 // A command can start during the wait.
                 if (!IsActiveSession(session) || FlightCommandBlocksSettings()) { return; }
-                var draft = _profiles.Draft(MainV2.comPort?.BaseStream?.IsOpen == true, out string notice);
-                using (var form = new NOMADSettingsForm(draft, notice))
+                using (var form = new NOMADSettingsForm(_profiles.Draft(MainV2.comPort?.BaseStream?.IsOpen == true)))
                 {
                     bool connectionChanged = false;
                     form.FormClosing += (sender, args) =>
@@ -370,7 +370,9 @@ namespace NOMAD.MissionPlanner
                                 MessageBoxButtons.OK, MessageBoxIcon.Error);
                         }
                     };
-                    if (form.ShowDialog() != DialogResult.OK || !IsActiveSession(session)) { return; }
+                    bool saved = form.ShowDialog() == DialogResult.OK;
+                    if (!IsActiveSession(session)) { return; }
+                    if (!saved) { _profiles.CheckFile(); return; }
                     FlightCommand.EndCurrent("Settings saved");
                     // Without these versions, the team window asks to compare again. The profiles are already safe.
                     try { form.SaveTeamVersions(); }
