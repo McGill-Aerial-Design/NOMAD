@@ -96,7 +96,7 @@ namespace NOMAD.MissionPlanner
         /// At runtime, <see cref="GimbalController.MaxRateDegSec"/> is the
         /// authoritative value shared by the floating gimbal window, the
         /// settings dialog, and the physical joystick service. The gimbal window
-        /// also writes this field, and the next save of the profile stores it.
+        /// also writes this field and saves the profile 0.5 s after the last change.
         /// </summary>
         public float JoystickGimbalMaxRateDegSec { get; set; } = 60f;
         public string JoystickGimbalHorizontalAxis { get; set; } = "Yaw";

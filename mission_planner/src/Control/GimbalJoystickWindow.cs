@@ -177,6 +177,15 @@ namespace NOMAD.MissionPlanner
             if (s_rateUnsaved && GimbalArrowKeyFilter.TrySave("Gimbal rate changed.")) { s_rateUnsaved = false; }
         }
 
+        // The end of the plugin: there is no later try.
+        internal static void SaveLastRate()
+        {
+            SaveRate();
+            if (s_rateUnsaved) { Log.Warn("Max Rate of the gimbal is not saved: a different save of the profiles did not end."); }
+            s_rateUnsaved = false;
+            s_rateSave?.Stop();
+        }
+
         private void OnExternalMaxRateChanged(float rate)
         {
             if (IsDisposed) return;

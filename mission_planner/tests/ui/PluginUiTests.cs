@@ -759,6 +759,9 @@ internal static partial class PluginUiTests
             float Saved() => NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.JoystickGimbalMaxRateDegSec;
             var rate = (System.Windows.Controls.Slider)typeof(GimbalJoystickWindow).GetField("_trkRate", Hidden).GetValue(window);
             float first = Saved();
+            GimbalController.MaxRateDegSec = 33.3f;
+            Check(rate.Value == 33 && !PumpUntil(() => Saved() != first, 1200) && GimbalController.MaxRateDegSec == 33.3f,
+                "The slider changed or saved a rate that came from the profile: " + GimbalController.MaxRateDegSec + ", " + Saved());
             GimbalController.MaxRateDegSec = first;
             saving = true;
             rate.Value = 31; rate.Value = 32;
@@ -768,6 +771,15 @@ internal static partial class PluginUiTests
             saving = false;
             Check(PumpUntil(() => Saved() == 32, 5000), "The file has the gimbal rate " + Saved() + " deg/s, not 32.");
             Check(!service.Notifications.Any(item => item.Title.StartsWith("Gimbal rate")), "The save of the rate gave a notification.");
+
+            void Stop() => typeof(NOMADPlugin).GetMethod("StopCustomControls", Hidden).Invoke(new NOMADPlugin(), null);
+            rate.Value = 34;
+            Stop();
+            Check(Saved() == 34, "The end of the plugin lost the gimbal rate: " + Saved());
+            saving = true; rate.Value = 35;
+            Stop();
+            saving = false;
+            Check(!PumpUntil(() => Saved() != 34, 1200), "A stopped plugin saved the gimbal rate " + Saved());
         }
         finally { window.Close(); OutputController.Shutdown(); NotificationService.Shared = previous; }
     }
