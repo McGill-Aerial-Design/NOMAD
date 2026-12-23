@@ -113,6 +113,10 @@ internal static partial class PluginUiTests
         Case("armed after the last voltage", ArmedAfterLastVoltage);
         Case("failure at the selection", FailureAtSelection);
         Case("second critical battery", SecondCriticalBattery);
+        Case("failed port", FailedPort);
+        Case("changing critical set", ChangingCriticalSet);
+        Case("worst of two radios", WorstOfTwoRadios);
+        Case("data after a return", DataAfterReturn);
         Case("guard, critical outages", CriticalOutages);
         Case("guard, two aircraft on one link", TwoAircraftOnOneLink);
         Case("simulation not selected", SimulationNotSelected);
