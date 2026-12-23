@@ -200,13 +200,14 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // The link at the last connect that has its check of the profile file. Null without an open link.
+        // The open link, and the check of the profile file for it. Null without an open link.
         private object _checkedLink;
+        private Task<bool> _fileCheck;
 
-        private bool CheckProfileFile()
+        private Task<bool> CheckProfileFile()
         {
             var profiles = _profiles;
-            return profiles?.CheckFile(() => ReferenceEquals(profiles, _profiles)) == true;
+            return profiles?.CheckFile(() => ReferenceEquals(profiles, _profiles)) ?? Task.FromResult(false);
         }
 
         /// <summary>
@@ -218,10 +219,11 @@ namespace NOMAD.MissionPlanner
             _termination?.UpdateBinding();
             var flights = CurrentFlights();
             flights?.Update(FlightSample.Read(MainV2.Comports.ToArray(), MainV2.comPort, flights.Recorded), _config);
-            // Last, because it can wait for the file.
             var link = MainV2.comPort?.BaseStream;
             if (link?.IsOpen != true) { _checkedLink = null; }
-            else if (!ReferenceEquals(link, _checkedLink) && CheckProfileFile()) { _checkedLink = link; }
+            // Again after a check that could not read the file.
+            else if (!ReferenceEquals(link, _checkedLink) || _fileCheck.IsCompleted && !_fileCheck.Result)
+            { _checkedLink = link; _fileCheck = CheckProfileFile(); }
             return true;
         }
 

@@ -276,11 +276,17 @@ namespace NOMAD.MissionPlanner
 
         // At the start, at a connect and after Cancel in Settings. False when NOMAD could not read the file. "current" says that
         // the plugin uses these profiles also after the read.
-        internal bool CheckFile(Func<bool> current) => Guard.Try(ProfileFile, () =>
+        internal async Task<bool> CheckFile(Func<bool> current)
         {
-            var file = ReadPresent(_path);
-            if (current()) { Tell(file, true); }
-        }, (work, error) => Show("Aircraft settings not checked", error.GetBaseException().Message, false));
+            bool read = false;
+            await Files.Run(() => read = Guard.Try(ProfileFile, () =>
+            {
+                var file = ReadPresent(_path);
+                if (current()) { Tell(file, true); }
+            }, (work, error) =>
+            { if (current()) { Show("Aircraft settings not checked", error.GetBaseException().Message, false); } })).ConfigureAwait(false);
+            return read;
+        }
 
         private void Tell(NOMADProfiles file, bool again)
         {
