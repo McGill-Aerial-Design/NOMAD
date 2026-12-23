@@ -2,6 +2,7 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using MissionPlanner;
 
@@ -41,6 +42,10 @@ namespace NOMAD.MissionPlanner
         private MAVLink.mavlink_mission_item_int_t _guidedAtStart;
         // Who sent a guided target to this aircraft since the start; null when nobody did.
         private volatile string _taker;
+        // After the end, Mission Planner sent a target to the same system number on another link.
+        private volatile bool _otherLink;
+        // A velocity of this command was written, or its write began.
+        private volatile bool _flew;
         private readonly ManualResetEventSlim _taken = new ManualResetEventSlim();
         // The text of the alert that the operator sees or saw; null without one. Lock _alertGate.
         private readonly object _alertGate = new object();
@@ -76,7 +81,11 @@ namespace NOMAD.MissionPlanner
         internal string Start()
         {
             // Without this, a new target ends the command too, but NOMAD does not know if the aircraft got it.
-            Guard.Try("Watch of the guided targets", () => LinkPackets.Watch(Target.Connection), Guard.LogOnly);
+            Guard.Try("Watch of the guided targets", () =>
+            {
+                LinkPackets.Watch(Target.Connection);
+                foreach (var link in MainV2.Comports.ToArray()) { LinkPackets.Watch(link); }
+            }, Guard.LogOnly);
             _guidedAtStart = GuidedTarget;
             lock (Gate)
             {
@@ -99,8 +108,12 @@ namespace NOMAD.MissionPlanner
         // lock of NOMAD. The link can close before the write, and Mission Planner reports the packet as sent then.
         private void OnPacketSent(MAVLinkInterface link, MAVLink.MAVLinkMessage packet)
         {
-            if (link == Target.Connection && TakesAircraft(packet) && LinkOpen)
-            { Take("Mission Planner has the aircraft (its own guided target)."); }
+            if (!TakesAircraft(packet)) { return; }
+            if (link == Target.Connection)
+            { if (LinkOpen) { Take("Mission Planner has the aircraft (its own guided target)."); } }
+            // The hold can wait on a link that hangs while the operator uses another link of the aircraft. Before the end, a
+            // different aircraft with the same number must not stop this command.
+            else if (_ended) { _otherLink = true; _taken.Set(); }
         }
 
         // A command of another station, for example QGroundControl or a companion computer. What the autopilot sends itself
@@ -113,7 +126,8 @@ namespace NOMAD.MissionPlanner
         }
 
         // The messages that send an ArduCopter to a position. NOMAD sends none of them. ArduPilot also obeys a message to
-        // system 0 (all systems) and does not compare the component.
+        // system 0 (all systems), and one for a component that it does not know. It forwards a message for a component that
+        // it knows on another channel; NOMAD counts that one too.
         private bool TakesAircraft(MAVLink.MAVLinkMessage packet)
         {
             bool ForAircraft(byte system) => system == Target.System || system == 0;
@@ -145,14 +159,14 @@ namespace NOMAD.MissionPlanner
 
         // Someone else commands the aircraft: NOMAD must end, and it must send no velocity and no hold after that. Mission
         // Planner changes its record before the write, so this is true also while its target waits for the link.
-        // Without a position (x and y are 0), "Fly To Here Alt" changed only the altitude for the next target.
+        // Mission Planner sends no target with a 0 in it: then "Fly To Here Alt" changed only its record.
         internal bool NewGuidedTarget
         {
             get
             {
                 if (_taker != null) { return true; }
                 var target = GuidedTarget;
-                return (target.x != 0 || target.y != 0) && !target.Equals(_guidedAtStart);
+                return target.x != 0 && target.y != 0 && target.z != 0 && !target.Equals(_guidedAtStart);
             }
         }
 
@@ -165,6 +179,7 @@ namespace NOMAD.MissionPlanner
             WaitForLink();
             if (_ended || !Target.IsCurrent) { return false; }
             if (NewGuidedTarget) { End(_stopped + "a new guided target"); return false; }
+            _flew = true;
             Target.Connection.sendPacket(setpoint, Target.System, Target.Component);
             return true;
         }
@@ -183,7 +198,7 @@ namespace NOMAD.MissionPlanner
                 {
                     _output.Hold(WriteHold, _holdWritten);
                     // The hold can wait for the link without a time limit, and the aircraft flies on meanwhile.
-                    ShowEnd(heartbeatAge > TargetFollowController.HeartbeatSeconds ? 0 : HoldSeconds);
+                    ShowEnd(heartbeatAge > TargetFollowController.HeartbeatSeconds ? 0 : _holdSeconds);
                     return true;
                 }
             }
@@ -212,14 +227,12 @@ namespace NOMAD.MissionPlanner
             bool written = false;
             try
             {
-                WaitForLink();
-                // Mission Planner sets its target before the write. The write can still wait beside this one. If NOMAD does
-                // not see it, the hold goes out: a target that comes after the hold still wins.
-                bool target = NewGuidedTarget;
-                if (target) { _taken.Wait(TargetWaitMilliseconds); }
+                WaitForTargets();
                 outcome = HoldRefusal(out double heartbeatAge);
                 if (outcome == null)
                 {
+                    // Not seen, so the hold goes out: a target that comes after the hold still wins.
+                    bool target = NewGuidedTarget;
                     Target.Connection.sendPacket(TargetFollowController.Setpoint(Target, 0, 0, null), Target.System,
                         Target.Component);
                     // Mission Planner hides the error of a closed or failed TCP stream; the stream then reads closed.
@@ -239,7 +252,28 @@ namespace NOMAD.MissionPlanner
         // Sender thread. A write of Mission Planner can hold the link for a long time. What is true after that wait
         // decides, so it is before the check. The check and the write are still two steps: a different sender can write
         // between them. NOMAD does not keep the lock, because Mission Planner raises its packet event without it.
-        private void WaitForLink() { lock (Target.Connection.writelock) { } }
+        // Returns whether somebody held the link.
+        private bool WaitForLink()
+        {
+            bool free = Monitor.TryEnter(Target.Connection.writelock);
+            if (!free) { Monitor.Enter(Target.Connection.writelock); }
+            Monitor.Exit(Target.Connection.writelock);
+            return !free;
+        }
+
+        // Sender thread, before the hold. Mission Planner reports its target only after it freed the link. So there is a short
+        // wait for that report when somebody held the link, and when Mission Planner has a target that is not written yet. The
+        // write can begin during that wait and hold the link: that time does not count, and the short wait comes again. A busy
+        // link must not delay the hold for ever, so there is a last round.
+        private void WaitForTargets()
+        {
+            for (int round = 0; round < 3; round++)
+            {
+                bool held = WaitForLink();
+                if (!held && (round > 0 || !NewGuidedTarget)) { return; }
+                if (_taken.Wait(_targetWaitMilliseconds)) { return; }
+            }
+        }
 
         // The hold goes to the captured aircraft on its own link, so it does not need the current selection or profile.
         // The newest heartbeat decides, also when it is old: Mission Planner reads no heartbeat while a write is
@@ -251,6 +285,7 @@ namespace NOMAD.MissionPlanner
             // Who has the aircraft comes first: then the link does not matter.
             return _taker != null ? NotOurs + _taker :
                 refusal != null && !silent ? NotOurs + refusal :
+                _otherLink ? OtherLink :
                 !LinkOpen ? NothingSent("the link is closed or read-only") :
                 silent ? NothingSent(refusal.TrimEnd('.')) : null;
         }
@@ -285,9 +320,12 @@ namespace NOMAD.MissionPlanner
             ShowEnd(0);
         }
 
-        // The hold normally takes some milliseconds.
-        private const double HoldSeconds = 1;
-        private const int TargetWaitMilliseconds = 500;
+        // Fields, so that a test does not depend on the speed of the computer. The hold normally takes some milliseconds.
+        private static double _holdSeconds = 1;
+        // From a free link to the report of the write. The exit of the plugin (FlightHoldMilliseconds) must have time for it.
+        private static int _targetWaitMilliseconds = 200;
+        private const string OtherLink = "; no hold sent: Mission Planner sent a guided target to the same system number on " +
+            "another link. Take over by radio if the aircraft flies on.";
         private const string TargetNotSeen = " NOMAD did not see the new target of Mission Planner go out. Send it again " +
             "if the aircraft does not fly to it.";
 
@@ -302,18 +340,21 @@ namespace NOMAD.MissionPlanner
 
         // The aircraft possibly still flies: a red toast, a row in the Dashboard and speech, with the newest status. When
         // the pilot or Mission Planner has the aircraft, or the hold is on a link that works, there is no alert, and an
-        // earlier one becomes information: its toast closes. The timer runs also after the end: nothing shows twice.
+        // earlier one becomes information: its toast closes. Before its first velocity, a command moved no aircraft. The
+        // timer runs also after the end: nothing shows twice. Each aircraft has its own row.
         private void ShowEnd()
         {
             lock (_alertGate)
             {
                 string outcome = _outcome;
-                bool settled = outcome.Length == 0 || outcome == HoldWritten + "." ||
+                bool settled = !_flew || outcome.Length == 0 || outcome == HoldWritten + "." ||
                     outcome.StartsWith(NotOurs, StringComparison.Ordinal);
                 string text = _reason + outcome;
                 if (_alert == text || (settled && _alert == null)) { return; }
                 _alert = text;
-                NotificationService.Shared?.ShowFailure("Flight command end", settled ? "NOMAD command ended" :
+                string row = "Flight command end " + Target.System + "." + Target.Component + " " +
+                    RuntimeHelpers.GetHashCode(Target.Connection);
+                NotificationService.Shared?.ShowFailure(row, settled ? "NOMAD command ended" :
                     "Take over by radio if it flies on", text, settled ? NotificationSeverity.Info :
                     NotificationSeverity.Critical, NotificationCategory.Link);
                 if (settled) { return; }

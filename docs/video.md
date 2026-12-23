@@ -867,14 +867,18 @@ The operator stop, a lost target, a video end, a fault, **Save** in Settings and
 - **Fly To Here of Mission Planner, or a guided target of another station that Mission Planner hears:** it takes the
   aircraft from NOMAD. NOMAD ends its command and sends no velocity and no hold after it. This includes **Go to
   location** of QGroundControl. NOMAD does not know if ArduPilot refused the target.
-  If NOMAD does not see the target of Mission Planner go out in 0.5 s, it sends the hold. A later target still wins.
+  If NOMAD does not see the target of Mission Planner go out in 0.2 s, it sends the hold. A later target still wins.
+- **Fly To Here on another link of the same aircraft:** if the hold still waits, for example on a link that hangs, it does
+  not go out. NOMAD shows a red alert, because the target can be for a different aircraft with the same system number.
+  Before the end of the command, such a target changes nothing.
 - **Disconnect or lost link:** a hold is not possible. The aircraft stops after `GUID_TIMEOUT`.
 
 A red alert "Take over by radio if it flies on" shows when the aircraft can fly on: the heartbeat is old, the hold waits
 for more than 1 s, no hold went out, or NOMAD did not see a new target of Mission Planner go out.
 It is a toast, a row in the Dashboard and, with audio alerts on, speech.
-There is no alert when the pilot, Mission Planner or another station has the aircraft. If the hold goes out after the
-alert, or one of them takes the aircraft, the toast closes and the row shows the final status.
+There is no alert when the pilot, Mission Planner or another station has the aircraft, or before the first velocity.
+If the hold goes out after the alert, or one of them takes the aircraft, the toast closes and the row shows the final
+status.
 When Mission Planner exits, you normally do not see or hear this alert, because NOMAD closes at the same time.
 The NOMAD log has the status.
 
@@ -884,8 +888,10 @@ Limits of the hold:
   or `NAV_SCRIPT_TIME`), and in FOLLOW, GUIDED_NOGPS and AVOID_ADSB. With an old heartbeat, NOMAD does not know that the
   pilot selected one of these modes. The hold can then disturb that flight. In LOITER, ALT_HOLD, RTL, LAND and the other
   modes, ArduCopter ignores the hold.
-- NOMAD does not see each command of another ground station, and it ignores velocity commands of another station. The hold
-  then stops that flight.
+- NOMAD does not see each command of another ground station, and it ignores `SET_POSITION_TARGET_LOCAL_NED` of another
+  station. The hold then stops that flight. Each `SET_POSITION_TARGET_GLOBAL_INT` counts, also with only a velocity.
+- A station that repeats its guided target, for example each second, ends each NOMAD command at its next target.
+- NOMAD watches the links that were open at the start of the command.
 - On UDP, Mission Planner hides send errors. NOMAD then says that Mission Planner has the aircraft, also when its target
   was lost.
 - The check and the write are two steps. If Mission Planner sends a target between them, a NOMAD setpoint can follow it.
@@ -900,6 +906,7 @@ The status shows the result:
 | "zero-velocity setpoint written to the link; the last heartbeat is N s old" | As above, but NOMAD does not know the present mode. Take over by radio if the aircraft does not stop |
 | "no command sent" and the reason | The aircraft was disarmed, in a different mode or not an ArduCopter, or Mission Planner (**Fly To Here**) or another station has it |
 | "no hold sent", the cause and the `GUID_TIMEOUT` value | The link was closed, or the write or its preparation failed |
+| "no hold sent: Mission Planner sent a guided target to the same system number on another link" | See above. Take over by radio if the aircraft flies on |
 | "NOMAD did not see the new target of Mission Planner go out" | Mission Planner possibly could not send its target. NOMAD sent the hold. Send the target again if the aircraft does not fly to it |
 
 Distance that the aircraft flew after NOMAD stopped sending setpoints, straight and level (SITL, measured):

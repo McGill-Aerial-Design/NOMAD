@@ -169,6 +169,12 @@ internal static partial class VideoLifetimeTests
             Run("command end: an old heartbeat keeps the hold", OldHeartbeatKeepsTheHold);
             Run("command end: a lost heartbeat ends with a hold and an alert", LostHeartbeatEndsWithAHold);
             Run("command end: a guided target of Mission Planner gets no hold", MissionPlannerTargetGetsNoHold);
+            Run("command end: a target that stalls after the stop gets no hold", () => AStalledTargetGetsNoHold(false));
+            Run("command end: a target to the same point that stalls gets no hold", () => AStalledTargetGetsNoHold(true));
+            Run("command end: a target on another link cancels the hold that waits", ATargetOnAnotherLinkCancelsTheHold);
+            Run("command end: the exit has time for the hold", TheExitHasTimeForTheHold);
+            Run("command end: each aircraft has its own alert", EachAircraftHasItsOwnAlert);
+            Run("command end: no alert before the first velocity", NoAlertBeforeTheFirstVelocity);
             Run("command end: a guided target of another station gets no hold", AnotherStationGetsTheAircraft);
             Run("command end: a command on another link ends nothing", ACommandOnAnotherLinkEndsNothing);
             Run("command end: a reposition command of this computer gets no hold", MissionPlannerRepositionGetsNoHold);
