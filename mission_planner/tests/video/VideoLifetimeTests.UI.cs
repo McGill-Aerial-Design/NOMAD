@@ -144,7 +144,8 @@ internal static partial class VideoLifetimeTests
                 form.ClientSize = new Size(width, 700);
                 foreach (bool warning in new[] { false, true })
                 {
-                    playback.Text = warning ? "Snapshot could not be saved: There is not enough space on the disk" : "Ready - Click Play";
+                    playback.Text = warning ? "Error: Media worker stopped (a depth, detection or tracking " +
+                        "call took longer than its time budget). Start the video again." : "Ready - Click Play";
                     tracking.Text = warning ? MediaWire.VisualCppRequired : trackingGuidance;
                     playback.FontSize = tracking.FontSize = warning ? 24 : normalFont;
                     Application.DoEvents(); player.UpdateLayout();

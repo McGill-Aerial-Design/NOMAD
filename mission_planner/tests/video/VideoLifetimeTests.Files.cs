@@ -39,8 +39,12 @@ internal static partial class VideoLifetimeTests
                     player.TrackingStatus == "Observation could not be saved: " + Windows(183) &&
                     Shows("Observation failed", Windows(183)),
                     "The operator does not get the cause of a failed observation: " + player.TrackingStatus);
+                long before = System.Diagnostics.Stopwatch.GetTimestamp();
                 Check(player.TakeSnapshot(blocked) == null, "A snapshot in a blocked folder claimed success");
-                // The next pictures must not replace the text at once.
+                // The next pictures must not replace the text for 3 s. A slow computer needs longer for the next one.
+                Check(GetField<long>(player, "_savedStatusUntil") >= before + 3 * System.Diagnostics.Stopwatch.Frequency,
+                    "The next picture replaces the text of a failed snapshot");
+                SetField(player, "_savedStatusUntil", long.MaxValue);
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 string status = GetField<Label>(player, "_lblStatus").Text;
                 Check(status == "Snapshot could not be saved" && Shows("Snapshot failed", Windows(3)),
