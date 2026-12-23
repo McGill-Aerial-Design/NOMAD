@@ -155,6 +155,8 @@ internal static partial class VideoLifetimeTests
             int Asked(int microseconds) => peer.IntervalRequests.Count(request => request == (Position, microseconds));
             PreflightItem Row() => TargetFollowController.Preflight(target)
                 .Single(item => item.Name == "Position reports");
+            // The reports are 300 ms old, so the autopilot must run for longer than that. Its boot time has no sign.
+            peer.Until(() => peer.BootMs > 1000, "an autopilot that runs for 1 s");
             peer.ReadyToFly();
             var clock = Stopwatch.StartNew();
             long next = 0;
