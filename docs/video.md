@@ -335,8 +335,8 @@ The check does not start during a NOMAD flight command. It stops when one of the
 - A NOMAD flight command starts, or you leave the Video page.
 
 A notification gives the reason. The check then sends nothing more, so the gimbal does not go back to its start
-angle. If the video stops, the gimbal goes back. If the link is busy, NOMAD tries again for 2 s. A notification tells
-you if NOMAD could not send the gimbal back. A check that stops does not change the saved delay.
+angle. If the video stops, the gimbal goes back. If the link is busy at a test movement, the check stops. If it is busy
+at the return, NOMAD tries again for 2 s. A notification tells you if NOMAD could not send the gimbal back. A check that stops does not change the saved delay.
 
 The ground hint requires bracketing telemetry history. Stale/missing data, changed
 HOME/binding, shallow rays and unsupported ranges disable the hint. Visual tracking

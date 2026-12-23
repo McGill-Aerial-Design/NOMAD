@@ -21,6 +21,8 @@ internal static partial class VideoLifetimeTests
         internal readonly EmbeddedVideoPlayer Player;
         internal readonly int DelayMs;
         internal volatile bool Filming = true;
+        // While it runs, the picture changes slowly: about 100 of 255 brightness levels in 1 s, a little in each frame.
+        internal volatile Stopwatch Drift;
         private readonly List<FakeVideoPipeline> _pipelines = new List<FakeVideoPipeline>();
         private readonly VideoInputProfile _input;
         private readonly List<EmbeddedVideoPlayer> _others = new List<EmbeddedVideoPlayer>();
@@ -209,8 +211,10 @@ internal static partial class VideoLifetimeTests
                 lock (_pipelines) { pipelines = _pipelines.ToArray(); }
                 foreach (var pipeline in pipelines)
                 {
+                    long? drift = Drift?.ElapsedMilliseconds / 10 % 200;
+                    int level = drift.HasValue ? 50 + (int)Math.Min(drift.Value, 200 - drift.Value) : 0;
                     if (Filming && pipeline.Frames.Count == 0)
-                    { pipeline.Frames.Add(SolidVideoImage(Math.Round(pitch / 10) % 2 == 0 ? Color.DimGray : Color.White)); }
+                    { pipeline.Frames.Add(SolidVideoImage(drift.HasValue ? Color.FromArgb(level, level, level) : Math.Round(pitch / 10) % 2 == 0 ? Color.DimGray : Color.White)); }
                 }
                 Thread.Sleep(10);
             }
@@ -355,6 +359,23 @@ internal static partial class VideoLifetimeTests
             scene.Run(() => check.IsCompleted, "the check after a movement");
             Check(check.Result >= 200 && check.Result < seconds.ElapsedMilliseconds / 4,
                 "The picture of an earlier movement counted: the delay is " + check.Result + " ms, not 200 ms. " + scene.Seen);
+        }
+    }
+
+    // A gimbal that still moves slowly changes each picture only a little. The first test movement waits for its end.
+    private static void SlowMovementIsNotStill()
+    {
+        using (var scene = new DelayScene(200))
+        {
+            scene.Drift = Stopwatch.StartNew(); scene.RunFor(300);
+            int before = scene.Commands.Length;
+            var check = scene.Player.MeasureCameraDelayAsync();
+            scene.RunFor(2500);
+            Check(scene.Commands.Length == before && !check.IsCompleted, "A slow movement counted as a still picture: " + scene.Seen);
+            scene.Drift = null;
+            var seconds = Stopwatch.StartNew();
+            scene.Run(() => check.IsCompleted, "the check after a slow movement");
+            Check(check.Result >= 100 && check.Result < seconds.ElapsedMilliseconds / 4, "The delay is " + check.Result + " ms, not 100 ms. " + scene.Seen);
         }
     }
 

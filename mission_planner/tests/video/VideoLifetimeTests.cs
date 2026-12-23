@@ -326,6 +326,7 @@ internal static partial class VideoLifetimeTests
                 () => CameraDelayCheckRemembers("page", "the Video page is hidden"));
             Run("camera delay check: a complete check", CompleteCameraDelayCheck);
             Run("camera delay check: the picture of an earlier movement does not count", EarlierMovementDoesNotCount);
+            Run("camera delay check: a slow movement is not a still picture", SlowMovementIsNotStill);
             Run("camera delay check: a start during tracking is complete", CameraDelayCheckStartsDuringTracking);
             Run("camera delay check: each stop gives a notice", EachStoppedCheckGivesANotice);
             Run("camera delay check: a short busy link delays the return", ShortBusyLinkDelaysTheReturn);

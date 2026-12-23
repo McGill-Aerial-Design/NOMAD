@@ -179,12 +179,12 @@ namespace NOMAD.MissionPlanner
         }
 
         // Waits for consecutive quiet frames that also last this time, then returns the last one as the baseline and a
-        // noise-based threshold.
+        // noise-based threshold. A slow movement changes each frame only a little, so the first quiet frame counts too.
         private async Task<(float[] Baseline, float Threshold)> StillSceneAsync(GimbalController.OperatorCheck check,
             double seconds)
         {
             var quiet = new Queue<float>();
-            float[] previous = null;
+            float[] previous = null, first = null;
             long sequence = -1;
             Stopwatch clock = Stopwatch.StartNew(), still = Stopwatch.StartNew();
             while (clock.Elapsed.TotalSeconds < SettleTimeoutSeconds + seconds)
@@ -196,13 +196,14 @@ namespace NOMAD.MissionPlanner
                 if (previous != null)
                 {
                     float difference = CameraDelayProbe.Difference(previous, sample);
-                    if (difference > StillNoiseLimit) { quiet.Clear(); still.Restart(); }
+                    if (difference > StillNoiseLimit || CameraDelayProbe.Difference(first, sample) > StillNoiseLimit)
+                    { quiet.Clear(); still.Restart(); first = sample; }
                     else { quiet.Enqueue(difference); }
                     if (quiet.Count > StillFrames) { quiet.Dequeue(); }
                     if (quiet.Count == StillFrames && still.Elapsed.TotalSeconds >= seconds)
                     { return (sample, CameraDelayProbe.ChangeThreshold(quiet.ToArray())); }
                 }
-                previous = sample;
+                previous = sample; first = first ?? sample;
             }
             return (null, 0);
         }
