@@ -169,6 +169,10 @@ internal static partial class PluginUiTests
         Case("link sequences", LinkSequences);
         Case("link toasts", LinkToasts);
         Case("link rows", LinkRows);
+        Case("link names", LinkNames);
+        Case("link summary", LinkSummary);
+        Case("battery alert text", BatteryAction);
+        Case("toast texts", ToastTexts);
         Case("stop during a link status", StopDuringStatus);
         Case("deaf radio", DeafRadio);
         Case("reopened link", ReopenedLink);
@@ -1165,8 +1169,8 @@ internal static partial class PluginUiTests
             // The port opens, the router announces, the radio sends its status: the aircraft is still not heard.
             ("radio", "", Quiet), ("radio", "radio", "Link connected: radio"), ("radio", "", Alone));
         Sequence("announcement on a different link", ("radio", "radio", "Link connected: radio"), (None, "", Alone),
-            ("lte", "", Quiet), ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
-        const string RadioLost = "! radio lost the aircraft. Active link: lte";
+            ("lte", "", Quiet), ("lte", "lte", "! Link lost: radio. Active link: lte"));
+        const string RadioLost = "! Link lost: radio. Active link: lte";
         // The radio is back only after it hears the aircraft for the full wait.
         var back = Wait(LinkNotices.StartTicks - 1, "lte", "radio lte").Concat(new[] { ("lte", "radio lte", "Active link: lte") });
         var loss = new[] { ("radio", "radio lte", "Link connected: radio"), ("lte", "lte", RadioLost), ("lte", "lte", Quiet) };
@@ -1178,11 +1182,11 @@ internal static partial class PluginUiTests
         Sequence("backup link that never had the aircraft", ("radio", "radio lte", "Link connected: radio"),
             ("radio", "radio", Quiet), ("radio", "radio lte", Quiet), ("radio", "radio", Quiet));
         Sequence("loss of the backup link and of the active link", ("radio", "radio", "Link connected: radio"),
-            ("lte", "lte", "! radio lost the aircraft. Active link: lte"), ("lte", "", "! Aircraft not heard on lte. No other link has the aircraft."),
+            ("lte", "lte", "! Link lost: radio. Active link: lte"), ("lte", "", "! Aircraft not heard on lte. No other link has the aircraft."),
             ("lte", "lte", "Link connected: lte. radio still does not hear the aircraft."), ("lte", "lte", Quiet));
         Sequence("change a moment after the loss", ("radio", "radio lte", "Link connected: radio"),
             ("radio", "lte", "! Aircraft not heard on radio. lte has the aircraft."),
-            ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
+            ("lte", "lte", "! Link lost: radio. Active link: lte"));
         Sequence("operator keeps a deaf link", ("radio", "radio lte", "Link connected: radio"), ("lte", "radio lte", "Active link: lte"),
             ("lte", "radio", "! Aircraft not heard on lte. radio has the aircraft."),
             ("lte", "", "! Aircraft not heard on lte. No other link has the aircraft."),
@@ -1239,6 +1243,135 @@ internal static partial class PluginUiTests
             "A full list removed the lost link before the older alerts.");
     }
 
+    // Settings gives each link a long ID. The operator knows only the name.
+    private static NOMADPlugin NamedLinks(out LinkConfig[] links, params string[] names)
+    {
+        links = names.Select(name => new LinkConfig { Id = "link_" + Guid.NewGuid().ToString("N"), Name = name,
+            Port = FreePort(), BindAddress = "127.0.0.1" }).ToArray();
+        var plugin = new NOMADPlugin();
+        var config = new NOMADConfig { RouterClientEnabled = true, RouterPreferredLink = links[0].Id, RouterLocalPort = FreePort() };
+        config.RouterLinks.AddRange(links);
+        SetHidden(plugin, "_config", config);
+        CallHidden(plugin, "InitializeConnectionManager");
+        return plugin;
+    }
+
+    private static void LinkSummary(NotificationService service, string log)
+    {
+        var plugin = NamedLinks(out _, "ELRS", "LTE");
+        try
+        {
+            string summary = plugin.ConnectionManager.GetStatusSummary();
+            Check(summary.StartsWith("Active: ELRS | ELRS: ") && summary.Contains(" | LTE: "), "The Dashboard shows: " + summary);
+        }
+        finally { plugin.ConnectionManager?.Dispose(); NOMADMainScreen.SetStaticConfig(null); }
+    }
+
+    private static void LinkNames(NotificationService service, string log)
+    {
+        var plugin = NamedLinks(out var links, "ELRS", "LTE", "New link", "New link", "");
+        LinkConfig radio = links[0], lte = links[1], first = links[2], second = links[3], unnamed = links[4];
+        try
+        {
+            plugin.ConnectionManager.StopMonitoring(); // From here, only this test gives the status.
+            SetHidden(plugin, "_linkNotices", new LinkNotices());
+            void Status(string expected, string active, params string[] heard)
+            {
+                CallHidden(plugin, "OnLinkStatus", active, heard);
+                Check(LinkRow(service) == expected, "Expected '" + expected + "', got '" + LinkRow(service) + "'.");
+            }
+            Status("Info Link connected: ELRS. ", radio.Id, radio.Id, lte.Id);
+            Status("Warning Link lost: ELRS. Active link: LTE", lte.Id, lte.Id);
+            Status("Warning Aircraft not heard on LTE. ELRS has the aircraft.", lte.Id, radio.Id);
+            Status($"Warning Link lost: LTE. Active link: New link (UDP {first.Port})", first.Id, first.Id);
+            Status($"Warning Link lost: New link (UDP {first.Port}). Active link: New link (UDP {second.Port})", second.Id, second.Id);
+            Status($"Warning Link lost: New link (UDP {second.Port}). Active link: UDP {unnamed.Port}", unnamed.Id, unnamed.Id);
+            CallHidden(plugin, "OnLinkFailover", null, new FailoverEventArgs { FromLink = radio.Id, ToLink = LinkType.None, Reason = "test" });
+            Check(ReadLog(log).Contains("Link failover ELRS → none: test"), "The log does not name the links of a failover.");
+        }
+        finally { plugin.ConnectionManager?.Dispose(); NOMADMainScreen.SetStaticConfig(null); }
+    }
+
+    private static Notification BatteryAlert(NotificationService service)
+    {
+        var aircraft = new Aircraft();
+        foreach (var (name, value) in new[] { ("BATT_MONITOR", 4.0), ("BATT_CAPACITY", 22000.0), ("BATT_CRT_MAH", 4400.0) })
+        { aircraft.Link.MAV.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(44.4, usedMah: 21000));
+        return service.Notifications.Single(item => item.Category == NotificationCategory.Battery);
+    }
+
+    private static void BatteryAction(NotificationService service, string log)
+    {
+        string message = BatteryAlert(service).Message;
+        Check(message.StartsWith("LAND NOW"), "The battery alert does not start with the action: " + message);
+    }
+
+    // Each text of a toast must be readable at the real width: no text is cut, and the toast is not lower than its text.
+    private static void ToastTexts(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        var cut = new List<string>();
+        NotificationToast.Attach(service, owner);
+        (int Height, bool Cut) Show(string title, string message)
+        {
+            NotificationToast.ShowToast(new Notification { Severity = NotificationSeverity.Critical, Title = title, Message = message });
+            var toast = (Form)open[open.Count - 1];
+            Application.DoEvents();
+            var page = (System.Windows.FrameworkElement)toast.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child;
+            page.UpdateLayout();
+            bool wrong = WpfTree(page).OfType<System.Windows.Controls.TextBlock>().Where(block => block.Text != "").Any(block =>
+            {
+                var full = new System.Windows.Controls.TextBlock { Text = block.Text, FontFamily = block.FontFamily,
+                    FontSize = block.FontSize, FontWeight = block.FontWeight, TextWrapping = System.Windows.TextWrapping.Wrap };
+                full.Measure(new System.Windows.Size(block.ActualWidth, double.PositiveInfinity));
+                double bottom = block.TransformToAncestor(page).Transform(new System.Windows.Point(0, block.ActualHeight)).Y;
+                return full.DesiredSize.Height > block.ActualHeight + 0.5 || bottom > toast.ClientSize.Height + 0.5;
+            });
+            int height = toast.Height;
+            toast.Close();
+            return (height, wrong);
+        }
+        try
+        {
+            var battery = BatteryAlert(service);
+            int small = Show("GPS Critical", "Only 3 satellites visible - position unreliable").Height;
+            Check(small == 78, "A short alert has a height of " + small + ", not 78.");
+            foreach (var (title, message) in new[]
+            {
+                (battery.Title, battery.Message),
+                ("Link lost: Long range radio on the left wing (192.168.144.100:14750)", "Active link: LTE modem of the second ground computer"),
+                ("Aircraft not heard on Long range radio on the left wing", "LTE modem of the second ground computer, Radio of the safety pilot have the aircraft."),
+                // The longest reasons that a joystick button can get, and a path of the longest usual length.
+                ("Fly follow needs GUID_TIMEOUT from 0.1 s to 30 s: it is the backstop that stops the aircraft when NOMAD or the link stops. " +
+                    "Set 0.5 in the Mission Planner parameter page.", "Fly follow"),
+                ("ArduPilot brakes for NOMAD's obstacle points when you fly manually only when AVOID_ENABLE includes proximity " +
+                    "(bit 1, value 2). Set it in the Mission Planner parameter page.", "Fly follow"),
+                ("NOMAD cannot write its log", "C:\\Users\\" + new string('x', 200) + "\\nomad.log: Access to the path is denied."),
+            })
+            { if (Show(title, message).Cut) { cut.Add(title); } }
+            Check(cut.Count == 0, "Toasts with a cut text: " + string.Join(" | ", cut));
+            int limit = Show(new string('x', 3000), new string('x', 3000)).Height;
+            Check(limit <= 230, "A text without a limit makes a toast of " + limit + " pixels.");
+            // Long warnings never push a critical alert off the screen, also on the smallest screen.
+            var area = Screen.AllScreens.Select(screen => screen.WorkingArea).OrderBy(screen => screen.Height).First();
+            owner.Location = area.Location;
+            string text = new string('x', 3000);
+            NotificationToast.ShowToast(new Notification { Severity = NotificationSeverity.Critical, Title = "First " + text, Message = text });
+            var critical = (Form)open[0];
+            for (int i = 0; i < 4; i++)
+            { NotificationToast.ShowToast(new Notification { Severity = NotificationSeverity.Warning, Title = i + text, Message = text }); }
+            Check(open.Contains(critical) && open.Count >= 2 && open.Cast<Form>().All(toast => area.Contains(toast.Bounds)),
+                "A notification is not on the screen of " + area.Height + " pixels: " +
+                string.Join(", ", open.Cast<Form>().Select(toast => toast.Bounds)));
+        }
+        finally { NotificationToast.Detach(); }
+    }
+
     // A real router with two UDP links. Each link has its own sender, which is also the only peer of the link.
     private sealed class RouterFixture : IDisposable
     {
@@ -1254,7 +1387,7 @@ internal static partial class PluginUiTests
             {
                 var sender = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
                 _senders[id] = sender;
-                Config.RouterLinks.Add(new LinkConfig { Id = id, Port = FreePort(), BindAddress = "127.0.0.1",
+                Config.RouterLinks.Add(new LinkConfig { Id = id, Name = id, Port = FreePort(), BindAddress = "127.0.0.1",
                     RemoteHost = "127.0.0.1", RemotePort = ((System.Net.IPEndPoint)sender.Client.LocalEndPoint).Port });
             }
             SetHidden(Plugin, "_config", Config);
@@ -1329,7 +1462,7 @@ internal static partial class PluginUiTests
             Status(); router.Heartbeat("lte");
             return router.Router.ActiveLink == "lte" && LinkRow(service).Contains("Active link: lte");
         }, 12000);
-        Check(LinkRow(service) == "Warning radio lost the aircraft. Active link: lte",
+        Check(LinkRow(service) == "Warning Link lost: radio. Active link: lte",
             "A radio that lost the aircraft shows: " + LinkRow(service));
         CallHidden(router.Plugin, "ApplyRouterClientSettings", true);
         Check(service.Notifications.Count == 0, "The notice of the old router stayed after a restart.");
@@ -1362,7 +1495,7 @@ internal static partial class PluginUiTests
                 "With only a " + name + " on lte, the row shows: " + LinkRow(service));
             Check(!rows.Any(row => row.Contains("lte has the aircraft")), "A " + name + " counts as the aircraft: " + string.Join(" | ", rows));
             Pump(() => { router.Heartbeat("lte"); return LinkRow(service).Contains("Active link: lte"); }, 3000);
-            Check(LinkRow(service) == "Warning radio lost the aircraft. Active link: lte",
+            Check(LinkRow(service) == "Warning Link lost: radio. Active link: lte",
                 "The aircraft came on lte, but the row shows: " + LinkRow(service));
         }
         Sender("ground station", 255, 190, MAVLink.MAV_TYPE.GCS);
