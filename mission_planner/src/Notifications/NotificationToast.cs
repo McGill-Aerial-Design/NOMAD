@@ -21,8 +21,8 @@ namespace NOMAD.MissionPlanner
     {
         private const int TOAST_WIDTH = 340;
         private const int TOAST_HEIGHT = 78; // The smallest height. A toast grows with its text.
-        // A line has 16 pixels: 6 lines for the title and 7 for the message. The Dashboard has the full text of a longer one.
-        private const int MAX_TITLE_HEIGHT = 96, MAX_MESSAGE_HEIGHT = 112;
+        // A line has 16 pixels: 13 lines together, and 6 of them at most for the title. The Dashboard has the full text of a longer one.
+        private const int MAX_TITLE_HEIGHT = 96, MAX_TEXT_HEIGHT = 208;
         private const int TOAST_MARGIN = 10;
         private const int MAX_VISIBLE = 4;
 
@@ -181,7 +181,7 @@ namespace NOMAD.MissionPlanner
                 content.Children.Add(mark);
                 var words = new System.Windows.Controls.StackPanel();
                 content.Children.Add(words);
-                words.Children.Add(new System.Windows.Controls.TextBlock
+                var title = new System.Windows.Controls.TextBlock
                 {
                     Text = $"{(critical ? "CRITICAL" : "WARNING")} — {n.Title}",
                     FontWeight = System.Windows.FontWeights.Bold,
@@ -189,19 +189,23 @@ namespace NOMAD.MissionPlanner
                     TextWrapping = System.Windows.TextWrapping.Wrap,
                     TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
                     MaxHeight = MAX_TITLE_HEIGHT,
-                });
-                words.Children.Add(new System.Windows.Controls.TextBlock
+                };
+                var message = new System.Windows.Controls.TextBlock
                 {
                     Text = n.Message ?? "", Foreground = WpfTheme.SecondaryText,
                     TextWrapping = System.Windows.TextWrapping.Wrap,
                     TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
-                    MaxHeight = MAX_MESSAGE_HEIGHT,
-                });
+                    MaxHeight = MAX_TEXT_HEIGHT,
+                };
+                words.Children.Add(title); words.Children.Add(message);
                 root.Child = content;
                 root.MouseLeftButtonUp += (s, e) => Close();
                 Controls.Add(WpfUi.Host(root));
                 // The host sets the font, so the measurement comes after it.
-                root.Measure(new System.Windows.Size(TOAST_WIDTH, double.PositiveInfinity));
+                var room = new System.Windows.Size(TOAST_WIDTH, double.PositiveInfinity);
+                root.Measure(room);
+                message.MaxHeight = MAX_TEXT_HEIGHT - title.DesiredSize.Height;
+                root.Measure(room);
                 Size = new Size(TOAST_WIDTH, Math.Max(TOAST_HEIGHT, (int)Math.Ceiling(root.DesiredSize.Height)));
 
                 _dismissTimer = new Timer { Interval = critical ? 12000 : 7000 };

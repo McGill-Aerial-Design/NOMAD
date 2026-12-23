@@ -190,7 +190,7 @@ autopilot heartbeat of each link. A heartbeat of a ground station, a companion c
 aircraft, and the link that the router selects is not proof. Each new loss opens the toast. The row of a link has the rank
 of a flight alert. `LinkNotices` compares the IDs of the links, because two links can have the same name. Its texts use
 `MAVLinkConnectionManager.LinkName`.
-A toast grows with its text, up to 6 lines for the title and 7 lines for the message. Put the most important words first.
+A toast grows with its text, up to 13 lines, with 6 at most for the title. Put the most important words first.
 A path can have the name of the user. The notifications of `Guard` and the log show `%USERPROFILE%` for the user folder,
 and `~` for a home folder of Linux. In a notification, a path in quotation marks keeps only its last name.
 A cancellation that arrives at `Guard` is a failure, because a timeout can arrive as a cancellation. If the owner cancels
