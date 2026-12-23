@@ -379,11 +379,15 @@ namespace NOMAD.MissionPlanner
                         "NOMAD still saves the last change, because the disk is slow. Try again.");
                     return;
                 }
-                // A command can start during each wait.
-                if (draft == null || FlightCommandBlocksSettings()) { return; }
-                PauseCustomInputs();
-                inputStopped = true;
+                if (draft == null) { return; }
                 await (PayloadController.Current?.WaitForPendingAsync() ?? Task.CompletedTask);
+                // A command can start during each wait.
+                if (!IsActiveSession(session) || FlightCommandBlocksSettings()) { return; }
+                inputStopped = true;
+                PauseCustomInputs();
+                // The pause can send Safe. A flight command needs the stop button of the joystick, so it ends this wait.
+                var safe = PayloadController.Current?.WaitForPendingAsync() ?? Task.CompletedTask;
+                while (!safe.IsCompleted && FlightCommand.ActiveName == null) { await Task.WhenAny(safe, Task.Delay(50)); }
                 if (!IsActiveSession(session) || FlightCommandBlocksSettings()) { return; }
                 NotificationService.Shared?.RemoveFailure("Settings");
                 if (MainV2.comPort?.BaseStream?.IsOpen == true) { draft.Notice = draft.Connected + draft.Notice; }

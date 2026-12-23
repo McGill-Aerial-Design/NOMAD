@@ -211,7 +211,7 @@ namespace NOMAD.MissionPlanner
                 if (!delay.HasValue || IsDisposed) { return; }
                 if (await _updateInput(_config, input.Name, value => value.CameraDelayEstimateMs = delay.Value))
                 { Player.ApplyCameraDelay(delay.Value); }
-                else { Player.SetTrackingStatus("Camera delay not used; close Settings, then measure again"); }
+                else { Player.SetTrackingStatus("Delay not used: NOMAD opens or shows Settings. Close it, then measure again."); }
             }
             finally { if (!IsDisposed) { button.IsEnabled = true; } }
         }
@@ -224,7 +224,7 @@ namespace NOMAD.MissionPlanner
             if (input == null || text == null || IsDisposed) { return; }
             if (_updateInput != null && await _updateInput(_config, input.Name, value => value.AirframeMask = text))
             { Player.ApplyAirframe(text); }
-            else { Player.SetTrackingStatus("Airframe mask not used; close Settings, then mark it again"); }
+            else { Player.SetTrackingStatus("Mask not used: NOMAD opens or shows Settings. Close it, then save again."); }
         }
 
         private void RefreshModel(VideoInputProfile input)

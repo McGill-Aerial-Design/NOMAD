@@ -789,6 +789,7 @@ internal static partial class VideoLifetimeTests
             SetField(flight.Plugin, "_config", config);
             string InFile() => NOMADProfiles.LoadFromPaths(path, path + ".bak").Selected.Config.SelectedVideoInputName;
             int Told(string title) => service.Notifications.Count(item => item.Title == title);
+            int Slow() => service.Notifications.Count(item => item.FailedWork == "Slow aircraft profile change");
             try
             {
                 NotificationService.Shared = service;
@@ -842,8 +843,9 @@ internal static partial class VideoLifetimeTests
                         "The view does not say why the camera did not change: " + refused);
                 }
                 InputsWork("for a Settings that did not open");
-                Check(Told("Settings did not open") == 1 && service.Notifications.Count == 1,
+                Check(Told("Settings did not open") == 1 && service.Notifications.Count - Slow() == 1,
                     "Settings gave " + Told("Settings did not open") + " notices for a disk that does not answer");
+                WaitUi(() => Slow() == 1, "the notice of a choice that is not saved after 5 s");
                 // A flight command starts while Settings waits for its file.
                 using (var begin = new System.Windows.Forms.Timer { Interval = 200 })
                 {
@@ -855,6 +857,7 @@ internal static partial class VideoLifetimeTests
                 }
                 flight.Stop(); flight.ReadAll();
                 WaitForSaves(flight);
+                WaitUi(() => Slow() == 0, "the end of the notice after the save");
                 Check(Told("Check the aircraft settings") == 0, "The connect tells a change that waited for its save");
                 var file = NOMADProfiles.LoadFromPaths(path, path + ".bak").Selected.Config;
                 Check(file.SelectedVideoInputName == "Alternate" && file.GimbalArrowKeysEnabled && file.SelectedVideoInput.LatencyMs != 150 &&
@@ -903,6 +906,37 @@ internal static partial class VideoLifetimeTests
                     "A save of the stopped plugin changed the file, or gave a notification in the next start");
             }
             finally { disk.Set(); NotificationService.Shared = previous; MissionPlanner.MainV2.comPort = port; }
+        }
+    }
+
+    private static void FlightCommandDuringPayloadWait()
+    {
+        using (var flight = new FlyingCommand(true))
+        {
+            PayloadController.ApplyProfile(flight.Peer.Config);
+            var payload = PayloadController.Current;
+            TaskCompletionSource<string> before = new TaskCompletionSource<string>(), safe = new TaskCompletionSource<string>();
+            SetField(payload, "_pending", before.Task);
+            using var keys = new GimbalArrowKeyFilter(GetField<NOMADProfiles>(flight.Plugin, "_profiles"));
+            SetField(flight.Plugin, "_gimbalArrowKeyFilter", keys);
+            GimbalArrowKeyFilter Keys() => GetField<GimbalArrowKeyFilter>(flight.Plugin, "_gimbalArrowKeyFilter");
+            try
+            {
+                typeof(NOMADPlugin).GetMethod("ShowSettings", Private).Invoke(flight.Plugin, null);
+                WaitForSaves(flight);
+                var clock = Stopwatch.StartNew();
+                WaitUi(() => clock.ElapsedMilliseconds > 500, "the payload wait");
+                Check(ReferenceEquals(Keys(), keys) && GetField<bool>(flight.Plugin, "_savingSettings"),
+                    "NOMAD paused the inputs before the payload command ended");
+                // As the Safe that the pause sends.
+                SetField(payload, "_pending", safe.Task); before.SetResult("");
+                WaitUi(() => Keys() == null, "the pause of the inputs");
+                flight.Fly(false);
+                WaitUi(() => !GetField<bool>(flight.Plugin, "_savingSettings"), "the end of the wait for a Safe that does not answer");
+                Check(flight.Active && Keys() != null && !GetField<bool>(Keys(), "_disposed") &&
+                    !Application.OpenForms.OfType<NOMADSettingsForm>().Any(), "The inputs are not back for " + flight.Name + ": " + flight.Status);
+            }
+            finally { before.TrySetResult(""); safe.TrySetResult(""); }
         }
     }
 

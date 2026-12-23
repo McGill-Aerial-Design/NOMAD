@@ -19,6 +19,7 @@ namespace NOMAD.MissionPlanner
     {
         private const string OtherWindow = "A different Mission Planner window changed the aircraft profiles. ";
         private const string ProfileFile = "Aircraft profiles", UnsavedChoice = "Aircraft profile change";
+        private const string SlowSave = "Slow aircraft profile change";
         private const string Busy = "A different Mission Planner window saves the aircraft profiles now. ";
         // A click can save, so the wait is short. A load happens on the ground.
         private const int SaveWaitMilliseconds = 500, LoadWaitMilliseconds = 5000;
@@ -32,6 +33,7 @@ namespace NOMAD.MissionPlanner
             // The plugin stopped. The next start reads the file, so a save that still waits must not write it or show a
             // notification.
             internal volatile bool Ended;
+            internal volatile Task LastChoice = Task.CompletedTask;
             // What this window read from the file or wrote to it last. Null until then.
             internal NOMADProfiles Content;
             // The time of the backup, when this window started from it. Until a save from Settings.
@@ -53,9 +55,25 @@ namespace NOMAD.MissionPlanner
         internal Task SaveChoice(string done)
         {
             string text = Text(this);
-            return Files.Run(() => Guard.Try(UnsavedChoice, () => Copy(text).Save(false), (work, error) =>
+            var saved = Files.Run(() => Guard.Try(UnsavedChoice, () => Copy(text).Save(false), (work, error) =>
                 Notices?.ShowFailure(work, done + " Not saved",
                     "It is used now, but not saved: " + error.GetBaseException().Message)));
+            _stored.LastChoice = saved;
+            _ = WatchSave(saved, done);
+            return saved;
+        }
+
+        // A disk that hangs gives no error. One notification for all choices that wait, until the last one is saved.
+        private async Task WatchSave(Task saved, string done)
+        {
+            bool late = await Task.WhenAny(saved, Task.Delay(5000)).ConfigureAwait(false) != saved;
+            if (late && Notices?.Notifications.Any(row => row.FailedWork == SlowSave) == false)
+            {
+                Notices?.ShowFailure(SlowSave, done + " Not saved yet",
+                    "It is used now, but not saved yet: the disk does not answer.");
+            }
+            await saved.ConfigureAwait(false);
+            if (_stored.LastChoice.IsCompleted) { Notices?.RemoveFailure(SlowSave); }
         }
 
         // For the plugin stop. A save that did not start to write by then is lost, and the log says so.

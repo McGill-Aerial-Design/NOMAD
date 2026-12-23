@@ -1026,6 +1026,13 @@ internal static partial class PluginUiTests
             {
                 var mask = new AirframeMask(); mask.Paint(0, 0, true, 0);
                 SetHidden(player.Player, "_airframeDraft", mask);
+                // NOMAD waits for the file of Settings: the painted mask stays.
+                SetHidden(plugin, "_savingSettings", true);
+                CallHidden(player, "SaveAirframeAsync");
+                Check(ReferenceEquals(HiddenField(player.Player, "_airframeDraft"), mask) && config.SelectedVideoInput.AirframeMask == "" &&
+                    player.Player.TrackingStatus == "Mask not used: NOMAD opens or shows Settings. Close it, then save again.",
+                    "A mask that was refused is lost, or its status is wrong: " + player.Player.TrackingStatus);
+                SetHidden(plugin, "_savingSettings", false);
                 // Mission Planner's message loop keeps this context. Here, Windows Forms removes it after each DoEvents,
                 // and the rest of the work would then run on a different thread.
                 var context = SynchronizationContext.Current;
@@ -1045,7 +1052,7 @@ internal static partial class PluginUiTests
                 }
                 Check(saved.IsCompleted, "The mask is not at the camera after 3 s.");
                 saved.GetAwaiter().GetResult();
-                Check(config.SelectedVideoInput.AirframeMask == mask.Encode() && !mask.IsEmpty &&
+                Check(config.SelectedVideoInput.AirframeMask == mask.Encode() && !mask.IsEmpty && !player.Player.MarkingAirframe &&
                     player.Player.TrackingStatus == "Airframe mask used for this camera",
                     "The mask did not work without the file, or its status is wrong: " + player.Player.TrackingStatus);
             }
