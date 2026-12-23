@@ -206,6 +206,8 @@ Limits:
 - If a file in the repository is damaged, NOMAD shows the problem for that aircraft. Save the aircraft again to replace it.
 - NOMAD does not write the saved parameters to an aircraft. Use Mission Planner to compare and write them.
 - NOMAD does not open the team windows while a connected aircraft is armed.
+- If you close the window during a save, the save stops and a notification tells you. Open the window again to see the
+  team version.
 
 The files are `aircraft/<name>/nomad-profile.json` and `aircraft/<name>/aircraft.param`.
 
@@ -231,6 +233,14 @@ anything.
 - If NOMAD cannot write a record, a notification gives the reason.
 - NOMAD keeps each flight on this computer after it sends it. To make space, click **Open folder** and delete old flights.
 - Without internet, the flight stays on this computer. NOMAD tries again each 10 minutes.
+- If NOMAD cannot send a flight, a notification gives the reason one time. **Flights…** and the notification list show
+  the reason until it ends.
+- If the team has a flight but NOMAD cannot save its state, a notification and **Flights…** tell this. NOMAD tries only
+  the save again.
+- If a flight has a lock file that NOMAD cannot open, a Mission Planner window with other rights possibly records it.
+  NOMAD does not close this flight. It sends the other flights when the files of this flight are 2 minutes old.
+- If NOMAD cannot read a flight record, it cannot send that flight. A notification and **Flights…** name the record. NOMAD
+  sends the other flights.
 
 **NOMAD** menu, **Tools**, **Flights…** shows each flight and its state. **Send now** also opens the Git sign-in if it is
 necessary. **Add aircraft log…** adds the `.bin` file from the SD card or USB to the selected flight. NOMAD does not get
