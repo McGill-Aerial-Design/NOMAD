@@ -8,8 +8,20 @@ using Newtonsoft.Json;
 
 namespace NOMAD.MissionPlanner
 {
+    // One measured camera delay (CameraDelayProbe). PoseMs: receipt of a picture less the moment that it shows, by
+    // the clock of the autopilot. CommandToPictureMs: a gimbal command to the first picture that shows it.
+    internal sealed class CameraDelay
+    {
+        internal int PoseMs { get; }
+        internal int CommandToPictureMs { get; }
+        internal bool LessExact { get; }
+        internal CameraDelay(int pose, int command, bool lessExact)
+        { PoseMs = pose; CommandToPictureMs = command; LessExact = lessExact; }
+    }
+
     public sealed class VideoInputProfile
     {
+        internal const int MinimumPoseDelayMs = -300, MaximumPoseDelayMs = 2000, MaximumCommandDelayMs = 5000;
         public string Name { get; set; } = "";
         public string SourceType { get; set; } = "Network";
         public string CaptureDevicePath { get; set; } = "";
@@ -25,7 +37,22 @@ namespace NOMAD.MissionPlanner
         // "CPU" (default) or "GPU": EfficientTAM video memory on an NVIDIA DirectX 12 GPU for Object tracking.
         public string ObjectTracker { get; set; } = "CPU";
         public bool GroundPredictionEnabled { get; set; }
+        // The camera delay of an older NOMAD version: from a gimbal command to the picture, less LatencyMs. It is in use
+        // until the first measurement of this version, which writes the fields below it. 0: not measured.
         public int CameraDelayEstimateMs { get; set; }
+        // Receipt of a picture less the moment that it shows, by the clock of the autopilot (AutopilotClock.TryMade).
+        // An older version refuses a profile with an unknown field, so NOMAD writes these fields only after a measurement.
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public int? PoseDelayMs { get; set; }
+        // PoseDelayMs can be up to 0.2 s too long: the gimbal reports no angle of its own.
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public bool? PoseDelayLessExact { get; set; }
+        // From a gimbal command to the first picture that shows it.
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public int? CommandToPictureMs { get; set; }
+        // The jitter buffer in both measured delays. Null when the video source changed after the measurement.
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public int? DelayBufferMs { get; set; }
         // Pinhole: the camera's horizontal FOV. Fisheye: the horizontal FOV of the rectified pinhole image.
         public int HorizontalFovDeg { get; set; } = 90;
         // "Pinhole" (default) or "Fisheye": an OpenCV fisheye calibration (FisheyeLens) at LensWidth x LensHeight.
@@ -63,6 +90,56 @@ namespace NOMAD.MissionPlanner
             LensK1 = lens?.K1 ?? 0; LensK2 = lens?.K2 ?? 0; LensK3 = lens?.K3 ?? 0; LensK4 = lens?.K4 ?? 0;
         }
 
+        // Only an RTSP source has the jitter buffer (VideoPipeline).
+        private int BufferMs => SourceType == "Network" &&
+            Url?.StartsWith("rtsp", StringComparison.OrdinalIgnoreCase) == true ? LatencyMs : 0;
+
+        // For the aircraft and gimbal pose of a picture.
+        internal int PictureDelayMs => PoseDelayMs ?? CameraDelayEstimateMs;
+
+        // For the gain of the servo tracking. A buffer that became larger after the measurement counts at once.
+        internal int SteeringDelayMs => CommandToPictureMs.HasValue ?
+            CommandToPictureMs.Value + Math.Max(0, BufferMs - (DelayBufferMs ?? 0)) : LatencyMs + CameraDelayEstimateMs;
+
+        // Why the operator must measure the camera delay; null when the measurement is good.
+        internal string CameraDelayProblem =>
+            !PoseDelayMs.HasValue ? CameraDelayEstimateMs == 0 ? "The camera delay is not measured." :
+                "An older NOMAD version measured the camera delay in another way. Measure it again." :
+            !DelayBufferMs.HasValue ? "The video source changed after the camera delay check. Measure it again." :
+            DelayBufferMs != BufferMs ? "The jitter buffer changed after the camera delay check. Measure it again." :
+            null;
+
+        internal string CameraDelayText => !PoseDelayMs.HasValue && CameraDelayEstimateMs == 0 ? "not measured" :
+            PoseDelayLessExact == true ? ProbablyLess(PictureDelayMs) + " (no gimbal angle report)" : PictureDelayMs + " ms";
+
+        // Without an angle report, the time that the gimbal needs to move is in the value.
+        internal static string ProbablyLess(int milliseconds) => "about " + milliseconds + " ms, probably less";
+
+        internal void SetCameraDelay(CameraDelay delay)
+        {
+            PoseDelayMs = delay.PoseMs; CommandToPictureMs = delay.CommandToPictureMs;
+            PoseDelayLessExact = delay.LessExact; DelayBufferMs = BufferMs;
+        }
+
+        internal bool SameCameraDelay(VideoInputProfile other) => CameraDelayEstimateMs == other.CameraDelayEstimateMs &&
+            PoseDelayMs == other.PoseDelayMs && PoseDelayLessExact == other.PoseDelayLessExact &&
+            CommandToPictureMs == other.CommandToPictureMs && DelayBufferMs == other.DelayBufferMs;
+
+        internal void CopyCameraDelay(VideoInputProfile other)
+        {
+            CameraDelayEstimateMs = other.CameraDelayEstimateMs; PoseDelayMs = other.PoseDelayMs;
+            PoseDelayLessExact = other.PoseDelayLessExact; CommandToPictureMs = other.CommandToPictureMs;
+            DelayBufferMs = other.DelayBufferMs;
+        }
+
+        // The settings editor makes a new profile. The delay of another video source stays in use, but it is marked.
+        internal void KeepCameraDelay(VideoInputProfile old)
+        {
+            CopyCameraDelay(old);
+            if (SourceType != old.SourceType || Url != old.Url || CaptureDevicePath != old.CaptureDevicePath)
+            { DelayBufferMs = null; }
+        }
+
         internal VideoInputProfile Copy()
         {
             var copy = (VideoInputProfile)MemberwiseClone();
@@ -92,6 +169,11 @@ namespace NOMAD.MissionPlanner
             if ((TrackingMode != "Object" && TrackingMode != "Area") || CameraDelayEstimateMs < 0 ||
                 CameraDelayEstimateMs > 2000)
             { throw new JsonSerializationException("Review tracking mode and camera delay (0..2000 ms)."); }
+            if (PoseDelayMs < MinimumPoseDelayMs || PoseDelayMs > MaximumPoseDelayMs ||
+                CommandToPictureMs < 0 || CommandToPictureMs > MaximumCommandDelayMs ||
+                DelayBufferMs < 0 || DelayBufferMs > 5000 || PoseDelayMs.HasValue != CommandToPictureMs.HasValue ||
+                PoseDelayMs.HasValue != PoseDelayLessExact.HasValue || (DelayBufferMs.HasValue && !PoseDelayMs.HasValue))
+            { throw new JsonSerializationException("Review the measured camera delay (-300..2000 ms)."); }
             if (DetectorModelProfilePath == null || DetectorModelProfilePath.Length > 1024 ||
                 DetectorModelProfilePath.Any(char.IsControl) || HorizontalFovDeg < 5 || HorizontalFovDeg > 170 ||
                 (DetectorModelProfilePath != "" && (!Path.IsPathRooted(DetectorModelProfilePath) ||

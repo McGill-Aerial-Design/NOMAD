@@ -11,8 +11,8 @@ namespace NOMAD.MissionPlanner
 {
     public partial class NOMADDashboardView
     {
-        // Below this width, a third of the page is too narrow for the termination instruction.
-        private const double NarrowPage = 320;
+        // Below this width, a third of the page is too narrow for the title, the button and the instruction of the termination card.
+        private const double NarrowPage = 500;
 
         // One WPF grid of cards in one host: flight state, then links and safety, then video and notifications.
         private void InitializeUI()
@@ -31,7 +31,8 @@ namespace NOMAD.MissionPlanner
             Place(grid, CreateStatusCard("GPS", "Unknown", out _lblGpsFix, WpfTheme.SecondaryText), 1, 1);
             Place(grid, CreateStatusCard("Battery", "Unknown", out _lblBattery, WpfTheme.SecondaryText), 1, 2);
 
-            Place(grid, CreateStatusCard("Links", "--", out _lblLinks, WpfTheme.SecondaryText, fontSize: 13), 2, 0);
+            var links = CreateStatusCard("Links", "--", out _lblLinks, WpfTheme.SecondaryText, fontSize: 13);
+            Place(grid, links, 2, 0);
             // A uniform grid gives the space of a hidden termination card to the gimbal card.
             var gimbalAndTermination = new Wpf.Primitives.UniformGrid { Rows = 1 };
             var gimbal = CreateStatusCard("Gimbal", "Idle", out _lblGimbalCommand, WpfTheme.SecondaryText, fontSize: 13);
@@ -54,10 +55,14 @@ namespace NOMAD.MissionPlanner
             Wpf.Grid.SetColumnSpan(_terminationWidget, 3);
             grid.SizeChanged += (sender, args) =>
             {
-                Wpf.Panel parent = args.NewSize.Width < NarrowPage ? grid : (Wpf.Panel)gimbalAndTermination;
+                bool narrow = args.NewSize.Width < NarrowPage;
+                Wpf.Panel parent = narrow ? grid : (Wpf.Panel)gimbalAndTermination;
                 if (_terminationWidget.Parent == parent) { return; }
                 ((Wpf.Panel)_terminationWidget.Parent).Children.Remove(_terminationWidget);
                 parent.Children.Add(_terminationWidget);
+                // The page does not scroll. The states of the links need the space that the gimbal card does not use.
+                Wpf.Grid.SetColumnSpan(links, narrow ? 2 : 1);
+                Wpf.Grid.SetColumn(gimbalAndTermination, narrow ? 2 : 1); Wpf.Grid.SetColumnSpan(gimbalAndTermination, narrow ? 1 : 2);
             };
             Controls.Add(WpfUi.Host(grid));
         }

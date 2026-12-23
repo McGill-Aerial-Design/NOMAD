@@ -228,6 +228,7 @@ internal static partial class VideoLifetimeTests
         using (var peer = new TrackingPeer())
         using (var history = new VideoMotionHistory(peer.Config))
         {
+            peer.ReadClock();
             UseServoGimbal(peer, new VideoInputProfile { Name = "Servo camera", Url = "udp://@:5600",
                 TrackingCalibrated = true });
             SentAngles(-45);
@@ -322,65 +323,88 @@ internal static partial class VideoLifetimeTests
         GimbalController.ApplyProfile(peer.Config);
     }
 
+    // A picture between two reports gets a position between them. The truth is the clock of the test aircraft, which wrote the
+    // boot times. NOMAD knows this clock only from TIMESYNC, so its times can be wrong by half of the round trip.
     private static void DelayedNativePosition(TrackingPeer peer, VideoMotionHistory history)
     {
         peer.StreamAttitude = false;
         var first = CaptureNativeMotionSample(peer, history, 45);
-        peer.Until(() => (DateTime.UtcNow - first.PositionUtc).TotalMilliseconds >= 100 &&
-            (DateTime.UtcNow - first.AttitudeUtc).TotalMilliseconds >= 100,
+        peer.Until(() => Stopwatch.GetTimestamp() - Math.Max(first.Position, first.Attitude) > Stopwatch.Frequency / 10,
             "separated native motion samples");
         var second = CaptureNativeMotionSample(peer, history, 45.0001);
-        DateTime overlapStart = first.PositionUtc > first.AttitudeUtc ? first.PositionUtc : first.AttitudeUtc;
-        DateTime overlapEnd = second.PositionUtc < second.AttitudeUtc ? second.PositionUtc : second.AttitudeUtc;
-        double positionInterval = (second.PositionUtc - first.PositionUtc).TotalMilliseconds;
-        double attitudeInterval = (second.AttitudeUtc - first.AttitudeUtc).TotalMilliseconds;
-        double clockUncertainty = first.CaptureMilliseconds + second.CaptureMilliseconds + 2;
-        string diagnostic = $"position={positionInterval:F2}ms attitude={attitudeInterval:F2}ms " +
-            $"overlap={(overlapEnd - overlapStart).TotalMilliseconds:F2}ms clock-bound={clockUncertainty:F2}ms";
-        Check(positionInterval < 500 && attitudeInterval < 500 &&
-            (overlapEnd - overlapStart).TotalMilliseconds > 40 + 2 * clockUncertainty,
+        double Milliseconds(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
+        double interval = Milliseconds(second.Position - first.Position);
+        long start = Math.Max(first.Position, first.Attitude), end = Math.Min(second.Position, second.Attitude);
+        long now = Stopwatch.GetTimestamp();
+        Check(AutopilotClock.TryLeft(OutputController.CaptureTarget(peer.Config), now, out long left), "The clock has no answer");
+        // The boot times and the delay are whole milliseconds.
+        double error = Milliseconds(now - left) + 2;
+        string diagnostic = $"interval={interval:F2}ms overlap={Milliseconds(end - start):F2}ms clock error<={error:F2}ms";
+        Check(interval < 500 && Milliseconds(second.Attitude - first.Attitude) < 500 && Milliseconds(end - start) > 40 + 2 * error,
             "Native interpolation fixture did not establish bounded overlapping samples: " + diagnostic);
-        DateTime requestedUtc = overlapStart.AddTicks((overlapEnd - overlapStart).Ticks / 2);
-        int delay = (int)Math.Round((second.CaptureUtc - requestedUtc).TotalMilliseconds);
-        DateTime actualQueryUtc = second.CaptureUtc.AddMilliseconds(-delay);
-        double fraction = (actualQueryUtc - first.PositionUtc).TotalMilliseconds / positionInterval;
-        double expectedLatitude = 45 + .0001 * fraction;
-        double tolerance = .0001 * clockUncertainty / positionInterval + 1e-9;
-        bool found = history.TryEstimate(second.CaptureTicks, delay, out var estimate);
-        Check(found && Math.Abs(estimate.Latitude - expectedLatitude) <= tolerance &&
+        int delay = (int)Math.Round(Milliseconds(second.Capture - (start + end) / 2));
+        double expected = 45 + .0001 * (Milliseconds(second.Capture - first.Position) - delay) / interval;
+        bool found = history.TryEstimate(second.Capture, delay, out var estimate);
+        Check(found && Math.Abs(estimate.Latitude - expected) <= .0001 * error / interval + 1e-9 &&
             estimate.Latitude > 45 && estimate.Latitude < 45.0001,
             "Delayed ground estimate did not interpolate observed packets: " + diagnostic +
-            $" delay={delay}ms found={found} expected={expectedLatitude:F9} actual={estimate?.Latitude:F9}");
+            $" delay={delay}ms found={found} expected={expected:F9} actual={estimate?.Latitude:F9}");
     }
 
-    private static MotionSampleTimes CaptureNativeMotionSample(TrackingPeer peer, VideoMotionHistory history,
+    // When the test aircraft made its new reports, and the time of the picture, in Stopwatch ticks.
+    private static (long Position, long Attitude, long Capture) CaptureNativeMotionSample(TrackingPeer peer, VideoMotionHistory history,
         double latitude)
     {
-        var previousAttitude = peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE);
-        var previousPosition = peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT);
+        MAVLink.MAVLinkMessage Attitude() => peer.Latest(MAVLink.MAVLINK_MSG_ID.ATTITUDE);
+        MAVLink.MAVLinkMessage Position() => peer.Latest(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT);
+        var previousAttitude = Attitude(); var previousPosition = Position();
         peer.Attitude(0);
         peer.MotionPosition(latitude, 0, 200, 100);
-        peer.Until(() => !ReferenceEquals(previousAttitude,
-            peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE)) &&
-            !ReferenceEquals(previousPosition,
-                peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT)),
+        peer.Until(() => !ReferenceEquals(previousAttitude, Attitude()) && !ReferenceEquals(previousPosition, Position()),
             "matching new native position and attitude samples");
-        var result = new MotionSampleTimes
-        {
-            PositionUtc = peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT).rxtime,
-            AttitudeUtc = peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE).rxtime,
-            CaptureTicks = Stopwatch.GetTimestamp(), CaptureUtc = DateTime.UtcNow,
-        };
-        history.Capture(result.CaptureTicks, MotionProfile);
-        result.CaptureMilliseconds = (Stopwatch.GetTimestamp() - result.CaptureTicks) * 1000.0 / Stopwatch.Frequency;
-        return result;
+        long capture = Stopwatch.GetTimestamp();
+        history.Capture(capture, MotionProfile);
+        return (peer.Ticks(Position().ToStructure<MAVLink.mavlink_global_position_int_t>().time_boot_ms),
+            peer.Ticks(Attitude().ToStructure<MAVLink.mavlink_attitude_t>().time_boot_ms), capture);
     }
 
-    private sealed class MotionSampleTimes
+    // A negative camera delay: the telemetry of the moment of the picture comes after the picture. Heading and position
+    // are predicted, and the gimbal pose is the last report.
+    private static void PoseAfterThePicture()
     {
-        internal DateTime PositionUtc, AttitudeUtc, CaptureUtc;
-        internal long CaptureTicks;
-        internal double CaptureMilliseconds;
+        using (var peer = new TrackingPeer())
+        using (var history = new VideoMotionHistory(peer.Config))
+        {
+            peer.ReadClock();
+            peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 6,
+                MAVLink.MAV_PARAM_TYPE.INT8, null);
+            peer.MotionPosition(45, 0, 200, 100); peer.MotionMount(1); peer.Attitude(1); peer.Receive();
+            long ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
+            var pose = history.Snapshot(ticks, -70);
+            Check(pose.Heading != null && pose.Aircraft != null && pose.Body != null && pose.Camera != null,
+                "With a camera delay of -70 ms a picture has no pose: " + pose.CameraGap);
+            Check(Math.Abs(pose.Camera.PitchDegrees + 45) < .01 && Math.Abs(pose.Aircraft.HeadingDegrees - 57.3) < .1 &&
+                pose.Camera.CaptureTicks == ticks + (long)(.07 * Stopwatch.Frequency) && pose.Gimbal != null &&
+                !pose.Gimbal.Demand && Math.Abs(pose.Gimbal.Pitch + 45) < .01, "The pose after the picture is wrong");
+            Check(history.Snapshot(ticks, -301).Camera == null, "A delay below the limit gave a pose");
+        }
+        // The mounts that report their target. Their first report is no pose yet: the gimbal can still move to it.
+        foreach (int type in new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 })
+        {
+            using (var peer = new TrackingPeer())
+            using (var history = new VideoMotionHistory(peer.Config))
+            {
+                peer.ReadClock();
+                peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", type,
+                    MAVLink.MAV_PARAM_TYPE.INT8, null);
+                peer.MotionPosition(45, 0, 200, 100); peer.MotionMount(1); peer.Attitude(1); peer.Receive();
+                long ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
+                var pose = history.Snapshot(ticks, 0);
+                bool target = type == 1 || type == 2 || type == 4 || type == 7 || type == 13;
+                Check(pose.Gimbal?.Demand == target && (pose.Camera == null) == target, "Mount type " + type +
+                    ": reports its target " + pose.Gimbal?.Demand + ", pose " + (pose.Camera != null) + ", " + pose.CameraGap);
+            }
+        }
     }
 
     private static void NativeMotionReferences()
@@ -388,6 +412,7 @@ internal static partial class VideoLifetimeTests
         using (var peer = new TrackingPeer())
         using (var history = new VideoMotionHistory(peer.Config))
         {
+            peer.ReadClock();
             peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 0,
                 MAVLink.MAV_PARAM_TYPE.INT8, null);
             peer.Connection.MAV.param["MNT2_TYPE"] = new MAVLink.MAVLinkParam("MNT2_TYPE", 1,

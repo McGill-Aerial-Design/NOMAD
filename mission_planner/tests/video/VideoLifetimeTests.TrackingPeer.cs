@@ -76,6 +76,8 @@ internal static partial class VideoLifetimeTests
         private long _bootTicks = Stopwatch.GetTimestamp();
         internal uint BootMs => 1 + (uint)((Stopwatch.GetTimestamp() - Interlocked.Read(ref _bootTicks)) * 1000 /
             Stopwatch.Frequency);
+        // The time of this boot time, in Stopwatch ticks.
+        internal long Ticks(uint bootMs) => Interlocked.Read(ref _bootTicks) + (bootMs - 1L) * Stopwatch.Frequency / 1000;
         internal volatile bool AnswerClock = true, AnswerIntervals = true;
         internal volatile int ClockUpMs, ClockDownMs;
         internal void Reboot() => Interlocked.Exchange(ref _bootTicks, Stopwatch.GetTimestamp());
@@ -253,10 +255,15 @@ internal static partial class VideoLifetimeTests
         // What a NOMAD flight command needs from the aircraft: a fresh position and the answer of its clock.
         internal void ReadyToFly()
         {
+            ReadClock();
+            MotionPosition(45, 0, 150, 100); Receive(100);
+        }
+
+        internal void ReadClock()
+        {
             var target = OutputController.CaptureTarget(Config);
             Until(() => { AutopilotClock.Ask(target); return AutopilotClock.TryAge(target, BootMs, out _); },
                 "the answer to TIMESYNC");
-            MotionPosition(45, 0, 150, 100); Receive(100);
         }
 
         internal void Clock(long tc1, long ts1) =>

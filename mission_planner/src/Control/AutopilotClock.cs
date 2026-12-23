@@ -85,6 +85,19 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        // When the autopilot sent what arrived at this time, for example an acknowledgement. The ways count as in TryMade.
+        internal static bool TryLeft(OutputController.NativeTarget target, long arrivedTicks, out long ticks)
+        {
+            lock (Gate)
+            {
+                Read(target);
+                ticks = 0;
+                if (Answers.Count == 0) { return false; }
+                ticks = arrivedTicks - (long)(Best().RoundTrip / 2 * Stopwatch.Frequency);
+                return true;
+            }
+        }
+
         private static (long Sent, double RoundTrip, double BootMs) Best() =>
             Answers.OrderBy(answer => answer.RoundTrip).First();
 

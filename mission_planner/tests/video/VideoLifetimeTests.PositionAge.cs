@@ -125,7 +125,7 @@ internal static partial class VideoLifetimeTests
             // Metres north of HOME, where the aircraft truly is at this boot time.
             double Place(uint bootMs) => Speed * bootMs / 1000;
             // How far north of its true place the map has the trunk; NaN without a trunk.
-            double TrunkError(bool depthOn, out string gap)
+            double TrunkError(out string gap)
             {
                 var map = new ObstacleMemory();
                 double trunk = Place(peer.BootMs) + 40;
@@ -141,7 +141,7 @@ internal static partial class VideoLifetimeTests
                     peer.Receive(50);
                     double seen = trunk - Place(peer.BootMs);
                     long frame = Stopwatch.GetTimestamp();
-                    history.Capture(frame, MotionProfile, depthOn);
+                    history.Capture(frame, MotionProfile);
                     var pose = history.Snapshot(frame, 0);
                     gap = pose.CameraGap ?? gap;
                     if (pose.Camera != null)
@@ -154,15 +154,13 @@ internal static partial class VideoLifetimeTests
                 return cells.Count == 0 ? double.NaN : cells.Average(cell => cell[0]);
             }
 
-            double late = TrunkError(false, out string text);
-            Check(late < -2 && late > -5, "The reports of this case are not 0.2 s late: the trunk is " +
-                late.ToString("0.00") + " m from its place, " + text);
-            double unknown = TrunkError(true, out text);
+            string text;
+            double unknown = TrunkError(out text);
             Check(double.IsNaN(unknown) && text == VideoMotionHistory.NoClock,
                 "A trunk on the map without the clock of the aircraft: " + unknown.ToString("0.00") + " m, " + text);
             peer.AnswerClock = true;
             peer.ReadyToFly();
-            double error = TrunkError(true, out text);
+            double error = TrunkError(out text);
             Check(Math.Abs(error) < 1, "The map has the trunk " + error.ToString("0.00") + " m from its place, " + text);
         }
     }

@@ -80,6 +80,11 @@ internal static partial class VideoLifetimeTests
         ExpectPreflight(input => input.ArduCopter = false, "Vehicle", PreflightState.Fail);
         ExpectPreflight(input => input.Armed = false, "Armed", PreflightState.Fail);
         ExpectPreflight(input => input.Mode = 5, "Flight mode", PreflightState.Fail);
+        void Delay(FollowPreflightInput input, int milliseconds, string problem)
+        { input.CameraDelayMs = milliseconds; input.CameraDelayText = milliseconds + " ms"; input.CameraDelayProblem = problem; }
+        ExpectPreflight(input => Delay(input, 499, null), "Camera delay", PreflightState.Pass);
+        ExpectPreflight(input => Delay(input, 0, "The camera delay is not measured."), "Camera delay", PreflightState.Warn);
+        ExpectPreflight(input => Delay(input, 500, null), "Camera delay", PreflightState.Fail);
         ExpectPreflight(input => input.ProximityType = 0, "PRX1_TYPE", PreflightState.Warn);
         ExpectPreflight(input => input.ProximityType = null, "PRX1_TYPE", PreflightState.Warn);
         ExpectPreflight(input => input.AvoidEnable = 1, "AVOID_ENABLE", PreflightState.Warn);
@@ -145,10 +150,15 @@ internal static partial class VideoLifetimeTests
         notReceived.ProximityType = notReceived.AvoidEnable = notReceived.GuidedTimeout = null;
         var oneFail = ReadyPreflight();
         oneFail.Mode = 5;
+        var unmeasured = ReadyPreflight();
+        unmeasured.CameraDelayMs = 0; unmeasured.CameraDelayText = "not measured";
+        unmeasured.CameraDelayProblem = "The camera delay is not measured.";
         foreach (var (name, input, summary, mark) in new[]
         {
             ("all-pass", ReadyPreflight(), "Ready", "\u2713"),
             ("one-fail", oneFail, "Blocked: Select GUIDED in Mission Planner.", "\u2717"),
+            ("camera-delay", unmeasured, "Check: The camera delay is not measured. With a wrong camera delay, obstacles " +
+                "and the target are in a wrong place while the aircraft moves. Click More → Measure delay.", "!"),
             ("not-received", notReceived,
                 "Blocked: GUID_TIMEOUT not received. Refresh the aircraft parameters in Mission Planner.", "?"),
         })

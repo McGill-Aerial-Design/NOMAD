@@ -455,10 +455,12 @@ namespace NOMAD.MissionPlanner
         // goTo: the fly to here video states, in place of the fly follow ones.
         internal static List<PreflightItem> Preflight(OutputController.NativeTarget target, bool? tracking = null,
             bool? calibrated = null, bool? depthOn = null, double? depthScanSeconds = null,
-            FollowPreflightInput goTo = null)
+            FollowPreflightInput goTo = null, VideoInputProfile camera = null)
         {
             var input = goTo ?? new FollowPreflightInput
             { Tracking = tracking, Calibrated = calibrated, DepthOn = depthOn, DepthScanSeconds = depthScanSeconds };
+            input.CameraDelayMs = camera?.PictureDelayMs; input.CameraDelayText = camera?.CameraDelayText;
+            input.CameraDelayProblem = camera?.CameraDelayProblem;
             input.Connected = target != null && target.IsCurrent;
             if (!input.Connected) { return FollowPreflight.Check(input); }
             var heartbeat = Fresh(target, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, HeartbeatSeconds);
