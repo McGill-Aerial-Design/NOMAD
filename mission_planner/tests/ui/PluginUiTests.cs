@@ -1658,6 +1658,23 @@ internal static partial class PluginUiTests
         for (int second = 4; second < 20; second++) { life.Hear(b, 1, 1, false, false, "0123AB", At(second)); }
         stream = b;
         View(life, 1, both, 20, "Disarmed + System 1 was armed 17 s ago, its signal was lost", "the uid of one of two aircraft");
+        // Armed Y shows only one time between the heartbeats of X on stream a. The disarmed X on stream b does not prove that Y is.
+        life = new ArmMemory(); stream = b;
+        foreach (var (second, armed) in new[] { (0.0, true), (.4, false), (1.0, true), (1.4, false) })
+        { life.Hear(a, 1, 1, armed, false, "0123AB", At(second)); }
+        for (int second = 0; second < 12; second++) { life.Hear(b, 1, 1, false, false, "0123AB", At(second + .6)); }
+        View(life, 1, both, 12, "Disarmed + System 1 was armed 11 s ago, its signal was lost", "one return of an armed aircraft");
+        // Y is armed on stream a and goes. X comes there, and X is also on stream b.
+        life = new ArmMemory(); object numberY = new object(), numberX = new object();
+        for (int second = 0; second < 3; second++) { life.Hear(a, 1, 1, true, false, "0456CD", At(second), numberY); }
+        for (int second = 10; second < 20; second++)
+        { life.Hear(a, 1, 1, false, false, "0123AB", At(second), numberX); life.Hear(b, 1, 1, false, false, "0123AB", At(second + .4)); }
+        View(life, 1, both, 20, "Disarmed + System 1 was armed 18 s ago, its signal was lost", "the number of the aircraft that came later");
+        // The proof stays after a silence of stream b, which forgets its number.
+        life = new ArmMemory(); life.Hear(a, 1, 1, true, false, "0123AB", At(0));
+        foreach (int second in new[] { 60, 61, 62, 70, 71 })
+        { life.Hear(b, 1, 1, false, false, second == 60 ? "" : "0123AB", At(second), second == 60 ? null : numberX); }
+        View(life, 1, both, 71, "Disarmed", "a proof before a silence");
         // Aircraft X is on both streams. It arms and is silent, and then a different aircraft comes on stream a. Mission Planner still
         // has the uid of X there, until a new answer comes.
         foreach (bool answered in new[] { false, true })

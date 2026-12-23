@@ -159,8 +159,10 @@ state. `ArmReader` hears each heartbeat of each link, not only the last one. A h
 aircraft sent it, so these rules prefer an old warning to a wrong DISARMED:
 
 - ARMED: an armed heartbeat came in the last 3.5 seconds.
-- DISARMED: the autopilot (component 1) on the selected connection is disarmed, and NOMAD saw the disarm, or never heard this system armed. NOMAD saw the disarm when
-  armed and disarmed heartbeats came on the same connection without a silence of more than 3.5 seconds.
+- DISARMED: the autopilot (component 1) on the selected connection is disarmed, and NOMAD saw the disarm, or never heard
+  this system armed. NOMAD saw the disarm when armed and disarmed heartbeats came on the same connection without a
+  silence of more than 3.5 seconds. A different connection with the same number of the board counts too, also when the
+  selected connection is silent.
 - DISARMED and "was armed N s ago, its signal was lost": NOMAD did not see the disarm, for example because the aircraft
   landed without a link. This ends after 30 minutes, or when a different connection shows the same autopilot (the same
   number of its board) disarmed. NOMAD forgets the number of a connection that was silent, because a different aircraft can
@@ -170,8 +172,13 @@ aircraft sent it, so these rules prefer an old warning to a wrong DISARMED:
   prove that both are disarmed, so "was armed" stays for 30 minutes. If two connections give the same number of the board,
   only the first one counts here, because the second one can be late.
 
-NOMAD cannot find two **armed** aircraft with one id on one connection. If one of them disarms and the other is silent, the
-header shows only DISARMED. Give each aircraft its own id.
+Give each aircraft its own id. With one id for two aircraft, the header can show only DISARMED in these cases:
+
+- Both aircraft are armed on one connection. One of them disarms, and the other one is silent.
+- The armed aircraft loses many heartbeats, so its heartbeats do not come between those of the disarmed one.
+- The NOMAD router changes from the link of the armed aircraft to the link of the disarmed one.
+
+The header can also show DISARMED for some seconds if the selected connection is more than 3.5 seconds late.
 
 If the autopilot is silent, the header shows that its state is not known, or when it was armed. A simulated aircraft changes
 nothing about a real one, and it is gone when it disconnects. The header also names each other system that is armed.
