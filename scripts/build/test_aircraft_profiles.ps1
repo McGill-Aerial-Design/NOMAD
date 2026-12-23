@@ -770,15 +770,14 @@ public sealed class NomadWriterHolder : IDisposable
         if (!_taken.WaitOne(30000)) { throw new TimeoutException("The fixture did not take the file."); }
     }
     public void Dispose() { _done.Set(); _thread.Join(); }
-    // Releases the item when Windows refuses the first try on this thread, and signals that.
+    // Releases the item when Windows refuses the first try, and signals that. The save has its own thread.
     public static ManualResetEvent DisposeAtRefusal(IDisposable item)
     {
         var refused = new ManualResetEvent(false);
-        int thread = Thread.CurrentThread.ManagedThreadId;
         EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> first = null;
         first = (sender, args) =>
         {
-            if (!(args.Exception is UnauthorizedAccessException) || Thread.CurrentThread.ManagedThreadId != thread) { return; }
+            if (!(args.Exception is UnauthorizedAccessException)) { return; }
             AppDomain.CurrentDomain.FirstChanceException -= first;
             item.Dispose(); refused.Set();
         };
