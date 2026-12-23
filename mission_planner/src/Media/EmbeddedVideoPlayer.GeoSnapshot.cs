@@ -362,7 +362,12 @@ namespace NOMAD.MissionPlanner
                 if (failure != null) { Log.Error("Geo snapshot files could not be saved: " + failure.Message); }
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    if (IsDisposed) { return; }
+                    if (IsDisposed)
+                    {
+                        // A closed window has no status bar.
+                        if (failure != null) { Guard.Notify("Geo snapshot save", failure); }
+                        return;
+                    }
                     if (failure != null)
                     { SetTrackingStatus("Geo snapshot files could not be saved; check the output folder"); }
                     done?.Invoke(failure);
@@ -370,10 +375,12 @@ namespace NOMAD.MissionPlanner
             }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
 
-        // At shutdown: saves unsaved snapshots and waits up to 3 s for the files.
+        // Saves unsaved snapshots. At the plugin stop, waits up to 3 s for the files, because the process can end. The
+        // close of one window does not wait: this thread also sends the setpoints of the other window.
         private void FlushGeo()
         {
             ClearGeo(null);
+            if (!_pluginStopped) { return; }
             try { _geoWrites.Wait(3000); }
             catch (AggregateException) { }
         }

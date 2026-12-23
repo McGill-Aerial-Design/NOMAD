@@ -54,6 +54,17 @@ function Invoke-SetupEditorTests($Plugin, $ConfigType) {
             Require ($empty.Count -eq 0) 'Creating a payload changed the original array before acceptance.'
         } finally { $form.Dispose() }
     }
+    # A wrong entry shows its text in the window and leaves one line in the log.
+    $form = New-Editor $payloadType ([Newtonsoft.Json.Linq.JArray]::new()) -1 'refused'
+    try {
+        (Field $form '_minimum').Text = 'invalid'
+        $button = $form.Controls[0].Child.Children[0].Children[1].Children[0]
+        $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        Require ((Field $form '_error').Text -ne '' -and $form.DialogResult -ne [Windows.Forms.DialogResult]::OK) 'A refused payload gave no text.'
+        $log = $Plugin.GetType('NOMAD.MissionPlanner.Log', $true)
+        Require ($log.GetMethod('Flush', [Reflection.BindingFlags]'Static,NonPublic').Invoke($null, [object[]]@(30000))) 'The log did not finish.'
+        Require ([IO.File]::ReadAllText($fixtureLogPath).Contains('Payload editor failed')) 'A refused payload is not in the log.'
+    } finally { $form.Dispose() }
     $duplicate = [Newtonsoft.Json.Linq.JArray]::Parse('[{"id":"a","name":"First","behavior":"ServoToggle","channel":1,"safe_pwm":1000}]')
     $form = New-Editor $payloadType $duplicate -1 'b'
     try { Reject-Editor $form; Require ($duplicate.Count -eq 1) 'Duplicate output changed payload source.' } finally { $form.Dispose() }
