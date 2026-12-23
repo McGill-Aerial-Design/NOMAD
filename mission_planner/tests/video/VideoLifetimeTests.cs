@@ -60,6 +60,16 @@ internal static partial class VideoLifetimeTests
                 return Summarize();
             }
             if (firstUse) { Run("first use of a flight command", FirstUseOfFlightCommand); return Summarize(); }
+            // SCRATCH, not for a merge: a cold disk before the first fault, with and without each part of the load.
+            foreach (int turn in _exact.Count > 0 ? new int[0] : new[] { 1, 2, 3, 4 })
+            {
+                foreach (string skip in new[] { "", "status", "fault", "status fault log" })
+                {
+                    Environment.SetEnvironmentVariable("NOMAD_SKIP", skip);
+                    Run("cold " + turn + " [" + skip + "]", () => FirstUseInNewProgram(references));
+                }
+            }
+            if (_exact.Count == 0) { return Summarize(); }
             Run("shared video leaves a bounded thread pool available", VideoThreadPoolAvailability);
             Run("native worker first start in a new folder needs no pool thread", MediaWorkerColdStartWithoutPool);
             Run("native worker startup and heartbeat survive an exhausted parent pool", MediaWorkerPoolStarvation);

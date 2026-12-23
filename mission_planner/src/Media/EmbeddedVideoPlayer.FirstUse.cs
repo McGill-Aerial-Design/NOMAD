@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using System.Reflection;
@@ -9,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
 using Media = System.Windows.Media;
+using WpfTextBlock = System.Windows.Controls.TextBlock;
 
 namespace NOMAD.MissionPlanner
 {
@@ -25,17 +27,24 @@ namespace NOMAD.MissionPlanner
         // Completes also after a fault, which the operator sees: the commands then load what they need on first use.
         internal static Task FlightReady => FlightDisplay.Value;
 
+        private static bool Skip(string part) => (Environment.GetEnvironmentVariable("NOMAD_SKIP") ?? "").Contains(part);
+
         private static Task LoadFlightDisplay()
         {
             var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clock = Stopwatch.StartNew();
             var thread = new Thread(() =>
             {
                 // Each part has its own guard, so that a fault in one does not stop the others. The drawing comes first,
                 // because it stopped the UI thread for the longest time.
                 Guard.Try("Load of the flight display", RehearseDrawing, Guard.Notify);
+                if (!Skip("status")) { Guard.Try("Load of the status line", RehearseStatus, Guard.Notify); }
+                if (!Skip("fault")) { Guard.Try("Load of the fault report", RehearseFault, Guard.Notify); }
                 foreach (var type in CommandTypes)
                 { Guard.Try("Load of " + type.Name, () => Compile(type), Guard.Notify); }
                 Guard.Try("End of the flight display load", Dispatcher.CurrentDispatcher.InvokeShutdown, Guard.LogOnly);
+                // This line also starts the log here, if it is the first one: the start needs 2 to 3 ms.
+                if (!Skip("log")) Log.Info("Flight display loaded in " + clock.ElapsedMilliseconds + " ms");
                 loaded.SetResult(true);
             }) { IsBackground = true, Name = "NOMAD first use" };
             thread.SetApartmentState(ApartmentState.STA); // WPF elements need it.
@@ -88,6 +97,30 @@ namespace NOMAD.MissionPlanner
             return map;
         }
 
+        // A stop shows its cause in the status line, which cuts a long text. The first cut in the program read the font
+        // from the disk and stopped the UI thread for 0.3 s, so the obstacle points came back late. The text looks as
+        // in VideoStatusView.xaml.
+        private static void RehearseStatus()
+        {
+            var status = new WpfTextBlock { FontFamily = WpfTheme.Font, FontSize = 12, Text = Letters,
+                TextTrimming = System.Windows.TextTrimming.CharacterEllipsis };
+            status.Measure(new System.Windows.Size(200, 40));
+            status.Arrange(new System.Windows.Rect(0, 0, 200, 40));
+            new Media.Imaging.RenderTargetBitmap(200, 40, 96, 96, Media.PixelFormats.Pbgra32).Render(status);
+        }
+
+        // The first fault in the program reads the code for errors, their texts and the symbols of NOMAD from the disk.
+        // This one stays here: no log, notification or count gets it.
+        private static void RehearseFault()
+        {
+            object nothing = null;
+            try { nothing.GetHashCode(); }
+            catch (NullReferenceException error) { error.ToString(); }
+        }
+
+        private static readonly string Letters =
+            new string(Enumerable.Range(' ', '~' - ' ' + 1).Select(code => (char)code).ToArray()) + "°·";
+
         // The overlay texts, the planned path and the obstacle columns, drawn and rendered to a bitmap in memory. WPF
         // keeps fonts and glyphs for all threads.
         private static void RehearseDrawing()
@@ -98,9 +131,8 @@ namespace NOMAD.MissionPlanner
             var visual = new Media.DrawingVisual();
             using (var graphics = visual.RenderOpen())
             {
-                string letters = new string(Enumerable.Range(' ', '~' - ' ' + 1).Select(code => (char)code).ToArray());
                 foreach (var brush in new[] { WpfTheme.Info, WpfTheme.Warning, WpfTheme.Error })
-                { DrawLabel(surface, graphics, letters + "°·", brush, 320, 8, .5, 0, area); }
+                { DrawLabel(surface, graphics, Letters, brush, 320, 8, .5, 0, area); }
                 var path = new List<double[]> { new[] { 0.0, 0.0 }, new[] { 10.0, 4.0 }, new[] { 30.0, 0.0 } };
                 DrawRoute(graphics, new FollowRoute(RehearsalCamera.Epoch, 0, 0, path, 1), RehearsalMap(), 1.6,
                     RehearsalCamera, RehearsalLens, image, area);
