@@ -68,7 +68,7 @@ internal static partial class NativeTerminationTests
         while (!done())
         {
             Require(clock.ElapsedMilliseconds < limit, fault + "; " + peer.Status + "; frames " + peer.ModeCommands);
-            peer.SendHeartbeat(peer.Flying, peer.Armed); peer.Pump(100);
+            peer.SendState(); peer.Pump(100);
         }
     }
 
@@ -427,7 +427,8 @@ internal static partial class NativeTerminationTests
         {
             object[] captured = null;
             Starts(thread => throw new OutOfMemoryException(), () => captured = peer.Capture());
-            Require(Fly(peer, peer.BeginRequest(captured)) == Seen && peer.ModeCommands == 1, "A failed start before the review stopped the termination");
+            string outcome = Fly(peer, peer.BeginRequest(captured));
+            Require(outcome == Seen && peer.ModeCommands == 1, "Wrong end after a failed start before the review: " + outcome + "; frames " + peer.ModeCommands);
         }
         foreach (string failed in new[] { "NOMAD termination", "NOMAD termination watch" })
         {

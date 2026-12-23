@@ -1363,14 +1363,14 @@ internal static partial class NativeTerminationTests
             _worker.Start();
             _reader = new Thread(ReadLink) { IsBackground = true };
             _reader.Start();
-            SendHeartbeat(Flying, Armed); Pump(100);
+            SendState(); Pump(100);
             Output.GetField("CurrentConnection", HiddenStatic).SetValue(null, new Func<MAVLinkInterface>(() => Connection));
             Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { Config });
             Connection.giveComport = StartBusy;
             foreach (var item in Listed)
             { Connection.MAV.param.Add(new MAVLink.MAVLinkParam(item.Key, item.Value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
             _controller = Activator.CreateInstance(Controller, HiddenInstance, null, new object[] { Config }, null);
-            if (SendBoundHeartbeat) { SendHeartbeat(Flying, Armed); }
+            if (SendBoundHeartbeat) { SendState(); }
             Pump(100);
             if (waitForDiscovery) { WaitDiscovery(); }
         }
@@ -1422,7 +1422,7 @@ internal static partial class NativeTerminationTests
             for (long next = 0; !condition();)
             {
                 Require(clock.ElapsedMilliseconds < milliseconds, diagnostic + Status);
-                if (clock.ElapsedMilliseconds >= next) { SendHeartbeat(Flying, Armed); next = clock.ElapsedMilliseconds + 500; }
+                if (clock.ElapsedMilliseconds >= next) { SendState(); next = clock.ElapsedMilliseconds + 500; }
                 Pump(10);
             }
         }
@@ -1459,7 +1459,7 @@ internal static partial class NativeTerminationTests
             var deadline = Stopwatch.StartNew();
             for (long next = 500; !task.IsCompleted && deadline.ElapsedMilliseconds < 40000;)
             {
-                if (deadline.ElapsedMilliseconds >= next) { SendHeartbeat(Flying, Armed); next += 500; }
+                if (deadline.ElapsedMilliseconds >= next) { SendState(); next += 500; }
                 Pump(10);
             }
             Require(task.IsCompleted, "Native helper fixture deadline exceeded");
@@ -1567,7 +1567,7 @@ internal static partial class NativeTerminationTests
                         {
                             ServoSeen.Set();
                             // The answers are lost, not the aircraft.
-                            SendHeartbeat(Flying, Armed);
+                            SendState();
                             if (AnswerServo)
                             { Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t { command = command.command }); }
                         }
@@ -1594,14 +1594,14 @@ internal static partial class NativeTerminationTests
                             ModeSeen.Set();
                             if (HoldModeAck) { Require(ReleaseModeAck.Wait(5000), "Held ACK deadline"); }
                             if (LoseModes > 0) { LoseModes--; continue; }
-                            if (Accept && Enters) { Flying = Mode; }
+                            if (Accept && Enters) { lock (_sendGate) { Flying = Mode; } }
                         }
                         if (command.command == 185) { FlightTerminationCommands++; }
                         Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t
                         { command = command.command, result = (byte)((discovery ? DiscoveryAccepted : Accept) ? 0 : 2),
                             target_system = discovery ? AckTarget : (byte)0 });
                         if (discovery && DiscoveryAccepted && Announce && AfterAck && !lost) { SendModeRecord((byte)command.param2); }
-                        SendHeartbeat(Flying, Armed);
+                        SendState();
                     }
                 }
                 catch (IOException) { }
@@ -1620,7 +1620,7 @@ internal static partial class NativeTerminationTests
         internal void SendModeRecord(byte requestedIndex)
         {
             if (DiscoveryDelayMilliseconds > 0)
-            { Thread.Sleep(DiscoveryDelayMilliseconds); SendHeartbeat(Flying, Armed); }
+            { Thread.Sleep(DiscoveryDelayMilliseconds); SendState(); }
             // Match the pinned firmware: index zero emits only the first, non-TERMINATE record.
             byte index = requestedIndex == 0 ? (byte)1 : requestedIndex;
             bool terminate = (index == 2 && !MissingMode) || (index == 3 && ConflictingMode);
@@ -1656,6 +1656,9 @@ internal static partial class NativeTerminationTests
             Controller.GetMethod("Observe", HiddenInstance).Invoke(_controller,
                 new object[] { target, Connection.MAV, packet, false });
         }
+
+        // The state of now. The lock keeps an accepted TERMINATE from a change back to the mode before it.
+        internal void SendState() { lock (_sendGate) { SendHeartbeat(Flying, Armed); } }
 
         internal void SendHeartbeat(uint mode, bool armed = true, byte system = 0)
         {
