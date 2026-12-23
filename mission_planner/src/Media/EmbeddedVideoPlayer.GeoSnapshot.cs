@@ -47,7 +47,6 @@ namespace NOMAD.MissionPlanner
         private string _geoFolder;
         private IReadOnlyList<GeoEntity> _geoEntities = Array.Empty<GeoEntity>();
         private GeoClusterReport _geoReport;
-        private Task _geoWrites = Task.CompletedTask;
         // Parent folder of the snapshot folders; tests set it.
         internal string GeoDirectory { get; set; }
         internal GeoSnapshotSet GeoSnapshots => _geo;
@@ -58,8 +57,10 @@ namespace NOMAD.MissionPlanner
         internal IReadOnlyList<GeoGhost> GeoLiveMarkers => _geoLive;
         internal string GeoLiveGap => _geoLiveGap;
         internal int GeoSelected => _geoSelected;
-        // File writes, one after the other; tests wait for them.
-        internal Task GeoWrites => _geoWrites;
+        // The files of the geo snapshots; tests wait for them. The snapshots and the obstacles of the map have their own
+        // queue, because the operator selects their folder, and it can be on a disk that does not answer.
+        private readonly FileQueue _files = new FileQueue(), _pictures = new FileQueue();
+        internal Task GeoWrites => _files.Last;
 
         private void InitializeGeo()
         {
@@ -353,10 +354,7 @@ namespace NOMAD.MissionPlanner
         // done runs on the UI thread after the write, with its error or null.
         private void QueueGeoWrite(Action write, Action<Exception> done = null)
         {
-            var next = _geoWrites.ContinueWith(previous => write(), CancellationToken.None,
-                TaskContinuationOptions.None, TaskScheduler.Default);
-            _geoWrites = next;
-            next.ContinueWith(finished =>
+            _files.Run(write).ContinueWith(finished =>
             {
                 var failure = finished.Exception?.GetBaseException();
                 if (failure != null) { Log.Error("Geo snapshot files could not be saved: " + failure.Message); }
@@ -377,12 +375,13 @@ namespace NOMAD.MissionPlanner
 
         // Saves unsaved snapshots. At the plugin stop, waits up to 3 s for the files, because the process can end. The
         // close of one window does not wait: this thread also sends the setpoints of the other window.
-        private void FlushGeo()
+        private void FlushFiles()
         {
             ClearGeo(null);
             if (!_pluginStopped) { return; }
-            try { _geoWrites.Wait(3000); }
-            catch (AggregateException) { }
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            bool geo = _files.Wait(3000), pictures = _pictures.Wait(Math.Max(0, 3000 - (int)clock.ElapsedMilliseconds));
+            if (!geo || !pictures) { Log.Warn("NOMAD stopped before the disk had all pictures."); }
         }
 
         private object GeoMetadata(GeoSnapshot snapshot)

@@ -329,7 +329,7 @@ namespace NOMAD.MissionPlanner
         {
             if (_mapViewer == null || _mapViewer.IsDisposed)
             {
-                _mapViewer = new MapViewer(_map, _ground, LivePose);
+                _mapViewer = new MapViewer(_map, _ground, LivePose, _pictures);
                 _mapViewer.Show(WpfUi.OwnerForm(this));
             }
             else { _mapViewer.Activate(); }
