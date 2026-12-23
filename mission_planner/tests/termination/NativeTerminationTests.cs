@@ -434,10 +434,10 @@ internal static class NativeTerminationTests
         {
             var captured = peer.Capture();
             int reads = peer.ParameterReads, discoveries = peer.DiscoveryIndices.Count;
-            peer.SendParameter("AFS_ENABLE", 0); peer.Pump(100);
+            peer.SendParameter("AFS_RC", 0); peer.Pump(100);
             Require(!peer.CanRequest && peer.Request(captured).Contains("no termination sent"),
                 "A cached native configuration change retained termination authority");
-            peer.SendParameter("AFS_ENABLE", 1); peer.Pump(100);
+            peer.SendParameter("AFS_RC", 1); peer.Pump(100);
             peer.SendParameter("AFS_TERM_RATE", float.NaN); peer.Pump(100);
             Require(!peer.CanRequest && peer.ModeCommands == 0 && peer.ParameterReads == reads &&
                 peer.DiscoveryIndices.Count == discoveries,
@@ -528,9 +528,13 @@ internal static class NativeTerminationTests
             peer.WaitDiscovery();
             Require(peer.CanRequest && peer.ModeCommands == 0, "A retired readback prevented the scan of the new binding: " + peer.Status);
         }
-        // The old check waits 1.5 s for its answer. The new one must not wait for that.
-        using (var peer = new Peer(initial => initial.Announce = false, waitForDiscovery: false))
+        // The old check waits 60 s for its answer. The new one must not wait for that.
+        var answerWait = Controller.GetField("AnswerWaitMs", HiddenStatic);
+        object usual = answerWait.GetValue(null);
+        answerWait.SetValue(null, 60000);
+        try
         {
+            using var peer = new Peer(initial => initial.Announce = false, waitForDiscovery: false);
             var clock = Stopwatch.StartNew();
             while (peer.DiscoveryIndices.Count == 0 && clock.ElapsedMilliseconds < 5000) { peer.Pump(5); }
             Require(peer.DiscoveryIndices.Count > 0, "The first binding asked for no record");
@@ -538,10 +542,10 @@ internal static class NativeTerminationTests
             peer.DiscoveryIndices.Clear(); peer.Announce = true;
             peer.UpdateBinding(); peer.SendHeartbeat(0);
             clock.Restart();
-            while (peer.DiscoveryIndices.Count == 0 && clock.ElapsedMilliseconds < 5000) { peer.Pump(5); }
+            peer.WaitFor(() => peer.DiscoveryIndices.Count > 0, 30000, "The check of the new binding waited for the old one: ");
             Console.WriteLine("New binding: first request after " + clock.ElapsedMilliseconds + " ms");
-            Require(clock.ElapsedMilliseconds < 1300, "The check of the new binding waited for the old one: " + clock.ElapsedMilliseconds + " ms");
         }
+        finally { answerWait.SetValue(null, usual); }
         using (var peer = new Peer())
         {
             var original = peer.Capture();
@@ -648,8 +652,8 @@ internal static class NativeTerminationTests
             update(eligible, true, true, 50);
             FinishWidget(peer, (Task)pending.GetValue(widget));
             Require(peer.ModeCommands <= 1, "Held/repeated widget input replayed termination");
-            // The check of an aircraft that does not answer goes on by itself.
-            Require(scenario == "Unknown" || (peer.DiscoveryIndices.Count == discoveries && peer.ParameterReads == reads),
+            // The check of an aircraft that does not answer, or that refuses, goes on by itself.
+            Require(scenario == "Unknown" || scenario == "Unsupported" || (peer.DiscoveryIndices.Count == discoveries && peer.ParameterReads == reads),
                 "Gesture/confirmation/request performed capability or parameter discovery: " + scenario);
             if (scenario == "Cancel")
             {
@@ -678,8 +682,14 @@ internal static class NativeTerminationTests
         {
             Require(CardText(widget) == null, "Stock firmware showed the termination card: " + CardText(widget));
             int requests = peer.DiscoveryIndices.Count;
-            Pump(peer, 5600, armed: true);
+            WithRefusedPause(500, () => Pump(peer, 12000, armed: true));
             Require(CardText(widget) == null && peer.DiscoveryIndices.Count == requests, "A complete mode list without termination was read again");
+            // A different station asked, and the aircraft gives its TERMINATE mode.
+            peer.MissingMode = false;
+            peer.SendMode(); peer.Pump(100);
+            WaitReady(peer);
+            Require(peer.CanRequest && CardText(widget) == Ready && CopterSettings.All(peer.Asked.Contains),
+                "A TERMINATE mode after the end of the check did not start it again: " + CardText(widget) + "; " + peer.Status);
         }
         using (var peer = new Peer(initial => initial.DiscoveryAccepted = false))
         using (var widget = Card(peer))
@@ -687,8 +697,18 @@ internal static class NativeTerminationTests
             Require(CardText(widget) == NotReady, "One refused check hid the card: " + CardText(widget));
             Require(!peer.CheckSupport() && CardText(widget) == null, "The card stayed for firmware that refuses its mode list two times: " + CardText(widget));
         }
+        // The refusals can belong to requests of Mission Planner, which uses the same station id. They are not final.
+        WithRefusedPause(500, () =>
+        {
+            using var peer = new Peer(initial => { initial.DiscoveryAccepted = false; initial.AckTarget = MAVLinkInterface.gcssysid; });
+            using var widget = Card(peer);
+            Require(!peer.CheckSupport() && CardText(widget) == null, "The fixture did not hide the card: " + CardText(widget));
+            peer.DiscoveryAccepted = true;
+            WaitReady(peer);
+            Require(peer.CanRequest && CardText(widget) == Ready, "Refusals alone hid the termination for ever: " + peer.Status);
+        });
         // The refusals of requests from a different station: they say nothing about this check.
-        using (var peer = new Peer(initial => { initial.DiscoveryAccepted = false; initial.AckTarget = 77; }))
+        using (var peer = new Peer(initial => { initial.DiscoveryAccepted = false; initial.AckTarget = (byte)(MAVLinkInterface.gcssysid - 1); }))
         using (var widget = Card(peer))
         {
             Require(!peer.CheckSupport() && CardText(widget) == NotReady, "Refusals for a different station hid the card");
@@ -740,7 +760,8 @@ internal static class NativeTerminationTests
         {
             Require(!peer.CanRequest && CardText(widget) == Disabled, "Installed but disabled termination was hidden: " + CardText(widget));
             peer.DiscoveryAccepted = false;
-            Require(!peer.CheckSupport() && CardText(widget) == Disabled, "A failed check hid installed termination: " + CardText(widget));
+            for (int check = 0; check < 3; check++)
+            { Require(!peer.CheckSupport() && CardText(widget) == Disabled, "A refused check hid installed termination: " + CardText(widget)); }
             peer.Pump(3600);
             Require(peer.Status.Contains("No fresh") && CardText(widget) == "Unavailable · no heartbeat",
                 "A lost link hid installed termination: " + CardText(widget));
@@ -791,7 +812,15 @@ internal static class NativeTerminationTests
     }
 
     private const string NotReady = "Not ready · NOMAD tries again", Ready = "Hover · press/release both Shifts to review",
-        Disabled = "Unavailable · AFS_ENABLE is 0, not 1";
+        Disabled = "Unavailable · AFS_ENABLE is 0";
+    private static void WithRefusedPause(int milliseconds, Action test)
+    {
+        var pause = Controller.GetField("RefusedPauseMs", HiddenStatic);
+        object usual = pause.GetValue(null);
+        pause.SetValue(null, milliseconds);
+        try { test(); }
+        finally { pause.SetValue(null, usual); }
+    }
     // Null while the Dashboard does not show the card.
     private static string CardText(IDisposable widget)
     {
@@ -846,22 +875,76 @@ internal static class NativeTerminationTests
                 "Refused in vertical flight · AHRS_OPTIONS is 0, without bit 1. Both Shifts to review",
                 "A QuadPlane with the type of a copter was not recognized: " + CardText(widget) + "; " + peer.Status);
         }
-        // The aircraft answered: termination is not configured. The correction can come later, also from Mission Planner.
-        using (var peer = new Peer(initial => initial.Enabled = 0))
+        // The aircraft answered: termination is not configured. Copter then says that the mode is not selectable. The
+        // correction can come later, also from Mission Planner. The check must read the record again at once.
+        foreach (string name in new[] { "AFS_ENABLE", "AFS_TERM_ACTION" })
+        {
+            using var peer = new Peer(initial => { if (name == "AFS_ENABLE") { initial.Enabled = 0; } else { initial.Action = 42; } });
+            using var widget = Card(peer);
+            Require(!peer.CanRequest && CardText(widget) == (name == "AFS_ENABLE" ? Disabled : "Unavailable · AFS_TERM_ACTION is 42, not 44"),
+                "The card did not name the setting to correct: " + CardText(widget));
+            peer.DiscoveryIndices.Clear();
+            peer.Enabled = 1; peer.Action = 44;
+            peer.SendParameter(name, name == "AFS_ENABLE" ? 1 : 44);
+            // The limit is below the shortest pause of the check.
+            peer.WaitFor(() => peer.CanRequest, 4000, "The corrected " + name + " did not make termination available: ");
+            Require(CardText(widget) == Ready && peer.AskedRecords == "2" && peer.ModeCommands == 0,
+                "The check did not read only the TERMINATE record again: " + peer.AskedRecords + "; " + CardText(widget));
+        }
+        // The aircraft refuses, and the message about the correction does not arrive. The check asks again, also when armed,
+        // and only for what refuses.
+        foreach (string cause in new[] { "AFS_RC", "mode" })
+        {
+            using var peer = new Peer(initial => { if (cause == "mode") { initial.Selectable = false; } else { initial.Others[cause] = 0; } });
+            using var widget = Card(peer);
+            Require(!peer.CanRequest && CardText(widget) == "Unavailable · " + (cause == "mode" ? "the mode is not selectable" : "AFS_RC is 0"),
+                "The card did not give the reason of the aircraft: " + CardText(widget));
+            peer.DiscoveryIndices.Clear(); peer.Asked.Clear();
+            Pump(peer, 6000, armed: true);
+            peer.Selectable = true; peer.Others["AFS_RC"] = 1;
+            WaitReady(peer);
+            Require(peer.CanRequest && peer.AskedRecords == (cause == "mode" ? "2" : "") && peer.Asked.All(name => name == cause),
+                "The check did not ask only for what refused: " + peer.AskedRecords + "; " + string.Join(",", peer.Asked));
+            peer.WaitDiscovery(); peer.DiscoveryIndices.Clear(); peer.Asked.Clear();
+            Pump(peer, 11000, armed: true);
+            Require(peer.CanRequest && peer.DiscoveryIndices.Count == 0 && peer.Asked.Count == 0, "A complete and good check asked again");
+        }
+        // The firmware uses the descent limit without its sign.
+        foreach (bool plane in new[] { false, true })
+        {
+            using var peer = new Peer(initial => { initial.QuadPlane = plane; initial.Others["WP_SPD_DN"] = initial.Others["Q_WP_SPD_DN"] = -3; });
+            using var widget = Card(peer);
+            Require(peer.CanRequest && CardText(widget) == Ready, "A negative descent limit refused the termination: " + CardText(widget));
+        }
+        // Mission Planner has settings from before a reboot, or from a different aircraft with this id.
+        using (var peer = new Peer(initial =>
+        {
+            foreach (string name in CopterSettings) { initial.Listed[name] = initial.Others.TryGetValue(name, out float value) ? value : 0; }
+            initial.Listed["AFS_ENABLE"] = 1; initial.Listed["AFS_TERM_ACTION"] = 44; initial.Listed["AFS_TERM_RATE"] = 2.2f;
+            initial.Listed["Q_WP_SPD_DN"] = 3; initial.Listed["AHRS_OPTIONS"] = 0;
+            initial.Others["AFS_RC"] = 0;
+        }))
         using (var widget = Card(peer))
         {
-            int records = peer.DiscoveryIndices.Count, reads = peer.ParameterReads;
-            Pump(peer, 5600, armed: true);
-            Require(peer.DiscoveryIndices.Count == records && peer.ParameterReads == reads && CardText(widget) == Disabled,
-                "Disabled termination was read again: " + CardText(widget));
-            peer.SendParameter("AFS_ENABLE", 1); peer.Pump(100);
-            Require(peer.CanRequest && CardText(widget) == Ready && peer.DiscoveryIndices.Count == records,
-                "A corrected setting did not make termination available: " + CardText(widget));
+            Require(!peer.CanRequest && CardText(widget) == "Unavailable · AFS_RC is 0",
+                "An old setting of Mission Planner made termination available: " + CardText(widget));
+            Require(CopterSettings.All(peer.Asked.Contains) && !peer.Asked.Contains("AHRS_OPTIONS"),
+                "An old setting of Mission Planner made a plane of a copter, or it was not read: " + string.Join(",", peer.Asked));
+        }
+        // Half of all requests and half of all answers are lost.
+        foreach (int seed in new[] { 1, 2 })
+        {
+            using var peer = new Peer(initial => { initial.ModeCount = 10; initial.Loss = new Random(seed); }, waitForDiscovery: false);
+            var clock = Stopwatch.StartNew();
+            peer.WaitFor(() => peer.CanRequest, 120000, "Termination did not get ready with 50 % loss: ");
+            long ready = clock.ElapsedMilliseconds;
+            peer.WaitFor(() => Unread(peer) == null, 120000, "The settings did not come with 50 % loss: ");
+            Console.WriteLine("50 % loss, seed " + seed + ": available after " + ready + " ms, all settings after " + clock.ElapsedMilliseconds + " ms");
         }
         // A setting that changes in flight can make the aircraft refuse TERMINATE. The card must not say that it is ready.
         foreach (var change in new (string Name, float Value, string Text)[] { ("WP_SPD_DN", 1.5f, "WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2"),
-            ("AFS_RC", 0, "AFS_RC is 0"), ("AFS_GEOFENCE", 0, "AFS_GEOFENCE is 0"), ("AFS_RC_FAIL_TIME", 5, "AFS_RC_FAIL_TIME is 5, not 0.1 to 4.5"),
-            ("AFS_TERM_RATE", 1.5f, "AFS_TERM_RATE is 1.5, below 2") })
+            ("AFS_RC", 0, "AFS_RC is 0"), ("AFS_GEOFENCE", 0, "AFS_GEOFENCE is 0"), ("AFS_RC_FAIL_TIME", 5, "AFS_RC_FAIL_TIME is 5, above 4.5"),
+            ("AFS_TERM_RATE", 1.5f, "AFS_TERM_RATE is 1.5, below 2"), ("AFS_TERM_RATE", 1.9999999f, "AFS_TERM_RATE is 1.99999988, below 2") })
         {
             using var peer = new Peer();
             using var widget = Card(peer);
@@ -1087,6 +1170,11 @@ internal static class NativeTerminationTests
         internal int LostRecord = 2;
         // Settings that never get an answer, and settings that lose their first answer.
         internal readonly HashSet<string> Silent = new HashSet<string>(), LoseOnce = new HashSet<string>();
+        // The list of Mission Planner before the controller starts.
+        internal readonly Dictionary<string, float> Listed = new Dictionary<string, float>();
+        // Loses half of the requests and half of the answers.
+        internal Random Loss;
+        private bool Lost { get { lock (_sendGate) { return Loss != null && Loss.Next(2) == 0; } } }
         // Only a QuadPlane has the Q_ limit, and it does not have the limit of a copter.
         internal bool QuadPlane;
         // The station that the ACK of a mode request names. Zero: none.
@@ -1129,6 +1217,8 @@ internal static class NativeTerminationTests
             Output.GetField("CurrentConnection", HiddenStatic).SetValue(null, new Func<MAVLinkInterface>(() => Connection));
             Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { Config });
             Connection.giveComport = StartBusy;
+            foreach (var item in Listed)
+            { Connection.MAV.param.Add(new MAVLink.MAVLinkParam(item.Key, item.Value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
             _controller = Activator.CreateInstance(Controller, HiddenInstance, null, new object[] { Config }, null);
             if (SendBoundHeartbeat) { SendHeartbeat(0, Armed); }
             Pump(100);
@@ -1230,7 +1320,7 @@ internal static class NativeTerminationTests
                 try
                 {
                     var packet = parser.ReadPacket(_server.GetStream());
-                    if (packet == null) { continue; }
+                    if (packet == null || Lost) { continue; }
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_REQUEST_READ)
                     {
                         Interlocked.Increment(ref ParameterReads);
@@ -1309,7 +1399,9 @@ internal static class NativeTerminationTests
                     terminate ? (index == 3 && !SameTerminationMode ? Mode + 1 : Mode) : index == 1 ? 27U : 9U,
                 mode_index = responseIndex,
                 number_modes = ZeroCount ? (byte)0 : ChangedCount && index == 2 ? (byte)4 : ModeCount,
-                properties = ModeProperties | (terminate && (!Selectable || (FirstNonselectable && index == 2)) ?
+                // Copter gives a mode that is not selectable while the termination is not configured. Plane does not.
+                properties = ModeProperties | (terminate && (!Selectable || (FirstNonselectable && index == 2) ||
+                    (!QuadPlane && (Enabled == 0 || Action != 44))) ?
                     (uint)MAVLink.MAV_MODE_PROPERTY.NOT_USER_SELECTABLE : 0U),
                 mode_name = Encoding.ASCII.GetBytes((terminate ?
                     (TrailingNameBytes ? "TERMINATE\0TERM\0\0Controlled terminat" : "TERMINATE") :
@@ -1351,6 +1443,7 @@ internal static class NativeTerminationTests
 
         private void Send(MAVLink.MAVLINK_MSG_ID id, object payload, byte system = 0)
         {
+            if (id != MAVLink.MAVLINK_MSG_ID.HEARTBEAT && Lost) { return; }
             lock (_sendGate)
             {
                 byte[] bytes = _encoder.GenerateMAVLinkPacket20(id, payload, false, system == 0 ? System : system, 42, -1);

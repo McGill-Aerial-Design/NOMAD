@@ -291,6 +291,21 @@ internal static partial class NativeFenceParametersTests
                 }
             }
         }
+        // The firmware uses the descent limit without its sign.
+        using (var peer = new Peer())
+        {
+            peer.AddTermination(false);
+            peer.Values["WP_SPD_DN"] = -3;
+            using (var shared = (IDisposable)Create("TerminationController", peer.Config))
+            {
+                peer.Heartbeat(false); peer.Pump(30);
+                peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
+                peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
+                peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
+                string status = (string)peer.Controller.GetType().GetProperty("TerminationStatus", Hidden).GetValue(peer.Controller);
+                Check(status.Contains("2–3 m/s"), "A negative descent limit was not used by its size: " + status);
+            }
+        }
     }
 
     private static Dictionary<string, float> EditTermination(IList parameters, NOMADConfig config)

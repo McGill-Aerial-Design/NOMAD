@@ -20,9 +20,11 @@ namespace NOMAD.MissionPlanner
     {
         private const int CheckTimeoutMs = 30000, BurstMs = 20000, BusyWaitMs = 5000, WriteWaitMs = 3000;
         // The time between two requests on a link that does not answer faster, and the wait for the last answer of a round.
-        private const int PaceMs = 200, AnswerWaitMs = 1500, RefusalWaitMs = 300;
-        // Rounds without a new answer before a pause. The pause is shorter until the aircraft gave its TERMINATE mode.
-        private const int Rounds = 3, FirstPauseMs = 5000, LastPauseMs = 60000, LastPauseWithoutModeMs = 10000;
+        private const int PaceMs = 200, RefusalWaitMs = 300;
+        // Rounds without a new answer before a pause. The pause is short while the termination is not available.
+        private const int Rounds = 3, FirstPauseMs = 5000, LastPauseMs = 60000, ShortPauseMs = 10000;
+        // Not constant for the tests.
+        private static int AnswerWaitMs = 1500, RefusedPauseMs = 60000;
 
         // The TERMINATE records, by their index in the mode list.
         private readonly Dictionary<int, (uint Mode, string Name, bool Selectable)> _terminations =
@@ -54,7 +56,7 @@ namespace NOMAD.MissionPlanner
         // One for each binding. It does not wait for the one before it, which stops at its next request.
         private async Task ReadAircraftAsync(OutputController.NativeTarget target, MAVState mav)
         {
-            int pause = FirstPauseMs;
+            int retry = FirstPauseMs;
             bool first = true;
             while (true)
             {
@@ -68,28 +70,80 @@ namespace NOMAD.MissionPlanner
                 // Also a fault of a different part: a change of the connection runs the code of each part that follows it.
                 catch (Exception error) { Log.Warn("Termination check failed: " + error.Message); }
                 Task wake;
-                bool answered;
                 lock (_gate)
                 {
                     if (!Owns(target)) { return; }
                     // Somebody asked for a new check while this one came to its end.
                     goOn |= _wake.Task.IsCompleted && !_answered;
-                    answered = _answered;
                     _reading = goOn;
-                    Signal(ref _burst);
+                    if (!goOn) { Signal(ref _burst); }
                     Signal(ref _wake);
                     wake = _wake.Task;
-                    pause = Math.Min(pause, _mode.HasValue ? LastPauseMs : LastPauseWithoutModeMs);
                 }
-                if (goOn) { pause = FirstPauseMs; continue; }
-                if (answered) { await wake.ConfigureAwait(false); pause = FirstPauseMs; }
-                else
+                if (goOn) { retry = FirstPauseMs; continue; }
+                for (bool ask = false; !ask;)
                 {
-                    await Task.WhenAny(wake, Task.Delay(pause)).ConfigureAwait(false);
-                    pause *= 2;
+                    int pause;
+                    lock (_gate) { pause = NextPause(retry); }
+                    bool woken = await Task.WhenAny(wake, Task.Delay(pause)).ConfigureAwait(false) == wake;
+                    lock (_gate)
+                    {
+                        if (!Owns(target)) { return; }
+                        if (!woken) { AskAgain(); }
+                        ask = woken || !_answered;
+                        if (ask) { _reading = true; _wake = NewSignal(); }
+                    }
+                    retry = woken ? FirstPauseMs : Math.Min(2 * retry, LastPauseMs);
                 }
-                lock (_gate) { if (Owns(target)) { _reading = true; _wake = NewSignal(); } }
             }
+        }
+
+        // In _gate. The time until the next look at what is missing or refused.
+        private int NextPause(int retry) => _answered && _none && _emptyLists < 2 ? RefusedPauseMs :
+            _mode.HasValue && !_answered && Refusing().Count == 0 ? retry : Math.Min(retry, ShortPauseMs);
+
+        // In _gate. The answer to a corrected setting can be lost, and a different station can correct it. So the check asks
+        // again for each answer that refuses the termination. Two complete lists without TERMINATE are final. Refusals alone
+        // are not: they can belong to a request of Mission Planner.
+        private void AskAgain()
+        {
+            if (!_answered || !_none) { Forget(Refusing()); }
+            else if (_emptyLists < 2) { StartAgain(); }
+        }
+
+        // In _gate. The settings and the records with which the aircraft refuses.
+        private List<object> Refusing()
+        {
+            var items = new List<object>();
+            if (_none) { return items; }
+            foreach (string name in Settings.Where(name => ProblemOf(name, _settings) != null))
+            {
+                items.Add(name);
+                if (name == "WP_SPD_DN" || name == "Q_WP_SPD_DN") { items.Add("AFS_TERM_RATE"); }
+            }
+            if (!_selectable || _ambiguous) { items.AddRange(_terminations.Keys.Cast<object>()); }
+            return items;
+        }
+
+        // In _gate. The check asks for these items again. What the aircraft said counts until it says something different.
+        private void Forget(List<object> items)
+        {
+            foreach (object item in items)
+            {
+                if (item is int index) { _records.Remove(index); _named.Remove(index); }
+                else { _read.Remove((string)item); }
+            }
+            if (items.Count == 0) { return; }
+            _answered = false;
+            _most = Have;
+        }
+        private int Have => _records.Count + _read.Count + _emptyLists * 256;
+
+        // In _gate. Ends the pause.
+        private void Wake()
+        {
+            _reading = true;
+            _wake.TrySetResult(true);
         }
 
         // In _gate.
@@ -142,12 +196,12 @@ namespace NOMAD.MissionPlanner
                 await UntilAsync(() => !_refused || !missing.Any(Missing), RefusalWaitMs).ConfigureAwait(false);
                 lock (_gate)
                 {
-                    int have = _records.Count + _read.Count + _emptyLists * 256;
-                    idle = have > _most ? 0 : idle + 1;
-                    _most = Math.Max(_most, have);
+                    idle = Have > _most ? 0 : idle + 1;
+                    _most = Math.Max(_most, Have);
                     // Mission Planner asks for other messages at the connection, and a refusal does not tell its message. So
-                    // one burst is not sufficient. The pause between two bursts separates the two checks.
-                    if (_refused && _modeCount == 0 && ++_refusals >= 2 * Rounds) { SetNoTermination(); }
+                    // one burst is not sufficient. The pause between two bursts separates the two checks. A refusal does not
+                    // take back a TERMINATE record.
+                    if (_refused && _modeCount == 0 && _terminations.Count == 0 && ++_refusals >= 2 * Rounds) { SetNoTermination(); }
                 }
             }
             return false;
@@ -210,14 +264,16 @@ namespace NOMAD.MissionPlanner
             _answered = false;
         }
 
-        // Mission Planner can have settings that came before this binding. A value that would refuse is not taken: the check
-        // asks the aircraft for it. Its list can be locked for 1 s, so this runs in no lock.
+        // Mission Planner can have settings that came before this binding. They count at once, but the aircraft is still asked:
+        // they can be from before a reboot, or from a different aircraft with the same id. So a value that would refuse is
+        // not taken. Also not a descent limit: the wrong one of the two would give the wrong type of aircraft. The list can
+        // be locked for 1 s, so this runs in no lock.
         private void TakeSettings(OutputController.NativeTarget target, MAVState mav)
         {
             var known = new Dictionary<string, float>();
             try
             {
-                foreach (string name in AllSettings) { if (mav.param.ContainsKey(name)) { known[name] = (float)mav.param[name]; } }
+                foreach (string name in EntrySettings) { if (mav.param.ContainsKey(name)) { known[name] = (float)mav.param[name]; } }
             }
             catch (Exception) { return; }
             lock (_gate)
@@ -227,7 +283,6 @@ namespace NOMAD.MissionPlanner
                 {
                     if (_settings.ContainsKey(item.Key) || ProblemOf(item.Key, known) != null) { continue; }
                     _settings[item.Key] = item.Value;
-                    _read.Add(item.Key);
                 }
             }
         }
@@ -284,8 +339,15 @@ namespace NOMAD.MissionPlanner
         {
             string name = Encoding.ASCII.GetString(value.param_id).TrimEnd('\0');
             if (!AllSettings.Contains(name)) { return; }
+            bool changed = _settings.TryGetValue(name, out float old) && old != value.param_value;
             _settings[name] = value.param_value;
             _read.Add(name);
+            // Copter makes its record from these two settings: with a wrong one, TERMINATE is not selectable.
+            if (changed && (name == "AFS_ENABLE" || name == "AFS_TERM_ACTION") && _terminations.Count > 0)
+            {
+                Forget(_terminations.Keys.Cast<object>().ToList());
+                Wake();
+            }
             Signal(ref _changed);
         }
 
@@ -319,7 +381,8 @@ namespace NOMAD.MissionPlanner
                 _terminations[mode.mode_index] = (mode.custom_mode, name, selectable);
                 _named.Add(mode.mode_index);
                 _installed = true;
-                _none = false;
+                // The check can be at its end without a termination. This record starts it again.
+                if (_none) { _none = _answered = false; _emptyLists = 0; Wake(); }
                 SetMode();
             }
             // The last record without the name goes away only after two complete checks.
@@ -347,9 +410,8 @@ namespace NOMAD.MissionPlanner
                 if (_disposed || target == null || !Fresh) { return false; }
                 if (_answered) { StartAgain(); }
                 _outcome = null;
-                _reading = true;
                 burst = _burst.Task;
-                _wake.TrySetResult(true);
+                Wake();
             }
             await Task.WhenAny(burst, Task.Delay(CheckTimeoutMs)).ConfigureAwait(false);
             if (!target.IsCurrent) { return false; }
@@ -376,8 +438,7 @@ namespace NOMAD.MissionPlanner
                 _outcome = null;
                 if (_target == null) { return; }
                 StartAgain();
-                _reading = true;
-                _wake.TrySetResult(true);
+                Wake();
             }
         }
 
@@ -421,18 +482,23 @@ namespace NOMAD.MissionPlanner
         private static string ProblemOf(string name, IDictionary<string, float> settings)
         {
             if (!settings.TryGetValue(name, out float value)) { return null; }
-            string Text(float number) => number.ToString("0.##", CultureInfo.InvariantCulture);
+            // All digits: a value just below a limit must not look like the limit.
+            string Text(float number) => number.ToString("R", CultureInfo.InvariantCulture);
             string expected = null;
             switch (name)
             {
-                case "AFS_ENABLE": expected = value == 1 ? null : ", not 1"; break;
                 case "AFS_TERM_ACTION": expected = value == 44 ? null : ", not 44"; break;
-                case "AFS_TERM_RATE": expected = value >= 2 && !float.IsInfinity(value) ? null : ", below 2"; break;
-                case "AFS_RC": case "AFS_GEOFENCE": expected = value != 0 ? null : ""; break;
-                case "AFS_RC_FAIL_TIME": expected = value > 0 && value <= 4.5f ? null : ", not 0.1 to 4.5"; break;
+                case "AFS_TERM_RATE":
+                    expected = float.IsNaN(value) || float.IsInfinity(value) ? ", not a finite number" : value >= 2 ? null : ", below 2";
+                    break;
+                case "AFS_ENABLE": case "AFS_RC": case "AFS_GEOFENCE": expected = value != 0 ? null : ""; break;
+                case "AFS_RC_FAIL_TIME":
+                    expected = value > 0 && value <= 4.5f ? null : value > 4.5f ? ", above 4.5" : ", not above 0";
+                    break;
                 case "AHRS_OPTIONS": expected = ((int)value & 2) != 0 ? null : ", without bit 1"; break;
                 case "WP_SPD_DN": case "Q_WP_SPD_DN":
-                    if (settings.TryGetValue("AFS_TERM_RATE", out float rate) && !(rate <= value)) { expected = ", below AFS_TERM_RATE " + Text(rate); }
+                    // The firmware uses the value without its sign.
+                    if (settings.TryGetValue("AFS_TERM_RATE", out float rate) && !(rate <= Math.Abs(value))) { expected = ", below AFS_TERM_RATE " + Text(rate); }
                     break;
             }
             return expected == null ? null : name + " is " + Text(value) + expected;
@@ -442,10 +508,11 @@ namespace NOMAD.MissionPlanner
         private string CurrentProblem =>
             _ambiguous ? "the aircraft gives more than one TERMINATE mode, or an invalid one" :
             _none ? "the aircraft has no TERMINATE mode" :
-            _mode.HasValue && !_selectable ? "the mode is not selectable" :
-            // In forward flight, a QuadPlane does not test the vertical descent.
+            // In forward flight, a QuadPlane does not test the vertical descent. A wrong setting can be the cause of a mode
+            // that is not selectable, so the settings come first.
             EntrySettings.Concat(Plane ? new string[0] : new[] { "WP_SPD_DN" }).Select(name => ProblemOf(name, _settings))
-                .FirstOrDefault(problem => problem != null);
+                .FirstOrDefault(problem => problem != null) ??
+            (_mode.HasValue && !_selectable ? "the mode is not selectable" : null);
         internal string Problem { get { lock (_gate) { return CurrentProblem; } } }
         // NOMAD does not know which response a QuadPlane selects.
         internal string VerticalProblem

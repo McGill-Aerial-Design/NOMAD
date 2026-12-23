@@ -99,22 +99,24 @@ show private values numerically; use Full Parameter List and explicit write/read
 NOMAD reads the termination support when the selected aircraft connects. It reads the mode list, record by record, and the
 settings that the firmware tests before the entry: `AFS_ENABLE`, `AFS_TERM_ACTION`, `AFS_TERM_RATE`, `AFS_RC`,
 `AFS_GEOFENCE`, `AFS_RC_FAIL_TIME` and `WP_SPD_DN`. For a QuadPlane, it reads `Q_WP_SPD_DN` and `AHRS_OPTIONS` instead of
-`WP_SPD_DN`. Settings that Mission Planner already has are not read again.
+`WP_SPD_DN`. An `AFS_` setting that Mission Planner already has counts at once, and NOMAD still asks the aircraft for it.
 
 These rules apply:
 
 - Termination is available as soon as the aircraft gave a selectable `TERMINATE` mode.
 - Only something that the aircraft said can refuse it: a wrong setting, a mode that is not selectable, or two different
   `TERMINATE` modes. NOMAD follows each later change, so a corrected setting makes termination available again.
+- While something refuses, NOMAD asks for that item again after 10 s or less, also while the aircraft is armed.
 - A setting that did not come is a warning with its name. It does not refuse the termination.
-- An aircraft has no termination if two complete checks say so.
+- An aircraft has no termination if two complete mode lists say so. If the aircraft only refuses to give its list, NOMAD
+  tests it again each 60 s.
 
 NOMAD cannot see the state of the aircraft estimates, so an aircraft that is ready can still refuse.
 
 The requests of this check do not take the link from other requests of Mission Planner or NOMAD. If Mission Planner uses the
 link at the connection, the check waits for it, 5 s at most. The check asks only for the answers that are missing, also while
 the aircraft is armed. After three rounds without a new answer it makes a pause of 5 s. The pause becomes longer, up to 60 s,
-or up to 10 s until the aircraft gave its `TERMINATE` mode.
+or up to 10 s while termination is not available.
 A new connection, a different aircraft, a reboot of the aircraft or a save in Settings starts a new check.
 
 The Dashboard shows the state on the **Terminate** card:

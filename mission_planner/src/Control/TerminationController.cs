@@ -183,7 +183,8 @@ namespace NOMAD.MissionPlanner
             Owns(target) && target != null && mode.HasValue && _mode == mode && Fresh && _armed && _observedMode != mode &&
             CurrentProblem == null;
 
-        // Captured before the confirmation dialog; no future aircraft/profile may inherit that confirmation.
+        // Captured before the confirmation dialog; no future aircraft/profile may inherit that confirmation. A setting that
+        // changes does not end it: CanSend tests the present values at the request, and refuses if one of them refuses.
         internal bool TryCaptureRequest(out long generation, out uint mode)
         {
             lock (_gate)

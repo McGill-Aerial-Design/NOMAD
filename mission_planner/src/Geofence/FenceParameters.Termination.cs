@@ -32,7 +32,8 @@ namespace NOMAD.MissionPlanner
                 // The check asked for each setting, and Mission Planner lists each answer.
                 if (!mav.param.ContainsKey(_descentLimit))
                 { TerminationStatus = "Unavailable: " + _descentLimit + " not read. Read the settings again."; return; }
-                float limit = await ReadParameterAsync(_descentLimit).ConfigureAwait(false);
+                // The firmware uses the limit without its sign.
+                float limit = Math.Abs(await ReadParameterAsync(_descentLimit).ConfigureAwait(false));
                 EnsureCurrentRead();
                 if (!Finite(limit) || limit < 2)
                 { TerminationStatus = "Unavailable: native descent capability is below 2 m/s or invalid."; return; }
@@ -116,7 +117,7 @@ namespace NOMAD.MissionPlanner
                     if (await ReadParameterAsync(parameter.Name).ConfigureAwait(false) != parameter.Value) { return false; }
                 }
             }
-            float limit = await ReadParameterAsync(_descentLimit).ConfigureAwait(false);
+            float limit = Math.Abs(await ReadParameterAsync(_descentLimit).ConfigureAwait(false));
             return CanApply && _termination.CanConfigure(_target.Generation) && Finite(limit) && limit >= rate;
         }
 
