@@ -448,6 +448,28 @@ internal static partial class VideoLifetimeTests
     private static string Describe(List<float[]> points) =>
         string.Join("; ", points.Select(p => string.Join(",", p.Select(v => v.ToString("0.###")))));
 
+    // The aircraft stood at its last report, 0.5 s ago. NOMAD sent 5 m/s north from 0.8 s ago on. A stop command now
+    // does not take these setpoints back. A trunk nearer than the clearance to the end of this motion is a no.
+    private static void StopRuleSeesSentSetpoints()
+    {
+        const double Age = .5, First = .8, Speed = 5;
+        var sent = new List<double[]> { new[] { 2.0, 0, 0 } };
+        for (int ago = 8; ago > 0; ago--) { sent.Add(new[] { ago * .1, Speed, 0 }); }
+        var motion = new AircraftMotion(0, 0, 0, 0, sent, BenchHold, Age);
+        double vn = 0, ve = 0, an = 0, ae = 0, meters = 0;
+        for (double time = 0; time < 10; time += .01)
+        {
+            PathPlanner.Slowest.Step(time < First ? Speed : 0, 0, .01, ref vn, ref ve, ref an, ref ae);
+            meters += vn * .01;
+        }
+        Check(meters > .6, "The setpoints on their way must move the aircraft: " + meters);
+        bool CanStop(double trunk) => PathPlanner.CanStop(new List<double[]> { new[] { trunk, 0.0 } }, motion, 0, 0);
+        Check(!CanStop(meters + PathPlanner.ClearanceMeters - .3), "The stop rule missed a trunk " +
+            (meters + PathPlanner.ClearanceMeters - .3).ToString("0.00") + " m ahead; the aircraft flies " +
+            meters.ToString("0.00") + " m toward it");
+        Check(CanStop(meters + PathPlanner.ClearanceMeters + 2), "A far trunk must not stop the aircraft");
+    }
+
     // Steady flight at (north, east): the setpoints sent in the last second were that velocity.
     private static AircraftMotion Steady(double north, double east) => new AircraftMotion(north, east, 0, 0,
         new List<double[]> { new[] { 1.0, north, east }, new[] { .1, north, east } }, PathPlanner.CommandSeconds, 0);

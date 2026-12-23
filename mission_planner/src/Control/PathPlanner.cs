@@ -133,8 +133,11 @@ namespace NOMAD.MissionPlanner
         {
             var states = chain.Select(response => new Rollout(motion, response, north, east)).ToArray();
             var slowest = chain[chain.Length - 1];
+            // The aircraft still flies the setpoints on their way: a stop command can follow a fast one.
+            double commanded = motion.Sent.Select(sent => Math.Sqrt(sent[1] * sent[1] + sent[2] * sent[2]))
+                .Concat(new[] { Math.Sqrt(north * north + east * east) }).Max();
             double speed = Math.Sqrt(motion.VelocityNorth * motion.VelocityNorth +
-                motion.VelocityEast * motion.VelocityEast) + Math.Sqrt(north * north + east * east);
+                motion.VelocityEast * motion.VelocityEast) + commanded;
             double reach = slowest.StopMeters(speed) + ClearanceMeters +
                 speed * (slowest.DelaySeconds + motion.SampleAgeSeconds + motion.HoldSeconds);
             // An aircraft already nearer than ClearanceMeters may leave: its line out may dip EscapeMeters (a grid

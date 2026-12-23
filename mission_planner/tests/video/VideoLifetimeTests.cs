@@ -144,6 +144,7 @@ internal static partial class VideoLifetimeTests
             Run("full obstacle memory drops the farthest cells, not a new near obstacle", ObstacleMemoryFull);
             Run("obstacle points: nearest first, heading, range and level in the body frame", MapPoints);
             Run("ground grid stays flat and bounded; map directions and columns", GroundGridAndView);
+            Run("stop rule sees the trunk that the setpoints on their way lead to", StopRuleSeesSentSetpoints);
             Run("path planner around mapped obstacles and depth range", MapSteering);
             Run("path planner never throws or returns a non-finite command on random inputs", PathPlannerRobustness);
             Run("path planner reuses its grid buffers", PathPlannerAllocation);
