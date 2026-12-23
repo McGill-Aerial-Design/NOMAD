@@ -55,6 +55,7 @@ namespace NOMAD.MissionPlanner
         private readonly PerspectiveCamera _camera = new PerspectiveCamera
         { FieldOfView = 60, NearPlaneDistance = .3, FarPlaneDistance = 3000 };
         private readonly TextBlock _status = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        private readonly TextBlock _saveStatus = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 6, 0, 8) };
         private readonly ComboBox _mode = new ComboBox { Width = 130, Items = { "Orbit", "Camera view" } };
         private readonly CheckBox _showCells = new CheckBox { Content = "Obstacles", IsChecked = true };
         private readonly CheckBox _showGround = new CheckBox { Content = "Ground", IsChecked = true };
@@ -90,7 +91,7 @@ namespace NOMAD.MissionPlanner
             { _map.Clear(); _ground.Clear(); _trail.Clear(); _groundVersion = -1; Rebuild(); });
             clear.ToolTip = "Forget every obstacle, the ground and the trail.";
             var bar = new WrapPanel { Margin = new Thickness(6, 6, 6, 0) };
-            foreach (UIElement item in new UIElement[] { _mode, _showCells, _showGround, saveCells, clear })
+            foreach (UIElement item in new UIElement[] { _mode, _showCells, _showGround, saveCells, clear, _saveStatus })
             { bar.Children.Add(item); }
             _showCells.Margin = _showGround.Margin = new Thickness(6, 6, 12, 8);
             _status.Margin = new Thickness(8, 0, 8, 6);
@@ -391,15 +392,20 @@ namespace NOMAD.MissionPlanner
             })
             {
                 if (dialog.ShowDialog(this) != WinForms.DialogResult.OK) { return; }
-                UiAsync.Run(null, () => SaveObstacles(dialog.FileName), "Save of the obstacles");
+                UiAsync.Run(null, () => SaveObstacles(dialog.FileName), ObstacleSave);
             }
         }
 
-        internal Task SaveObstacles(string path)
+        private const string ObstacleSave = "Save of the obstacles";
+        internal async Task SaveObstacles(string path)
         {
             // The text of a full map takes 0.3 s, so the pool makes it too.
             var cells = _map.Mapped(Now());
-            return _files.Run(() => File.WriteAllText(path, ObstacleMemory.Ply(cells)));
+            string result = "Saved: " + Path.GetFileName(path);
+            _saveStatus.Text = "Saving…";
+            await Guard.TryAsync(ObstacleSave, () => _files.Run(() => File.WriteAllText(path, ObstacleMemory.Ply(cells))),
+                (name, error) => { result = "Not saved: " + NewFile.Cause(error); NewFile.Notify(name, error); });
+            _saveStatus.Text = result;
         }
     }
 }

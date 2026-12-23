@@ -276,10 +276,14 @@ namespace NOMAD.MissionPlanner
             { args.Handled = true; ToggleFullscreen(); }
         }
 
-        public void TakeSnapshot() => UiAsync.Run(null, () =>
-            SaveSnapshotAsync(Environment.GetFolderPath(Environment.SpecialFolder.Desktop)), "Snapshot");
+        public void TakeSnapshot() => UiAsync.Run(null, () => SaveSnapshotAsync(null), "Snapshot");
 
-        // Returns the path, or null. The Desktop can be a folder of OneDrive, so the picture goes to the disk on the pool.
+        // Each one keeps its frame until the disk has it, and the frames of the video use the same memory.
+        private const int WaitingSnapshots = 3;
+        private int _snapshots;
+
+        // Without a folder: the Desktop. Returns the path, or null. The Desktop can be a folder of OneDrive, so the pool does
+        // all work with the disk.
         internal async Task<string> SaveSnapshotAsync(string directory)
         {
             ValidateUiThread();
@@ -289,24 +293,33 @@ namespace NOMAD.MissionPlanner
                 return null;
             }
 
-            string path = null;
-            ShowSaved("Saving the snapshot…", WpfTheme.SecondaryText);
+            const string Saving = "Saving the snapshot…";
+            string path = null, file = $"NOMAD_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png";
+            ShowSaved(Saving, WpfTheme.SecondaryText);
+            _snapshots++;
             bool saved = await Guard.TryAsync("Snapshot", () =>
             {
-                if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathRooted(directory))
-                { throw new ArgumentException("An absolute snapshot folder is required."); }
-                path = Path.Combine(directory, $"NOMAD_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png");
+                if (_snapshots > WaitingSnapshots)
+                { throw new InvalidOperationException("The last snapshots are not saved yet. Wait, then try again."); }
                 var frame = _displayedVideoFrame.Retain();
-                return _files.Run(() =>
+                return _pictures.Run(() =>
                 {
-                    try { WriteSnapshot(frame.Image, path); }
+                    try
+                    {
+                        string folder = directory ?? Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+                        if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathRooted(folder))
+                        { throw new ArgumentException("An absolute snapshot folder is required."); }
+                        path = Path.Combine(folder, file);
+                        WriteSnapshot(frame.Image, path);
+                    }
                     finally { frame.Dispose(); }
                 });
             }, NewFile.Notify);
-            if (!IsDisposed)
+            _snapshots--;
+            // The video can stop during the write. Then its text stays: no later frame would bring it back.
+            if (!IsDisposed && (_session.IsActive || _lblStatus.Text == Saving))
             {
-                ShowSaved(saved ? $"Saved: {Path.GetFileName(path)}" : "Snapshot could not be saved",
-                    saved ? WpfTheme.Success : WpfTheme.Error);
+                ShowSaved(saved ? "Saved: " + file : "Snapshot could not be saved", saved ? WpfTheme.Success : WpfTheme.Error);
             }
             return saved ? path : null;
         }
