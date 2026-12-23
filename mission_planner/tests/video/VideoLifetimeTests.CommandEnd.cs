@@ -605,9 +605,6 @@ internal static partial class VideoLifetimeTests
                 ((System.Windows.Forms.Integration.ElementHost)form.Controls[0]).Child;
             string Warning(Form form) => LogicalTree(Page(form)).OfType<System.Windows.Controls.TextBlock>()
                 .Select(block => block.Text).FirstOrDefault(text => text.StartsWith("WARNING: ") && text.Length > 9) ?? "no warning";
-            void ClickSave(Form form) => LogicalTree(Page(form)).OfType<System.Windows.Controls.Button>()
-                .Single(button => button.Content as string == "Save")
-                .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             // All values of the aircraft, without the camera and the arrow keys, which belong to the window.
             string Values(NOMADConfig config)
             {
@@ -940,6 +937,10 @@ internal static partial class VideoLifetimeTests
             finally { before.TrySetResult(""); safe.TrySetResult(""); }
         }
     }
+
+    private static void ClickSave(Form form) => LogicalTree(Page(form)).OfType<System.Windows.Controls.Button>()
+        .Single(button => button.Content as string == "Save")
+        .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
 
     private static void GimbalRateWhileSettingsOpens()
     {
