@@ -138,8 +138,11 @@ namespace NOMAD.MissionPlanner
                         try { resource.Execute(request, reply); }
                         catch (Exception error)
                         {
-                            reply.Error = error is OperationCanceledException ? "canceled" :
+                            reply.Refused = error is SelectionRefusedException;
+                            reply.Error = error is OperationCanceledException ? "canceled" : reply.Refused ? error.Message :
                                 MediaWire.OperatorError(error.GetBaseException().Message);
+                            reply.Detail = Detail(request.Operation, error);
+                            reply.Code = error.GetBaseException().HResult;
                         }
                         finally { Interlocked.Exchange(ref resource.Active, 0); NativeProgress.Current = null; }
                     }
@@ -159,6 +162,26 @@ namespace NOMAD.MissionPlanner
                     Resources.TryRemove(resource.Id, out _);
                 }
             }
+        }
+
+        // The text for the log of the parent. Only the operations on image data give the message: the messages of the
+        // others can contain a camera address or a path of the operator. "estimate-airframe" also loads its model.
+        private static string Detail(string operation, Exception error)
+        {
+            bool images = operation == "initialize" || operation == "track" || operation == "detect" || operation == "estimate";
+            string text = "";
+            for (var cause = error; cause != null; cause = cause.InnerException)
+            {
+                text += (cause == error ? "" : Environment.NewLine + "caused by ") + cause.GetType().Name + " 0x" +
+                    cause.HResult.ToString("X8") + (images && cause.InnerException == null ? ": " + cause.Message : "");
+                // Only types and methods: the file information of a stack has paths.
+                foreach (var frame in new StackTrace(cause, false).GetFrames() ?? Array.Empty<StackFrame>())
+                {
+                    var method = frame.GetMethod();
+                    text += Environment.NewLine + "   at " + method?.DeclaringType?.FullName + "." + method?.Name;
+                }
+            }
+            return text;
         }
 
         private sealed class Resource : IDisposable
@@ -301,6 +324,8 @@ namespace NOMAD.MissionPlanner
                                 {
                                     _fixtureModel = request.Bounds?.X == 14 ? "fixture:hang-track" : "";
                                     if (request.Bounds?.X == 13) { HoldFixture(); }
+                                    if (request.Bounds?.X == 15) { throw new SelectionRefusedException("Drag a tighter outline."); }
+                                    if (request.Bounds?.X == 16) { throw new InvalidOperationException("Tracker fixture cause"); }
                                 }
                                 if (_fixtureTracker && request.Operation == "track" && _fixtureModel == "fixture:hang-track")
                                 { HoldFixture(); }

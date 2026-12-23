@@ -17,7 +17,7 @@ internal static partial class VideoLifetimeTests
         internal readonly ManualResetEventSlim Entered = new ManualResetEventSlim();
         internal bool Fail, Hold, NativeCancellationError;
         internal int Disposals;
-        internal string DetectorName = "owned fake detector";
+        internal string DetectorName = "owned fake detector", Cause = "private-model-path must not reach the status";
         public string Identity => DetectorName;
         public IReadOnlyList<VideoDetection> Detect(Bitmap frame, CancellationToken token)
         {
@@ -28,7 +28,7 @@ internal static partial class VideoLifetimeTests
                 if (NativeCancellationError) { throw new InvalidOperationException("native cancellation fault"); }
                 token.ThrowIfCancellationRequested();
             }
-            if (Fail) { throw new InvalidOperationException("private-model-path must not reach the status"); }
+            if (Fail) { throw new InvalidOperationException(Cause); }
             return new[] { new VideoDetection(2, "car", .8f, new RectangleF(0, 0, frame.Width, frame.Height)) };
         }
         public void Dispose() { Disposals++; }

@@ -389,7 +389,8 @@ namespace NOMAD.MissionPlanner
                 FlyFollowTip();
             AutomationProperties.SetName(VideoControls.FlyFollowButton, VideoControls.FlyFollowCaption.Text);
             // A failed depth model and every follow hold or stop are warnings; normal following is not.
-            if (!depthOn && depth != null && depth.StartsWith("Depth off", StringComparison.Ordinal)) { return depth; }
+            if (!depthOn && depth != null && depth.StartsWith("Depth off", StringComparison.Ordinal))
+            { return _session.AnalysisError ?? depth; }
             if (follow != _shownFollowStatus) { _shownFollowStatus = follow; _followStatusTicks = Stopwatch.GetTimestamp(); }
             bool recent = (Stopwatch.GetTimestamp() - _followStatusTicks) / (double)Stopwatch.Frequency < 10;
             bool progress = follow != null && (follow.StartsWith("Following:", StringComparison.Ordinal) ||
