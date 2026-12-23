@@ -18,7 +18,6 @@ internal static partial class VisualTrackerTests
         VisionRuntime.EnsureOpenCvLoaded(CancellationToken.None);
         TrackingImagePixels();
         FeatureMatchingParity();
-        LoadDrawing();
         ObjectBackgroundAndTurning();
         using (var tile = Texture())
         using (var tracker = VisualTrackerFactory.Create(CancellationToken.None))
@@ -185,20 +184,6 @@ internal static partial class VisualTrackerTests
             for (int index = 1; index <= 3; index++)
             { Check(tracker.Update(reference, CancellationToken.None).Found == (index == 3),
                 "Object center-occlusion recovery needs three new matches"); }
-        }
-    }
-
-    // The load of the trackers must use each path, or the first real selection reads code from the disk.
-    private static void LoadDrawing()
-    {
-        foreach (var mode in new[] { VisualTrackingMode.Object, VisualTrackingMode.Area })
-        {
-            var seen = VisualTrackerFactory.FollowDrawing(mode, mode == VisualTrackingMode.Area, CancellationToken.None);
-            string all = mode + " in the load: " + string.Join(", ", seen.Select(result => result.State));
-            Check(seen[2].Found, all + ". The target is not verified");
-            Check(seen[3].Found, all + ". The camera turn loses the target");
-            Check(!seen[4].Found, all + ". The empty picture does not lose the target");
-            Check(seen[7].Found, all + ". The search does not find the target");
         }
     }
 

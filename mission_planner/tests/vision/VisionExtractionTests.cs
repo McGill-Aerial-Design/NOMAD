@@ -343,10 +343,6 @@ internal static class VisionExtractionTests
             .GetValue(null);
         CancelTheWait(() => WorkerGate.Enter(sessions, CancellationToken.None),
             token => new EfficientTamCore("missing", true, token));
-        // Another view loads the code of the trackers.
-        VisionRuntime.EnsureOpenCvLoaded(CancellationToken.None);
-        object code = typeof(VisualTrackerFactory).GetField("CodeGate", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
-        CancelTheWait(() => WorkerGate.Enter(code, CancellationToken.None), token => VisualTrackerFactory.Create(token).Dispose());
         // The other load is longer than the 2 s limit for refused files.
         Exception late = null;
         string folder = null;

@@ -445,9 +445,6 @@ internal sealed class StallWitness
         }
     }
 
-    // How often a process waited for a page from the disk, from its start.
-    internal static long PageReads(int id) => DiskUses()[id].Faults;
-
     // SystemProcessInformation, in the layout of 64-bit Windows; Process and its counters do not give the page reads.
     private static Dictionary<long, DiskUse> DiskUses()
     {
