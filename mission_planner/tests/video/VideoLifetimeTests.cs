@@ -190,6 +190,7 @@ internal static partial class VideoLifetimeTests
             Run("lock order: a lost target during a gimbal request ends fly follow", LostTargetDuringGimbalRequest);
             Run("lock order: a failed tracker during a gimbal request ends fly follow", FailedTrackerDuringGimbalRequest);
             Run("a gimbal request that ends after its target keeps the first cause", GimbalRequestEndsAfterItsTarget);
+            Run("the end of the media worker during a status update keeps the first cause", FaultDuringStatusUpdate);
             Run("lock order: the end of a flight command does not wait for the output lock", CommandEndNeedsNoOutputLock);
             Run("busy native requests retain elapsed visual steering time", TrackingBusyVisualTime);
             Run("fresh 30 Hz tracking samples reach bounded native requests", TrackingRequestCadence);
@@ -258,6 +259,7 @@ internal static partial class VideoLifetimeTests
             Run("the status bar and fly follow name a tracker failure", TrackerFailureInPlayer);
             Run("a depth or detection failure turns off only itself", AnalysisFailures);
             Run("a failed picture ends the stream with its cause", DisplayFailure);
+            Run("depth without a media worker gives the reason", DepthWithoutWorker);
             Run("a media worker that dies ends fly follow with its cause", WorkerDeathDuringFlyFollow);
             Run("pending tracker initialization waits for a fresh result without control admission", PendingRegionInitialization);
             Run("tracking samples stay independent of newer plain display frames", TrackingSampleDisplayIndependence);

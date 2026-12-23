@@ -102,7 +102,9 @@ namespace NOMAD.MissionPlanner
                 {
                     if (_revision != _owner._depthRevision) { return; }
                     _owner._depthEnabled = false;
-                    _owner.SetDepthError("Depth off: " + MediaWire.OperatorError(error.GetBaseException().Message));
+                    _owner.SetDepthError("Depth off: " + (IsWorkerFailure(error) ?
+                        "the media worker stopped (" + MediaWorkerHost.LastFailure + ")." :
+                        MediaWire.OperatorError(error.GetBaseException().Message)));
                 }
             }
 

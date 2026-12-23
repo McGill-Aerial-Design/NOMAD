@@ -216,6 +216,8 @@ namespace NOMAD.MissionPlanner
         internal static void CrashFixture()
         {
             if (!FixtureMode || _current == null) { throw new InvalidOperationException(); }
+            // This worker always exits, but a loaded PC can need more than 200 ms for it.
+            _current.ExitWaitMs = 5000;
             try { _current.Control.Call(new MediaMessage { Operation = "crash" }, CancellationToken.None); }
             catch (IOException error) { Log.Info("The fixture worker ended: " + error.Message); }
         }
@@ -249,13 +251,15 @@ namespace NOMAD.MissionPlanner
             }
             internal bool WaitForExit(int milliseconds) => _exited.Wait(milliseconds);
 
+            internal int ExitWaitMs = 200;
+
             // The worker's own watchdog exit codes (media_worker Program.Watch), or NOMAD's 2 s call deadline.
             private string StopReason()
             {
                 try
                 {
                     // A broken pipe can arrive just before the exit: give the process a moment to report its code.
-                    if (!Process.WaitForExit(200)) { return "it did not answer within 2 s, so NOMAD stopped it"; }
+                    if (!Process.WaitForExit(ExitWaitMs)) { return "it did not answer within 2 s, so NOMAD stopped it"; }
                     switch (Process.ExitCode)
                     {
                         case 71: return "it lost its Mission Planner process";

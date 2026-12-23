@@ -162,8 +162,11 @@ namespace NOMAD.MissionPlanner
                 lock (_gate)
                 {
                     if (_state != VideoState.Disposed && !(token.IsCancellationRequested && IsWorkerFailure(error)))
-                    { _error = !IsWorkerFailure(error) ? error.Message :
-                        "Media worker stopped (" + MediaWorkerHost.LastFailure + "). Start the video again."; }
+                    {
+                        _error = !IsWorkerFailure(error) ? error.Message :
+                            "Media worker stopped (" + MediaWorkerHost.LastFailure + "). Start the video again.";
+                        _targetFault = _targetFault ?? "Tracking stopped: the video failed: " + _error;
+                    }
                 }
             });
             lock (_gate)

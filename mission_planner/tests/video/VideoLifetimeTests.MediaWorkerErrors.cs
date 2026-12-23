@@ -120,8 +120,17 @@ internal static partial class VideoLifetimeTests
     }
 
     // The connection of a model breaks and its cleanup takes 1 s. The parent stops the worker 200 ms after the end of the
-    // pipe, so the log must not wait for the cleanup. Windows can stop the disk for 200 ms, so there are three tries.
+    // pipe, so the log must not wait for the cleanup, and the pipe must wait for the log. Here each write takes 500 ms.
+    // Windows can stop the disk for longer than the limit of 1 s, so there are three tries.
     private static void FailedWorkerConnection(string path)
+    {
+        MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the failed connection");
+        Environment.SetEnvironmentVariable("NOMAD_FIXTURE_LOG_MS", "500");
+        try { BreakWorkerConnection(path); }
+        finally { Environment.SetEnvironmentVariable("NOMAD_FIXTURE_LOG_MS", null); }
+    }
+
+    private static void BreakWorkerConnection(string path)
     {
         for (int attempt = 1; ; attempt++)
         {

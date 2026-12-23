@@ -111,7 +111,12 @@ namespace NOMAD.MissionPlanner
         // On its own thread: the disk can be slow, and the parent stops this worker 200 ms after the end of a connection.
         // An error that leaves this thread ends the worker. WriteLog handles IOException, with its path and folder types, and
         // UnauthorizedAccessException. The path is valid, because Main made it with GetFullPath, so no other error can come.
-        private static void StartLog(Action write) => new Thread(() => write()) { IsBackground = true }.Start();
+        private static Thread StartLog(Action write)
+        {
+            var thread = new Thread(() => write()) { IsBackground = true };
+            thread.Start();
+            return thread;
+        }
 
         // For a connection that is not from this Mission Planner or not for this worker. The secret is not in the text.
         private static void Refuse(string reason) =>
@@ -240,8 +245,9 @@ namespace NOMAD.MissionPlanner
             }
             // The parent closed the pipe: the usual end.
             catch (IOException) { return; }
-            // The parent sees the end of the pipe and tells the operator. The cause is only here, so the log starts first.
-            catch (Exception error) { StartLog(() => LogError("Connection", error)); }
+            // The cause is only here, and the parent stops this worker 200 ms after the end of the pipe. So the pipe stays
+            // open until the log has the cause, but not longer than 1 s: a disk can be slow.
+            catch (Exception error) { StartLog(() => LogError("Connection", error)).Join(1000); }
             finally
             {
                 stream.Dispose();
