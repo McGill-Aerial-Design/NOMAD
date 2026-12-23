@@ -892,6 +892,17 @@ internal static partial class PluginUiTests
                     $"The termination text '{words}' is cut at {scale} %: shows {shown.Width:0} x {shown.Height:0} of " +
                     $"{full.Width:0} x {full.Height:0}.");
             }
+            // The button must not cover the title at any width: the card changes its place between two of them.
+            var title = Texts(widget).Single(block => block.Text == "Terminate");
+            for (int width = 400; width <= 1400; width += 20)
+            {
+                host.ClientSize = new Size(width, 600);
+                host.PerformLayout(); Application.DoEvents(); timer.Stop(); widget.UpdateLayout();
+                var root = (System.Windows.Media.Visual)System.Windows.PresentationSource.FromVisual(widget).RootVisual;
+                var shown = VisibleBounds(title, root);
+                Check(title.ActualWidth > 0 && title.ActualWidth - shown.Width < 1,
+                    $"The title of the termination card is cut in a window of {width}: shows {shown.Width:0} of {title.ActualWidth:0}.");
+            }
             // A text change must not take the card away from the cursor: that cancels the gesture.
             host.ClientSize = new Size(900, 600);
             host.PerformLayout(); Application.DoEvents(); timer.Stop();
@@ -905,8 +916,47 @@ internal static partial class PluginUiTests
             widget.SampleState(false, false, false, 50);
             Application.DoEvents(); widget.UpdateLayout();
             Check(widget.ActualHeight < hovered, "The card kept its height after the cursor left.");
+            DashboardCardsFit(host, view, widget);
         }
         finally { NOMADMainScreen.SetTerminationController(null); NotificationService.Shared = previous; }
+    }
+
+    // The cards that lose a line of text in a window of 1180 x 760. The page does not scroll, so the operator cannot see that line.
+    // The Dashboard has no space for the cards in "expected": a new layout must make these lists empty.
+    private static void DashboardCardsFit(Form host, object view, TerminationWidget widget)
+    {
+        const string expected = "short 100: none; short 125: none; " +
+            "short 150: none; short 200: video, notifications; " +
+            "long 100: none; long 125: none; " +
+            "long 150: video, notifications; long 200: links, video, notifications";
+        // The link texts of the render states "warning" and "long".
+        string Links(string end) => $"Active: lte | {Name("Telemetry radio", end)}: Poor | {Name("LTE modem", end)}: Fair | " +
+            $"{Name("Wi-Fi bridge", end)}: Disconnected";
+        string Name(string name, string end) => end == "" ? name : (name + ": " + end).Substring(0, 78);
+        object Part(string name) => typeof(NOMADDashboardView).GetField(name, Hidden).GetValue(view);
+        System.Windows.Controls.TextBlock Label(string name) => (System.Windows.Controls.TextBlock)Part(name);
+        var cards = new (string Name, System.Windows.FrameworkElement Part)[] { ("termination", widget),
+            ("flight mode", Label("_lblFlightMode")), ("GPS", Label("_lblGpsFix")), ("battery", Label("_lblBattery")),
+            ("links", Label("_lblLinks")), ("gimbal", Label("_lblGimbalCommand")),
+            ("video", (System.Windows.FrameworkElement)Part("_videoHost")),
+            ("notifications", (System.Windows.FrameworkElement)Part("_notificationPanel")) };
+        var results = new List<string>();
+        foreach (var (text, end) in new[] { ("short", ""), ("long", "Long-range survey quadplane with a dual stabilised payload bay, field kit B") })
+        foreach (int scale in new[] { 100, 125, 150, 200 })
+        {
+            host.ClientSize = new Size(1180 * 100 / scale, 760 * 100 / scale);
+            host.PerformLayout(); Application.DoEvents();
+            // The longest texts of the render states. The update of the page must not replace them before the check.
+            Label("_lblFlightMode").Text = "AVOID_ADSB · ARMED"; Label("_lblGpsFix").Text = "RTK Fixed (21 sats)";
+            Label("_lblBattery").Text = "24.4V · 12000 mAh"; Label("_lblLinks").Text = Links(end);
+            widget.UpdateLayout(); Label("_lblLinks").UpdateLayout();
+            var root = (System.Windows.Media.Visual)System.Windows.PresentationSource.FromVisual(widget).RootVisual;
+            var cut = cards.Where(card => Texts(card.Part).Any(line => line.ActualHeight - VisibleBounds(line, root).Height >= 1))
+                .Select(card => card.Name).ToList();
+            results.Add($"{text} {scale}: " + (cut.Count == 0 ? "none" : string.Join(", ", cut)));
+        }
+        string shown = string.Join("; ", results);
+        Check(shown == expected, "The cards that do not fit in the Dashboard changed: " + shown);
     }
 
     // The part of an element that the layout clips of its ancestors leave visible.
@@ -1462,7 +1512,7 @@ internal static partial class PluginUiTests
                 { Dock = DockStyle.Fill };
             host.Controls.Add(screen); host.Show(); screen.Activate(); Application.DoEvents();
             var bar = (Control)typeof(NOMADMainScreen).GetField("_pageHeaderHost", Hidden).GetValue(screen);
-            string Header() => string.Join(" | ", Texts(((System.Windows.Forms.Integration.ElementHost)bar).Child));
+            string Header() => string.Join(" | ", Texts(((System.Windows.Forms.Integration.ElementHost)bar).Child).Select(block => block.Text));
             // The name of the NOMAD profile would look like the live aircraft.
             Check(Header() == "Dashboard | System 2", "The header does not name the selected system: " + Header());
             void Expect(string words, string reason)
@@ -1479,12 +1529,12 @@ internal static partial class PluginUiTests
         finally { NotificationService.Shared = previous; }
     }
 
-    private static IEnumerable<string> Texts(System.Windows.DependencyObject part)
+    private static IEnumerable<System.Windows.Controls.TextBlock> Texts(System.Windows.DependencyObject part)
     {
         if (part is System.Windows.UIElement element && element.Visibility != System.Windows.Visibility.Visible) { yield break; }
-        if (part is System.Windows.Controls.TextBlock text && text.Text != "") { yield return text.Text; }
+        if (part is System.Windows.Controls.TextBlock text && text.Text != "") { yield return text; }
         for (int index = 0; index < System.Windows.Media.VisualTreeHelper.GetChildrenCount(part); index++)
-        { foreach (string below in Texts(System.Windows.Media.VisualTreeHelper.GetChild(part, index))) { yield return below; } }
+        { foreach (var below in Texts(System.Windows.Media.VisualTreeHelper.GetChild(part, index))) { yield return below; } }
     }
 
     // The oldest tracking events are at the end of a menu that is higher than the screen.
