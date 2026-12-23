@@ -294,12 +294,15 @@ namespace NOMAD.MissionPlanner
         // Stream loop — integrate stick → target angles, send MAVLink
         // ============================================================
         private readonly GimbalInputState _gimbalInput = new GimbalInputState();
+        private long _taken;
         private void OnStreamTick(object sender, EventArgs e)
         {
             float dt = 1f / STREAM_HZ;
             float sx = GimbalCommand.ApplyDeadzone(_stickX, STICK_DEADZONE);
             float sy = GimbalCommand.ApplyDeadzone(_stickY, STICK_DEADZONE);
 
+            // After a payload took the gimbal, for example with Safe, a held pad must go to its center first.
+            if (_taken != GimbalController.TakenRevision) { _taken = GimbalController.TakenRevision; _gimbalInput.Reset(); }
             bool active = _gimbalInput.CanMove(true, sx, sy, OutputController.Generation);
 
             if (active)
@@ -325,8 +328,7 @@ namespace NOMAD.MissionPlanner
         private static string Readout(string axis, float angle) =>
             float.IsNaN(angle) ? axis + ": —" : $"{axis}: {angle,+6:0.0}°";
         private string TargetCaption() =>
-            float.IsNaN(_targetPitch + _targetRoll + _targetYaw) ? GimbalController.UnknownAngle :
-            GimbalController.AnglesWritten ? "Gimbal target, not measured:" : "No target was sent yet. A movement starts from:";
+            float.IsNaN(_targetPitch + _targetRoll + _targetYaw) ? GimbalController.UnknownAngle : "Gimbal target, not measured:";
 
         private static string ModeLabel(MountMode mode)
         {

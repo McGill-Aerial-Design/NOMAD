@@ -173,9 +173,12 @@ namespace NOMAD.MissionPlanner
         }
         // The host helper writes before it returns its task, so record runs before the ACK. It returns how to take the record
         // back after a refusal. A task that has already failed did not write. A command without an answer counts as sent.
+        // An error in the record must not look like a failed command.
         private static async Task<bool> RecordAsync(Task<bool> sending, Func<Action> record)
         {
-            var refused = sending.IsFaulted ? null : record();
+            Action refused = null;
+            try { if (!sending.IsFaulted) { refused = record(); } }
+            catch (Exception error) { Log.Warn("The angle of a sent command was not recorded: " + error.Message); }
             bool accepted = await sending.ConfigureAwait(false);
             if (!accepted) { refused?.Invoke(); }
             return accepted;

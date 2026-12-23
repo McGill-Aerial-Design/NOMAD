@@ -91,7 +91,7 @@ internal static partial class VideoLifetimeTests
                 TrackingCalibrated = true, TrackingMaxRateDegSec = 60, ServoGimbalAxes = new List<ServoGimbalAxis>
                 { PitchServo(), new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } } };
             peer.Config.VideoInputs.Add(input); peer.Config.SelectedVideoInputName = input.Name;
-            GimbalController.ApplyProfile(peer.Config);
+            GimbalController.ApplyProfile(peer.Config); GimbalController.SetTargetAngles(0, 0);
             var pipeline = new FakeVideoPipeline();
             FakeVisualTracker tracker = null;
             using (var player = new EmbeddedVideoPlayer(input, true, CancellationToken.None, () => pipeline, peer.Config,
@@ -215,6 +215,8 @@ internal static partial class VideoLifetimeTests
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(60, 10, 20, 20)), "Servo camera selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
+                Check(!player.StartTracking() && player.TrackingStatus == GimbalController.UnknownAngle,
+                    "Tracking started from an angle that NOMAD did not send: " + player.TrackingStatus);
                 using (var ack = new ManualResetEventSlim())
                 {
                     peer.HeldServoAck = ack;

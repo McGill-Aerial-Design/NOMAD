@@ -670,7 +670,7 @@ internal static class PayloadTests
         service = new NomadJoystickService(fixture.Config); Buttons(service, new bool[6]);
         Buttons(service, new[] { true, false, false, false, false, false }, false);
         var pending = fixture.Owner.WaitForPendingAsync(); Check(!pending.IsCompleted, "Delayed trim fixture was not pending");
-        WaitReads(fixture.Connection, 1, "Mixed gimbal/payload calibration");
+        WaitReads(fixture.Connection, 1, "Mixed gimbal/payload calibration"); GimbalController.SetTargetAngles(0, 0);
         Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample { Raw = 65535, Buttons = new[] { true, false, false, false, false, false } } }, false);
         trim.SetResult(1500); Wait(pending);
         Check(fixture.Connection.Commands.Any(command => command.Kind == MAVLink.MAV_CMD.DO_REPEAT_SERVO),
@@ -942,15 +942,12 @@ internal static class PayloadTests
             Check(GimbalController.RequestScreenTargetAsync(10, 0, 20).GetAwaiter().GetResult().Submitted,
                 "The fixture gimbal target was refused");
             int before = fixture.Connection.Commands.Count;
+            long manual = GimbalController.ManualRevision;
             if (answer == "refused") { fixture.Connection.Send = async command => { await Task.Yield(); return false; }; }
             if (answer == "timed out")
             { fixture.Connection.Send = async command => { await Task.Yield(); throw new TimeoutException("Timeout on read - doCommand"); }; }
             fixture.Connection.giveComport = answer == "busy";
-            if (answer == "not confirmed")
-            {
-                GimbalController.NotifyServoInput(fixture.Config, 14, 2000);  // As the button of the payload page.
-                Act(fixture.Owner, "camera", "activate");
-            }
+            if (answer == "not confirmed") { Act(fixture.Owner, "camera", "activate"); }
             else if (answer == "safe") { Act(fixture.Owner, "camera", "safe"); }
             else { Act(fixture.Owner, "camera", "position", 1); }
             Check(fixture.Connection.Commands.Count == before + (answer == "busy" || answer == "not confirmed" ? 0 : 1),
@@ -959,14 +956,36 @@ internal static class PayloadTests
             Check(GimbalController.TargetYawDeg == 20 && (answer == "safe" ? float.IsNaN(pitch) :
                 pitch == (answer == "accepted" || answer == "timed out" ? 90 : 10)),
                 "Payload command " + answer + ": the gimbal angle on the screen is " + pitch);
+            Check(GimbalController.ManualRevision != manual == (answer != "not confirmed"),
+                "Payload command " + answer + ": tracking and the gimbal requests " + (answer == "not confirmed" ? "stopped" : "go on"));
         }
+    }
+    private static void SliderKeepsTheOtherAxes()
+    {
+        var fixture = Reset(Definition("camera", "ServoPosition", 14));
+        fixture.Config.SelectedGimbalAxes = new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 14 },
+            new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } };
+        GimbalController.ApplyProfile(fixture.Config);
+        Check(GimbalController.RequestScreenTargetAsync(0, 0, 40).GetAwaiter().GetResult().Submitted, "The fixture target was refused");
+        var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Connection.Send = command => held.Task;
+        var center = GimbalController.RequestScreenTargetAsync(0, 0, 0);
+        WaitCommands(fixture.Connection, 3, "Center");
+        Check(Act(fixture.Owner, "camera", "position", .75).Contains("busy"), "The payload did not wait for the gimbal command");
+        fixture.Connection.Send = command => Task.FromResult(true);
+        held.SetResult(true); Wait(center);
+        Check(!center.Result.Submitted && fixture.Connection.Commands.Count == 3, "The payload click did not stop the yaw of Center");
+        Act(fixture.Owner, "camera", "position", .75);
+        Check(fixture.Connection.Commands.Last().Second == 1750 && GimbalController.TargetPitchDeg == 45 &&
+            GimbalController.TargetYawDeg == 40, "A slider on the pitch output changed the target to " +
+            GimbalController.TargetPitchDeg + " / " + GimbalController.TargetYawDeg + ", but the yaw of Center was not sent");
     }
     private static int Main()
     {
         HidReacquisitionClock(); BusyActivationKeepsInputAvailable(); BusyPositionRetriesFreshSamples();
         BlockingNativeRequests();
         StableConflictDoesNotRetireOtherInput(); PreflightTestShowsInputsWithoutActing(); NomadActionsRunOncePerPress(); AbsentDeviceDoesNotRetireOtherInput(); MixedInputArbitration(); NamedInputSafety(); InvalidDefinitions(); NativeMappings(); TrimAndTargetFences(); StopAndFaults(); SequentialSafeDrain(); SafeRejectionOutcomes(); ConfirmationAndHid(); ConflictSafetySurvivesNewInput(); RepeatSurvivesRetirement(); MixedBatchRetiresAcrossAircraftChange();
-        GimbalAngleFollowsTheSentPayload();
+        GimbalAngleFollowsTheSentPayload(); SliderKeepsTheOtherAxes();
         Console.WriteLine("Payload tests passed (native mappings, strict calibration, ACK faults, HID edges, stale targets and repeat lifetime).");
         return 0;
     }

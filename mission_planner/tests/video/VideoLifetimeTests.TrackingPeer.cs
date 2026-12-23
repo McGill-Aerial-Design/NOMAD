@@ -111,6 +111,7 @@ internal static partial class VideoLifetimeTests
             OutputController.CurrentConnection = () => Connection;
             OutputController.Initialize(Config);
             GimbalController.ApplyProfile(Config);
+            GimbalController.SetTargetAngles(0, 0);  // As after a click on Center: tracking needs a known angle.
             Heartbeat(4); Pump(80);
             Until(() => Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE) != null,
                 "initial selected attitude");

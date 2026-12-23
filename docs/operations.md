@@ -323,7 +323,10 @@ notification for each held stick.
 
 - Each click on a mode button sends the mode, also if it is already selected.
 - The pad and the stick move the gimbal only in the mode **MAVLink Tgt**. In the other modes the angles do not change.
-- After a change of aircraft or connection, the window shows the mode of the profile and 0°. NOMAD has not sent them.
+- After each connection, or a change of aircraft, camera or settings, the window shows the mode of the profile. NOMAD
+  has not sent it. The angles show a dash, because NOMAD does not know them.
+- While an angle shows a dash, NOMAD refuses each movement and **Start tracking**. Click **Center** or **Look Down**
+  first. **Look Down** sends 0° for a roll or yaw that is not known.
 - A click or movement during a gimbal command waits for the end of that command. Only the newest one waits.
 - A movement does not replace a click that has not ended. The pad and the stick move the gimbal again after the click.
 - While Mission Planner is busy, a click or an arrow key waits. The pad and the stick do not wait.
@@ -331,10 +334,9 @@ notification for each held stick.
   NOMAD sent.
 - **Start tracking** is refused while a click or movement is in progress.
 - A payload control on a gimbal output stops each gimbal command and tracking at once. The angle changes when the payload
-  command is sent.
-- A payload can move a shared output outside the calibration of the gimbal axis, for example with Safe. This stops
-  tracking. The angle is then not known, and the window shows a dash. NOMAD refuses each movement and **Start tracking**
-  until you click **Center** or **Look Down**. **Look Down** sends 0° for a roll or yaw that is not known.
+  command is sent. A pad that you hold moves the gimbal again only after you release it.
+- A payload can move a shared output outside the calibration of the gimbal axis, for example with Safe. The angle then
+  shows a dash.
 
 Select explicit HID devices; missing or ambiguously named devices are never substituted.
 After reconnect/input loss, center analog controls and release buttons before fresh

@@ -508,17 +508,33 @@ internal static partial class PluginUiTests
             type.GetField("_stickY", Hidden).SetValue(window, .25f);
             tick.Invoke(window, new object[] { null, EventArgs.Empty });
             string status = ((System.Windows.Controls.TextBlock)type.GetField("_lblStatus", Hidden).GetValue(window)).Text;
-            Check(GimbalController.TargetRollDeg == 0 && GimbalController.TargetYawDeg == 0 && status.Contains("MAVLink Tgt"),
+            string Text(string field) => ((System.Windows.Controls.TextBlock)type.GetField(field, Hidden).GetValue(window)).Text;
+            Check(float.IsNaN(GimbalController.TargetRollDeg) && status.Contains("MAVLink Tgt"),
                 "The pad changed the angles in RC mode, or gave no reason: '" + status + "'.");
             Check(GimbalController.SetModeAsync(MountMode.MavlinkTargeting).Wait(2000), "The mode request did not end.");
             tick.Invoke(window, new object[] { null, EventArgs.Empty });
-            Check(SpinWait.SpinUntil(() => GimbalController.LastSubmittedPose != null, 2000), "The pad sent no target: " +
+            Check(GimbalController.LastSubmittedPose == null && Text("_lblPitch") == "Pitch: —" && Text("_lblYaw") == "Yaw: —" &&
+                Text("_lblTarget") == GimbalController.UnknownAngle && Text("_lblStatus") == GimbalController.UnknownAngle,
+                "The pad moved from an angle that NOMAD did not send, or the window does not show that it is not known: '" +
+                Text("_lblPitch") + "', '" + Text("_lblTarget") + "', '" + Text("_lblStatus") + "'.");
+            Check(GimbalController.RequestScreenTargetAsync(0, 0, 0).Wait(2000), "Center did not end.");
+            tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            Check(SpinWait.SpinUntil(() => GimbalController.LastSubmittedPose?.Roll < 0, 2000), "The pad sent no target: " +
                 GimbalController.LastCommandStatus);
             Check(Math.Abs(GimbalController.TargetRollDeg + 1.5f) < .001f &&
                 Math.Abs(GimbalController.TargetYawDeg - .75f) < .001f && GimbalController.TargetPitchDeg == 0,
                 "Gimbal screen pad did not apply the selected axes/inversion or moved its unselected axis.");
             Check(((System.Windows.Controls.TextBlock)type.GetField("_lblYaw", Hidden).GetValue(window)).Text.Contains(.75f.ToString("0.0")),
                 "Gimbal screen omitted its updated yaw target readout.");
+            // A payload Safe took a gimbal output while the pad is held.
+            GimbalController.EndInput(new GimbalDispatch(null, 0, 0, 0));
+            tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            Check(GimbalController.TargetRollDeg == 0, "The held pad moved the gimbal again after a payload took it.");
+            type.GetField("_stickX", Hidden).SetValue(window, 0f); type.GetField("_stickY", Hidden).SetValue(window, 0f);
+            tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            type.GetField("_stickX", Hidden).SetValue(window, .5f);
+            tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            Check(GimbalController.TargetRollDeg < 0, "The pad does not move the gimbal after its center.");
         }
         finally { window.Close(); OutputController.Shutdown(); MainV2.comPort = previous; }
     }

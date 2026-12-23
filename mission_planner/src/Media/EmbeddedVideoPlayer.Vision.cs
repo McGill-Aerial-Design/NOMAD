@@ -184,6 +184,8 @@ namespace NOMAD.MissionPlanner
             { SetTrackingStatus("Calibrate this input in Settings → Video before tracking"); return false; }
             if (_input.ServoGimbalAxes.Count > 0 && !_input.ServoGimbalAxes.Any(axis => axis.Axis == "Pitch" || axis.Axis == "Yaw"))
             { SetTrackingStatus("Automatic tracking needs a pitch or yaw gimbal axis"); return false; }
+            // Before the angles: an input after this line stops the tracking that starts here.
+            long manual = GimbalController.ManualRevision;
             if (!GimbalController.TryWrittenTarget(out float currentPitch, out float currentRoll, out float currentYaw,
                 out string refusal))
             { SetTrackingStatus(refusal); return false; }
@@ -203,7 +205,6 @@ namespace NOMAD.MissionPlanner
             var mav = target?.Connection.MAV;
             if (!TryAircraftHeading(target, mav, out float heading))
             { SetTrackingStatus("Tracking requires fresh aircraft attitude and heartbeat"); return false; }
-            long manual = GimbalController.ManualRevision;
             lock (_visionGate)
             {
                 if (!_selectedRegion.HasValue || !_regionReady) { return false; }
