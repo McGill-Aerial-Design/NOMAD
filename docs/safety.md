@@ -100,8 +100,11 @@ This can occur when a Safe goes to a different payload at the same time.
   A command of Mission Planner, RC or a mission can move the payload while the text stays.
 
 NOMAD ignores an ACK to a different ground station, if the aircraft names the station.
-If an ACK comes more than 5 s after its command, it can still end a Safe or an activation as "accepted" or "rejected".
-Look at the payload.
+In two cases, an ACK can still end the wrong Safe or activation as "accepted" or "rejected". Look at the payload.
+
+- The ACK comes more than 5 s after its command.
+- The ACK of a gimbal command or of a Mission Planner command comes before NOMAD adds that command to the list.
+  NOMAD adds it immediately after the write.
 
 ### Lock of a payload
 
