@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using MissionPlanner;
 
@@ -36,6 +37,24 @@ namespace NOMAD.MissionPlanner
                         return Generation == _generation && ReferenceEquals(Profile, _config) &&
                             Connection == _connection && Stream == _stream && _open && _writable;
                     }
+                }
+            }
+
+            // As IsCurrent, but from the live link: no lock and no ConnectionChanged handlers. For use in the write lock.
+            internal bool IsUnchanged
+            {
+                get
+                {
+                    try
+                    {
+                        var connection = CurrentConnection();
+                        return Interlocked.Read(ref _generation) == Generation && connection == Connection &&
+                            connection.BaseStream == Stream && connection.BaseStream.IsOpen &&
+                            connection.sysidcurrent == System && connection.compidcurrent == Component &&
+                            !connection.ReadOnly && !connection.logreadmode;
+                    }
+                    // Another thread can close the link in the middle of this.
+                    catch (Exception) { return false; }
                 }
             }
 

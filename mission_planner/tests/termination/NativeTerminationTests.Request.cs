@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: Apache-2.0
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using MissionPlanner;
+using NOMAD.MissionPlanner;
+
+// A confirmed termination: the first frame goes out at once, also on a busy link, and no frame goes out after a failed check.
+internal static partial class NativeTerminationTests
+{
+    private const string Seen = "TERMINATE observed. Reboot required.",
+        Stalled = "TERMINATE not sent yet. The link does not take data.",
+        Changed = "the aircraft, the link, the profile or a setting changed",
+        Refuses = "the aircraft refuses TERMINATE: ",
+        Advice = " Look at the aircraft. The radio is the direct way. For a new request, make the gesture again.";
+    private const int RepeatMs = 10000;
+
+    // The confirmation was for the state at OK, so each of these changes ends the request.
+    private static readonly (string Name, string Reason, Action<Peer> Change)[] Changes =
+    {
+        ("aircraft", Changed, peer => peer.Connection.sysidcurrent = 202),
+        ("link", Changed, peer => peer.ReplaceStream()),
+        ("read-only link", Changed, peer => peer.Connection.ReadOnly = true),
+        ("profile", Changed, peer => Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { peer.Config })),
+        ("setting", Changed, peer => Controller.GetMethod("RetireConfiguredSupport", HiddenInstance).Invoke(peer.ControllerInstance, null)),
+        ("exit", Changed, peer => ((IDisposable)peer.ControllerInstance).Dispose()),
+        ("parameter", Refuses + "AFS_ENABLE is 0", peer => { peer.Enabled = 0; peer.SendParameter("AFS_ENABLE", 0); peer.Pump(50); }),
+        ("selectable mode", Refuses + "the mode is not selectable", peer => { peer.Selectable = false; peer.SendMode(); peer.Pump(50); }),
+        ("advertised mode", "the TERMINATE mode of the aircraft changed", peer => { peer.Mode = 30; peer.SendMode(); peer.Pump(50); }),
+        ("arm state", "the aircraft disarmed", peer => { peer.SendHeartbeat(0, false); peer.Pump(50); }),
+        ("flight mode", "the aircraft changed its mode to Land", peer => { peer.SendHeartbeat(9); peer.Pump(50); }),
+    };
+
+    private static void RequestScenarios()
+    {
+        HeldWriteScenarios();
+        RepeatScenarios();
+        LimitScenarios();
+        ProofScenarios();
+        HeartbeatGapScenarios();
+        StalledLinkScenarios();
+        LockScenarios();
+        CardScenarios();
+    }
+
+    private static T Field<T>(Type type, string name, object owner = null) =>
+        (T)type.GetField(name, owner == null ? HiddenStatic : HiddenInstance).GetValue(owner);
+    private static void Call(string name) => Output.GetMethod(name, HiddenStatic).Invoke(null, null);
+
+    // The aircraft keeps its state and sends heartbeats until the condition is true.
+    private static void Fly(Peer peer, Func<bool> done, int limit, string fault)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!done())
+        {
+            Require(clock.ElapsedMilliseconds < limit, fault + "; " + peer.Status + "; frames " + peer.ModeCommands);
+            peer.SendHeartbeat(peer.Flying, peer.Armed); peer.Pump(100);
+        }
+    }
+
+    private static string Fly(Peer peer, Task<string> request)
+    {
+        Fly(peer, () => request.IsCompleted, RepeatMs + 4000, "The request did not end");
+        return request.Result;
+    }
+
+    // Holds a lock on a different thread until the returned object is disposed.
+    private sealed class Held : IDisposable
+    {
+        private readonly ManualResetEventSlim _release = new ManualResetEventSlim(), _held = new ManualResetEventSlim();
+        private readonly Thread _thread;
+        internal Held(object gate)
+        {
+            _thread = new Thread(() => { lock (gate) { _held.Set(); _release.Wait(); } }) { IsBackground = true };
+            _thread.Start();
+            Require(_held.Wait(5000), "The fixture did not get its lock");
+        }
+        public void Dispose() { _release.Set(); Require(_thread.Join(5000), "The fixture did not release its lock"); }
+    }
+
+    // From OK to the first frame on the link: 50 ms at most in each run, whatever else runs.
+    private const int FirstFrameMs = 50;
+
+    private static void FirstFrameScenarios()
+    {
+        object gate = Field<object>(Output, "Gate");
+        using var release = new ManualResetEventSlim();
+        IDisposable held = null;
+        Thread[] load = null;
+        Task<string> safe = null;
+        var states = new (string Name, Action<Peer> Begin, Action<Peer> End)[]
+        {
+            ("first request of the process", peer => { }, peer => { }),
+            ("free link", peer => { }, peer => { }),
+            ("Mission Planner request", peer => peer.Connection.giveComport = true, peer => peer.Connection.giveComport = false),
+            ("NOMAD request", peer => Output.GetField("_payloadBusy", HiddenStatic).SetValue(null, true),
+                peer => Output.GetField("_payloadBusy", HiddenStatic).SetValue(null, false)),
+            ("payload Safe without an answer", peer =>
+            {
+                safe = Payloads(peer)("a", "safe");
+                Require(peer.ServoSeen.Wait(5000), "The Safe did not go out");
+            }, peer => peer.AnswerServo = true),
+            ("a thread that holds the output lock", peer => held = new Held(gate), peer => held.Dispose()),
+            ("old heartbeat", peer => peer.Pump(3700), peer => { }),
+            ("full thread pool", peer =>
+            {
+                ThreadPool.GetMinThreads(out int workers, out _);
+                release.Reset();
+                for (int index = 0; index < workers * 4; index++) { ThreadPool.QueueUserWorkItem(_ => release.Wait()); }
+            }, peer => release.Set()),
+            ("busy processor", peer =>
+            {
+                var stop = new Thread[Environment.ProcessorCount];
+                load = stop;
+                for (int index = 0; index < stop.Length; index++)
+                {
+                    stop[index] = new Thread(() => { while (Volatile.Read(ref load) != null) { } }) { IsBackground = true };
+                    stop[index].Start();
+                }
+            }, peer => Volatile.Write(ref load, null)),
+        };
+        var process = Process.GetCurrentProcess();
+        var priority = process.PriorityClass;
+        // Other programs on the test machine must not decide the result.
+        process.PriorityClass = ProcessPriorityClass.High;
+        try
+        {
+            foreach (var state in states)
+            {
+                var times = new List<double>();
+                for (int run = 0; run < (state.Name.StartsWith("first") ? 1 : 5); run++)
+                {
+                    using var peer = new Peer();
+                    var captured = peer.Capture();
+                    state.Begin(peer);
+                    Task<string> request;
+                    double time;
+                    try
+                    {
+                        long confirmed = Stopwatch.GetTimestamp();
+                        request = peer.BeginRequest(captured);
+                        // The user interface thread is busy from here: it runs no message and no continuation.
+                        while (peer.Serial.FirstTermination == 0 && Stopwatch.GetTimestamp() - confirmed < Stopwatch.Frequency) { }
+                        time = (peer.Serial.FirstTermination - confirmed) * 1000.0 / Stopwatch.Frequency;
+                        Require(peer.Serial.FirstTermination != 0, "No termination went out: " + state.Name + "; " + peer.Status);
+                    }
+                    finally { state.End(peer); }
+                    Require(Fly(peer, request) == Seen && peer.ModeCommands == 1, "Wrong end: " + state.Name + "; " + request.Result);
+                    Require(peer.LastCommandMode == 29 && peer.LastCommandFlags == 1, "The frame was not DO_SET_MODE for TERMINATE");
+                    if (safe != null) { Require(peer.Complete(safe).Contains("Safe accepted"), "The termination ended a Safe: " + safe.Result); safe = null; }
+                    times.Add(time);
+                }
+                Console.WriteLine("First termination frame, " + state.Name + ": " + string.Join(" ", times.Select(time => time.ToString("0.0"))) + " ms");
+                Require(times.Max() <= FirstFrameMs, "The first frame came too late: " + state.Name + ", " + times.Max().ToString("0.0") + " ms");
+            }
+        }
+        finally
+        {
+            process.PriorityClass = priority; release.Set();
+            Payload.GetMethod("Shutdown", HiddenStatic).Invoke(null, null);
+        }
+        Console.WriteLine("PASS the first termination frame goes out in " + FirstFrameMs + " ms or less in each state");
+    }
+
+    // The write waits for the link. Each change in this time must hold the frame back.
+    private static void HeldWriteScenarios()
+    {
+        foreach (var item in Changes.Concat(new (string Name, string Reason, Action<Peer> Change)[]
+            { ("none", null, peer => { }), ("observed", null, peer => { peer.SendHeartbeat(29, false); peer.Pump(50); }) }))
+        {
+            using var peer = new Peer();
+            var captured = peer.Capture();
+            Task<string> request;
+            using (new Held(peer.Connection.writelock))
+            {
+                request = peer.BeginRequest(captured);
+                Fly(peer, () => peer.Status == Stalled, 1000, "The status did not say that the link takes no data");
+                Require(!(bool)Controller.GetMethod("TryCaptureRequest", HiddenInstance).Invoke(peer.ControllerInstance,
+                    new object[] { 0L, 0U }), "A second gesture was possible during the request");
+                Require(peer.Request(captured).Contains("No TERMINATE sent") && !request.IsCompleted && peer.Status == Stalled,
+                    "A second request was accepted or changed the first one: " + peer.Status);
+                item.Change(peer);
+            }
+            if (item.Name != "none")
+            {
+                Thread.Sleep(300);
+                Require(peer.ModeCommands == 0, "A frame went out after a change of " + item.Name + " during the wait for the link");
+            }
+            string outcome = item.Name == "none" ? Fly(peer, request) : peer.Complete(request);
+            Require(outcome == (item.Reason == null ? Seen : "No TERMINATE sent: " + item.Reason + "." + Advice) &&
+                peer.ModeCommands == (item.Name == "none" ? 1 : 0), "Wrong end after a change of " + item.Name + ": " + outcome);
+        }
+        Console.WriteLine("PASS each change before the write holds the frame back; a second request is refused");
+    }
+
+    // The first frame is lost. Each change must stop the next one.
+    private static void RepeatScenarios()
+    {
+        foreach (var item in Changes)
+        {
+            using var peer = new Peer(initial => initial.LoseModes = 1000);
+            var request = peer.BeginRequest(peer.Capture());
+            Require(peer.ModeSeen.Wait(1000), "The first frame did not go out before a change of " + item.Name);
+            peer.Pump(200);
+            Require(peer.Status == "TERMINATE sent (1 time), not confirmed. NOMAD sends it each second.",
+                "Wrong status after the first frame: " + peer.Status);
+            item.Change(peer);
+            string outcome = peer.Complete(request);
+            Require(outcome == "TERMINATE sent (1 time), not confirmed. Stopped: " + item.Reason +
+                ". The aircraft possibly did not terminate." + Advice, "Wrong text after a change of " + item.Name + ": " + outcome);
+            Thread.Sleep(1300);
+            Require(peer.ModeCommands == 1, "A second frame went out after a change of " + item.Name);
+        }
+        Console.WriteLine("PASS each change after the first write stops the repeats and shows the reason");
+    }
+
+    private static void LimitScenarios()
+    {
+        using var peer = new Peer(initial => initial.LoseModes = 1000);
+        var clock = Stopwatch.StartNew();
+        string outcome = Fly(peer, peer.BeginRequest(peer.Capture()));
+        long time = clock.ElapsedMilliseconds;
+        Require(time >= RepeatMs - 50 && time < RepeatMs + 1500, "The request ended after " + time + " ms");
+        Thread.Sleep(1300);
+        long[] times = peer.ModeTimes.ToArray();
+        long shortest = times.Zip(times.Skip(1), (a, b) => (b - a) * 1000 / Stopwatch.Frequency).Min();
+        Require(times.Length >= 8 && times.Length <= 10 && shortest >= 900,
+            "Wrong repeats: " + times.Length + " frames, shortest interval " + shortest + " ms");
+        Require(outcome == "TERMINATE sent (" + times.Length + " times), not confirmed. Stopped: no confirmation in 10 s. " +
+            "The aircraft possibly did not terminate." + Advice, "Wrong text after the limit: " + outcome);
+        Console.WriteLine("PASS " + times.Length + " frames in " + time + " ms, then the request ends");
+    }
+
+    // Only the heartbeat of the aircraft proves the termination.
+    private static void ProofScenarios()
+    {
+        using var peer = new Peer(initial => initial.Enters = false);
+        var request = peer.BeginRequest(peer.Capture());
+        Fly(peer, () => peer.ModeCommands == 1, 1000, "The first frame did not go out");
+        peer.Pump(200);
+        Require(peer.Status == "TERMINATE sent (1 time), not confirmed. NOMAD sends it each second.",
+            "An ACK alone changed the status: " + peer.Status);
+        peer.SendModeRefusal((byte)(MAVLinkInterface.gcssysid - 1)); peer.Pump(50);
+        Require(!peer.Status.Contains("refused"), "The refusal for a different station was shown: " + peer.Status);
+        peer.Accept = false;
+        Fly(peer, () => peer.ModeCommands == 2, 2000, "An ACK stopped the repeats");
+        peer.Pump(200);
+        Require(peer.Status == "TERMINATE sent (2 times), not confirmed. The aircraft refused a mode command. NOMAD sends it each second.",
+            "A refusal was not shown: " + peer.Status);
+        // A fixed wing disarms at once after the entry.
+        peer.SendHeartbeat(29, false);
+        Require(peer.Complete(request) == Seen, "A termination with a disarmed aircraft was not observed: " + request.Result);
+        Thread.Sleep(1300);
+        Require(peer.ModeCommands == 2, "A frame went out after TERMINATE was observed");
+        Console.WriteLine("PASS an ACK is no proof; TERMINATE is observed also when the aircraft disarms at once");
+    }
+
+    private static void HeartbeatGapScenarios()
+    {
+        foreach (bool reboot in new[] { false, true })
+        {
+            using var peer = new Peer(initial => initial.LoseModes = 1000);
+            peer.SendBootTime(60000); peer.Pump(100);
+            var request = peer.BeginRequest(peer.Capture());
+            peer.Pump(4200);
+            int before = peer.ModeCommands;
+            Require(Regex.IsMatch(peer.Status, "NOMAD waits for a heartbeat[.] Last heartbeat [0-9]+ s ago[.]$"), "The status did not show the lost heartbeat: " + peer.Status);
+            peer.Pump(1300);
+            Require(before >= 3 && peer.ModeCommands == before && !request.IsCompleted, "A frame went out without a heartbeat, or the request ended");
+            peer.LoseModes = 0;
+            if (reboot) { peer.SendBootTime(100); }
+            string outcome = Fly(peer, request);
+            Require(reboot ? outcome.Contains(Changed) && peer.ModeCommands == before : outcome == Seen && peer.ModeCommands == before + 1,
+                "Wrong end after a heartbeat gap" + (reboot ? " with a reboot: " : ": ") + outcome);
+        }
+        // The link was busy or lost its downlink before the gesture. The last known state is sufficient for the first frame.
+        using (var peer = new Peer(initial => initial.LoseModes = 1))
+        {
+            peer.Pump(4600);
+            Require(peer.CanRequest && Regex.IsMatch(peer.Status,
+                "^No fresh aircraft heartbeat[.] Last heartbeat [0-9]+ s ago[.] Termination uses the last known state: armed[.]$"),
+                "An old heartbeat made the termination unavailable, or the status did not show its age: " + peer.Status);
+            string target = (string)Controller.GetProperty("TargetDescription", HiddenInstance).GetValue(peer.ControllerInstance);
+            Require(Regex.IsMatch(target, ", last heartbeat [0-9]+ s ago[)]$"), "The review did not show the age of the heartbeat: " + target);
+            var request = peer.BeginRequest(peer.Capture());
+            Require(peer.ModeSeen.Wait(1000), "An old heartbeat held the first frame back: " + peer.Status);
+            peer.Pump(2300);
+            Require(peer.ModeCommands == 1 && !request.IsCompleted, "A repeat went out on an old heartbeat");
+            Require(Fly(peer, request) == Seen && peer.ModeCommands == 2, "The repeats did not start again with the heartbeat: " + request.Result);
+        }
+        // The aircraft was disarmed in its last heartbeat.
+        using (var peer = new Peer(initial => initial.Armed = false))
+        {
+            peer.Pump(4000);
+            Require(!peer.CanRequest, "An old heartbeat of a disarmed aircraft allowed a request");
+        }
+        Console.WriteLine("PASS the first frame needs no fresh heartbeat; the repeats do, and they stop after a reboot");
+    }
+
+    private static void StalledLinkScenarios()
+    {
+        // A different thread holds the write lock longer than the request. Then the operator makes a new gesture.
+        using (var peer = new Peer())
+        {
+            Task<string> second;
+            var writer = Controller.GetField("_writer", HiddenInstance);
+            using (new Held(peer.Connection.writelock))
+            {
+                var clock = Stopwatch.StartNew();
+                var first = peer.BeginRequest(peer.Capture());
+                object thread = writer.GetValue(peer.ControllerInstance);
+                string outcome = Fly(peer, first);
+                Require(outcome == "No TERMINATE sent: the link took no data in 10 s." + Advice && clock.ElapsedMilliseconds < RepeatMs + 1500,
+                    "A stalled link held the end of the request: " + outcome + " after " + clock.ElapsedMilliseconds + " ms");
+                Require(peer.CanRequest, "The old request blocked a new gesture: " + peer.Status);
+                second = peer.BeginRequest(peer.Capture());
+                Fly(peer, () => peer.Status == Stalled, 1000, "The new request did not show the stalled link");
+                Require(ReferenceEquals(writer.GetValue(peer.ControllerInstance), thread), "A second writer started on the same link");
+            }
+            Require(Fly(peer, second) == Seen && peer.ModeCommands == 1,
+                "The new request did not go out one time after the stall: " + second.Result + "; frames " + peer.ModeCommands);
+        }
+        // The write of the termination itself stalls. The request ends in the stall.
+        using (var peer = new Peer(initial => initial.LoseModes = 1000))
+        {
+            peer.Serial.Flows.Reset();
+            var request = peer.BeginRequest(peer.Capture());
+            Require(peer.Serial.Stalled.Wait(1000), "The write did not start");
+            peer.Pump(200);
+            Require(peer.Status == Stalled, "A write that did not end was shown as sent: " + peer.Status);
+            peer.SendHeartbeat(9); peer.Pump(50);
+            string outcome = peer.Complete(request);
+            Require(outcome == "TERMINATE possibly sent, not confirmed. Stopped: the aircraft changed its mode to Land. " +
+                "The aircraft possibly did not terminate." + Advice, "Wrong text for a write that did not end: " + outcome);
+            peer.Serial.Flows.Set();
+            Thread.Sleep(1300);
+            Require(peer.ModeCommands == 1, "More than the frame that waited in the link went out: " + peer.ModeCommands);
+        }
+        Console.WriteLine("PASS a stalled link does not hold the status, the limit or the next gesture");
+    }
+
+    private static void LockScenarios()
+    {
+        object gate = Field<object>(Output, "Gate"), tracking = new object();
+        // The handlers of a connection change take the tracking lock of a player in OutputController.Gate.
+        var changed = Output.GetEvent("ConnectionChanged", HiddenStatic);
+        Action handler = () => { lock (tracking) { } };
+        changed.GetAddMethod(true).Invoke(null, new object[] { handler });
+        try
+        {
+            foreach (string name in new[] { "Gate", "tracking" })
+            {
+                using var peer = new Peer();
+                var captured = peer.Capture();
+                Task<string> request;
+                using (new Held(name == "Gate" ? gate : tracking))
+                {
+                    request = peer.BeginRequest(captured);
+                    Require(peer.ModeSeen.Wait(1000), "A thread that held the lock " + name + " held the termination");
+                }
+                Require(Fly(peer, request) == Seen, "Wrong end after the lock " + name + ": " + request.Result);
+            }
+            using (var peer = new Peer())
+            {
+                object own = Field<object>(Controller, "_gate", peer.ControllerInstance);
+                var captured = peer.Capture();
+                Task<string> request;
+                using (new Held(peer.Connection.writelock))
+                {
+                    request = peer.BeginRequest(captured);
+                    Fly(peer, () => peer.Status == Stalled, 1000, "The writer did not wait for the link");
+                    // The writer gets the write lock while a different thread holds the lock of TerminationController.
+                    using (new Held(own)) { Thread.Sleep(200); }
+                }
+                Require(Fly(peer, request) == Seen, "Wrong end after the lock of TerminationController: " + request.Result);
+            }
+            // Mission Planner raises its connection events in the write lock; other threads take the locks in NOMAD's order.
+            using (var peer = new Peer(initial => initial.LoseModes = 1000))
+            {
+                object own = Field<object>(Controller, "_gate", peer.ControllerInstance);
+                var request = peer.BeginRequest(peer.Capture());
+                var stop = Stopwatch.StartNew();
+                Thread Loop(Action action)
+                {
+                    var thread = new Thread(() => { while (stop.ElapsedMilliseconds < 2500) { action(); } }) { IsBackground = true };
+                    thread.Start(); return thread;
+                }
+                var threads = new[]
+                {
+                    Loop(() => { lock (peer.Connection.writelock) { lock (gate) { handler(); lock (own) { } } } }),
+                    Loop(() => { lock (gate) { handler(); lock (own) { } } }),
+                    Loop(() => { lock (tracking) { lock (own) { } } }),
+                    Loop(() => Call("RefreshConnection")),
+                };
+                Fly(peer, () => stop.ElapsedMilliseconds > 2500, 5000, "The loops did not end");
+                Require(threads.All(thread => thread.Join(5000)), "The locks of the termination and of the output made a deadlock");
+                Require(peer.ModeCommands >= 2 && !request.IsCompleted, "The termination did not go on during the lock test: " +
+                    peer.ModeCommands + " frames; " + peer.Status);
+                peer.LoseModes = 0;
+                Require(Fly(peer, request) == Seen, "Wrong end after the lock test: " + request.Result);
+            }
+        }
+        finally { changed.GetRemoveMethod(true).Invoke(null, new object[] { handler }); }
+        Console.WriteLine("PASS no NOMAD lock holds the termination and no lock order makes a deadlock");
+    }
+
+    private static void CardScenarios()
+    {
+        var widgetType = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.TerminationWidget", true);
+        string review = (string)widgetType.GetMethod("ReviewText", HiddenStatic).Invoke(null, new object[] { "Synthetic (system 201)" });
+        Require(review.Contains("Synthetic (system 201)") && review.Contains("repeats the command for up to 10 s") &&
+            review.Contains("change of mode ends this"), "The review did not tell about the repeats: " + review);
+        using var peer = new Peer(initial => initial.LoseModes = 1);
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        int confirmations = 0;
+        using var widget = (IDisposable)Activator.CreateInstance(widgetType, HiddenInstance, null, new object[] { peer.ControllerInstance,
+            CancellationToken.None, (Func<bool>)(() => true),
+            (Func<IWin32Window, string, DialogResult>)((owner, target) => { confirmations++; return DialogResult.OK; }) }, null);
+        var status = (System.Windows.Controls.TextBlock)widgetType.GetField("_status", HiddenInstance).GetValue(widget);
+        void Update(bool left, bool right, long now) => widgetType.GetMethod("SampleState", HiddenInstance)
+            .Invoke(widget, new object[] { true, left, right, now });
+        void Gesture(long now) { Update(false, false, now); Update(true, false, now + 10); Update(true, true, now + 20); Update(false, false, now + 30); }
+        void Tick() => widgetType.GetMethod("Sample", HiddenInstance).Invoke(widget, new object[] { null, EventArgs.Empty });
+        RefreshHeartbeat(peer, "OK");
+        Task pending;
+        using (new Held(peer.Connection.writelock))
+        {
+            Gesture(0);
+            pending = (Task)widgetType.GetProperty("PendingReview", HiddenInstance).GetValue(widget);
+            Fly(peer, () => { Tick(); return status.Text == Stalled; }, 1000, "The card did not show the stalled link: " + status.Text);
+            Gesture(100);
+            Require(confirmations == 1 && status.Text == Stalled, "A second gesture opened a second confirmation during the request");
+        }
+        Fly(peer, () => peer.ModeCommands == 1, 1000, "The first frame did not follow the stall");
+        peer.Pump(200); Tick();
+        Require(status.Text == "TERMINATE sent (1 time), not confirmed. NOMAD sends it each second.",
+            "The card did not show the frame that went out: " + status.Text);
+        Fly(peer, () => { Application.DoEvents(); return pending.IsCompleted; }, 5000, "The review did not end");
+        Tick();
+        Require(peer.ModeCommands == 2 && status.Text == "Observed · reboot required", "Wrong card after the request: " + status.Text);
+        Console.WriteLine("PASS Dashboard card shows each state of the request and accepts no second gesture");
+    }
+}

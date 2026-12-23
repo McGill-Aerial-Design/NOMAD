@@ -32,6 +32,11 @@ namespace NOMAD.MissionPlanner
         // uses no member of OutputController that takes this lock, directly or through a call: for example IsCurrent,
         // Generation, CaptureTarget, a send method or VideoMotionSnapshot.IsCurrent. The end of a flight command
         // (FlightCommand.End) runs in the tracking lock too, so the same rule applies to it.
+        // Mission Planner's write lock comes before all of these: Mission Planner can raise its connection events while it
+        // holds the write lock, and those take this lock. A thread that waits for a stalled link also holds the write lock,
+        // for a time without a limit. So NOMAD never writes to the link while it holds one of these locks. In the write
+        // lock, a termination takes only the lock of TerminationController, for the time of its checks, and it runs no
+        // ConnectionChanged handler: a handler can wait for a different lock or for the disk.
         private static readonly object Gate = new object();
         // MP 1.3.83 event logging dereferences Delegate.Target, so these handlers must have an instance target.
         private static readonly EventHandler ConnectionChangedHandler = new ConnectionEvents().OnChanged;

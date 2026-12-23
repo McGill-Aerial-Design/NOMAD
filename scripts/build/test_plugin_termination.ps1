@@ -15,7 +15,7 @@ if ($subscribers) { throw "Read packets through LinkPackets: $($subscribers -joi
 $plugin = Join-Path $root 'mission_planner/src/bin/Release/NOMADPlugin.dll'
 $references = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Xml.Linq.dll', "/r:$plugin")
 foreach ($name in @('MissionPlanner.exe', 'MissionPlanner.ArduPilot.dll', 'MissionPlanner.Comms.dll',
-    'MissionPlanner.Utilities.dll', 'MAVLink.dll', 'Interfaces.dll')) {
+    'MissionPlanner.Utilities.dll', 'MAVLink.dll', 'Interfaces.dll', 'Newtonsoft.Json.dll')) {
     $references += '/r:' + (Join-Path $hostRoot $name)
 }
 $references += '/r:' + (Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8/Facades/netstandard.dll')
@@ -23,7 +23,7 @@ $exe = Join-Path $output 'NativeTerminationTests.exe'
 $references += Get-WpfTestReferences
 & $compiler /nologo /target:exe /langversion:latest "/out:$exe" `
     ("/win32manifest:" + (Join-Path $root 'mission_planner/tests/ui/host.manifest')) @references `
-    (Join-Path $root 'mission_planner/tests/termination/NativeTerminationTests.cs')
+    (Join-Path $root 'mission_planner/tests/termination/*.cs')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item -LiteralPath $plugin -Destination $output -Force
 if ($CompileOnly) { exit 0 }

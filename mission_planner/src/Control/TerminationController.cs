@@ -136,6 +136,9 @@ namespace NOMAD.MissionPlanner
 
         private bool Fresh => _heartbeat != 0 &&
             (Stopwatch.GetTimestamp() - _heartbeat) / (double)Stopwatch.Frequency <= 3.5;
+        private long HeartbeatAge => (Stopwatch.GetTimestamp() - _heartbeat) / Stopwatch.Frequency;
+        // Seconds since the last heartbeat, or null while it is fresh or if there was none.
+        internal long? OldHeartbeatAge { get { lock (_gate) { return Fresh || _heartbeat == 0 ? (long?)null : HeartbeatAge; } } }
         private bool ObservedNow => Fresh && !_ambiguous && _mode.HasValue && _observedMode == _mode;
         internal bool Observed { get { lock (_gate) { return ObservedNow; } } }
         internal bool Supported { get { lock (_gate) { return Fresh && _mode.HasValue && CurrentProblem == null; } } }
@@ -156,8 +159,13 @@ namespace NOMAD.MissionPlanner
             {
                 lock (_gate)
                 {
+                    if (_request != null && _request.End == null) { return RunText(_request); }
                     if (_disposed || _target == null) { return "No live writable aircraft."; }
-                    if (!Fresh) { return "No fresh aircraft heartbeat."; }
+                    if (!Fresh)
+                    {
+                        return "No fresh aircraft heartbeat." + (_heartbeat == 0 ? "" : OldHeartbeat +
+                            (CanSend(_target, _mode) ? " Termination uses the last known state: armed." : ""));
+                    }
                     if (ObservedNow)
                     { return "TERMINATE observed. Reboot required."; }
                     if (ModeUnknown)
@@ -179,9 +187,11 @@ namespace NOMAD.MissionPlanner
             get { lock (_gate) { return CanSend(_target, _mode); } }
         }
 
+        // The last known state is sufficient: a busy link or a lost downlink makes the heartbeat old, and the operator must
+        // still be able to terminate. The card and the review show the age of an old heartbeat.
         private bool CanSend(OutputController.NativeTarget target, uint? mode) =>
-            Owns(target) && target != null && mode.HasValue && _mode == mode && Fresh && _armed && _observedMode != mode &&
-            CurrentProblem == null;
+            Owns(target) && target != null && mode.HasValue && _mode == mode && _heartbeat != 0 && _armed &&
+            _observedMode != mode && CurrentProblem == null;
 
         // Captured before the confirmation dialog; no future aircraft/profile may inherit that confirmation. A setting that
         // changes does not end it: CanSend tests the present values at the request, and refuses if one of them refuses.
@@ -198,52 +208,9 @@ namespace NOMAD.MissionPlanner
         internal string TargetDescription
         {
             get { lock (_gate) { return _target == null ? "unavailable aircraft" :
-                $"{_config.AircraftName} (system {_target.System}, component {_target.Component})"; } }
+                $"{_config.AircraftName} (system {_target.System}, component {_target.Component}" +
+                (Fresh || _heartbeat == 0 ? ")" : $", last heartbeat {HeartbeatAge} s ago)"); } }
         }
-
-        internal async Task<string> RequestAsync(long generation, uint mode)
-        {
-            OutputController.NativeTarget target;
-            lock (_gate) { target = _target; }
-            if (target == null || !target.IsCurrent) { return "Aircraft changed; no termination sent."; }
-            if (target.Connection.giveComport) { return "Mission Planner is busy; no termination sent."; }
-            lock (_gate)
-            {
-                if (_busy || !ReferenceEquals(_target, target) || _bindingRevision != generation || !CanSend(target, mode))
-                { return "Aircraft, support or input changed; no termination sent."; }
-                _busy = true;
-                _outcome = "Termination request pending.";
-            }
-            try
-            {
-                bool accepted = await target.SendAsync(MAVLink.MAV_CMD.DO_SET_MODE,
-                    (float)MAVLink.MAV_MODE_FLAG.CUSTOM_MODE_ENABLED, mode,
-                    current: () => { lock (_gate) { return CanSend(target, mode); } }).ConfigureAwait(false);
-                bool current = target.IsCurrent;
-                lock (_gate) { current &= ReferenceEquals(_target, target) && _bindingRevision == generation; }
-                string outcome = !current ? "Aircraft changed; original request outcome is uncertain. Do not replay." :
-                    accepted ? "Command accepted; waiting for TERMINATE." :
-                    "Termination request was not accepted.";
-                SetOutcome(target, outcome);
-                return outcome;
-            }
-            catch (OutputController.NativeRequestBusyException)
-            {
-                const string outcome = "Mission Planner is busy; no termination sent.";
-                SetOutcome(target, outcome);
-                return outcome;
-            }
-            catch (Exception)
-            {
-                const string outcome = "Termination outcome is uncertain. Inspect aircraft; do not replay.";
-                SetOutcome(target, outcome);
-                return outcome;
-            }
-            finally { lock (_gate) { if (ReferenceEquals(_target, target)) { _busy = false; } } }
-        }
-
-        private void SetOutcome(OutputController.NativeTarget target, string outcome)
-        { lock (_gate) { if (ReferenceEquals(_target, target)) { _outcome = outcome; } } }
 
         private void Invalidate()
         {

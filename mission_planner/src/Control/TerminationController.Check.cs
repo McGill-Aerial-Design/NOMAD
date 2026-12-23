@@ -334,8 +334,13 @@ namespace NOMAD.MissionPlanner
         private void ObserveAck(MAVLink.mavlink_command_ack_t ack)
         {
             // Zero: the sender gives no target.
-            if (ack.command != (ushort)MAVLink.MAV_CMD.REQUEST_MESSAGE ||
-                (ack.target_system != 0 && ack.target_system != MAVLinkInterface.gcssysid)) { return; }
+            if (ack.target_system != 0 && ack.target_system != MAVLinkInterface.gcssysid) { return; }
+            if (ack.command == (ushort)MAVLink.MAV_CMD.DO_SET_MODE && _request != null)
+            {
+                // It can be the answer to a different mode command, so it changes only the text.
+                _request.Refused = ack.result != (byte)MAVLink.MAV_RESULT.ACCEPTED && ack.result != (byte)MAVLink.MAV_RESULT.IN_PROGRESS;
+            }
+            if (ack.command != (ushort)MAVLink.MAV_CMD.REQUEST_MESSAGE) { return; }
             if (ack.result == (byte)MAVLink.MAV_RESULT.ACCEPTED) { _refusals = 0; }
             else if (_modeCount == 0) { _refused = true; Signal(ref _changed); }
         }
