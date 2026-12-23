@@ -164,6 +164,7 @@ internal static partial class VideoLifetimeTests
             Run("command end: a failed thread start refuses the command and loses no hold", CommandWithoutThreadStart);
             Run("command end: a full thread pool does not delay the hold", CommandEndWithFullThreadPool);
             Run("command end: Settings Save writes one hold", CommandEndsAtSettingsSave);
+            Run("settings: a save uses the present file, not the old values of this window", SettingsUseThePresentFile);
             Run("command end: another aircraft on the link; the hold goes to the old one", CommandEndsAtAircraftChange);
             Run("command end: another link; the hold goes to the old aircraft", CommandEndsAtLinkChange);
             Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);

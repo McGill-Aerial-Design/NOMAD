@@ -11,15 +11,19 @@ It is a single offline Windows/.NET Framework 4.8 executable. Mission Planner mu
 installed at the reviewed version; setup does not install the host or its dependencies.
 
 1. Close Mission Planner from the installation you want to update.
-2. Run setup and approve the Windows administrator prompt.
-3. Confirm the detected Mission Planner folder, or use **Browse** to select a portable installation.
-4. Select **Install**, then open Mission Planner normally and review the selected aircraft profile.
+2. Before an update, copy `nomad_aircraft_profiles.json` to a private backup folder.
+   [Saved aircraft profiles](#saved-aircraft-profiles) gives its location. A rollback needs this copy.
+3. Run setup and approve the Windows administrator prompt.
+4. Confirm the detected Mission Planner folder, or use **Browse** to select a portable installation.
+5. Select **Install**, then open Mission Planner normally and review the selected aircraft profile.
 
 Setup validates the bundled DLL and target host, backs up an existing DLL under
 `Mission Planner/NOMAD-backups/`, replaces only `plugins/NOMADPlugin.dll` and clears its download marker.
 It does not launch Mission Planner, change profiles or configure aircraft. A failure displays its backup
 location and whether replacement may have occurred. For rollback, close Mission Planner and restore
-the saved DLL; unblock it if it carries an Internet download marker.
+the saved DLL; unblock it if it carries an Internet download marker. An older version refuses profiles that a
+newer version saved, and then NOMAD does not load. So also put back the profile file that you copied before the
+update. Changes that you made after the update are not in that copy.
 
 The setup executable is currently unsigned; Windows can display an unknown-publisher or SmartScreen
 warning. Verify its published checksum and source before running it.
@@ -56,15 +60,42 @@ loading NOMAD, both profiles and logging use `plugins/` under Mission Planner's
 resolved user-data directory, including its application-name subdirectory.
 An invalid explicit root is rejected; it never falls back to operator storage.
 Only the current profile collection schema is accepted. Unknown or invalid fields
-are rejected; loading never converts or rewrites the file. If the primary file is
+are rejected, and the error names the file, the aircraft and the field. Loading never
+rewrites the file. One exception: NOMAD ignores the field `GroundPlaneHeightMeters` of
+version 0.5.0, because no later version uses it. If the primary file is
 absent, its current-format `.bak` can be loaded. With neither file present, NOMAD
 starts with a fresh profile.
 To start fresh after a validation error, close Mission Planner and move both the
 named file and its `.bak` to a private backup folder, then reopen the host. Setup
 preserves these files; it does not convert or repair invalid profiles.
 Explicit Save replaces atomically with a `.bak`; cancelled/failed saves preserve the
-previous saved collection. Keep profiles private: connection URLs can contain sensitive
-details and credentials. Review exports before sharing them.
+previous saved collection.
+
+Rules for two Mission Planner windows and for a missing profile file:
+- A save changes only the aircraft that you changed in that window.
+- If both windows changed the same aircraft, NOMAD refuses the second save.
+- NOMAD refuses a new aircraft from a window with old values, because it can be a copy of them.
+- The selected aircraft, the selected camera and the arrow keys never refuse a save.
+- Camera, detection model, camera delay, airframe mask and arrow keys change in flight also without a save.
+- At the start, at a connect and after **Cancel** in Settings, NOMAD compares the aircraft in use with the file.
+- A different value gives a notice: on the ground, open Settings and click **Save** to use the file.
+- The selected camera and the arrow keys belong to the window, so they give no notice.
+- If NOMAD cannot read the file at a connect, it tells you and tries again until it can.
+- Settings shows the file, with the selected camera and the arrow keys of this window.
+- A warning at the top of Settings names the parts that are different from the values in use.
+- **Save** changes the outputs of a connected aircraft at once, so check its PWM limits and Safe positions first.
+- **Cancel** changes nothing.
+- To keep the values in use, click **Profile actions**, **Export the values in use…** before you click **Save**.
+- If NOMAD refused a change in flight, make it again after **Save** in Settings.
+- If the file changes or is gone while Settings is open, a save can be refused; open Settings again and repeat your
+  entries.
+- If the file does not have the aircraft in use, you can only select an aircraft or export the values in use.
+- If NOMAD cannot read the file, you can only export from Settings.
+- If the file is missing, NOMAD uses the values of the window, or at the start the `.bak` without the last save.
+- Only **Save** in Settings makes a missing file again, so check each aircraft first.
+
+Keep profiles private: connection URLs can contain sensitive details and credentials. Review exports before
+sharing them.
 
 Each profile owns optional aircraft notes, gimbal mode/rate, calibrated payload
 outputs, HID mappings, links and video. Aircraft notes are operator labels, not live
