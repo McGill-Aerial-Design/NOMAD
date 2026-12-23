@@ -633,7 +633,8 @@ HOME or metric depth.
 1. Set **Horizontal FOV** in the video settings to the real camera value. Turn on **Depth**.
    Put the aircraft on open ground: indoors, in a parking lot or on grass. Disarm it.
    Keep 2 m or more from walls, poles and other objects. NOMAD refuses to learn while the aircraft is armed.
-2. Click **More** → **Mark airframe** → **Learn automatically**.
+2. Click **Center** or **Look Down** in the gimbal window. The sweep starts from the angle that NOMAD sent last.
+   Click **More** → **Mark airframe** → **Learn automatically**.
    NOMAD stops tracking and sweeps the gimbal across its **Pitch limits** and yaw limits.
    It calculates the sweep steps from the camera field of view. A narrow lens needs more steps.
    Tilt steps are 15° or less, for the near parts of the aircraft (see [Airframe mask](#airframe-mask)).
