@@ -23,6 +23,7 @@ namespace NOMAD.MissionPlanner
         }
 
         // Through the memory: GDI+ gives "generic error" for a full disk, and the write below gives the real cause.
+        // The complete PNG is in the managed memory for a short time. That is accepted for one picture for each click.
         internal static void WritePng(string path, Bitmap picture)
         {
             using (var png = new MemoryStream())
@@ -35,7 +36,10 @@ namespace NOMAD.MissionPlanner
         // The first error goes to the caller, so an error of this goes only to the log.
         internal static void Remove(string path) => Guard.Try("Remove partial file", () => File.Delete(path), Guard.LogOnly);
 
-        // For a status line: why the file is not there, without its path. The log has the full error.
+        // The status line can cut the cause at its end, so the operator also gets it in a notification.
+        internal static void Notify(string name, Exception error) => Guard.NotifyClick(name, new IOException(Cause(error)));
+
+        // For the operator: why the file is not there, without its path. The log has the full error.
         internal static string Cause(Exception error)
         {
             bool windows = (error is IOException || error is UnauthorizedAccessException) && (uint)error.HResult >> 16 == 0x8007;

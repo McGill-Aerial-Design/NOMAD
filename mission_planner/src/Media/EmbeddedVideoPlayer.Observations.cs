@@ -21,7 +21,10 @@ namespace NOMAD.MissionPlanner
             if (Interlocked.CompareExchange(ref _observationInFlight, 1, 0) != 0) { return null; }
             string saved = null;
             await Guard.TryAsync("Observation", async () => saved = await SaveDisplayedFrameAsync(), (name, error) =>
-            { if (!IsDisposed) { SetTrackingStatus("Observation could not be saved: " + NewFile.Cause(error)); } });
+            {
+                if (!IsDisposed) { SetTrackingStatus("Observation could not be saved: " + NewFile.Cause(error)); }
+                NewFile.Notify(name, error);
+            });
             return saved;
         }
 

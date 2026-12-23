@@ -3,6 +3,7 @@ using System;
 using System.ComponentModel;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using NOMAD.MissionPlanner;
@@ -21,6 +22,10 @@ internal static partial class VideoLifetimeTests
         string blocked = Path.Combine(directory, "blocked"); File.WriteAllText(blocked, "");
         string Windows(int code) => new Win32Exception(code).Message;
         Log.Flush(5000); logPath.SetValue(null, log);
+        var shared = NotificationService.Shared;
+        using var service = new NotificationService();
+        NotificationService.Shared = service;
+        bool Shows(string title, string message) => service.Notifications.Any(item => item.Title == title && item.Message == message);
         try
         {
             var pipeline = new FakeVideoPipeline();
@@ -31,14 +36,17 @@ internal static partial class VideoLifetimeTests
                 PlayerVisionFrame(player, pipeline, Color.Red);
                 player.ObservationDirectory = blocked;
                 Check(WaitUi(player.SaveObservationAsync(), "failed observation") == null &&
-                    player.TrackingStatus == "Observation could not be saved: " + Windows(183),
+                    player.TrackingStatus == "Observation could not be saved: " + Windows(183) &&
+                    Shows("Observation failed", Windows(183)),
                     "The operator does not get the cause of a failed observation: " + player.TrackingStatus);
                 Check(player.TakeSnapshot(blocked) == null, "A snapshot in a blocked folder claimed success");
-                string status = GetField<Label>(player, "_lblStatus").Text;
-                Check(status == "Snapshot could not be saved: " + Windows(3),
-                    "The operator does not get the cause of a failed snapshot: " + status);
-
+                // The next pictures must not replace the text at once.
                 PlayerVisionFrame(player, pipeline, Color.Blue);
+                string status = GetField<Label>(player, "_lblStatus").Text;
+                Check(status == "Snapshot could not be saved" && Shows("Snapshot failed", Windows(3)),
+                    "The operator does not get the cause of a failed snapshot: " + status + "; " + string.Join("; ",
+                        service.Notifications.Select(item => item.Title + ": " + item.Message)));
+
                 string output = Path.Combine(directory, "output"), picture = Path.Combine(output, "observation.png");
                 Exception cause = null;
                 try
@@ -58,10 +66,10 @@ internal static partial class VideoLifetimeTests
             Check(failure == "Fixture disk" && !File.Exists(part), "A partial file stays, or its cause is lost: " + failure);
             Check(Log.Flush(30000), "The log did not finish");
             string text = File.ReadAllText(log);
-            Check(text.Contains("Observation failed") && text.Contains("Snapshot could not be saved") &&
+            Check(text.Contains("Observation failed") && text.Contains("Snapshot failed") &&
                 text.Contains("DirectoryNotFoundException"), "The log does not have the full errors: " + text);
         }
-        finally { Log.Flush(5000); logPath.SetValue(null, previous); Directory.Delete(directory, true); }
+        finally { NotificationService.Shared = shared; Log.Flush(5000); logPath.SetValue(null, previous); Directory.Delete(directory, true); }
     }
 
     private sealed class BrokenMetadata { public string Value => throw new InvalidOperationException("Broken metadata"); }

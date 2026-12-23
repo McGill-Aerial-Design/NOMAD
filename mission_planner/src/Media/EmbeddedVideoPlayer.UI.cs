@@ -10,7 +10,6 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Media = System.Windows.Media;
 using WpfPoint = System.Windows.Point;
@@ -266,25 +265,24 @@ namespace NOMAD.MissionPlanner
                 return null;
             }
 
-            try
+            string saved = null;
+            Guard.Try("Snapshot", () =>
             {
                 if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathRooted(directory))
                 { throw new ArgumentException("An absolute snapshot folder is required."); }
                 string path = Path.Combine(directory, $"NOMAD_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png");
                 WriteSnapshot(source, path);
                 _lblStatus.Text = $"Saved: {Path.GetFileName(path)}";
-                _savedStatusUntil = System.Diagnostics.Stopwatch.GetTimestamp() + 3 * System.Diagnostics.Stopwatch.Frequency;
                 _lblStatus.Foreground = WpfTheme.Success;
-                return path;
-            }
-            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
-                error is ExternalException || error is ArgumentException || error is NotSupportedException)
+                saved = path;
+            }, (name, error) =>
             {
-                Log.Error("Snapshot could not be saved", error);
-                _lblStatus.Text = "Snapshot could not be saved: " + NewFile.Cause(error);
+                _lblStatus.Text = "Snapshot could not be saved";
                 _lblStatus.Foreground = WpfTheme.Error;
-                return null;
-            }
+                NewFile.Notify(name, error);
+            });
+            _savedStatusUntil = System.Diagnostics.Stopwatch.GetTimestamp() + 3 * System.Diagnostics.Stopwatch.Frequency;
+            return saved;
         }
 
         internal static void WriteSnapshot(Bitmap source, string path)
