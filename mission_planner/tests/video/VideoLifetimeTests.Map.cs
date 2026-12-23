@@ -138,6 +138,37 @@ internal static partial class VideoLifetimeTests
         ObstacleMemoryScanRate(epoch);
     }
 
+    // The aircraft passes a trunk 2.1 m away. The view (90 degrees) turns from it and sees the free part of its 1 m
+    // cell. The trunk must stay in the map. When the camera looks at its place and it is gone, it must go.
+    private static void ObstacleMemoryKeepsNearTrunk()
+    {
+        var epoch = new object();
+        var trunk = new List<double[]> { new[] { 1.4, -1.8, .15 } };
+        var none = new List<double[]>();
+        var map = new ObstacleMemory();
+        void Scan(List<double[]> trees, double heading, double first)
+        {
+            for (int scan = 0; scan < 4; scan++)
+            { map.Integrate(MapCamera(epoch, heading), BenchScanFrom(trees, 0, 0, heading), first + scan * .25); }
+        }
+        Scan(trunk, -20, 10);
+        Check(map.Obstacles(10.75).Count == 1, "The trunk must be one confirmed cell: " + map.Obstacles(10.75).Count);
+        Scan(trunk, 0, 12);
+        Check(map.TurningScans == 0 && map.Obstacles(12.75).Count == 1,
+            "The map lost a trunk 2.1 m away that is 7 degrees beside the view");
+        Scan(none, -20, 14);
+        Check(map.Mapped(14.75).Count == 0, "A trunk that is gone stayed in the map");
+
+        // The depth columns of a 90 degree camera are 3.6 degrees apart. An obstacle between two columns goes too.
+        for (int scan = 0; scan < 3; scan++)
+        { map.Integrate(MapCamera(epoch, 0), PointScan(new[] { new[] { 20.2, .2, 0 } }), 20 + scan * .25); }
+        var columns = new[] { -5.4, -1.8, 1.8, 5.4 }.Select(angle => (angle + .57) * Math.PI / 180)
+            .Select(angle => new[] { 40 * Math.Cos(angle), 40 * Math.Sin(angle), 10 }).ToList();
+        for (int scan = 0; scan < 3; scan++)
+        { map.Integrate(MapCamera(epoch, 0), PointScan(columns), 21 + scan * .25); }
+        Check(map.Mapped(21.5).Count == 0, "An obstacle between two depth columns stayed in the map");
+    }
+
     // Depth can scan at the camera rate. Frames 33 ms apart share their errors: a blunder in 3 frames (67 ms) must not
     // confirm (it needs 0.1 s from first to last), and frames that see through a real obstacle must not remove it
     // before 0.4 s (ObstacleMemory.ClearSpanSeconds).

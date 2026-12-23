@@ -983,6 +983,7 @@ The obstacle memory holds what ArduPilot gets:
 - The map follows what the camera sees now. When 3 scans in a row, 0.4 s or more apart, see through a cell to
   something farther,
   and do not hit it, NOMAD removes the cell. A person or deer that moves away leaves no old obstacle.
+  The camera must look at the place of the hits, to 4°. A trunk beside the view stays in the map.
   Confirmation needs only 0.1 s, but removal needs 0.4 s, as at 5 Hz. With 0.1 s at 30 Hz, the planner
   benchmark lost real trunks near the aircraft much more often (see [Path planner benchmark](#path-planner-benchmark)).
 - ArduPilot gets a confirmed cell for 10 s after its last confirmation.
