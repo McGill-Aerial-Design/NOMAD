@@ -329,10 +329,11 @@ notification for each held stick.
 - While an angle shows a dash, NOMAD refuses each movement and **Start tracking**. Click **Center** or **Look Down**
   first. **Look Down** sends 0° for a roll or yaw that is not known.
 - A click or movement during a gimbal command waits for the end of that command. Only the newest one waits.
-- A movement does not replace a click that has not ended. The pad and the stick move the gimbal again after the click.
+- A movement does not replace a click that has not ended. The pad and the stick also do not replace an arrow key. They
+  move the gimbal again after the click or key.
 - While Mission Planner is busy, a click or an arrow key waits. The pad and the stick do not wait.
-- When a command has no answer for 0.2 s, a held pad or stick does not move the target. The movement goes on after the
-  answer.
+- When a command takes more than 0.2 s, a held pad or stick does not move the target. The movement goes on after the
+  command. The gimbal is thus slower on a slow link.
 - When you release the pad or the stick, a movement that still waits is not sent. A lost input device or a closed window
   has the same effect.
 - NOMAD does not send a click or movement that waited more than 3 s. The angles then go back to the last command that

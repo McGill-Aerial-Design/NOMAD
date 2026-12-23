@@ -531,6 +531,9 @@ internal static partial class PluginUiTests
             Check(((System.Windows.Controls.TextBlock)type.GetField("_lblYaw", Hidden).GetValue(window)).Text.Contains(.75f.ToString("0.0")),
                 "Gimbal screen omitted its updated yaw target readout.");
             // A payload Safe took a gimbal output while the pad is held.
+            var inflight = typeof(GimbalController).GetField("_inflight", BindingFlags.Static | BindingFlags.NonPublic);
+            void Idle() => Check(SpinWait.SpinUntil(() => (int)inflight.GetValue(null) == 0, 5000), "The pad command did not end.");
+            Idle();
             GimbalController.EndInput();
             float roll = GimbalController.TargetRollDeg;
             tick.Invoke(window, new object[] { null, EventArgs.Empty });
@@ -539,14 +542,16 @@ internal static partial class PluginUiTests
             tick.Invoke(window, new object[] { null, EventArgs.Empty });
             type.GetField("_stickX", Hidden).SetValue(window, .5f);
             tick.Invoke(window, new object[] { null, EventArgs.Empty });
+            Idle();
             Check(GimbalController.TargetRollDeg < roll, "The pad does not move the gimbal after its center.");
             // The first sample cannot go out while the test holds the output lock, so the next one waits.
             object gate = typeof(OutputController).GetField("Gate", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
             var waiting = typeof(GimbalController).GetField("_waiting", BindingFlags.Static | BindingFlags.NonPublic);
-            var inflight = typeof(GimbalController).GetField("_inflight", BindingFlags.Static | BindingFlags.NonPublic);
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            GimbalController.Ticks = () => now;
             foreach (string end in new[] { "release of the pad", "close of the window" })
             {
-                Check(SpinWait.SpinUntil(() => (int)inflight.GetValue(null) == 0, 5000), "The pad command did not end.");
+                Idle();
                 lock (gate)
                 {
                     type.GetField("_stickX", Hidden).SetValue(window, 0f);
@@ -565,7 +570,11 @@ internal static partial class PluginUiTests
                 }
             }
         }
-        finally { window.Close(); OutputController.Shutdown(); MainV2.comPort = previous; }
+        finally
+        {
+            GimbalController.Ticks = System.Diagnostics.Stopwatch.GetTimestamp;
+            window.Close(); OutputController.Shutdown(); MainV2.comPort = previous;
+        }
     }
 
     private static void GimbalPreferenceFailure(string directory)

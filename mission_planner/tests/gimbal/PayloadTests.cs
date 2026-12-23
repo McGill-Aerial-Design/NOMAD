@@ -991,6 +991,13 @@ internal static class PayloadTests
     // The stick stops while the command of its first sample has no answer.
     private static void MovementEndsWithItsInput()
     {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        GimbalController.Ticks = () => now;
+        try { MovementEnds(); }
+        finally { GimbalController.Ticks = System.Diagnostics.Stopwatch.GetTimestamp; }
+    }
+    private static void MovementEnds()
+    {
         foreach (string end in new[] { "release", "device loss", "service stop" })
         {
             var fixture = GimbalStick();
@@ -1002,6 +1009,7 @@ internal static class PayloadTests
             Stick(0); Stick(1); WaitCommands(fixture.Connection, 1, "The first sample");
             float first = GimbalController.TargetPitchDeg;
             Stick(1); Stick(1);
+            Check(GimbalController.TargetPitchDeg > first, "No movement waits before the " + end);
             if (end == "release") { Stick(0); } else if (end == "device loss") { Stick(null); } else { service.Stop(); }
             Check(GimbalController.TargetPitchDeg == first, "After a " + end + ", the target stays at " + GimbalController.TargetPitchDeg);
             held.SetResult(true); Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample() });

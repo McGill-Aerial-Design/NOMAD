@@ -85,8 +85,7 @@ namespace NOMAD.MissionPlanner
             // Sent, and nothing changed before the answer.
             internal bool Accepted;
             internal SubmittedPose PoseBefore;
-            // The time of its last write, or of its start before the first one.
-            internal long Sent;
+            internal long Began;
             // Ends when the operator does not expect a movement from this input any more.
             internal Task Deadline;
             internal readonly TaskCompletionSource<GimbalRequestResult> Result =
@@ -332,7 +331,8 @@ namespace NOMAD.MissionPlanner
             lock (StateGate)
             {
                 lost = LivePress();
-                if (lost) { SetInputStatus(taken); }
+                // Also for a held stick: no result of its command comes for the line.
+                if (LiveInput(_waiting) || LiveInput(_running)) { SetInputStatus(taken); }
                 Interlocked.Increment(ref _takenRevision);
                 Interlocked.Increment(ref _manualRevision);
                 NextRevision(false);
@@ -416,15 +416,16 @@ namespace NOMAD.MissionPlanner
                 }
                 if (send)
                 {
-                    refusal = (LiveInput(_waiting) && _waiting.Click) || (LiveInput(_running) && _running.Click)
-                        ? "A gimbal click is in progress; the movement was not sent."
+                    // Arrow keys add to each other. A stick would take the place of a key, and its release would then delete both.
+                    refusal = (stick ? LivePress() : (LiveInput(_waiting) && _waiting.Click) || (LiveInput(_running) && _running.Click))
+                        ? "A gimbal click or key is in progress; the movement was not sent."
                         : stick && _written.Mode != MountMode.MavlinkTargeting
                         ? "Select MAVLink Tgt first; the gimbal was not moved."
                         : float.IsNaN(to.Pitch + to.Roll + to.Yaw) ? UnknownAngle : null;
                     if (refusal != null) { SetInputStatus(refusal); report = MustReport(stick); }
                     // An ACK that is lost can hold the link for 8 s. A stick that goes on in this time would move the target
                     // far from the gimbal, and the gimbal would then go the whole way at once.
-                    else if (stick && _running != null && Ticks() - _running.Sent > Stopwatch.Frequency / 5)
+                    else if (stick && _running != null && Ticks() - _running.Began > Stopwatch.Frequency / 5)
                     { SetInputStatus(NoAnswerYet); }
                     // NOMAD does not know that the gimbal is there, so it does not say so.
                     else if (servo && to.Equals(from))
@@ -575,7 +576,7 @@ namespace NOMAD.MissionPlanner
         private static void SetRunning(Request request)
         {
             _running = request;
-            if (request != null) { request.Sent = Ticks(); }
+            if (request != null) { request.Began = Ticks(); }
         }
         private const string Sending = "Sending the gimbal command.";
         private const string Waiting = "Waiting for the gimbal command in progress.";
@@ -712,11 +713,7 @@ namespace NOMAD.MissionPlanner
                 }
                 if (modeChanged) { RaiseModeChanged(); }
             }
-            Change(written =>
-            {
-                if (_running != null) { _running.Sent = Ticks(); }
-                return written.With(sent);
-            });
+            Change(written => written.With(sent));
             return before == null ? (Action)null : () => Change(written => written.Without(sent, before));
         }
         private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);

@@ -1186,6 +1186,94 @@ internal static class NativeOutputTests
             Require(GimbalController.TargetPitchDeg == 9, "The held stick does not go on after the answer");
         }
     }
+    // Three axes, and each ACK comes after 0.15 s. The movement of the whole command must not collect in one step.
+    private static void SlowAnswersDoNotCollectMovement()
+    {
+        using (var clock = new TestClock())
+        {
+            var connection = Reset();
+            var config = new NOMADConfig { SelectedGimbalAxes = new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 14 },
+                new ServoGimbalAxis { Axis = "Yaw", Channel = 15 }, new ServoGimbalAxis { Axis = "Roll", Channel = 16 } } };
+            OutputController.Initialize(config); GimbalController.ApplyProfile(config); Known();
+            TaskCompletionSource<bool> answer = null;
+            connection.Configure = () =>
+            {
+                var next = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Volatile.Write(ref answer, next);
+                return next.Task;
+            };
+            GimbalController.ApplyScreenStick(0, 1, .05f, true);
+            for (int axis = 0; axis < 3; axis++)
+            {
+                Require(SpinWait.SpinUntil(() => Volatile.Read(ref answer) != null, 5000), "Axis " + axis + " was not sent");
+                for (int index = 0; index < 3; index++) { clock.Advance(50); GimbalController.ApplyScreenStick(0, 1, .05f, true); }
+                if (axis == 2) { connection.Configure = () => Task.FromResult(true); }
+                Interlocked.Exchange(ref answer, null).SetResult(true);
+            }
+            clock.Drain();
+            // One sample at the start, and four in 0.2 s.
+            Require(connection.ServoTargets.Count == 6 && connection.ServoTargets[3] == (14, 1583) &&
+                GimbalController.TargetPitchDeg == 15, "Three slow answers collected a movement to " +
+                GimbalController.TargetPitchDeg + " deg: " + string.Join(" ", connection.ServoTargets));
+        }
+    }
+    // The operator presses an arrow key and also holds a stick.
+    private static void ArrowKeySurvivesAStick()
+    {
+        foreach (bool waits in new[] { false, true })
+        using (var clock = new TestClock())
+        {
+            var connection = ResetServo(out _); Known();
+            var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            connection.Configure = () => held.Task;
+            if (waits) { GimbalController.ApplyScreenStick(0, 1, .05f, true); WaitForConfigure(connection); }
+            GimbalController.NudgeScreenTarget(1, 0, 2);
+            if (!waits) { WaitForConfigure(connection); }
+            for (int index = 0; index < 5; index++) { GimbalController.ApplyScreenStick(0, 1, .05f, true); }
+            GimbalController.EndStick();
+            held.SetResult(true); clock.Drain();
+            Require(connection.ServoTargets.Skip(waits ? 1 : 0).SequenceEqual(new[] { (14, waits ? 1517 : 1500), (15, 1511) }) &&
+                GimbalController.LastInputStatus.StartsWith("Servo targets acknowledged"),
+                "A held stick deleted an arrow key that " + (waits ? "waited" : "ran") + ": " +
+                string.Join(" ", connection.ServoTargets) + " / " + GimbalController.LastInputStatus);
+        }
+    }
+    private static void PadReleaseLeavesTheOtherStick()
+    {
+        using (var clock = new TestClock())
+        {
+            var connection = ResetServo(out _); Known();
+            var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            connection.Configure = () => held.Task;
+            var pad = new GimbalInputState(GimbalController.EndStick);
+            pad.CanMove(true, 0, 0, 1, 1);
+            Require(pad.CanMove(true, 1, 0, 1, 1), "The fixture pad does not move");
+            GimbalController.ApplyStick(0, 1, .05f, true); WaitForConfigure(connection);
+            GimbalController.ApplyStick(0, 1, .05f, true);
+            pad.CanMove(true, 0, 0, 1, 1);
+            GimbalController.ApplyStick(0, 1, .05f, true);
+            held.SetResult(true); clock.Drain();
+            Require(connection.ServoTargets.SequenceEqual(new[] { (14, 1517), (15, 1500), (14, 1533), (15, 1500) }),
+                "After the release of the pad, the other stick does not go on: " + string.Join(" ", connection.ServoTargets));
+        }
+    }
+    private static void PayloadTellsAHeldStick()
+    {
+        foreach (bool waits in new[] { false, true })
+        using (var clock = new TestClock())
+        {
+            var connection = ResetServo(out var config); Known();
+            var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            connection.Configure = () => held.Task;
+            GimbalController.ApplyScreenStick(0, 1, .05f, true); WaitForConfigure(connection);
+            if (waits) { GimbalController.ApplyScreenStick(0, 1, .05f, true); }
+            var reasons = Refusals(() => { GimbalController.NotifyServoInput(config, 14, 1750); GimbalController.EndStick(); });
+            held.SetResult(true); clock.Drain();
+            Require(GimbalController.LastInputStatus.Contains("payload") && reasons.Count == 0 && connection.ServoTargets.Count == 1,
+                "A payload stopped a held stick, but the line shows: " + GimbalController.LastInputStatus + ", with " +
+                reasons.Count + " notifications");
+        }
+    }
     // The end of a movement calls EndStick one time, also when the input goes away.
     private static void EndOfAMovementIsReportedOneTime()
     {
@@ -1478,7 +1566,8 @@ internal static class NativeOutputTests
             RefusedAxisGoesBackAlone, PoseIsNotKnownBeforeTheAnswer, BusyClickWaits, LinkThatGetsBusyIsBusy,
             RefusedInputGivesANotification, PayloadEndsAClickWithAReason, PayloadClickAloneMovesNoAngle, AutomaticWorkGivesWay,
             StoppedStepStaysTheLastCommand, LimitIsSentOneTime, MovementNeedsAKnownAngle, ADifferentModeMakesTheAnglesUnknown,
-            HeldStickWaitsForAnAnswer, EndOfAMovementIsReportedOneTime, SameAircraftAgainStartsNew,
+            HeldStickWaitsForAnAnswer, SlowAnswersDoNotCollectMovement, ArrowKeySurvivesAStick, PadReleaseLeavesTheOtherStick,
+            PayloadTellsAHeldStick, EndOfAMovementIsReportedOneTime, SameAircraftAgainStartsNew,
             OldAircraftGetsAndGivesNothing,
             HeldStickDoesNotReplaceAClick, FailedRequestStaysOffTheScreen, RefusedMovementStaysOffTheScreen,
             PitchStickKeepsYaw, MovementNeedsMavlinkTargeting, ModeOfTheOldAircraftIsForgotten, PendingManualRetirement,
