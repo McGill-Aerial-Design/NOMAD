@@ -407,7 +407,9 @@ internal static class VisionExtractionTests
     {
         foreach (string load in new[] { "first-calls", "first-calls-prepared" })
         {
-            string text = LoadInChild(Path.Combine(Environment.GetEnvironmentVariable("NOMAD_VISION_TEST_DATA"), load), load);
+            // A short name: the vision files are near the length limit of a Windows path.
+            string text = LoadInChild(Path.Combine(Environment.GetEnvironmentVariable("NOMAD_VISION_TEST_DATA"),
+                load == "first-calls" ? "f" : "p"), load);
             Check(text.Contains("first image"), "No first tracking call: " + text);
             Console.WriteLine("  Object tracker " + text);
         }
