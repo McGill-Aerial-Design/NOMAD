@@ -790,8 +790,9 @@ internal static partial class VideoLifetimeTests
             {
                 NotificationService.Shared = service;
                 _ = profiles.Files.Run(disk.Wait);
+                var choice = Stopwatch.StartNew();
                 Check(SelectCamera(flight, "Alternate") && SelectCamera(flight, "Synthetic") && SelectCamera(flight, "Alternate") &&
-                    config.SelectedVideoInputName == "Alternate" && InFile() == "Synthetic", "A camera change waited for the disk");
+                    choice.ElapsedMilliseconds < 5000 && config.SelectedVideoInputName == "Alternate" && InFile() == "Synthetic", "A camera change waited for the disk: " + choice.ElapsedMilliseconds + " ms");
                 using (new GimbalArrowKeyFilter(profiles))
                 {
                     GimbalArrowKeyFilter.SetEnabled(true);
@@ -834,7 +835,9 @@ internal static partial class VideoLifetimeTests
                         typeof(NOMADPlugin).GetMethod("ShowSettings", Private).Invoke(flight.Plugin, null);
                     };
                     click.Start();
+                    var opening = Stopwatch.StartNew();
                     Check(OpenSettings(flight, form => form.DialogResult = DialogResult.Cancel) == 0, "Settings opened without its file");
+                    Check(opening.ElapsedMilliseconds < 7000, "Settings gave its notice only after " + opening.ElapsedMilliseconds + " ms");
                     Check(refused?.Contains("wait for the save to end") == true && config.SelectedVideoInputName == "Alternate",
                         "The view does not say why the camera did not change: " + refused);
                 }
