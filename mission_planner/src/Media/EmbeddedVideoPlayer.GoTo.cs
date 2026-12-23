@@ -78,23 +78,27 @@ namespace NOMAD.MissionPlanner
             }, (name, error) =>
             {
                 if (refusal != null) { return; }
-                string cause = ErrorText.WithoutFolders(error.GetBaseException().Message);
+                // Nothing in the report of an error may keep the hold back.
+                string cause = error.GetType().Name;
+                Guard.Try("Text of an error", () => cause = ErrorText.WithoutFolders(error.GetBaseException().Message), Guard.LogOnly);
                 if (!started) { TellGoToError("Fly to here did not start", cause + earlier); return; }
                 // A different thread can end the go-to before this stop, for example at a change of the link.
                 if (!_goTo.Active) { TellGoToError("Fly to here stopped", cause + " " + _goTo.Status); return; }
                 Guard.Try("Stop of fly to here", () => _goTo.Stop("GO TO stopped after an error: " + cause, fault: true),
                     (stop, second) =>
                     {
-                        TellGoToError("Take over by radio if it flies on", "Fly to here stopped after an error: " + cause +
-                            " NOMAD does not know if the hold went out.", NotificationSeverity.Critical);
+                        // Its own row: a later start error must not remove it.
+                        NotificationService.Shared?.ShowFailure("Fly to here without a known hold", "Take over by radio if it flies on",
+                            "Fly to here stopped after an error: " + cause + " NOMAD does not know if the hold went out.",
+                            NotificationSeverity.Critical, NotificationCategory.Link);
                         AudioAlerts.Speak("NOMAD stopped fly to here. Take over by radio if the aircraft flies on.", "flight command");
                     });
             });
             return refusal == null ? null : refusal + earlier;
         }
 
-        private static void TellGoToError(string title, string text, NotificationSeverity severity = NotificationSeverity.Warning) =>
-            NotificationService.Shared?.ShowFailure("Fly to here", title, text, severity, NotificationCategory.Link);
+        private static void TellGoToError(string title, string text) => NotificationService.Shared?.ShowFailure("Fly to here",
+            title, text, NotificationSeverity.Warning, NotificationCategory.Link);
 
         private void StopGoTo(string reason, bool fault = false)
         {

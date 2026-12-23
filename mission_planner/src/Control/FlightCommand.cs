@@ -363,9 +363,10 @@ namespace NOMAD.MissionPlanner
 
         // The aircraft possibly still flies: a red toast, a row in the Dashboard and speech, with the newest status. When
         // the pilot or Mission Planner has the aircraft, or the hold is on a link that works, there is no alert, and an
-        // earlier one becomes information: its toast closes. Before its first velocity, a command moved no aircraft. The
-        // timer runs also after the end: nothing shows twice. Each aircraft has its own row. A command that never flew has a
-        // different one, because it says nothing about the flight of the command before.
+        // earlier one becomes information: its toast closes. After an error of NOMAD, a warning tells the end in each case.
+        // Before its first velocity, a command moved no aircraft. The timer runs also after the end: nothing shows twice.
+        // Each aircraft has its own row. A command that never flew has a different one, because it says nothing about the
+        // flight of the command before.
         private void ShowEnd()
         {
             lock (_alertGate)

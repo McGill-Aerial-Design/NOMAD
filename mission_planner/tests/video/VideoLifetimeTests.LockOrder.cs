@@ -173,7 +173,7 @@ internal static partial class VideoLifetimeTests
                 else
                 {
                     typeof(EmbeddedVideoPlayer).GetMethod(flight.Name == "fly follow" ? "StopFlyFollow" : "StopGoTo", Private)
-                        .Invoke(flight.Player, new object[] { "operator stop" });
+                        .Invoke(flight.Player, new object[] { "operator stop", false });
                 }
                 // No message pump here: a status update can wait for the output lock.
                 bool arrived = SpinWait.SpinUntil(() => flight.HoldTicks != 0, 5000);

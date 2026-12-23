@@ -868,8 +868,8 @@ The operator stop, a lost target, a video end, a fault, **Save** in Settings and
 - **Another aircraft or link:** the hold goes to the aircraft that NOMAD commanded, if its own link is still open.
 - **Pilot mode change or disarm:** NOMAD sends nothing.
 - **Error in NOMAD:** if fly to here did not start, a notification tells "did not start". NOMAD sends no velocity for it.
-  An earlier fly to here is stopped with its hold, and the notification tells that too. An error in a running command, or
-  in the video view, ends the command. A notification gives the error and what the aircraft got.
+  The notification also tells if an earlier fly to here was stopped with its hold, or continues. An error in the update of a
+  running command, or in the video view, ends the command. A notification gives the error and what the aircraft got.
 - **Lost heartbeat:** after 3.5 s without a heartbeat, NOMAD ends the command, sends the hold and shows a red alert.
   Mission Planner reads no heartbeat while a write to a link is stalled. Thus an old heartbeat does not show that the
   pilot has the aircraft.
@@ -892,6 +892,8 @@ It is a toast, a row in the Dashboard and, with audio alerts on, speech.
 There is no alert when the pilot, Mission Planner or another station has the aircraft, or before the first velocity.
 If the hold goes out after the alert, or one of them takes the aircraft, the toast closes and the row shows the final
 status.
+After an error of NOMAD, there is always a notification. It is a warning when the aircraft has the hold or when it did not
+move.
 When Mission Planner exits, you normally do not see or hear this alert, because NOMAD closes at the same time.
 The NOMAD log has the status.
 

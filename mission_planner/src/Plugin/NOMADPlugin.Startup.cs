@@ -111,7 +111,8 @@ namespace NOMAD.MissionPlanner
         // StartGoTo handles its own errors, so each error here comes before it.
         private void ConfirmGoTo() => Guard.Try("Fly to here", ConfirmAndStartGoTo, (name, error) =>
             NotificationService.Shared?.ShowFailure(name, "Fly to here did not start",
-                ErrorText.WithoutFolders(error.GetBaseException().Message)));
+                ErrorText.WithoutFolders(error.GetBaseException().Message) +
+                (FlightCommand.ActiveName == null ? "" : " The active " + FlightCommand.ActiveName + " continues.")));
 
         private void ConfirmAndStartGoTo()
         {
