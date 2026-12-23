@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #if MEDIA_WORKER
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -40,48 +41,59 @@ namespace NOMAD.MissionPlanner
         }
 
         // Windows reads code from the disk at its first use. A tracking call has 2 s, and a disk can stop for longer
-        // (3.8 s measured). So each tracker follows a drawing here, where the load has 120 s: a target, a camera
-        // turn, a lost target and a search. The vision tests check that both trackers follow the drawing and lose it. Both modes load together, because a load at the first
-        // selection of the other mode takes longer than its image stays valid (0.5 s).
+        // (3.8 s measured). So the trackers follow drawings here, where the load has 120 s. Both modes load together,
+        // because a load at the first selection of the other mode takes longer than its image stays valid (0.5 s).
         private static void LoadCode(CancellationToken token)
         {
             using (WorkerGate.Enter(CodeGate, token))
             {
                 if (_codeLoaded) { return; }
-                using (var drawing = Drawing())
-                using (var blank = new Bitmap(drawing.Width, drawing.Height))
-                {
-                    foreach (var mode in new[] { VisualTrackingMode.Object, VisualTrackingMode.Area })
-                    using (var tracker = CreateLoaded(mode))
-                    {
-                        tracker.Initialize(drawing, DrawnTarget, token);
-                        // The third match in a row verifies the target.
-                        for (int frame = 0; frame < 4; frame++) { tracker.Update(drawing, token); }
-                        tracker.Update(drawing, token, new VisualFrameContext(new PointF(6, 0)));
-                        tracker.Update(blank, token);
-                        tracker.Update(drawing, token, new VisualFrameContext(null, true));
-                    }
-                }
+                FollowDrawing(VisualTrackingMode.Object, false, token);
+                // Without a clear object, the Object tracker uses its second method.
+                FollowDrawing(VisualTrackingMode.Object, true, token);
+                FollowDrawing(VisualTrackingMode.Area, true, token);
                 _codeLoaded = true;
             }
         }
 
-        internal static readonly RectangleF DrawnTarget = new RectangleF(660, 330, 540, 420);
+        // A target, a camera turn, a lost target and a search. The third match in a row verifies the target. Returns each
+        // result, for the vision tests.
+        internal static List<VisualTrackingResult> FollowDrawing(VisualTrackingMode mode, bool textured, CancellationToken token)
+        {
+            var results = new List<VisualTrackingResult>();
+            using (var drawing = Drawing(textured))
+            using (var blank = new Bitmap(drawing.Width, drawing.Height))
+            using (var tracker = CreateLoaded(mode))
+            {
+                void Update(Bitmap image, VisualFrameContext context = default) => results.Add(tracker.Update(image, token, context));
+                tracker.Initialize(drawing, DrawnTarget, token);
+                for (int frame = 0; frame < 3; frame++) { Update(drawing); }
+                Update(drawing, new VisualFrameContext(new PointF(6, 0)));
+                Update(blank);
+                Update(drawing, new VisualFrameContext(null, true));
+                for (int frame = 0; frame < 2; frame++) { Update(drawing); }
+            }
+            return results;
+        }
 
-        // The Area tracker needs texture, and the Object tracker needs an object that is different from the ground.
-        internal static Bitmap Drawing()
+        private static readonly RectangleF DrawnTarget = new RectangleF(660, 330, 540, 420);
+
+        // The Area tracker needs texture in the complete picture. The Object tracker needs a target that is different from
+        // its ground.
+        private static Bitmap Drawing(bool textured)
         {
             var drawing = new Bitmap(1920, 1080);
+            var place = textured ? new Rectangle(Point.Empty, drawing.Size) : Rectangle.Round(DrawnTarget);
             var random = new Random(173);
             using (var graphics = Graphics.FromImage(drawing))
             {
                 graphics.Clear(Color.FromArgb(40, 40, 40));
-                graphics.SetClip(DrawnTarget);
-                for (int index = 0; index < 600; index++)
+                graphics.SetClip(place);
+                for (int index = 0; index < (textured ? 2200 : 600); index++)
                 {
                     using (var brush = new SolidBrush(Color.FromArgb(random.Next(256), random.Next(256), random.Next(256))))
                     {
-                        graphics.FillRectangle(brush, random.Next(640, 1200), random.Next(310, 750),
+                        graphics.FillRectangle(brush, place.X + random.Next(place.Width), place.Y + random.Next(place.Height),
                             random.Next(9, 39), random.Next(9, 39));
                     }
                 }

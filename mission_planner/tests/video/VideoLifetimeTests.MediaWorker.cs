@@ -592,8 +592,13 @@ internal static partial class VideoLifetimeTests
                 var target = new RectangleF(660, 510, 540, 420);
                 using (var graphics = Graphics.FromImage(image))
                 {
-                    graphics.Clear(Color.FromArgb(40, 40, 40));
-                    graphics.DrawImage(texture, target, new RectangleF(0, 0, 180, 140), GraphicsUnit.Pixel);
+                    // An area needs texture in the complete picture. An object must be different from its ground.
+                    graphics.DrawImage(texture, new Rectangle(Point.Empty, image.Size));
+                    if (mode == VisualTrackingMode.Object)
+                    {
+                        graphics.Clear(Color.FromArgb(40, 40, 40));
+                        graphics.DrawImage(texture, target, new RectangleF(0, 0, 180, 140), GraphicsUnit.Pixel);
+                    }
                 }
                 int worker = CurrentMediaWorker().Id;
                 long before = StallWitness.PageReads(worker);

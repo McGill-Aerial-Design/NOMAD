@@ -188,21 +188,17 @@ internal static partial class VisualTrackerTests
         }
     }
 
-    // The load of the trackers follows this drawing, so that a first selection reads no code. That needs each path.
+    // The load of the trackers must use each path, or the first real selection reads code from the disk.
     private static void LoadDrawing()
     {
-        using (var drawing = VisualTrackerFactory.Drawing())
-        using (var blank = new Bitmap(drawing.Width, drawing.Height))
         foreach (var mode in new[] { VisualTrackingMode.Object, VisualTrackingMode.Area })
-        using (var tracker = VisualTrackerFactory.Create(CancellationToken.None, mode))
         {
-            tracker.Initialize(drawing, VisualTrackerFactory.DrawnTarget, CancellationToken.None);
-            VisualTrackingResult seen = null;
-            for (int frame = 0; frame < 4; frame++) { seen = tracker.Update(drawing, CancellationToken.None); }
-            Check(seen.Found, mode + " does not follow the drawing of its load: " + seen.Status);
-            seen = tracker.Update(drawing, CancellationToken.None, new VisualFrameContext(new PointF(6, 0)));
-            Check(seen.Found, mode + " loses the drawing in a camera turn: " + seen.Status);
-            Check(!tracker.Update(blank, CancellationToken.None).Found, mode + " does not lose the drawing");
+            var seen = VisualTrackerFactory.FollowDrawing(mode, mode == VisualTrackingMode.Area, CancellationToken.None);
+            string all = mode + " in the load: " + string.Join(", ", seen.Select(result => result.State));
+            Check(seen[2].Found, all + ". The target is not verified");
+            Check(seen[3].Found, all + ". The camera turn loses the target");
+            Check(!seen[4].Found, all + ". The empty picture does not lose the target");
+            Check(seen[7].Found, all + ". The search does not find the target");
         }
     }
 
