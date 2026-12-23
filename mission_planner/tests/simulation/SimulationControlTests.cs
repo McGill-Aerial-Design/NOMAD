@@ -252,6 +252,47 @@ internal static class SimulationControlTests
             { RoutedEvent = System.Windows.Input.Keyboard.LostKeyboardFocusEvent });
             Shows(status, "The scenario folder cannot be used");
         });
+        Case("failed read", good, (view, status) =>
+        {
+            var read = typeof(NOMADSimulationView).GetMethod("Read", BindingFlags.Instance | BindingFlags.NonPublic);
+            string shown = null;
+            read.Invoke(view, new object[] { "Reading…", (Action)(() => throw new IOException("The disk is gone")), (Action<string>)(cause => shown = cause) });
+            Check(!Hidden<System.Windows.Controls.TextBox>(view, "_tools").IsEnabled, "The page is not off during a read");
+            Pump(() => Hidden<string>(view, "_wait") == null, "A failed read leaves the page off");
+            Check(shown?.Contains("The disk is gone") == true && Hidden<System.Windows.Controls.TextBox>(view, "_tools").IsEnabled,
+                "A failed read gave no cause, or left the page off: " + shown);
+        });
+        // The operator types a new tools folder and then clicks Start: the scenario must be from the new folder.
+        string other = Path.Combine(directory, "other tools"); Directory.CreateDirectory(Path.Combine(other, "scenarios"));
+        File.WriteAllText(Path.Combine(other, "interactive.py"), "# owned test marker");
+        File.WriteAllText(Path.Combine(other, "scenarios", "new.json"),
+            "{\"schema\":1,\"name\":\"New folder\",\"backend\":\"sitl\",\"frame\":\"quad\",\"system_id\":201}");
+        string launched = null;
+        using (var session = new SimulationSession(new NativeStub(), (a, b, c) =>
+            { launched = a.ToolsDirectory + "|" + b.Name; throw new IOException("No launch in this test"); }))
+        {
+            Case("new tools folder", good, (view, status) =>
+            {
+                var start = Hidden<System.Windows.Controls.Button>(view, "_start");
+                var tools = Hidden<System.Windows.Controls.TextBox>(view, "_tools");
+                void LoseFocus() => tools.RaiseEvent(new System.Windows.Input.KeyboardFocusChangedEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, 0, tools, null)
+                { RoutedEvent = System.Windows.Input.Keyboard.LostKeyboardFocusEvent });
+                void Click() => start.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                LoseFocus();
+                Check(start.IsEnabled, "A focus change without a new folder turned Start off");
+                File.Delete(Options(directory).ScenarioPath); // The page keeps a selected scenario while its file exists.
+                tools.Text = other; LoseFocus();
+                Check(!start.IsEnabled && status.Text.StartsWith("Reading the scenarios…"), "Start is possible with the old scenarios: " + status.Text);
+                Pump(() => start.IsEnabled, "The new scenarios did not come: " + status.Text);
+                Click(); Pump(() => launched != null && start.IsEnabled, "The new folder did not start: " + status.Text);
+                Check(launched == other + "|New folder", "The start used " + launched);
+                // A key can start it without a focus change.
+                launched = null; tools.Text = Path.Combine(directory, "no tools"); Click();
+                Pump(() => start.IsEnabled, "The missing folder left Start off");
+                Check(launched == null, "Start used the scenarios of the folder before: " + launched);
+            }, session: session);
+        }
+        options = Options(directory);
         // Start saves the settings and checks the files. The UI thread does not wait for that.
         int ui = Thread.CurrentThread.ManagedThreadId, launch = 0;
         using (var session = new SimulationSession(new NativeStub(), (a, b, c) =>

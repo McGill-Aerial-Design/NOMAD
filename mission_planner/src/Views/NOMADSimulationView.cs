@@ -40,7 +40,7 @@ namespace NOMAD.MissionPlanner
         private bool _opened;
         // The work that comes before a start, and null when the page is ready.
         private string _wait = "Reading the saved settings…";
-        private Task _scenarioRead = Task.CompletedTask;
+        private string _toolsRead; // The folder of the scenarios in the list.
         private readonly Func<VideoInputProfile> _videoInput;
 
         internal NOMADSimulationView(SimulationSession session, CancellationToken shutdown, bool detectOnOpen = true,
@@ -79,7 +79,8 @@ namespace NOMAD.MissionPlanner
             { Content = layout, MaxHeight = 500, VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto });
             header.Dock = DockStyle.Top; header.AutoSize = true;
             Controls.Add(header);
-            _tools.LostKeyboardFocus += (sender, args) => ReadScenarios();
+            _tools.LostKeyboardFocus += (sender, args) =>
+            { if (_wait == null && _tools.Text != _toolsRead) { ReadScenarios(); } };
             if (_session != null) { _session.Changed += OnChanged; }
             UpdateData();
         }
@@ -92,20 +93,38 @@ namespace NOMAD.MissionPlanner
             UiAsync.Run(this, ReadSaved, "Read of the simulation settings");
         }
 
-        // The disk can block for seconds, so the page shows first and gets its values later.
-        private async Task ReadSaved()
+        // The disk can block for seconds, so the pool reads it, and the controls are off in that time. "show" gets the cause of
+        // a failure, or null. The controls come back in each case.
+        private async Task Read(string wait, Action work, Action<string> show)
+        {
+            _wait = wait; UpdateData();
+            string failure = null;
+            await Guard.TryAsync("Simulation page", () => Task.Run(work), (name, error) => failure = "The page: " + error.Message);
+            // The continuation can resume off the UI thread; WPF controls must only be touched on it.
+            UiAsync.RunSync(this, () =>
+            {
+                _wait = null;
+                try { show(failure); }
+                finally { UpdateData(); }
+            }, "Simulation page");
+        }
+
+        private Task ReadSaved()
         {
             var preferences = new SimulationPreferences();
-            ScenarioList scenarios = null;
-            await Task.Run(() =>
+            var scenarios = new ScenarioList();
+            string problem = null;
+            return Read("Reading the saved settings…", () =>
             {
                 Guard.Try("Read of the simulation settings", () => preferences = SimulationPreferences.Load(), (name, error) =>
-                    _settingsProblem = "The saved simulation settings cannot be read, and Start replaces them: " + error.Message);
+                    problem = "The saved simulation settings cannot be read, and Start replaces them: " + error.Message);
                 if (string.IsNullOrEmpty(preferences.ToolsDirectory)) { preferences.ToolsDirectory = FindTools(); }
                 scenarios = FindScenarios(preferences.ToolsDirectory, preferences.ScenarioPath);
+            }, failure =>
+            {
+                _settingsProblem = problem ?? failure;
+                ShowSaved(preferences, scenarios);
             });
-            // The continuation can resume off the UI thread; WPF controls must only be touched on it.
-            UiAsync.RunSync(this, () => ShowSaved(preferences, scenarios), "Simulation settings");
         }
 
         private static string FindTools()
@@ -121,8 +140,7 @@ namespace NOMAD.MissionPlanner
 
         private void ShowSaved(SimulationPreferences preferences, ScenarioList scenarios)
         {
-            _wait = null;
-            _tools.Text = preferences.ToolsDirectory; _distribution.Text = preferences.Distribution;
+            _tools.Text = preferences.ToolsDirectory; _toolsRead = _tools.Text; _distribution.Text = preferences.Distribution;
             _workspace.Text = preferences.Workspace; _world.Text = preferences.WorldPath;
             _python.Text = preferences.PythonExecutable;
             _visible.IsChecked = preferences.Visible; _autoConnect.IsChecked = preferences.AutoConnect;
@@ -192,7 +210,8 @@ namespace NOMAD.MissionPlanner
         }
         private async Task Start()
         {
-            await _scenarioRead;
+            // A key can start this while the folder has the focus.
+            if (_tools.Text != _toolsRead) { ReadScenarios(); return; }
             var scenario = _scenarios.SelectedItem as SimulationScenario;
             if (scenario == null) { throw new InvalidOperationException("Choose or load a scenario configuration."); }
             if (!int.TryParse(_minutes.Text, out int minutes) || minutes < 1 || minutes > 1440)
@@ -200,7 +219,8 @@ namespace NOMAD.MissionPlanner
             var options = new SimulationPreferences { ToolsDirectory = _tools.Text.Trim(), Distribution = _distribution.Text.Trim(),
                 Workspace = _workspace.Text.Trim(), PythonExecutable = _python.Text.Trim(), ScenarioPath = scenario.Path, WorldPath = _world.Text.Trim(),
                 Visible = _visible.IsChecked == true, AutoConnect = _autoConnect.IsChecked == true, DurationMinutes = minutes };
-            // The status of the session replaces this text when the session is active.
+            // The status of the session replaces this text when the session is active. No step of StartAsync needs the UI
+            // thread: the page marshals its events, and the native connection marshals its own work.
             _wait = "Saving the settings…"; UpdateData();
             try
             {
@@ -227,14 +247,13 @@ namespace NOMAD.MissionPlanner
         }
         private void ReadScenarios()
         {
-            var before = _scenarioRead;
-            string tools = _tools.Text, selected = (_scenarios.SelectedItem as SimulationScenario)?.Path;
-            _scenarioRead = Guard.TryAsync("Scenario list", async () =>
+            string tools = _toolsRead = _tools.Text, selected = (_scenarios.SelectedItem as SimulationScenario)?.Path;
+            var list = new ScenarioList();
+            UiAsync.Run(this, () => Read("Reading the scenarios…", () => list = FindScenarios(tools, selected), failure =>
             {
-                await before;
-                var list = await Task.Run(() => FindScenarios(tools, selected));
-                UiAsync.RunSync(this, () => ShowScenarios(list), "Scenario list");
-            }, Guard.NotifyClick);
+                list.Problem = list.Problem ?? failure;
+                ShowScenarios(list);
+            }), "Scenario list");
         }
         // Reads the disk only. One bad file or folder must not hide the other scenarios.
         private static ScenarioList FindScenarios(string tools, string selected)
@@ -262,7 +281,6 @@ namespace NOMAD.MissionPlanner
             _scenarios.Items.Clear();
             foreach (var scenario in list.Items) { _scenarios.Items.Add(scenario); }
             _scenarios.SelectedItem = list.Selected ?? list.Items.FirstOrDefault();
-            UpdateData();
         }
         private void ShowScenario(SimulationScenario loaded)
         {
@@ -277,9 +295,12 @@ namespace NOMAD.MissionPlanner
             using (var dialog = new OpenFileDialog { Filter = "Simulation scenario (*.json)|*.json", CheckFileExists = true })
             { path = dialog.ShowDialog(FindForm()) == DialogResult.OK ? dialog.FileName : null; }
             if (path == null) { return; }
-            await _scenarioRead;
-            var loaded = await Task.Run(() => SimulationScenario.Load(path));
-            UiAsync.RunSync(this, () => ShowScenario(loaded), "Load scenario");
+            SimulationScenario loaded = null;
+            await Read("Reading the scenario…", () => loaded = SimulationScenario.Load(path), failure =>
+            {
+                _actionError = failure;
+                if (loaded != null) { ShowScenario(loaded); }
+            });
         }
         private void LoadWorld()
         {
