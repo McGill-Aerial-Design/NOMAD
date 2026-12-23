@@ -298,7 +298,9 @@ when a parameter download starts, one false **No Data** alert is possible.
 - If the last value of a battery was critical and the aircraft is armed, its alarm must not go quiet. Then **Aircraft 1 Not
   Heard**, **Flight Alerts Off**, **BATT1 No Data** and **BATT1 Limits Not Loaded** say "Land now". The notice and the voice
   come again each 30 s until the alarm runs again, the aircraft disarms, or you select a different aircraft or a log
-  playback. **Clear** does not stop them.
+  playback. **Acknowledge** on the row stops the notice and the voice of this one event. The row stays and shows the time of
+  the click. A new arming, the return of the aircraft, a different alert or a second critical battery starts them again.
+  **Clear** does not stop them.
 - NOMAD keeps the last arm state and the last battery values for each system id, also if the aircraft is not selected. A
   different selection, a different link or a new connection does not change them. The battery values end when the aircraft
   disarms. A disconnect on the ground also ends **Aircraft 1 Not Heard**.

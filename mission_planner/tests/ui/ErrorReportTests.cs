@@ -78,6 +78,8 @@ internal static partial class PluginUiTests
         Case("battery change", BatteryChange);
         Case("battery no data", BatteryNoData);
         Case("critical battery no data", CriticalBatteryNoData);
+        Case("acknowledge alarm", AcknowledgeAlarm);
+        Case("acknowledge one battery", AcknowledgeOneBattery);
         Case("battery never sent", BatteryNeverSent);
         Case("battery unknown", BatteryUnknown);
         Case("hidden battery", HiddenBattery);
