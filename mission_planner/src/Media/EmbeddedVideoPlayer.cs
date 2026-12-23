@@ -68,6 +68,8 @@ namespace NOMAD.MissionPlanner
 
         // The WinForms control that hosts this element; its visibility is the player's visibility.
         private Control _host;
+        // How often this page left the screen. A change shows a page that was hidden and shown between two looks.
+        private long _pageLeft;
 
         // The host created its window: follow its visibility, and play the preview.
         private void OnSourceChanged(object sender, SourceChangedEventArgs args)
@@ -85,10 +87,18 @@ namespace NOMAD.MissionPlanner
         // Hiding the video ends the selection and tracking.
         private void OnHostVisibleChanged(object sender, EventArgs args)
         {
-            if (!_showControls || ((Control)sender).Visible) { return; }
+            if (((Control)sender).Visible) { return; }
+            Interlocked.Increment(ref _pageLeft);
+            if (!_showControls) { return; }
             lock (_visionGate) { _trackingVisible = false; }
             RetireTracking("Video hidden; select again");
         }
+
+        // NOMAD takes the page out of its window when it shows another one. That gives no VisibleChanged event.
+        internal void LeavePage() { Interlocked.Increment(ref _pageLeft); StopTracking(); }
+
+        // Before each look at a movement of the gimbal: a page that is not on the screen counts as left.
+        private void LookAtPage() { if (!WpfUi.OnScreen(this)) { Interlocked.Increment(ref _pageLeft); } }
 
         private void ShutdownVideo()
         {
@@ -137,6 +147,7 @@ namespace NOMAD.MissionPlanner
             if (IsDisposed) { return; }
             ReleaseGoTo();
             IsDisposed = true;
+            Interlocked.Increment(ref _pageLeft);
             PresentationSource.RemoveSourceChangedHandler(this, OnSourceChanged);
             if (_host != null) { _host.VisibleChanged -= OnHostVisibleChanged; _host = null; }
             _shutdown.Dispose();

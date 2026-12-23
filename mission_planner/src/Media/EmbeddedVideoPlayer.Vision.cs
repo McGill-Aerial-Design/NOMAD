@@ -233,10 +233,13 @@ namespace NOMAD.MissionPlanner
         private void OnAircraftChanged()
         {
             CancelFollow();
-            RetireTracking("Aircraft or connection changed; select again");
+            // Mission Planner reports one change more than once. The later reports find no selection, so they do not take
+            // the place of a newer status, for example why the camera delay check stopped.
+            RetireTracking("Aircraft or connection changed; select again", keepStatus: true);
         }
 
-        private void RetireTracking(string reason)
+        // keepStatus: without a selection, the present status stays.
+        private void RetireTracking(string reason, bool keepStatus = false)
         {
             StopFlyFollow(reason);
             lock (_visionGate)
@@ -251,8 +254,7 @@ namespace NOMAD.MissionPlanner
                 _selectionInitialized = false; _trackingPaused = false; _trackingUnappliedYawChange = 0;
                 _servoTrackingController = default;
                 _trackingTarget = null; _trackingMav = null;
-                _trackingStatus = reason;
-                _trackingFeedback = null;
+                if (changed || !keepStatus) { _trackingStatus = reason; _trackingFeedback = null; }
                 if (changed) { RecordTrackingEvent("tracking-retired"); }
             }
             _session?.RetireRegion();

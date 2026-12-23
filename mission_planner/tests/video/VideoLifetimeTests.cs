@@ -249,6 +249,69 @@ internal static partial class VideoLifetimeTests
             Run("detection targeting picks, confirms, re-acquires and auto-chooses boxes", DetectionTargetingRules);
             Run("built-in model classes persist for the built-in choice", BuiltinClassSelection);
             Run("camera delay probe samples, thresholds, estimates and steps", CameraDelayProbeRules);
+            Run("camera delay check: another aircraft gets no gimbal command",
+                () => CameraDelayCheckStopsFor("aircraft", "the aircraft, its connection or the saved settings changed"));
+            Run("camera delay check: another aircraft gets no servo command",
+                () => CameraDelayCheckStopsFor("aircraft", "the aircraft, its connection or the saved settings changed", servo: true));
+            Run("camera delay check: another gimbal profile stops it",
+                () => CameraDelayCheckStopsFor("gimbal profile", "the gimbal profile changed"));
+            Run("camera delay check: the joystick wins", () => CameraDelayCheckStopsFor("stick", "manual gimbal input"));
+            Run("camera delay check: a mouse command wins", () => CameraDelayCheckStopsFor("mouse", "manual gimbal input"));
+            Run("camera delay check: Look Down wins", () => CameraDelayCheckStopsFor("look down", "manual gimbal input"));
+            Run("camera delay check: Neutral wins, and the next check is refused",
+                () => CameraDelayCheckStopsFor("Neutral", "manual gimbal input"));
+            Run("camera delay check: Retract wins, and the next check is refused",
+                () => CameraDelayCheckStopsFor("Retract", "manual gimbal input"));
+            Run("camera delay check: a mouse command wins on a servo gimbal",
+                () => CameraDelayCheckStopsFor("mouse", "manual gimbal input", servo: true));
+            Run("camera delay check: gimbal tracking elsewhere stops it",
+                () => CameraDelayCheckStopsFor("tracking", "gimbal tracking started"));
+            Run("camera delay check: a flight command stops it",
+                () => CameraDelayCheckStopsFor("flight", "a NOMAD flight command is active"));
+            Run("camera delay check: another page of the NOMAD screen stops it",
+                () => CameraDelayCheckStopsFor("page", "the Video page is hidden"));
+            Run("camera delay check: a hidden window stops it",
+                () => CameraDelayCheckStopsFor("window", "the Video page is hidden"));
+            Run("camera delay check: a flight command that ended during the acknowledgement counts",
+                () => CameraDelayCheckRemembers("flight", "a NOMAD flight command is active"));
+            Run("camera delay check: a page switch and back during the acknowledgement counts",
+                () => CameraDelayCheckRemembers("page", "the Video page is hidden"));
+            Run("camera delay check: a complete check", CompleteCameraDelayCheck);
+            Run("camera delay check: a start during tracking is complete", CameraDelayCheckStartsDuringTracking);
+            Run("camera delay check: each stop gives a notice", EachStoppedCheckGivesANotice);
+            Run("camera delay check: a short busy link delays the return", ShortBusyLinkDelaysTheReturn);
+            Run("camera delay check: Look Down during the return wins", OperatorWinsDuringTheReturn);
+            Run("camera delay check: a lost acknowledgement and a stop, nobody knows the angle",
+                CameraDelayCheckDoesNotGuessThePose);
+            Run("camera delay check: the newest of two windows wins", NewestCameraDelayCheckWins);
+            Run("camera delay check: a payload on the gimbal servo wins",
+                () => CameraDelayCheckStopsFor("payload", "manual gimbal input", servo: true));
+            Run("camera delay check: tracking in another window stops it", TrackingInAnotherWindowStopsTheCheck);
+            Run("camera delay check: full screen does not stop it", FullscreenKeepsTheCheck);
+            Run("camera delay check and airframe sweep, one after the other", GimbalChecksFollowEachOther);
+            Run("airframe sweep: a fault ends learning", SweepFaultEndsLearning);
+            Run("airframe sweep: a start during tracking goes on", AirframeSweepStartsDuringTracking);
+            Run("airframe sweep: the page closes in a pause", () => SweepStopsInItsPause(true));
+            Run("airframe sweep: no new start before the end", () => SweepStopsInItsPause(false));
+            Run("camera delay check does not start during a flight command", CameraDelayCheckWaitsForTheFlight);
+            Run("camera delay check sends the gimbal back after a lost acknowledgement",
+                CameraDelayCheckReturnsAfterALostAcknowledgement);
+            Run("camera delay check tells of a return that was not sent", CameraDelayCheckTellsOfAnUnsentReturn);
+            Run("camera delay check: a fault in the return is told and the check can start again",
+                CameraDelayCheckTellsOfAFailedReturn);
+            Run("camera delay check: a fault in the check puts the gimbal back", CameraDelayCheckEndsAfterAFault);
+            Run("camera delay check: the page closes during the return", CameraDelayCheckSurvivesAClosedPage);
+            Run("camera delay check names lost video", CameraDelayCheckNamesLostVideo);
+            Run("airframe sweep: a mouse command wins", () => AirframeSweepStopsFor("mouse", "manual gimbal input"));
+            Run("airframe sweep: another aircraft gets no gimbal command",
+                () => AirframeSweepStopsFor("aircraft", "the aircraft, its connection or the saved settings changed"));
+            Run("airframe sweep: Retract wins in a movement", () => AirframeSweepStopsFor("Retract", "manual gimbal input"));
+            Run("airframe sweep: arming stops it in a movement", () => AirframeSweepStopsFor("arm", "the aircraft is armed"));
+            Run("airframe sweep: a flight command stops it",
+                () => AirframeSweepStopsFor("flight", "a NOMAD flight command is active"));
+            Run("airframe sweep: another page stops it", () => AirframeSweepStopsFor("page", "the Video page is hidden"));
+            Run("airframe sweep: refused when armed, hidden or during a flight command", AirframeSweepIsRefused);
+            Run("airframe sweep: another aircraft during the turn ends learning", LearningEndsForAnotherAircraft);
             Run("ground height comes from rangefinder, terrain or HOME", GroundHeightFromTelemetry);
             Run("clicked and automatic detections follow with the gimbal until Stop", DetectionFollowsGimbal);
             Run("bounded gimbal tracking angles", BoundedTrackingAngles);
@@ -338,7 +401,12 @@ internal static partial class VideoLifetimeTests
         if (_failed.Count > 0 && !_keepGoing) { _skipped++; return; }
         _stalls.Begin(name);
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        try { test(); }
+        try
+        {
+            test();
+            string open = DelayScene.OpenReceiver();
+            Check(open == null, "The case ended, but its video receiver is open: " + open);
+        }
         catch (Exception error)
         {
             long failedAfter = clock.ElapsedMilliseconds;
@@ -347,6 +415,8 @@ internal static partial class VideoLifetimeTests
             Console.Out.Flush();
             Console.Error.WriteLine("FAIL: " + name + " (" + role + ", after " + failedAfter + " ms)");
             Console.Error.WriteLine(error);
+            string open = DelayScene.OpenReceiver();
+            if (open != null) { Console.Error.WriteLine("  This case left its video receiver open: " + open); }
             Console.Error.Flush();
             // Last: a fault of the witness must not hide the failure.
             Console.Error.WriteLine(_stalls.Report());

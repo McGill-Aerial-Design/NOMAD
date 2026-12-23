@@ -316,11 +316,24 @@ Fresh GPS/altitude, consistent HOME and a mount-target estimate reproject a veri
 point into a coarse search region. The amber diamond is a hint and never authorizes
 unseen-target steering. A contradictory unique visual match disables the prior.
 
-**Camera delay** is measured, not typed. Point the camera at a still scene, play live
-video and choose **⋯ → Measure delay**. NOMAD tilts the gimbal 10° four times, times
+**Camera delay** is measured, not typed. Point the camera at a still scene and play live
+video. Click **Center** or **Look Down** in the gimbal window: the check starts from the angle that NOMAD sent last.
+Then choose **⋯ → Measure delay**. NOMAD tilts the gimbal 10° four times, times
 the first changed frame after each command, saves the median less receiver buffering
 (0-2000 ms) to this camera and restores the gimbal angle. Settings shows the saved
-value. The hint requires bracketing telemetry history. Stale/missing data, changed
+value.
+
+The check does not start during a NOMAD flight command. It stops when one of these occurs:
+
+- The aircraft, its connection or the gimbal profile changes, or you save the settings.
+- You use a gimbal control, for example the joystick, **Center** or **Retract**, or gimbal tracking starts.
+- A NOMAD flight command starts, or you leave the Video page.
+
+A notification gives the reason. The check then sends nothing more, so the gimbal does not go back to its start
+angle. If the video stops, the gimbal goes back. A notification tells you if NOMAD could not send it back. A check
+that stops does not change the saved delay.
+
+The ground hint requires bracketing telemetry history. Stale/missing data, changed
 HOME/binding, shallow rays and unsupported ranges disable the hint. Visual tracking
 remains independent. No measured target coordinate is produced.
 
@@ -651,7 +664,15 @@ HOME or metric depth.
 
 While NOMAD learns, the scans are not masked, so the obstacle memory takes no new scans.
 ArduPilot gets only the obstacles that were confirmed before. During a sweep, keep the heading within 20°.
-Manual gimbal input, a refused gimbal command, arming, or **Depth** or the video off stops learning.
+A sweep stops for the same reasons as the [camera delay check](#gps-and-altitude-search-prediction): another gimbal
+control, gimbal tracking, another aircraft, connection or gimbal profile, saved settings, a NOMAD flight command, or
+another page. Arming also stops it.
+NOMAD then sends no more gimbal commands, so the gimbal stays where it is. A notification gives the reason.
+A refused gimbal command, or **Depth** or the video off, also stops a sweep. After **Depth** or the video off, the
+gimbal goes back.
+The two sweeps must be for the same aircraft. If you change the aircraft, connect again or save the settings before
+**Continue**, learning ends. Start it again.
+Between the two sweeps, you can go to another page.
 
 The model was trained on procedural multirotors in Gazebo and on real photos with no aircraft. On 57 unseen random
 multirotors that stand indoors, in a parking lot or on grass, the learned mask gets 97% of the depth cells correct

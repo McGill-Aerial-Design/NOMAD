@@ -20,6 +20,12 @@ namespace NOMAD.MissionPlanner
         // The heading pass that votes now (AirframeLearner.Pass); waiting for the turn between the two sweeps.
         private int _learnPass;
         private bool _learnTurnWait, _learnServo;
+        // From the first command of a sweep until the end of its return.
+        private bool _sweeping;
+        // The connection and the gimbal profile of the first sweep: the second one must be for the same aircraft.
+        private long _learnGeneration, _learnBinding;
+        // A field, so that a test can hold the pause between two steps.
+        private Func<int, Task> _sweepPause = Task.Delay;
         private string _learnView = "", _learnGap;
 
         // Starts or stops learning. NOMAD sweeps the gimbal slowly while the disarmed aircraft stands still, and every depth scan
@@ -30,11 +36,23 @@ namespace NOMAD.MissionPlanner
             ValidateUiThread();
             if (_airframeDraft == null) { return; }
             if (_learner != null && !_learnTurnWait) { StopAirframeLearning(null); return; }
+            if (_learner != null && (_learnGeneration != OutputController.Generation ||
+                _learnBinding != GimbalController.BindingRevision))
+            {
+                StopAirframeLearning("Learning stopped: the aircraft, its connection or the saved settings changed after " +
+                    "the first heading. A reconnect of the same aircraft also counts. Start again");
+                return;
+            }
+            if (_sweeping)
+            {
+                VideoControls.AirframeHint.Text = "Wait: the last gimbal command of the sweep has not ended. Then click again.";
+                return;
+            }
             var frame = _displayedVideoFrame;
             var motion = frame?.Fresh == true && frame.Motion?.IsCurrent == true ? frame.Motion : null;
             // The sweep starts from the last angle that NOMAD sent, and goes back to it.
-            string refusal = !GimbalController.TryWrittenTarget(out float pitch, out float roll, out float yaw,
-                out string unknown) ? unknown : !_session.DepthEnabled ? "Turn on Depth before learning the airframe." :
+            string refusal = !GimbalController.TryWrittenTarget(out _, out _, out _, out string unknown) ? unknown :
+                !_session.DepthEnabled ? "Turn on Depth before learning the airframe." :
                 motion?.Orientation == null || motion.Body == null ? "Learning needs the aircraft attitude and the " +
                     "gimbal angle: connect the aircraft and use a gimbal that reports its angle, or command it from " +
                     "NOMAD." : motion.Armed ? "Learn the airframe on the ground: disarm the aircraft first." : null;
@@ -44,12 +62,15 @@ namespace NOMAD.MissionPlanner
                     "°; it must be " + AirframeLearner.TurnDegrees + "° or more from the first heading.";
             }
             if (refusal != null) { VideoControls.AirframeHint.Text = refusal; return; }
+            var check = TryStartCheck(true, out refusal);
+            if (check == null) { VideoControls.AirframeHint.Text = "Learning did not start: " + refusal; return; }
             CancelFollow();
             RetireTracking("Learning the airframe mask");
             if (_learnTurnWait) { _learnTurnWait = false; _learnPass = 1; }
             else { _learner = new AirframeLearner(); _learnPass = 0; }
             VideoControls.AirframeLearnButton.Content = "Stop learning";
-            _ = SweepAsync(_learner, AirframeLearner.SweepTargets(_input, frame.Image.Size), pitch, roll, yaw);
+            var targets = AirframeLearner.SweepTargets(_input, frame.Image.Size);
+            UiAsync.Run(null, () => SweepAsync(_learner, targets, check), "Airframe learning");
         }
 
         // Between the sweeps: the operator turns the aircraft, then clicks Continue.
@@ -80,15 +101,17 @@ namespace NOMAD.MissionPlanner
 
         // One pass over the sweep targets at the profile's tracking rate (the rate that the gimbal pose model trusts),
         // holding at each target, then the gimbal goes back where it was. After the first pass NOMAD waits for the
-        // turn; after the second the result shows. Manual gimbal input, video or Depth off, a refused command or
-        // arming stops learning.
+        // turn; after the second the result shows. Each reason of the check (TryStartCheck), video or Depth off, or a
+        // refused command stops learning.
         private async Task SweepAsync(AirframeLearner learner, List<(float Pitch, float Yaw)> targets,
-            float startPitch, float roll, float startYaw)
+            GimbalController.OperatorCheck check)
         {
-            float pitch = startPitch, yaw = startYaw;
-            long manual = GimbalController.ManualRevision;
+            float pitch = check.Pitch, yaw = check.Yaw;
+            if (_learnPass == 0)
+            { _learnGeneration = OutputController.Generation; _learnBinding = GimbalController.BindingRevision; }
             string stop = null;
-            bool restore = true;
+            bool moved = false, restore = true, ended = false;
+            _sweeping = true;
             try
             {
                 for (int index = 0; index < targets.Count && stop == null; index++)
@@ -101,28 +124,28 @@ namespace NOMAD.MissionPlanner
                     {
                         float step = _input.TrackingMaxRateDegSec * SweepStepMilliseconds / 1000f;
                         pitch = Toward(pitch, target.Pitch, step); yaw = Toward(yaw, target.Yaw, step);
-                        long before = GimbalController.ManualRevision;
-                        var result = await GimbalController.RequestScreenTargetAsync(pitch, roll, yaw);
+                        var result = await check.SendAsync(pitch, check.Roll, yaw);
+                        moved |= result.Submitted || result.Outcome == GimbalRequestOutcome.Unknown;
                         ValidateUiThread();
-                        // The sweep's own command adds at most one manual revision; anything more is operator input.
-                        if (before == manual && GimbalController.ManualRevision - before <= 1)
-                        { manual = GimbalController.ManualRevision; }
-                        stop = SweepStop(learner, manual, result);
-                        if (stop == null) { await Task.Delay(SweepStepMilliseconds); }
+                        stop = SweepStop(learner, check, result);
+                        if (stop == null) { await _sweepPause(SweepStepMilliseconds); }
                     }
-                    if (stop == null) { stop = await HoldAsync(learner, manual); }
+                    if (stop == null) { stop = await HoldAsync(learner, check); }
                 }
-                // After manual input or a refused command, NOMAD leaves the gimbal where it is.
-                restore = stop != "manual gimbal input" &&
-                    stop?.StartsWith("gimbal command", StringComparison.Ordinal) != true;
+                // After a refused command, NOMAD leaves the gimbal where it is. After a change from outside, the check
+                // sends nothing.
+                restore = stop?.StartsWith("gimbal command", StringComparison.Ordinal) != true;
                 if (_learner == learner && stop == null && _learnPass == 0) { AwaitTurn(); }
                 else if (_learner == learner)
                 { StopAirframeLearning(stop == null ? "Sweep finished" : "Sweep stopped: " + stop); }
+                ended = true;
             }
             finally
             {
-                if (restore && !IsDisposed)
-                { _ = GimbalController.RequestScreenTargetAsync(startPitch, roll, startYaw); }
+                // After a fault, the caller shows the error. The obstacle memory must take scans again.
+                if (!ended && _learner == learner) { StopAirframeLearning("Sweep stopped after a fault"); }
+                try { if (moved && restore) { await ReturnGimbalAsync("Airframe sweep", check, false); } }
+                finally { _sweeping = false; }
             }
         }
 
@@ -131,7 +154,7 @@ namespace NOMAD.MissionPlanner
 
         // Holds the gimbal until enough frames voted, so the sweep skips no view. After a telemetry gap the gimbal
         // pose comes back only after a full travel time. Returns why the sweep must stop, or null.
-        private async Task<string> HoldAsync(AirframeLearner learner, long manual)
+        private async Task<string> HoldAsync(AirframeLearner learner, GimbalController.OperatorCheck check)
         {
             string stop = null;
             int holds = learner.Holds;
@@ -143,7 +166,7 @@ namespace NOMAD.MissionPlanner
             {
                 await Task.Delay(50);
                 ValidateUiThread();
-                stop = SweepStop(learner, manual, null);
+                stop = SweepStop(learner, check, null);
                 if (stop == null && waited.Elapsed.TotalSeconds > limit)
                 { stop = "no usable video frames: " + (_learnGap ?? "Depth is slow"); }
             }
@@ -155,11 +178,14 @@ namespace NOMAD.MissionPlanner
             Math.Abs(to - from) <= step ? to : from + Math.Sign(to - from) * step;
 
         // Why the sweep must stop now; null to go on.
-        private string SweepStop(AirframeLearner learner, long manual, GimbalRequestResult result)
+        private string SweepStop(AirframeLearner learner, GimbalController.OperatorCheck check,
+            GimbalRequestResult result)
         {
+            LookAtPage();
             if (_learner != learner || IsDisposed) { return "learning stopped"; }
+            string outside = check.Stopped;
+            if (outside != null) { return outside; }
             if (result != null && !result.Submitted) { return "gimbal command " + result.Message; }
-            if (GimbalController.ManualRevision != manual) { return "manual gimbal input"; }
             if (_session.State != VideoState.Streaming || !_session.DepthEnabled) { return "video or Depth is off"; }
             return null;
         }
@@ -173,7 +199,7 @@ namespace NOMAD.MissionPlanner
             if (camera.CaptureTicks < _learnFrom) { return "gimbal moving"; }
             _learnServo = camera.Source?.Contains("servo") == true;
             if (depth.Airframe == null) { return "the airframe model is loading"; }
-            if (motion.Armed) { StopAirframeLearning("Learning stopped: the aircraft armed"); return "armed"; }
+            if (motion.Armed) { return AircraftArmed; }  // The sweep stops itself.
             if (_learner.Pass(body.YawDegrees) != _learnPass)
             { return _learnPass == 0 ? "keep the aircraft heading" : "the aircraft turned back"; }
             _learner.Vote(new AirframeView(depth.ImageSize, _input, camera, body), depth.Airframe,
