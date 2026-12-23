@@ -61,18 +61,22 @@ namespace NOMAD.MissionPlanner
         internal const string NvidiaUnavailable = "No NVIDIA DirectX 12 adapter found.";
         internal const string VisualCppRequired = "Vision needs the Microsoft Visual C++ 2015-2022 " +
             "Redistributable (x64) 14.44 or later. Install the latest version from Microsoft.";
+        internal const string LzmsRequired = "Vision needs Windows 8 or later. The cabinet.dll of this Windows cannot " +
+            "unpack the vision files.";
         internal const string LensAspectMismatch = "The video frame aspect ratio is not the lens calibration " +
             "aspect ratio. Select the lens for this video mode, or Pinhole.";
         internal const string OperationUnavailable = "Media operation unavailable; review the model or source.";
-        // Only the two methods below write texts with this start. They name a NOMAD file, never an operator path.
+        // Only the three methods below write texts with this start. They name a NOMAD file, never an operator path.
         private const string VisionFile = "NOMAD vision file ";
         internal static string VisionFileDamaged(string name) =>
             VisionFile + name + " is damaged in the plugin. Install the plugin again.";
+        internal static string VisionFileNotUnpacked(string name, int error) => VisionFile + name +
+            " could not be unpacked (Windows error " + error + "). Close other programs, then try again.";
         internal static string VisionFileNotWritten(string name, Exception error) => VisionFile + name +
             " could not be written (Windows error " + (error.HResult & 0xFFFF) + "). Close any other Mission Planner, " +
             "check the disk space, then try again.";
         internal static string OperatorError(string message) => message == NvidiaUnavailable ||
-            message == VisualCppRequired || message == LensAspectMismatch ||
+            message == VisualCppRequired || message == LzmsRequired || message == LensAspectMismatch ||
             message.StartsWith(VisionFile, StringComparison.Ordinal) ? message : OperationUnavailable;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly JsonSerializerSettings Settings = new JsonSerializerSettings

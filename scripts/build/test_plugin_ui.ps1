@@ -12,11 +12,12 @@ $references = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', "/r:$plu
 $references += Get-WpfTestReferences
 $references += '/r:' + (Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8/Facades/netstandard.dll')
 foreach ($name in @('MissionPlanner.exe', 'MissionPlanner.Controls.dll', 'MissionPlanner.Utilities.dll',
-    'MissionPlanner.ArduPilot.dll', 'MissionPlanner.Comms.dll', 'MAVLink.dll', 'Newtonsoft.Json.dll', 'Interfaces.dll')) {
+    'Newtonsoft.Json.dll', 'Interfaces.dll', 'MissionPlanner.ArduPilot.dll', 'MissionPlanner.Comms.dll', 'MAVLink.dll',
+    'System.Memory.dll')) {
     $references += '/r:' + (Join-Path $hostRoot $name)
 }
 $exe = Join-Path $output 'PluginUiTests.exe'
-& $compiler /nologo /target:exe /langversion:latest "/out:$exe" `
+& $compiler /nologo /target:exe /langversion:latest /nowarn:1702 "/out:$exe" `
     ("/win32manifest:" + (Join-Path $root 'mission_planner/tests/ui/host.manifest')) @references `
     (Join-Path $root 'mission_planner/tests/ui/PluginUiTests.cs') `
     (Join-Path $root 'mission_planner/tests/ui/ErrorReportTests.cs') `

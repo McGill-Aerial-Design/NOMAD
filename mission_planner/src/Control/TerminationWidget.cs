@@ -50,7 +50,7 @@ namespace NOMAD.MissionPlanner
             System.Windows.Controls.DockPanel.SetDock(_check, System.Windows.Controls.Dock.Right);
             header.Children.Add(_check);
             var title = WpfUi.CardTitle("Terminate");
-            title.Foreground = WpfTheme.Accent;
+            title.Foreground = WpfTheme.Error;
             header.Children.Add(title);
             content.Children.Add(header);
             _status = WpfUi.Text("");

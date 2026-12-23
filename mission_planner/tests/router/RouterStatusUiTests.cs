@@ -255,7 +255,7 @@ internal static class RouterStatusUiTests
                 "changing aircraft disposes cached video and router controls");
             var label = WpfNamed<Wpf.TextBlock>(screen, "ActiveAircraft");
             var dashboard = type.GetField("_dashboardView", PrivateInstance).GetValue(screen);
-            Check(label != null && label.Text == "Aircraft: Beta UI" &&
+            Check(label != null && label.Text == "Profile: Beta UI" &&
                 ReferenceEquals(typeof(NOMADDashboardView).GetField("_config", PrivateInstance)
                     .GetValue(dashboard), beta),
                 "the active aircraft label and recreated dashboard use the newly saved configuration");
@@ -289,8 +289,9 @@ internal static class RouterStatusUiTests
             Application.DoEvents();
             var selected = (Wpf.Button)type.GetField("_btnLinks", PrivateInstance).GetValue(screen);
             var dashboard = (Wpf.Button)type.GetField("_btnDashboard", PrivateInstance).GetValue(screen);
-            Check(ReferenceEquals(selected.Background, WpfTheme.Accent) && ReferenceEquals(selected.Foreground, WpfTheme.Text) &&
-                !ReferenceEquals(dashboard.Background, WpfTheme.Accent),
+            Check(ReferenceEquals(selected.Background, WpfTheme.Input) && ReferenceEquals(selected.BorderBrush, WpfTheme.Text) &&
+                ReferenceEquals(selected.Foreground, WpfTheme.Text) && !ReferenceEquals(dashboard.Background, WpfTheme.Input) &&
+                !ReferenceEquals(dashboard.BorderBrush, WpfTheme.Text),
                 "host theme opt-out preserves the selected sidebar button");
             var settings = WpfNamed<Wpf.Button>(screen, "OpenSettings");
             settings.RaiseEvent(new System.Windows.RoutedEventArgs(Wpf.Button.ClickEvent));

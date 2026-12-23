@@ -27,7 +27,7 @@ namespace NOMAD.MissionPlanner
             NOMADMainScreen.SetVideoInputSelection(null);
             NOMADMainScreen.SetVideoInputUpdate(null);
             try { shutdown?.Cancel(); }
-            catch (System.Exception error) { Log.Error("Video shutdown cancellation failed: " + error); }
+            catch (System.Exception error) { Log.Error("Video shutdown cancellation failed", error); }
             finally
             {
                 shutdown?.Dispose();
@@ -37,7 +37,7 @@ namespace NOMAD.MissionPlanner
             System.Action cleanup = () =>
             {
                 try { hud?.Dispose(); }
-                catch (System.Exception error) { Log.Error("HUD video cleanup failed: " + error); }
+                catch (System.Exception error) { Log.Error("HUD video cleanup failed", error); }
                 if (menu != null)
                 {
                     menu.Click -= OnHudVideoMenuClicked;

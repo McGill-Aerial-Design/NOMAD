@@ -111,7 +111,8 @@ namespace NOMAD.MissionPlanner
                         {
                             reply.Warning = VisionRuntime.HoldWarning;
                             reply.Text = string.Join(",", Resources.Values.Select(value => value.LastOperation + ":" +
-                                (value.Active == 0 ? "idle" : Seconds(Stopwatch.GetTimestamp() - value.Active).ToString("F1"))));
+                                (value.Active == 0 ? "idle" :
+                                    Seconds(Stopwatch.GetTimestamp() - value.Started).ToString("F1"))));
                         }
                         else if (request.Operation == "vision-folders") { reply.Text = string.Join("|", VisionRuntime.Folders); }
                         else if (request.Operation == "closed") { reply.End = !Resources.ContainsKey(request.Ticks); }
@@ -156,7 +157,6 @@ namespace NOMAD.MissionPlanner
                 stream.Dispose();
                 if (resource != null)
                 {
-                    resource.Begin(2000);
                     try { resource.Dispose(); }
                     catch { }
                     Resources.TryRemove(resource.Id, out _);
@@ -189,7 +189,8 @@ namespace NOMAD.MissionPlanner
         {
             internal readonly long Id;
             internal readonly CancellationTokenSource Cancellation = new CancellationTokenSource();
-            internal long Active, Closing;
+            // Active is the start of the budget: a step or a wait sets it again. Started stays, for the log of NOMAD.
+            internal long Active, Started, Closing;
             internal int Budget = 2000;
             private IVideoPipeline _pipeline;
             private IVideoDetector _detector;
@@ -197,7 +198,7 @@ namespace NOMAD.MissionPlanner
             private MonocularDepth _depth;
             private AirframeSegmenter _airframe;
             private bool _gpu, _fixtureDetector, _fixtureTracker, _fixtureDepth;
-            private string _fixtureModel, _kind;
+            private string _fixtureModel, _fixtureLoad, _kind;
             private int _fixturePeriod = 33, _fixtureDepthMs;
             private FisheyeLens _lens;
             private int _lensFovDeg;
@@ -211,6 +212,12 @@ namespace NOMAD.MissionPlanner
             internal Resource(long id) { Id = id; }
             internal void Begin(int budget)
             { Interlocked.Exchange(ref Active, Stopwatch.GetTimestamp()); Volatile.Write(ref Budget, budget); }
+            private void Start(string operation)
+            {
+                LastOperation = operation;
+                Interlocked.Exchange(ref Started, Stopwatch.GetTimestamp());
+                Begin(2000);
+            }
             internal void Cancel()
             {
                 if (Interlocked.CompareExchange(ref Closing, Stopwatch.GetTimestamp(), 0) != 0) { return; }
@@ -223,11 +230,17 @@ namespace NOMAD.MissionPlanner
                 Thread.Sleep(Timeout.Infinite);
             }
 
+            private void WaitForFixtureLoad(CancellationToken token)
+            {
+                using (var loaded = EventWaitHandle.OpenExisting(_fixtureLoad))
+                { WaitHandle.WaitAny(new[] { loaded, token.WaitHandle }); }
+                token.ThrowIfCancellationRequested();
+            }
+
             internal void Execute(MediaMessage request, MediaMessage reply)
             {
                 var token = Cancellation.Token; token.ThrowIfCancellationRequested();
-                LastOperation = request.Operation;
-                Begin(2000);
+                Start(request.Operation);
                 NativeProgress.Current = () => Interlocked.Exchange(ref Active, Stopwatch.GetTimestamp());
                 if (request.Operation == "pipeline" || request.Operation == "detector" || request.Operation == "tracker" ||
                     request.Operation == "depth")
@@ -294,7 +307,7 @@ namespace NOMAD.MissionPlanner
                         break;
                     case "tracker":
                         Begin(120000); _gpu = request.Gpu; _fixtureTracker = _fixture;
-                        if (_fixture && _gpu) { HoldFixture(); }
+                        if (_fixture && _gpu && request.Mode == (int)VisualTrackingMode.Object) { HoldFixture(); }
                         if (!_fixtureTracker) { _tracker = VisualTrackerFactory.Create(token, (VisualTrackingMode)request.Mode, _gpu); }
                         reply.Text = (_tracker as EfficientTamVisualTracker)?.Provider ?? "CPU";
                         break;
@@ -329,7 +342,7 @@ namespace NOMAD.MissionPlanner
                                     reply.Aim = result.AimPoint; reply.Hint = result.MotionSearchHint; reply.Text = result.Status;
                                 }
                             };
-                            if (_gpu) { Begin(120000); lock (GpuGate) { run(); } } else { run(); }
+                            if (_gpu) { Begin(120000); using (WorkerGate.Enter(GpuGate, token)) { run(); } } else { run(); }
                         }
                         finally { MediaPixels.Dispose(trackingFrame); }
                         break;
@@ -337,7 +350,11 @@ namespace NOMAD.MissionPlanner
                         Begin(120000);
                         if (_fixture)
                         {
-                            // NOMAD_FIXTURE_DEPTH_MS: each fixture estimate takes this long, as the CPU model does.
+                            // NOMAD_FIXTURE_DEPTH_LOAD: each fixture estimate first waits for this event, as the first
+                            // estimate with the airframe model waits for the load of this model.
+                            // NOMAD_FIXTURE_DEPTH_MS: then it takes this long, as the CPU model does. Only this time
+                            // counts for the 2 s of an estimate.
+                            _fixtureLoad = Environment.GetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD");
                             int.TryParse(Environment.GetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS"), out _fixtureDepthMs);
                             _fixtureDepth = true; reply.Text = "fixture"; break;
                         }
@@ -353,10 +370,11 @@ namespace NOMAD.MissionPlanner
                         try
                         {
                             Begin(120000);
-                            lock (GpuGate)
+                            using (WorkerGate.Enter(GpuGate, token))
                             {
                                 bool airframe = request.Operation == "estimate-airframe";
                                 if (airframe && _airframe == null) { _airframe = AirframeSegmenter.Create(token); }
+                                if (_fixtureDepth && _fixtureLoad != null) { WaitForFixtureLoad(token); }
                                 Begin(2000);
                                 if (_fixtureDepth && _fixtureDepthMs > 0) { Thread.Sleep(_fixtureDepthMs); }
                                 reply.Depth = _fixtureDepth ? FixtureDepth(depthFrame) :
@@ -456,7 +474,7 @@ namespace NOMAD.MissionPlanner
 
             public void Dispose()
             {
-                LastOperation = "dispose";
+                Start("dispose");
                 Cancel();
                 if (_fixture && _fixtureModel == "fixture:hang-dispose") { HoldFixture(); }
                 try { _tracker?.Dispose(); _detector?.Dispose(); _depth?.Dispose(); _airframe?.Dispose(); _pipeline?.Dispose(); }
