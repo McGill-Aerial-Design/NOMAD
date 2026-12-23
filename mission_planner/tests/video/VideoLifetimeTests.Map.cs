@@ -115,18 +115,12 @@ internal static partial class VideoLifetimeTests
         Check(!map.Integrate(new GroundCameraEstimate(epoch, 45, 0, 110, 100, -10, 0, 0, 1, "test"),
             PointScan(PoleScene()), 300), "A camera without HOME position must not start a memory");
 
-        string path = Path.Combine(Path.GetTempPath(), "nomad-map-" + Guid.NewGuid().ToString("N") + ".ply");
-        try
-        {
-            for (int scan = 0; scan < 3; scan++)
-            { map.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 400 + scan * .2); }
-            map.WritePly(path, 400.4);
-            var lines = File.ReadAllLines(path);
-            int count = int.Parse(lines.First(l => l.StartsWith("element vertex")).Split(' ')[2]);
-            Check(count == 1 && lines.Length == Array.IndexOf(lines, "end_header") + 1 + count,
-                "PLY vertex count must match the confirmed obstacle cells");
-        }
-        finally { File.Delete(path); }
+        for (int scan = 0; scan < 3; scan++)
+        { map.Integrate(MapCamera(epoch, 0), PointScan(PoleScene()), 400 + scan * .2); }
+        var lines = ObstacleMemory.Ply(map.Mapped(400.4)).TrimEnd('\n').Split('\n');
+        int count = int.Parse(lines.First(l => l.StartsWith("element vertex")).Split(' ')[2]);
+        Check(count == 1 && lines.Length == Array.IndexOf(lines, "end_header") + 1 + count,
+            "PLY vertex count must match the confirmed obstacle cells");
 
         // One full 32 x 24 scan of hits 25 m away must integrate well inside a 30 FPS UI frame.
         var wide = new List<double[]>();

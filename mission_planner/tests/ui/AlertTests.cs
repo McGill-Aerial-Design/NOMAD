@@ -426,6 +426,81 @@ internal static partial class PluginUiTests
             "The critical alarm did not come back with the data, or the old row is still open.");
     }
 
+    // The button stops the voice and the notice of one event. Clear does not stop them.
+    private static void AcknowledgeAlarm(NotificationService service, string log)
+    {
+        const string Voice = "Battery 1, no data. Last value was critical. Land now.";
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        using var panel = new NotificationPanel(service);
+        var list = (System.Windows.Controls.Panel)HiddenField(panel, "_notificationListPanel");
+        System.Windows.Controls.Button Button() => WpfTree(list).OfType<System.Windows.Controls.Button>().SingleOrDefault();
+        void Click() => Button().RaiseEvent(
+            new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        string Next() { monitor.Wait(30); monitor.After(aircraft.Heartbeat); return monitor.Phrases(); }
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20)); monitor.Phrases();
+        Check(Next() == Voice && Button() != null, "The critical battery without data has no voice or no button.");
+        service.ClearAll();
+        Check(Next() == Voice && Button() != null, "Clear stopped the repeat.");
+
+        int told = 0;
+        service.NotificationAdded += (sender, args) => told++;
+        Click();
+        var row = service.Notifications.Single(item => item.Open);
+        Check(row.Title == "BATT1 No Data" && row.Message.Contains("LAND NOW Acknowledged at ") && Button() == null,
+            "The row does not show the click: " + row.Title + " " + row.Message);
+        service.ClearAll();
+        string phrases = Next() + Next();
+        Check(phrases == "" && told == 0, "After the click and Clear, there was: '" + phrases + "', notices: " + told);
+
+        // The loss of the aircraft is a new event. Its button does not stop the voice after the return.
+        monitor.Wait(5); monitor.Tick();
+        phrases = monitor.Phrases();
+        Check(phrases == LostCritical && Button() != null, "The loss after a click said: '" + phrases + "'");
+        Click();
+        monitor.Wait(60); monitor.Tick();
+        Check(monitor.Phrases() == "", "The loss repeats after the click.");
+        monitor.After(aircraft.Heartbeat);
+        phrases = Next();
+        Check(phrases == Voice, "The return did not start the voice again: '" + phrases + "'");
+
+        Click();
+        aircraft.Armed = false; monitor.After(aircraft.Heartbeat);
+        aircraft.Armed = true; monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20)); monitor.Phrases();
+        monitor.Wait(15); monitor.After(aircraft.Heartbeat);
+        phrases = monitor.Phrases();
+        Check(phrases == Voice && Button() != null, "The new arming did not start the voice again: '" + phrases + "'");
+    }
+
+    // The operator acknowledged battery 1. Battery 2 is a new event, and one battery less is not.
+    private static void AcknowledgeOneBattery(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft); SetBattery(aircraft, 2);
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20), () => aircraft.Battery(22, 2)); monitor.Phrases();
+        string Silent(double seconds, double limit)
+        {
+            aircraft.Link.MAV.param["BATT2_CRT_VOLT"].Value = limit;
+            monitor.Wait(seconds); monitor.Tick();
+            return monitor.Phrases();
+        }
+        const string Title = "Aircraft 1 Not Heard";
+        const string Both = "Aircraft not heard. Last value of Battery 1 and Battery 2 was critical. Land now.";
+        Notification Row() => service.Notifications.Single(item => item.Open && item.Title == Title);
+        Silent(5, 18); var old = Row(); service.Acknowledge(old);
+        string quiet = Silent(40, 18), both = Silent(1, 23);
+        // The button of the old row is possibly still on the screen.
+        service.Acknowledge(old);
+        string repeat = Silent(30, 23);
+        Check(quiet == "" && both == Both && repeat == Both && Row().Repeats,
+            "A second critical battery after the click said: '" + quiet + "', '" + both + "', '" + repeat + "'");
+        service.Acknowledge(Row());
+        string less = Silent(40, 18), again = Silent(1, 23);
+        Check(less == "" && again == Both, "Battery 2 was good and critical again after the click: '" + less + "', '" + again + "'");
+    }
+
     // The aircraft has a battery monitor, but its stream does not send the message (for example MAV1_EXTRA3 = 0).
     private static void BatteryNeverSent(NotificationService service, string log)
     {
@@ -1750,6 +1825,64 @@ internal static partial class PluginUiTests
         aircraft.Port.Open = false; aircraft.Link.logreadmode = true;
         monitor.Lose();
         Check(monitor.Phrases() == "" && !service.Notifications.Any(item => item.Open), "The loss is still told in a log playback.");
+    }
+
+    // Mission Planner keeps the last values. A card must not show them as the state of now.
+    private static void StaleCards(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        using var view = new NOMADDashboardView(new NOMADConfig(), null, CancellationToken.None);
+        var theme = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.WpfTheme", true);
+        object Brush(string name) => theme.GetProperty(name, HiddenStatic | System.Reflection.BindingFlags.Public).GetValue(null);
+        System.Windows.Controls.TextBlock Card(string name) => (System.Windows.Controls.TextBlock)HiddenField(view, name);
+        string Cards()
+        {
+            CallHidden(view, "UpdateDataCore");
+            return string.Join(" | ", new[] { "_lblFlightMode", "_lblGpsFix", "_lblBattery" }.Select(name =>
+                (ReferenceEquals(Card(name).Foreground, Brush("SecondaryText")) ? "" : "COLOR ") + Card(name).Text));
+        }
+        const string None = "Unknown | Unknown | Unknown";
+        string start = string.Join(" | ", new[] { "_lblFlightMode", "_lblGpsFix", "_lblBattery" }.Select(name => Card(name).Text));
+        Check(start == None && Cards() == None, "Before the first packet, the cards show: " + start + ", then " + Cards());
+        aircraft.Port.Open = false;
+        Check(Cards() == "Not connected | Unknown | Unknown", "Without a connection, the cards show: " + Cards());
+        aircraft.Port.Open = true;
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3, 17), () => aircraft.Battery(25));
+        string live = Cards();
+        Check(live.Contains("ARMED") && live.EndsWith(" | COLOR 3D Fix (17 sats) | COLOR 25.0V") && live.StartsWith("COLOR "),
+            "The cards of a live aircraft show: " + live);
+
+        monitor.Wait(15); monitor.After(aircraft.Heartbeat, () => aircraft.Battery(25));
+        string stopped = Cards();
+        Check(stopped.Contains("ARMED | Unknown · last 3D Fix (17 sats) | COLOR 25.0V") &&
+            service.Notifications[0].Title == "GPS No Data", "Only the GPS message stopped, and the cards show: " + stopped);
+        monitor.Wait(15); monitor.After(() => aircraft.Gps(3, 17), () => aircraft.Battery(25));
+        string mode = Cards().Split('|')[0];
+        Check(mode.StartsWith("Unknown"), "Only the heartbeat stopped, and the flight mode card shows: " + mode);
+
+        var mav = aircraft.Link.MAV;
+        var last = mav.lastvalidpacket = DateTime.UtcNow.AddSeconds(-10);
+        string time = last.ToLocalTime().ToString("HH:mm:ss");
+        const string Old = " | Unknown · last 3D Fix (17 sats) | Unknown · last 25.0V";
+        string silent = Cards();
+        Check(silent.StartsWith("Not heard since " + time + " · last ") && silent.EndsWith(" · ARMED" + Old), "10 s after the last packet, the cards show: " + silent);
+        // The operator selects a different aircraft. Until the next check, the messages are still those of the old one.
+        mav.lastvalidpacket = DateTime.UtcNow;
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3, 17), () => aircraft.Battery(25));
+        Check(Cards().EndsWith("COLOR 25.0V"), "The aircraft is not live again: " + Cards());
+        byte id = mav.sysid;
+        mav.sysid = 9;
+        string other = Cards();
+        mav.sysid = id;
+        Check(other.EndsWith(Old), "The values of a different aircraft show as live: " + other);
+        mav.lastvalidpacket = last;
+        aircraft.Port.Open = false;
+        string closed = Cards();
+        Check(closed.StartsWith("Not connected · last data " + time) && closed.EndsWith(Old), "After the disconnect, the cards show: " + closed);
+        mav.lastvalidpacket = DateTime.UtcNow;
+        Check(Cards().EndsWith(Old), "A disconnect in the first 5 s shows live values: " + Cards());
     }
 
     // The order in which a new notice closes an old one: failed work, the oldest warning, the oldest critical alert.
