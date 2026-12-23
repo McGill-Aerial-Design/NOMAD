@@ -44,9 +44,11 @@ namespace NOMAD.MissionPlanner
             lock (_gate)
             {
                 long now = Stopwatch.GetTimestamp();
+                // Depth can start in an outage: then the gap starts here.
+                if (_arrived == 0) { _arrived = now; }
                 if (newest != null && !ReferenceEquals(newest, _newest))
                 {
-                    bool gap = _arrived != 0 && (now - _arrived) / (double)Stopwatch.Frequency > WindowSeconds;
+                    bool gap = (now - _arrived) / (double)Stopwatch.Frequency > WindowSeconds;
                     // Two reports after the gap: a link with a report each 3 s has no end of an outage.
                     if (_gap && !gap) { _requests = _seen = 0; _started = 0; }
                     _gap = gap;
