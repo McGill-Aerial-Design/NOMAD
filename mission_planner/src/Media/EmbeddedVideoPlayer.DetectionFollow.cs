@@ -32,8 +32,11 @@ namespace NOMAD.MissionPlanner
             // EnableDetection ends an older request, so it comes first.
             if (!_session.DetectionEnabled) { EnableDetection(true); }
             _followClaim = GimbalController.CurrentTrackingClaim;
-            _targetCancels = Volatile.Read(ref _followCancels);
+            int cancels = Volatile.Read(ref _followCancels);
+            _targetCancels = cancels;
             _autoFollow = true;
+            // A cancel from a different thread, between the two lines before.
+            if (cancels != Volatile.Read(ref _followCancels)) { CancelFollow(); }
             lock (_visionGate) { RecordTrackingEvent("auto-follow-enabled"); }
             UpdateVisionStatus();
         }
@@ -56,23 +59,30 @@ namespace NOMAD.MissionPlanner
 
         private void ForgetFollowTarget() { _followWhenReady = false; _followLabel = null; }
 
-        // The tracker does not know which object is the target: NOMAD must not select one of them.
+        // The tracker does not know which object is the target: NOMAD must not select one of them. The view can see the end
+        // before the last result arrives, so the text comes from here.
         private void LoseTarget(string reason, string ended)
         {
-            if (_session.IdentityLost(_regionRevision)) { CancelFollow(); }
+            if (_session.IdentityLost(_regionRevision))
+            {
+                CancelFollow();
+                reason = "Similar objects, identity lost; select again"; ended = "identity lost, there are similar objects";
+            }
             RetireTarget(reason, ended);
         }
 
         private bool FollowClicked(VideoFrame frame, VideoDetection detection)
         {
-            if (!FollowDetection(frame, detection)) { return false; }
+            if (!FollowDetection(frame, detection, Volatile.Read(ref _followCancels))) { return false; }
             _followClaim = GimbalController.CurrentTrackingClaim;
             return true;
         }
 
-        private bool FollowDetection(VideoFrame frame, VideoDetection detection)
+        // cancels: the count of the cancels when the request was still valid.
+        private bool FollowDetection(VideoFrame frame, VideoDetection detection, int cancels)
         {
             if (!RequestRegion(frame, detection.Bounds, detection.Label)) { return false; }
+            _targetCancels = cancels;
             _followWhenReady = true;
             return true;
         }
@@ -81,11 +91,12 @@ namespace NOMAD.MissionPlanner
         private void UpdateDetectionFollow()
         {
             if (!_showControls) { return; }
+            int cancels = Volatile.Read(ref _followCancels);
             bool requested = _autoFollow || _followWhenReady;
             if ((requested && !_session.DetectionEnabled) ||
                 ((requested || _followLabel != null) && _followClaim != GimbalController.CurrentTrackingClaim))
-            { CancelFollow(); }
-            bool current = _targetCancels == Volatile.Read(ref _followCancels);
+            { CancelFollow(); return; }
+            bool current = _targetCancels == cancels;
             if (!current) { ForgetFollowTarget(); }
             if (_followWhenReady && !_autoFollow &&
                 (Stopwatch.GetTimestamp() - _selectionStartedTicks) / (double)Stopwatch.Frequency > FollowClickSeconds)
@@ -116,7 +127,7 @@ namespace NOMAD.MissionPlanner
             else { _followLabel = null; }
             if (next == null && _autoFollow && _trackingMode == VisualTrackingMode.Object)
             { next = DetectionTargeting.Auto(frame.Detections, frame.Image.Size, minimum); }
-            if (next != null) { FollowDetection(frame, next); }
+            if (next != null) { FollowDetection(frame, next, cancels); }
         }
 
         private static readonly Media.Pen ConfirmationPen = Pen(WpfTheme.Brush(NOMADTheme.OVERLAY_DETECTION, 255), 3);

@@ -188,7 +188,8 @@ waits, and the 3 s memory. The gimbal follows again only after a new click, **Au
 - The media worker or the detector failed, **Detect** is off, or you select another detection model. **Detect** alone
   then shows boxes only.
 - The aircraft, connection or camera input changed, or you saved Settings.
-- Gimbal tracking stopped because the video or the aircraft telemetry was too old.
+- Gimbal tracking stopped because the video or the aircraft telemetry was too old, or the screen of NOMAD stood still.
+- The camera delay check or the airframe learning started.
 - Gimbal tracking started in another NOMAD window. This also stops the gimbal tracking of this window.
 - The tracker reports "identity lost": it sees two similar objects and cannot tell which one is the target.
 

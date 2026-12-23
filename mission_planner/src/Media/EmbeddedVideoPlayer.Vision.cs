@@ -233,6 +233,8 @@ namespace NOMAD.MissionPlanner
                 RecordTrackingEvent("tracking-started");
             }
             _targetCancels = cancels;
+            // A cancel from a different thread, during the checks before.
+            if (cancels != Volatile.Read(ref _followCancels)) { DisarmTracking(ManualInput); return false; }
             UpdateVisionStatus();
             return true;
         }

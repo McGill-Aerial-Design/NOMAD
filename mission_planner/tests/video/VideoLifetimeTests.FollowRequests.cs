@@ -73,7 +73,14 @@ internal static partial class VideoLifetimeTests
             typeof(EmbeddedVideoPlayer).GetMethod(method, Private).Invoke(Player, values);
 
         // The usual loss: the target is gone, and nothing else changed.
-        internal void LoseTarget() { Tracker.Found = false; Frames(3); }
+        // Auto follow can select the next target at once, from a frame that the tracker already had. So this does not wait for
+        // a result of each frame.
+        internal void LoseTarget()
+        {
+            Tracker.Found = false;
+            for (int index = 0; index < 3; index++)
+            { Pipeline.Frames.Add(SolidVideoImage(Color.Red)); Peer.Pump(40); Tick(Player); }
+        }
 
         public void Dispose() { Player.Dispose(); Form.Dispose(); Peer.Dispose(); }
     }
@@ -237,7 +244,7 @@ internal static partial class VideoLifetimeTests
             rig.Frames(6);
             if (rig.Player.SelectedRegion.HasValue || rig.Player.IsTracking) { faults.Add(name + ": NOMAD selected a target"); }
             if (rig.Player.AutoFollow) { faults.Add(name + ": Auto follow is still on"); }
-            if (!viewFirst && !rig.Player.TrackingStatus.Contains("IdentityLost"))
+            if (!rig.Player.TrackingStatus.Contains("identity lost"))
             { faults.Add(name + ": the status hides the loss: " + rig.Player.TrackingStatus); }
         }
         Check(faults.Count == 0, "After a lost identity: " + string.Join("; ", faults));
