@@ -1771,6 +1771,9 @@ internal static partial class PluginUiTests
         const string None = "Unknown | Unknown | Unknown";
         string start = string.Join(" | ", new[] { "_lblFlightMode", "_lblGpsFix", "_lblBattery" }.Select(name => Card(name).Text));
         Check(start == None && Cards() == None, "Before the first packet, the cards show: " + start + ", then " + Cards());
+        aircraft.Port.Open = false;
+        Check(Cards() == "Not connected | Unknown | Unknown", "Without a connection, the cards show: " + Cards());
+        aircraft.Port.Open = true;
         monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3, 17), () => aircraft.Battery(25));
         string live = Cards();
         Check(live.Contains("ARMED") && live.EndsWith(" | COLOR 3D Fix (17 sats) | COLOR 25.0V") && live.StartsWith("COLOR "),
@@ -1789,7 +1792,17 @@ internal static partial class PluginUiTests
         string time = last.ToLocalTime().ToString("HH:mm:ss");
         const string Old = " | Unknown · last 3D Fix (17 sats) | Unknown · last 25.0V";
         string silent = Cards();
-        Check(silent.StartsWith("Not heard since " + time) && silent.EndsWith(Old), "10 s after the last packet, the cards show: " + silent);
+        Check(silent.StartsWith("Not heard since " + time + " · last ") && silent.EndsWith(" · ARMED" + Old), "10 s after the last packet, the cards show: " + silent);
+        // The operator selects a different aircraft. Until the next check, the messages are still those of the old one.
+        mav.lastvalidpacket = DateTime.UtcNow;
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3, 17), () => aircraft.Battery(25));
+        Check(Cards().EndsWith("COLOR 25.0V"), "The aircraft is not live again: " + Cards());
+        byte id = mav.sysid;
+        mav.sysid = 9;
+        string other = Cards();
+        mav.sysid = id;
+        Check(other.EndsWith(Old), "The values of a different aircraft show as live: " + other);
+        mav.lastvalidpacket = last;
         aircraft.Port.Open = false;
         string closed = Cards();
         Check(closed.StartsWith("Not connected · last data " + time) && closed.EndsWith(Old), "After the disconnect, the cards show: " + closed);

@@ -100,15 +100,19 @@ namespace NOMAD.MissionPlanner
             var link = MainV2.comPort;
             var mav = link?.MAV;
             // A paused log playback also has no new packets.
-            if (mav?.cs?.connected == true && (link.logreadmode || (Heard(mav) && _notificationService.IsNew(message))))
+            if (mav?.cs?.connected == true && (link.logreadmode || (Heard(mav) && _notificationService.IsNew(link, mav, message))))
             { now(mav); return; }
-            card.Text = mav?.cs == null || mav.lastvalidpacket == default ? "Unknown" : last(mav);
+            bool never = mav?.cs == null || mav.lastvalidpacket == default;
+            card.Text = !never ? last(mav) :
+                ReferenceEquals(card, _lblFlightMode) && mav?.cs?.connected != true ? "Not connected" : "Unknown";
             card.Foreground = WpfTheme.SecondaryText;
         }
 
         private static bool Heard(MAVState mav)
         {
-            double age = (DateTime.UtcNow - mav.lastvalidpacket).TotalSeconds;
+            // First the packet: a newer one can come between the two reads.
+            var packet = mav.lastvalidpacket;
+            double age = (DateTime.UtcNow - packet).TotalSeconds;
             return mav.cs.connected && age >= 0 && age < SILENT_SECONDS;
         }
 
@@ -116,15 +120,17 @@ namespace NOMAD.MissionPlanner
 
         private static string LastMode(MAVState mav)
         {
-            if (Heard(mav)) { return Last(mav.cs.mode); } // Only the heartbeat stopped.
+            if (Heard(mav)) { return Last(ModeText(mav.cs)); } // Only the heartbeat stopped.
             string time = mav.lastvalidpacket.ToLocalTime().ToString("HH:mm:ss");
-            string mode = string.IsNullOrEmpty(mav.cs.mode) ? "" : " · last " + mav.cs.mode;
+            string mode = string.IsNullOrEmpty(mav.cs.mode) ? "" : " · last " + ModeText(mav.cs);
             return (mav.cs.connected ? "Not heard since " : "Not connected · last data ") + time + mode;
         }
 
+        private static string ModeText(CurrentState cs) => cs.armed ? cs.mode + " · ARMED" : cs.mode;
+
         private void UpdateFlightModeCard(CurrentState cs)
         {
-            _lblFlightMode.Text = cs.armed ? $"{cs.mode} · ARMED" : (cs.mode ?? "UNKNOWN");
+            _lblFlightMode.Text = ModeText(cs) ?? "UNKNOWN";
             _lblFlightMode.Foreground = cs.armed ? WpfTheme.Warning : WpfTheme.Text;
         }
 
