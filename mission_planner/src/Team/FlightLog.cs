@@ -64,8 +64,9 @@ namespace NOMAD.MissionPlanner
         internal const long MaxFileBytes = 95L * 1024 * 1024;
         private static readonly TimeSpan BeforeStart = TimeSpan.FromSeconds(30);
         // By folder, a state that NOMAD could not save, and why. List() puts it over the state in the file.
-        private static readonly ConcurrentDictionary<string, (FlightState State, string Text, DateTimeOffset Failed)>
-            Unsaved = new ConcurrentDictionary<string, (FlightState, string, DateTimeOffset)>();
+        // Written is the time of the file then: a newer file is from another window, and its state is the correct one.
+        private static readonly ConcurrentDictionary<string, (FlightState State, string Text, DateTimeOffset Failed, DateTime Written)>
+            Unsaved = new ConcurrentDictionary<string, (FlightState, string, DateTimeOffset, DateTime)>();
 
         internal static string Root => Path.Combine(NOMADStorage.PluginsDirectory, "NOMAD", "flights");
 
@@ -101,10 +102,13 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     var item = LoadOrDamaged(folder);
-                    // A different window can have saved the file since then.
-                    if (Unsaved.TryGetValue(folder, out var real) &&
-                        item.State == (real.State == FlightState.Sent ? FlightState.Waiting : real.State))
-                    { (item.State, item.Message, item.LastFailure) = real; item.Unsaved = true; }
+                    if (Unsaved.TryGetValue(folder, out var real))
+                    {
+                        if (real.Written != Written(folder) ||
+                            item.State != (real.State == FlightState.Sent ? FlightState.Waiting : real.State))
+                        { Forget(folder); }
+                        else { (item.State, item.Message, item.LastFailure, _) = real; item.Unsaved = true; }
+                    }
                     if (item.State != FlightState.Discarded) { items.Add(item); }
                 }
                 // A start that failed, or a short arm that NOMAD deletes now.
@@ -166,8 +170,15 @@ namespace NOMAD.MissionPlanner
 
         // A Mission Planner window on this computer records now. Windows can deny the lock file of a window with other
         // rights, but such a window saves its record each 15 s.
-        internal static bool IsRecording() => LockedFolders().Any(folder => !Unsaved.ContainsKey(folder) ||
-            (DateTime.UtcNow - File.GetLastWriteTimeUtc(Path.Combine(folder, ItemFile))).Duration().TotalMinutes < 2);
+        internal static bool IsRecording() => LockedFolders().Any(folder => !Unsaved.ContainsKey(folder) || IsFresh(folder));
+
+        internal static bool IsFresh(string folder) => (DateTime.UtcNow - Written(folder)).Duration().TotalMinutes < 2;
+
+        private static DateTime Written(string folder)
+        {
+            try { return File.GetLastWriteTimeUtc(Path.Combine(folder, ItemFile)); }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException) { return default; }
+        }
 
         internal static IEnumerable<string> LockedFolders() => !Directory.Exists(Root) ? Enumerable.Empty<string>()
             : Directory.GetDirectories(Root).Where(folder => File.Exists(Path.Combine(folder, LockFile)));
@@ -211,7 +222,7 @@ namespace NOMAD.MissionPlanner
 
         internal static void Keep(string folder, FlightState state, string text, Exception error,
             DateTimeOffset failed = default) =>
-            Unsaved[folder] = (state, text + ErrorText.WithoutFolders(error.GetBaseException().Message), failed);
+            Unsaved[folder] = (state, text + ErrorText.WithoutFolders(error.GetBaseException().Message), failed, Written(folder));
 
         internal static void Forget(string folder) => Unsaved.TryRemove(folder, out _);
 

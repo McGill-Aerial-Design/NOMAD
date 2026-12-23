@@ -112,8 +112,10 @@ namespace NOMAD.MissionPlanner
         {
             FileStream inUse;
             try { inUse = Use(folder); }
-            // Another window records it now.
-            catch (IOException error) when (FlightLog.IsInUse(error)) { FlightLog.Forget(folder); return; }
+            // Another window records it now. Windows denies the access when that window has other rights, or for a moment
+            // while it deletes the file.
+            catch (Exception error) when (FlightLog.IsInUse(error) ||
+                error is UnauthorizedAccessException && FlightLog.IsFresh(folder)) { FlightLog.Forget(folder); return; }
             // The end of this block deletes the lock file.
             using (inUse)
             {
