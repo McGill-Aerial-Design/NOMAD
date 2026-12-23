@@ -117,7 +117,10 @@ internal static partial class VideoLifetimeTests
                 createTracker: (token, mode) => new FakeVisualTracker());
             SetField(Plugin, "_videoShutdown", shutdown);
             SetField(Plugin, "_config", Peer.Config);
-            SetField(Plugin, "_profiles", new NOMADProfiles(Peer.Config));
+            var profiles = new NOMADProfiles(Peer.Config);
+            // Each flight is a different first start, so it has its own file.
+            SetField(profiles, "_path", System.IO.Path.Combine(_videoUserData, Guid.NewGuid().ToString("N") + ".json"));
+            SetField(Plugin, "_profiles", profiles);
             Follow = GetField<TargetFollowController>(Player, "_flightFollow");
             _goTo = GetField<PlannedGoToController>(Player, "_goTo");
             Check(Follow.Map.Integrate(FollowCamera(_epoch, Stopwatch.GetTimestamp()), PointScan(new List<double[]>()), 1),
@@ -428,6 +431,34 @@ internal static partial class VideoLifetimeTests
         Check(!late, "A full thread pool delayed the hold: " + all);
     }
 
+    private delegate bool WindowAction(IntPtr window, IntPtr value);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool EnumThreadWindows(uint thread, WindowAction action, IntPtr value);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr window, System.Text.StringBuilder text, int length);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetDlgItemText(IntPtr box, int item, System.Text.StringBuilder text, int length);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr window, int message, IntPtr first, IntPtr second);
+
+    // Closes a message box of this thread and returns its text; null without a box. Nobody else closes it in a test.
+    private static string CloseMessageBox()
+    {
+        string found = null;
+        EnumThreadWindows(GetCurrentThreadId(), (window, value) =>
+        {
+            var text = new System.Text.StringBuilder(2000);
+            GetClassName(window, text, text.Capacity);
+            if (text.ToString() != "#32770") { return true; }
+            GetDlgItemText(window, 0xFFFF, text, text.Capacity);
+            found = text.ToString();
+            PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero);  // WM_CLOSE
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
     // Runs action in each open Settings window. Returns how many opened.
     private static int OpenSettings(FlyingCommand flight, Action<Form> action)
     {
@@ -439,6 +470,10 @@ internal static partial class VideoLifetimeTests
             timer.Tick += (sender, args) =>
             {
                 var form = Application.OpenForms.OfType<NOMADSettingsForm>().FirstOrDefault();
+                string box = CloseMessageBox();
+                if (box != null) { failure = new InvalidOperationException("A message box: " + box); }
+                // The box is closed, so the window can close too.
+                else if (failure != null && form != null) { form.DialogResult = DialogResult.Cancel; }
                 if (form == null || form == last) { return; }
                 last = form; opened++;
                 try { action(form); }
