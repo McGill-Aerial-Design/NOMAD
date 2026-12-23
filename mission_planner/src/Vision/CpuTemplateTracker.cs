@@ -112,7 +112,7 @@ namespace NOMAD.MissionPlanner
                     if (_appearance != null && best >= .3)
                     {
                         return _end = new VisualTrackingResult(VisualTrackingState.IdentityLost,
-                            "Competing objects; identity lost, select again");
+                            "Competing objects, identity lost; select again");
                     }
                     Reject(); return Searching("Competing object templates; identity unverified");
                 }

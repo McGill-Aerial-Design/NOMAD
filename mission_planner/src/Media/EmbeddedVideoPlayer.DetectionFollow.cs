@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 using System.Diagnostics;
 using System.Drawing;
+using System.Threading;
 using Media = System.Windows.Media;
 
 namespace NOMAD.MissionPlanner
@@ -16,8 +17,10 @@ namespace NOMAD.MissionPlanner
         private string _followLabel;
         private RectangleF _followBounds;
         private long _followSeenTicks;
-        // The gimbal claim of the request. A newer claim is a newer request, also in another window.
+        // The gimbal claim at the request. A newer claim is a tracking that started later, also in another window.
         private long _followClaim;
+        // Counts the cancels, which can come from other threads. A target from before the last cancel gives no request.
+        private int _followCancels, _targetCancels;
 
         internal bool AutoFollow => _autoFollow;
 
@@ -25,14 +28,13 @@ namespace NOMAD.MissionPlanner
         {
             ValidateUiThread();
             if (_autoFollow == enabled) { return; }
+            if (!enabled) { CancelFollow(); UpdateVisionStatus(); return; }
             // EnableDetection ends an older request, so it comes first.
-            if (enabled && !_session.DetectionEnabled) { EnableDetection(true); }
-            _autoFollow = enabled;
-            lock (_visionGate)
-            {
-                RecordTrackingEvent(enabled ? "auto-follow-enabled" : "auto-follow-disabled");
-                if (enabled) { _followClaim = _tracking ? _trackingClaim : GimbalController.ClaimTracking(); }
-            }
+            if (!_session.DetectionEnabled) { EnableDetection(true); }
+            _followClaim = GimbalController.CurrentTrackingClaim;
+            _targetCancels = Volatile.Read(ref _followCancels);
+            _autoFollow = true;
+            lock (_visionGate) { RecordTrackingEvent("auto-follow-enabled"); }
             UpdateVisionStatus();
         }
 
@@ -40,11 +42,16 @@ namespace NOMAD.MissionPlanner
         // target and a click that waits for the double-click time. Only the operator makes a new one.
         private void CancelFollow()
         {
+            Interlocked.Increment(ref _followCancels);
             ForgetFollowTarget();
             _clickFollows = false;
             if (!_autoFollow) { return; }
             _autoFollow = false;
-            lock (_visionGate) { RecordTrackingEvent("auto-follow-disabled"); }
+            lock (_visionGate)
+            {
+                _trackingEnd = _trackingEnd?.Replace(AutoAgain, SelectAgain);
+                RecordTrackingEvent("auto-follow-disabled");
+            }
         }
 
         private void ForgetFollowTarget() { _followWhenReady = false; _followLabel = null; }
@@ -59,7 +66,7 @@ namespace NOMAD.MissionPlanner
         private bool FollowClicked(VideoFrame frame, VideoDetection detection)
         {
             if (!FollowDetection(frame, detection)) { return false; }
-            _followClaim = GimbalController.ClaimTracking();
+            _followClaim = GimbalController.CurrentTrackingClaim;
             return true;
         }
 
@@ -78,6 +85,8 @@ namespace NOMAD.MissionPlanner
             if ((requested && !_session.DetectionEnabled) ||
                 ((requested || _followLabel != null) && _followClaim != GimbalController.CurrentTrackingClaim))
             { CancelFollow(); }
+            bool current = _targetCancels == Volatile.Read(ref _followCancels);
+            if (!current) { ForgetFollowTarget(); }
             if (_followWhenReady && !_autoFollow &&
                 (Stopwatch.GetTimestamp() - _selectionStartedTicks) / (double)Stopwatch.Frequency > FollowClickSeconds)
             { _followWhenReady = false; }
@@ -87,7 +96,7 @@ namespace NOMAD.MissionPlanner
             lock (_visionGate) { region = _selectedRegion; label = _selectedLabel; ready = _regionReady; }
             if (region.HasValue)
             {
-                if (label != null && ready && (_followWhenReady || IsTracking))
+                if (current && label != null && ready && (_followWhenReady || IsTracking))
                 { _followLabel = label; _followBounds = region.Value; _followSeenTicks = Stopwatch.GetTimestamp(); }
                 // An explicit refusal (calibration, limits, telemetry) ends the request; a transient one retries.
                 if (_followWhenReady && ready && !IsTracking && (StartTracking() || _trackingFeedback != null))

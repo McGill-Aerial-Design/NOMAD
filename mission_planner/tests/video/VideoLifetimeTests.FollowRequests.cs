@@ -22,10 +22,12 @@ internal static partial class VideoLifetimeTests
         internal readonly VideoSession Session;
         internal volatile FakeVideoPipeline Pipeline;
         internal volatile FakeVisualTracker Tracker;
+        internal volatile bool Refuse;
 
         internal FollowRig()
         {
-            Player = NewPlayer(() => Pipeline = new FakeVideoPipeline(), () => Tracker = new FakeVisualTracker());
+            Player = NewPlayer(() => Pipeline = new FakeVideoPipeline(), () => Tracker = new FakeVisualTracker
+                { InitializeFault = Refuse ? new SelectionRefusedException("no texture") : null });
             Session = GetField<VideoSession>(Player, "_session");
             Form.Controls.Add(WpfUi.Host(Player)); Form.Show();
             Play();
@@ -107,26 +109,46 @@ internal static partial class VideoLifetimeTests
             rig.Player.EnableDetection(true); Tick(rig.Player);
         }, frames: false);
         After("Detect off and on", rig =>
-        { rig.Player.EnableDetection(false); rig.Player.EnableDetection(true); rig.LoseTarget(); });
+        { rig.Player.EnableDetection(false); rig.Player.EnableDetection(true); rig.Frames(3); rig.LoseTarget(); });
         After("detector failed, then Detect", rig =>
         {
             rig.Detector.Fail = true; rig.Until(() => !rig.Session.DetectionEnabled, "the detector failure");
-            rig.Detector.Fail = false; rig.Player.EnableDetection(true); rig.LoseTarget();
+            rig.Detector.Fail = false; rig.Player.EnableDetection(true); rig.Frames(3); rig.LoseTarget();
         });
-        After("model changed", rig => { rig.Player.UpdateDetectionModel(""); rig.LoseTarget(); });
+        After("model changed", rig => { rig.Player.UpdateDetectionModel(""); rig.Frames(3); rig.LoseTarget(); });
         After("page hidden and shown", rig => { rig.Form.Hide(); rig.Frames(2); rig.Form.Show(); });
         After("telemetry lost and back", rig =>
         {
-            rig.Peer.StreamAttitude = false; rig.Peer.Pump(700); rig.Frames(2);
+            rig.Peer.StreamAttitude = false;
+            // The video goes on, so only the telemetry can end the tracking.
+            for (var lost = Stopwatch.StartNew(); lost.ElapsedMilliseconds < 700;) { rig.Frames(1); }
+            string cause = GetField<string>(rig.Player, "_trackingEnd") ?? "no cause";
+            if (!cause.Contains("no new heading")) { faults.Add("telemetry lost: " + cause); }
             rig.Peer.StreamAttitude = true; rig.Peer.Pump(300); rig.LoseTarget();
         });
         After("gimbal request not confirmed", rig => rig.Call("RetireTrackingRequest",
-            GetField<long>(rig.Player, "_trackingRevision"), "Gimbal request not confirmed"));
-        After("Auto follow on in a second window", rig =>
+            GetField<long>(rig.Player, "_trackingRevision"), "Gimbal request not confirmed", "test"));
+        After("tracking started in a second window", rig =>
+        { GimbalController.ClaimTracking(); rig.Frames(2); rig.LoseTarget(); });
+        // A request that did not move the gimbal, for example in the simulation preview, does not stop this window.
+        using (var rig = new FollowRig())
         {
+            rig.AutoFollow();
             using (var other = rig.NewPlayer(() => new FakeVideoPipeline(), () => new FakeVisualTracker()))
-            { other.SetAutoFollow(true); rig.Frames(2); rig.LoseTarget(); }
-        });
+            { other.SetAutoFollow(true); rig.Frames(3); }
+            Check(rig.Player.AutoFollow && rig.Player.IsTracking, "Auto follow in a second window stops this one: " +
+                rig.Player.TrackingStatus);
+        }
+        using (var rig = new FollowRig())
+        {
+            rig.ShowDetection(); rig.Player.SetAutoFollow(true);
+            rig.Until(() => rig.Tracker != null && rig.Player.SelectedRegion.HasValue, "a target that is not verified");
+            rig.Tracker.State = VisualTrackingState.Searching;
+            if (rig.Player.IsTracking) { rig.Player.StopTracking(); rig.Player.SetAutoFollow(true); }
+            rig.Player.SetAutoFollow(false);
+            rig.Tracker.State = VisualTrackingState.Verified; rig.Frames(5);
+            if (rig.Player.IsTracking) { faults.Add("Auto follow off before the target was verified: the gimbal starts"); }
+        }
         using (var rig = new FollowRig())
         {
             rig.ShowDetection();
@@ -162,6 +184,27 @@ internal static partial class VideoLifetimeTests
             Check(rig.Player.SelectTargetAt(rig.Middle(out var viewport), viewport), "The click on a detection selected nothing");
             rig.Until(() => rig.Player.IsTracking, "a clicked detection");
             rig.LoseTarget(); rig.Until(() => rig.Player.IsTracking, "the target after a usual loss");
+        }
+        // The view sees the end before the last sample, and the last result is already older than 0.5 s.
+        using (var rig = new FollowRig())
+        using (var release = new ManualResetEventSlim())
+        {
+            rig.AutoFollow();
+            rig.Tracker.DisposeGate = release; rig.Tracker.Found = false;
+            rig.Pipeline.Frames.Add(SolidVideoImage(Color.Red));
+            Check(SpinWait.SpinUntil(() => !GetField<bool>(rig.Session, "_selectionActive"), 5000), "The target did not end");
+            rig.Peer.Pump(600); Tick(rig.Player); release.Set();
+            Check(rig.Player.AutoFollow, "A usual loss after a delay ends Auto follow: " + rig.Player.TrackingStatus);
+            rig.Until(() => rig.Player.IsTracking, "the next target after a delay");
+        }
+        // A detection that the tracker cannot use is not the end of Auto follow.
+        using (var rig = new FollowRig())
+        {
+            rig.ShowDetection(); rig.Refuse = true; rig.Player.SetAutoFollow(true);
+            rig.Until(() => rig.Player.TrackingStatus.Contains("no texture"), "a refused detection");
+            rig.Frames(3);
+            Check(rig.Player.AutoFollow, "A refused detection ends Auto follow");
+            rig.Refuse = false; rig.Until(() => rig.Player.IsTracking, "a target after a refused one");
         }
     }
 

@@ -189,9 +189,10 @@ waits, and the 3 s memory. The gimbal follows again only after a new click, **Au
   then shows boxes only.
 - The aircraft, connection or camera input changed, or you saved Settings.
 - Gimbal tracking stopped because the video or the aircraft telemetry was too old.
-- A newer request in another NOMAD window. That request also stops the gimbal tracking of this window.
+- Gimbal tracking started in another NOMAD window. This also stops the gimbal tracking of this window.
 - The tracker reports "identity lost": it sees two similar objects and cannot tell which one is the target.
 
+If the tracker cannot use a detection, Auto follow goes on with the next one.
 A clicked detection can start the gimbal only in the first 5 s after the click. After that, use **Start tracking**.
 The same controls work full screen. **Stop tracking** revokes future requests;
 an already-dispatched host helper may finish.

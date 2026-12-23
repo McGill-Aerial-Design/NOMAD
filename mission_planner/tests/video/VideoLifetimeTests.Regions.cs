@@ -331,7 +331,6 @@ internal static partial class VideoLifetimeTests
         internal Bitmap InitializedImage;
         internal Color InitialColor;
         internal int Initializations, Updates, Disposals;
-        internal volatile ManualResetEventSlim DisposeGate;
         private RectangleF _bounds;
         private readonly int _thread = Thread.CurrentThread.ManagedThreadId;
         public void Initialize(Bitmap frame, RectangleF bounds, CancellationToken token, VisualFrameContext context = default)

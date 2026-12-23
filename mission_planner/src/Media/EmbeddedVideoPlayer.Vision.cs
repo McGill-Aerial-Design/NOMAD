@@ -157,12 +157,14 @@ namespace NOMAD.MissionPlanner
 
         private bool RequestRegion(VideoFrame frame, RectangleF bounds, string label)
         {
+            int cancels = Volatile.Read(ref _followCancels);
             RetireTarget("Initializing selected region");
             long revision = _session.RequestRegion(frame, bounds, _trackingMode);
             if (revision == 0)
             { SetTrackingStatus("Select a fresh, larger region after visual tracking is ready"); return false; }
             var selectionTarget = _aircraft == null ? null : OutputController.CaptureTarget(_aircraft);
             var selectionMav = selectionTarget?.Connection.MAV;
+            _targetCancels = cancels;
             lock (_visionGate)
             {
                 _selectedRegion = bounds; _selectedLabel = label; _regionRevision = revision; _regionReady = false;
@@ -184,6 +186,7 @@ namespace NOMAD.MissionPlanner
         {
             ValidateUiThread();
             _trackingFeedback = null;
+            int cancels = Volatile.Read(ref _followCancels);
             if (!WpfUi.OnScreen(this)) { return false; }
             if (!_input.TrackingCalibrated)
             { SetTrackingStatus("Calibrate this input in Settings → Video before tracking"); return false; }
@@ -229,6 +232,7 @@ namespace NOMAD.MissionPlanner
                 _trackingStatus = "Tracking selected region";
                 RecordTrackingEvent("tracking-started");
             }
+            _targetCancels = cancels;
             UpdateVisionStatus();
             return true;
         }
@@ -271,7 +275,7 @@ namespace NOMAD.MissionPlanner
                 _servoTrackingController = default;
                 _trackingTarget = null; _trackingMav = null;
                 if (changed || !keepStatus) { _trackingStatus = reason; _trackingFeedback = null; }
-                if (told) { KeepTrackingEnd(ended, SelectAgain); }
+                if (told) { KeepTrackingEnd(ended, _autoFollow ? AutoAgain : SelectAgain); }
                 if (changed) { RecordTrackingEvent("tracking-retired"); }
             }
             _session?.RetireRegion();
@@ -371,7 +375,9 @@ namespace NOMAD.MissionPlanner
             string error = _session.TargetFault;
             if (error == null || !SelectedRegion.HasValue || _session.HasRegion(_regionRevision)) { return false; }
             StopFlyFollow(error.Replace("Tracking stopped: ", "").TrimEnd('.'));
-            RetireTracking(error);
+            // Auto follow goes on with another target. The end of the media worker ends it, because that ends the detection.
+            ForgetFollowTarget();
+            RetireTarget(error);
             return true;
         }
 
