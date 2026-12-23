@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -46,7 +47,9 @@ namespace NOMAD.MissionPlanner
         {
             Validate();
             NOMADProfiles file = null;
-            Locked(_path, SaveWaitMilliseconds, "Nothing was saved. Try again.", () => file = Write(settings));
+            Exception noCopy = null;
+            Locked(_path, SaveWaitMilliseconds, "Nothing was saved. Try again.", () => file = Write(settings, out noCopy));
+            Guard.Try("Copy of the old aircraft profiles", () => { if (noCopy != null) { throw noCopy; } }, Guard.Notify);
             NotificationService.Shared?.RemoveFailure(UnsavedChoice);
             Tell(file, false);
         }
@@ -114,10 +117,12 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // Returns what the file has now.
-        private NOMADProfiles Write(bool settings)
+        // Returns what the file has now. noCopy: why the file of an older version has no copy.
+        private NOMADProfiles Write(bool settings, out Exception noCopy)
         {
+            noCopy = null;
             NOMADProfiles before = _stored.Content, file = ReadUnlocked(_path);
+            string read = file == null ? null : Text(file);
             Exception Refused(string cause) => new IOException(!settings ? "On the ground, open Settings and click Save. " + cause :
                 cause + " Nothing was saved. Close Settings, open it again and make your entries again.");
             // Two saves in flight would replace the file and its backup, and nobody checked the values of this window.
@@ -125,12 +130,35 @@ namespace NOMAD.MissionPlanner
             string again = settings ? "" : "Save in Settings uses the file; make this change again after it. ";
             if (file != null && before == null)
             { throw Refused(again + OtherWindow + "This window started when there was no profile file."); }
-            if (file != null && Text(file) != Text(before)) { MergeInto(file, before, cause => Refused(again + cause)); }
+            if (file != null && read != Text(before)) { MergeInto(file, before, cause => Refused(again + cause)); }
             else { file = this; }
+            if (read != null) { noCopy = KeepOldFile(read); }
             NOMADConfig.WriteAtomically(_path, Text(file));
             _stored.Content = Deserialize(Text(this));
             if (settings) { _stored.BackupTime = null; }
             return file;
+        }
+
+        // An older version refuses the fields of this version, so a rollback needs the file from before the first save. A file
+        // that this version wrote has the same text again, and then there is nothing to keep. The save goes on without a copy.
+        private Exception KeepOldFile(string read)
+        {
+            try
+            {
+                if (File.ReadAllText(_path) == read) { return null; }
+                // With the time, because the operator can go back and update again. Each old file then has its own copy.
+                string copy = Path.ChangeExtension(_path, ".before-" + typeof(NOMADProfiles).Assembly.GetName().Version
+                    .ToString(3) + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".json");
+                // A copy that stopped in the middle keeps the temporary name.
+                File.Copy(_path, copy + ".tmp");
+                File.Move(copy + ".tmp", copy);
+                return null;
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                return NOMADConfig.FileError("The old profile file has no copy, so a rollback of NOMAD needs a new " +
+                    "aircraft setup. Your change is not affected. ", error);
+            }
         }
 
         private static string Text(NOMADProfiles profiles) => JsonConvert.SerializeObject(profiles, Formatting.Indented);

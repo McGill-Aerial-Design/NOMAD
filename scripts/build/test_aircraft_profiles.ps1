@@ -235,7 +235,7 @@ function Invoke-AircraftProfileTests {
     } finally { $filter.Dispose() }
     # Each case starts from the same valid file, and one failure does not stop the next case.
     $failed = @()
-    foreach ($case in @('Test-OldProfile', 'Test-UnknownFieldError', 'Test-SecondWindow', 'Test-SameAircraft',
+    foreach ($case in @('Test-OldProfile', 'Test-CopyForRollback', 'Test-UnknownFieldError', 'Test-SecondWindow', 'Test-SameAircraft',
         'Test-CopyOfOldAircraft', 'Test-SelectedAircraft', 'Test-SelectedCamera', 'Test-ChoiceWithoutTarget',
         'Test-RemovedAircraft', 'Test-RemovedTwice', 'Test-ThreeWindows', 'Test-SameName', 'Test-NoticeEnds',
         'Test-NoticeAtConnect', 'Test-UnsavedChoiceEnds', 'Test-FirstSaves', 'Test-BackupOnly', 'Test-BackupNotice',
@@ -313,6 +313,51 @@ function Test-OldProfile {
         $loaded.SelectedVideoInput.Url -ne 'rtsp://old.invalid/live') { throw 'A NOMAD 0.5.0 profile lost its settings.' }
     if ([IO.File]::ReadAllText($primary) -cne $old) { throw 'The load changed the NOMAD 0.5.0 file.' }
     if ((Load-Config $oldConfig.ToString()).AircraftName -ne 'Old aircraft') { throw 'An export of NOMAD 0.5.0 does not load.' }
+}
+
+# An older version refuses a file of this version. So each file of an older version must stay beside it.
+function Test-CopyForRollback {
+    $old = Get-OldProfile
+    $changed = $old.Replace('rtsp://old.invalid/live', 'rtsp://changed.invalid/live')
+    function Get-Copies { [IO.Directory]::GetFiles($directory, 'profiles.before-*.json') | Sort-Object }
+    function Save-Note([string]$Note) {
+        $profiles = Load-Profiles; $profiles.Selected.Config.ReceiverType = $Note; $profiles.Save()
+    }
+    Save-Note 'New'
+    if (@(Get-Copies).Count -ne 0) { throw 'A file of this version gave a copy.' }
+    try {
+        # An update, a rollback with a change in the old version, and an update again.
+        [IO.File]::WriteAllText($primary, $old)
+        Save-Note 'First'; Save-Note 'Second'
+        $copies = @(Get-Copies)
+        if ($copies.Count -ne 1 -or [IO.File]::ReadAllText($copies[0]) -cne $old) { throw 'The old file is not there for a rollback.' }
+        # The name has the second, so the next copy needs a later one.
+        $second = [DateTime]::Now.ToString('yyyyMMdd-HHmmss')
+        while ([DateTime]::Now.ToString('yyyyMMdd-HHmmss') -eq $second) { Start-Sleep -Milliseconds 20 }
+        [IO.File]::WriteAllText($primary, $changed)
+        Save-Note 'Third'; Save-Note 'Fourth'
+        $copies = @(Get-Copies)
+        if ($copies.Count -ne 2 -or [IO.File]::ReadAllText($copies[0]) -cne $old -or
+            [IO.File]::ReadAllText($copies[1]) -cne $changed) { throw 'The second old file is not there for a rollback.' }
+        # Each name of the next 5 minutes is taken. The save must work, and the operator must know that there is no copy.
+        $start = $copies[1].Substring(0, $copies[1].Length - 'yyyyMMdd-HHmmss.json'.Length); $now = [DateTime]::Now
+        foreach ($later in 0..300) {
+            $taken = $start + $now.AddSeconds($later).ToString('yyyyMMdd-HHmmss') + '.json'
+            if (-not [IO.File]::Exists($taken)) { [IO.File]::WriteAllText($taken, 'Taken') }
+        }
+        [IO.File]::WriteAllText($primary, $old)
+        Invoke-WithNotifications {
+            Save-Note 'Fifth'
+            $shown = @($service.Notifications | ForEach-Object { $_.Title + ' ' + $_.Message }) -join ''
+            if (-not $shown.Contains('Copy of the old aircraft profiles failed') -or $shown.Contains($directory)) {
+                throw ('The operator does not know that there is no copy, or gets a path: ' + $shown)
+            }
+        }
+        if ((Load-Profiles).Selected.Config.ReceiverType -ne 'Fifth') { throw 'The missing copy stopped the save.' }
+        if ([IO.File]::ReadAllText($copies[1]) -cne $changed) { throw 'A copy was written over.' }
+    } finally {
+        foreach ($name in [IO.Directory]::GetFiles($directory, 'profiles.before-*')) { [IO.File]::Delete($name) }
+    }
 }
 
 # Only the retired name is accepted. The error must say where to look.
