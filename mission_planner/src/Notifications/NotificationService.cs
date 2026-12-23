@@ -48,6 +48,8 @@ namespace NOMAD.MissionPlanner
         internal string FailedWork { get; set; }
         // The state of this alert did not end. Its row is the first one, and a full list does not drop it.
         internal bool Open { get; set; }
+        // The voice and the notice of this open alert come again until the operator acknowledges it.
+        internal bool Repeats { get; set; }
         // Each key has one toast.
         internal string Key => FailedWork ?? $"{Category}_{Title}";
         // Failed NOMAD work makes room for the flight alerts. The loss of a link is a flight alert.
@@ -125,6 +127,8 @@ namespace NOMAD.MissionPlanner
         // Critical for the row, Spoken for the voice.
         private readonly Dictionary<string, (long Arming, int Critical, int Spoken)> _stoppedAlarms =
             new Dictionary<string, (long Arming, int Critical, int Spoken)>();
+        // The titles of the open alerts that the operator acknowledged. Use it with _lock.
+        private readonly HashSet<string> _acknowledged = new HashSet<string>();
         // The last voice for each title. A critical phrase has its own time, so a warning before it does not delay it.
         private readonly Dictionary<((MAVLinkInterface Link, byte System, byte Component) Aircraft, string Title, bool Critical),
             long> _voiceTicks = new Dictionary<((MAVLinkInterface, byte, byte), string, bool), long>();
@@ -190,7 +194,7 @@ namespace NOMAD.MissionPlanner
         // each second does not push the other alerts out of the list. Only a critical alert replaces a critical row.
         // open: the state stays until CloseRows. Its repeat replaces its row.
         public bool AddNotification(NotificationSeverity severity, NotificationCategory category, string title, string message,
-            bool atOnce = false, bool open = false)
+            bool atOnce = false, bool open = false, bool repeats = false)
         {
             var notification = new Notification
             {
@@ -198,7 +202,8 @@ namespace NOMAD.MissionPlanner
                 Category = category,
                 Title = title,
                 Message = message,
-                Open = open
+                Open = open,
+                Repeats = repeats
             };
 
             string key = notification.Key;
@@ -227,6 +232,22 @@ namespace NOMAD.MissionPlanner
                 foreach (var notification in _notifications)
                     notification.IsRead = true;
             }
+        }
+
+        // For this event only: the end of the alert, a new arming, the return of the aircraft or a different critical battery
+        // starts the repeat again.
+        internal void Acknowledge(string title)
+        {
+            lock (_lock)
+            {
+                var row = _notifications.Find(item => item.Open && item.Repeats && item.Title == title);
+                if (row == null) { return; }
+                _acknowledged.Add(title);
+                row.Repeats = false;
+                row.IsRead = true;
+                row.Message += $" Acknowledged at {DateTime.Now:HH:mm:ss}.";
+            }
+            NotificationsCleared?.Invoke(this, EventArgs.Empty);
         }
 
         public void ClearAll()
