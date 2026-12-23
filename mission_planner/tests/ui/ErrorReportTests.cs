@@ -1295,7 +1295,7 @@ internal static partial class PluginUiTests
         { aircraft.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
         bool sound = AudioAlerts.Enabled, speech = AudioAlerts.SpeechEnabled;
         AudioAlerts.Enabled = AudioAlerts.SpeechEnabled = false;
-        try { CallHidden(service, "CheckOneBattery", aircraft, 1); }
+        try { CallHidden(service, "CheckOneBattery", aircraft, 1, 44.4); }
         finally { AudioAlerts.Enabled = sound; AudioAlerts.SpeechEnabled = speech; }
         return service.Notifications.Single();
     }
