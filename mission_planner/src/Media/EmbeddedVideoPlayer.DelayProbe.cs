@@ -22,6 +22,9 @@ namespace NOMAD.MissionPlanner
         // How long a command of the sweep or of a return waits for a busy link. A field, so that a test does not depend on
         // the speed of the computer.
         private double _busySeconds = 2;
+        // The picture of a movement before the check can arrive this late. As the first change, it would shift each trial to
+        // the movement before, and the delay would be about 0. A field for the tests, as above.
+        private double _earlierPictureSeconds = ChangeTimeoutSeconds;
         private bool _measuringDelay;
         // The video of the running check, and whether it ended.
         private long _delayVideo;
@@ -90,7 +93,7 @@ namespace NOMAD.MissionPlanner
                 {
                     SetTrackingStatus("Measuring camera delay " + (trial + 1) + "/" + CameraDelayProbe.Trials +
                         "; keep the scene still");
-                    var still = await StillSceneAsync(check);
+                    var still = await StillSceneAsync(check, trial == 0 ? _earlierPictureSeconds : 0);
                     if (still.Baseline == null || check.Stopped != null) { return Stop("the scene is not still"); }
                     float target = trial % 2 == 0 ? moved : check.Pitch;
                     long sent = Stopwatch.GetTimestamp();
@@ -175,14 +178,16 @@ namespace NOMAD.MissionPlanner
             _session.ConfigureTracking(_input);
         }
 
-        // Waits for consecutive quiet frames, then returns the last as the baseline and a noise-based threshold.
-        private async Task<(float[] Baseline, float Threshold)> StillSceneAsync(GimbalController.OperatorCheck check)
+        // Waits for consecutive quiet frames that also last this time, then returns the last one as the baseline and a
+        // noise-based threshold.
+        private async Task<(float[] Baseline, float Threshold)> StillSceneAsync(GimbalController.OperatorCheck check,
+            double seconds)
         {
             var quiet = new Queue<float>();
             float[] previous = null;
             long sequence = -1;
-            var clock = Stopwatch.StartNew();
-            while (clock.Elapsed.TotalSeconds < SettleTimeoutSeconds)
+            Stopwatch clock = Stopwatch.StartNew(), still = Stopwatch.StartNew();
+            while (clock.Elapsed.TotalSeconds < SettleTimeoutSeconds + seconds)
             {
                 var frame = await NextFrameAsync(check, sequence);
                 if (frame == null) { break; }
@@ -191,9 +196,11 @@ namespace NOMAD.MissionPlanner
                 if (previous != null)
                 {
                     float difference = CameraDelayProbe.Difference(previous, sample);
-                    if (difference > StillNoiseLimit) { quiet.Clear(); }
+                    if (difference > StillNoiseLimit) { quiet.Clear(); still.Restart(); }
                     else { quiet.Enqueue(difference); }
-                    if (quiet.Count == StillFrames) { return (sample, CameraDelayProbe.ChangeThreshold(quiet.ToArray())); }
+                    if (quiet.Count > StillFrames) { quiet.Dequeue(); }
+                    if (quiet.Count == StillFrames && still.Elapsed.TotalSeconds >= seconds)
+                    { return (sample, CameraDelayProbe.ChangeThreshold(quiet.ToArray())); }
                 }
                 previous = sample;
             }

@@ -322,7 +322,8 @@ unseen-target steering. A contradictory unique visual match disables the prior.
 
 **Camera delay** is measured, not typed. Point the camera at a still scene and play live
 video. Click **Center** or **Look Down** in the gimbal window: the check starts from the angle that NOMAD sent last.
-Then choose **⋯ → Measure delay**. NOMAD tilts the gimbal 10° four times, times
+Then choose **⋯ → Measure delay**. NOMAD waits until the picture is still for 3 s, so that the late picture of an earlier
+movement does not count. It then tilts the gimbal 10° four times, times
 the first changed frame after each command, saves the median less receiver buffering
 (0-2000 ms) to this camera and restores the gimbal angle. Settings shows the saved
 value.

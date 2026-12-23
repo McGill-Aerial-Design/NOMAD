@@ -323,6 +323,7 @@ internal static partial class VideoLifetimeTests
             Run("camera delay check: a page switch and back during the acknowledgement counts",
                 () => CameraDelayCheckRemembers("page", "the Video page is hidden"));
             Run("camera delay check: a complete check", CompleteCameraDelayCheck);
+            Run("camera delay check: the picture of an earlier movement does not count", EarlierMovementDoesNotCount);
             Run("camera delay check: a start during tracking is complete", CameraDelayCheckStartsDuringTracking);
             Run("camera delay check: each stop gives a notice", EachStoppedCheckGivesANotice);
             Run("camera delay check: a short busy link delays the return", ShortBusyLinkDelaysTheReturn);

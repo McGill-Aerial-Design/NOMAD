@@ -101,6 +101,8 @@ internal static partial class VideoLifetimeTests
                 var pipeline = new FakeVideoPipeline(); _pipelines.Add(pipeline);
                 _form.Show(); Player = Window(() => pipeline); Wait(pipeline.ReadEntered, "the delayed camera");
             }
+            // Longer than the delay of each test camera. One case uses the time of the product.
+            SetField(Player, "_earlierPictureSeconds", .6);
             _camera = new Thread(Film) { IsBackground = true };
             _camera.Start();
             Run(() => Player.DisplayedVideoFrame?.Fresh == true, "a picture of the delayed camera");
@@ -336,6 +338,23 @@ internal static partial class VideoLifetimeTests
                 "delay without the receiver buffer is " + check.Result + " ms. " + scene.Seen);
             Check(string.Join(",", scene.Commands.Where(item => item.Pitch.HasValue).Select(item => item.Pitch)) ==
                 "10,0,10,0" && scene.Notes.Length == 0, "The check sent other commands or a warning: " + scene.Seen);
+        }
+    }
+
+    // The operator moves the gimbal and starts the check before the picture of that movement arrives.
+    private static void EarlierMovementDoesNotCount()
+    {
+        using (var scene = new DelayScene(300))
+        {
+            SetField(scene.Player, "_earlierPictureSeconds", 3.0);
+            var click = GimbalController.RequestScreenTargetAsync(10, 0, 0);
+            scene.Run(() => click.IsCompleted, "the movement before the check");
+            Check(scene.LastPitch == 10, "The gimbal did not move before the check: " + scene.Seen);
+            var seconds = Stopwatch.StartNew();
+            var check = scene.Player.MeasureCameraDelayAsync();
+            scene.Run(() => check.IsCompleted, "the check after a movement");
+            Check(check.Result >= 200 && check.Result < seconds.ElapsedMilliseconds / 4,
+                "The picture of an earlier movement counted: the delay is " + check.Result + " ms, not 200 ms. " + scene.Seen);
         }
     }
 
