@@ -852,14 +852,57 @@ arming is as before: turn on **Depth** before you arm.
 #### End of a NOMAD command
 
 When fly follow or fly to here ends, NOMAD sends no more velocities and writes one zero-velocity setpoint (the hold).
-It does this only while the aircraft is still an armed ArduCopter in GUIDED with a fresh heartbeat.
+It does this only when the newest heartbeat says that the aircraft is an armed ArduCopter in GUIDED.
 The operator stop, a lost target, a video end, a fault, **Save** in Settings and the exit of Mission Planner all do this.
 
 - **Exit:** Mission Planner closes the link after NOMAD exits. NOMAD waits up to 500 ms for the hold.
   In this time, it keeps the link open for 100 ms after the write, because a link that closes at once can lose the hold.
 - **Another aircraft or link:** the hold goes to the aircraft that NOMAD commanded, if its own link is still open.
 - **Pilot mode change or disarm:** NOMAD sends nothing.
+- **Lost heartbeat:** after 3.5 s without a heartbeat, NOMAD ends the command, sends the hold and shows a red alert.
+  Mission Planner reads no heartbeat while a write to a link is stalled. Thus an old heartbeat does not show that the
+  pilot has the aircraft.
+- **Stalled link:** the hold waits. NOMAD checks the newest heartbeat again when the link is free.
+  After 1 s of waiting, it shows a red alert.
+- **Fly To Here of Mission Planner, or a guided target of another station that Mission Planner hears:** it takes the
+  aircraft from NOMAD. NOMAD ends its command and sends no velocity and no hold after it. This includes **Go to
+  location** of QGroundControl. NOMAD does not know if ArduPilot refused the target.
+  If NOMAD does not see the target of Mission Planner go out in 0.2 s, it sends the hold. A later target still wins.
+  The time that a write holds the link does not count.
+- **Fly To Here on another link of the same aircraft:** if the hold still waits, for example on a link that hangs, it does
+  not go out. NOMAD shows a red alert, because the target can be for a different aircraft with the same system number.
+  Before the end of the command, such a target changes nothing.
 - **Disconnect or lost link:** a hold is not possible. The aircraft stops after `GUID_TIMEOUT`.
+
+A red alert "Take over by radio if it flies on" shows when the aircraft can fly on: the heartbeat is old, the hold waits
+for more than 1 s, no hold went out, or NOMAD did not see a new target of Mission Planner go out.
+If a guided target came at about the same time as the hold, the alert is a warning: "Check the new target".
+It is a toast, a row in the Dashboard and, with audio alerts on, speech.
+There is no alert when the pilot, Mission Planner or another station has the aircraft, or before the first velocity.
+If the hold goes out after the alert, or one of them takes the aircraft, the toast closes and the row shows the final
+status.
+When Mission Planner exits, you normally do not see or hear this alert, because NOMAD closes at the same time.
+The NOMAD log has the status.
+
+Limits of the hold:
+
+- ArduCopter also accepts the hold in AUTO while a mission item lets a computer guide the aircraft (`NAV_GUIDED_ENABLE`
+  or `NAV_SCRIPT_TIME`), and in FOLLOW, GUIDED_NOGPS and AVOID_ADSB. With an old heartbeat, NOMAD does not know that the
+  pilot selected one of these modes. The hold can then disturb that flight. In LOITER, ALT_HOLD, RTL, LAND and the other
+  modes, ArduCopter ignores the hold.
+- NOMAD does not see each command of another ground station, and it ignores `SET_POSITION_TARGET_LOCAL_NED` of another
+  station. The hold then stops that flight. Each `SET_POSITION_TARGET_GLOBAL_INT` counts, also with only a velocity.
+- A station that repeats its guided target, for example each second, ends each NOMAD command at its next target.
+- NOMAD watches the links that were open at the start of the command.
+- If a different write holds the link at the end of the command, NOMAD waits 20 ms for the report of a target. It waits
+  again while it finds the link held. All these waits together are at most 0.25 s, plus the time that the link is held.
+  For example, during a parameter download the hold can go out that much later.
+- At the exit, the time that the link is held counts in the 0.25 s. The exit still waits 500 ms at most. If the link is
+  held for longer than that, the hold can be lost.
+- On UDP, Mission Planner hides send errors. NOMAD then says that Mission Planner has the aircraft, also when its target
+  was lost.
+- The check and the write are two steps. If Mission Planner sends a target between them, a NOMAD setpoint can follow it.
+  The aircraft then holds, or flies the last velocity for `GUID_TIMEOUT` and holds. Send the target again.
 
 The status shows the result:
 
@@ -867,8 +910,12 @@ The status shows the result:
 |---|---|
 | "sending a zero-velocity setpoint" | The hold waits for the link |
 | "zero-velocity setpoint written to the link" | The write ended without an error. The aircraft does not acknowledge it. On UDP, Mission Planner hides send errors, so the hold can be lost |
-| "no command sent" | The aircraft was not NOMAD's to command |
+| "zero-velocity setpoint written to the link; the last heartbeat is N s old" | As above, but NOMAD does not know the present mode. Take over by radio if the aircraft does not stop |
+| "no command sent" and the reason | The aircraft was disarmed, in a different mode or not an ArduCopter, or Mission Planner (**Fly To Here**) or another station has it |
 | "no hold sent", the cause and the `GUID_TIMEOUT` value | The link was closed, or the write or its preparation failed |
+| "no hold sent: Mission Planner sent a guided target to the same system number on another link" | See above. Take over by radio if the aircraft flies on |
+| "A guided target came at about the same time as this hold" | The target came from Mission Planner or another station. The hold possibly stopped that flight. Send the target again if the aircraft does not fly to it |
+| "NOMAD did not see the new target of Mission Planner go out" | Mission Planner possibly could not send its target. NOMAD sent the hold. Send the target again if the aircraft does not fly to it |
 
 Distance that the aircraft flew after NOMAD stopped sending setpoints, straight and level (SITL, measured):
 
