@@ -24,6 +24,9 @@ internal static partial class VideoLifetimeTests
         internal volatile FakeVisualTracker Tracker;
         // The session makes a tracker before the first selection, so this also changes the present one.
         private volatile bool _refuse;
+        // Each refusal ends the tracker, and the next selection makes a new one.
+        private int _trackers;
+        internal int Trackers => Volatile.Read(ref _trackers);
         private static Exception Refusal => new SelectionRefusedException("no texture");
         internal void Refuse(bool refuse)
         {
@@ -33,8 +36,11 @@ internal static partial class VideoLifetimeTests
 
         internal FollowRig()
         {
-            Player = NewPlayer(() => Pipeline = new FakeVideoPipeline(), () => Tracker = new FakeVisualTracker
-                { InitializeFault = _refuse ? Refusal : null });
+            Player = NewPlayer(() => Pipeline = new FakeVideoPipeline(), () =>
+            {
+                Interlocked.Increment(ref _trackers);
+                return Tracker = new FakeVisualTracker { InitializeFault = _refuse ? Refusal : null };
+            });
             Session = GetField<VideoSession>(Player, "_session");
             Form.Controls.Add(WpfUi.Host(Player)); Form.Show();
             Play();
@@ -55,7 +61,11 @@ internal static partial class VideoLifetimeTests
         internal void Frames(int count)
         { for (int index = 0; index < count; index++) { Peer.Pump(5); PlayerVisionFrame(Player, Pipeline, Color.Red); } }
 
-        internal void Until(Func<bool> done, string what) => FrameUntil(Peer, Player, Pipeline, done, what);
+        internal void Until(Func<bool> done, string what)
+        {
+            try { FrameUntil(Peer, Player, Pipeline, done, what); }
+            catch (InvalidOperationException error) { throw new InvalidOperationException(what + ": " + error.Message, error); }
+        }
 
         internal void ShowDetection()
         {
@@ -88,6 +98,14 @@ internal static partial class VideoLifetimeTests
         {
             for (int index = 0; index < frames; index++)
             { Pipeline.Frames.Add(SolidVideoImage(Color.Red)); Peer.Pump(40); Tick(Player); }
+        }
+
+        // While the tracker refuses each target, Auto follow selects again and again. A selection drops the frame that waits
+        // for the screen, so one frame is not sufficient: the video must go on.
+        internal void PlayUntil(Func<bool> done, string what)
+        {
+            for (int index = 0; index < 100 && !done(); index++) { Play(1); }
+            Check(done(), "Timed out waiting for " + what + ": " + Player.TrackingStatus);
         }
 
         public void Dispose() { Player.Dispose(); Form.Dispose(); Peer.Dispose(); }
@@ -215,11 +233,13 @@ internal static partial class VideoLifetimeTests
         // A detection that the tracker cannot use is not the end of Auto follow.
         using (var rig = new FollowRig())
         {
-            rig.ShowDetection(); rig.Refuse(true); rig.Player.SetAutoFollow(true);
-            rig.Until(() => rig.Player.TrackingStatus.Contains("no texture"), "a refused detection");
+            rig.ShowDetection(); rig.Refuse(true);
+            int before = rig.Trackers;
+            rig.Player.SetAutoFollow(true);
+            rig.PlayUntil(() => rig.Trackers >= before + 2, "two refused detections");
             rig.Play(3);
             Check(rig.Player.AutoFollow, "A refused detection ends Auto follow");
-            rig.Refuse(false); rig.Until(() => rig.Player.IsTracking, "a target after a refused one");
+            rig.Refuse(false); rig.PlayUntil(() => rig.Player.IsTracking, "a target after a refused one");
         }
     }
 
