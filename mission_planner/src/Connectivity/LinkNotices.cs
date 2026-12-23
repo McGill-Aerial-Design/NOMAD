@@ -83,7 +83,10 @@ namespace NOMAD.MissionPlanner
             return (waiting, same ? null : lost);
         }
 
-        private State _state = new State();
+        private State _state;
+
+        // expected: the operator selected this aircraft, so the first notice does not wait until a link hears it.
+        internal LinkNotices(bool expected = false) { _state = new State { Ticks = expected ? 1 : 0 }; }
 
         // Each new loss opens the toast again. The new toast replaces the old one, and a recovery closes it.
         internal void Update(string active, IReadOnlyCollection<string> heard, System.Func<string, string> name = null)

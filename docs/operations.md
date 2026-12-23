@@ -88,6 +88,9 @@ Rules for two Mission Planner windows and for a missing profile file:
 - **Cancel** changes nothing.
 - To keep the values in use, click **Profile actions**, **Export the values in use…** before you click **Save**.
 - If NOMAD refused a change in flight, make it again after **Save** in Settings.
+- A change in flight works at once. If the disk does not have it after 5 s, NOMAD shows a notification until the save ends.
+- Settings waits up to 3 s for the last save. If the disk is slower, Settings does not open; try again.
+- At its stop, NOMAD waits up to 3 s for the last save. A later save is lost, and the log tells it.
 - If the file changes or is gone while Settings is open, a save can be refused; open Settings again and repeat your
   entries.
 - If the file does not have the aircraft in use, you can only select an aircraft or export the values in use.
@@ -455,7 +458,7 @@ reconnect interval, an NMS overlap or a gimbal angle with the wrong decimal sepa
 names the correct one. Physical HID controls retain their explicit bindings
 and existing pitch/roll convention.
 
-The gimbal window shows the target of NOMAD, not a measured angle or mode. The line below the angles shows the result
+The gimbal window shows the target of NOMAD. This is not a measured angle or mode, except as described below. The line below the angles shows the result
 of the last click or movement, or why NOMAD did not send it. A command without an answer counts as sent. A command that
 the aircraft refuses does not count. NOMAD also shows a notification for each click or key without a good result, and one
 notification for each held stick.
@@ -467,6 +470,21 @@ notification for each held stick.
   has not sent it. The angles show a dash, because NOMAD does not know them.
 - While an angle shows a dash, NOMAD refuses each movement and **Start tracking**. Click **Center** or **Look Down**
   first. **Look Down** sends 0° for a roll or yaw that is not known.
+- For an autopilot mount, the video page reads the attitude report of the mount. If the mount stands still for 2 s and is
+  more than 5° from the last command, NOMAD uses the reported pitch and yaw as its angles. The window then shows **Gimbal
+  angles from the report of the mount**. This occurs at the earliest 3 s after a command.
+  If the mount did not move after the command, it occurs after 5 s. Thus you do not need **Center**
+  after a connection, and a movement starts from the angle that the pilot set with the transmitter.
+  - While the report is more than 5° from the last command and NOMAD does not use it, **Start tracking** is refused. An
+    arrow key or the pad still starts from the last command. After the transmitter moved the mount, wait 2 s.
+  - If two commands follow each other fast on a link with more than 1 s of delay, or if the delay is more than 5 s, the
+    window can show an earlier angle for a moment.
+  - More than 80° up or down, NOMAD does not use the reported yaw. It keeps the last one.
+  - A mount that turns slower than 0.5°/s counts as a mount that stands still.
+  - A mount of `MNT1_TYPE` 1 (servo), 2 (Solo), 4 (SToRM32 with MAVLink), 7 (brushless PWM) or 13 (CADDX) reports its
+    target, not a measured angle. For a servo mount, NOMAD takes the lean of the aircraft out of the report, as
+    ArduPilot 4.6 and later put it in. With an earlier version, the angle is wrong by the lean.
+  - Without video, or without a report, NOMAD keeps the last command. A NOMAD servo gimbal has no report.
 - A click or movement during a gimbal command waits for the end of that command. Only the newest one waits.
 - A movement does not replace a click that has not ended. The pad and the stick also do not replace an arrow key. They
   move the gimbal again after the click or key.

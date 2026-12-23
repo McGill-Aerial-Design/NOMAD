@@ -548,6 +548,9 @@ internal static partial class VideoLifetimeTests
             Check(scene.LastPitch == 10, "The gimbal did not move before the check: " + scene.Seen);
             int before = scene.Commands.Length;
             var clock = Stopwatch.StartNew();
+            // NOMAD refuses a check until the report of the gimbal shows the last command. The picture is much later.
+            scene.Run(() => GimbalController.TryWrittenTarget(out _, out _, out _, out _), "the gimbal at its last command");
+            Check(clock.ElapsedMilliseconds < 1500, "The gimbal needed " + clock.ElapsedMilliseconds + " ms, so its picture is not late");
             var check = scene.Player.MeasureCameraDelayAsync();
             scene.Run(() => check.IsCompleted || scene.Commands.Length > before, "the first step after a movement");
             // The picture of the movement ends after 1750 ms, and then it must be still for 3 s.
