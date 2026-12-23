@@ -65,9 +65,17 @@ namespace NOMAD.MissionPlanner
         }
 
         // Any thread: the hold at the end of a command was written, or is known not to go out. The status bar shows it
-        // also when the frame timer stopped.
+        // also when the frame timer stopped. A closed window has no status bar, so a notification shows it. FlightCommand
+        // gives its own alert when the aircraft can fly on.
         private void QueueCommandEnd() => Dispatcher.BeginInvoke(new Action(() =>
-        { if (!IsDisposed) { Guarded(UpdateVisionStatus); } }));
+        {
+            if (!IsDisposed) { Guarded(UpdateVisionStatus); return; }
+            Guard.Try("Flight command notice", () =>
+            {
+                NotificationService.Shared?.ShowFailure("Flight command of a closed window", "NOMAD command ended",
+                    _goToLast ? _goTo.Status : _flightFollow.Status, NotificationSeverity.Info, NotificationCategory.Link);
+            }, Guard.LogOnly);
+        }));
 
         private void EnableDepth(bool enabled)
         {

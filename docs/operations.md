@@ -19,7 +19,12 @@ Setup validates the bundled DLL and target host, backs up an existing DLL under
 `Mission Planner/NOMAD-backups/`, replaces only `plugins/NOMADPlugin.dll` and clears its download marker.
 It does not launch Mission Planner, change profiles or configure aircraft. A failure displays its backup
 location and whether replacement may have occurred. For rollback, close Mission Planner and restore
-the saved DLL; unblock it if it carries an Internet download marker.
+the saved DLL; unblock it if it carries an Internet download marker. An older version refuses profiles that a
+newer version saved, and then NOMAD does not load. So before the first save of a new version, NOMAD keeps the old
+profile file as `nomad_aircraft_profiles.before-<version>-<date>-<time>.json` in
+[the same folder](#saved-aircraft-profiles). `<version>` is the new version. For the rollback, copy the newest one over
+`nomad_aircraft_profiles.json`. Changes that you made after the update are not in it. If there is no such file, the
+new version did not save the profiles yet. If NOMAD cannot make the copy, it shows a notification.
 
 The setup executable is currently unsigned; Windows can display an unknown-publisher or SmartScreen
 warning. Verify its published checksum and source before running it.
@@ -56,15 +61,42 @@ loading NOMAD, both profiles and logging use `plugins/` under Mission Planner's
 resolved user-data directory, including its application-name subdirectory.
 An invalid explicit root is rejected; it never falls back to operator storage.
 Only the current profile collection schema is accepted. Unknown or invalid fields
-are rejected; loading never converts or rewrites the file. If the primary file is
+are rejected, and the error names the file, the aircraft and the field. Loading never
+rewrites the file. One exception: NOMAD ignores the field `GroundPlaneHeightMeters` of
+version 0.5.0, because no later version uses it. If the primary file is
 absent, its current-format `.bak` can be loaded. With neither file present, NOMAD
 starts with a fresh profile.
 To start fresh after a validation error, close Mission Planner and move both the
 named file and its `.bak` to a private backup folder, then reopen the host. Setup
 preserves these files; it does not convert or repair invalid profiles.
 Explicit Save replaces atomically with a `.bak`; cancelled/failed saves preserve the
-previous saved collection. Keep profiles private: connection URLs can contain sensitive
-details and credentials. Review exports before sharing them.
+previous saved collection.
+
+Rules for two Mission Planner windows and for a missing profile file:
+- A save changes only the aircraft that you changed in that window.
+- If both windows changed the same aircraft, NOMAD refuses the second save.
+- NOMAD refuses a new aircraft from a window with old values, because it can be a copy of them.
+- The selected aircraft, the selected camera and the arrow keys never refuse a save.
+- Camera, detection model, camera delay, airframe mask and arrow keys change in flight also without a save.
+- At the start, at a connect and after **Cancel** in Settings, NOMAD compares the aircraft in use with the file.
+- A different value gives a notice: on the ground, open Settings and click **Save** to use the file.
+- The selected camera and the arrow keys belong to the window, so they give no notice.
+- If NOMAD cannot read the file at a connect, it tells you and tries again until it can.
+- Settings shows the file, with the selected camera and the arrow keys of this window.
+- A warning at the top of Settings names the parts that are different from the values in use.
+- **Save** changes the outputs of a connected aircraft at once, so check its PWM limits and Safe positions first.
+- **Cancel** changes nothing.
+- To keep the values in use, click **Profile actions**, **Export the values in use…** before you click **Save**.
+- If NOMAD refused a change in flight, make it again after **Save** in Settings.
+- If the file changes or is gone while Settings is open, a save can be refused; open Settings again and repeat your
+  entries.
+- If the file does not have the aircraft in use, you can only select an aircraft or export the values in use.
+- If NOMAD cannot read the file, you can only export from Settings.
+- If the file is missing, NOMAD uses the values of the window, or at the start the `.bak` without the last save.
+- Only **Save** in Settings makes a missing file again, so check each aircraft first.
+
+Keep profiles private: connection URLs can contain sensitive details and credentials. Review exports before
+sharing them.
 
 Each profile owns optional aircraft notes, gimbal mode/rate, calibrated payload
 outputs, HID mappings, links and video. Aircraft notes are operator labels, not live
@@ -243,7 +275,7 @@ when a parameter download starts, one false **No Data** alert is possible.
 | **Aircraft 1 Not Heard** (critical with voice if armed, otherwise warning) | All | 5 to 7 s after the last data, or when the connection closes while the aircraft is armed. On the ground, only after a first packet. Again 5 s after each selection of this aircraft | No | **Aircraft 1 Heard Again** |
 | **Flight Alerts Off** (critical with voice if armed, otherwise warning) | All | Data for 15 s without a heartbeat after a start or a return, or packets that only Mission Planner gets. No check runs | No. A new arming tells it again | **Flight Alerts On**. After a loss: **Aircraft 1 Heard Again** |
 | **GPS No Data**, **EKF No Data**, **Heartbeat No Data** (warning with voice) | `GPS_RAW_INT`, `EKF_STATUS_REPORT`, `HEARTBEAT` | Armed, and no message for 15 s, if the message came before | No. A new arming tells it again | **GPS Data Again**, the same for the others. A loss of the aircraft replaces **Heartbeat No Data** |
-| **BATT1 No Data** (critical if the last value was critical, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Armed, and no voltage of this battery for 15 s, with tones and voice. At once after a return, if the last value was critical | No. A new arming tells it again | **BATT1 Data Again**, or **BATT1 Not Monitored** if the battery monitor is off now |
+| **BATT1 No Data** (critical if the last value was critical, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Armed, and no voltage of this battery for 15 s, with tones and voice. 3 s after a return, if the last value was critical | No. A new arming tells it again | **BATT1 Data Again**, or **BATT1 Not Monitored** if the battery monitor is off now |
 | **BATT1 Limits Not Loaded** (critical if the voltage is not above the last known critical voltage, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Mission Planner does not have the battery parameters 15 s after the start, the return or the selection, and no download runs. At once if it is critical. Voice if armed | No. A new arming tells it again | **BATT1 Limits Loaded** |
 | **EKF Position Unavailable** (critical) | `EKF_STATUS_REPORT` | At once, for each loss. Also at the first report, if the aircraft is armed | No | **EKF Position Validity Changed** says what is valid |
 | **EKF Position Validity Changed** (warning) | `EKF_STATUS_REPORT` | At once, when a part of the position is lost | No | The same title without a warning |
@@ -312,7 +344,13 @@ aircraft arms.
 
 In NOMAD → Fence Setup, paste one coordinate pair per line and choose the coordinate
 order. Open Plan and Stage select native Fence automatically; unsaved Mission, Fence
-and Rally editor rows are preserved across mode changes during this plugin session.
+and Rally editor rows are preserved across mode changes while the connection stays the same.
+Rows for one aircraft must not go to a different one. So a connect, a reconnect, a different aircraft, or Save in
+Settings with a changed aircraft or link discards the rows of the Plan types that are not on screen. The rows on screen
+stay until you change the Plan type. A notification names the rows. Rows that you draw after the change stay. If you
+change only a part of the old rows, all of them stay, and a notification tells you to review them before any Write.
+Connect before you draw a fence, or save the rows to a file.
+If Mission Planner refuses a change of the Plan type, a notification tells you why.
 Stage asks before replacing the Fence draft. Review it in native Plan, use native Write,
 then native Read to verify the aircraft fence. Save needed drafts before plugin unload.
 
@@ -321,7 +359,9 @@ supported `FENCE_*` parameters with native firmware metadata. Missing metadata i
 read-only. Apply lists changes and the captured aircraft/system/component, defaults to
 Cancel, requires a fresh disarmed heartbeat and verifies each write by a separate read.
 Writes are sequential: a failure stops remaining changes, earlier writes remain and
-the page requires a new Read before retrying. Review actual fence responses before flight;
+the page requires a new Read before retrying. If you open a different page during Apply, the confirmed
+writes continue and a notification shows the result. An armed or different aircraft, or Save in
+Settings, stops them. The warning then tells you if the fence can be off. Review actual fence responses before flight;
 parameter readback does not qualify containment or touchdown. Controlled termination
 shows supported extension settings only after native capability discovery: separate
 descent speed, controlled response 44 and AFS RC/fence triggers. See the
