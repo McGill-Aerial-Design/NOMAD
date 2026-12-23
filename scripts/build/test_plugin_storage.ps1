@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Every case uses a fresh CLR so static profile/log paths cannot leak between cases.
-param([ValidateSet('', 'default', 'custom', 'invalid')][string]$Case = '', [string]$OutputDirectory = '')
+param([ValidateSet('', 'thread', 'default', 'custom', 'invalid')][string]$Case = '', [string]$OutputDirectory = '')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 if (!$Case) {
     $attempt = Join-Path $root ('build/tests/storage/attempt-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $attempt -Force | Out-Null
     $windowsPowerShell = Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    foreach ($name in @('default', 'custom', 'invalid')) {
+    foreach ($name in @('thread', 'default', 'custom', 'invalid')) {
         & $windowsPowerShell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Case $name -OutputDirectory $attempt
         if ($LASTEXITCODE -ne 0) { throw "Native storage case failed: $name" }
     }
@@ -58,13 +58,32 @@ public static class LogCrash
     return
 }
 $hostRoot = Join-Path ${env:ProgramFiles(x86)} 'Mission Planner'
-[AppDomain]::CurrentDomain.add_AssemblyResolve([ResolveEventHandler] {
-    param($sender, $request)
-    $name = ([Reflection.AssemblyName]$request.Name).Name
-    $path = Join-Path $hostRoot ($name + '.dll')
-    if (Test-Path -LiteralPath $path) { return [Reflection.Assembly]::LoadFrom($path) }
-    return $null
-})
+. (Join-Path $PSScriptRoot 'windows_build_tools.ps1')
+[AppDomain]::CurrentDomain.add_AssemblyResolve((New-HostAssemblyResolver $hostRoot))
+if ($Case -eq 'thread') {
+    # The log of the plugin writes on its own thread, and .NET can ask for a library there.
+    Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Reflection; using System.Threading;
+public static class LibraryOnThread
+{
+    // Only the handler can find the first library. No one can find the second.
+    public static bool Works()
+    {
+        bool found = false, missing = false;
+        var thread = new Thread(() =>
+        {
+            try { found = Assembly.Load("MissionPlanner.Utilities") != null; } catch (FileNotFoundException) { }
+            try { Assembly.Load("Nomad.Missing"); } catch (FileNotFoundException) { missing = true; }
+        });
+        thread.Start(); thread.Join();
+        return found && missing;
+    }
+}
+'@
+    if (![LibraryOnThread]::Works()) { throw 'The handler did not answer correctly on a thread without PowerShell.' }
+    Write-Output 'PASS a thread without PowerShell can ask for a library'
+    return
+}
 [Reflection.Assembly]::LoadFrom((Join-Path $hostRoot 'MissionPlanner.Utilities.dll')) | Out-Null
 $custom = Join-Path $OutputDirectory 'custom'
 [MissionPlanner.Utilities.Settings]::CustomUserDataDirectory = switch ($Case) {

@@ -38,7 +38,7 @@ namespace NOMAD.MissionPlanner
             try { pass(); }
             catch (Exception error)
             {
-                // The holds go first: the text of a fault reads symbols from the disk. A step that throws skips no
+                // The holds go first: nothing of the report of a fault may delay them. A step that throws skips no
                 // other step, so a fault in the go-to stop does not keep the fly follow hold back.
                 const string retired = "Video view failed; restart video before selecting again";
                 var failed = new List<Exception>();
@@ -57,8 +57,8 @@ namespace NOMAD.MissionPlanner
                     try { step(); }
                     catch (Exception cleanup) { failed.Add(cleanup); }
                 }
-                Log.Error("Video view disabled after a callback failure: " + error);
-                foreach (var cleanup in failed) { Log.Error("Video view cleanup failed: " + cleanup); }
+                Log.Error("Video view disabled after a callback failure", error);
+                foreach (var cleanup in failed) { Log.Error("Video view cleanup failed", cleanup); }
             }
         }
 

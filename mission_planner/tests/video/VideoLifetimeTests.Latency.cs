@@ -34,17 +34,40 @@ internal static partial class VideoLifetimeTests
         int.TryParse(Environment.GetEnvironmentVariable("NOMAD_LATENCY_FPS"), out int fps) && fps > 0 ? fps : 30;
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    // Holds NOMAD's log file until it is disposed or for 3 s, as a blocked disk does.
+    // Holds NOMAD's log file until it is disposed, as a blocked disk does. The limit only ends a test that hangs: it is
+    // longer than all waits inside one block, and Holds() fails when it passed.
     private sealed class BlockedLog : IDisposable
     {
         private readonly ManualResetEventSlim _held = new ManualResetEventSlim(), _release = new ManualResetEventSlim();
         private readonly Thread _holder;
+        private volatile bool _early;
 
         internal BlockedLog()
         {
             object file = typeof(Log).GetField("_fileLock", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
-            _holder = new Thread(() => { lock (file) { _held.Set(); _release.Wait(3000); } }) { IsBackground = true };
+            _holder = new Thread(() => { lock (file) { _held.Set(); _early = !_release.Wait(30000); } })
+            { IsBackground = true };
             _holder.Start(); _held.Wait();
+            Log.Info("The test blocks the log file"); // The writer waits with this line, so the later ones stay queued.
+        }
+
+        internal void Holds() => Check(!_early, "The test released the log file too early, so this case proves nothing");
+
+        // The text of an error reads symbols from the disk, 0.5 s on a slow one. The UI thread sends the obstacles after a
+        // fault, so the thread of the log must make the text.
+        internal void ErrorWithoutText(string way)
+        {
+            Holds();
+            var queue = (Queue<(DateTime Time, string Message, Exception Error)>)typeof(Log)
+                .GetField("_waiting", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            lock (queue)
+            {
+                Check(!queue.Any(line => line.Message.Contains("   at ")), way + ": the UI thread made the text of the " +
+                    "error: " + string.Join(" | ", queue.Select(line => line.Message)));
+                Check(queue.Any(line => line.Error?.StackTrace.Contains("ObstacleMemory.Near") == true), way +
+                    ": the log did not get the error with the place of the fault: " +
+                    string.Join(" | ", queue.Select(line => line.Message + " " + line.Error?.StackTrace)));
+            }
         }
 
         public void Dispose() { _release.Set(); _holder.Join(); _held.Dispose(); _release.Dispose(); }
@@ -382,13 +405,14 @@ internal static partial class VideoLifetimeTests
                     typeof(ObstacleMemory).GetField("_cells", Private).SetValue(broken, null);
                     long faulted = Stopwatch.GetTimestamp();
                     long stopped;
-                    using (new BlockedLog())
+                    using (var log = new BlockedLog())
                     {
                         stopped = LastActive("fly follow fault", () => follow.Map = broken, () => !follow.Active,
                             () => follow.Status);
                         PumpUntil(() => setpoints.Any(value => value.Ticks > faulted && value.North == 0 &&
                             value.East == 0) && lastObstacleTicks > stopped, 3,
                             () => "the hold and the points while the log file is blocked: " + follow.Status);
+                        log.ErrorWithoutText("fly follow fault");
                     }
                     Check(Withheld(followStarted, stopped) == 0, "Obstacle messages reached the wire during fly " +
                         "follow: " + Withheld(followStarted, stopped));
@@ -419,14 +443,16 @@ internal static partial class VideoLifetimeTests
                 // scan hold of CaptureTimeGates), and one batch of the remembered points within one scan after.
                 var ways = new List<(string Way, int During, double Resume)>();
                 var goToController = GetField<PlannedGoToController>(player, "_goTo");
-                void WayOut(string way, long started, Func<bool> stopped, Action stop, bool holds = false)
+                void WayOut(string way, long started, Func<bool> stopped, Action stop, bool holds = false,
+                    bool error = false)
                 {
                     // A stop and its hold never wait for the log file: the disk can block for seconds.
-                    using (new BlockedLog())
+                    using (var log = new BlockedLog())
                     {
                         long ended = LastActive(way, stop, stopped, () => follow.Status + "; " + goToController.Status);
                         ways.Add((way, Withheld(started, ended), Resumed(ended)));
                         if (holds) { HoldFirst(way, ended); }
+                        if (error) { log.ErrorWithoutText(way); }
                     }
                 }
                 bool Holds() => setpoints.Last().North == 0 && setpoints.Last().East == 0;
@@ -481,7 +507,7 @@ internal static partial class VideoLifetimeTests
                 epochField.SetValue(emptied, epochField.GetValue(map));
                 typeof(ObstacleMemory).GetField("_cells", Private).SetValue(emptied, null);
                 WayOut("fly to here fault", faultStarted, () => !goToController.Active, () => follow.Map = emptied,
-                    holds: true);
+                    holds: true, error: true);
                 Check(goToController.Status.StartsWith("GO TO stopped: fault", StringComparison.Ordinal),
                     "The go-to did not stop on the fault: " + goToController.Status);
                 follow.Map = map;
