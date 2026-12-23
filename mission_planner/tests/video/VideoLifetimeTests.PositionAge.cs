@@ -108,6 +108,65 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // An aircraft flies north at 15 m/s, and its reports come 0.2 s late. With Depth on, the pose of a frame places the
+    // trunk that the camera sees. The map must have it at its place, not 3 m before it. Without the clock of the
+    // aircraft there is no pose, so the map gets no trunk.
+    private static void LateReportsMapTheTrunkRight()
+    {
+        const double Speed = 15;
+        const int LateMs = 200;
+        using (var peer = new TrackingPeer { ClockUpMs = LateMs, ClockDownMs = LateMs, AnswerClock = false })
+        using (var history = new VideoMotionHistory(peer.Config))
+        {
+            peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 4,
+                MAVLink.MAV_PARAM_TYPE.INT8, null);
+            peer.Until(() => peer.BootMs > 1000, "an autopilot that runs for 1 s");
+            peer.StreamAttitude = false;
+            // Metres north of HOME, where the aircraft truly is at this boot time.
+            double Place(uint bootMs) => Speed * bootMs / 1000;
+            // How far north of its true place the map has the trunk; NaN without a trunk.
+            double TrunkError(bool depthOn, out string gap)
+            {
+                var map = new ObstacleMemory();
+                double trunk = Place(peer.BootMs) + 40;
+                gap = null;
+                peer.Heartbeat(4);
+                for (int scan = 0; scan < 6; scan++)
+                {
+                    uint made = peer.BootMs - LateMs;
+                    peer.Attitude(0, boot: made);
+                    peer.MotionMount(1, yawDegrees: 0, pitchDegrees: -10, boot: made);
+                    peer.MotionPosition(45 + Place(made) / 6378137 * 180 / Math.PI, 0, 150, 100, boot: made,
+                        northSpeed: Speed);
+                    peer.Receive(50);
+                    double seen = trunk - Place(peer.BootMs);
+                    long frame = Stopwatch.GetTimestamp();
+                    history.Capture(frame, MotionProfile, depthOn);
+                    var pose = history.Snapshot(frame, 0);
+                    gap = pose.CameraGap ?? gap;
+                    if (pose.Camera != null)
+                    {
+                        Check(map.Integrate(pose.Camera, PointScan(new List<double[]> { new[] { seen, .2, 0 } }),
+                            frame / (double)Stopwatch.Frequency), "The map refused a scan");
+                    }
+                }
+                var cells = map.Near(0, trunk, 50, 10, 3, Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
+                return cells.Count == 0 ? double.NaN : cells.Average(cell => cell[0]);
+            }
+
+            double late = TrunkError(false, out string text);
+            Check(late < -2 && late > -5, "The reports of this case are not 0.2 s late: the trunk is " +
+                late.ToString("0.00") + " m from its place, " + text);
+            double unknown = TrunkError(true, out text);
+            Check(double.IsNaN(unknown) && text == VideoMotionHistory.NoClock,
+                "A trunk on the map without the clock of the aircraft: " + unknown.ToString("0.00") + " m, " + text);
+            peer.AnswerClock = true;
+            peer.ReadyToFly();
+            double error = TrunkError(true, out text);
+            Check(Math.Abs(error) < 1, "The map has the trunk " + error.ToString("0.00") + " m from its place, " + text);
+        }
+    }
+
     // The autopilot does not answer the request for 20 Hz gimbal reports. The next command, for example a payload Safe,
     // must go out at once. NOMAD asks 3 times, 2 s apart, while no report comes.
     private static void ReportRateLeavesTheLinkFree()

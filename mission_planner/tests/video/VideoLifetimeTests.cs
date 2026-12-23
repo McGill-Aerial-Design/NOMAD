@@ -155,6 +155,7 @@ internal static partial class VideoLifetimeTests
             Run("report rate: a request with no answer does not hold the link", ReportRateLeavesTheLinkFree);
             Run("report rate: after an aircraft change the old aircraft gets its own rate", OldAircraftGetsItsRate);
             Run("position age: it has the delay of the link, and no start without it", PositionAgeHasTheLinkDelay);
+            Run("obstacle memory has a trunk at its place with late reports", LateReportsMapTheTrunkRight);
             Run("position age: slow reports warn before the start and name the cause of a hold", SlowPositionsWarn);
             Run("position age: an old report holds a flight, and a new one lets it go on", OldPositionHoldsTheFlight);
             Run("fly follow and fly to here plan from the position report, not from the frame", PlansFromThePositionReport);

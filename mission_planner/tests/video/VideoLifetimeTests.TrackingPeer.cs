@@ -79,7 +79,8 @@ internal static partial class VideoLifetimeTests
         internal volatile Action<MAVLink.MAVLinkMessage, long> Observer;
         internal int ServoAckLimit = int.MaxValue, ServoAckDelayMs;
         private float _heading;
-        private uint _boot = 1, _marker;
+        private uint? _boot;
+        private uint _marker;
         private long _attitudeTicks, _heartbeatTicks;
         private (uint Mode, bool Armed)? _heartbeat;
         internal int MountTargets => Volatile.Read(ref _mountTargets);
@@ -180,13 +181,13 @@ internal static partial class VideoLifetimeTests
             }
         }
 
-        internal void Attitude(float radians, byte system = 201, uint boot = 1)
+        internal void Attitude(float radians, byte system = 201, uint? boot = null)
         {
             lock (_gate)
             {
                 if (system == 201) { _heading = radians; _boot = boot; _attitudeTicks = Stopwatch.GetTimestamp(); }
                 Send(MAVLink.MAVLINK_MSG_ID.ATTITUDE,
-                    new MAVLink.mavlink_attitude_t { time_boot_ms = boot, yaw = radians }, system);
+                    new MAVLink.mavlink_attitude_t { time_boot_ms = boot ?? BootMs, yaw = radians }, system);
             }
         }
 
@@ -253,11 +254,13 @@ internal static partial class VideoLifetimeTests
         internal void Clock(long tc1, long ts1) =>
             Send(MAVLink.MAVLINK_MSG_ID.TIMESYNC, new MAVLink.mavlink_timesync_t { tc1 = tc1, ts1 = ts1 });
 
-        internal void MotionMount(byte device, byte system = 201, double yawDegrees = 30, double pitchDegrees = -45)
+        internal void MotionMount(byte device, byte system = 201, double yawDegrees = 30, double pitchDegrees = -45,
+            uint? boot = null)
         {
             double yaw = yawDegrees * Math.PI / 360, pitch = pitchDegrees * Math.PI / 360;
             Send(MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS,
                 new MAVLink.mavlink_gimbal_device_attitude_status_t { gimbal_device_id = device, flags = 32,
+                    time_boot_ms = boot ?? BootMs,
                     q = new[] { (float)(Math.Cos(yaw) * Math.Cos(pitch)), (float)(-Math.Sin(yaw) * Math.Sin(pitch)),
                         (float)(Math.Cos(yaw) * Math.Sin(pitch)), (float)(Math.Sin(yaw) * Math.Cos(pitch)) } }, system);
         }

@@ -1002,6 +1002,12 @@ The age of a position report includes the delay of the telemetry link:
   Fly to here stops after 3 s of holds.
 - Without an answer from the clock for 10 s, NOMAD cannot measure the delay. Then the commands hold or do not start.
 
+While **Depth** is on, the aircraft and gimbal pose of a video frame uses the same clock. Each report counts from the
+time at which the autopilot made it, not from its arrival. With the arrival time, a delay of 0.25 s puts a trunk on the
+map 1.25 m from its place at 5 m/s. NOMAD takes the two ways of the link as equally long. If they are not, the error is
+half of the difference. Without the clock there is no pose: the **Depth** tooltip shows the cause, the map gets no new
+obstacles, and the commands hold.
+
 While **Depth** is on, NOMAD asks the autopilot for position reports at 10 Hz. It asks 3 times at most for each
 connection, aircraft and autopilot start. Turn on **Depth** before you arm, about 10 s before you start a command.
 The faster reports use about 0.4 kB/s of the link. When you turn off **Depth**, change the aircraft or close Mission

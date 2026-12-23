@@ -64,11 +64,29 @@ namespace NOMAD.MissionPlanner
                 Read(target);
                 ageSeconds = double.NaN;
                 if (Answers.Count == 0) { return false; }
-                var best = Answers.OrderBy(answer => answer.RoundTrip).First();
+                var best = Best();
                 ageSeconds = Math.Max(0, Seconds(Stopwatch.GetTimestamp() - best.Sent) - (bootMs - best.BootMs) / 1000);
                 return true;
             }
         }
+
+        // When the report with this boot time was made, in Stopwatch ticks, for a value that must meet a video frame. It
+        // takes both ways as equally long, so it is wrong by at most half of the round trip. TryAge is the safe limit.
+        internal static bool TryMade(OutputController.NativeTarget target, uint bootMs, out long ticks)
+        {
+            lock (Gate)
+            {
+                Read(target);
+                ticks = 0;
+                if (Answers.Count == 0) { return false; }
+                var best = Best();
+                ticks = best.Sent + (long)((best.RoundTrip / 2 + (bootMs - best.BootMs) / 1000) * Stopwatch.Frequency);
+                return true;
+            }
+        }
+
+        private static (long Sent, double RoundTrip, double BootMs) Best() =>
+            Answers.OrderBy(answer => answer.RoundTrip).First();
 
         // Takes the newest TIMESYNC packet when it answers a request of NOMAD (ts1). Others also use this message. Runs
         // in Gate, 10 times a second or more; a lost answer is not a problem.
