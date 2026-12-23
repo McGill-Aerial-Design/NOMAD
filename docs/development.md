@@ -123,6 +123,12 @@ The video gate also measures what stopped while its cases ran. It changes no che
 - `machine`: a second process of high priority. Only the computer can stop it.
 - `disk(C:)`: a write of 4 kB to this drive, four times each second. The system drive and the drive of the temporary
   files each have a witness. If they are the same drive, there is one.
+- `wait of`: a thread of the test host waits for a page of a DLL or a mapped file (`page fault`), in a `system call`,
+  or for a processor (`no processor`). The second process looks each 40 ms and gives waits over 100 ms. The line is
+  below the gap of the same time, with the thread, its code, and the files of its registers and its stack. Page faults
+  that follow each other at the same code address count as one wait.
+  Only a page fault below a `program` gap is evidence that the page stopped the program. The number of page faults
+  in the `Stalls:` line alone is not.
 - `program`: a thread of highest priority in the test host. A stop of the process or a garbage collection stops it.
 - `UI`: the UI thread runs no message.
 
