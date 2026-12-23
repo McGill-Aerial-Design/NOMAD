@@ -22,6 +22,7 @@ namespace NOMAD.MissionPlanner
         // The aircraft has a request of NOMAD.
         private bool _asked, _gap;
         private Task _writes = Task.CompletedTask;
+        private object _stream;
 
         // onlyIfSlow: count the reports for 1 s before the first request, so that a faster rate stays.
         internal ReportRate(MAVLink.MAVLINK_MSG_ID report, int intervalMicroseconds, bool onlyIfSlow = false)
@@ -90,7 +91,12 @@ namespace NOMAD.MissionPlanner
         private void Write(OutputController.NativeTarget target, int microseconds)
         {
             // In order: a request that waits for the link must not go out after the end of its rate.
-            lock (_gate) { _writes = _writes.ContinueWith(_ => Send(target, microseconds), TaskScheduler.Default); }
+            // A blocked link must not stop the requests on a new one.
+            lock (_gate)
+            {
+                if (!ReferenceEquals(_stream, target.Stream)) { _stream = target.Stream; _writes = Task.CompletedTask; }
+                _writes = _writes.ContinueWith(_ => Send(target, microseconds), TaskScheduler.Default);
+            }
         }
 
         private void Send(OutputController.NativeTarget target, int microseconds)

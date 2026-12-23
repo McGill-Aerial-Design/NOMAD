@@ -726,7 +726,8 @@ namespace NOMAD.MissionPlanner
         private void Add<T>(List<T> samples, T sample) where T : TimedSample
         {
             if (samples.Count > 0 && sample.Ticks <= samples[samples.Count - 1].Ticks) { return; }
-            while (samples.Count > 0 && (samples.Count >= 128 || Seconds(_now - samples[0].Ticks) > 3))
+            // The newest of the old samples stays: a servo command is the pose until the next one.
+            while (samples.Count >= 128 || (samples.Count > 1 && Seconds(_now - samples[1].Ticks) > 3))
             { samples.RemoveAt(0); }
             samples.Add(sample);
         }

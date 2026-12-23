@@ -20,6 +20,8 @@ namespace NOMAD.MissionPlanner
         // becomes slower, the answers show it after this time at the latest.
         internal const double SampleSeconds = 10;
         private const double AskSeconds = 1;
+        // The way up can become slower. The age takes the slowest of the answers of this time: two, or one after a loss.
+        private const double NewSeconds = 2.5;
         // More than the drift of the clocks in SampleSeconds and the steps of the boot time.
         private const double ClockErrorSeconds = .05;
         private static readonly object Gate = new object();
@@ -77,8 +79,9 @@ namespace NOMAD.MissionPlanner
             {
                 ageSeconds = double.NaN;
                 if (!Knows(target)) { return false; }
-                var best = Best();
-                double age = Seconds(Stopwatch.GetTimestamp() - best.Sent) - (bootMs - best.BootMs) / 1000;
+                long now = Stopwatch.GetTimestamp();
+                var recent = Answers.Where(answer => Seconds(now - answer.Sent) <= NewSeconds).DefaultIfEmpty(Answers.Last());
+                double age = recent.Max(answer => Seconds(now - answer.Sent) - (bootMs - answer.BootMs) / 1000);
                 if (age < -ClockErrorSeconds) { return false; }
                 ageSeconds = Math.Max(0, age);
                 return true;

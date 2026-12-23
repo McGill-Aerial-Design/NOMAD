@@ -209,16 +209,21 @@ internal static partial class VideoLifetimeTests
     }
 
     // The telemetry link of the bench, in steps of BenchStep. A report comes each Every seconds and needs Down seconds,
-    // and up to Jitter more, to NOMAD. From LateFrom on, Down is LateDown. A setpoint needs Up seconds. Clock: NOMAD
+    // and up to Jitter more, to NOMAD. From LateFrom on, Down is LateDown and Up is LateUp. A setpoint needs Up seconds,
+    // and AutopilotClock knows a slower way up at most UpKnownSeconds later. Clock: NOMAD
     // knows the autopilot's clock (AutopilotClock), so the age has the delay down and, as its upper bound, the way up.
     // Without it, the age counts from the arrival, as before 2026-12-23.
     internal sealed class BenchLink
     {
         internal double Every = BenchStep, Up, Down, Jitter, LateFrom = double.PositiveInfinity, LateDown;
+        internal double? LateUp;
         internal bool Clock = true;
+        private const double UpKnownSeconds = 2;
         internal string Name = "";
 
         internal double DownAt(double time) => time >= LateFrom ? LateDown : Down;
+
+        internal double UpAt(double time) => time >= LateFrom ? LateUp ?? Up : Up;
 
         // How old the pose of a frame is at the capture. With the clock, NOMAD takes the reports by the time at which they
         // were made. AutopilotClock.TryMade is wrong by half of the difference of the two ways: with a longer way up, the
@@ -237,12 +242,12 @@ internal static partial class VideoLifetimeTests
             return made;
         }
 
-        internal double KnownAge(int step, int made) => Clock ? (step - made) * BenchStep + Up :
+        internal double KnownAge(int step, int made) => Clock ? (step - made) * BenchStep + UpAt(step * BenchStep - UpKnownSeconds) :
             Math.Max(0, step - Arrival(made)) * BenchStep;
 
         public override string ToString() => string.Format(CultureInfo.InvariantCulture,
             "{0,4:0} Hz up {1:0.0} down {2:0.0}{3}{4} {5,-7}", 1 / Every, Up, Down, Jitter > 0 ? "+0.." + Jitter : "",
-            double.IsInfinity(LateFrom) ? "" : ", " + LateDown + " from " + LateFrom + " s",
+            double.IsInfinity(LateFrom) ? "" : ", " + LateDown + (LateUp.HasValue ? ", up " + LateUp : "") + " from " + LateFrom + " s",
             Clock ? "clock" : "arrival");
     }
 
@@ -363,7 +368,7 @@ internal static partial class VideoLifetimeTests
                 long ticks = Stopwatch.GetTimestamp() - started;
                 run.PlanTicks += ticks; run.PlanMaxTicks = Math.Max(run.PlanMaxTicks, ticks); run.Plans++;
             }
-            if (setpoint != null) { rising.Enqueue((time + link.Up, setpoint)); }
+            if (setpoint != null) { rising.Enqueue((time + link.UpAt(time), setpoint)); }
             setpoint = rising.Count > 0 && rising.Peek().Due <= time + 1e-9 ? rising.Dequeue().Setpoint : null;
             // After 3 s of holds the controllers stop the command.
             if (held > 3 && double.IsNaN(stalled)) { stallSeconds = time; }
@@ -578,6 +583,11 @@ internal static partial class VideoLifetimeTests
             {
                 Row("envelope", envelope, 0, 40, BenchScan, BenchLatency, BenchFrame,
                     new BenchLink { Every = every, Up = up, Down = down });
+            }
+            foreach (double late in new[] { .3, .5 })
+            {
+                Row("envelope", envelope, 0, 40, BenchScan, BenchLatency, BenchFrame,
+                    new BenchLink { Every = .1, Up = .1, Down = .1, LateFrom = 6, LateDown = .1, LateUp = late });
             }
         }
         if (wanted != "rates") { return; }

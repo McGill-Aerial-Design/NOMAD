@@ -44,6 +44,9 @@ namespace NOMAD.MissionPlanner
         // An older version refuses a profile with an unknown field, so NOMAD writes these fields only after a measurement.
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public int? PoseDelayMs { get; set; }
+        // Null: a test version of 2026-12-23 measured PoseDelayMs against the arrival of the reports.
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public bool? PoseDelayByAutopilotClock { get; set; }
         // PoseDelayMs can be up to 0.2 s too long: the gimbal reports no angle of its own.
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public bool? PoseDelayLessExact { get; set; }
@@ -103,7 +106,8 @@ namespace NOMAD.MissionPlanner
 
         // Why the operator must measure the camera delay; null when the measurement is good.
         internal string CameraDelayProblem =>
-            !PoseDelayMs.HasValue ? CameraDelayEstimateMs == 0 ? "The camera delay is not measured." :
+            !PoseDelayMs.HasValue && CameraDelayEstimateMs == 0 ? "The camera delay is not measured." :
+            PoseDelayByAutopilotClock != true ?
                 "An older NOMAD version measured the camera delay in another way. Measure it again." :
             !DelayBufferMs.HasValue ? "The video source changed after the camera delay check. Measure it again." :
             DelayBufferMs != BufferMs ? "The jitter buffer changed after the camera delay check. Measure it again." :
@@ -118,18 +122,19 @@ namespace NOMAD.MissionPlanner
         internal void SetCameraDelay(CameraDelay delay)
         {
             PoseDelayMs = delay.PoseMs; CommandToPictureMs = delay.CommandToPictureMs;
-            PoseDelayLessExact = delay.LessExact; DelayBufferMs = BufferMs;
+            PoseDelayLessExact = delay.LessExact; DelayBufferMs = BufferMs; PoseDelayByAutopilotClock = true;
         }
 
         internal bool SameCameraDelay(VideoInputProfile other) => CameraDelayEstimateMs == other.CameraDelayEstimateMs &&
             PoseDelayMs == other.PoseDelayMs && PoseDelayLessExact == other.PoseDelayLessExact &&
-            CommandToPictureMs == other.CommandToPictureMs && DelayBufferMs == other.DelayBufferMs;
+            CommandToPictureMs == other.CommandToPictureMs && DelayBufferMs == other.DelayBufferMs &&
+            PoseDelayByAutopilotClock == other.PoseDelayByAutopilotClock;
 
         internal void CopyCameraDelay(VideoInputProfile other)
         {
             CameraDelayEstimateMs = other.CameraDelayEstimateMs; PoseDelayMs = other.PoseDelayMs;
             PoseDelayLessExact = other.PoseDelayLessExact; CommandToPictureMs = other.CommandToPictureMs;
-            DelayBufferMs = other.DelayBufferMs;
+            DelayBufferMs = other.DelayBufferMs; PoseDelayByAutopilotClock = other.PoseDelayByAutopilotClock;
         }
 
         // The settings editor makes a new profile. The delay of another video source stays in use, but it is marked.
@@ -172,7 +177,8 @@ namespace NOMAD.MissionPlanner
             if (PoseDelayMs < MinimumPoseDelayMs || PoseDelayMs > MaximumPoseDelayMs ||
                 CommandToPictureMs < 0 || CommandToPictureMs > MaximumCommandDelayMs ||
                 DelayBufferMs < 0 || DelayBufferMs > 5000 || PoseDelayMs.HasValue != CommandToPictureMs.HasValue ||
-                PoseDelayMs.HasValue != PoseDelayLessExact.HasValue || (DelayBufferMs.HasValue && !PoseDelayMs.HasValue))
+                PoseDelayMs.HasValue != PoseDelayLessExact.HasValue || (DelayBufferMs.HasValue && !PoseDelayMs.HasValue) ||
+                (PoseDelayByAutopilotClock.HasValue && !PoseDelayMs.HasValue))
             { throw new JsonSerializationException("Review the measured camera delay (-300..2000 ms)."); }
             if (DetectorModelProfilePath == null || DetectorModelProfilePath.Length > 1024 ||
                 DetectorModelProfilePath.Any(char.IsControl) || HorizontalFovDeg < 5 || HorizontalFovDeg > 170 ||

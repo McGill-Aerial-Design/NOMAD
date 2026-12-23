@@ -61,7 +61,21 @@ internal static partial class VideoLifetimeTests
                     " ms down, a report " + least + " ms old reads " + (age * 1000).ToString("0") + " ms");
             }
 
-            peer.ClockUpMs = peer.ClockDownMs = 0;
+            // A good answer, and then the way up becomes slower. The next answers show it.
+            peer.ClockUpMs = peer.ClockDownMs = 0; ForgetClock();
+            peer.ReadClock();
+            peer.ClockUpMs = 400;
+            peer.Until(() =>
+            {
+                AutopilotClock.Ask(target);
+                return AutopilotClock.TryAge(target, peer.BootMs, out double age) && age > .35;
+            }, "the slower way to the aircraft in the age");
+            peer.ClockUpMs = 0;
+            peer.Until(() =>
+            {
+                AutopilotClock.Ask(target);
+                return AutopilotClock.TryAge(target, peer.BootMs, out double age) && age < .2;
+            }, "the end of the slower way in the age");
             peer.OtherStation = false;
             // A late task with the aircraft of before must not take the clock of the selected one.
             var stale = new OutputController.NativeTarget { Connection = target.Connection, Stream = target.Stream,
