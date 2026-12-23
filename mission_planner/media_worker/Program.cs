@@ -119,9 +119,15 @@ namespace NOMAD.MissionPlanner
             return thread;
         }
 
-        // For a connection that this worker does not serve. The secret is not in the text.
-        private static void Refuse(string reason) =>
-            StartLog(() => WriteLog("Connection refused: " + reason + Environment.NewLine));
+        private static readonly FailureLimit Refusals = new FailureLimit();
+
+        // For a connection that this worker does not serve. The secret is not in the text. A program that tries again and
+        // again gets one line for each reason in 30 s.
+        private static void Refuse(string reason)
+        {
+            if (!Refusals.Allow("Connection", new IOException(reason), FailureLimit.WindowSeconds, out int count)) { return; }
+            StartLog(() => WriteLog("Connection refused" + FailureLimit.Times(count) + ": " + reason + Environment.NewLine));
+        }
 
         private static void WriteLog(string text)
         {

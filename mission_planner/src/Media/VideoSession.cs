@@ -293,7 +293,15 @@ namespace NOMAD.MissionPlanner
                 }
                 // Now, because the end of the lanes and of the camera can take seconds. The view would say "Video stale".
                 catch (Exception error) when (!token.IsCancellationRequested && !IsWorkerFailure(error))
-                { EndTarget(error.Message); throw; }
+                {
+                    lock (_gate)
+                    {
+                        // The last pictures are still fresh, and Auto follow must not take a new target from them.
+                        if (_state == VideoState.Streaming) { ++_generation; }
+                        EndTarget(error.Message);
+                    }
+                    throw;
+                }
                 finally
                 {
                     source.Cancel(); detector.Stop(); tracker.Stop(); depth.Stop(); display.Stop();

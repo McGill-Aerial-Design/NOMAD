@@ -101,6 +101,7 @@ internal static partial class VideoLifetimeTests
             Run("camera EOF, unplug and failed startup reach every viewer and permit explicit restart", SharedCameraEndAndFailure);
             Run("camera close joins before reopen, source generations fence late pixels and networks stay separate",
                 SharedCameraClosingAndSourceChange);
+            Run("shared camera error reaches fly follow before the camera is closed", SharedCameraErrorBeforeClose);
             Run("playback controls attached", PlaybackControlsAttached);
             Run("video options open in an overlay sheet", VideoOptionsSheet);
             Run("WPF video actions preserve native playback, host DPI and fullscreen keyboard input", WpfVideoActions);

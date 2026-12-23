@@ -65,7 +65,8 @@ namespace NOMAD.MissionPlanner
             "unpack the vision files.";
         internal const string LensAspectMismatch = "The video frame aspect ratio is not the lens calibration " +
             "aspect ratio. Select the lens for this video mode, or Pinhole.";
-        internal const string WorkerDidNotEnd = "The stopped media worker did not end. Restart Mission Planner.";
+        internal const string WorkerDidNotEnd = "The stopped media worker did not end. Start the video again. " +
+            "If this continues, restart Mission Planner after landing.";
         internal const string OperationUnavailable = "Media operation unavailable; review the model or source.";
         // Only the three methods below write texts with this start. They name a NOMAD file, never an operator path.
         private const string VisionFile = "NOMAD vision file ";

@@ -21,6 +21,8 @@ namespace NOMAD.MissionPlanner
     // Only background media owners call Open. UI retirement never waits for a channel or native call.
     internal static class MediaWorkerHost
     {
+        // A camera or GPU driver can hold a process after its kill.
+        private const int EndSeconds = 12;
         private static readonly SemaphoreSlim Launch = new SemaphoreSlim(1, 1);
         private static readonly object Lifecycle = new object();
         private static bool _startRequested;
@@ -30,7 +32,8 @@ namespace NOMAD.MissionPlanner
         private static int _failures, _shutdown;
         private static long _nextEpoch;
         internal static bool FixtureMode;
-        internal static bool FixtureHoldResourceHello, FixtureFailAttach, FixtureStallExit, FixtureFailCleanup;
+        internal static bool FixtureHoldResourceHello, FixtureFailAttach, FixtureStallExit;
+        internal static bool FixtureFailCleanup, FixtureNoKill;
         internal static string FixtureDirectory;
         internal static long WorkerEpoch => _current?.Epoch ?? 0;
         internal static Task ShutdownCompletion => Volatile.Read(ref _shutdownCompletion);
@@ -84,8 +87,14 @@ namespace NOMAD.MissionPlanner
                     {
                         if (current != null)
                         {
-                            // Not a MediaWorkerException: the video would try again without an end and without a text.
-                            if (!current.WaitForExit(2000)) { throw new IOException(MediaWire.WorkerDidNotEnd); }
+                            var ending = Stopwatch.StartNew();
+                            while (!current.WaitForExit(250))
+                            {
+                                token.ThrowIfCancellationRequested();
+                                // Not a MediaWorkerException: the video would try again without an end and without a text.
+                                if (ending.Elapsed.TotalSeconds > EndSeconds)
+                                { throw new IOException(MediaWire.WorkerDidNotEnd); }
+                            }
                             current.Dispose();
                         }
                         _current = current = StartWorker();
@@ -199,7 +208,7 @@ namespace NOMAD.MissionPlanner
                         var current = _current;
                         if (current == null) { return; }
                         current.Stop();
-                        bool exited = current.WaitForExit(2000);
+                        bool exited = !(FixtureMode && FixtureStallExit) && current.WaitForExit(2000);
                         // Dispose does not wait: it closes the process handle when the child exits, also after a
                         // timeout. Until then _current keeps Open from starting a second worker beside this one.
                         current.Dispose();
@@ -250,8 +259,7 @@ namespace NOMAD.MissionPlanner
                 _exited = Task.Factory.StartNew(MonitorExit, CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
             }
-            internal bool WaitForExit(int milliseconds) =>
-                !(FixtureMode && FixtureStallExit) && _exited.Wait(milliseconds);
+            internal bool WaitForExit(int milliseconds) => _exited.Wait(milliseconds);
 
             internal int ExitWaitMs = 200;
 
@@ -272,7 +280,12 @@ namespace NOMAD.MissionPlanner
                 }
                 catch (InvalidOperationException) { return "its process is gone"; }
             }
-            private void CloseJob() { if (Interlocked.Exchange(ref _jobClosed, 1) == 0) { _job.Dispose(); } }
+            private void CloseJob()
+            {
+                // Fixture: the process stays, as with a driver that holds it. A later Stop ends it.
+                if (FixtureMode && FixtureNoKill) { return; }
+                if (Interlocked.Exchange(ref _jobClosed, 1) == 0) { _job.Dispose(); }
+            }
 
             private void MonitorExit()
             {

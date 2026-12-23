@@ -297,6 +297,40 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // The camera needs time to close after its error. Fly follow must get the cause before that, and the fresh pictures of
+    // the dead stream must not give Auto follow a new target.
+    private static void SharedCameraErrorBeforeClose()
+    {
+        const string key = @"\\?\usb#shared-error-before-close#video", cause = "Injected camera read failure";
+        var native = new ExclusiveCameraPipeline(); native.ReleaseDispose.Reset();
+        using (var session = new VideoSession(() => native, createTracker: (token, mode) => new FakeVisualTracker()))
+        {
+            long Select(long generation)
+            {
+                using (var frame = new VideoFrame(SolidVideoImage(Color.Red), Array.Empty<VideoDetection>(), 1, generation,
+                    Stopwatch.GetTimestamp(), DateTime.UtcNow, ""))
+                { return session.RequestRegion(frame, new RectangleF(10, 10, 20, 20)); }
+            }
+            session.Start("owned camera source", key);
+            try
+            {
+                AwaitCapture(() => session.State == VideoState.Streaming && session.TrackerReady, "camera with a tracker");
+                long generation = session.Generation;
+                Check(Select(generation) != 0, "The session refused the target of the fixture");
+                native.Items.Add(Tuple.Create((Bitmap)null, 0L, default(DateTime), (Exception)new InvalidOperationException(cause)));
+                Wait(native.DisposeEntered, "native camera close entered");
+                AwaitCapture(() => session.TargetFault != null, "the cause before the camera is closed");
+                Check(session.TargetFault == "Tracking stopped: the video failed: " + cause && native.Disposals == 0,
+                    "Fly follow gets: " + session.TargetFault);
+                Check(Select(generation) == 0, "A dead stream accepted a new target");
+            }
+            finally { native.ReleaseDispose.Set(); }
+            Wait(session.Completion, "camera close completion");
+            Check(session.State == VideoState.Stopped && session.Error == cause,
+                "The camera error left the stream " + session.State + " with: " + session.Error);
+        }
+    }
+
     private static void SharedCameraClosingAndSourceChange()
     {
         const string key = @"\\?\usb#shared-close-before-reopen#video";

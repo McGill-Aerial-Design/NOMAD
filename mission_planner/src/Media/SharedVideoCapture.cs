@@ -47,43 +47,54 @@ namespace NOMAD.MissionPlanner
                     token.ThrowIfCancellationRequested();
                     using (var native = Factory())
                     {
-                        native.Start(Pipeline, token);
-                        token.ThrowIfCancellationRequested();
-                        started = true; Ready.TrySetResult(true);
-                        while (!token.IsCancellationRequested)
+                        try
                         {
-                            var image = native.ReadFrame(token, out long ticks, out DateTime utc);
-                            try
+                            native.Start(Pipeline, token);
+                            token.ThrowIfCancellationRequested();
+                            started = true; Ready.TrySetResult(true);
+                            while (!token.IsCancellationRequested)
                             {
-                                if (image == null) { break; }
-                                token.ThrowIfCancellationRequested();
-                                Viewer[] viewers;
-                                lock (Gate) { viewers = Viewers.ToArray(); }
-                                foreach (var viewer in viewers) { viewer.Publish(image, ticks, utc); }
+                                var image = native.ReadFrame(token, out long ticks, out DateTime utc);
+                                try
+                                {
+                                    if (image == null) { break; }
+                                    token.ThrowIfCancellationRequested();
+                                    Viewer[] viewers;
+                                    lock (Gate) { viewers = Viewers.ToArray(); }
+                                    foreach (var viewer in viewers) { viewer.Publish(image, ticks, utc); }
+                                }
+                                finally { MediaPixels.Dispose(image); }
                             }
-                            finally { MediaPixels.Dispose(image); }
                         }
+                        // Now, because the camera can take seconds to close, and fly follow needs the cause at once.
+                        catch (Exception error) when (!token.IsCancellationRequested)
+                        { failure = error; EndViewers(error); throw; }
                     }
                 }
                 // All viewers left: the usual end, not a failure.
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { failure = null; }
                 // This thread has no caller. Each viewer gets the error below and shows it.
-                catch (Exception error) { failure = error; }
+                catch (Exception error) { failure = failure ?? error; }
                 finally
                 {
                     Failure = failure;
                     if (!started) { StartError = failure; }
-                    Viewer[] viewers;
+                    EndViewers(failure);
                     lock (Gate)
                     {
-                        Closing = true;
-                        viewers = Viewers.ToArray();
                         if (Captures.TryGetValue(Key, out var current) && ReferenceEquals(current, this))
                         { Captures.Remove(Key); }
                     }
-                    foreach (var viewer in viewers) { viewer.End(failure); }
                     Ready.TrySetResult(false);
                 }
+            }
+
+            // A new viewer then waits for the end of this capture, so the camera is never open two times.
+            private void EndViewers(Exception failure)
+            {
+                Viewer[] viewers;
+                lock (Gate) { Closing = true; viewers = Viewers.ToArray(); }
+                foreach (var viewer in viewers) { viewer.End(failure); }
             }
         }
 
@@ -151,6 +162,8 @@ namespace NOMAD.MissionPlanner
             {
                 lock (_gate)
                 {
+                    // The first end has the cause.
+                    if (_ended) { return; }
                     _ended = true; _error = error;
                     MediaPixels.Dispose(_pending); _pending = null;
                     Monitor.PulseAll(_gate);
