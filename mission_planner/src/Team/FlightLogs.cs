@@ -22,7 +22,8 @@ namespace NOMAD.MissionPlanner
         private CancellationTokenSource _sendingStop;
         private DateTimeOffset _nextSend = DateTimeOffset.MinValue;
         private bool _started, _closed, _linkOpen = true, _armed;
-        private DateTimeOffset _lastSend;
+        // The last send that was not canceled. A failure from this time or later is still a problem.
+        private DateTimeOffset _lastSend = DateTimeOffset.MaxValue;
         // Problems that the operator knows. Without internet, each try fails with the same cause.
         private HashSet<string> _told = new HashSet<string>();
 
@@ -162,7 +163,6 @@ namespace NOMAD.MissionPlanner
                         lock (_gate) { _nextSend = open.Closed + RetryPeriod; }
                         return;
                     }
-                    _lastSend = now;
                     var repository = _repository(clicked);
                     // The oldest flight first. The flight that failed last goes last, so that it
                     // does not block the others.
@@ -188,16 +188,21 @@ namespace NOMAD.MissionPlanner
                         catch (Exception error) when (files &&
                             (error is IOException || error is UnauthorizedAccessException))
                         // The first problem is usual: Mission Planner still moves its log. The next try tells it.
-                        { Report(next, error, alert: next.Message != ""); continue; }
+                        { Report(next, error, now, alert: next.Message != ""); continue; }
                         SaveSent(next);
                     }
+                    _lastSend = now;
                 }
             }
             // Send after this flight.
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             { lock (_gate) { _nextSend = DateTimeOffset.MinValue; } }
             // This thread owns the state of the flight, so each error must give a reason. The flight stays here.
-            catch (Exception error) { Report(item, error, alert: true); }
+            catch (Exception error)
+            {
+                if (item != null) { _lastSend = now; }
+                Report(item, error, now, alert: true);
+            }
             finally { ShowProblems(); Changed?.Invoke(); }
         }
 
@@ -208,12 +213,12 @@ namespace NOMAD.MissionPlanner
             Changed?.Invoke();
         }
 
-        private void Report(FlightItem item, Exception problem, bool alert)
+        private void Report(FlightItem item, Exception problem, DateTimeOffset now, bool alert)
         {
             Log.Error("Flights were not sent", problem);
             string cause = ErrorText.WithoutFolders(problem.Message);
             if (item == null) { SendProblem = cause; return; }
-            item.State = FlightState.Waiting; item.Message = cause; item.LastFailure = _lastSend; item.Alert = alert;
+            item.State = FlightState.Waiting; item.Message = cause; item.LastFailure = now; item.Alert = alert;
             FlightLog.SaveOrKeep(item);
         }
 
@@ -228,7 +233,7 @@ namespace NOMAD.MissionPlanner
                 .Select(flight => (Path.GetFileName(flight.Folder) + ": " + flight.Message, true)));
             var waiting = flights.Where(flight => flight.State == FlightState.Waiting && flight.Message != "" &&
                 !flight.Unsaved).ToList();
-            rows.AddRange(waiting.Where(flight => flight.LastFailure == _lastSend)
+            rows.AddRange(waiting.Where(flight => flight.LastFailure >= _lastSend)
                 .Select(flight => (flight.Message, flight.Alert)));
             var alerts = rows.Where(row => row.Alert).Select(row => ErrorText.Key(row.Text)).ToList();
             bool toast = alerts.Any(key => !_told.Contains(key));
@@ -242,14 +247,19 @@ namespace NOMAD.MissionPlanner
 
         internal async Task AddAircraftLogAsync(FlightItem flight, string path)
         {
-            using (await FlightLog.OwnAsync(_closing.Token).ConfigureAwait(false))
+            try
             {
-                // A send can end between the click and this line, so read the newest state.
-                var item = FlightLog.LoadOrDamaged(flight.Folder);
-                if (item.State == FlightState.Recording)
-                { throw new InvalidOperationException("Wait until the flight ends."); }
-                FlightLog.AddAircraftLog(item, path);
+                using (await FlightLog.OwnAsync(_closing.Token).ConfigureAwait(false))
+                {
+                    // A send can end between the click and this line, so read the newest state.
+                    var item = FlightLog.LoadOrDamaged(flight.Folder);
+                    if (item.State == FlightState.Recording)
+                    { throw new InvalidOperationException("Wait until the flight ends."); }
+                    FlightLog.AddAircraftLog(item, path);
+                }
             }
+            catch (OperationCanceledException) when (_closing.IsCancellationRequested)
+            { Log.Info("NOMAD closed the flight logs before it added an aircraft log."); return; }
             lock (_gate) { _nextSend = DateTimeOffset.MinValue; }
             Changed?.Invoke();
         }

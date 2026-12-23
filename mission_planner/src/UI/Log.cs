@@ -120,8 +120,10 @@ namespace NOMAD.MissionPlanner
                     line = _waiting.Dequeue(); _writing = true;
                     dropped = _dropped; _dropped = 0;
                 }
-                string message = ErrorText.WithoutUser(
-                    line.Error == null ? line.Message : line.Message + ": " + TextOf(line.Error));
+                string message;
+                try { message = ErrorText.WithoutUser(line.Error == null ? line.Message : line.Message + ": " + TextOf(line.Error)); }
+                // An exception on this thread ends Mission Planner in flight. The text can have the name of the user.
+                catch (Exception failure) { message = $"(text of this line failed: {failure.GetType()})"; }
                 WriteConsole(message);
                 string text = $"{line.Time:yyyy-MM-dd HH:mm:ss.fff} {message}{Environment.NewLine}";
                 // The dropped lines were between this line and the line before it.
@@ -149,7 +151,7 @@ namespace NOMAD.MissionPlanner
                     told = true;
                     // An error here only adds a line to the queue.
                     Guard.Try("Log notification", () => service.ShowFailure("Log", "NOMAD cannot write its log",
-                        ErrorText.WithoutFolders($"{_logPath}: {error.Message}")), Guard.LogOnly);
+                        Path.GetFileName(_logPath) + ": " + ErrorText.WithoutFolders(error.Message)), Guard.LogOnly);
                 }
                 _tryNow.WaitOne(1000);
             }

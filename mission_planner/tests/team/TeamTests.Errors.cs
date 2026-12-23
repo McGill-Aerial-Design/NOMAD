@@ -24,7 +24,7 @@ internal static partial class TeamTests
     {
         var failures = new List<string>();
         foreach (var test in new Action[] { PrivateText, DamagedSettings, OneSendAtATime, DeniedSend, DeniedFolder, DeniedRecordEnd,
-            HeldRecordEnd, DeniedLock, HeldRecord, SentButNotSaved, SameCauseAgain, ProblemEnds, FirstProblemIsQuiet, RowsFollowTheCauses, RowsFollowTheRecords,
+            HeldRecordEnd, DeniedLock, HeldRecord, SentButNotSaved, NewerStateOfOtherWindow, CanceledSend, AircraftLogAtClose, SameCauseAgain, ProblemEnds, FirstProblemIsQuiet, RowsFollowTheCauses, RowsFollowTheRecords,
             FailureAfterClose, TimedOutSave, ClosedDuringSave })
         {
             var previous = NotificationService.Shared;
@@ -65,27 +65,35 @@ internal static partial class TeamTests
 
     private static void PrivateText()
     {
-        foreach (var (text, expected) in new[]
+        string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), slashes = user.Replace('\\', '/');
+        string linux = "/mnt/" + char.ToLowerInvariant(user[0]) + slashes.Substring(2), parent = Path.GetDirectoryName(user);
+        foreach (var (text, log, note) in new[]
         {
-            (@"Access to the path 'C:\Users\Pat O'Neil\My files\send.lock' is denied.", "Access to the path 'send.lock' is denied."),
-            ("fatal: Unable to create 'D:/Users/pat/.git/index.lock': File exists.", "fatal: Unable to create 'index.lock': File exists."),
-            (@"The file \\server\users\pat\item.json is in use.", "The file item.json is in use."),
-            (@"Move 'C:\Users\pat\item.json' and/or its folder.", "Move 'item.json' and/or its folder."),
-            (@"Move C:\Users\pat\item.json and/or its folder.", "Move item.json and/or its folder."),
-            ("wslpath: /mnt/c/Users/pat/run: Invalid argument", "wslpath: run: Invalid argument"),
-            ("fatal: cannot open '/home/pat/run/item.json'.", "fatal: cannot open 'item.json'."),
-            ("mkdir: /home/pat: denied", "mkdir: %USER%: denied"),
-            (@"Copy \\wsl$\Ubuntu\home\pat: denied", "Copy %USER%: denied"),
-            ("Use https://github.com/team/repository and 1/2.", "Use https://github.com/team/repository and 1/2."),
-        }) { Check(ErrorText.WithoutFolders(text) == expected, "The text is wrong: " + ErrorText.WithoutFolders(text)); }
-        string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        Check(ErrorText.WithoutFolders("Move '" + user + "/.git/item.json' and/or its folder.") == "Move 'item.json' and/or its folder.",
-            "The folder of the user stays: " + ErrorText.WithoutFolders("Move '" + user + "/.git/item.json' and/or its folder."));
-        string linux = "/mnt/" + char.ToLowerInvariant(user[0]) + user.Substring(2).Replace('\\', '/');
-        Log.Error("Private fixture", new IOException(user.ToUpperInvariant() + @"\one.json " + user.Replace('\\', '/') +
-            "/two.json " + linux + "/three.json " + Path.GetDirectoryName(user) + @"\PATONE~1\four.json /home/pat/five.json"));
-        string line = ReadLog().Split('\n').Single(item => item.Contains("Private fixture"));
-        Check(line.Contains(@"%USERPROFILE%\one.json %USERPROFILE%/two.json %USERPROFILE%/three.json %USERPROFILE%\four.json /home/%USER%/five.json"), "The log has the name of the user: " + line);
+            ("Access to the path '" + user + @"\My files\send.lock' is denied.",
+                @"Access to the path '%USERPROFILE%\My files\send.lock' is denied.", "Access to the path 'send.lock' is denied."),
+            ("Move '" + slashes + "/.git/item.json' and/or its folder.", "Move '%USERPROFILE%/.git/item.json' and/or its folder.",
+                "Move 'item.json' and/or its folder."),
+            ("fatal: Unable to create 'D:/a b/.git/index.lock': File exists.", null, "fatal: Unable to create 'index.lock': File exists."),
+            (@"It's not possible to copy 'C:\a b\one.txt' to ""\\server\c\two.txt"".", null,
+                @"It's not possible to copy 'one.txt' to ""two.txt""."),
+            ("Copy " + user.ToUpperInvariant() + @"\one.json to " + slashes + "/two.json", @"Copy %USERPROFILE%\one.json to %USERPROFILE%/two.json", null),
+            ("wslpath: " + linux + "/run: Invalid argument", "wslpath: %USERPROFILE%/run: Invalid argument", null),
+            (@"Copy \\WSL$\Ubuntu" + linux.Replace('/', '\\') + @"\run: denied", @"Copy %USERPROFILE%\run: denied", null),
+            ("Read " + parent + @"\PATONE~1\four.json", @"Read %USERPROFILE%\four.json", null),
+            ("Read " + user + "x", null, null),
+            ("fatal: cannot open '/home/pat/run/item.json'.", "fatal: cannot open '~/run/item.json'.", "fatal: cannot open 'item.json'."),
+            ("mkdir: /home/pat: denied", "mkdir: ~: denied", null),
+            (@"Copy \\WSL$\Ubuntu\home\pat to \\wsl.localhost\Ubuntu\home\pat\run", @"Copy ~ to ~\run", null),
+            ("Use https://github.com/home/repository and 1/2.", null, null), (null, "", null),
+        })
+        {
+            string expected = log ?? text;
+            Check(ErrorText.WithoutUser(text) == expected, "The log text is wrong: " + ErrorText.WithoutUser(text));
+            Check(ErrorText.WithoutFolders(text) == (note ?? expected), "The text is wrong: " + ErrorText.WithoutFolders(text));
+        }
+        // An exception on the thread of the log ends the program.
+        Log.Info(null); Log.Error("Private fixture", new IOException(user + @"\one.json"));
+        Check(ReadLog().Contains(@"Private fixture: System.IO.IOException: %USERPROFILE%\one.json"), "The log has the name of the user");
         string git = TeamRepository.Explain(new GitResult { ExitCode = 128, Error = "fatal: unable to access 'https://github.com/team/secret/': error: 500" });
         Check(git == "Git stopped: fatal: unable to access '(address)': error: 500", "A Git error has the address of the repository: " + git);
     }
@@ -269,6 +277,7 @@ internal static partial class TeamTests
             {
                 Closed(logs, 161); Closed(logs, 167);
                 Check(states() == "Waiting Waiting Recording", "NOMAD sent or closed a flight while a window with other rights can record: " + states());
+                Check(Toasts(name) == 0 && !HasRow(name), "A window that records gave a notification");
                 File.SetAttributes(file, FileAttributes.Normal);
                 foreach (string path in new[] { file, record }) { File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-3)); }
                 File.SetAttributes(file, FileAttributes.ReadOnly);
@@ -313,6 +322,67 @@ internal static partial class TeamTests
             finally { File.SetAttributes(file, FileAttributes.Normal); }
             offline = true; Closed(logs, 2800);
             Check(FlightLog.List().All(item => item.State == FlightState.Sent) && !HasRow(title), "The state was not saved later, or its row stays");
+        }
+    }
+
+    // This window could not save "Sent". Then a second window adds an aircraft log, so the flight must go to the team again.
+    private static void NewerStateOfOtherWindow()
+    {
+        string remote = NewRemote(), bin = Path.Combine(_work, "00000014.BIN");
+        File.WriteAllBytes(bin, new byte[100]);
+        using (var logs = new FlightLogs("test", canSignIn => Computer(remote, "newer", onlyNewFiles: true)))
+        using (var other = new FlightLogs("test", canSignIn => null))
+        {
+            var flight = TwoFlights(logs, LogFile("newer.tlog"))[1];
+            string file = Path.Combine(flight.Folder, FlightLog.ItemFile);
+            File.SetAttributes(file, FileAttributes.ReadOnly);
+            try { Closed(logs, 161); Closed(logs, 167); }
+            finally { File.SetAttributes(file, FileAttributes.Normal); }
+            // Each window is its own program with its own table. Here is one program, so the entry of the first window comes back.
+            var table = (System.Collections.IDictionary)typeof(FlightLog).GetField("Unsaved",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
+            object entry = table[flight.Folder];
+            Check(entry != null, "The first window saved the state");
+            other.AddAircraftLogAsync(flight, bin).GetAwaiter().GetResult();
+            table[flight.Folder] = entry;
+            Closed(logs, 768);
+            Check(Files(remote).Contains("aircraft-log-00000014.BIN") && FlightLog.Load(flight.Folder).State == FlightState.Sent,
+                "The aircraft log of the second window did not go to the team");
+        }
+    }
+
+    // The operator connects before a send tries the flight that failed last time. The problem is still there.
+    private static void CanceledSend()
+    {
+        string remote = NewRemote(); bool connect = false; FlightLogs logs = null;
+        using (logs = new FlightLogs("test", canSignIn =>
+        {
+            if (!connect) { return Refusing("Cause X"); }
+            logs.Update(Sample(768, false), Aircraft());
+            return Computer(remote, "canceled", onlyNewFiles: true);
+        }))
+        {
+            TwoFlights(logs, LogFile("canceled.tlog"));
+            Closed(logs, 161); Closed(logs, 167);
+            Check(HasRow("Cause X"), "The first send has no problem");
+            connect = true; Closed(logs, 768);
+            Check(FlightLog.List().All(item => item.State == FlightState.Waiting), "The connection did not stop the send");
+            Check(HasRow("Cause X"), "The row went away, but the flight still waits with its problem");
+        }
+    }
+
+    // NOMAD closes while an aircraft log waits for the send of a different window.
+    private static void AircraftLogAtClose()
+    {
+        var recorder = new FlightRecorder(); Fly(recorder, 0, 40); recorder.Finish("Test");
+        using (Wait(FlightLog.OwnAsync(CancellationToken.None)))
+        {
+            var logs = new FlightLogs("test", canSignIn => null);
+            var add = logs.AddAircraftLogAsync(FlightLog.List().Single(), Path.Combine(_work, "none.BIN"));
+            Check(!add.IsCompleted, "The aircraft log did not wait");
+            logs.Dispose();
+            Check(((IAsyncResult)add).AsyncWaitHandle.WaitOne(10000) && add.Status == TaskStatus.RanToCompletion,
+                "The end of NOMAD is an error of the aircraft log: " + add.Status);
         }
     }
 
