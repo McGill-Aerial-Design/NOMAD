@@ -70,7 +70,7 @@ namespace NOMAD.MissionPlanner
             bool keep;
             lock (_gate) { keep = Owns(target); }
             if (!keep) { LinkPackets.Received -= reader; return; }
-            Task.Run(() => ReadAircraftAsync(target, mav));
+            Task.Run(() => ReadAircraftAsync(target));
         }
 
         private void Observe(OutputController.NativeTarget target, MAVState mav, MAVLink.MAVLinkMessage packet)

@@ -291,6 +291,46 @@ internal static partial class NativeFenceParametersTests
                 }
             }
         }
+        // The last answer is in NOMAD some time before Mission Planner lists it.
+        using (var peer = new Peer())
+        {
+            peer.AddTermination(false);
+            using (var shared = (IDisposable)Create("TerminationController", peer.Config))
+            {
+                peer.Heartbeat(false); peer.Pump(30);
+                peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
+                peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
+                peer.Finish((Task)Call(shared, "WaitForDiscoveryAsync"));
+                var param = peer.Connection.MAV.param;
+                var kept = param.Where(item => item.Name != "WP_SPD_DN").ToList();
+                param.Clear(); param.AddRange(kept);
+                peer.LoseOnce = "WP_SPD_DN";
+                peer.Connection.OnPacketReceived += (sender, packet) =>
+                {
+                    if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_VALUE && Encoding.ASCII.GetString(packet
+                        .ToStructure<MAVLink.mavlink_param_value_t>().param_id).TrimEnd('\0') == "WP_SPD_DN") { Thread.Sleep(500); }
+                };
+                peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
+                string status = (string)peer.Controller.GetType().GetProperty("TerminationStatus", Hidden).GetValue(peer.Controller);
+                Check(status.Contains("2–3 m/s"), "A setting that Mission Planner did not list yet counted as not read: " + status);
+            }
+        }
+        // The firmware takes each AFS_ENABLE that is not 0 as enabled. So the rules for an enabled termination apply.
+        using (var peer = new Peer())
+        {
+            peer.AddTermination(false);
+            peer.Values["AFS_ENABLE"] = 2; peer.Values["AFS_TERM_ACTION"] = 44; peer.Values["AFS_RC"] = 0;
+            using (var shared = (IDisposable)Create("TerminationController", peer.Config))
+            {
+                peer.Heartbeat(false); peer.Pump(30);
+                peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
+                peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
+                peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
+                peer.Heartbeat(false); peer.Pump(30);
+                string applied = peer.Apply(new Dictionary<string, float> { ["AFS_TERM_RATE"] = 2.5f });
+                Check(peer.Writes == 0 && applied.Contains("invalid"), "AFS_ENABLE 2 counted as disabled: " + applied);
+            }
+        }
         // The firmware uses the descent limit without its sign.
         using (var peer = new Peer())
         {
@@ -486,6 +526,8 @@ internal static partial class NativeFenceParametersTests
         internal IDisposable Controller;
         internal int Writes, Packets, ModeRequests, OtherCommands;
         internal volatile bool LoseAnswers;
+        // The aircraft does not answer the next request for this setting.
+        internal volatile string LoseOnce;
         internal Action<string> OnWrite;
         internal bool IgnoreValue, RetireAfterWrite, LowerLimitAfterWrite;
         internal bool Announce = true, Selectable = true;
@@ -574,7 +616,8 @@ internal static partial class NativeFenceParametersTests
                         string name = Encoding.ASCII.GetString(request.param_id).TrimEnd('\0');
                         ReadNames.Add(name);
                         // An aircraft does not answer a request for a setting that it does not have.
-                        if (!LoseAnswers && Values.TryGetValue(name, out float value)) { Parameter(name, value); }
+                        if (LoseOnce == name) { LoseOnce = null; }
+                        else if (!LoseAnswers && Values.TryGetValue(name, out float value)) { Parameter(name, value); }
                         Heartbeat(_armedState);
                     }
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_SET)

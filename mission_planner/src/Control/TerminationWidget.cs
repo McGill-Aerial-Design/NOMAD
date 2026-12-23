@@ -189,9 +189,9 @@ namespace NOMAD.MissionPlanner
                 : System.Windows.Visibility.Collapsed;
             _check.IsEnabled = !_busy && !_checkRuns && _controller?.Heard == true && !_shutdown.IsCancellationRequested;
             string detail = _error ?? _controller?.Status ?? "Termination unavailable.";
-            string vertical = _controller?.VerticalProblem;
+            string vertical = _controller?.VerticalProblem, unread = _controller?.Unread;
             // The aircraft can terminate, but the operator must know this.
-            string warning = vertical != null ? "Refused in vertical flight · " + vertical : _controller?.Unread;
+            string warning = vertical != null ? "Refused in vertical flight · " + vertical + (unread == null ? "" : " · " + unread) : unread;
             bool checking = _checkRuns || (unknown && _controller.Checking), attention = warning != null;
             string summary;
             if (_waitingForRelease) { summary = "Release both Shift keys to review."; }

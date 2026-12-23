@@ -609,6 +609,8 @@ internal static partial class PluginUiTests
                 "Observed · reboot required", "Supported · disarmed", "Unavailable · check support", "Not ready · NOMAD tries again",
                 "AFS_RC_FAIL_TIME and 5 more not read · press/release both Shifts to review",
                 "Refused in vertical flight · Q_WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2. Both Shifts to review",
+                "Refused in vertical flight · Q_WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2 · AFS_RC_FAIL_TIME and 5 more not read. " +
+                    "Both Shifts to review",
                 "Unavailable · the aircraft gives more than one TERMINATE mode, or an invalid one" })
             foreach (int scale in new[] { 100, 125, 150, 200 })
             {

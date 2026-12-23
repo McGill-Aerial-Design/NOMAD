@@ -29,8 +29,9 @@ namespace NOMAD.MissionPlanner
                 if (!await termination.CheckConfigurationAsync().ConfigureAwait(false))
                 { TerminationStatus = "Unavailable: native TERMINATE capability could not be verified."; return; }
                 _descentLimit = termination.DescentLimit;
-                // The check asked for each setting, and Mission Planner lists each answer.
-                if (!mav.param.ContainsKey(_descentLimit))
+                // The check asked for each setting. It can have an answer that Mission Planner does not list yet.
+                bool Has(string name) => termination.HasSetting(name) || mav.param.ContainsKey(name);
+                if (!Has(_descentLimit))
                 { TerminationStatus = "Unavailable: " + _descentLimit + " not read. Read the settings again."; return; }
                 // The firmware uses the limit without its sign.
                 float limit = Math.Abs(await ReadParameterAsync(_descentLimit).ConfigureAwait(false));
@@ -42,7 +43,7 @@ namespace NOMAD.MissionPlanner
                 foreach (string name in new[] { "AFS_TERM_ACTION", "AFS_TERM_RATE", "AFS_RC_FAIL_TIME",
                     "AFS_RC", "AFS_GEOFENCE", "AFS_ENABLE" })
                 {
-                    if (!mav.param.ContainsKey(name)) { unread.Add(name); continue; }
+                    if (!Has(name)) { unread.Add(name); continue; }
                     try
                     {
                         var parameter = await ReadParameterAsync(name, firmware).ConfigureAwait(false);
@@ -100,7 +101,8 @@ namespace NOMAD.MissionPlanner
                 Parameters.Where(p => p.Name == name).Select(p => (float?)p.Value).FirstOrDefault();
             float? action = Candidate("AFS_TERM_ACTION"), rate = Candidate("AFS_TERM_RATE");
             if (action != 44 || !rate.HasValue || !Finite(rate.Value) || rate < 2) { return false; }
-            if (Candidate("AFS_ENABLE") == 1)
+            // The firmware takes each value that is not 0 as enabled.
+            if (Candidate("AFS_ENABLE") is float enabled && enabled != 0)
             {
                 foreach (string name in new[] { "AFS_RC", "AFS_GEOFENCE" })
                 {

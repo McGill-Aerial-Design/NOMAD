@@ -18,13 +18,13 @@ namespace NOMAD.MissionPlanner
     // LinkPackets, which sees each packet. It takes no reservation of the link, so it delays no command.
     internal sealed partial class TerminationController
     {
-        private const int CheckTimeoutMs = 30000, BurstMs = 20000, BusyWaitMs = 5000, WriteWaitMs = 3000;
+        private const int CheckTimeoutMs = 30000, BurstMs = 20000, BusyWaitMs = 5000;
         // The time between two requests on a link that does not answer faster, and the wait for the last answer of a round.
         private const int PaceMs = 200, RefusalWaitMs = 300;
         // Rounds without a new answer before a pause. The pause is short while the termination is not available.
-        private const int Rounds = 3, FirstPauseMs = 5000, LastPauseMs = 60000, ShortPauseMs = 10000;
+        private const int Rounds = 3, LastPauseMs = 60000;
         // Not constant for the tests.
-        private static int AnswerWaitMs = 1500, RefusedPauseMs = 60000;
+        private static int AnswerWaitMs = 1500, WriteWaitMs = 3000, FirstPauseMs = 5000, ShortPauseMs = 10000, RefusedPauseMs = 60000;
 
         // The TERMINATE records, by their index in the mode list.
         private readonly Dictionary<int, (uint Mode, string Name, bool Selectable)> _terminations =
@@ -54,7 +54,7 @@ namespace NOMAD.MissionPlanner
         }
 
         // One for each binding. It does not wait for the one before it, which stops at its next request.
-        private async Task ReadAircraftAsync(OutputController.NativeTarget target, MAVState mav)
+        private async Task ReadAircraftAsync(OutputController.NativeTarget target)
         {
             int retry = FirstPauseMs;
             bool first = true;
@@ -65,7 +65,7 @@ namespace NOMAD.MissionPlanner
                 {
                     if (!await WaitForReadyAsync(target, first).ConfigureAwait(false)) { return; }
                     first = false;
-                    goOn = await ReadBurstAsync(target, mav).ConfigureAwait(false);
+                    goOn = await ReadBurstAsync(target).ConfigureAwait(false);
                 }
                 // Also a fault of a different part: a change of the connection runs the code of each part that follows it.
                 catch (Exception error) { Log.Warn("Termination check failed: " + error.Message); }
@@ -170,9 +170,8 @@ namespace NOMAD.MissionPlanner
         }
 
         // Asks for each missing answer in rounds. True: answers still come, so go on at once.
-        private async Task<bool> ReadBurstAsync(OutputController.NativeTarget target, MAVState mav)
+        private async Task<bool> ReadBurstAsync(OutputController.NativeTarget target)
         {
-            TakeSettings(target, mav);
             var clock = Stopwatch.StartNew();
             for (int idle = 0; idle < Rounds;)
             {
@@ -264,29 +263,6 @@ namespace NOMAD.MissionPlanner
             _answered = false;
         }
 
-        // Mission Planner can have settings that came before this binding. They count at once, but the aircraft is still asked:
-        // they can be from before a reboot, or from a different aircraft with the same id. So a value that would refuse is
-        // not taken. Also not a descent limit: the wrong one of the two would give the wrong type of aircraft. The list can
-        // be locked for 1 s, so this runs in no lock.
-        private void TakeSettings(OutputController.NativeTarget target, MAVState mav)
-        {
-            var known = new Dictionary<string, float>();
-            try
-            {
-                foreach (string name in EntrySettings) { if (mav.param.ContainsKey(name)) { known[name] = (float)mav.param[name]; } }
-            }
-            catch (Exception) { return; }
-            lock (_gate)
-            {
-                if (!Owns(target)) { return; }
-                foreach (var item in known)
-                {
-                    if (_settings.ContainsKey(item.Key) || ProblemOf(item.Key, known) != null) { continue; }
-                    _settings[item.Key] = item.Value;
-                }
-            }
-        }
-
         private static object RequestFor(OutputController.NativeTarget target, object item)
         {
             if (item is int index)
@@ -339,7 +315,7 @@ namespace NOMAD.MissionPlanner
         {
             string name = Encoding.ASCII.GetString(value.param_id).TrimEnd('\0');
             if (!AllSettings.Contains(name)) { return; }
-            bool changed = _settings.TryGetValue(name, out float old) && old != value.param_value;
+            bool known = _settings.TryGetValue(name, out float old), changed = known && !old.Equals(value.param_value);
             _settings[name] = value.param_value;
             _read.Add(name);
             // Copter makes its record from these two settings: with a wrong one, TERMINATE is not selectable.
@@ -348,6 +324,8 @@ namespace NOMAD.MissionPlanner
                 Forget(_terminations.Keys.Cast<object>().ToList());
                 Wake();
             }
+            // The pause for a lost answer can be 60 s. A new refusal must not wait for its end.
+            else if ((!known || changed) && !_reading && Refusing().Count > 0) { Wake(); }
             Signal(ref _changed);
         }
 
@@ -373,6 +351,7 @@ namespace NOMAD.MissionPlanner
             }
             _records.Add(mode.mode_index);
             _refusals = 0;
+            bool refused = !_selectable || _ambiguous;
             int terminator = Array.IndexOf(mode.mode_name, (byte)0);
             string name = Encoding.UTF8.GetString(mode.mode_name, 0, terminator < 0 ? mode.mode_name.Length : terminator);
             if (string.Equals(name, "TERMINATE", StringComparison.OrdinalIgnoreCase))
@@ -391,6 +370,7 @@ namespace NOMAD.MissionPlanner
                 _named.Remove(mode.mode_index);
                 SetMode();
             }
+            if (!refused && !_reading && (!_selectable || _ambiguous)) { Wake(); }
             Signal(ref _changed);
         }
 
@@ -526,6 +506,7 @@ namespace NOMAD.MissionPlanner
                 }
             }
         }
+        internal bool HasSetting(string name) { lock (_gate) { return _settings.ContainsKey(name); } }
         // The settings that the aircraft did not give, or null.
         internal string Unread
         {

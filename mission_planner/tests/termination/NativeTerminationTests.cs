@@ -529,10 +529,7 @@ internal static class NativeTerminationTests
             Require(peer.CanRequest && peer.ModeCommands == 0, "A retired readback prevented the scan of the new binding: " + peer.Status);
         }
         // The old check waits 60 s for its answer. The new one must not wait for that.
-        var answerWait = Controller.GetField("AnswerWaitMs", HiddenStatic);
-        object usual = answerWait.GetValue(null);
-        answerWait.SetValue(null, 60000);
-        try
+        With("AnswerWaitMs", 60000, () =>
         {
             using var peer = new Peer(initial => initial.Announce = false, waitForDiscovery: false);
             var clock = Stopwatch.StartNew();
@@ -544,8 +541,7 @@ internal static class NativeTerminationTests
             clock.Restart();
             peer.WaitFor(() => peer.DiscoveryIndices.Count > 0, 30000, "The check of the new binding waited for the old one: ");
             Console.WriteLine("New binding: first request after " + clock.ElapsedMilliseconds + " ms");
-        }
-        finally { answerWait.SetValue(null, usual); }
+        });
         using (var peer = new Peer())
         {
             var original = peer.Capture();
@@ -682,14 +678,13 @@ internal static class NativeTerminationTests
         {
             Require(CardText(widget) == null, "Stock firmware showed the termination card: " + CardText(widget));
             int requests = peer.DiscoveryIndices.Count;
-            WithRefusedPause(500, () => Pump(peer, 12000, armed: true));
+            With("RefusedPauseMs", 500, () => Pump(peer, 12000, armed: true));
             Require(CardText(widget) == null && peer.DiscoveryIndices.Count == requests, "A complete mode list without termination was read again");
             // A different station asked, and the aircraft gives its TERMINATE mode.
             peer.MissingMode = false;
             peer.SendMode(); peer.Pump(100);
-            WaitReady(peer);
-            Require(peer.CanRequest && CardText(widget) == Ready && CopterSettings.All(peer.Asked.Contains),
-                "A TERMINATE mode after the end of the check did not start it again: " + CardText(widget) + "; " + peer.Status);
+            WaitCard(peer, widget);
+            Require(CopterSettings.All(peer.Asked.Contains), "A TERMINATE mode after the end of the check did not start it again");
         }
         using (var peer = new Peer(initial => initial.DiscoveryAccepted = false))
         using (var widget = Card(peer))
@@ -698,14 +693,14 @@ internal static class NativeTerminationTests
             Require(!peer.CheckSupport() && CardText(widget) == null, "The card stayed for firmware that refuses its mode list two times: " + CardText(widget));
         }
         // The refusals can belong to requests of Mission Planner, which uses the same station id. They are not final.
-        WithRefusedPause(500, () =>
+        With("RefusedPauseMs", 500, () =>
         {
             using var peer = new Peer(initial => { initial.DiscoveryAccepted = false; initial.AckTarget = MAVLinkInterface.gcssysid; });
             using var widget = Card(peer);
             Require(!peer.CheckSupport() && CardText(widget) == null, "The fixture did not hide the card: " + CardText(widget));
             peer.DiscoveryAccepted = true;
-            WaitReady(peer);
-            Require(peer.CanRequest && CardText(widget) == Ready, "Refusals alone hid the termination for ever: " + peer.Status);
+            // Refusals alone must not hide the termination for ever.
+            WaitCard(peer, widget);
         });
         // The refusals of requests from a different station: they say nothing about this check.
         using (var peer = new Peer(initial => { initial.DiscoveryAccepted = false; initial.AckTarget = (byte)(MAVLinkInterface.gcssysid - 1); }))
@@ -778,8 +773,7 @@ internal static class NativeTerminationTests
             peer.SendHeartbeat(0); peer.Pump(100);
             Require(CardText(widget) == "Checking support…" && !peer.CanRequest, "The card did not show the check of the new link: " + CardText(widget));
             peer.ReleaseDiscovery.Set();
-            WaitReady(peer);
-            Require(CardText(widget) == Ready, "Termination did not come back on the new link: " + CardText(widget));
+            WaitCard(peer, widget);
         }
         using (var peer = new Peer())
         using (var widget = Card(peer))
@@ -813,13 +807,21 @@ internal static class NativeTerminationTests
 
     private const string NotReady = "Not ready · NOMAD tries again", Ready = "Hover · press/release both Shifts to review",
         Disabled = "Unavailable · AFS_ENABLE is 0";
-    private static void WithRefusedPause(int milliseconds, Action test)
+    // Changes a time of the check, so that a case depends neither on the speed of the PC nor on a pause that ends by itself.
+    private static void With(string time, int milliseconds, Action test)
     {
-        var pause = Controller.GetField("RefusedPauseMs", HiddenStatic);
-        object usual = pause.GetValue(null);
-        pause.SetValue(null, milliseconds);
+        var field = Controller.GetField(time, HiddenStatic);
+        object usual = field.GetValue(null);
+        field.SetValue(null, milliseconds);
         try { test(); }
-        finally { pause.SetValue(null, usual); }
+        finally { field.SetValue(null, usual); }
+    }
+    // The mode is there first, then the settings. The card names a setting until its answer comes.
+    private static void WaitCard(Peer peer, IDisposable widget)
+    {
+        WaitReady(peer);
+        Require(peer.CanRequest, "Termination was not available with the mode of the aircraft: " + peer.Status);
+        peer.WaitFor(() => CardText(widget) == Ready, 30000, "The settings did not come after the mode: ");
     }
     // Null while the Dashboard does not show the card.
     private static string CardText(IDisposable widget)
@@ -878,6 +880,7 @@ internal static class NativeTerminationTests
         // The aircraft answered: termination is not configured. Copter then says that the mode is not selectable. The
         // correction can come later, also from Mission Planner. The check must read the record again at once.
         foreach (string name in new[] { "AFS_ENABLE", "AFS_TERM_ACTION" })
+        With("FirstPauseMs", 60000, () => With("ShortPauseMs", 60000, () =>
         {
             using var peer = new Peer(initial => { if (name == "AFS_ENABLE") { initial.Enabled = 0; } else { initial.Action = 42; } });
             using var widget = Card(peer);
@@ -886,11 +889,26 @@ internal static class NativeTerminationTests
             peer.DiscoveryIndices.Clear();
             peer.Enabled = 1; peer.Action = 44;
             peer.SendParameter(name, name == "AFS_ENABLE" ? 1 : 44);
-            // The limit is below the shortest pause of the check.
-            peer.WaitFor(() => peer.CanRequest, 4000, "The corrected " + name + " did not make termination available: ");
+            // The limit is below each pause of the check.
+            peer.WaitFor(() => peer.CanRequest, 20000, "The corrected " + name + " did not make termination available: ");
             Require(CardText(widget) == Ready && peer.AskedRecords == "2" && peer.ModeCommands == 0,
                 "The check did not read only the TERMINATE record again: " + peer.AskedRecords + "; " + CardText(widget));
-        }
+        }));
+        // One setting never comes, so the check makes a long pause. In it, the aircraft refuses, and the message about the
+        // correction is lost. The check must not wait for the end of the long pause.
+        foreach (string cause in new[] { "AFS_RC", "mode" })
+        With("FirstPauseMs", 60000, () => With("ShortPauseMs", 1000, () =>
+        {
+            using var peer = new Peer(initial => initial.Silent.Add("AFS_GEOFENCE"));
+            using var widget = Card(peer);
+            Require(peer.CanRequest && CardText(widget).StartsWith("AFS_GEOFENCE not read"), "The fixture had no lost setting: " + CardText(widget));
+            if (cause == "mode") { peer.Selectable = false; peer.SendMode(); } else { peer.SendParameter(cause, 0); }
+            peer.Pump(100);
+            Require(!peer.CanRequest, "The aircraft refused, but termination stayed available: " + CardText(widget));
+            peer.Selectable = true;
+            WaitReady(peer);
+            Require(peer.CanRequest, "The check did not find the correction of " + cause + ": " + peer.Status);
+        }));
         // The aircraft refuses, and the message about the correction does not arrive. The check asks again, also when armed,
         // and only for what refuses.
         foreach (string cause in new[] { "AFS_RC", "mode" })
@@ -916,7 +934,18 @@ internal static class NativeTerminationTests
             using var widget = Card(peer);
             Require(peer.CanRequest && CardText(widget) == Ready, "A negative descent limit refused the termination: " + CardText(widget));
         }
-        // Mission Planner has settings from before a reboot, or from a different aircraft with this id.
+        // The values of Mission Planner can be from before a reboot, or from a different aircraft with this id. Here the
+        // aircraft does not answer for two of them. A bad one must not refuse, and a good one must not hide the lost answer.
+        using (var peer = new Peer(initial =>
+        {
+            initial.Listed["AFS_TERM_RATE"] = 5; initial.Listed["AFS_RC"] = 1;
+            initial.MissingRate = true; initial.Silent.Add("AFS_RC");
+        }))
+        using (var widget = Card(peer))
+        {
+            Require(peer.CanRequest && CardText(widget) == "AFS_TERM_RATE and 1 more not read · press/release both Shifts to review",
+                "A value that the aircraft did not give counted: " + CardText(widget) + "; " + peer.Status);
+        }
         using (var peer = new Peer(initial =>
         {
             foreach (string name in CopterSettings) { initial.Listed[name] = initial.Others.TryGetValue(name, out float value) ? value : 0; }
@@ -970,6 +999,12 @@ internal static class NativeTerminationTests
             peer.SendHeartbeat(0, false); peer.Pump(100);
             Require(CardText(widget) == "Disarmed · " + limit, "The card of a disarmed QuadPlane hid the limit: " + CardText(widget));
         }
+        using (var peer = new Peer(initial => { initial.QuadPlane = true; initial.Others["AHRS_OPTIONS"] = 0; initial.Silent.Add("AFS_RC"); }))
+        using (var widget = Card(peer))
+        {
+            Require(CardText(widget) == "Refused in vertical flight · AHRS_OPTIONS is 0, without bit 1 · AFS_RC not read. Both Shifts to review",
+                "The vertical refusal hid a setting that did not come: " + CardText(widget));
+        }
         // The aircraft starts again while the check waits for a setting.
         using (var peer = new Peer(initial => initial.HoldRate = true, waitForDiscovery: false))
         {
@@ -991,14 +1026,24 @@ internal static class NativeTerminationTests
         int confirmations = 0;
         using var peer = new Peer();
         using var widget = Card(peer, (owner, target) => { confirmations++; return DialogResult.Cancel; });
-        using var held = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        var other = new Thread(() => { lock (peer.Connection.writelock) { held.Set(); release.Wait(); } });
-        other.Start();
-        try
+        Task check = null;
+        void Blocked(Action test)
         {
-            Require(held.Wait(5000), "The fixture did not lock the link");
-            var check = (Task)Widget.GetMethod("CheckSupportAsync", HiddenInstance).Invoke(widget, null);
+            using var held = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            var other = new Thread(() => { lock (peer.Connection.writelock) { held.Set(); release.Wait(); } });
+            other.Start();
+            try
+            {
+                Require(held.Wait(5000), "The fixture did not lock the link");
+                check = (Task)Widget.GetMethod("CheckSupportAsync", HiddenInstance).Invoke(widget, null);
+                test();
+            }
+            finally { release.Set(); other.Join(); }
+        }
+        // The check does not end in the time of this part, also on a slow PC.
+        With("WriteWaitMs", 60000, () => Blocked(() =>
+        {
             peer.SendHeartbeat(0); peer.Pump(200);
             Require(!check.IsCompleted && CardText(widget) == Ready, "A check without a write held the card: " + CardText(widget));
             var sample = Widget.GetMethod("SampleState", HiddenInstance);
@@ -1006,13 +1051,16 @@ internal static class NativeTerminationTests
             foreach (var (left, right) in new[] { (false, false), (true, false), (true, true), (false, false) })
             { sample.Invoke(widget, new object[] { true, left, right, time += 100 }); }
             FinishWidget(peer, (Task)Widget.GetProperty("PendingReview", HiddenInstance).GetValue(widget));
-            Require(confirmations == 1, "A check without a write blocked the gesture: " + CardText(widget));
+            Require(confirmations == 1 && !check.IsCompleted, "A check without a write blocked the gesture: " + CardText(widget));
+        }));
+        peer.WaitFor(() => { Application.DoEvents(); return check.IsCompleted; }, 20000, "The check did not end after the link was free: ");
+        Blocked(() =>
+        {
             var clock = Stopwatch.StartNew();
             peer.WaitFor(() => { Application.DoEvents(); return check.IsCompleted; }, 20000, "A write that does not return held the check: ");
             Console.WriteLine("Blocked link: the check ended after " + clock.ElapsedMilliseconds + " ms");
             Require(peer.CanRequest, "A blocked link took back what the aircraft said: " + peer.Status);
-        }
-        finally { release.Set(); other.Join(); }
+        });
         Require(peer.CheckSupport(), "The check did not go on after the link was free: " + peer.Status);
         Console.WriteLine("PASS a write that does not return holds neither the card nor the gesture");
     }

@@ -99,14 +99,14 @@ show private values numerically; use Full Parameter List and explicit write/read
 NOMAD reads the termination support when the selected aircraft connects. It reads the mode list, record by record, and the
 settings that the firmware tests before the entry: `AFS_ENABLE`, `AFS_TERM_ACTION`, `AFS_TERM_RATE`, `AFS_RC`,
 `AFS_GEOFENCE`, `AFS_RC_FAIL_TIME` and `WP_SPD_DN`. For a QuadPlane, it reads `Q_WP_SPD_DN` and `AHRS_OPTIONS` instead of
-`WP_SPD_DN`. An `AFS_` setting that Mission Planner already has counts at once, and NOMAD still asks the aircraft for it.
+`WP_SPD_DN`. Only an answer of the aircraft on this connection counts, not a value that Mission Planner already has.
 
 These rules apply:
 
 - Termination is available as soon as the aircraft gave a selectable `TERMINATE` mode.
 - Only something that the aircraft said can refuse it: a wrong setting, a mode that is not selectable, or two different
   `TERMINATE` modes. NOMAD follows each later change, so a corrected setting makes termination available again.
-- While something refuses, NOMAD asks for that item again after 10 s or less, also while the aircraft is armed.
+- While something refuses, NOMAD asks for that item again. The pause before that is 10 s at most, also while the aircraft is armed.
 - A setting that did not come is a warning with its name. It does not refuse the termination.
 - An aircraft has no termination if two complete mode lists say so. If the aircraft only refuses to give its list, NOMAD
   tests it again each 60 s.
