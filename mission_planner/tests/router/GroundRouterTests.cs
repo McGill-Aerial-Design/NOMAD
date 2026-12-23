@@ -86,7 +86,8 @@ internal static partial class GroundRouterTests
         Run("aircraft: the selected aircraft is replaced", SelectedAircraftIsGone);
         Run("aircraft: a closed link does not change the selection", ClosedLinkKeepsSelection);
         Run("aircraft: parameters leave a link that lost the aircraft", ParametersLeaveLostLink);
-        Run("hello: one heartbeat each 10 s", GreetingRate);
+        Run("hello: only a link without an aircraft gets it", GreetingRate);
+        Run("hello: a different station, without a signature", GreetingIsOtherStation);
         Run("hello: a blocked standby port does not hold a command", BlockedStandbyWrite);
         Run("hello: a silent peer gets heartbeats and no commands", SilentPeerGetsHello);
         await RunAsync("hello: a silent TCP standby link gets heartbeats", SilentTcpStandbyGetsHello);

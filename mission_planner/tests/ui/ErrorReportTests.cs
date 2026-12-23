@@ -1516,6 +1516,13 @@ internal static partial class PluginUiTests
         Pump(() => Beat("lte"), 5000);
         Check(LinkRow(service).StartsWith("Info Link connected: lte"), "The new selection shows: " + LinkRow(service));
         Check(!rows.Any(row => row.Contains("Warning")), "A new selection gave a warning: " + string.Join(" | ", rows));
+        // No link hears aircraft 1 now. The operator selects it again and must get a warning.
+        void Other() => router.Heartbeat("lte", 2, 1, MAVLink.MAV_TYPE.QUADROTOR, MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA);
+        Pump(() => { Other(); return false; }, 4500);
+        selected = 1;
+        Pump(() => { Other(); return LinkRow(service).StartsWith("Warning"); }, 15000);
+        Check(LinkRow(service).StartsWith("Warning Aircraft not heard"),
+            "A selected aircraft that no link hears gives no warning: " + LinkRow(service));
     }
 
     // The operator stops or restarts the router while its status is on the way to the notices.

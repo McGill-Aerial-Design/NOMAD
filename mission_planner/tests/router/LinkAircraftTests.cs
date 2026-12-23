@@ -46,12 +46,17 @@ internal static partial class GroundRouterTests
         config.Links[link].RemotePort = ((IPEndPoint)peer.Client.LocalEndPoint).Port;
     }
 
-    private static int Received(UdpClient socket, uint message)
+    // system: 0 counts each sender.
+    private static int Received(UdpClient socket, uint message, byte system = 0)
     {
         int count = 0;
         IPEndPoint sender = null;
         SpinWait.SpinUntil(() => socket.Available > 0, 5);
-        while (socket.Available > 0) { if (Frames.MsgIdOf(socket.Receive(ref sender)) == message) { count++; } }
+        while (socket.Available > 0)
+        {
+            var bytes = socket.Receive(ref sender);
+            if (Frames.MsgIdOf(bytes) == message && (system == 0 || bytes[bytes[0] == 0xFD ? 5 : 3] == system)) { count++; }
+        }
         return count;
     }
 
@@ -198,11 +203,14 @@ internal static partial class GroundRouterTests
             int selected = 1;
             fixture.Router.SelectedAircraft = () => selected;
             Advance(fixture, 10, i => { Deliver(fixture, 0, AircraftHeartbeat(1)); Deliver(fixture, 1, AircraftHeartbeat(1)); });
-            Advance(fixture, 20, i => { Deliver(fixture, 0, RadioStatus()); Deliver(fixture, 1, AircraftHeartbeat(2)); });
+            // The commands of the selected aircraft can still arrive on its link.
+            Advance(fixture, 39.9, i => { Deliver(fixture, 0, RadioStatus()); Deliver(fixture, 1, AircraftHeartbeat(2)); });
+            Check(fixture.Router.ActiveLink == "cell", "the router gives the link to a different aircraft too early");
+            Advance(fixture, 41, i => { Deliver(fixture, 0, RadioStatus()); Deliver(fixture, 1, AircraftHeartbeat(2)); });
             Check(fixture.Router.ActiveLink == "radio", "the router stays on a link without an aircraft: " + fixture.Router.ActiveLink);
             Check(!fixture.Links[1].Stats.IsHeard, "a different aircraft shows as the selected one");
             selected = 2;
-            Advance(fixture, 20.1, i => Deliver(fixture, 1, AircraftHeartbeat(2)));
+            Advance(fixture, 41.1, i => Deliver(fixture, 1, AircraftHeartbeat(2)));
             Check(fixture.Links[1].Stats.IsHeard, "the new selection does not count at once");
         }
     }
@@ -270,10 +278,12 @@ internal static partial class GroundRouterTests
             // Mission Planner sends one heartbeat and one command each second.
             (int Hello, int Command, int Standby) Second(double time)
             {
+                // A good link gets the heartbeat of the station itself.
+                bool good = fixture.Links[0].LastPacket != RouterClock.Unset && time - fixture.Links[0].LastPacket < 3;
                 fixture.Clock.Seconds = time;
                 fixture.Poll();
                 Outbound(fixture, StationHeartbeat(sequence++));
-                int hello = Received(peer, 0), other = Received(standby, 0);
+                int hello = Received(peer, 0, good ? 255 : 254), other = Received(standby, 0, 254);
                 Outbound(fixture, MakeArmCommandLong(sequence));
                 CheckEq(Received(standby, 76), 0, "a command reached the silent standby link at " + time + " s");
                 return (hello, Received(peer, 76), other);
@@ -283,20 +293,14 @@ internal static partial class GroundRouterTests
             Deliver(fixture, 1, AircraftHeartbeat());
             Check(Second(1) == (1, 1, 0), "a good link gets the heartbeat and the command one time, the standby link nothing");
             int hellos = 0, commands = 0, standbys = 0;
-            var times = new List<double>();
             for (int time = 4; time <= 40; time++)
             {
                 var got = Second(time);
                 hellos += got.Hello; commands += got.Command; standbys += got.Standby;
-                if (got.Hello > 0) { times.Add(time); }
             }
-            Check(hellos > 0, "a link that was heard one time and is silent gets no heartbeat again");
-            Check(standbys == hellos, "the standby link got " + standbys + " heartbeats, the other link " + hellos);
+            // From 4 s, both links lost the aircraft and give no data, so each second has one hello.
+            Check(hellos == 37 && standbys == 37, "silent links got " + hellos + " and " + standbys + " hellos, not 37");
             CheckEq(commands, 0, "a silent link gets no command");
-            Check(times.Count > 1 && times[0] <= 10, "the first heartbeat comes at " + times.FirstOrDefault() + " s");
-            // ArduPilot starts its ground station failsafe after 5 s without a heartbeat. The hello must not prevent it.
-            Check(times.Zip(times.Skip(1), (first, next) => next - first).All(gap => gap >= 10),
-                "heartbeats to a silent link come too often: " + string.Join(", ", times));
             // The peer hears the station and answers.
             Deliver(fixture, 0, AircraftHeartbeat());
             Check(Second(41) is var back && back.Hello == 1 && back.Command == 1, "the link does not work after the peer came back");
@@ -329,7 +333,8 @@ internal static partial class GroundRouterTests
                 if (peer.Available == 0) { return; }
                 var bytes = new byte[256];
                 int count = peer.GetStream().Read(bytes, 0, bytes.Length);
-                Check(bytes.Take(count).SequenceEqual(StationHeartbeat()), "a silent TCP standby link got more than the heartbeat");
+                Check(count == StationHeartbeat().Length && Frames.MsgIdOf(bytes.Take(count).ToArray()) == 0 && bytes[5] == 254,
+                    "a silent TCP standby link got more than the hello");
             }
         }
         finally { listener.Stop(); }
@@ -355,11 +360,35 @@ internal static partial class GroundRouterTests
     private static void GreetingRate()
     {
         long opened = StandbyGreetings((fixture, i) => { if (i == 20) { fixture.Links[1].Dispose(); } });
-        Check(opened >= 3 && opened <= 5, "a link that opened again got " + opened + " heartbeats in 38 s, not one each 10 s");
+        Check(opened >= 30, "a link that opened again got only " + opened + " hellos in 38 s");
         long foreign = StandbyGreetings((fixture, i) => Deliver(fixture, 1, StationHeartbeat()));
-        Check(foreign >= 3 && foreign <= 5, "a standby link with only a second station got " + foreign + " heartbeats, not one each 10 s");
+        Check(foreign >= 30, "a standby link with only a second station got only " + foreign + " hellos in 38 s");
         CheckEq(StandbyGreetings((fixture, i) => Deliver(fixture, 1, AircraftHeartbeat())), 0,
             "a standby link that has the aircraft gets no heartbeat");
+        CheckEq(StandbyGreetings((fixture, i) => Deliver(fixture, 1, AircraftHeartbeat(2))), 0,
+            "a standby link that has a different aircraft gets no heartbeat");
+    }
+
+    // ArduPilot must read the hello, and it must not count as a heartbeat of its station. pymavlink made these frames, all with
+    // the sequence 7, so the CRC is correct.
+    private static void GreetingIsOtherStation()
+    {
+        byte[] Bytes(string text) => Enumerable.Range(0, text.Length / 2).Select(i => Convert.ToByte(text.Substring(2 * i, 2), 16)).ToArray();
+        const string station254 = "fd09000007febe00000000000000060800040354b2";
+        void Hello(string name, byte[] sent, string expected)
+        {
+            string hello = null;
+            new MavlinkFrameParser().Push(sent, sent.Length,
+                frame => hello = BitConverter.ToString(frame.AsOtherStation()).Replace("-", "").ToLowerInvariant());
+            Check(hello == expected, "the hello for " + name + " is " + hello + ", not " + expected);
+        }
+        var heartbeat = Bytes("fd09000007ffbe0000000000000006080004037efa");
+        Hello("a station", heartbeat, station254);
+        Hello("a station with the ID 254", Bytes(station254), "fd09000007fdbe0000000000000006080004032a6a");
+        Hello("a station with MAVLink 1", Bytes("fe0907ffbe00000000000608000403ce51"), "fe0907febe000000000006080004036354");
+        var signed = heartbeat.Concat(new byte[13]).ToArray();
+        signed[2] = 1;
+        Hello("a station that signs", signed, station254);
     }
 
     // The driver of the standby port does not take the data.

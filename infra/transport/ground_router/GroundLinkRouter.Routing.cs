@@ -18,10 +18,9 @@ namespace NOMAD.MissionPlanner
         private const double ParamTimeout = 4;
         // The senders that were an autopilot since the start of the router: system ID * 256 + component ID.
         private readonly HashSet<int> _autopilots = new HashSet<int>();
-        // More than the 5 s of the ground station failsafe (FS_GCS_TIMEOUT). If only silent links reach the aircraft, the
-        // failsafe must still start.
-        private const double GreetSeconds = 10;
-        private double _lastGreeting = RouterClock.Unset;
+        // A link that lost the selected aircraft keeps its place for this time before a link with only a different aircraft.
+        // The uplink of a radio can still work when nothing comes back.
+        private const double OtherAircraftSeconds = 30;
 
         private void ProcessIncoming(PhysicalLink link, byte[] bytes, int count)
         {
@@ -40,7 +39,6 @@ namespace NOMAD.MissionPlanner
             }
             s.LastPacketTime = _clock.UtcNow();
             link.LastPacket = now;
-            link.WasHeard = true;
             s.IsConnected = true;
             s.FramesReceived++;
             UpdateSequence(link, frame);
@@ -192,7 +190,7 @@ namespace NOMAD.MissionPlanner
             var link = _links.FirstOrDefault(l => l.Config.Id == selected);
             bool written = Usable(link, now) && Send(link, frame);
             if (written && IsParameter(frame)) { _paramActivity = now; }
-            if (frame.IsHeartbeat) { GreetOtherLinks(frame, written ? link : null, now); }
+            if (frame.IsHeartbeat) { GreetSilentLinks(frame, written ? link : null, now); }
         }
 
         private bool Send(PhysicalLink link, MavlinkFrame frame)
@@ -210,16 +208,12 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // A peer can wait for a first packet, and only a write shows that a TCP peer is gone. A link without the aircraft
-        // gets the heartbeat of the station and nothing else, so no command can arrive on two links.
-        private void GreetOtherLinks(MavlinkFrame heartbeat, PhysicalLink written, double now)
+        // A peer can wait for a first packet, and only a write shows that a TCP peer is gone. A link without an aircraft
+        // gets this heartbeat and nothing else, so no command can arrive on two links.
+        private void GreetSilentLinks(MavlinkFrame heartbeat, PhysicalLink written, double now)
         {
-            bool due = now - _lastGreeting >= GreetSeconds;
-            foreach (var link in _links.Where(l => l != written && l.CanGreet && (due || !l.WasHeard) && !HasAircraft(l, now)))
-            {
-                link.Greet(heartbeat.Raw);
-                if (due) { _lastGreeting = now; }
-            }
+            byte[] greeting = heartbeat.AsOtherStation();
+            foreach (var link in _links.Where(l => l != written && l.CanGreet && AircraftRank(l, now) == 0)) { link.Greet(greeting); }
         }
 
         private string SelectOutboundLink()
@@ -246,14 +240,17 @@ namespace NOMAD.MissionPlanner
         private bool Usable(PhysicalLink link, double now) => link != null && link.Config.Enabled &&
             link.Stats.IsOpen && (now - link.LastPacket) < _cfg.PacketTimeoutSec;
 
-        // 2: the link has the selected aircraft. 1: it has only a different aircraft. 0: it has no aircraft.
+        // 2: the link has the selected aircraft. 1: it has only a different aircraft, or it lost the selected one a short time
+        // ago. 0: it has no aircraft.
         // If the selected system was never an aircraft, for example a different station, each aircraft counts as selected.
         private int AircraftRank(PhysicalLink link, double now)
         {
             if (!Usable(link, now)) { return 0; }
             var systems = link.Aircraft.Where(a => now - a.Value <= AircraftLostSec).Select(a => a.Key).ToList();
-            if (systems.Count == 0) { return 0; }
-            return systems.Contains(_selected) || !_autopilots.Any(sender => sender >> 8 == _selected) ? 2 : 1;
+            if (systems.Count > 0 && (systems.Contains(_selected) || !_autopilots.Any(sender => sender >> 8 == _selected)))
+            { return 2; }
+            bool recent = link.Aircraft.TryGetValue(_selected, out double last) && now - last <= OtherAircraftSeconds;
+            return systems.Count > 0 || recent ? 1 : 0;
         }
 
         // The rule "this link has the aircraft" for the health and the notices.

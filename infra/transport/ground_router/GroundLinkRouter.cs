@@ -72,8 +72,7 @@ namespace NOMAD.MissionPlanner
                 {
                     _notifications.Clear();
                     ResetCounters();
-                    _selected = 0; _autopilots.Clear(); _lastGreeting = RouterClock.Unset;
-                    foreach (var link in _links) { link.WasHeard = false; }
+                    _selected = 0; _autopilots.Clear();
                     foreach (var consumer in _consumers)
                     {
                         consumer.Open();

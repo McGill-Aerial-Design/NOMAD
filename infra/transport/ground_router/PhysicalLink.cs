@@ -38,8 +38,6 @@ namespace NOMAD.MissionPlanner
         // A field, so that a test can have a slow link.
         internal Action<byte[]> Write;
         private Task _greeting;
-        // A frame arrived since the start of the router. A link that opens again keeps this.
-        internal bool WasHeard;
         private IPEndPoint _remote;
         private IPEndPoint _parserPeer;
         private readonly byte[] _buffer = new byte[8192];
@@ -240,7 +238,8 @@ namespace NOMAD.MissionPlanner
         internal void Greet(byte[] bytes)
         {
             if (_greeting?.IsCompleted == false) { return; }
-            _greeting = Task.Run(() => Write(bytes));
+            _greeting = Task.Factory.StartNew(() => Write(bytes), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default);
             Stats.BytesSentOutbound += bytes.Length;
         }
 

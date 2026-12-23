@@ -45,13 +45,14 @@ the notices use this rule. The flight commands of NOMAD have the same limit for 
   the router ends this memory. A link that closes does not.
 
 The router prefers a link that has the selected aircraft, then a link that has a different aircraft, then a link that gets
-data. The second step is for an aircraft that was replaced while the old ID is still selected.
+data. The second step is for an aircraft that was replaced while the old ID is still selected. A link that lost the selected
+aircraft and still gets data keeps its place for 30 s, because its commands can still arrive.
 
 | The active link gets | Has the aircraft | Health | The router |
 |---|---|---|---|
 | Frames of the selected autopilot | Yes | From loss, rate and heartbeat | Keeps the link |
 | Only frames of a different autopilot | No, after 3.5 s | Critical | Changes at once to a link that has the selected aircraft |
-| Only frames of a station, companion, gimbal or radio | No, after 3.5 s | Critical | Changes at once to a link that has an aircraft |
+| Only frames of a station, companion, gimbal or radio | No, after 3.5 s | Critical | Changes at once to a link that has the selected aircraft, and after 30 s to a link that has a different one |
 | No frames | No, after 3 s | Disconnected | Changes at once to a link that gets data |
 | No aircraft, and no other link has one | No | Critical | Keeps the link |
 | No aircraft, but the operator selected the link | No | Critical or Disconnected | Keeps the link |
@@ -63,22 +64,24 @@ Parameter requests stay on one link for 4 s. They leave it earlier if only the a
 ### What a link without the aircraft gets
 
 A peer can wait for a first packet after a battery change, and only a write shows that a TCP peer is gone. Therefore a
-link without the aircraft gets the heartbeat of the ground station, but never a command:
+link without an aircraft gets a heartbeat for each heartbeat of the ground station, but never a command:
 
-- A link that was not heard since the start of the router gets each heartbeat.
-- Each other link gets one heartbeat each 10 s, all links at the same time. This includes a link that opens again.
+- The heartbeat has the system ID 254, or 253 if the ground station uses 254. ArduPilot counts only the ID of its own ground
+  station for the ground station failsafe. Thus this heartbeat cannot stop the failsafe or start it again.
+- It has no signature.
+- A link that has a different aircraft gets nothing.
 - A UDP link without `RemoteHost` gets nothing. Its peer must speak first.
-- These writes have their own thread. A blocked port does not hold a command.
+- These writes have their own thread. A blocked port does not hold a command of a different link.
 
 The active link gets each heartbeat and each command while it gets data. This is also true if the data comes only from a
 radio or a companion computer, as in Mission Planner without the router.
 
-ArduPilot starts its ground station failsafe after 5 s without a heartbeat (`FS_GCS_TIMEOUT`). This changes the failsafe if
-the aircraft hears the station but the station does not hear the aircraft:
+ArduPilot starts its ground station failsafe after 5 s without a heartbeat of its station (`FS_GCS_TIMEOUT`). If the
+aircraft hears the station but the station does not hear the aircraft, this occurs:
 
-- All links are silent, and each was heard before: the failsafe starts. Do not set `FS_GCS_TIMEOUT` to 10 s or more.
+- All links are silent: the failsafe starts one time.
 - The active link still gets data from a radio or a companion computer: the failsafe does not start.
-- A link that was never heard still reaches the aircraft: the failsafe does not start.
+
 The manager disposes old sockets/workers before replacing routing settings.
 Unchanged settings keep physical links running. Profile changes require an explicit
 host reconnection and live-aircraft verification.
