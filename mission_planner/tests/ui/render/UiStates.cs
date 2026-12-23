@@ -626,8 +626,14 @@ internal static class UiStates
                 var config = Config();
                 Aircraft(config, false);
                 var view = new NOMADSimulationView(session, CancellationToken.None, false, () => config.SelectedVideoInput);
-                prepare?.Invoke(view);
                 return Screen(config, null, "Simulation", "_simulationView", view);
+            }, control =>
+            {
+                var view = (NOMADSimulationView)Get(control, "_simulationView");
+                RenderPluginUi.Pump(5000, () => Get(view, "_wait") == null);
+                RenderPluginUi.Check(Get(view, "_wait") == null, "The simulation page did not read its settings.");
+                prepare?.Invoke(view);
+                view.UpdateData();
             });
         }
         SimulationSession Session(string phase, string message, bool active)
@@ -650,10 +656,10 @@ internal static class UiStates
         };
         // An installed plugin has no source folder. The harness runs inside one, so the page finds it: clear it again.
         Shot("first-run", new SimulationPreferences(), Session(null, null, false),
-            view => { ((WpfText)Get(view, "_tools")).Text = ""; Call(view, "ReadScenarios", new object[] { null }); });
+            view => { ((WpfText)Get(view, "_tools")).Text = ""; ((System.Windows.Controls.ComboBox)Get(view, "_scenarios")).Items.Clear(); });
         Shot("disconnected", Ready(), null);
         Shot("healthy", Ready(), Session("Running", "Simulator started. Connect when you are ready.", true));
-        Shot("warning", Ready(), Session(null, null, false), view => Set(view, "_detecting", true));
+        Shot("warning", Ready(), Session(null, null, false), view => Set(view, "_wait", "Finding WSL and the simulator folder…"));
         Shot("error", Ready(), Session("Cleanup failed",
             "Linux reported incomplete simulator cleanup. Inspect session.json.", false));
         Shot("long", Ready("/home/pilot/" + Long.Replace(",", "").Replace(' ', '-') + "/simulator-workspace"),

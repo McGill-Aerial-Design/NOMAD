@@ -2,7 +2,9 @@
 // Copyright 2026 The NOMAD Authors
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Windows;
 using ComboBox = System.Windows.Controls.ComboBox;
@@ -431,13 +433,34 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        private int _modelRead;
+
+        // The names are in files. The choice shows before they are there, so a save in that time keeps it.
         private void LoadModelChoices(string path)
         {
+            var known = new List<VisionModelChoice> { new VisionModelChoice("", VisionModelCatalog.BuiltinName) };
+            if (path != "") { known.Add(new VisionModelChoice(path, "Reading the model name…")); }
+            ShowModelChoices(known, path);
+            int read = ++_modelRead;
+            UiAsync.Run(this, async () =>
+            {
+                string problem = null;
+                var choices = await Task.Run(() => new VisionModelCatalog().SelectionChoices(path, out problem));
+                UiAsync.RunSync(this, () =>
+                {
+                    if (read != _modelRead) { return; }
+                    if (problem != null) { _cmbVisionModel.ToolTip = problem; }
+                    ShowModelChoices(choices, ((VisionModelChoice)_cmbVisionModel.SelectedItem).Path);
+                }, ModelList);
+            }, ModelList);
+        }
+
+        private const string ModelList = "Detection model list";
+        private void ShowModelChoices(List<VisionModelChoice> choices, string selected)
+        {
             _cmbVisionModel.Items.Clear();
-            var choices = new VisionModelCatalog().SelectionChoices(path, out string error);
-            if (error != null) { _cmbVisionModel.ToolTip = error; }
-            foreach (var choice in choices) _cmbVisionModel.Items.Add(choice);
-            _cmbVisionModel.SelectedItem = choices.Single(item => VisionModelCatalog.SamePath(item.Path, path));
+            foreach (var choice in choices) { _cmbVisionModel.Items.Add(choice); }
+            _cmbVisionModel.SelectedItem = choices.Single(item => VisionModelCatalog.SamePath(item.Path, selected));
         }
 
         private void SaveVideoInput()

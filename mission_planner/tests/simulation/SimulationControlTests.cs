@@ -197,19 +197,34 @@ internal static class SimulationControlTests
     private static void PageErrors(string directory)
     {
         var failures = new List<string>();
-        void Case(string name, string settings, Action<NOMADSimulationView, System.Windows.Controls.TextBlock> test, bool held = false)
+        void Case(string name, string settings, Action<NOMADSimulationView, System.Windows.Controls.TextBlock> test, bool held = false,
+            SimulationSession session = null)
         {
             File.WriteAllText(SimulationPreferences.StoragePath, settings);
             try
             {
                 using (held ? new FileStream(SimulationPreferences.StoragePath, FileMode.Open, FileAccess.Read, FileShare.None) : null)
-                using (var view = new NOMADSimulationView(null, CancellationToken.None, detectOnOpen: false))
-                { test(view, Hidden<System.Windows.Controls.TextBlock>(view, "_status")); }
+                using (var view = new NOMADSimulationView(session, CancellationToken.None, detectOnOpen: false))
+                {
+                    var status = Hidden<System.Windows.Controls.TextBlock>(view, "_status");
+                    view.CreateControl();
+                    Check(status.Text == "Reading the saved settings…" && Hidden<System.Windows.Controls.TextBox>(view, "_tools").Text == "" &&
+                        !Hidden<System.Windows.Controls.Button>(view, "_start").IsEnabled,
+                        "The page read its files on the UI thread, or can start before it has them: " + status.Text);
+                    Pump(() => Hidden<string>(view, "_wait") == null, "The page did not read its settings");
+                    test(view, status);
+                }
             }
             catch (Exception error) { failures.Add(name + ": " + error.Message); }
         }
+        void Pump(Func<bool> done, string message)
+        {
+            var clock = Stopwatch.StartNew();
+            while (!done() && clock.ElapsedMilliseconds < 10000) { Application.DoEvents(); Thread.Sleep(5); }
+            Check(done(), message);
+        }
         void Shows(System.Windows.Controls.TextBlock status, string text) =>
-            Check(status.Text.Contains(text), "The page does not show \"" + text + "\": " + status.Text);
+            Pump(() => status.Text.Contains(text), "The page does not show \"" + text + "\" but: " + status.Text);
         const string unread = "The saved simulation settings cannot be read";
         var options = Options(directory); string good = Newtonsoft.Json.JsonConvert.SerializeObject(options);
         Case("saved values", good, (view, status) =>
@@ -237,6 +252,28 @@ internal static class SimulationControlTests
             { RoutedEvent = System.Windows.Input.Keyboard.LostKeyboardFocusEvent });
             Shows(status, "The scenario folder cannot be used");
         });
+        // Start saves the settings and checks the files. The UI thread does not wait for that.
+        int ui = Thread.CurrentThread.ManagedThreadId, launch = 0;
+        using (var session = new SimulationSession(new NativeStub(), (a, b, c) =>
+            { launch = Thread.CurrentThread.ManagedThreadId; throw new IOException("No launch in this test"); }))
+        {
+            Case("start", good, (view, status) =>
+            {
+                var start = Hidden<System.Windows.Controls.Button>(view, "_start");
+                void Click() => start.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                using (new FileStream(SimulationPreferences.StoragePath, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    Click();
+                    Check(!start.IsEnabled, "A second Start is possible during the save");
+                    Pump(() => start.IsEnabled, "Start stays off after a failed save: " + status.Text);
+                    Check(launch == 0 && status.Text.StartsWith("Configuration was not saved"), "A failed save gave no cause: " + status.Text);
+                }
+                Click();
+                Pump(() => start.IsEnabled, "Start stays off after a failed launch: " + status.Text);
+                Check(launch != 0 && launch != ui, "The UI thread started the simulation");
+                Check(status.Text.Contains("No launch in this test"), "A failed launch gave no cause: " + status.Text);
+            }, session: session);
+        }
         Case("timed out start", good, (view, status) =>
         {
             var scenario = SimulationScenario.Load(Options(directory).ScenarioPath);

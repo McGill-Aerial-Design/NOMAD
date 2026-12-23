@@ -295,8 +295,21 @@ internal static partial class VideoLifetimeTests
                     "Unavailable Manage dialog escaped its optional-feature boundary");
             }
             using (var settings = new NOMADSettingsForm(new NOMADProfiles(config)))
-            { Check(((VisionModelChoice)GetField<System.Windows.Controls.ComboBox>(settings, "_cmbVisionModel").SelectedItem).Path == current,
-                "Unavailable catalog tore down Settings or replaced its current model path"); }
+            {
+                var models = GetField<System.Windows.Controls.ComboBox>(settings, "_cmbVisionModel");
+                VisionModelChoice Selected() => (VisionModelChoice)models.SelectedItem;
+                Check(Selected().Path == current && Selected().Name == "Reading the model name…",
+                    "Settings read the model files on the UI thread, or lost the model: " + Selected().Name);
+                _ = settings.Handle;
+                WaitUi(() => Selected().Name == "Current profile (catalog unavailable)", "the model list in Settings");
+                Check(Selected().Path == current && models.ToolTip as string == error,
+                    "Unavailable catalog tore down Settings or replaced its current model path");
+                typeof(NOMADSettingsForm).GetMethod("LoadModelChoices", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(settings, new object[] { current });
+                models.SelectedIndex = 0; // The operator changes the model before the list is there.
+                WaitUi(() => Selected().Name != VisionModelCatalog.BuiltinName, "the second model list in Settings");
+                Check(Selected().Path == "" && models.Items.Count == 2, "The list replaced a new choice: " + Selected().Name);
+            }
         }
         finally { foreach (string path in created) { File.Delete(path); } }
     }
