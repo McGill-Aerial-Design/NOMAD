@@ -83,6 +83,8 @@ namespace NOMAD.MissionPlanner
         {
             ValidateUiThread();
             _session.ConfigureDepth(enabled);
+            // The frame pass does this too, but not while the video is stopped.
+            if (!enabled) { PositionStream.Release(this); }
             _lastScan = null; _lastDepth = null; _depthRefusal = null; _lastSent = null; _nearerWaits = false;
             _scanIntervals.Clear(); _lastDepthCaptured = 0; _scanSeconds = double.NaN;
             lock (_visionGate) { RecordTrackingEvent(enabled ? "depth-enabled" : "depth-disabled"); }

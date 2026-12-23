@@ -69,6 +69,7 @@ namespace NOMAD.MissionPlanner
         {
             _frameTimer.Stop();
             StopGoTo(reason, fault);
+            PositionStream.Release(this);
         }
 
         private void RefreshFrame()

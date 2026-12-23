@@ -10,33 +10,51 @@ namespace NOMAD.MissionPlanner
     // and reads the result from the reports that arrive.
     internal sealed class ReportRate
     {
-        private const double WindowSeconds = 2;
+        private const double WindowSeconds = 2, FirstSeconds = 1;
         private const int MaximumRequests = 3;
         private readonly object _gate = new object();
         private readonly MAVLink.MAVLINK_MSG_ID _report;
         private readonly int _intervalMicroseconds;
+        private readonly bool _onlyIfSlow;
         private MAVLink.MAVLinkMessage _newest;
-        private long _started;
+        private long _started, _arrived;
         private int _requests, _seen;
+        // The aircraft has a request of NOMAD.
+        private bool _asked;
 
-        internal ReportRate(MAVLink.MAVLINK_MSG_ID report, int intervalMicroseconds)
-        { _report = report; _intervalMicroseconds = intervalMicroseconds; }
+        // onlyIfSlow: count the reports for 1 s before the first request, so that a faster rate stays.
+        internal ReportRate(MAVLink.MAVLINK_MSG_ID report, int intervalMicroseconds, bool onlyIfSlow = false)
+        { _report = report; _intervalMicroseconds = intervalMicroseconds; _onlyIfSlow = onlyIfSlow; }
 
         // The requests did not give the rate.
         internal bool Low { get; private set; }
 
         // A new link, another aircraft or a restart of the autopilot.
-        internal void Restart() { lock (_gate) { _requests = 0; Low = false; } }
+        internal void Restart()
+        { lock (_gate) { _requests = _seen = 0; _started = _arrived = 0; Low = _asked = false; } }
 
         // Call this often. newest: the newest report, or null. Asks now, then after each 2 s in which less than two
-        // thirds of the reports came, 3 times in total until Restart.
+        // thirds of the reports came, 3 times in total until Restart or until the reports come again after a gap: the
+        // requests of the gap were lost, or Mission Planner set its own rates again.
         internal void Keep(OutputController.NativeTarget target, MAVLink.MAVLinkMessage newest)
         {
             lock (_gate)
             {
-                if (newest != null && !ReferenceEquals(newest, _newest)) { _newest = newest; _seen++; }
                 long now = Stopwatch.GetTimestamp();
+                if (newest != null && !ReferenceEquals(newest, _newest))
+                {
+                    if (_arrived != 0 && (now - _arrived) / (double)Stopwatch.Frequency > WindowSeconds)
+                    { _requests = _seen = 0; _started = 0; }
+                    _newest = newest; _arrived = now; _seen++;
+                }
+                if (_onlyIfSlow && _started == 0) { _started = now; _seen = 0; return; }
                 double seconds = (now - _started) / (double)Stopwatch.Frequency;
+                if (_onlyIfSlow && _requests == 0)
+                {
+                    if (seconds < FirstSeconds) { return; }
+                    if (_seen * (double)_intervalMicroseconds >= seconds * 1e6 * 2 / 3)
+                    { _started = now; _seen = 0; Low = false; return; }
+                }
                 if (_requests > 0)
                 {
                     if (seconds < WindowSeconds) { return; }
@@ -46,13 +64,17 @@ namespace NOMAD.MissionPlanner
                     if (seconds > 2 * WindowSeconds) { return; }
                     if (!low || _requests >= MaximumRequests) { Low = low; return; }
                 }
-                _requests++; _started = now; _seen = 0;
+                _requests++; _started = now; _seen = 0; _asked = true;
             }
             Write(target, _intervalMicroseconds);
         }
 
         // The autopilot's own rate again: interval 0. One write; when it is lost, the fast rate stays.
-        internal void End(OutputController.NativeTarget target) => Write(target, 0);
+        internal void End(OutputController.NativeTarget target)
+        {
+            lock (_gate) { if (!_asked) { return; } _asked = false; }
+            Write(target, 0);
+        }
 
         // The aircraft of the request, on its own link: it can be no longer the selected one.
         private void Write(OutputController.NativeTarget target, int microseconds) => Task.Run(() =>

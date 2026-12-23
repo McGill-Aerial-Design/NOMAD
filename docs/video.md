@@ -582,7 +582,7 @@ Without these, NOMAD sends only the confirmed obstacles that it keeps.
 
 The pose of each scan comes from Mission Planner telemetry. At low stream rates (the SITL logs showed
 attitude at 4 Hz and position at 2 Hz), a fast turn moves far points by metres.
-Set **Config → Planner → Telemetry Rates** to 10 Hz or more for attitude and position.
+While **Depth** is on, NOMAD asks for 10 Hz. If the link does not give it, the preflight shows a warning.
 
 Limits:
 
@@ -1097,10 +1097,11 @@ half of the difference. Without the clock there is no pose: the **Depth** toolti
 obstacles, and the commands hold with this cause. If the clock comes back within 3 s, the command goes on. After 3 s it
 stops, and it does not start again by itself.
 
-While **Depth** is on, NOMAD asks the autopilot for position reports at 10 Hz. It asks 3 times at most for each
-connection, aircraft and autopilot start. Turn on **Depth** before you arm, about 10 s before you start a command.
-The faster reports use about 0.4 kB/s of the link. When you turn off **Depth**, change the aircraft or close Mission
-Planner, the Position rate of Mission Planner comes back. If this one message is lost, the aircraft keeps 10 Hz until
+While **Depth** is on, NOMAD asks the autopilot for position and attitude reports at 10 Hz. It does not ask if they
+already come that fast. It asks 3 times at most for each connection, aircraft and autopilot start, and again after a
+break of 2 s in the reports. Turn on **Depth** before you arm, about 10 s before you start a command.
+The faster reports use about 0.7 kB/s of the link. When you turn off **Depth**, change the aircraft or close Mission
+Planner, the rates of Mission Planner come back. If this one message is lost, the aircraft keeps 10 Hz until
 it restarts. With fewer reports, the aircraft makes short holds. This table shows how much of the time a command holds.
 The delay is the way down plus the way up, and each report needs 0 s to 0.2 s more (calculated, 2026-12-23):
 

@@ -161,6 +161,7 @@ internal static partial class VideoLifetimeTests
             Run("fly to here start, yaw first, motion, pole, arrival and one command at a time", PlannedGoToFlight);
             Run("fly to here stop, pilot mode change, fault and missing map frame", PlannedGoToEnds);
             Run("report rate: a request with no answer does not hold the link", ReportRateLeavesTheLinkFree);
+            Run("position reports: a fast rate stays, and NOMAD asks again after an outage", FastReportsStay);
             Run("report rate: after an aircraft change the old aircraft gets its own rate", OldAircraftGetsItsRate);
             Run("position age: it has the delay of the link, and no start without it", PositionAgeHasTheLinkDelay);
             Run("obstacle memory has a trunk at its place with late reports", LateReportsMapTheTrunkRight);

@@ -158,6 +158,12 @@ namespace NOMAD.MissionPlanner
                 "Increase the Position rate in Mission Planner");
         }
 
+        // low: less than two thirds of 10 Hz. The pose of a picture needs an attitude of the last 0.5 s, and the usual rate
+        // is 4 Hz. Null, or why the commands would hold often.
+        internal static string AttitudeProblem(double late, bool low) => !low || late + .25 <= .5 ? null :
+            string.Format(CultureInfo.InvariantCulture, "Attitude comes less than 7 times each second, {0:0.0} s late: " +
+                "NOMAD will stop often. Increase the Attitude rate in Mission Planner", late);
+
         // ArduCopter's own name for a custom mode, as in its mode list; the number only for a mode not in the list.
         // Mission Planner's list (Common.getModesList) is empty until it loads the parameter metadata.
         internal static string ModeName(uint mode) =>

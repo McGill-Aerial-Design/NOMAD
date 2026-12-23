@@ -85,8 +85,7 @@ namespace NOMAD.MissionPlanner
         private string _gap, _groundGap = "no aircraft position yet";
         // Mission Planner streams GLOBAL_POSITION_INT at about 2 Hz by default (1.9 Hz measured in SITL, gaps up to
         // 1.5 s), so position samples may be 1 s apart. Attitude and gimbal samples keep the 0.5 s limit.
-        // debt: 1 s position gap; revisit when follow needs <1 m projection error at speed; then request a faster
-        // GLOBAL_POSITION_INT interval through MP.
+        // While Depth is on, PositionStream asks for 10 Hz.
         internal const double PositionGapSeconds = 1;
         private bool _freshGround, _freshAircraft, _armed;
         private double _groundHeight;

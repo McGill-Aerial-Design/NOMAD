@@ -179,7 +179,12 @@ namespace NOMAD.MissionPlanner
                     return;
                 }
                 if (missing > LostSeconds)
-                { Stop("Follow stopped: target lost for " + missing.ToString("0") + " s"); return; }
+                {
+                    // The tracker has the target, but nobody knows where the aircraft is.
+                    Stop("Follow stopped: " + (verified && contact.HasValue && !TryAircraft(target, out _, out _, out _,
+                        out _, out _, out _, out _) ? PositionGap(target) : "target lost for " + missing.ToString("0") + " s"));
+                    return;
+                }
                 // Hold at once: PathPlanner's stop rule assumes a new setpoint within CommandSeconds, and ArduCopter
                 // keeps a velocity for GUID_TIMEOUT. A frame or two without a target ends before the hold acts.
                 if (!_holding)

@@ -220,6 +220,10 @@ internal static partial class VideoLifetimeTests
 
         internal double DownAt(double time) => time >= LateFrom ? LateDown : Down;
 
+        // How old the pose of a frame is at the capture. With the clock, NOMAD takes the reports by the time at which they
+        // were made. The clock is wrong by half of the difference of the two ways. Without it, the arrival counts.
+        internal double PoseLateAt(double time) => Clock ? Math.Abs(DownAt(time) - Up) / 2 : DownAt(time);
+
         // The step at which the report made at step made arrives.
         private int Arrival(int made) => made + (int)Math.Round((DownAt(made * BenchStep) +
             (Jitter > 0 ? new Random(made).NextDouble() * Jitter : 0)) / BenchStep);
@@ -281,8 +285,7 @@ internal static partial class VideoLifetimeTests
             while (time >= nextScan)
             {
                 nextScan += scan;
-                // NOMAD takes the pose of a frame from the telemetry that has arrived, so the pose is as late as that.
-                double[] told = Before(link.DownAt(time));
+                double[] told = Before(link.PoseLateAt(time));
                 BenchLatLon(told[0], told[1], out double toldLatitude, out double toldLongitude);
                 var camera = new GroundCameraEstimate(epoch, toldLatitude, toldLongitude, 110, 100, -10, 0, heading, 1,
                     "bench", 0, MapHomeLatitude, MapHomeLongitude);
@@ -306,7 +309,7 @@ internal static partial class VideoLifetimeTests
                 if (Math.Sqrt(Math.Pow(BenchTargetNorth - north, 2) + east * east) <= BenchStandoff + 2)
                 { run.Reached = true; break; }
                 int newest = link.Newest(states.Count - 1);
-                double[] seen = Before(frame + link.DownAt(time)), reported = states[newest];
+                double[] seen = Before(frame + link.PoseLateAt(time)), reported = states[newest];
                 double age = link.KnownAge(states.Count - 1, newest), rvn = reported[2], rve = reported[3];
                 double rn = reported[0] + rvn * age, re = reported[1] + rve * age;
                 heading = seen[4];

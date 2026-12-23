@@ -211,6 +211,12 @@ internal static partial class VideoLifetimeTests
             string problem = FollowPreflight.PositionProblem(seconds, late, low);
             Check(problem == expected, seconds + " s, " + late + " s late, low " + low + ": " + problem);
         }
+        foreach (var (late, low, warns) in new[] { (.2, true, false), (.3, true, true), (.4, false, false) })
+        {
+            string problem = FollowPreflight.AttitudeProblem(late, low);
+            Check(problem?.StartsWith("Attitude comes less than 7 times each second, 0.3 s late") == true == warns,
+                late + " s late, low " + low + ": " + problem);
+        }
         const string Cause = " s late: NOMAD will stop often. Increase the Position rate in Mission Planner";
         const int Position = (int)MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT;
         object first = new object(), second = new object();
@@ -267,13 +273,62 @@ internal static partial class VideoLifetimeTests
                 Check(Asked(0) == 1, "The own rate must come back once: " + Asked(0));
 
                 peer.MotionPosition(45, 0, 150, 100); peer.Receive(50);
-                PositionStream.Use(first, target); peer.Pump(200);
-                Check(Asked(100000) == 4, "Depth on again must ask again: " + Asked(100000));
+                void Ask(int number, string reason)
+                {
+                    clock.Restart(); next = 0; Until(.8);
+                    Check(Asked(100000) == number - 1, reason + " must first count the reports: " + Asked(100000));
+                    Until(1.6);
+                    Check(Asked(100000) == number, reason + " must ask again: " + Asked(100000));
+                }
+                Ask(4, "Depth on again");
                 peer.Reboot(); peer.MotionPosition(45, 0, 150, 100); peer.Receive(50);
-                PositionStream.Use(first, target); peer.Pump(200);
-                Check(Asked(100000) == 5, "A restarted autopilot must get a new request: " + Asked(100000));
+                // Its reports have a boot time from 0 on.
+                peer.Until(() => peer.BootMs > 400, "the restarted autopilot");
+                Ask(5, "A restarted autopilot");
             }
             finally { PositionStream.Release(first); PositionStream.Release(second); }
+        }
+    }
+
+    // Reports that already come 20 times each second keep their rate. After an outage that used all requests, NOMAD asks
+    // again, because Mission Planner can set its slow rates then.
+    private static void FastReportsStay()
+    {
+        var view = new object();
+        using (var peer = new TrackingPeer())
+        {
+            var target = OutputController.CaptureTarget(peer.Config);
+            string Asked() => string.Join(", ", peer.IntervalRequests.Select(request => request.ToString()));
+            int Count(MAVLink.MAVLINK_MSG_ID report) =>
+                peer.IntervalRequests.Count(request => request == ((int)report, 100000));
+            void During(double seconds, int period)
+            {
+                var clock = Stopwatch.StartNew();
+                for (long next = 0; clock.ElapsedMilliseconds < seconds * 1000;)
+                {
+                    if (period > 0 && clock.ElapsedMilliseconds >= next)
+                    { next += period; peer.MotionPosition(45, 0, 150, 100); peer.Attitude(1); }
+                    PositionStream.Use(view, target); peer.Pump(20);
+                }
+            }
+            try
+            {
+                During(.2, 50); int before = peer.IntervalRequests.Length;
+                During(3, 50);
+                Check(peer.IntervalRequests.Length == before, "NOMAD changed a rate of 20 Hz: " + Asked());
+                PositionStream.Release(view); peer.Pump(200);
+                Check(peer.IntervalRequests.Length == before, "NOMAD ended a rate that it did not ask for: " + Asked());
+                peer.StreamAttitude = false;
+                During(6.5, 0);
+                Check(Count(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT) == 3 && Count(MAVLink.MAVLINK_MSG_ID.ATTITUDE) == 3,
+                    "Not 3 requests for each report in an outage: " + Asked());
+                During(3, 500);
+                Check(Count(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT) > 3 && Count(MAVLink.MAVLINK_MSG_ID.ATTITUDE) > 3,
+                    "No request after an outage: " + Asked());
+                PositionStream.Release(view); peer.Pump(200);
+                Check(peer.IntervalRequests.Count(request => request.Item2 == 0) == 2, "Both rates must come back: " + Asked());
+            }
+            finally { PositionStream.Release(view); }
         }
     }
 
@@ -298,10 +353,10 @@ internal static partial class VideoLifetimeTests
                 System = 202, Component = old.Component, Generation = old.Generation, Profile = old.Profile };
             try
             {
-                PositionStream.Use(view, old);
-                peer.Until(() => asked.Contains((201, 100000)), "the request to the first aircraft");
-                PositionStream.Use(view, selected);
-                peer.Until(() => asked.Count >= 3, () => "the two messages after the change: " + asked.Count);
+                peer.Until(() => { PositionStream.Use(view, old); return asked.Contains((201, 100000)); },
+                    "the request to the first aircraft");
+                peer.Until(() => { PositionStream.Use(view, selected); return asked.Count >= 3; },
+                    () => "the two messages after the change: " + asked.Count);
                 PositionStream.Use(view, selected); peer.Pump(200);
                 Check(asked.Count == 3 && asked.Contains((201, 0)) && asked.Contains((202, 100000)),
                     "After the aircraft change: " + string.Join("; ", asked));
