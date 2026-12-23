@@ -235,7 +235,8 @@ function Invoke-AircraftProfileTests {
     } finally { $filter.Dispose() }
     # Each case starts from the same valid file, and one failure does not stop the next case.
     $failed = @()
-    foreach ($case in @('Test-OldProfile', 'Test-CopyForRollback', 'Test-UnknownFieldError', 'Test-SecondWindow', 'Test-SameAircraft',
+    foreach ($case in @('Test-OldProfile', 'Test-CopyForRollback', 'Test-CopyOfBackup', 'Test-CopyOfEqualText',
+        'Test-UnknownFieldError', 'Test-SecondWindow', 'Test-SameAircraft',
         'Test-CopyOfOldAircraft', 'Test-SelectedAircraft', 'Test-SelectedCamera', 'Test-ChoiceWithoutTarget',
         'Test-RemovedAircraft', 'Test-RemovedTwice', 'Test-ThreeWindows', 'Test-SameName', 'Test-NoticeEnds',
         'Test-NoticeAtConnect', 'Test-UnsavedChoiceEnds', 'Test-FirstSaves', 'Test-BackupOnly', 'Test-BackupNotice',
@@ -315,14 +316,16 @@ function Test-OldProfile {
     if ((Load-Config $oldConfig.ToString()).AircraftName -ne 'Old aircraft') { throw 'An export of NOMAD 0.5.0 does not load.' }
 }
 
+function Get-Copies { return @([IO.Directory]::GetFiles($directory, 'profiles.before-*.json') | Sort-Object) }
+function Remove-Copies { foreach ($name in [IO.Directory]::GetFiles($directory, 'profiles.before-*')) { [IO.File]::Delete($name) } }
+function Save-Note([string]$Note) {
+    $profiles = Load-Profiles; $profiles.Selected.Config.ReceiverType = $Note; $profiles.Save()
+}
+
 # An older version refuses a file of this version. So each file of an older version must stay beside it.
 function Test-CopyForRollback {
     $old = Get-OldProfile
     $changed = $old.Replace('rtsp://old.invalid/live', 'rtsp://changed.invalid/live')
-    function Get-Copies { [IO.Directory]::GetFiles($directory, 'profiles.before-*.json') | Sort-Object }
-    function Save-Note([string]$Note) {
-        $profiles = Load-Profiles; $profiles.Selected.Config.ReceiverType = $Note; $profiles.Save()
-    }
     Save-Note 'New'
     if (@(Get-Copies).Count -ne 0) { throw 'A file of this version gave a copy.' }
     try {
@@ -355,8 +358,45 @@ function Test-CopyForRollback {
         }
         if ((Load-Profiles).Selected.Config.ReceiverType -ne 'Fifth') { throw 'The missing copy stopped the save.' }
         if ([IO.File]::ReadAllText($copies[1]) -cne $changed) { throw 'A copy was written over.' }
-    } finally {
-        foreach ($name in [IO.Directory]::GetFiles($directory, 'profiles.before-*')) { [IO.File]::Delete($name) }
+        if ([IO.Directory]::GetFiles($directory, 'profiles.before-*.tmp').Count -ne 0) { throw 'A failed copy left a temporary file.' }
+    } finally { Remove-Copies }
+}
+
+# The primary file is missing, and the backup is the only old file. The second save replaces it.
+function Test-CopyOfBackup {
+    $old = Get-OldProfile
+    try {
+        Save-Note 'One'; Save-Note 'Two'; [IO.File]::Delete($primary); Save-Note 'Three'
+        if ((Get-Copies).Count -ne 0) { throw 'A backup of this version gave a copy.' }
+        [IO.File]::Delete($primary); [IO.File]::WriteAllText($backup, $old)
+        Save-Note 'First'; Save-Note 'Second'
+        $copies = Get-Copies
+        if ($copies.Count -ne 1 -or [IO.File]::ReadAllText($copies[0]) -cne $old) { throw 'The old backup is not there for a rollback.' }
+    } finally { Remove-Copies }
+}
+
+# An old file can have the same text as this version writes for it, for example with empty lists. Then the operator adds a camera
+# that the old version refuses.
+function Test-CopyOfEqualText {
+    Save-Note 'Same'
+    $new = [IO.File]::ReadAllText($primary)
+    $files = [ordered]@{
+        'no version' = [regex]::Replace($new, ',\s*"SavedBy": "[^"]*"', '')
+        'a different version' = [regex]::Replace($new, '"SavedBy": "[^"]*"', '"SavedBy": "0.0.1"')
+        'a different build' = $new + ' '
+    }
+    foreach ($name in $files.Keys) {
+        try {
+            [IO.File]::WriteAllText($primary, $files[$name])
+            $profiles = Load-Profiles
+            $profiles.Selected.Config = Load-Config ('{"AircraftName":"' + $profiles.Selected.Name + '","SelectedVideoInputName":"New",' +
+                '"VideoInputs":[{"Name":"New","Url":"rtsp://new.invalid/live"}]}')
+            $profiles.Save()
+            $copies = Get-Copies
+            if ($copies.Count -ne 1 -or [IO.File]::ReadAllText($copies[0]) -cne $files[$name]) { throw ('No copy of a file with ' + $name) }
+            Save-Note 'After'
+            if ((Get-Copies).Count -ne 1) { throw ('A second copy after a file with ' + $name) }
+        } finally { Remove-Copies }
     }
 }
 

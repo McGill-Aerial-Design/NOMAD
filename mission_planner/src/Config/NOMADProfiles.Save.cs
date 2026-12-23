@@ -122,7 +122,8 @@ namespace NOMAD.MissionPlanner
         {
             noCopy = null;
             NOMADProfiles before = _stored.Content, file = ReadUnlocked(_path);
-            string read = file == null ? null : Text(file);
+            // This save, or the next one, replaces the backup too.
+            string old = file == null ? _path + ".bak" : _path;
             Exception Refused(string cause) => new IOException(!settings ? "On the ground, open Settings and click Save. " + cause :
                 cause + " Nothing was saved. Close Settings, open it again and make your entries again.");
             // Two saves in flight would replace the file and its backup, and nobody checked the values of this window.
@@ -130,35 +131,47 @@ namespace NOMAD.MissionPlanner
             string again = settings ? "" : "Save in Settings uses the file; make this change again after it. ";
             if (file != null && before == null)
             { throw Refused(again + OtherWindow + "This window started when there was no profile file."); }
-            if (file != null && read != Text(before)) { MergeInto(file, before, cause => Refused(again + cause)); }
+            if (file != null && Text(file) != Text(before)) { MergeInto(file, before, cause => Refused(again + cause)); }
             else { file = this; }
-            if (read != null) { noCopy = KeepOldFile(read); }
+            noCopy = KeepOldFile(old);
+            SavedBy = file.SavedBy = NomadRelease.Version;
             NOMADConfig.WriteAtomically(_path, Text(file));
             _stored.Content = Deserialize(Text(this));
             if (settings) { _stored.BackupTime = null; }
             return file;
         }
 
-        // An older version refuses the fields of this version, so a rollback needs the file from before the first save. A file
-        // that this version wrote has the same text again, and then there is nothing to keep. The save goes on without a copy.
-        private Exception KeepOldFile(string read)
+        // An older version refuses a file of this version, so a rollback needs the file from before the first save. The save goes
+        // on without a copy.
+        private Exception KeepOldFile(string path)
         {
+            string temporary = null;
             try
             {
-                if (File.ReadAllText(_path) == read) { return null; }
+                if (!File.Exists(path) || IsOfThisVersion(File.ReadAllText(path))) { return null; }
                 // With the time, because the operator can go back and update again. Each old file then has its own copy.
-                string copy = Path.ChangeExtension(_path, ".before-" + typeof(NOMADProfiles).Assembly.GetName().Version
-                    .ToString(3) + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".json");
-                // A copy that stopped in the middle keeps the temporary name.
-                File.Copy(_path, copy + ".tmp");
-                File.Move(copy + ".tmp", copy);
+                string copy = Path.ChangeExtension(_path, ".before-" + NomadRelease.Version + "-" +
+                    DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".json");
+                byte[] old = File.ReadAllBytes(path);
+                // To the disk before the save replaces the old file: a power loss must not leave an empty copy.
+                using (var stream = new FileStream(copy + ".tmp", FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                { temporary = copy + ".tmp"; stream.Write(old, 0, old.Length); stream.Flush(true); }
+                File.Move(temporary, copy);
                 return null;
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
             {
+                if (temporary != null) { Guard.Try("Removal of a temporary file", () => File.Delete(temporary), Guard.LogOnly); }
                 return NOMADConfig.FileError("The old profile file has no copy, so a rollback of NOMAD needs a new " +
                     "aircraft setup. Your change is not affected. ", error);
             }
+        }
+
+        // The version stays the same between two releases, so the text must also be what this build writes.
+        private static bool IsOfThisVersion(string text)
+        {
+            try { var file = Deserialize(text); return file.SavedBy == NomadRelease.Version && Text(file) == text; }
+            catch (Exception error) when (IsInvalid(error)) { return false; }
         }
 
         private static string Text(NOMADProfiles profiles) => JsonConvert.SerializeObject(profiles, Formatting.Indented);

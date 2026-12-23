@@ -24,7 +24,7 @@ newer version saved, and then NOMAD does not load. So before the first save of a
 profile file as `nomad_aircraft_profiles.before-<version>-<date>-<time>.json` in
 [the same folder](#saved-aircraft-profiles). `<version>` is the new version. For the rollback, copy the newest one over
 `nomad_aircraft_profiles.json`. Changes that you made after the update are not in it. If there is no such file, the
-update did not change the format. If NOMAD cannot make the copy, it shows a notification.
+new version did not save the profiles yet. If NOMAD cannot make the copy, it shows a notification.
 
 The setup executable is currently unsigned; Windows can display an unknown-publisher or SmartScreen
 warning. Verify its published checksum and source before running it.
