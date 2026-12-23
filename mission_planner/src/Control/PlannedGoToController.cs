@@ -81,7 +81,7 @@ namespace NOMAD.MissionPlanner
             catch (Exception error)
             {
                 // The hold goes first: nothing of the report of a fault may delay it.
-                try { Stop("GO TO stopped: fault in the go-to update (" + error.GetType().Name + "; see the log)"); }
+                try { Stop("GO TO stopped: fault in the go-to update (" + error.GetType().Name + "; see the log)", fault: true); }
                 finally { Log.Error("Fly to here stopped after a fault in its update", error); }
             }
         }

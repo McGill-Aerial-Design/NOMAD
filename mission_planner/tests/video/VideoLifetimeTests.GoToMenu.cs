@@ -118,4 +118,36 @@ internal static partial class VideoLifetimeTests
             finally { NotificationService.Shared = previous; }
         }
     }
+
+    // An operator who stops a command knows it. After an error of NOMAD, the hold on the link is not enough.
+    private static void CommandUpdateErrors() => ForBoth(flight =>
+    {
+        var previous = NotificationService.Shared;
+        var service = NotificationService.Shared = new NotificationService();
+        try
+        {
+            flight.Fly(false);
+            // An obstacle memory without its cells: the planner throws inside the update.
+            var broken = new ObstacleMemory();
+            SetField(broken, "_epoch", GetField<object>(flight.Follow.Map, "_epoch")); SetField(broken, "_cells", null);
+            flight.Follow.Map = broken;
+            if (flight.Name == "fly to here") { flight.Update(); }
+            else
+            {
+                flight.Peer.Pump(100); flight.Peer.Position(45, 0, 150, 100);
+                var camera = FollowCamera(GetField<object>(flight, "_epoch"), Stopwatch.GetTimestamp());
+                flight.Follow.ObstacleTicks = Stopwatch.GetTimestamp();
+                typeof(EmbeddedVideoPlayer).GetMethod("UpdateFollow", Private).Invoke(flight.Player,
+                    new object[] { true, 0.0, new System.Drawing.Size(640, 480), ContactNorth(camera, 60), camera, null });
+            }
+            flight.Peer.Until(() => service.Notifications.Count == 1 && service.Notifications[0].Message == flight.Status,
+                () => "the end of " + flight.Name + " after an error: " + flight.Status + "; " +
+                    string.Join("; ", service.Notifications.Select(note => note.Message)));
+            flight.CheckHold(1, "An error in the update");
+            var shown = service.Notifications[0];
+            Check(shown.Title == "NOMAD command stopped after an error" && shown.Severity == NotificationSeverity.Warning &&
+                shown.Message.Contains("fault in the "), "The notification is wrong: " + shown.Severity + ", " + shown.Title + ": " + shown.Message);
+        }
+        finally { NotificationService.Shared = previous; }
+    });
 }

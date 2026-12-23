@@ -140,7 +140,7 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     _flightFollow.Stop("Fly follow stopped: fault in the follow update (" + error.GetType().Name +
-                        "; see the log)");
+                        "; see the log)", fault: true);
                 }
                 finally { Log.Error("Fly follow stopped after a fault in its update", error); }
             }
