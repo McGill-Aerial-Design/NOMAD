@@ -85,8 +85,8 @@ namespace NOMAD.MissionPlanner
                     var motion = new AircraftMotion(rvn, rve, an, ae,
                         sent.Where(command => time - command.Seconds < 2).Select(command =>
                             new[] { time - command.Seconds, command.North, command.East }).ToList(), hold, age);
-                    // Without a scan in the map, the controller holds.
-                    if (phase == GoToPhase.Fly && near != null)
+                    // Without a scan in the map, or with an old position, the controller holds.
+                    if (phase == GoToPhase.Fly && near != null && age <= PathPlanner.MaximumPositionAge)
                     {
                         LimitToView(cn, ce, frame.HeadingDegrees, halfView, out cn, out ce);
                         PathPlanner.Plan(cn, ce, gn, ge, motion, near, frame.HeadingDegrees, halfView, out cn, out ce,
