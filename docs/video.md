@@ -1015,6 +1015,7 @@ The delay is the way down plus the way up, and each report needs 0 s to 0.2 s mo
 | 4 Hz | 0% | 0% | 9% | 38% | 76% |
 | 5 Hz | 0% | 0% | 0% | 18% | 60% |
 | 10 Hz | 0% | 0% | 0% | 0% | 30% |
+
 The path keeps 1 m from each obstacle point and prefers the middle of a gap.
 The aircraft itself can pass nearer (0.38 m from a trunk surface in the benchmark below).
 The path stays inside the camera view. If no such path exists, the aircraft holds.

@@ -52,10 +52,12 @@ namespace NOMAD.MissionPlanner
         // Once per UI frame of a view with Depth off, and at its end. A running command keeps the rate.
         internal static void Release(object user)
         {
+            // Before the lock: this takes the lock of the flight commands.
+            bool commands = FlightCommand.ActiveName != null;
             lock (Gate)
             {
                 Users.Remove(user);
-                if (Users.Count == 0 && FlightCommand.ActiveName == null) { End(); }
+                if (Users.Count == 0 && !commands) { End(); }
             }
         }
 

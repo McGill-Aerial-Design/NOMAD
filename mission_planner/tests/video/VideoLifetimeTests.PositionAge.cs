@@ -210,6 +210,39 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // Two aircraft on one link. The selection changes while Depth is on: the old aircraft gets interval 0, and the new
+    // one gets the request.
+    private static void OldAircraftGetsItsRate()
+    {
+        var view = new object();
+        var asked = new ConcurrentQueue<(int System, int Microseconds)>();
+        using (var peer = new TrackingPeer())
+        {
+            peer.Observer = (packet, ticks) =>
+            {
+                if (packet.msgid != (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG) { return; }
+                var command = packet.ToStructure<MAVLink.mavlink_command_long_t>();
+                if (command.command == (ushort)MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL &&
+                    command.param1 == (float)MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT)
+                { asked.Enqueue((command.target_system, (int)command.param2)); }
+            };
+            var old = OutputController.CaptureTarget(peer.Config);
+            var selected = new OutputController.NativeTarget { Connection = old.Connection, Stream = old.Stream,
+                System = 202, Component = old.Component, Generation = old.Generation, Profile = old.Profile };
+            try
+            {
+                PositionStream.Use(view, old);
+                peer.Until(() => asked.Contains((201, 100000)), "the request to the first aircraft");
+                PositionStream.Use(view, selected);
+                peer.Until(() => asked.Count >= 3, () => "the two messages after the change: " + asked.Count);
+                PositionStream.Use(view, selected); peer.Pump(200);
+                Check(asked.Count == 3 && asked.Contains((201, 0)) && asked.Contains((202, 100000)),
+                    "After the aircraft change: " + string.Join("; ", asked));
+            }
+            finally { PositionStream.Release(view); }
+        }
+    }
+
     // One late report gives one hold, and the next report lets the go-to fly on.
     private static void OldPositionHoldsTheFlight()
     {
