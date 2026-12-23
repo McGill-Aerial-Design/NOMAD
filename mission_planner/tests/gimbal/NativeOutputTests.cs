@@ -552,6 +552,16 @@ internal static class NativeOutputTests
         Complete(retract);
         Require(!Complete(neutral).Submitted && GimbalController.SelectedMode == MountMode.Retract,
             "Retract was sent and Neutral was refused, but the mode on the screen is " + GimbalController.SelectedMode);
+        // The helper can end before NOMAD looks at its task. Only its own timeout says that the write went out.
+        foreach (var (error, sent) in new (Exception, bool)[] { (new TimeoutException("Timeout on read - doCommand"), true),
+            (new TimeoutException("The write timed out."), false), (new System.IO.IOException("The port is closed."), false) })
+        {
+            native = Reset();
+            native.Configure = () => Task.FromException<bool>(error);
+            Require(!Complete(GimbalController.SetModeAsync(MountMode.Retract)).Submitted &&
+                GimbalController.SelectedMode == (sent ? MountMode.Retract : MountMode.MavlinkTargeting),
+                "A mode command that ended with '" + error.Message + "' shows " + GimbalController.SelectedMode);
+        }
         foreach (bool timedOut in new[] { false, true })
         {
             native = Reset();

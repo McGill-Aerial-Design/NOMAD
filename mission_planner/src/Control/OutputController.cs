@@ -172,17 +172,20 @@ namespace NOMAD.MissionPlanner
             }
         }
         // The host helper writes before it returns its task, so record runs before the ACK. It returns how to take the record
-        // back after a refusal. A task that has already failed did not write. A command without an answer counts as sent.
+        // back after a refusal. A command without an answer counts as sent. A task that has already failed for a different
+        // reason did not write.
         // An error in the record must not look like a failed command.
         private static async Task<bool> RecordAsync(Task<bool> sending, Func<Action> record)
         {
             Action refused = null;
-            try { if (!sending.IsFaulted) { refused = record(); } }
+            try { if (!sending.IsFaulted || NoAnswer(sending.Exception.InnerException)) { refused = record(); } }
             catch (Exception error) { Log.Warn("The angle of a sent command was not recorded: " + error.Message); }
             bool accepted = await sending.ConfigureAwait(false);
             if (!accepted) { refused?.Invoke(); }
             return accepted;
         }
+        // The helper's own timeout: each of its writes went out, and no answer came.
+        internal static bool NoAnswer(Exception error) => error.Message.StartsWith("Timeout on read", StringComparison.Ordinal);
         internal static async Task<GimbalRequestResult> SendGimbalTargetAsync(int mode, double? pitch, double? roll,
             double yaw, long generation, Func<bool> inputStillCurrent, string videoInputName = null,
             long? trackingClaim = null, Func<GimbalDispatch, Action> record = null)
