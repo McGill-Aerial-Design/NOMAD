@@ -77,6 +77,7 @@ internal static class SimulationControlTests
             QueryEncoding().GetAwaiter().GetResult();
             Lifecycle(args[1]).GetAwaiter().GetResult();
             NativeGuards();
+            PageErrors(args[1]);
         }
         Console.WriteLine("PASS: " + _checks + " simulation UI/ownership/lifecycle checks.");
     }
@@ -186,6 +187,68 @@ internal static class SimulationControlTests
                 "Disabled Start or Connect gives no reason: " + Field("_start").ToolTip + "; " + Field("_connect").ToolTip);
         }
         options.Save();
+    }
+
+    private static T Hidden<T>(object owner, string name) =>
+        (T)owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(owner);
+
+    // The page opens, shows its saved values and names each file that it cannot use.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void PageErrors(string directory)
+    {
+        var failures = new List<string>();
+        void Case(string name, string settings, Action<NOMADSimulationView, System.Windows.Controls.TextBlock> test, bool held = false)
+        {
+            File.WriteAllText(SimulationPreferences.StoragePath, settings);
+            try
+            {
+                using (held ? new FileStream(SimulationPreferences.StoragePath, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+                using (var view = new NOMADSimulationView(null, CancellationToken.None, detectOnOpen: false))
+                { test(view, Hidden<System.Windows.Controls.TextBlock>(view, "_status")); }
+            }
+            catch (Exception error) { failures.Add(name + ": " + error.Message); }
+        }
+        void Shows(System.Windows.Controls.TextBlock status, string text) =>
+            Check(status.Text.Contains(text), "The page does not show \"" + text + "\": " + status.Text);
+        const string unread = "The saved simulation settings cannot be read";
+        var options = Options(directory); string good = Newtonsoft.Json.JsonConvert.SerializeObject(options);
+        Case("saved values", good, (view, status) =>
+        {
+            var tools = Hidden<System.Windows.Controls.TextBox>(view, "_tools");
+            Check(tools.Text == options.ToolsDirectory && (Hidden<System.Windows.Controls.ComboBox>(view, "_scenarios")
+                .SelectedItem as SimulationScenario)?.Path == options.ScenarioPath, "The page lost a saved value: " + tools.Text);
+        });
+        Case("damaged settings", "{", (view, status) => Shows(status, unread));
+        Case("empty settings", "", (view, status) => Shows(status, unread));
+        Case("settings in use", good, (view, status) =>
+        {
+            Shows(status, unread);
+            Check(!status.Text.Contains(Path.GetDirectoryName(SimulationPreferences.StoragePath)), "The page shows a full path: " + status.Text);
+        }, held: true);
+        string bad = Path.Combine(directory, "bad scenario.json"); File.WriteAllText(bad, "{");
+        options.ScenarioPath = bad;
+        Case("damaged scenario", Newtonsoft.Json.JsonConvert.SerializeObject(options), (view, status) =>
+            Shows(status, "Scenario bad scenario.json cannot be used"));
+        Case("wrong folder", good, (view, status) =>
+        {
+            var tools = Hidden<System.Windows.Controls.TextBox>(view, "_tools");
+            tools.Text = "C:\\bad|folder";
+            tools.RaiseEvent(new System.Windows.Input.KeyboardFocusChangedEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, 0, tools, null)
+            { RoutedEvent = System.Windows.Input.Keyboard.LostKeyboardFocusEvent });
+            Shows(status, "The scenario folder cannot be used");
+        });
+        Case("timed out start", good, (view, status) =>
+        {
+            var scenario = SimulationScenario.Load(Options(directory).ScenarioPath);
+            using (var session = new SimulationSession(new NativeStub(), (a, b, c) =>
+                Task.FromCanceled<ProcessStartInfo>(new CancellationToken(true))))
+            {
+                Task.Run(() => Reject<OperationCanceledException>(() => session.StartAsync(Options(directory), scenario),
+                    "A start that timed out gave no error")).GetAwaiter().GetResult();
+                Check(session.Status.Phase == "Failed", "A start that timed out shows \"" + session.Status.Phase + "\"");
+            }
+        });
+        Check(failures.Count == 0, "Page errors:" + Environment.NewLine + string.Join(Environment.NewLine, failures));
     }
 
     private sealed class NativeStub : ISimulationConnection
