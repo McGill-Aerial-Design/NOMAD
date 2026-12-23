@@ -316,7 +316,8 @@ function Test-OldProfile {
     if ((Load-Config $oldConfig.ToString()).AircraftName -ne 'Old aircraft') { throw 'An export of NOMAD 0.5.0 does not load.' }
 }
 
-function Get-Copies { return @([IO.Directory]::GetFiles($directory, 'profiles.before-*.json') | Sort-Object) }
+# With one copy, PowerShell gives its name and not a list: use @(Get-Copies).
+function Get-Copies { [IO.Directory]::GetFiles($directory, 'profiles.before-*.json') | Sort-Object }
 function Remove-Copies { foreach ($name in [IO.Directory]::GetFiles($directory, 'profiles.before-*')) { [IO.File]::Delete($name) } }
 function Save-Note([string]$Note) {
     $profiles = Load-Profiles; $profiles.Selected.Config.ReceiverType = $Note; $profiles.Save()
@@ -367,10 +368,10 @@ function Test-CopyOfBackup {
     $old = Get-OldProfile
     try {
         Save-Note 'One'; Save-Note 'Two'; [IO.File]::Delete($primary); Save-Note 'Three'
-        if ((Get-Copies).Count -ne 0) { throw 'A backup of this version gave a copy.' }
+        if (@(Get-Copies).Count -ne 0) { throw 'A backup of this version gave a copy.' }
         [IO.File]::Delete($primary); [IO.File]::WriteAllText($backup, $old)
         Save-Note 'First'; Save-Note 'Second'
-        $copies = Get-Copies
+        $copies = @(Get-Copies)
         if ($copies.Count -ne 1 -or [IO.File]::ReadAllText($copies[0]) -cne $old) { throw 'The old backup is not there for a rollback.' }
     } finally { Remove-Copies }
 }
@@ -392,10 +393,10 @@ function Test-CopyOfEqualText {
             $profiles.Selected.Config = Load-Config ('{"AircraftName":"' + $profiles.Selected.Name + '","SelectedVideoInputName":"New",' +
                 '"VideoInputs":[{"Name":"New","Url":"rtsp://new.invalid/live"}]}')
             $profiles.Save()
-            $copies = Get-Copies
+            $copies = @(Get-Copies)
             if ($copies.Count -ne 1 -or [IO.File]::ReadAllText($copies[0]) -cne $files[$name]) { throw ('No copy of a file with ' + $name) }
             Save-Note 'After'
-            if ((Get-Copies).Count -ne 1) { throw ('A second copy after a file with ' + $name) }
+            if (@(Get-Copies).Count -ne 1) { throw ('A second copy after a file with ' + $name) }
         } finally { Remove-Copies }
     }
 }
