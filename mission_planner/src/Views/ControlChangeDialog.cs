@@ -18,29 +18,33 @@ namespace NOMAD.MissionPlanner
         // All words of the question. A test reads them in place of the window.
         internal string Summary { get; }
 
-        // A change without a remark has an empty text for it.
-        internal ControlChangeDialog(string question, string action, string note,
-            IReadOnlyList<(string Setting, string Now, string New, string Remark)> changes)
+        // "question" names the aircraft as on the page. "profile" is the NOMAD profile, which can be for a different aircraft.
+        internal ControlChangeDialog(string question, string profile, string action, string note,
+            IReadOnlyList<(string Setting, string Now, string New, string Meaning)> changes)
         {
             Text = "Aircraft settings";
-            Summary = string.Join("\n", new[] { question, Safety }.Concat(changes.Select(change =>
-                change.Setting + ": " + change.Now + " → " + change.New + " " + change.Remark)).Concat(new[] { note }));
+            Summary = string.Join("\n", new[] { question, profile, Safety }.Concat(changes.Select(change =>
+                change.Setting + ": " + change.Now + " → " + change.New + " " + change.Meaning)).Concat(new[] { note }));
             FormBorderStyle = Forms.FormBorderStyle.FixedDialog; StartPosition = Forms.FormStartPosition.CenterParent;
             MinimizeBox = MaximizeBox = ShowInTaskbar = false;
             var root = new DockPanel { Margin = new Thickness(NOMADTheme.SECTION_GAP) };
             var title = new TextBlock { Text = question, FontSize = NOMADTheme.TEXT_TITLE, FontWeight = FontWeights.SemiBold,
-                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, NOMADTheme.PAD) };
+                TextWrapping = TextWrapping.Wrap };
+            var subject = new TextBlock { Text = profile, Foreground = WpfTheme.SecondaryText, TextTrimming = TextTrimming.WordEllipsis,
+                Margin = new Thickness(0, 0, 0, NOMADTheme.PAD) };
             var safety = new NoteLine { Margin = new Thickness(0, 0, 0, NOMADTheme.GROUP_GAP) };
             safety.Show(StateLevel.Warning, Safety);
             var remark = new TextBlock { Text = note, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, NOMADTheme.GROUP_GAP, 0, 0) };
             var cancel = WpfUi.Action("Cancel", () => DialogResult = Forms.DialogResult.Cancel);
             var write = WpfUi.Action(action, () => DialogResult = Forms.DialogResult.OK);
+            // The light look shows the next step. Cancel keeps the focus.
+            WpfUi.SetMain(write, true);
             cancel.Margin = new Thickness(0); write.Margin = new Thickness(NOMADTheme.GAP, 0, 0, 0);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, NOMADTheme.GROUP_GAP, 0, 0) };
             buttons.Children.Add(cancel); buttons.Children.Add(write);
 
-            foreach (var part in new FrameworkElement[] { title, safety }) { DockPanel.SetDock(part, System.Windows.Controls.Dock.Top); root.Children.Add(part); }
+            foreach (var part in new FrameworkElement[] { title, subject, safety }) { DockPanel.SetDock(part, System.Windows.Controls.Dock.Top); root.Children.Add(part); }
             foreach (var part in new FrameworkElement[] { buttons, remark }) { DockPanel.SetDock(part, System.Windows.Controls.Dock.Bottom); root.Children.Add(part); }
             root.Children.Add(new ScrollViewer { Content = Table(changes), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
             root.PreviewKeyDown += (sender, args) =>
@@ -51,18 +55,11 @@ namespace NOMAD.MissionPlanner
             Shown += (sender, args) => cancel.Focus();
         }
 
-        private static TableGrid Table(IReadOnlyList<(string Setting, string Now, string New, string Remark)> changes)
+        private static TableGrid Table(IReadOnlyList<(string Setting, string Now, string New, string Meaning)> changes)
         {
-            bool remarks = changes.Any(change => change.Remark != "");
-            var table = remarks ? new TableGrid(("Setting", 1.2), ("Now", 1.2), ("New value", 1.4), ("Remark", 2.2)) :
-                new TableGrid(("Setting", 1.2), ("Now", 1.2), ("New value", 1.4));
+            var table = new TableGrid(("Setting", 1.2), ("Now", 1.2), ("New value", 1.4), ("What it means", 2.2));
             table.AddGroup(null);
-            foreach (var change in changes)
-            {
-                var cells = new List<string> { change.Setting, change.Now, change.New };
-                if (remarks) { cells.Add(change.Remark); }
-                table.AddRow(null, null, cells.ToArray());
-            }
+            foreach (var change in changes) { table.AddRow(null, change.Setting, change.Now, change.New, change.Meaning); }
             return table;
         }
     }

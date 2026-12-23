@@ -17,13 +17,14 @@ namespace NOMAD.MissionPlanner
         public static readonly Color BUTTON_BG = INPUT_BG;
         public static readonly Color HOVER_BG = Color.FromArgb(46, 46, 49);
 
-        // CARD_BORDER is a decoration between parts. CONTROL_EDGE shows where a field, button or check box is.
-        public static readonly Color CARD_BORDER = HOVER_BG;
-        public static readonly Color CONTROL_EDGE = Color.FromArgb(110, 110, 116);
+        // CARD_BORDER is between parts and around a card. CONTROL_EDGE shows where a field, button or check box is.
+        public static readonly Color CARD_BORDER = Color.FromArgb(72, 72, 77);
+        public static readonly Color CONTROL_EDGE = Color.FromArgb(128, 128, 134);
 
         public static readonly Color TEXT_PRIMARY = Color.FromArgb(237, 237, 237);
-        public static readonly Color TEXT_SECONDARY = Color.FromArgb(168, 168, 173);
-        // A disabled control also loses its fill and its edge: this text alone is near the secondary text.
+        // The operator reads the screen outdoors, so this text is also light.
+        public static readonly Color TEXT_SECONDARY = Color.FromArgb(192, 192, 198);
+        // A disabled control also loses its fill and its edge.
         public static readonly Color TEXT_DISABLED = Color.FromArgb(142, 142, 148);
 
         // Selection and emphasis are light, never a state color. The main action is the only light button on a page.

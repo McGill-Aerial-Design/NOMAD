@@ -155,7 +155,8 @@ internal static partial class NativeFenceParametersTests
             while (!task.IsCompleted && clock.ElapsedMilliseconds < 12000) { peer.Pump(5); Application.DoEvents(); }
             Check(task.IsCompleted, "The correction did not finish before its deadline"); task.GetAwaiter().GetResult();
             peer.Clock(601000); Update();
-            Check(Text("_status") == "Fixed and verified 1 setting" && Text("_hint").StartsWith("Restart the aircraft.") && !Main("_testButton"),
+            Check(Text("_status") == "Restart the aircraft" && Text("_hint") ==
+                "1 setting is fixed and verified. Start the test after the restart." && !Field<Wpf.Button>(view, "_testButton").IsEnabled,
                 "The page does not ask for the restart first: " + Text("_status") + ": " + Text("_hint"));
             peer.Clock(4000); Update();
             Check(Text("_status") == "The settings match the team standard" && Main("_testButton"),
@@ -167,7 +168,7 @@ internal static partial class NativeFenceParametersTests
     private static void TestDialog()
     {
         var changes = new List<(string, string, string, string)> { ("Mode button 1", "QSTABILIZE (17)", "RTL (11)", "") };
-        using (var dialog = (Form)Create("ControlChangeDialog", "Fix 1 setting on aircraft 1/1?", "Fix 1 setting", "Note.", changes))
+        using (var dialog = (Form)Create("ControlChangeDialog", "Fix 1 setting on System 1?", "Profile: Example", "Fix 1 setting", "Note.", changes))
         {
             dialog.StartPosition = FormStartPosition.Manual; dialog.Location = new System.Drawing.Point(-20000, -20000);
             dialog.Show(); Application.DoEvents();
@@ -324,7 +325,7 @@ internal static partial class NativeFenceParametersTests
                 Check(task.IsCompleted, "The page did not finish a write before its deadline"); task.GetAwaiter().GetResult();
             }
             void Update() { Call(view, "UpdateData"); Application.DoEvents(); }
-            // The aircraft can be in the air, so the page gives the condition and does not ask for a landing or to disarm.
+            // The aircraft can be in the air, so a refusal gives the condition and does not ask for a landing or to disarm.
             void OnGround(string text) => Check(text.EndsWith("only on the ground and disarmed.") && !text.Contains("isarm the"),
                 "The page gives an instruction that is dangerous in the air: " + text);
             string All(string table) => string.Join("|", Texts(Field<Wpf.Grid>(view, table))).Replace('\u00A0', ' ');
@@ -361,10 +362,15 @@ internal static partial class NativeFenceParametersTests
             int writes = peer.Writes;
             Finish((Task)Call(view, "FixAsync"));
             Check(peer.Writes == writes && question.Contains("Remove the propellers") && question.Contains("Mode button 1"), "Cancel writes nothing");
+            Check(question.StartsWith("Fix 4 settings on System 201, component 42 · QuadPlane?\nProfile: ") && question.Contains("This channel does nothing now."),
+                "The question does not name the aircraft as the page does, or a change has no meaning: " + question);
             answer = true; peer.Heartbeat(true); peer.Pump(40); Update();
             Finish((Task)Call(view, "FixAsync"));
             Check(peer.Writes == writes && !Button("_fix").IsEnabled, "An armed aircraft is not changed");
-            OnGround(Text("_hint")); Call(view, "StartTest"); OnGround(Text("_testStatus"));
+            Check(Text("_status") == "The aircraft is armed" && Text("_hint") ==
+                "5 settings are different from the team standard. Land and disarm to fix them or to test.",
+                "The state line does not say that the aircraft is armed: " + Text("_status") + ": " + Text("_hint"));
+            Call(view, "StartTest"); OnGround(Text("_testStatus"));
             peer.Heartbeat(false); peer.Pump(40); Update(); peer.Written.Clear();
             peer.Connection.giveComport = true;
             // Not a pool thread: on a busy computer, that starts too late.
@@ -375,7 +381,8 @@ internal static partial class NativeFenceParametersTests
                 peer.Values["RC10_OPTION"] == 28 && peer.Writes == writes + 4, "Fix corrects the clear values and leaves the choice: " + Text("_result") +
                 $" nativeBusy={peer.Connection.giveComport}, payloadBusy={Output.GetField("_payloadBusy", Static).GetValue(null)}, writes={string.Join(",", peer.Written)}");
             Check(peer.Written.IndexOf("RC5_OPTION") < peer.Written.IndexOf("RC7_OPTION"), "The arm function is never missing while it moves");
-            Check(Text("_result").StartsWith("Fixed and verified 4 settings") && Text("_status").StartsWith("1 setting is different"), Text("_result"));
+            Check(Text("_result") == "4 settings are fixed and verified." && Text("_status").StartsWith("1 setting is different") && Text("_hint") ==
+                "4 settings are fixed and verified. Change channel 10 in Mission Planner, then restart the aircraft.", Text("_status") + ": " + Text("_hint"));
             Check(Button("_fix").Visibility == System.Windows.Visibility.Collapsed && Button("_undoButton").IsEnabled &&
                 Button("_undoButton").Visibility == System.Windows.Visibility.Visible, "Undo is not offered after a fix");
             Check(Outcomes() == "Changed,Changed,Changed,Changed", "The page does not list what it changed: " + Outcomes());
@@ -412,19 +419,21 @@ internal static partial class NativeFenceParametersTests
             peer.Heartbeat(false); peer.Pump(40); Update(); int count = 0;
             peer.OnWrite = name => { if (++count == 2) { peer.LoseAnswers = true; } };
             Finish((Task)Call(view, "FixAsync")); peer.OnWrite = null;
-            Check(Text("_result") == "Return landing: NOMAD could not confirm the new value.", "A lost answer is reported: " + Text("_result"));
+            Check(Text("_result") == "RTL landing: NOMAD could not confirm the new value.", "A lost answer is reported: " + Text("_result"));
             // The read after the stop has no answer too, so the page does not guess.
             peer.Heartbeat(false); peer.Pump(40); Update();
-            Check(Text("_status") == "The correction stopped before its end" && Outcomes() == "Changed,Not known,Not changed,Not changed",
+            Check(Text("_status") == "Only 1 of 4 settings was fixed" && Outcomes() == "Changed,Not known,Not changed,Not changed",
                 "The rows do not agree with the headline: " + Text("_status") + ": " + Outcomes());
             Check(All("_changeRows").StartsWith("1 changed, 1 not known, 2 not changed"), "The count does not agree with the rows: " + All("_changeRows"));
-            Check(Text("_hint") == "Do not fly. Fix the settings again, or undo. Change channel 10 in Mission Planner.", "The next step is wrong: " + Text("_hint"));
+            Check(Text("_hint") == "Do not fly or test. No answer from the aircraft for RTL landing. Channel 7 arms the aircraft now. Fix again, or undo.",
+                "The next step is wrong: " + Text("_hint"));
+            Check(!Button("_testButton").IsEnabled, "A test can start while a setting of the aircraft is not known");
             Finish((Task)Call(view, "UndoAsync"));
             Check(Text("_result").StartsWith("The aircraft did not answer"), "Undo does not guess: " + Text("_result"));
             peer.LoseAnswers = false; peer.Heartbeat(false); peer.Pump(40); Update(); Finish((Task)Call(view, "UndoAsync"));
             Check(Outcomes() == "" || Field<Wpf.Grid>(view, "_changeRows").Visibility == System.Windows.Visibility.Collapsed,
                 "The rows of the stopped correction stay after the undo");
-            Check(peer.Values["FLTMODE1"] == 17 && peer.Values["Q_RTL_MODE"] == 0 && peer.Values["RC5_OPTION"] == 0 && Text("_result").StartsWith("Restored"),
+            Check(peer.Values["FLTMODE1"] == 17 && peer.Values["Q_RTL_MODE"] == 0 && peer.Values["RC5_OPTION"] == 0 && Text("_result").EndsWith("restored and verified."),
                 "Undo restores a setting that was never confirmed: " + Text("_result"));
             // The second write reaches the aircraft and only its first answers are lost: the read after the stop finds the new value.
             peer.Heartbeat(false); peer.Pump(40); Update(); count = 0;
@@ -443,7 +452,8 @@ internal static partial class NativeFenceParametersTests
             // The undo stops at its second write. The page must not call it a correction.
             count = 0; peer.OnWrite = name => { if (++count == 2) { peer.LoseAnswers = true; } };
             Finish((Task)Call(view, "UndoAsync")); peer.OnWrite = null; peer.LoseAnswers = false; peer.Heartbeat(false); peer.Pump(40); Update();
-            Check(Text("_status") == "The undo stopped before its end" && Text("_hint").StartsWith("Do not fly. Undo again, or fix the settings."),
+            Check(Text("_status") == "Only 1 of 2 settings was undone" && Text("_hint").EndsWith("Undo again, or fix the settings.") &&
+                Text("_hint").Contains("No answer from the aircraft for "),
                 "An undo that stopped has the wrong words: " + Text("_status") + ": " + Text("_hint"));
             Finish((Task)Call(view, "UndoAsync"));
             // The aircraft arms while a correction waits for the link.
@@ -452,7 +462,7 @@ internal static partial class NativeFenceParametersTests
             Check(peer.Writes == writes && Text("_result") == "Mode button 1: the aircraft armed, so NOMAD did not send the new value.",
                 "An aircraft that arms during the wait is not changed: " + Text("_result"));
             Thread.Sleep(3600); Update();
-            Check(Text("_status") == "The aircraft does not respond" && Text("_hint") == "Keep clear: it was armed. Check the link.",
+            Check(Text("_status") == "The aircraft does not respond" && Text("_hint") == "Keep clear: the aircraft was armed. Check the link.",
                 "A silent aircraft gives the wrong instruction: " + Text("_status") + ": " + Text("_hint"));
             peer.Heartbeat(false); peer.Pump(40); Update();
 
@@ -461,7 +471,7 @@ internal static partial class NativeFenceParametersTests
             var service = Plugin.GetType("NOMAD.MissionPlanner.NomadJoystickService", true).GetProperty("Test", BindingFlags.Static | BindingFlags.NonPublic);
             Check(service.GetValue(null) != null && Text("_status") == "13 controls left", "The test starts with the live channels: " + Text("_status"));
             Check(Text("_testStatus").Contains("5 settings are different"), "The test does not say that the settings are different: " + Text("_testStatus"));
-            string Arm() => Field<object>(view, "_armNote").GetType().GetProperty("Words", Hidden).GetValue(Field<object>(view, "_armNote")) is Wpf.TextBlock note ? note.Text : "";
+            string Arm() => Field<object>(view, "_safetyNote").GetType().GetProperty("Words", Hidden).GetValue(Field<object>(view, "_safetyNote")) is Wpf.TextBlock note ? note.Text : "";
             Check(Arm().StartsWith("Propellers must be off.") && Arm().Contains("Arm switch (channel 7) last"), "The arm switch warning is wrong: " + Arm());
             foreach (ushort roll in new ushort[] { 1100, 1900 })
             { peer.Channels(roll, 1500, 1100, 1500, 1000, 1500, 2000, 1293); peer.Pump(60); Call(view, "ObserveTest"); }
@@ -497,7 +507,7 @@ internal static partial class NativeFenceParametersTests
             MoveAll();
             Check(Text("_status") == "All 13 controls moved" && Text("_hint") == "Was each function and direction correct?",
                 "The page says more than NOMAD knows: " + Text("_status") + ": " + Text("_hint"));
-            Check(Button("_testButton").Visibility == System.Windows.Visibility.Collapsed && Button("_correct").Visibility == System.Windows.Visibility.Visible &&
+            Check((string)Button("_testButton").Content == "Stop test" && Button("_correct").Visibility == System.Windows.Visibility.Visible &&
                 Button("_wrongButton").Visibility == System.Windows.Visibility.Visible, "The page does not ask for the answer of the operator");
             Call(view, "StopTest", ""); Check(!Complete() && Text("_testStatus").Contains("13 of 13 controls moved"), "A test is complete without an answer");
             peer.Heartbeat(false); peer.Pump(40); Call(view, "StartTest"); MoveAll(); Call(view, "Answer", true);
@@ -513,9 +523,9 @@ internal static partial class NativeFenceParametersTests
             }
             Sticks(1500, 1500); Call(view, "StartTest"); Sticks(1500, 1500); Sticks(1900, 1500); Sticks(1900, 1900); Sticks(1900, 1910);
             Call(view, "Answer", false);
-            string firstGroup = ((Wpf.TextBlock)Field<Wpf.StackPanel>(view, "_testCells").Children[0]).Text;
-            Check(Text("_status") == "Do not fly: check yaw stick" && Text("_hint").StartsWith("It moved last when you clicked Not correct. ") &&
-                firstGroup == "Moved last when you clicked Not correct",
+            string firstGroup = Texts(Field<Wpf.StackPanel>(view, "_testCells").Children[0]).First();
+            Check(Text("_status") == "Do not fly: check yaw stick" && Text("_hint").StartsWith("It moved last before your report. ") &&
+                firstGroup == "Moved last before your report",
                 "The page does not name the control that moved last: " + Text("_status") + ": " + Text("_hint") + " / " + firstGroup);
             peer.Heartbeat(false); peer.Pump(40); Call(view, "StartTest");
             using (var window = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new System.Drawing.Point(-20000, -20000) })
@@ -530,7 +540,7 @@ internal static partial class NativeFenceParametersTests
             Call(view, "StartTest"); Check(service.GetValue(null) != null, "The test starts after the second window closed");
             Thread.Sleep(3600); Call(view, "ObserveTest");
             Check(service.GetValue(null) == null && Text("_testStatus").Contains("did not respond"), "A silent aircraft stops the test");
-            Check(Text("_status") == "The aircraft does not respond" && Text("_hint") == "Keep clear: it can be armed. Check the link, then start the test again.",
+            Check(Text("_status") == "The aircraft does not respond" && Text("_hint") == "Keep clear: the aircraft can be armed. Check the link, then start the test again.",
                 "A lost aircraft is not the headline: " + Text("_status") + ": " + Text("_hint"));
             Check(!Button("_testButton").IsEnabled, "A test can start without an answer from the aircraft");
             peer.Heartbeat(false); peer.Pump(40); Call(view, "StartTest"); peer.Connection.ReadOnly = true; Update();

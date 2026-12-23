@@ -44,6 +44,7 @@ namespace NOMAD.MissionPlanner
         private readonly WpfPage _page = new WpfPage("Controls");
         private readonly TextBlock _status, _hint, _result;
         private readonly NoteLine _resultNote = new NoteLine();
+        private readonly NoteLine _safetyNote = new NoteLine();
         private readonly Button _fix, _undoButton;
         private readonly TableGrid _rows = new TableGrid(("Setting", 1.2), ("Now", 1.2), ("Standard", 1.3), ("What it means", 2.6));
         private readonly TableGrid _changeRows = new TableGrid(("Setting", 1.2), ("Now", 1.2), ("New value", 1.3), ("Result", 2.6));
@@ -59,7 +60,7 @@ namespace NOMAD.MissionPlanner
             _undoButton = WpfUi.Action("Undo…", () => UiAsync.Run(this, UndoAsync, "Undo settings"));
             _undoButton.ToolTip = "Write the previous values again.";
             _correct = WpfUi.Action("All correct", () => Answer(true));
-            _wrongButton = WpfUi.Action("Not correct", () => Answer(false));
+            _wrongButton = WpfUi.Action("Report wrong control", () => Answer(false));
             _wrongButton.ToolTip = "Stop the test: a control has a wrong function or direction.";
             _page.Content.Children.Add(_changeRows); _page.Content.Children.Add(_rows);
             AddTest();
@@ -108,17 +109,38 @@ namespace NOMAD.MissionPlanner
         {
             ShowHeader();
             var (level, words, next, main) = Testing ? TestState() : PageState();
-            _page.State.Show(level, words, next, Testing ? TestProgress() : (double?)null);
+            double? progress = Testing ? TestProgress() : words == NotChecked && _session.Progress.All > 0 ?
+                _session.Progress.Read / (double)_session.Progress.All : (double?)null;
+            _page.State.Show(level, ForVehicle(words), ForVehicle(next), progress, Testing);
             ShowActions(main);
+            // This line is for a person beside the propellers, so it stays in view.
+            _safetyNote.Show(StateLevel.Warning, ForVehicle(Safety()));
         }
 
-        // The main screen calls this two times each second, because an arm state must be new.
+        // The main screen calls this two times each second, because an arm state must be new. An old flight mode does not show.
         internal void ShowHeader() => _page.Header.Show(!Testing ? "Controls" : _session == null ? "Ground station test" : "Preflight test",
-            string.Join(" · ", new[] { _aircraft?.ToString(), Testing && _session != null && !ModeUnknown ? _session.Mode : null }
+            string.Join(" · ", new[] { _aircraft?.ToString() ?? VehicleName, _session != null && !Lost && !ModeUnknown ? _session.Mode : null }
                 .Where(text => text != null)));
+
+        // "a rover" is "Rover" in the header.
+        private string VehicleName
+        {
+            get
+            {
+                string kind = _session?.OtherVehicle?.Split(new[] { ' ' }, 2)[1];
+                return kind == null ? null : char.ToUpperInvariant(kind[0]) + kind.Substring(1);
+            }
+        }
+
+        // A rover or a boat is not an aircraft.
+        private string ForVehicle(string text) => _session?.OtherVehicle == null ? text :
+            text.Replace("aircraft", "vehicle").Replace("AIRCRAFT", "VEHICLE");
+
+        private const string NotChecked = "The settings are not checked yet";
 
         // The first state that is true is the state of the page: work, a failed correction, the connection, the comparison.
         // "Main" is the button of the next step. It is null when the next step is outside of NOMAD.
+        // "Next" has at most two lines in a small window: a count is there, and the names are in the list.
         private (StateLevel Level, string Words, string Next, Button Main) PageState()
         {
             if (_writing != null)
@@ -128,59 +150,103 @@ namespace NOMAD.MissionPlanner
             }
             if (_work != null) { return (StateLevel.Working, _work, "Do not disconnect the aircraft.", null); }
             // A correction that changed nothing is less important than an aircraft that went silent.
-            if (_problem != null && (SomeChanged || !Lost))
-            {
-                var again = _undid ? _undoButton : _fix;
-                return SomeChanged ? (StateLevel.Critical, "The " + (_undid ? "undo" : "correction") + " stopped before its end",
-                        "Do not fly. " + OnGround(_undid ? "Undo again, or fix the settings." : "Fix the settings again, or undo.",
-                            "fix or undo the settings") + ManualNames(), again) :
-                    (StateLevel.Warning, "NOMAD did not change the aircraft", _problem + " " + OnGround("Try again.", "try again"), again);
-            }
+            if (_problem != null && (SomeChanged || !Lost)) { return Stopped(); }
             if (_wrong) { return WrongControl(); }
             if (_session == null && FlightSample.IsOpen(OutputController.CurrentConnection()))
             {
-                return (StateLevel.Off, "NOMAD cannot check this aircraft", "Mission Planner uses this connection only to read. " +
-                    "You can test only the ground station controls.", null);
+                return (StateLevel.Off, "NOMAD cannot check this aircraft",
+                    "Mission Planner uses this connection only to read. You can test only the ground station.", null);
             }
             if (_session == null)
             {
-                return (StateLevel.Off, "No aircraft connected", "Connect the aircraft in Mission Planner. The check starts automatically. " +
-                    "Without an aircraft, you can test only the ground station controls.", null);
+                return (StateLevel.Off, "No aircraft connected", "Connect it in Mission Planner. You can test only the ground station now.", null);
             }
             if (Lost)
             {
-                return (StateLevel.Warning, "The aircraft does not respond", ShownArmed ?
-                    "Keep clear: it was armed. Check the link." : TestIncomplete ?
-                    "Keep clear: it can be armed. Check the link, then start the test again." : "Check the link." +
+                bool danger = ShownArmed || TestIncomplete;
+                return (danger ? StateLevel.Critical : StateLevel.Warning, "The aircraft does not respond", ShownArmed ?
+                    "Keep clear: the aircraft was armed. Check the link." : TestIncomplete ?
+                    "Keep clear: the aircraft can be armed. Check the link, then start the test again." : "Check the link." +
                     (_differences.Count > 0 ? " The values below are the last ones that NOMAD read." : ""), null);
             }
             if (!_session.Loaded)
             {
-                return (StateLevel.Working, "The settings are not checked yet", "Mission Planner loads the parameters first. " +
-                    "If this does not end, refresh the parameters in Mission Planner.", null);
+                var (read, all) = _session.Progress;
+                return (StateLevel.Working, NotChecked, (all > 0 ? "Mission Planner read " + read + " of " + all + " settings." :
+                    "Mission Planner reads the settings first.") + " If this stops, refresh the parameters there.", null);
             }
+            if (ShownArmed) { return Armed(); }
             if (_aircraft == null) { return NoStandard(); }
-            return _differences.Count > 0 ? DifferentSettings() : _restart ? Restart() : TestIncomplete ?
-                (StateLevel.Warning, "The preflight test is not complete", Moved() + " " + (ShownArmed ? "Keep clear." :
-                    OnGround("Start the test again.", "start the test")), _testButton) : TestComplete ?
-                (StateLevel.Normal, "Test completed " + _testEnd, "You confirmed all " + _cells.Count + " controls, and the settings match the " +
-                    "team standard." + GroundControlsWork(), (Button)null) :
-                (StateLevel.Normal, "The settings match the team standard", OnGround("The controls are not tested yet. " +
+            return _differences.Count > 0 ? DifferentSettings() : _restart ? Restart() : TestIncomplete ? NotComplete() :
+                TestComplete ? Complete() : (StateLevel.Off, "The settings match the team standard", OnGround("The controls are not tested yet. " +
                     "Start the preflight test.", "start the test"), _testButton);
+        }
+
+        // The page gives the facts. The purpose is first in "Land and disarm to …", so it is not an instruction to land now.
+        private (StateLevel Level, string Words, string Next, Button Main) Armed()
+        {
+            const string words = "The aircraft is armed";
+            string down = HasPropellers ? "Land and disarm" : "Disarm";
+            return _restart ? (StateLevel.Warning, words, _result.Text + " To use them, " + char.ToLowerInvariant(down[0]) + down.Substring(1) +
+                    ", then restart the aircraft.", null) :
+                _differences.Count > 0 ? (StateLevel.Warning, words, Different + ". " + down + " to fix " +
+                    (_differences.Count == 1 ? "it" : "them") + " or to test.", null) :
+                TestIncomplete ? (StateLevel.Warning, words, "Keep clear. The preflight test is not complete. " + down + " to test again.", null) :
+                TestComplete ? (StateLevel.Normal, words, "The preflight test is complete (" + _testEnd + ").", null) :
+                (StateLevel.Off, words, (_aircraft == null ? "" : "The settings match the team standard. ") + down + " to test the controls.",
+                    (Button)null);
+        }
+
+        // A correction or an undo that did not finish: how much it did, why it stopped, and what that means.
+        private (StateLevel Level, string Words, string Next, Button Main) Stopped()
+        {
+            string done = _undid ? "undone" : "fixed", again = _undid ? "Undo again, or fix the settings." : "Fix again, or undo.";
+            var main = _undid ? _undoButton : _fix;
+            int changed = _changes.Count(change => Outcome(change).Words == Changed), all = _changes.Count;
+            if (!SomeChanged)
+            { return (StateLevel.Warning, "NOMAD did not change the aircraft", _problem + " " + OnGround("Try again.", "try again"), main); }
+            if (changed == all)
+            {
+                return (StateLevel.Warning, (all == 1 ? "The setting is " : "All " + all + " settings are ") + done + " now",
+                    "The aircraft gave its last answer late. Restart it and connect it again, then do the preflight test.", null);
+            }
+            string cause = _unconfirmed == null ? "" : "No answer from the aircraft for " + LowerFirst(ControlMapping.Title(_unconfirmed)) + ". ";
+            return (StateLevel.Critical, changed == 0 ? "NOMAD does not know if the setting is " + done :
+                "Only " + changed + " of " + all + " settings " + (changed == 1 ? "was " : "were ") + done,
+                "Do not fly or test. " + cause + ArmChannelsNow() + OnGround(again, "fix or undo the settings"), main);
+        }
+
+        // An arm switch that is on a different channel surprises the pilot, so the state line says where it is.
+        private string ArmChannelsNow()
+        {
+            bool Arms(double value) => value == 153 || value == 154 || value == 165;
+            var arming = _changes.Where(change => change.Name.EndsWith("_OPTION") && (Arms(change.Before) || Arms(change.After))).ToList();
+            if (arming.Count == 0) { return ""; }
+            if (_session?.Loaded != true || arming.Any(change => change.Name == _unconfirmed))
+            { return "NOMAD does not know which channel arms the aircraft. "; }
+            var channels = Enumerable.Range(1, 16).Where(channel => Arms(_session.Read("RC" + channel + "_OPTION") ?? 0))
+                .Select(channel => channel.ToString()).ToList();
+            return channels.Count == 0 ? "No channel arms the aircraft now. " : channels.Count == 1 ?
+                "Channel " + channels[0] + " arms the aircraft now. " : "Channels " + Names(channels) + " arm the aircraft now. ";
         }
 
         private (StateLevel Level, string Words, string Next, Button Main) DifferentSettings()
         {
             int fixable = _differences.Count(item => item.CanFix);
-            string manual = ManualNames() + (_restart ? " Then restart the aircraft." : "");
+            string manual = ManualNames();
+            // The new settings need the restart. Without this line, the operator would fly with the old ones.
+            if (_restart)
+            {
+                return (StateLevel.Warning, Different, _result.Text + manual.TrimEnd('.') +
+                    (manual == "" ? " Fix the others, then restart the aircraft." : ", then restart the aircraft."), fixable == 0 ? null : _fix);
+            }
             return (StateLevel.Warning, Different, fixable == 0 ? manual.TrimStart() :
                 OnGround("NOMAD can fix " + fixable + "." + manual, "fix these"), fixable == 0 ? null : _fix);
         }
 
-        private (StateLevel Level, string Words, string Next, Button Main) Restart() => (StateLevel.Normal,
-            _result.Text == "" ? "The settings match the team standard" : _result.Text.TrimEnd('.'), _started != null ?
-            "Restart the aircraft. NOMAD sees the new start, and then the preflight test is next." :
-            "Restart the aircraft and connect it again. NOMAD cannot see the new start on this link. Then do the preflight test.", null);
+        private (StateLevel Level, string Words, string Next, Button Main) Restart() => (StateLevel.Warning, "Restart the aircraft",
+            _result.Text + (_started != null ? " Start the test after the restart." :
+                " NOMAD cannot see the restart on this link: connect again before the test."), null);
 
         // Why there is no comparison: the vehicle is of another kind, or its parameters do not show the kind.
         private (StateLevel Level, string Words, string Next, Button Main) NoStandard() => _session.OtherVehicle is string vehicle ?
@@ -189,25 +255,19 @@ namespace NOMAD.MissionPlanner
             (StateLevel.Warning, "Settings not checked: aircraft type not known", "Refresh the parameters in Mission Planner. " +
                 "If this stays, compare the settings with the team guide.", null);
 
-        // After a test, the ground station controls are live again. A switch that keeps its position does not have its function yet.
-        private string GroundControlsWork()
-        {
-            if (!_cells.Any(cell => cell.Ground)) { return ""; }
-            var switches = InputBinding.Parse(_config.Inputs).Where(input => input.Enabled && input.Source.StartsWith("AxisSwitch"))
-                .Select(input => input.Name).ToList();
-            return "\nThe ground station controls operate the payload now. Keep clear." + (switches.Count == 0 ? "" :
-                " Move " + Names(switches) + " one time, so that the function agrees with the position.");
-        }
-
         private string Different => _differences.Count == 1 ? "1 setting is different from the team standard" :
             _differences.Count + " settings are different from the team standard";
 
         // " Change channel 10 in Mission Planner.", or an empty text when NOMAD can fix all of them.
         private string ManualNames()
         {
-            var names = _differences.Where(item => !item.CanFix).Select(item => char.ToLowerInvariant(item.What[0]) + item.What.Substring(1)).ToList();
+            var names = _differences.Where(item => !item.CanFix).Select(item => LowerFirst(item.What)).ToList();
             return names.Count == 0 ? "" : " Change " + (names.Count > 4 ? names.Count + " settings" : Names(names)) + " in Mission Planner.";
         }
+
+        // "Channel 9" in a sentence is "channel 9", but "RTL landing" stays.
+        private static string LowerFirst(string text) =>
+            text.Length > 1 && char.IsUpper(text[1]) ? text : char.ToLowerInvariant(text[0]) + text.Substring(1);
 
         private static string Names(IReadOnlyList<string> names) => names.Count == 1 ? names[0] :
             string.Join(", ", names.Take(names.Count - 1)) + " and " + names[names.Count - 1];
@@ -225,7 +285,7 @@ namespace NOMAD.MissionPlanner
             _undoButton.Visibility = changed && !Testing ? Visibility.Visible : Visibility.Collapsed;
             // The state line or the table already has these results.
             _resultNote.Visibility = _result.Text == "" || _writing != null || (_problem != null && (SomeChanged || !Lost)) ||
-                (_restart && !Lost && _aircraft != null && _differences.Count == 0) ? Visibility.Collapsed : Visibility.Visible;
+                (_restart && !Lost && _aircraft != null) ? Visibility.Collapsed : Visibility.Visible;
             _fix.IsEnabled = _undoButton.IsEnabled = !_busy && _session?.CanApply == true;
             foreach (var button in new[] { _fix, _undoButton, _correct, _testButton }) { WpfUi.SetMain(button, button == main); }
             ShowTestButtons(main);
@@ -247,9 +307,11 @@ namespace NOMAD.MissionPlanner
             // After an undo, a restored setting can be different from the standard again. Then it is in the comparison only.
             var changes = Testing ? new List<ParameterChange>() : _writing ?? (_problem != null && SomeChanged ? _changes : _restart ?
                 _changes.Where(change => _differences.All(item => item.Name != change.Name)).ToList() : new List<ParameterChange>());
-            var shown = Testing || _writing != null ? new List<ControlDifference>() :
-                _differences.Where(item => changes.All(change => change.Name != item.Name)).ToList();
-            string key = string.Join("|", changes.Select(change => change.Name + Outcome(change).Words + _session?.Read(change.Name))
+            // A setting that the operator must change stays in view, also while NOMAD writes the others.
+            var shown = Testing ? new List<ControlDifference>() : _differences.Where(item => (_writing == null || !item.CanFix) &&
+                changes.All(change => change.Name != item.Name)).ToList();
+            bool done = _writing == null && _problem == null;
+            string key = done + string.Join("|", changes.Select(change => change.Name + Outcome(change).Words + _session?.Read(change.Name))
                 .Concat(shown.Select(item => item.Name + item.Found + ">" + item.Expected)));
             _changeRows.Visibility = changes.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             _rows.Visibility = shown.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -257,13 +319,17 @@ namespace NOMAD.MissionPlanner
             if (key == _shown || _session == null) { return; }
             _shown = key;
             _changeRows.Clear(); _rows.Clear();
-            if (changes.Count > 0) { _changeRows.AddGroup(Heading(null, Counts(changes), _writing == null ? _problem ?? "" : "")); }
+            _changeRows.SetTitles("Setting", done ? "Before" : "Now", done ? "Now" : "New value", "Result");
+            // The state line has the cause when the aircraft did not answer.
+            if (changes.Count > 0) { _changeRows.AddGroup(Heading(null, Counts(changes), _writing == null && _unconfirmed == null ? _problem ?? "" : "")); }
             foreach (var change in changes)
             {
                 var (level, words) = Outcome(change);
-                _changeRows.AddRow(change.Name, level, ControlMapping.Title(change.Name),
-                    words == NotKnown ? NotKnown : _session.Describe(change.Name, _session.Read(change.Name)),
-                    _session.Describe(change.Name, change.After), words);
+                string now = words == NotKnown ? NotKnown : _session.Describe(change.Name, _session.Read(change.Name));
+                // After a stop, a check mark would look like a good result.
+                _changeRows.AddResult(change.Name, _problem != null && level == StateLevel.Normal ? (StateLevel?)null : level,
+                    ControlMapping.Title(change.Name), done ? _session.Describe(change.Name, change.Before) : now,
+                    done ? now : _session.Describe(change.Name, change.After), words);
             }
             var fixable = shown.Where(item => item.CanFix).ToList();
             var manual = shown.Where(item => !item.CanFix).ToList();
@@ -302,7 +368,7 @@ namespace NOMAD.MissionPlanner
             heading.Margin = new Thickness(0, _rows.Children.Count == 0 ? 0 : NOMADTheme.SECTION_GAP, 0, NOMADTheme.GAP);
             _rows.AddGroup(heading);
             foreach (var item in items)
-            { _rows.AddRow(item.Name, null, item.What, _session.Describe(item.Name, item.Found), StandardText(item), Meaning(item)); }
+            { _rows.AddRow(item.Name, item.What, _session.Describe(item.Name, item.Found), StandardText(item), Meaning(item)); }
         }
 
         private static StackPanel Heading(StateLevel? level, string title, string note = "")
@@ -336,7 +402,7 @@ namespace NOMAD.MissionPlanner
             var fixable = _differences.Where(item => item.CanFix).ToList();
             var changes = fixable.OrderBy(item => item.Expected == 0 ? 1 : 0)
                 .Select(item => new ParameterChange { Name = item.Name, Before = (float)item.Found, After = (float)item.Expected }).ToList();
-            return WriteAsync(changes, "Fix", fixable.ToDictionary(item => item.Name, item => item.Why), "Fixed and verified {0}.");
+            return WriteAsync(changes, "Fix");
         }
 
         private List<ParameterChange> UndoChanges() => _session?.Loaded != true || _session.Generation != _originalsGeneration ?
@@ -355,7 +421,7 @@ namespace NOMAD.MissionPlanner
                 ShowState();
                 return;
             }
-            await WriteAsync(changes, "Undo", new Dictionary<string, string>(), "Restored and verified {0}.");
+            await WriteAsync(changes, "Undo");
         }
 
         // Reads a setting that was sent without an answer, so Undo knows if the aircraft has it.
@@ -374,23 +440,26 @@ namespace NOMAD.MissionPlanner
             finally { _busy = false; _work = null; if (Active) { UpdateData(); } }
         }
 
-        // "action" is Fix or Undo. "why" has a remark for some of the settings.
-        private ControlChangeDialog Question(List<ParameterChange> changes, string action, IDictionary<string, string> why)
+        // "action" is Fix or Undo.
+        private ControlChangeDialog Question(List<ParameterChange> changes, string action)
         {
             string count = action + " " + changes.Count + (changes.Count == 1 ? " setting" : " settings");
-            return new ControlChangeDialog(count + " on " + _session.TargetDescription + "?", count,
+            string Means(ParameterChange change) => action == "Undo" ? "The value from before the fix." :
+                Meaning(_differences.First(item => item.Name == change.Name));
+            return new ControlChangeDialog(count + " on " + _session.SystemText + " · " + (_aircraft?.ToString() ?? "aircraft") + "?",
+                "Profile: " + _session.ProfileName, count,
                 "The transmitter must use the same channels. After this, restart the aircraft.",
                 changes.Select(change => (ControlMapping.Title(change.Name), _session.Describe(change.Name, change.Before),
-                    _session.Describe(change.Name, change.After), why.TryGetValue(change.Name, out string remark) ? remark : "")).ToList());
+                    _session.Describe(change.Name, change.After), Means(change))).ToList());
         }
 
-        private bool Ask(List<ParameterChange> changes, string action, IDictionary<string, string> why)
+        private bool Ask(List<ParameterChange> changes, string action)
         {
-            using (var dialog = Question(changes, action, why))
+            using (var dialog = Question(changes, action))
             { return Confirm?.Invoke(dialog.Summary) ?? dialog.ShowDialog(this) == System.Windows.Forms.DialogResult.OK; }
         }
 
-        private async Task WriteAsync(List<ParameterChange> changes, string action, IDictionary<string, string> why, string success)
+        private async Task WriteAsync(List<ParameterChange> changes, string action)
         {
             if (!Active || _busy || changes.Count == 0 || _session?.CanApply != true) { return; }
             var session = _session; var sent = new List<ParameterChange>();
@@ -398,7 +467,7 @@ namespace NOMAD.MissionPlanner
             _busy = true; ShowState();
             try
             {
-                if (!Ask(changes, action, why) || !Active) { return; }
+                if (!Ask(changes, action) || !Active) { return; }
                 // The results of the last test are for the settings from before this change.
                 ClearTest(); ShowResult(null, ""); ClearChanges();
                 var started = session.Started;
@@ -410,7 +479,8 @@ namespace NOMAD.MissionPlanner
                 { Originals.Add(change.Name, change.Before); }
                 if (problem != null) { _unconfirmed = sent.LastOrDefault()?.Name ?? _unconfirmed; await ReadAgainAsync(session); }
                 else if (action == "Undo") { Originals.Clear(); } // The next Fix starts from the values at that time.
-                string result = problem ?? string.Format(success, sent.Count == 1 ? "1 setting" : sent.Count + " settings");
+                string result = problem ?? (sent.Count == 1 ? "1 setting is " : sent.Count + " settings are ") +
+                    (action == "Undo" ? "restored" : "fixed") + " and verified.";
                 // The operator can be on a different page now.
                 if (!Active || FindForm() == null || !Visible)
                 {

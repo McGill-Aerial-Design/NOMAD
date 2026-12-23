@@ -32,17 +32,21 @@ namespace NOMAD.MissionPlanner
             SizeChanged += (sender, args) => PlaceParts(args.NewSize.Width);
         }
 
+        // The place of the title is the same on each page, also on a page without this frame.
+        internal static (double Edge, double Top) TitlePlace(double width) =>
+            width < SmallWindow ? (NOMADTheme.EDGE_SMALL, NOMADTheme.PAD) : (NOMADTheme.SECTION_GAP, NOMADTheme.SECTION_GAP);
+
         private void PlaceParts(double width)
         {
             bool small = width < SmallWindow;
-            double edge = small ? NOMADTheme.EDGE_SMALL : NOMADTheme.SECTION_GAP;
+            var (edge, top) = TitlePlace(width);
             double right = Math.Max(edge, width - NOMADTheme.PAGE_WIDTH - edge);
             double gap = small ? NOMADTheme.GAP : NOMADTheme.PAD;
-            _top.Margin = new Thickness(edge, small ? NOMADTheme.PAD : edge, right, 0);
+            _top.Margin = new Thickness(edge, top, right, 0);
             _scroll.Padding = new Thickness(edge, gap, right, 0);
             Content.Margin = new Thickness(0, 0, 0, edge);
             Header.Margin = new Thickness(0, 0, 0, gap);
-            State.Padding = new Thickness(NOMADTheme.GROUP_GAP, gap, NOMADTheme.GROUP_GAP, gap);
+            State.Padding = new Thickness(NOMADTheme.GROUP_GAP, gap - 4, NOMADTheme.GROUP_GAP, gap - 4);
             foreach (FrameworkElement note in Notes.Children) { note.Margin = new Thickness(0, gap, 0, 0); }
         }
     }
@@ -69,12 +73,14 @@ namespace NOMAD.MissionPlanner
 
         internal void Clear() { Children.Clear(); RowDefinitions.Clear(); _last.Clear(); }
 
-        // The columns of all groups are the same, so the first group shows the titles. The heading can be null.
+        // For the next groups. The number of columns stays the same.
+        internal void SetTitles(params string[] titles) => Array.Copy(titles, _titles, _titles.Length);
+
+        // Each group shows the titles, because the first one can be out of view. The heading can be null.
         internal void AddGroup(UIElement heading)
         {
-            bool first = Children.Count == 0;
             if (heading != null) { AddLine(heading); }
-            for (int column = 0; first && column < _titles.Length; column++)
+            for (int column = 0; column < _titles.Length; column++)
             {
                 Add(new TextBlock { Text = _titles[column], FontSize = NOMADTheme.TEXT_META, Foreground = WpfTheme.SecondaryText,
                     Margin = new Thickness(0, 0, NOMADTheme.GROUP_GAP, NOMADTheme.GAP / 2) }, column, true);
@@ -83,19 +89,23 @@ namespace NOMAD.MissionPlanner
             AddRule();
         }
 
-        // The last cell gives the meaning of the row, or its result with a mark.
-        internal void AddRow(string tip, StateLevel? level, params string[] cells)
+        // The last cell gives the meaning of the row.
+        internal void AddRow(string tip, params string[] cells) => Add(tip, cells, null);
+
+        // The last cell gives the result. A result without a level has the same place, but no mark.
+        internal void AddResult(string tip, StateLevel? level, params string[] cells)
+        {
+            var result = new NoteLine(); result.Show(level, cells[cells.Length - 1], true);
+            Add(tip, cells, result);
+        }
+
+        private void Add(string tip, string[] cells, NoteLine result)
         {
             for (int column = 0; column < cells.Length; column++)
             {
-                FrameworkElement cell;
-                if (column == cells.Length - 1 && level != null)
-                { var result = new NoteLine(); result.Show(level, cells[column]); cell = result; }
-                else
-                {
-                    cell = new TextBlock { Text = KeepLastWord(cells[column]), TextWrapping = TextWrapping.Wrap,
-                        Foreground = column == cells.Length - 1 ? WpfTheme.SecondaryText : WpfTheme.Text };
-                }
+                bool last = column == cells.Length - 1;
+                FrameworkElement cell = last && result != null ? result : (FrameworkElement)new TextBlock { TextWrapping = TextWrapping.Wrap,
+                    Text = KeepLastWord(cells[column]), Foreground = last ? WpfTheme.SecondaryText : WpfTheme.Text };
                 cell.ToolTip = tip;
                 cell.Margin = new Thickness(0, NOMADTheme.GAP, NOMADTheme.GROUP_GAP, NOMADTheme.GAP);
                 Add(cell, column, false);

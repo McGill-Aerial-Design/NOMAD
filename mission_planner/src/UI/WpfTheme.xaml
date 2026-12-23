@@ -86,6 +86,7 @@
         <Setter Property="local:WpfLook.Pressed" Value="{x:Static local:WpfTheme.SecondaryText}" />
         <Setter Property="BorderBrush" Value="{x:Static local:WpfTheme.Main}" />
         <Setter Property="FontWeight" Value="SemiBold" />
+        <Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="FontWeight" Value="Normal" /></Trigger></Style.Triggers>
     </Style>
     <Style TargetType="Button" BasedOn="{StaticResource NomadButton}" />
 
@@ -641,7 +642,8 @@
             </Trigger>
         </Style.Triggers>
     </Style>
-    <!-- The part of a page that scrolls. It takes the focus, so the arrow and page keys scroll a page without fields. -->
+    <!-- The part of a page that scrolls. It takes the focus, so the arrow and page keys scroll a page without fields. The scroll
+         bar is in the edge of the page, so the content keeps the width of the state line. -->
     <Style x:Key="NomadPageScroll" TargetType="ScrollViewer">
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="Focusable" Value="True" />
@@ -651,12 +653,11 @@
             <Setter.Value>
                 <ControlTemplate TargetType="ScrollViewer">
                     <Grid>
-                        <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                         <ScrollContentPresenter Margin="{TemplateBinding Padding}" />
-                        <ScrollBar x:Name="PART_VerticalScrollBar" Grid.Column="1" Maximum="{TemplateBinding ScrollableHeight}"
+                        <ScrollBar x:Name="PART_VerticalScrollBar" HorizontalAlignment="Right" Maximum="{TemplateBinding ScrollableHeight}"
                                    ViewportSize="{TemplateBinding ViewportHeight}" Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"
                                    Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}" />
-                        <Border x:Name="Ring" Grid.ColumnSpan="2" Style="{StaticResource InnerFocusRing}" />
+                        <Border x:Name="Ring" Style="{StaticResource InnerFocusRing}" />
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsKeyboardFocused" Value="True">

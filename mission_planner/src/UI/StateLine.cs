@@ -23,11 +23,11 @@ namespace NOMAD.MissionPlanner
             Visibility = Visibility.Collapsed;
         }
 
-        // Without a level, the text has no mark.
-        internal void Show(StateLevel? level, string words)
+        // Without a level, the text has no mark. "aligned" keeps the place of the mark, for a text below others that have one.
+        internal void Show(StateLevel? level, string words, bool aligned = false)
         {
             bool changed = Words.Text != words;
-            _mark.Visibility = level == null ? Visibility.Collapsed : Visibility.Visible;
+            _mark.Visibility = level != null ? Visibility.Visible : aligned ? Visibility.Hidden : Visibility.Collapsed;
             _mark.Level = level ?? StateLevel.Off;
             Words.Text = words;
             Visibility = words == "" ? Visibility.Collapsed : Visibility.Visible;
@@ -44,7 +44,7 @@ namespace NOMAD.MissionPlanner
     internal sealed class StateLine : Border
     {
         private readonly StateMark _mark = new StateMark(24) { Margin = new Thickness(0, 2, NOMADTheme.GROUP_GAP, 0) };
-        private readonly ProgressBar _progress = new ProgressBar { Margin = new Thickness(0, NOMADTheme.GAP / 2, 0, 0), Maximum = 1 };
+        private readonly ProgressBar _progress = new ProgressBar { Margin = new Thickness(0, NOMADTheme.PAD, 0, 0), Maximum = 1 };
         private readonly StackPanel _text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         internal TextBlock Words { get; } = new TextBlock { FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
         internal TextBlock Next { get; } = new TextBlock { TextWrapping = TextWrapping.Wrap };
@@ -67,20 +67,20 @@ namespace NOMAD.MissionPlanner
             Show(StateLevel.Off, "", "");
         }
 
-        // With progress (0 to 1), the words are large: the operator reads them while the hands and eyes do the work.
-        internal void Show(StateLevel level, string words, string next, double? progress = null)
+        // "progress" is from 0 to 1. "large" is for words that the operator reads while the hands and eyes do the work.
+        internal void Show(StateLevel level, string words, string next, double? progress = null, bool large = false)
         {
             bool changed = Words.Text != words;
             _mark.Level = level;
             Words.Text = words;
-            Words.FontSize = progress == null ? NOMADTheme.TEXT_TITLE : NOMADTheme.TEXT_FLIGHT;
-            _mark.Width = _mark.Height = progress == null ? 24 : 32;
+            Words.FontSize = large ? NOMADTheme.TEXT_FLIGHT : NOMADTheme.TEXT_TITLE;
+            _mark.Width = _mark.Height = large ? 32 : 24;
             bool danger = level == StateLevel.Critical;
             BorderBrush = danger ? WpfTheme.Error : WpfTheme.Outline;
             // The page sets the space inside. A thicker edge must not move the text.
             BorderThickness = new Thickness(danger ? 2 : 1); Margin = new Thickness(danger ? -1 : 0);
             Next.Text = next;
-            Next.Margin = new Thickness(0, progress == null ? NOMADTheme.GAP / 2 : 0, 0, 0);
+            Next.Margin = new Thickness(0, large ? 0 : NOMADTheme.GAP / 2, 0, 0);
             Next.Visibility = next == "" ? Visibility.Collapsed : Visibility.Visible;
             _progress.Visibility = progress == null ? Visibility.Collapsed : Visibility.Visible;
             _progress.Value = progress ?? 0;

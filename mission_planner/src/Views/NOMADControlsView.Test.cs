@@ -18,12 +18,11 @@ namespace NOMAD.MissionPlanner
     public sealed partial class NOMADControlsView
     {
         private const double CellWidth = 280;
-        private enum TestGroup { Wrong, NoSignal, NoJoystick, Refused, Transmitter, GroundStation, Last, NotMoved, Moved }
+        private enum TestGroup { Wrong, NoSignal, NoJoystick, NoFunction, Refused, Transmitter, GroundStation, Last, NotMoved, Moved }
 
         private readonly System.Windows.Forms.Timer _testTimer = new System.Windows.Forms.Timer { Interval = 100 };
         private readonly List<TestCell> _cells = new List<TestCell>();
         private readonly NoteLine _testNote = new NoteLine();
-        private readonly NoteLine _armNote = new NoteLine();
         private readonly StackPanel _testCells = new StackPanel();
         private readonly StackPanel _testSteps = new StackPanel { MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left };
         private TransmitterTest _transmitter;
@@ -45,8 +44,8 @@ namespace NOMAD.MissionPlanner
         private void AddTest()
         {
             _testStatus = _testNote.Words;
-            _armNote.Words.FontWeight = FontWeights.SemiBold;
-            _page.Notes.Children.Add(_armNote); _page.Notes.Children.Add(_testNote);
+            _safetyNote.Words.FontWeight = FontWeights.SemiBold;
+            _page.Notes.Children.Add(_safetyNote); _page.Notes.Children.Add(_testNote);
             _page.Content.Children.Add(_testCells);
             _page.Content.Children.Add(_testSteps);
             _testButton = WpfUi.Action("Start test", () => { if (Testing) { StopTest(""); } else { StartTest(); } });
@@ -63,7 +62,7 @@ namespace NOMAD.MissionPlanner
         private void ShowSteps()
         {
             string arm = ArmSwitch(true) is int channel ? "Move the arm switch (channel " + channel + ") last: it arms the aircraft." : "";
-            string key = (_session == null) + arm + HasPropellers;
+            string key = (_session == null) + arm + _session?.OtherVehicle;
             if (_stepsFor == key) { return; }
             _stepsFor = key; _testSteps.Children.Clear();
             var heading = WpfUi.Section(_session == null ? "Ground station test" : "Preflight test");
@@ -73,12 +72,10 @@ namespace NOMAD.MissionPlanner
                     (HasPropellers ? "Remove the propellers. " : "") + "Turn on the transmitter.",
                 "Start the test, then move each control through its full travel.",
                 "Make sure that each function and direction on the screen is correct.", arm }.Where(step => step != "").ToList();
-            for (int step = 0; step < steps.Count; step++) { _testSteps.Children.Add(WpfUi.Text(step + 1 + ".  " + steps[step])); }
-            var remark = WpfUi.Text((_session == null ? "" : "The transmitter still controls the aircraft during the test. ") +
+            for (int step = 0; step < steps.Count; step++) { _testSteps.Children.Add(WpfUi.Text(step + 1 + ".  " + ForVehicle(steps[step]))); }
+            _testSteps.Children.Add(WpfUi.Text(ForVehicle((_session == null ? "" : "The transmitter still controls the aircraft during the test. ") +
                 "The ground station controls only show their function here. They do nothing until the test stops or " +
-                (_session == null ? "an armed aircraft connects." : "the aircraft arms."));
-            remark.Foreground = WpfTheme.SecondaryText;
-            _testSteps.Children.Add(remark);
+                (_session == null ? "an armed aircraft connects." : "the aircraft arms."))));
         }
 
         private bool HasPropellers => _session?.OtherVehicle != "a rover" && _session?.OtherVehicle != "an antenna tracker";
@@ -105,10 +102,10 @@ namespace NOMAD.MissionPlanner
                 action => InputBindingEditorForm.ActionLabel(_config, action));
             NomadJoystickService.Test = _ground;
             foreach (var item in _transmitter?.Items ?? new List<ControlTestItem>())
-            { _cells.Add(new TestCell(item, false, item.Name.EndsWith(" stick") && !item.Name.StartsWith("Throttle"))); }
+            { _cells.Add(new TestCell(item, false, item.Name.EndsWith(" stick") && !item.Name.StartsWith("Throttle"), ForVehicle)); }
             // The test has the enabled inputs in the same order.
             foreach (var (item, input) in _ground.Items.Zip(InputBinding.Parse(_config.Inputs).Where(input => input.Enabled), (item, input) => (item, input)))
-            { _cells.Add(new TestCell(item, true, input.Continuous || input.Paired)); }
+            { _cells.Add(new TestCell(item, true, input.Continuous || input.Paired, ForVehicle)); }
             _testTimer.Start(); ObserveTest();
             if (Testing) { ShowDifferences(); }
         }
@@ -125,15 +122,14 @@ namespace NOMAD.MissionPlanner
             if (NomadJoystickService.Test == _ground) { NomadJoystickService.Test = null; }
             _ground = null; _transmitter = null;
             if (IsDisposed) { return; }
-            foreach (var cell in _cells) { cell.Finish(IsSuspect(cell)); }
-            _testEnd = DateTime.Now.ToString("t", CultureInfo.CurrentCulture);
+            foreach (var cell in _cells) { cell.Finish(_confirmed && AllMoved); }
+            _testEnd = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
             ShowCells(); ShowDifferences();
             // The state line has the result when nothing is more important.
             bool shown = _wrong || (_testedTransmitter && _aircraft != null && _differences.Count == 0 && !_restart);
             bool complete = _confirmed && AllMoved;
             _testNote.Show(complete ? StateLevel.Normal : StateLevel.Warning,
                 (reason + (shown ? "" : complete ? " Test completed " + _testEnd + "." : " " + Moved())).Trim());
-            _armNote.Show(null, "");
             ShowState();
         }
 
@@ -149,7 +145,7 @@ namespace NOMAD.MissionPlanner
         {
             _cells.Clear(); _cellOrder = null; _testCells.Children.Clear();
             _confirmed = _wrong = false; _lastMoved = null;
-            _testNote.Show(null, ""); _armNote.Show(null, "");
+            _testNote.Show(null, "");
         }
 
         private string Moved() => _cells.Count(cell => cell.Done) + " of " + _cells.Count + " controls moved (" + _testEnd + ").";
@@ -160,16 +156,18 @@ namespace NOMAD.MissionPlanner
             string text = Testing ? "Stop test" : _session?.Loaded == true ? "Start test" : "Test ground station";
             if (!Equals(_testButton.Content, text))
             { _testButton.Content = text; AutomationProperties.SetName(_testButton, text); }
-            // After the last control, the answer of the operator is the end of the test.
-            bool answer = main == _correct;
-            _testButton.Visibility = answer ? Visibility.Collapsed : Visibility.Visible;
-            _correct.Visibility = answer ? Visibility.Visible : Visibility.Collapsed;
+            // After the last control, the operator gives an answer, or stops the test without one.
+            _correct.Visibility = main == _correct ? Visibility.Visible : Visibility.Collapsed;
             _wrongButton.Visibility = Testing && _cells.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            _testButton.IsEnabled = Testing || (!_busy && _session?.Armed != true && !Lost);
+            // The settings of the aircraft are not known after a stop, and the aircraft does not use the new ones before a restart.
+            bool unsettled = (_problem != null && SomeChanged) || (_restart && _started != null);
+            _testButton.IsEnabled = Testing || (!_busy && _session?.Armed != true && !Lost && !unsettled);
+            // While the aircraft does not respond, the state line has the reason of the stop.
+            _testNote.Visibility = _testStatus.Text == "" || Lost ? Visibility.Collapsed : Visibility.Visible;
             ShowSteps(); PlaceSteps();
-            // Another next step comes first, so the steps of the test would only take attention.
-            _testSteps.Visibility = !Testing && _cells.Count == 0 && _writing == null && (main == _testButton || _session == null) ?
-                Visibility.Visible : Visibility.Collapsed;
+            // Another next step comes first, so the steps of the test would only take attention. Without a comparison, the page has space.
+            _testSteps.Visibility = !Testing && _cells.Count == 0 && _writing == null && (main == _testButton || _session == null ||
+                (_session.Loaded && _aircraft == null && _testButton.IsEnabled)) ? Visibility.Visible : Visibility.Collapsed;
         }
 
         internal void ObserveTest()
@@ -184,16 +182,36 @@ namespace NOMAD.MissionPlanner
             // Two sticks can move together. The larger movement is the one that the operator wants.
             _lastMoved = _cells.Where(cell => cell.Travel > 0).OrderByDescending(cell => cell.Travel).FirstOrDefault() ?? _lastMoved;
             ShowCells();
-            // These lines are for a person beside the propellers, so they stay in view until the test stops.
-            var arm = ShownArmed ? null : _cells.FirstOrDefault(cell => cell.Arms && !cell.Done);
-            _armNote.Show(StateLevel.Warning, _session == null ? "" : ((HasPropellers ? "Propellers must be off." : "") + (arm == null ? "" :
-                " Arm switch (" + arm.Item.Name.ToLowerInvariant() + ") last: it arms the aircraft.")).Trim());
             _testNote.Show(StateLevel.Warning, string.Join(" ", new[] {
                 _session != null && _transmitter == null ? "The transmitter is not in this test: NOMAD did not read the parameters." : "",
                 _transmitter != null && ModeUnknown ? "The flight mode is not known, so NOMAD cannot check the mode buttons. Check the link." : "",
                 _transmitter != null && _differences.Count > 0 ? Different + ". The test shows the present functions." : "" }
                 .Where(text => text != "")));
             ShowState();
+        }
+
+        // The danger for a person beside the propellers or the payload.
+        private string Safety()
+        {
+            var lines = new List<string>();
+            if (Testing && _session != null)
+            {
+                var arm = ShownArmed ? null : _cells.FirstOrDefault(cell => cell.Arms && !cell.Done);
+                if (HasPropellers) { lines.Add("Propellers must be off."); }
+                if (arm != null) { lines.Add("Arm switch (" + arm.Item.Name.ToLowerInvariant() + ") last: it arms the aircraft."); }
+            }
+            if (Testing || Lost) { return string.Join(" ", lines); }
+            // After a test, the ground station controls are live again. A switch that keeps its position does not have its function yet.
+            if (_cells.Any(cell => cell.Ground && !cell.Item.Problem && !cell.NoFunction))
+            {
+                lines.Add("Keep clear: the ground station controls operate the payload now.");
+                var switches = InputBinding.Parse(_config.Inputs).Where(input => input.Enabled && input.Source.StartsWith("AxisSwitch") &&
+                    _cells.Any(cell => cell.Ground && cell.Item.Name == input.Name && !cell.NoFunction)).Select(input => input.Name).ToList();
+                if (switches.Count > 0) { lines.Add("Move " + Short(switches, "switch") + " one time, so that the function agrees with the position."); }
+            }
+            if (_session != null && _writing == null && HasPropellers && _testButton.IsEnabled && _testSteps.Visibility != Visibility.Visible)
+            { lines.Add("Remove the propellers before the test."); }
+            return string.Join(" ", lines);
         }
 
         private double TestProgress() => _cells.Count == 0 ? 0 : _cells.Count(cell => cell.Done) / (double)_cells.Count;
@@ -214,45 +232,82 @@ namespace NOMAD.MissionPlanner
             }
             if (left.Count == 0)
             {
-                return (StateLevel.Normal, "All " + _cells.Count + (_transmitter == null ? " ground station" : "") + " controls moved",
-                    "Was each function and direction correct?" + (_transmitter != null ? "" : " The transmitter is not in this test."), _correct);
+                int without = _cells.Count(cell => cell.NoFunction);
+                return (without > 0 ? StateLevel.Warning : StateLevel.Normal,
+                    "All " + _cells.Count + (_transmitter == null ? " ground station" : "") + " controls moved",
+                    (without == 0 ? "Was each function and direction correct?" : without + (without == 1 ? " control has" : " controls have") +
+                        " no function. Was each other function and direction correct?") + (_transmitter != null ? "" : " The transmitter is not in this test."), _correct);
             }
             string count = left.Count + (left.Count == 1 ? " control left" : " controls left");
-            var refused = left.Where(cell => cell.Refused).ToList();
-            var transmitter = left.Where(cell => !cell.Ground && cell.Item.Problem).ToList();
-            var joystick = left.Where(cell => cell.Ground && cell.Item.Problem).ToList();
-            var steps = new List<string>();
-            if (transmitter.Count > 0) { steps.Add("Check the transmitter: no signal from " + Few(transmitter) + "."); }
-            if (joystick.Count > 0) { steps.Add("Connect the joystick for " + Few(joystick) + "."); }
-            if (refused.Count > 0)
-            {
-                // The aircraft acts only on a change of the channel, so the same button needs a different one before it.
-                steps.Add("The aircraft did not change its mode for " + Few(refused) + ". Press a different button, then try again.");
-            }
-            return steps.Count > 0 ? (StateLevel.Warning, count, string.Join(" ", steps), (Button)null) :
-                (StateLevel.Working, count, left.Count > MostNames ? "Move each control through its full travel." :
+            var faults = Faults(true);
+            return faults.Count > 0 ? (StateLevel.Warning, count, string.Join(" ", faults.Select(fault => fault + ".")), (Button)null) :
+                (StateLevel.Off, count, left.Count > MostNames ? "Move each control through its full travel." :
                     "Move " + Few(left) + " through the full travel.", null);
         }
 
-        private const int MostNames = 3;
+        // What the operator must repair for the test. The list has the names. "now" is during the test.
+        private List<string> Faults(bool now)
+        {
+            var left = _cells.Where(cell => !cell.Done).ToList();
+            int signals = left.Count(cell => cell.Item.Problem && !cell.Ground), inputs = left.Count(cell => cell.Item.Problem && cell.Ground);
+            var refused = left.Where(cell => cell.Refused && !cell.Item.Problem).ToList();
+            var faults = new List<string>();
+            if (signals > 0) { faults.Add("Check the transmitter (" + signals + (now ? signals == 1 ? " has" : " have" : " had") + " no signal)"); }
+            if (inputs > 0) { faults.Add("Connect the joystick (" + inputs + (inputs == 1 ? " control)" : " controls)")); }
+            // The aircraft acts only on a change of the channel, so the same button needs a different one before it.
+            if (refused.Count > 0)
+            {
+                faults.Add(faults.Count > 0 ? refused.Count + (refused.Count == 1 ? " mode button has" : " mode buttons have") + " no effect" :
+                    "The aircraft did not change its mode for " + Few(refused) + ". Press a different button, then try again");
+            }
+            return faults;
+        }
 
-        private static string Few(List<TestCell> cells) => cells.Count > MostNames ? cells.Count + " controls" :
-            Names(cells.Select(cell => cell.Ground ? cell.Item.Name : char.ToLowerInvariant(cell.Item.Name[0]) + cell.Item.Name.Substring(1)).ToList());
+        // The test ended without an answer, or before its end.
+        private (StateLevel Level, string Words, string Next, Button Main) NotComplete()
+        {
+            var faults = Faults(false);
+            string moved = _cells.Count(cell => cell.Done) + " of " + _cells.Count + " controls moved";
+            return (StateLevel.Warning, "The preflight test is not complete", moved + (AllMoved ? ", but you gave no answer. " : ". ") +
+                (faults.Count > 0 ? string.Join(". ", faults) + ". Then test again." : OnGround("Start the test again.", "start the test")), _testButton);
+        }
+
+        private (StateLevel Level, string Words, string Next, Button Main) Complete()
+        {
+            var without = _cells.Where(cell => cell.NoFunction).ToList();
+            return without.Count > 0 ? (StateLevel.Warning, "Test completed " + _testEnd + ", but " + (without.Count == 1 ? "1 control has" :
+                    without.Count + " controls have") + " no function", "Set the function of " + Few(without) + " in Settings, on the Inputs tab.", null) :
+                (StateLevel.Normal, "Test completed " + _testEnd, "You confirmed all " + _cells.Count + " controls, and the settings match the " +
+                    "team standard.", (Button)null);
+        }
+
+        private const int MostNames = 3, LongestNames = 60;
+
+        private static string Few(List<TestCell> cells) =>
+            Short(cells.Select(cell => cell.Ground ? cell.Item.Name : LowerFirst(cell.Item.Name)).ToList(), "control");
+
+        // The names, or their number when they are long: the list has all of them.
+        private static string Short(List<string> names, string kind)
+        {
+            string text = Names(names);
+            return names.Count > MostNames || text.Length > LongestNames ? names.Count + " " + kind + (names.Count == 1 ? "" : kind == "switch" ? "es" : "s") : text;
+        }
 
         private bool IsSuspect(TestCell cell) => _wrong && cell == _lastMoved;
 
-        // The state after "Not correct". The name is only the control that moved last, and the words say so.
+        // The state after "Report wrong control". NOMAD knows only which control moved last, and the words say so.
         private (StateLevel Level, string Words, string Next, Button Main) WrongControl()
         {
             bool canFix = _differences.Any(item => item.CanFix);
-            string words = "Do not fly: " + (_lastMoved == null ? "a control is not correct" : "check " + Few(new List<TestCell> { _lastMoved }));
-            string setting = "For a wrong function, change the setting in Mission Planner. For a wrong direction, change the transmitter. ";
-            string input = "Change a ground station control in Settings, on the Inputs tab. ";
-            string change = _lastMoved == null ? (_testedTransmitter ? setting : "") + (_cells.Any(cell => cell.Ground) ? input : "") :
-                _lastMoved.Ground ? "Change it in Settings, on the Inputs tab. " :
-                _lastMoved.IsButton ? "Change its mode in Mission Planner, or the button in the transmitter. " : setting;
-            return (StateLevel.Critical, words, (_lastMoved == null ? "" : "It moved last when you clicked Not correct. ") + (canFix ?
-                OnGround(Different + ". Fix, then test again.", "fix the settings") : change + "Then test again."), canFix ? _fix : null);
+            string name = _lastMoved == null ? "" : _lastMoved.Ground ? _lastMoved.Item.Name : LowerFirst(_lastMoved.Item.Name);
+            string words = "Do not fly: " + (_lastMoved == null ? "a control is not correct" : "check " +
+                (name.Length > LongestNames ? "the control that moved last" : name));
+            string change = _lastMoved == null ? "Correct the function in Mission Planner or in Settings, or the direction in the transmitter." :
+                _lastMoved.Ground ? "Correct it in Settings, on the Inputs tab." : _lastMoved.IsButton ?
+                "Correct its mode in Mission Planner, or the button in the transmitter." :
+                "Correct the function in Mission Planner, or the direction in the transmitter.";
+            return (StateLevel.Critical, words, (_lastMoved == null ? "" : "It moved last before your report. ") + (canFix ?
+                OnGround(Different + ". Fix, then test again.", "fix the settings") : change), canFix ? _fix : null);
         }
 
         // ---- The list of controls ----
@@ -269,28 +324,34 @@ namespace NOMAD.MissionPlanner
             _testCells.Children.Clear();
             foreach (var group in order.GroupBy(Group))
             {
-                _testCells.Children.Add(new TextBlock { Text = GroupTitle(group.Key) + (group.Key == TestGroup.Wrong ? "" : " (" + group.Count() + ")"),
-                    FontSize = NOMADTheme.TEXT_HEADING, FontWeight = FontWeights.SemiBold,
-                    Margin = new Thickness(0, _testCells.Children.Count == 0 ? 0 : NOMADTheme.SECTION_GAP, 0, NOMADTheme.GAP / 2) });
+                var heading = Heading(GroupLevel(group.Key), ForVehicle(GroupTitle(group.Key)) +
+                    (group.Key == TestGroup.Wrong ? "" : " (" + group.Count() + ")"));
+                heading.Margin = new Thickness(0, _testCells.Children.Count == 0 ? 0 : NOMADTheme.SECTION_GAP, 0, NOMADTheme.GAP);
+                _testCells.Children.Add(heading);
                 _testCells.Children.Add(new Border { Height = 1, Background = WpfTheme.Outline });
-                var panel = new WrapPanel { Margin = new Thickness(0, NOMADTheme.GAP / 2, -NOMADTheme.GROUP_GAP, 0) };
+                var panel = new WrapPanel { Margin = new Thickness(0, 0, -NOMADTheme.GROUP_GAP, 0) };
                 foreach (var cell in group) { panel.Children.Add(cell.Root); }
                 _testCells.Children.Add(panel);
             }
         }
 
-        private TestGroup Group(TestCell cell) => IsSuspect(cell) ? TestGroup.Wrong : cell.Done ? TestGroup.Moved :
+        private TestGroup Group(TestCell cell) => IsSuspect(cell) ? TestGroup.Wrong : cell.NoFunction ? TestGroup.NoFunction : cell.Done ? TestGroup.Moved :
             cell.Item.Problem ? cell.Ground ? TestGroup.NoJoystick : TestGroup.NoSignal : cell.Refused ? TestGroup.Refused :
             !Testing ? TestGroup.NotMoved : cell.Arms ? TestGroup.Last : cell.Ground ? TestGroup.GroundStation : TestGroup.Transmitter;
 
-        // After the test, a fault is an old result and not the present state.
-        private string GroupTitle(TestGroup group)
+        // One fault has one sign: at the title of the group, and not at each control.
+        private static StateLevel? GroupLevel(TestGroup group) => group == TestGroup.Wrong ? StateLevel.Critical :
+            group == TestGroup.NoSignal || group == TestGroup.NoJoystick || group == TestGroup.NoFunction || group == TestGroup.Refused ?
+                StateLevel.Warning : (StateLevel?)null;
+
+        private static string GroupTitle(TestGroup group)
         {
             switch (group)
             {
-                case TestGroup.Wrong: return "Moved last when you clicked Not correct";
-                case TestGroup.NoSignal: return Testing ? "No signal from the transmitter" : "Had no signal from the transmitter";
-                case TestGroup.NoJoystick: return Testing ? "Joystick not found" : "The joystick was not found";
+                case TestGroup.Wrong: return "Moved last before your report";
+                case TestGroup.NoSignal: return "No signal from the transmitter";
+                case TestGroup.NoJoystick: return "Joystick not found";
+                case TestGroup.NoFunction: return "Function not available";
                 case TestGroup.Refused: return "The aircraft did not change its mode";
                 case TestGroup.Transmitter: return "Move on the transmitter";
                 case TestGroup.GroundStation: return "Move on the ground station";
@@ -317,18 +378,25 @@ namespace NOMAD.MissionPlanner
             internal double Travel { get; private set; }
             internal readonly ControlTestItem Item;
             internal readonly bool Ground, Arms;
+            // The profile has no payload or action for this control.
+            internal readonly bool NoFunction;
+            private const string Unavailable = "Unavailable: ";
+            private readonly Func<string, string> _words;
             internal readonly FrameworkElement Root;
             // The pilot pressed this mode button, but the aircraft did not report its mode.
             internal bool Refused { get; private set; }
             internal bool Done => Item.Passed && !Item.Problem && !Refused;
 
             // "centered" is for a control that has its neutral position in the middle.
-            internal TestCell(ControlTestItem item, bool ground, bool centered)
+            internal TestCell(ControlTestItem item, bool ground, bool centered, Func<string, string> words)
             {
+                _words = words;
                 _bar = new TravelBar(centered);
                 Item = item; Ground = ground; Arms = item.Function.EndsWith(TransmitterTest.ArmWarning);
                 IsButton = !ground && item.Name.StartsWith("Mode button");
-                _text = FunctionText(item.Function.Replace("\n" + TransmitterTest.ArmWarning, ""));
+                NoFunction = item.Function.Contains(Unavailable);
+                _text = NoFunction ? "Set the function in Settings, on the Inputs tab." :
+                    FunctionText(item.Function.Replace("\n" + TransmitterTest.ArmWarning, ""));
                 // A long name ends with "…" after a full word, and the tooltip has all of it.
                 _name = new TextBlock { Text = item.Name, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.WordEllipsis };
                 _function = new TextBlock { TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.WordEllipsis,
@@ -364,12 +432,10 @@ namespace NOMAD.MissionPlanner
             internal void Update(bool refused)
             {
                 Refused = refused;
-                // A centered throttle is active for the aircraft, but the operator does not hold it.
-                bool active = Item.Active && Item.State != "At center";
-                _mark.Level = Item.Problem || Refused ? StateLevel.Warning : Item.Passed ? StateLevel.Normal :
-                    active ? StateLevel.Working : StateLevel.Off;
+                _mark.Level = Done && !NoFunction ? StateLevel.Normal : StateLevel.Off;
                 // "On now. Press a different button.": the state is at the right, and the step is after the function.
-                string state = Item.Problem ? "" : Item.State == "Center" ? "At center" : Item.State;
+                string state = Item.Problem ? "" : Item.State == "Center" ? "At center" :
+                    Item.State.StartsWith(Unavailable) ? "On" : _words(Item.State);
                 int step = state.IndexOf(". ", StringComparison.Ordinal);
                 Show(step < 0 ? state : state.Substring(0, step), step < 0 ? "" : ". " + state.Substring(step + 2), !Item.Problem && !IsButton);
                 if (!Item.Problem) { _bar.Show(Item.Position, Item.Low, Item.High); }
@@ -386,10 +452,12 @@ namespace NOMAD.MissionPlanner
                 if (moved || position == null || _still == null) { _still = position; }
             }
 
-            // After the test, the position is old: only the result stays.
-            internal void Finish(bool suspect)
+            // After the test, the position is old: only the result stays. Without the answer of the operator, a movement is not a good
+            // result, so it has no check mark.
+            internal void Finish(bool complete)
             {
-                _mark.Level = suspect ? StateLevel.Critical : Done ? StateLevel.Normal : StateLevel.Off;
+                _mark.Level = Done && !NoFunction ? StateLevel.Normal : StateLevel.Off;
+                _mark.Visibility = Done && !NoFunction && !complete ? Visibility.Hidden : Visibility.Visible;
                 Show("", "", false);
             }
 
@@ -427,13 +495,14 @@ namespace NOMAD.MissionPlanner
             protected override void OnRender(DrawingContext context)
             {
                 double start = _centered ? 0.5 : 0;
-                Part(0, 1, WpfTheme.Outline);
-                Part(_lowest, _highest, WpfTheme.SecondaryText);
-                Part(Math.Min(start, _position), Math.Max(start, _position), WpfTheme.Info);
-                if (_centered) { context.DrawRectangle(WpfTheme.Text, null, new Rect(ActualWidth / 2 - 1, 0, 2, ActualHeight)); }
+                // The travel that is done is a thin line, so a control at rest does not look full.
+                Part(0, 1, 0, WpfTheme.Outline);
+                Part(_lowest, _highest, ActualHeight - 2, WpfTheme.Text);
+                Part(Math.Min(start, _position), Math.Max(start, _position), 0, WpfTheme.Info);
+                if (_centered) { context.DrawRectangle(WpfTheme.Text, null, new Rect(ActualWidth / 2 - 1, -2, 2, ActualHeight + 2)); }
 
-                void Part(double from, double to, Brush brush) =>
-                    context.DrawRectangle(brush, null, new Rect(from * ActualWidth, 0, (to - from) * ActualWidth, ActualHeight));
+                void Part(double from, double to, double top, Brush brush) =>
+                    context.DrawRectangle(brush, null, new Rect(from * ActualWidth, top, (to - from) * ActualWidth, ActualHeight - top));
             }
         }
     }

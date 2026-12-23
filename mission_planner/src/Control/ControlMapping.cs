@@ -53,7 +53,7 @@ namespace NOMAD.MissionPlanner
 
         internal static readonly (string Parameter, int Value, string What, string Text, string Why)[] QuadPlane =
         {
-            ("Q_RTL_MODE", 1, "Return landing", "Fly home, land vertically", "With 0, RTL circles above home and does not land."),
+            ("Q_RTL_MODE", 1, "RTL landing", "Fly home, land vertically", "With 0, RTL circles above home and does not land."),
             ("RTL_AUTOLAND", 0, "Return by landing mission", "Off", "ArduPilot does not arm with this and Q_RTL_MODE."),
             ("Q_GUIDED_MODE", 1, "Guided in a hover", "Hold the hover", "With 0, Guided in a hover starts forward flight."),
         };

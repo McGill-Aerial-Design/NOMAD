@@ -22,6 +22,10 @@ namespace NOMAD.MissionPlanner
         private global::MissionPlanner.MAVState State => _target.Connection.MAVlist[_target.System, _target.Component];
         internal long Generation => _target.Generation;
         internal bool Loaded => State.param.TotalReported > 0 && State.param.TotalReceived >= State.param.TotalReported;
+        // The settings that Mission Planner read, and all of them. All is 0 until the aircraft gives its number.
+        internal (int Read, int All) Progress => (State.param.TotalReceived, State.param.TotalReported);
+        internal string SystemText => "System " + _target.System + (_target.Component == 1 ? "" : ", component " + _target.Component);
+        internal string ProfileName => _target.Profile.AircraftName;
         // A parameter is a 32-bit value on the aircraft. Mission Planner can return 28.000000000000004 for 28, and less than 29
         // for 29, so each comparison must use the 32-bit value.
         internal double? Read(string name) => State.param.ContainsKey(name) ? (float)State.param[name].Value : (double?)null;

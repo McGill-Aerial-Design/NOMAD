@@ -559,12 +559,15 @@ internal static class UiStates
             long then = Stopwatch.GetTimestamp() - 10 * Stopwatch.Frequency;
             typeof(DisarmedAircraftSession).GetField("_heartbeat", Hidden).SetValue(Get(view, "_session"), then); Set(view, "_sessionStart", then);
         }
-        var saved = Config();
+        // The profile fits the aircraft of these states.
+        NOMADConfig QuadPlane() { var config = Config(); config.AircraftName = "Survey QuadPlane 2"; return config; }
+        var saved = QuadPlane();
         var standard = new Dictionary<string, double>();
         var different = new Dictionary<string, double> { ["FLTMODE1"] = 17, ["Q_RTL_MODE"] = 0, ["RC5_OPTION"] = 0,
             ["RC7_OPTION"] = 153, ["RC10_OPTION"] = 28 };
         Shot("disconnected", saved, null);
         Shot("reading", saved, standard, (view, mav) => { mav.param.TotalReported = 900; view.UpdateData(); });
+        Shot("reading-start", saved, standard, (view, mav) => { mav.param.TotalReported = 0; view.UpdateData(); });
         foreach (var (state, type) in new[] { ("no-standard", MAVLink.MAV_TYPE.GROUND_ROVER), ("type-unknown", MAVLink.MAV_TYPE.GENERIC) })
         {
             Shot(state, saved, standard, (view, mav) =>
@@ -575,6 +578,8 @@ internal static class UiStates
         }
         Shot("healthy", saved, standard);
         Shot("different", saved, different);
+        // The keyboard focus is on the main button.
+        Shot("different-focus", saved, different, (view, mav) => InState((WpfButton)Get(view, "_fix"), "Focus"));
         Shot("choice", saved, new Dictionary<string, double> { ["RC10_OPTION"] = 28 }, (view, mav) => RenderPluginUi.Check(
             ((System.Windows.Controls.Grid)Get(view, "_rows")).Children.OfType<System.Windows.Controls.TextBlock>()
                 .Any(cell => cell.Text.StartsWith("Relay1")), "The page shows the number of a function, and not its name."));
@@ -594,11 +599,19 @@ internal static class UiStates
             Call(view, "ShowDifferences"); Call(view, "ShowState");
         });
         Shot("fixed", saved, new Dictionary<string, double> { ["RC7_OPTION"] = 0 }, (view, mav) => Result(view, StateLevel.Normal,
-            "Fixed and verified 4 settings.", fixes.ToDictionary(change => change.Name, change => change.Before), fixes));
+            "4 settings are fixed and verified.", fixes.ToDictionary(change => change.Name, change => change.Before), fixes));
+        // The aircraft sends no clock, so NOMAD cannot see its restart.
+        Shot("fixed-no-clock", saved, new Dictionary<string, double> { ["RC7_OPTION"] = 0 }, (view, mav) =>
+        {
+            Result(view, StateLevel.Normal, "4 settings are fixed and verified.", fixes.ToDictionary(change => change.Name, change => change.Before), fixes);
+            Set(view, "_started", null); view.UpdateData();
+        });
+        Shot("fixed-manual", saved, Fixed(4), (view, mav) => Result(view, StateLevel.Normal, "4 settings are fixed and verified.",
+            fixes.ToDictionary(change => change.Name, change => change.Before), fixes));
         Shot("fix-stopped", saved, Fixed(1), (view, mav) =>
         {
             Set(view, "_unconfirmed", "Q_RTL_MODE");
-            Result(view, StateLevel.Critical, "Return landing: NOMAD could not confirm the new value.",
+            Result(view, StateLevel.Critical, "RTL landing: NOMAD could not confirm the new value.",
                 fixes.Take(2).ToDictionary(change => change.Name, change => change.Before), fixes);
         });
         Shot("undo-stopped", saved, Fixed(2), (view, mav) =>
@@ -622,10 +635,16 @@ internal static class UiStates
         Shot("test-complete", saved, standard, (view, mav) => Pass(view));
         Shot("test-passed", saved, standard, (view, mav) => { Pass(view); view.Answer(true); });
         // A switch of the ground station keeps its position after the test.
-        var switched = Config();
-        switched.Inputs.Add(JObject.FromObject(new InputBinding { Id = "light", Name = "Light switch", Enabled = true,
-            Device = "Example USB controller", Source = "AxisSwitch2", Axis = "Y", Action = "light:positive" }));
-        Shot("test-passed-switch", switched, standard, (view, mav) => { Pass(view); view.Answer(true); });
+        NOMADConfig Switched(string action)
+        {
+            var config = QuadPlane();
+            config.Inputs.Add(JObject.FromObject(new InputBinding { Id = "light", Name = "Camera switch", Enabled = true,
+                Device = "Example USB controller", Source = "AxisSwitch2", Axis = "Y", Action = action }));
+            return config;
+        }
+        Shot("test-passed-switch", Switched("camera:activate"), standard, (view, mav) => { Pass(view); view.Answer(true); });
+        // The profile has no payload with this name.
+        Shot("test-no-function", Switched("lamp:activate"), standard, (view, mav) => { Pass(view); view.Answer(true); });
         Shot("test-wrong", saved, standard, (view, mav) => { Pass(view); Pulse(9, 2000); Call(view, "ObserveTest"); view.Answer(false); });
         Shot("test-stopped", saved, standard, (view, mav) => { Middle(view); view.StopTest(""); });
         Shot("test-link-lost", saved, standard, (view, mav) => { Middle(view); Silence(view); Call(view, "ObserveTest"); });
@@ -640,9 +659,7 @@ internal static class UiStates
                 LoadMapping(Aircraft(saved, true), different);
                 using (var view = new NOMADControlsView(saved, CancellationToken.None))
                 {
-                    return (System.Windows.Forms.Form)view.GetType().GetMethod("Question", Hidden).Invoke(view, new object[] { changes.ToList(), action,
-                        action == "Fix" ? ((List<ControlDifference>)Get(view, "_differences")).ToDictionary(item => item.Name, item => item.Why) :
-                            new Dictionary<string, string>() });
+                    return (System.Windows.Forms.Form)view.GetType().GetMethod("Question", Hidden).Invoke(view, new object[] { changes.ToList(), action });
                 }
             });
         }

@@ -110,7 +110,8 @@ A correction can put a different function under a switch that the pilot knows. C
 2. Connect the aircraft in Mission Planner.
 3. In NOMAD, click **Controls**. The check starts automatically and shows each difference.
 4. Click **Fix settings…**, read the list and confirm. The aircraft must be on the ground and disarmed.
-5. Restart the aircraft. NOMAD sees the new start and then offers the preflight test.
+5. Restart the aircraft. NOMAD sees the new start and then offers the preflight test. If the aircraft sends no clock
+   (`ATTITUDE`), connect it again.
 6. Do the preflight test.
 
 On this page, a control is a stick, a button or a switch. A setting is a value on the aircraft.
@@ -123,7 +124,8 @@ If a correction stops before its end, NOMAD reads the last setting again. The ta
 
 - **Changed**: the aircraft has the new value.
 - **Not changed**: the aircraft has the previous value.
-- **Not known**: the aircraft did not answer. Do not fly. Fix the settings again, or undo.
+- **Not known**: the aircraft did not answer. Do not fly. Fix the settings again, or undo. You cannot start the test before
+  the aircraft answers.
 
 NOMAD does not correct the settings below **You must change these in Mission Planner**. A person must choose the function of
 that channel, or the aircraft does not have that parameter. The table gives the reason.
@@ -142,12 +144,15 @@ and from the active NOMAD profile.
 5. Move each switch to its two ends. Hold each position for one second.
 6. Move each ground station control.
 7. Move the arm switch last. It arms the aircraft.
-8. Click **All correct** if each function and direction was correct. If not, click **Not correct** at any time.
+8. Click **All correct** if each function and direction was correct. If not, click **Report wrong control** at any
+   time.
    Click it before you move a different control: the page then names the control that moved last.
 9. After the test, move each on/off switch of the ground station one time. Then its function agrees with its position.
 
 - The controls that have no signal are first, then the controls that wait for a movement. A control goes to **Moved** at the
   end of the list after its full travel.
+- If a ground station control has the group **Function not available**, the active profile has no payload or action for it.
+  Set the function in NOMAD Settings, **Inputs**.
 - NOMAD knows only that a control moved. You decide if its function and direction are correct. The test is complete only
   after your answer.
 - A mode button gets a check mark when the aircraft reports the mode of that button after you press it. If the aircraft
