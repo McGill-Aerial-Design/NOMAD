@@ -1348,22 +1348,52 @@ internal static class NativeOutputTests
             Require(float.IsNaN(GimbalController.TargetPitchDeg), "In RC mode, a report gave the start of a movement");
         }
     }
-    // The mount turns 30 deg/s and its report comes 0.7 s late. Arrow keys during the travel count from the command.
+    // The mount turns 30 deg/s and its report comes late. Arrow keys before and during the travel count from the command.
     private static void SlowMountKeepsTheCommand()
     {
+        foreach (int late in new[] { 700, 2500 })
         using (var clock = new TestClock())
         {
-            var connection = Reset(); Known(); clock.Advance(1100);
+            var connection = Reset(); Known(); clock.Advance(1100); Report(0);
             var command = GimbalController.RequestScreenTargetAsync(-60, 0, 0); clock.Drain(); Complete(command);
-            for (int time = 0; time <= 4000; time += 50)
+            for (int time = 0; time <= late + 3300; time += 50)
             {
-                double mount = time < 700 ? 0 : Math.Max(-62, -.03 * (time - 700));
+                double mount = time < late ? 0 : Math.Max(-62, -.03 * (time - late));
                 Report((float)mount, 0, GimbalController.Ticks() - Stopwatch.Frequency / 2, mount < 0 && mount > -62);
-                if (time == 500 || time == 1500) { GimbalController.NudgeScreenTarget(0, -1, 1); clock.Drain(); }
+                Require(GimbalController.TargetPitchDeg <= -60, "A report that is " + late + " ms late set the command back to " +
+                    GimbalController.TargetPitchDeg + " deg");
+                if (time == 500 || time == late + 800) { GimbalController.NudgeScreenTarget(0, -1, 1); clock.Drain(); }
                 clock.Advance(50);
             }
             Require(connection.Pitch == -6200 && GimbalController.TargetPitchDeg == -62 && StartRefusal() == null,
                 "Two arrow keys during the travel to -60 deg gave " + connection.Pitch + ", not -62 deg");
+            Report(0);
+            Require(GimbalController.TargetPitchDeg == 0, "After the pilot moved the mount back to its old place, the angle is " +
+                GimbalController.TargetPitchDeg);
+            // A new command comes during a travel, and the report shows the end of that travel first.
+            Report(-40, moves: true);
+            command = GimbalController.RequestScreenTargetAsync(10, 0, 0); clock.Drain(); Complete(command);
+            clock.Advance(600); Report(-60, 0, GimbalController.Ticks() - Stopwatch.Frequency / 2);
+            Require(GimbalController.TargetPitchDeg == 10, "The end of an earlier travel changed the new command to " +
+                GimbalController.TargetPitchDeg);
+        }
+    }
+    // A mount at its mechanical limit gets Look Down again, and a command that the link lost.
+    private static void CommandWithoutMovementEnds()
+    {
+        foreach (var (stands, command) in new[] { (-80, -90), (0, -60) })
+        using (var clock = new TestClock())
+        {
+            var connection = Reset(); clock.Advance(1100); Report(stands);
+            var sent = GimbalController.RequestScreenTargetAsync(command, 0, 0); clock.Drain(); Complete(sent);
+            clock.Advance(4900); Report(stands, 0, GimbalController.Ticks() - Stopwatch.Frequency / 2);
+            Require(GimbalController.TargetPitchDeg == command && StartRefusal()?.Contains("not at its last command") == true,
+                "Before 5 s, a mount at " + stands + " deg gave the angle " + GimbalController.TargetPitchDeg);
+            clock.Advance(200); Report(stands, 0, GimbalController.Ticks() - Stopwatch.Frequency / 2);
+            Require(GimbalController.TargetPitchDeg == stands && StartRefusal() == null, "5 s after a command to " + command +
+                " deg that did not move the mount, the angle is " + GimbalController.TargetPitchDeg + ": " + StartRefusal());
+            GimbalController.NudgeScreenTarget(0, 1, 2); clock.Drain();
+            Require(connection.Pitch == (stands + 2) * 100, "The next arrow key sent " + connection.Pitch);
         }
     }
     private static void SameAircraftAgainStartsNew()
@@ -1672,7 +1702,7 @@ internal static class NativeOutputTests
             StoppedStepStaysTheLastCommand, LimitIsSentOneTime, MovementNeedsAKnownAngle, ADifferentModeMakesTheAnglesUnknown,
             HeldStickWaitsForAnAnswer, SlowAnswersDoNotCollectMovement, ArrowKeySurvivesAStick, PadReleaseLeavesTheOtherStick,
             PayloadTellsAHeldStick, EndOfAMovementIsReportedOneTime, SameAircraftAgainStartsNew,
-            MountReportGivesTheAngles, SlowMountKeepsTheCommand,
+            MountReportGivesTheAngles, SlowMountKeepsTheCommand, CommandWithoutMovementEnds,
             OldAircraftGetsAndGivesNothing,
             HeldStickDoesNotReplaceAClick, FailedRequestStaysOffTheScreen, RefusedMovementStaysOffTheScreen,
             PitchStickKeepsYaw, MovementNeedsMavlinkTargeting, ModeOfTheOldAircraftIsForgotten, PendingManualRetirement,

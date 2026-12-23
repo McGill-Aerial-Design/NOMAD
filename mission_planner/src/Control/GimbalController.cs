@@ -113,7 +113,7 @@ namespace NOMAD.MissionPlanner
                 bool input = _waiting != null || (_running != null && !_running.Automatic);
                 refusal = input ? "Wait for the end of the gimbal command, then try again." :
                     float.IsNaN(pitch + roll + yaw) ? UnknownAngle :
-                    Ticks() < _awayUntil ? "The gimbal is not at its last command. Try again when it does not move." : null;
+                    Ticks() < _awayUntil ? AwayFromCommand : null;
                 return refusal == null;
             }
         }
@@ -122,6 +122,14 @@ namespace NOMAD.MissionPlanner
         // The last change of the written angles, and the end of the time in which a report shows the mount away from them.
         private static long _changed, _awayUntil;
         private static GimbalDispatch _report;
+        private const string AwayFromCommand =
+            "The gimbal is not at its last command. Wait some seconds, or click Center.";
+        // The newest report, and the one at the last command. The aircraft does not acknowledge a mount command, so nothing
+        // tells how late the reports are. A mount that still stands where it was at the command did not get it yet. After
+        // 5 s, which is longer than the delay of a usable link, the command was lost or the mount cannot go there.
+        private static (float Pitch, float? Yaw)? _seen, _before;
+        private static bool Near((float Pitch, float? Yaw) at, float pitch, float? yaw) =>
+            Math.Abs(at.Pitch - pitch) <= AwayDegrees && (at.Yaw == null || yaw == null || Math.Abs(GeoMath.Wrap(at.Yaw.Value - yaw.Value)) <= AwayDegrees);
         internal static bool FromReport { get { lock (StateGate) { return _written.Has(_report); } } }
         // A fresh attitude report of an autopilot mount, in the frames of DO_MOUNT_CONTROL. It did not change since the given
         // time, or this time is null. The RC transmitter, a mission or a different station can move the mount, so a mount
@@ -131,12 +139,14 @@ namespace NOMAD.MissionPlanner
         {
             lock (StateGate)
             {
-                if (binding != _bindingRevision || _running != null || _waiting != null ||
-                    _written.Mode != MountMode.MavlinkTargeting) { return; }
-                bool near = Math.Abs(_written.Pitch - pitch) <= AwayDegrees &&
-                    (yaw == null || Math.Abs(GeoMath.Wrap(_written.Yaw - yaw.Value)) <= AwayDegrees);
-                // On a slow link, the mount and its report follow a command late.
-                if (near || since == null || since < _changed + Stopwatch.Frequency)
+                if (binding != _bindingRevision) { return; }
+                _seen = (pitch, yaw);
+                if (_before.HasValue && !Near(_before.Value, pitch, yaw)) { _before = null; }
+                if (_running != null || _waiting != null || _written.Mode != MountMode.MavlinkTargeting) { return; }
+                bool near = Near((_written.Pitch, _written.Yaw), pitch, yaw);
+                // The mount can also end an earlier travel first.
+                if (near || since == null || since < _changed + Stopwatch.Frequency ||
+                    (_before.HasValue && Ticks() < _changed + 5 * Stopwatch.Frequency))
                 { _awayUntil = near ? 0 : Ticks() + Stopwatch.Frequency / 2; return; }
                 _awayUntil = 0;
                 _report = new GimbalDispatch(null, pitch, float.IsNaN(_written.Roll) ? 0 : _written.Roll, yaw ?? double.NaN);
@@ -271,7 +281,7 @@ namespace NOMAD.MissionPlanner
                 Interlocked.Increment(ref _takenRevision);
                 Interlocked.Exchange(ref _lastSubmittedPose, null);
                 Interlocked.Increment(ref _modeRevision);
-                _written = _start; _changed = Ticks(); _awayUntil = 0;
+                _written = _start; _changed = Ticks(); _awayUntil = 0; _seen = _before = null;
                 retired = _waiting; _waiting = null;
                 SetInputStatus("Idle");
             }
@@ -738,7 +748,7 @@ namespace NOMAD.MissionPlanner
                     before = before ?? _written;
                     var changed = next(_written);
                     modeChanged = changed.Mode != _written.Mode;
-                    _written = changed; _changed = Ticks(); _awayUntil = 0;
+                    _written = changed; _changed = Ticks(); _awayUntil = 0; _before = _seen;
                 }
                 if (modeChanged) { RaiseModeChanged(); }
             }
