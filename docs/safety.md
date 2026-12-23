@@ -35,6 +35,7 @@ a parameter read or a request of Mission Planner does not wait for it.
 1. The Safe first stops the activation of its payload. After that, NOMAD does not send the activation again.
 2. NOMAD writes the Safe directly. Each payload gets its first Safe at once, without a wait for a different payload.
 3. If no answer comes, NOMAD writes the Safe again each second. Several Safes take turns, with 4 frames each second at most.
+   The oldest Safe gets two of three turns. Two Safes both go out again in 2 s at most, more Safes take longer.
 4. An ACK counts for a Safe only if it cannot be the answer to a different command (see [ACK](#ack-of-a-payload-command)).
    Then the status is "Safe accepted" and the payload is unlocked.
 
@@ -72,14 +73,21 @@ If only the ACK was lost, the aircraft gets the same command again:
 
 A servo gimbal command with ACK still uses the helper of Mission Planner. Without an answer, it can hold the link for 8 s,
 and a termination waits for it. This wait stays until the termination has its own write.
-A Safe that goes out during such a gimbal command can get its confirmation 2 s later.
+A Safe that goes out during such a gimbal command can get its confirmation some seconds later.
 
 ### ACK of a payload command
 
-An ACK names only the type of the command, not its output. NOMAD keeps a list of the servo and relay commands that it wrote.
-A command leaves the list with an ACK, or after 2 s.
-An ACK is certain only if all commands of its type in the list are the same command.
-Thus NOMAD can write a Safe again up to 2 s later, although the aircraft already did it.
+An ACK names only the type of the command, not its output. Thus NOMAD keeps a list of all servo and relay commands
+of this computer, also those of Mission Planner itself. A command stays in the list until its ACK comes, or for 5 s.
+While a payload command waits, NOMAD also keeps the commands to which an ACK can belong.
+
+An ACK is certain for a command in two cases:
+
+- Only frames of this command still wait for an ACK.
+- More equal ACKs came than all other commands have frames in the list.
+
+Until then, the Safe continues to go out. A confirmation can thus come later than the Safe itself.
+After lost frames, one Safe needs up to 5 s more. Two or more Safes can need 10 s to 20 s. The status stays "not confirmed" until then.
 
 If an ACK can be the answer to an activation or to a different command, the status is "Command sent, not confirmed".
 This can occur when a Safe goes to a different payload at the same time.
@@ -89,11 +97,11 @@ This can occur when a Safe goes to a different payload at the same time.
   If no ACK comes, this payload also needs a Safe.
 - The Payloads panel then shows the PWM that NOMAD sent, for example "Target 1500 µs, sent, not confirmed".
   A newer command, a gimbal command on the same channel, a Safe or a change of the aircraft or link ends this text.
-  NOMAD does not see the commands of Mission Planner, RC or a mission, so these can move the payload while the text stays.
+  A command of Mission Planner, RC or a mission can move the payload while the text stays.
 
 NOMAD ignores an ACK to a different ground station, if the aircraft names the station.
-A servo or relay command from Mission Planner itself is not in the list of NOMAD.
-Its ACK, or an ACK that is more than 2 s late, can thus end a Safe or an activation as "accepted". Look at the payload.
+If an ACK comes more than 5 s after its command, it can still end a Safe or an activation as "accepted" or "rejected".
+Look at the payload.
 
 ### Lock of a payload
 

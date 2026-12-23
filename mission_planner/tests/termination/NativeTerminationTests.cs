@@ -195,6 +195,9 @@ internal static class NativeTerminationTests
                 "The ACK of a different command confirmed the first Safe: " + peer.ServoAnswers[10]);
             // A Safe goes on until its own answer, also after a termination.
             peer.AnswerServo = channel => true;
+            // Each ACK can be that of a frame without an answer before, so the certain answers take some time.
+            wait.Restart();
+            while (!(first.IsCompleted && second.IsCompleted) && wait.ElapsedMilliseconds < 40000) { peer.Pump(10); }
             Require(peer.Complete(first).Contains("Safe accepted") && peer.Complete(second).Contains("Safe accepted") &&
                 peer.ServoAnswers[9] > 0, "The termination ended a payload Safe: " + first.Result + " | " + second.Result);
             Require(peer.Complete(activation) != null, "The activation did not end");

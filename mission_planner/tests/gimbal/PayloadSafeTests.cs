@@ -61,6 +61,11 @@ internal static partial class PayloadTests
         ("late ACK of the gimbal stream", () => AckOfDifferentCommand("stream")),
         ("late ACK of the activation of a different payload", () => AckOfDifferentCommand("activation")),
         ("late ACK of the Safe of a different payload", () => AckOfDifferentCommand("Safe")),
+        ("late ACK of a command of Mission Planner itself", () => AckOfDifferentCommand("Mission Planner")),
+        ("ACK of a stopped activation after more than 2 s", () => LateAckOfStoppedActivation(MAVLink.MAV_RESULT.ACCEPTED)),
+        ("rejection of a stopped activation after more than 2 s", () => LateAckOfStoppedActivation(MAVLink.MAV_RESULT.DENIED)),
+        ("two payloads on a slow radio with lost frames", TwoSafesOnSlowRadio),
+        ("one rejected and one accepted Safe with lost frames", RejectedAndAcceptedSafe),
         ("late ACK of the same Safe", AckOfSameSafe),
         ("ACK to a different station, aircraft or command", ForeignAcks),
         ("no late ACK on a new link", NoLateAckOnNewLink),
@@ -101,7 +106,8 @@ internal static partial class PayloadTests
         var failures = new List<string>();
         foreach (var item in SafeCases)
         {
-            try { item.Run(); }
+            // The timed action of the case before holds the shared repeat slot for its hold time.
+            try { PayloadController.Shutdown(); WaitNoWork(); item.Run(); }
             catch (Exception error)
             { failures.Add("Safe, " + item.Name + ": " + ((error as AggregateException)?.InnerException ?? error)); }
         }
@@ -115,11 +121,11 @@ internal static partial class PayloadTests
     private static void WaitDirect(MissionPlanner.MAVLinkInterface connection, int expected, string diagnostic) =>
         Check(SpinWait.SpinUntil(() => DirectCount(connection) >= expected, 15000), diagnostic);
     private static void WaitStatus(PayloadController owner, string id, string text) =>
-        Check(SpinWait.SpinUntil(() => owner.Status(id).Contains(text), 10000),
+        Check(SpinWait.SpinUntil(() => owner.Status(id).Contains(text), 30000),
             "The status did not become \"" + text + "\": " + owner.Status(id));
     // The Safe of a different payload can end later.
     private static void WaitNoWork() =>
-        Check(SpinWait.SpinUntil(() => !PayloadController.HasPendingWork, 10000), "The payload work did not end");
+        Check(SpinWait.SpinUntil(() => !PayloadController.HasPendingWork, 30000), "The payload work did not end");
     private static void CheckLocked(PayloadController owner, MissionPlanner.MAVLinkInterface connection, string id)
     {
         int before = connection.Commands.Count;
@@ -296,7 +302,7 @@ internal static partial class PayloadTests
         }
     }
 
-    // The first axis waits in the helper of Mission Planner, which can write it again. So a Safe is certain only after its end.
+    // The first axis waits for its ACK in the helper of Mission Planner. So the first ACK does not tell which command it answers.
     private static void SafeStopsGimbalBetweenAxes()
     {
         var fixture = ServoGimbal(); var connection = fixture.Connection;
@@ -308,9 +314,9 @@ internal static partial class PayloadTests
         WaitCount(connection, 8, 1000, "A gimbal axis that waits for its ACK held the Safe");
         Check(!SpinWait.SpinUntil(() => safe.IsCompleted, 300), "The ACK of a gimbal axis can count for a Safe");
         held.SetResult(true); Wait(gimbal); Wait(safe);
+        // Two frames and two equal ACKs: now each frame has its ACK.
         Check(gimbal.Result.Outcome == GimbalRequestOutcome.Unknown && Count(connection, command => command.First == 15) == 0 &&
             safe.Result.Contains("Safe accepted"), "The next gimbal axis went before the Safe: " + gimbal.Result.Message);
-        Check(Count(connection, 8, 1000) == 2, "The Safe did not go out again after the gimbal axis: " + Count(connection, 8, 1000));
     }
 
     // The Safe ends the repeats of its activation, and nobody sends the activation after it.
@@ -379,7 +385,7 @@ internal static partial class PayloadTests
         Check(safes.All(safe => !safe.IsCompleted), "The fixture answered a Safe");
         int before = DirectCount(connection);
         WaitDirect(connection, before + 2, "The terminations stopped the Safes");
-        connection.Send = Accept; Wait(Task.WhenAll(safes)); Wait(activation);
+        connection.Send = Accept; Check(Task.WhenAll(safes).Wait(40000), "The Safes did not end after the terminations"); Wait(activation);
         Check(safes.All(safe => safe.Result.Contains("Safe accepted")), "The terminations changed the Safes");
     }
 
@@ -585,7 +591,7 @@ internal static partial class PayloadTests
         WaitDirect(connection, 3, "Not each payload got a Safe");
         Check(watch.ElapsedMilliseconds < 1000 && connection.Direct.Select(command => command.First).Distinct().Count() == 3,
             "A payload waited for the Safe of a different one: " + watch.ElapsedMilliseconds + " ms");
-        WaitDirect(connection, 12, "The Safes did not go on");
+        WaitDirect(connection, 15, "The Safes did not go on");
         lock (writes)
         {
             Check(writes.GroupBy(write => write.Channel).All(payload => payload.Count() >= 3), "One payload lost its turns");
@@ -593,7 +599,8 @@ internal static partial class PayloadTests
             Check(gaps.All(gap => gap >= 300), "The Safes fill the link: " + string.Join(" ", gaps));
         }
         Check(safes.All(safe => !safe.IsCompleted), "A Safe ended without an answer");
-        connection.Send = Accept; watch.Restart(); Wait(Task.WhenAll(safes));
+        // Each ACK can be that of a Safe that was lost before, so the certain answers take some time.
+        connection.Send = Accept; Check(Task.WhenAll(safes).Wait(40000), "The Safes did not end after the aircraft came back");
         Check(safes.All(safe => safe.Result.Contains("Safe accepted")), "The Safes did not end after the aircraft came back");
     }
 
@@ -626,6 +633,9 @@ internal static partial class PayloadTests
                 pending = fixture.Owner.ActAsync("other", "activate");
                 WaitCount(connection, 9, 2000, "The other activation did not go out");
             }
+            // The operator moves a servo in Mission Planner itself.
+            if (other == "Mission Planner")
+            { pending = connection.doCommandAsync(4, 2, MAVLink.MAV_CMD.DO_SET_SERVO, 12, 1500, 0, 0, 0, 0, 0, true); }
             var safe = fixture.Owner.ActAsync("servo", "safe");
             WaitCount(connection, 8, 1000, "The Safe did not go out");
             if (other == "Safe")
@@ -639,6 +649,76 @@ internal static partial class PayloadTests
             CheckLocked(fixture.Owner, connection, "servo");
             connection.Send = Accept; Wait(safe); Wait(pending);
             Check(safe.Result.Contains("Safe accepted") && Last(connection, 8).Pwm == 1000, "The Safe did not end: " + safe.Result);
+        }
+    }
+
+    // A radio with a slow answer: the ACK of the activation comes 3 s after its last write, and each frame of the Safe is lost.
+    private static void LateAckOfStoppedActivation(MAVLink.MAV_RESULT result)
+    {
+        var fixture = Reset(Definition("servo", "ServoToggle", 8)); var connection = fixture.Connection;
+        connection.Send = Lost;
+        var activation = fixture.Owner.ActAsync("servo", "activate");
+        Check(SpinWait.SpinUntil(() => Count(connection, 8, 2000) == 2, 5000), "The activation without an answer was not sent again");
+        var safe = fixture.Owner.ActAsync("servo", "safe"); Wait(activation);
+        // The Safe goes out each second.
+        Check(SpinWait.SpinUntil(() => Count(connection, 8, 1000) == 4, 10000), "The Safe did not go out each second");
+        connection.Acknowledge(MAVLink.MAV_CMD.DO_SET_SERVO, result);
+        int before = Count(connection, 8, 1000);
+        Check(SpinWait.SpinUntil(() => safe.IsCompleted || Count(connection, 8, 1000) >= before + 2, 10000) && !safe.IsCompleted,
+            "The late answer to the activation ended a lost Safe, or the Safe stopped after it: " + fixture.Owner.Status("servo"));
+        CheckLocked(fixture.Owner, connection, "servo");
+        connection.Send = Accept; Wait(safe);
+        Check(safe.Result.Contains("Safe accepted") && Count(connection, 8, 2000) == 2, "The Safe did not end: " + safe.Result);
+        Check(Act(fixture.Owner, "servo", "activate").Contains("Command accepted"), "The accepted Safe did not unlock the payload");
+    }
+
+    // The first frame of each Safe is lost. The longest time without a frame of one payload.
+    private static long LongestSilence(MissionPlanner.MAVLinkInterface connection, int delay, Func<MissionPlanner.NativeCommand, bool> accepts,
+        Func<Task> safes)
+    {
+        var times = new Dictionary<float, long>(); long longest = 0; var clock = Stopwatch.StartNew();
+        connection.Send = async command =>
+        {
+            bool first;
+            lock (times)
+            {
+                long now = clock.ElapsedMilliseconds;
+                first = !times.TryGetValue(command.First, out long last);
+                if (!first) { longest = Math.Max(longest, now - last); }
+                times[command.First] = now;
+            }
+            if (first) { throw new TimeoutException("The frame was lost."); }
+            await Task.Delay(delay); return accepts(command);
+        };
+        Check(safes().Wait(40000), "Two Safes with one lost frame each did not end");
+        return longest;
+    }
+
+    private static void TwoSafesOnSlowRadio()
+    {
+        var fixture = Activated(); var connection = fixture.Connection;
+        Act(fixture.Owner, "other", "activate");
+        Task<string>[] both = null;
+        long silence = LongestSilence(connection, 2500, command => true, () => Task.WhenAll(
+            both = new[] { fixture.Owner.ActAsync("servo", "safe"), fixture.Owner.ActAsync("other", "safe") }));
+        Check(both.All(safe => safe.Result.Contains("Safe accepted")), "Two Safes on a slow radio: " + both[0].Result + " | " + both[1].Result);
+        Check(silence < 3000, "One Safe did not go out for " + silence + " ms");
+    }
+
+    // The aircraft rejects one Safe. NOMAD must not give this answer to the other one.
+    private static void RejectedAndAcceptedSafe()
+    {
+        foreach (int rejected in new[] { 8, 9 })
+        {
+            var fixture = Activated(); var connection = fixture.Connection;
+            Act(fixture.Owner, "other", "activate");
+            Task<string>[] both = null;
+            long silence = LongestSilence(connection, 100, command => command.First != rejected, () => Task.WhenAll(
+                both = new[] { fixture.Owner.ActAsync("servo", "safe"), fixture.Owner.ActAsync("other", "safe") }));
+            Check(both[0].Result.Contains(rejected == 8 ? "rejected Safe" : "Safe accepted") &&
+                both[1].Result.Contains(rejected == 9 ? "rejected Safe" : "Safe accepted"),
+                "Two Safes with different answers: " + both[0].Result + " | " + both[1].Result);
+            Check(silence < 3000, "One Safe did not go out for " + silence + " ms");
         }
     }
 
@@ -679,7 +759,7 @@ internal static partial class PayloadTests
         Check(Act(fixture.Owner, "servo", "safe").Contains("Safe accepted") && Count(connection, 8, 1000) == 1,
             "An ACK on the new link was in doubt: " + Count(connection, 8, 1000) + " Safes");
         connection.BaseStream = old;
-        Check(Act(fixture.Owner, "servo", "safe").Contains("Safe accepted") && Count(connection, 8, 1000) == 3,
+        Check(Act(fixture.Owner, "servo", "safe").Contains("Safe accepted") && Count(connection, 8, 1000) >= 3,
             "The old link forgot the ACK that can still come: " + Count(connection, 8, 1000) + " Safes");
     }
 

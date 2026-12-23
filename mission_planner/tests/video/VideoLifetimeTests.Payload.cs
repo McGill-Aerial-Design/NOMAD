@@ -279,12 +279,13 @@ internal static partial class VideoLifetimeTests
             var sequence = new System.Collections.Concurrent.ConcurrentQueue<byte>();
             peer.Observer = (packet, time) => sequence.Enqueue(packet.seq);
             int acks = 0;
-            int reader = peer.Connection.SubscribeToPacketType(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, packet =>
+            Action<MissionPlanner.MAVLinkInterface, MAVLink.MAVLinkMessage> reader = (link, packet) =>
             {
-                if (packet.ToStructure<MAVLink.mavlink_command_ack_t>().command == (ushort)MAVLink.MAV_CMD.DO_SET_SERVO)
+                if (link == peer.Connection && packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_ACK &&
+                    packet.ToStructure<MAVLink.mavlink_command_ack_t>().command == (ushort)MAVLink.MAV_CMD.DO_SET_SERVO)
                 { System.Threading.Interlocked.Increment(ref acks); }
-                return true;
-            }, 201, 42, false);
+            };
+            LinkPackets.Watch(peer.Connection); LinkPackets.Received += reader;
             try
             {
                 // The synthetic aircraft answers neither request, so each one holds the link until its own timeout.
@@ -314,7 +315,34 @@ internal static partial class VideoLifetimeTests
                 Check(numbers.Length >= 6 && numbers.Skip(1).Select((number, index) => (byte)(number - numbers[index])).All(step => step == 1),
                     "The frames have gaps or repeats in their sequence numbers: " + string.Join(" ", numbers));
             }
-            finally { peer.Connection.UnSubscribeToPacketType(reader); }
+            finally { LinkPackets.Received -= reader; }
+        }
+    }
+    // At the end of a command with an ACK, Mission Planner removes the oldest subscription to COMMAND_ACK of the same aircraft.
+    // NOMAD must still get the ACK of its Safe after that.
+    private static void SafeAfterMissionPlannerCommand()
+    {
+        using (var peer = new TrackingPeer())
+        {
+            peer.Config.ActuatorDefinitions = new JArray(new JObject
+            { ["id"] = "drop", ["name"] = "Drop", ["behavior"] = "ServoToggle", ["channel"] = 9, ["safe_pwm"] = 1000,
+                ["hazardous"] = false, ["confirmation_count"] = 0 });
+            PayloadController.ApplyProfile(peer.Config);
+            try
+            {
+                for (int round = 1; round <= 2; round++)
+                {
+                    var command = System.Threading.Tasks.Task.Run(() => peer.Connection.doCommandAsync(201, 42,
+                        MAVLink.MAV_CMD.DO_SET_SERVO, 11, 1500, 0, 0, 0, 0, 0));
+                    peer.Until(() => command.IsCompleted, "command of Mission Planner");
+                    Check(command.Result, "The aircraft did not accept the command of Mission Planner");
+                    var safe = PayloadController.Current.ActAsync("drop", "safe");
+                    peer.Until(() => safe.IsCompleted, "ACK of the Safe after a command of Mission Planner, round " + round);
+                    Check(safe.Result.Contains("Safe accepted") && peer.ServoTargets.Count(target => target == (9, 1000)) == round,
+                        "The Safe after a command of Mission Planner: " + safe.Result);
+                }
+            }
+            finally { PayloadController.Shutdown(); }
         }
     }
     // Mission Planner's own link class on a loopback peer. Its own request holds the link all the time and gets no answer.

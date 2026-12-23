@@ -123,24 +123,17 @@ namespace NOMAD.MissionPlanner
                     Lock(Find(id), aircraft);
             }
         }
-        // Null after a gimbal command on the same channel.
-        internal int? TargetPwm(string id)
-        {
-            lock (_gate)
-            {
-                return _states.TryGetValue(id, out var state) && state.TargetPwm.HasValue &&
-                    !OutputController.GimbalWroteSince(Find(id).Channel, state.OutcomeTicks) ? state.TargetPwm : null;
-            }
-        }
-        // Null after a Safe, a gimbal command on the same channel, or a change of the aircraft or link. NOMAD does not see
-        // the commands of other sources.
-        internal int? SentPwm(string id)
+        // Both are null after a gimbal command on the same channel, or a change of the aircraft or link. NOMAD does not see the
+        // commands of RC or a mission.
+        internal int? TargetPwm(string id) => Shown(id, state => state.TargetPwm);
+        internal int? SentPwm(string id) => Shown(id, state => state.SentPwm);
+        private int? Shown(string id, Func<State, int?> pwm)
         {
             long generation = OutputController.Generation;
             lock (_gate)
             {
-                return _states.TryGetValue(id, out var state) && state.SentPwm.HasValue && _generation == generation &&
-                    !OutputController.GimbalWroteSince(Find(id).Channel, state.OutcomeTicks) ? state.SentPwm : null;
+                return _states.TryGetValue(id, out var state) && _generation == generation &&
+                    !OutputController.GimbalWroteSince(Find(id).Channel, state.OutcomeTicks) ? pwm(state) : null;
             }
         }
         // Without a lock, because an input check can call this while the output is locked.

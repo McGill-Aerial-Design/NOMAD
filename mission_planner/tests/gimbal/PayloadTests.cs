@@ -20,9 +20,11 @@ public class MAVLink
     public struct mavlink_command_ack_t { public ushort command; public byte result, target_system, target_component; }
     public enum MAV_RESULT { ACCEPTED, TEMPORARILY_REJECTED, DENIED, UNSUPPORTED, FAILED, IN_PROGRESS }
     public enum MAV_COMPONENT { MAV_COMP_ID_MISSIONPLANNER = 190 }
-    public enum MAVLINK_MSG_ID { COMMAND_ACK }
+    public enum MAVLINK_MSG_ID { COMMAND_LONG = 76, COMMAND_ACK = 77 }
     public sealed class MAVLinkMessage
     {
+        public uint msgid;
+        public byte sysid, compid;
         public object Payload;
         public T ToStructure<T>() => (T)Payload;
     }
@@ -43,26 +45,18 @@ namespace MissionPlanner
     public sealed class MAVLinkInterface
     {
         public static byte gcssysid = 255;
-        // Mission Planner gives each packet to the readers of its aircraft, also while a request holds the link.
-        private readonly Dictionary<int, (byte System, byte Component, Func<MAVLink.MAVLinkMessage, bool> Read)> _readers =
-            new Dictionary<int, (byte, byte, Func<MAVLink.MAVLinkMessage, bool>)>();
-        private int _reader;
-        public int SubscribeToPacketType(MAVLink.MAVLINK_MSG_ID type, Func<MAVLink.MAVLinkMessage, bool> read, byte system,
-            byte component, bool exclusive)
-        { lock (_readers) { _readers.Add(++_reader, (system, component, read)); return _reader; } }
-        public void UnSubscribeToPacketType(int id) { lock (_readers) { _readers.Remove(id); } }
+        // Mission Planner raises both events for each packet, also while a request holds the link.
+        public event EventHandler<MAVLink.MAVLinkMessage> OnPacketReceived;
+        public event EventHandler<MAVLink.MAVLinkMessage> OnPacketSent;
         public void Acknowledge(MAVLink.MAV_CMD kind, MAVLink.MAV_RESULT result, byte system = 4, byte component = 2,
-            byte station = 0, byte program = 0)
-        {
-            Func<MAVLink.MAVLinkMessage, bool>[] readers;
-            lock (_readers)
-            { readers = _readers.Values.Where(reader => reader.System == system && reader.Component == component).Select(reader => reader.Read).ToArray(); }
-            foreach (var read in readers)
-            {
-                read(new MAVLink.MAVLinkMessage { Payload = new MAVLink.mavlink_command_ack_t { command = (ushort)kind,
+            byte station = 0, byte program = 0) =>
+            OnPacketReceived?.Invoke(this, new MAVLink.MAVLinkMessage { msgid = (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_ACK,
+                sysid = system, compid = component, Payload = new MAVLink.mavlink_command_ack_t { command = (ushort)kind,
                     result = (byte)result, target_system = station, target_component = program } });
-            }
-        }
+        private void RaiseSent(NativeCommand command) =>
+            OnPacketSent?.Invoke(this, new MAVLink.MAVLinkMessage { msgid = (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG,
+                Payload = new MAVLink.mavlink_command_long_t { command = (ushort)command.Kind, target_system = command.System,
+                    target_component = command.Component, param1 = command.First, param2 = command.Second } });
         private void Acknowledge(NativeCommand command, bool accepted) => Acknowledge(command.Kind,
             accepted ? MAVLink.MAV_RESULT.ACCEPTED : MAVLink.MAV_RESULT.DENIED, command.System, command.Component);
         public TestStream BaseStream = new TestStream();
@@ -91,6 +85,7 @@ namespace MissionPlanner
             var command = new NativeCommand { Kind = kind, System = system, Component = component,
                 First = p1, Second = p2, Third = p3, Fourth = p4, Ack = requireack };
             lock (Commands) { Commands.Add(command); Wire.Add(command); }
+            RaiseSent(command);
             // Mission Planner clears the flag after a command without ACK, also when another request set it.
             if (!requireack) { giveComport = false; AnswerLater(command, Send(command)); return true; }
             giveComport = true;
@@ -124,6 +119,7 @@ namespace MissionPlanner
             OnDirect(command);
             if (!BaseStream.IsOpen) { return; }
             lock (Commands) { Commands.Add(command); Direct.Add(command); Wire.Add(command); }
+            RaiseSent(command);
             AnswerLater(command, Send(command));
         }
         public static Task<bool> Lost => Task.FromException<bool>(new TimeoutException("Timeout on read"));
@@ -161,6 +157,11 @@ namespace NOMAD.MissionPlanner
         public IReadOnlyList<ServoGimbalAxis> SelectedGimbalAxes { get; set; }
         public JArray Inputs = new JArray();
         internal bool HasSameOutputSettings(NOMADConfig other) => JToken.DeepEquals(ActuatorDefinitions, other.ActuatorDefinitions);
+    }
+    internal static class Guard
+    {
+        internal static void Notify(string name, Exception error) => throw error;
+        internal static bool Try(string name, Action work, Action<string, Exception> failed) { work(); return true; }
     }
     public static class Log
     {

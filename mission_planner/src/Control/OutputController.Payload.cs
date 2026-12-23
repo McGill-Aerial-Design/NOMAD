@@ -42,26 +42,40 @@ namespace NOMAD.MissionPlanner
             }
         }
         internal static void EndTermination() { lock (Gate) { _terminations--; } }
-        private static int? _ackReader;
-        static partial void ReadAcks(bool on)
+        // One permanent reader for all links. A subscription with SubscribeToPacketType does not last: Mission Planner removes
+        // the oldest one of the same packet type and aircraft at the end of each command with an ACK.
+        static OutputController()
         {
-            if (_ackReader.HasValue) { _connection.UnSubscribeToPacketType(_ackReader.Value); _ackReader = null; }
-            if (!on || _system < 1 || _system > 255 || _component < 1 || _component > 255) { return; }
-            object stream = _stream;
-            int system = _system, component = _component;
-            _ackReader = _connection.SubscribeToPacketType(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, packet =>
+            LinkPackets.Received += OnPacketReceived;
+            LinkPackets.Sent += OnPacketSent;
+        }
+        static partial void WatchLink() => LinkPackets.Watch(_connection);
+        private static void OnPacketReceived(MAVLinkInterface link, MAVLink.MAVLinkMessage packet)
+        {
+            if (packet.msgid != (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_ACK) { return; }
+            var ack = packet.ToStructure<MAVLink.mavlink_command_ack_t>();
+            // The answer to a different ground station. 0: the aircraft does not say to whom it answers.
+            bool own = (ack.target_system == 0 || ack.target_system == MAVLinkInterface.gcssysid) &&
+                (ack.target_component == 0 || ack.target_component == (byte)MAVLink.MAV_COMPONENT.MAV_COMP_ID_MISSIONPLANNER);
+            if (!own || ack.result == (byte)MAVLink.MAV_RESULT.IN_PROGRESS) { return; }
+            Answer(new OutputCommand { Stream = link.BaseStream, System = packet.sysid, Component = packet.compid,
+                Type = (MAVLink.MAV_CMD)ack.command }, ack.result == (byte)MAVLink.MAV_RESULT.ACCEPTED);
+        }
+        // Write adds its own frame. This adds the gimbal commands and those of Mission Planner itself, with each repeat.
+        [ThreadStatic] private static bool _writesPayload;
+        private static void OnPacketSent(MAVLinkInterface link, MAVLink.MAVLinkMessage packet)
+        {
+            // A sender of a different packet can hold a lock that comes after Gate, so that packet must not take Gate.
+            if (_writesPayload || packet.msgid != (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG) { return; }
+            var sent = packet.ToStructure<MAVLink.mavlink_command_long_t>();
+            var type = (MAVLink.MAV_CMD)sent.command;
+            if (type != MAVLink.MAV_CMD.DO_SET_SERVO && type != MAVLink.MAV_CMD.DO_SET_RELAY &&
+                type != MAVLink.MAV_CMD.DO_REPEAT_SERVO && type != MAVLink.MAV_CMD.DO_REPEAT_RELAY) { return; }
+            lock (Gate)
             {
-                var ack = packet.ToStructure<MAVLink.mavlink_command_ack_t>();
-                // The answer to a different ground station. 0: the aircraft does not say to whom it answers.
-                bool own = (ack.target_system == 0 || ack.target_system == MAVLinkInterface.gcssysid) &&
-                    (ack.target_component == 0 || ack.target_component == (byte)MAVLink.MAV_COMPONENT.MAV_COMP_ID_MISSIONPLANNER);
-                if (own && ack.result != (byte)MAVLink.MAV_RESULT.IN_PROGRESS)
-                {
-                    Answer(new OutputCommand { Stream = stream, System = system, Component = component,
-                        Type = (MAVLink.MAV_CMD)ack.command }, ack.result == (byte)MAVLink.MAV_RESULT.ACCEPTED);
-                }
-                return true;
-            }, (byte)system, (byte)component, false);
+                EndWrite(BeginWrite(new OutputCommand { Stream = link.BaseStream, System = sent.target_system,
+                    Component = sent.target_component, Type = type }));
+            }
         }
         internal const int AnswerPollMs = 10;
         // The aircraft that Mission Planner selects, also when its link is closed.
@@ -118,11 +132,12 @@ namespace NOMAD.MissionPlanner
                 }
                 try
                 {
+                    _writesPayload = true;
                     Connection.sendPacket(new MAVLink.mavlink_command_long_t { target_system = System, target_component = Component,
                         command = (ushort)command.Type, confirmation = confirmation, param1 = p1, param2 = p2, param3 = p3,
                         param4 = p4 }, System, Component);
                 }
-                finally { EndWrite(write); }
+                finally { _writesPayload = false; EndWrite(write); }
                 return true;
             }
 
@@ -155,18 +170,19 @@ namespace NOMAD.MissionPlanner
                 throw new TimeoutException("Timeout on read: the aircraft did not answer.");
             }
 
-            // The turn of this Safe. Its first write goes at once. Then the open Safes take turns: the next one goes when no
-            // ACK can come any more, or each second (4 frames each second at most) while the aircraft does not answer.
+            // The turn of this Safe. Its first write goes at once. After that, one of the open Safes goes each second, or 4
+            // each second at most. The oldest Safe gets two of three turns: with equal turns and a lost frame, nobody could
+            // know which Safe an ACK accepts and which one it rejects.
             internal bool SafeIsNext(OutputCommand safe)
             {
                 lock (Gate)
                 {
                     if (safe.WriteTime == 0) { return true; }
                     var open = OpenCommands.Where(command => command.Safe && command.SameAck(safe)).ToList();
-                    if (open.Any(command => command.WriteTime < safe.WriteTime)) { return false; }
-                    var waiting = WaitingWrites(safe);
-                    return waiting.Count == 0 || (!waiting.Any(write => write.AfterAck) && Stopwatch.GetTimestamp() -
-                        open.Max(command => command.WriteTime) >= Stopwatch.Frequency / Math.Min(4, open.Count));
+                    var next = open.Count == 1 || _safeWrites % 3 != 0 ? open[0] :
+                        open.Skip(1).OrderBy(command => command.WriteTime).First();
+                    return next == safe && Stopwatch.GetTimestamp() - open.Max(command => command.WriteTime) >=
+                        Stopwatch.Frequency / Math.Min(4, open.Count);
                 }
             }
 

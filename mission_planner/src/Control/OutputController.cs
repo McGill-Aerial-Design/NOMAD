@@ -92,68 +92,72 @@ namespace NOMAD.MissionPlanner
             internal bool SameAck(OutputCommand other) => Stream == other.Stream && System == other.System &&
                 Component == other.Component && Type == other.Type;
         }
-        // One write whose ACK can still come.
+        // One written frame whose ACK can still come.
         private sealed class SentWrite
         {
             internal OutputCommand Command;
-            internal long Start = Stopwatch.GetTimestamp();
-            // The end of the write. Until then the write can still go out, so an ACK does not remove it.
+            // The end of the write. Until then the frame can still go out.
             internal long End = long.MaxValue;
-            // Its own ACK came before the end.
-            internal bool Answered;
-            // An ACK came after this write. The next Safe waits then until no older ACK can come.
+            // Each ACK goes to the oldest write that has none.
+            internal bool? Answer;
+            // An ACK came after this write.
             internal bool AfterAck;
         }
-        // The oldest write is first.
-        // debt: a servo or relay command from Mission Planner itself is not in this list, so its ACK can count for a payload
-        // command; revisit when LinkPackets.Sent (PR 242) is in main; then add each such frame here from that event.
+        // The oldest write is first. NOMAD's payload commands and each other servo and relay command of this computer.
         private static readonly List<SentWrite> SentWrites = new List<SentWrite>();
         // The payload commands without an answer.
         private static readonly List<OutputCommand> OpenCommands = new List<OutputCommand>();
-        // doCommandAsync takes an ACK as lost after 2 s. NOMAD uses the same time. A test can use a shorter time.
+        // When NOMAD writes a command again: after 2 s, as doCommandAsync does it. A test can use a shorter time.
         internal static int AckWaitMs = 2000;
         private static long AckWait => AckWaitMs * Stopwatch.Frequency / 1000;
-        // The caller holds Gate in these three methods.
-        private static List<SentWrite> WaitingWrites(OutputCommand command)
+        // How long the ACK of a frame can still come: 5 s, two times the answer time of a slow radio (2.5 s). The last write of
+        // an activation goes out after 6 s, so its ACK is certain also after a gimbal stream with lost frames.
+        private static long AckLife => AckWait * 5 / 2;
+        private static int _safeWrites;
+        // The caller holds Gate in these methods.
+        private static void RemoveOldWrites()
         {
-            long now = Stopwatch.GetTimestamp();
-            SentWrites.RemoveAll(write => now - write.End > AckWait);
-            return SentWrites.Where(write => write.Command.SameAck(command)).ToList();
+            long old = Stopwatch.GetTimestamp() - AckLife;
+            // While a payload command waits, each write that can be the reason of an ACK stays in the list.
+            SentWrites.RemoveAll(write => write.End != long.MaxValue && (write.Answer.HasValue || write.End < old) &&
+                !(write.AfterAck && OpenCommands.Any(open => open.SameAck(write.Command))));
         }
         private static SentWrite BeginWrite(OutputCommand command)
         {
+            RemoveOldWrites();
             var write = new SentWrite { Command = command };
             SentWrites.Add(write);
-            command.WriteTime = write.Start;
+            command.WriteTime = Stopwatch.GetTimestamp();
+            if (command.Safe) { _safeWrites++; }
             return write;
         }
         private static void EndWrite(SentWrite write)
-        {
-            lock (Gate)
-            {
-                write.End = write.Command.WriteTime = Stopwatch.GetTimestamp();
-                // After 2 s, doCommandAsync wrote the command again, and a second ACK can come.
-                if (write.Answered && write.End - write.Start < AckWait) { SentWrites.Remove(write); }
-            }
-        }
-        // The aircraft answers in the order of the writes, and each frame can be lost. So an ACK is certain only if all writes
-        // that wait are of one command. If not, it can be that of the oldest write or of a later one.
+        { lock (Gate) { write.End = write.Command.WriteTime = Stopwatch.GetTimestamp(); } }
+        // The aircraft answers in the order of the writes, one time for each frame, and each frame can be lost. So an ACK is
+        // certain for a command if only its writes still wait, or if more equal ACKs came than all other commands have writes.
         private static void Answer(OutputCommand ack, bool accepted)
         {
             lock (Gate)
             {
-                var waiting = WaitingWrites(ack);
+                RemoveOldWrites();
+                var writes = SentWrites.Where(write => write.Command.SameAck(ack)).ToList();
+                long old = Stopwatch.GetTimestamp() - AckLife;
+                var waiting = writes.Where(write => !write.Answer.HasValue && write.End >= old).ToList();
                 if (waiting.Count == 0) { return; }
-                var first = waiting[0].Command;
-                bool certain = waiting.All(write => write.Command == first);
-                // A repeat command of the same payload has a different type. Its write can still go out after the Safe.
-                if (first.Safe && SentWrites.Any(write => write.End == long.MaxValue && write.Command != first &&
-                    write.Command.Stream == first.Stream && OpenCommands.Contains(write.Command))) { certain = false; }
-                waiting[0].Answered = certain;
-                if (waiting[0].End != long.MaxValue) { SentWrites.Remove(waiting[0]); }
-                foreach (var write in waiting) { write.AfterAck = true; }
-                if (certain) { first.Accepted = accepted; }
-                else if (SentWrites.All(write => write.Command != first)) { first.InDoubt = true; }
+                foreach (var write in writes) { write.AfterAck = true; }
+                waiting[0].Answer = accepted;
+                int answers = writes.Count(write => write.Answer == accepted);
+                foreach (var command in OpenCommands.Where(open => open.SameAck(ack)))
+                {
+                    // The write of a different command that still runs can go out after this one. A repeat command of the
+                    // payload of a Safe has a different type.
+                    bool runs = SentWrites.Any(write => write.End == long.MaxValue && write.Command != command &&
+                        (write.Command.SameAck(command) || (command.Safe && write.Command.Stream == command.Stream)));
+                    if (!runs && (waiting.All(write => write.Command == command) ||
+                        answers > writes.Count(write => write.Command != command))) { command.Accepted = accepted; }
+                }
+                var oldest = waiting[0].Command;
+                if (writes.All(write => write.Command != oldest || write.Answer.HasValue)) { oldest.InDoubt = true; }
             }
         }
         // A servo payload command has no answer yet. The servo gimbal waits: its frames have the same command type, so with
@@ -170,8 +174,8 @@ namespace NOMAD.MissionPlanner
             }
         }
         internal const string GimbalWaitText = "The servo gimbal waits: a payload command has no answer yet.";
-        // Reads each ACK of the selected aircraft, also while a request of Mission Planner holds the link.
-        static partial void ReadAcks(bool on);
+        // Gets each ACK of this link, also while a request of Mission Planner holds it.
+        static partial void WatchLink();
         // For each servo channel, the last gimbal command. The payload of that channel is not at its own target after it.
         private static readonly Dictionary<int, long> GimbalWrites = new Dictionary<int, long>();
         internal static bool GimbalWroteSince(int channel, long time)
@@ -193,17 +197,12 @@ namespace NOMAD.MissionPlanner
             }
         }
         private static async Task<bool> SendGimbalServoAsync(MAVLinkInterface connection, byte system, byte component,
-            int channel, int pwm, bool acknowledge, SentWrite write)
+            int channel, int pwm, bool acknowledge)
         {
-            try
-            {
-                Task<bool> Send() => connection.doCommandAsync(system, component, MAVLink.MAV_CMD.DO_SET_SERVO, channel, pwm,
-                    0, 0, 0, 0, 0, acknowledge);
-                // Without an ACK, doCommandAsync never sets giveComport.
-                return await (acknowledge ? ReleaseOnFaultAsync(connection, Send) : Send()).ConfigureAwait(false);
-            }
-            // With an ACK, the helper can write again until here.
-            finally { EndWrite(write); }
+            Task<bool> Send() => connection.doCommandAsync(system, component, MAVLink.MAV_CMD.DO_SET_SERVO, channel, pwm,
+                0, 0, 0, 0, 0, acknowledge);
+            // Without an ACK, doCommandAsync never sets giveComport.
+            return await (acknowledge ? ReleaseOnFaultAsync(connection, Send) : Send()).ConfigureAwait(false);
         }
         internal static long Generation
         {
@@ -275,7 +274,7 @@ namespace NOMAD.MissionPlanner
                 {
                     _connection.MavChanged += ConnectionChangedHandler;
                     _connection.CommsClose += ConnectionChangedHandler;
-                    ReadAcks(true);
+                    WatchLink();
                 }
             }
             ConnectionChanged?.Invoke();
@@ -298,7 +297,6 @@ namespace NOMAD.MissionPlanner
             {
                 return;
             }
-            ReadAcks(false);
             _connection.MavChanged -= ConnectionChangedHandler;
             _connection.CommsClose -= ConnectionChangedHandler;
         }
@@ -408,7 +406,6 @@ namespace NOMAD.MissionPlanner
                         {
                             RefreshConnection();
                             axis.TryPwm(axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw, out int pwm);
-                            SentWrite write;
                             lock (Gate)
                             {
                                 if (generation != _generation || !BindingCurrent() || inputStillCurrent?.Invoke() == false ||
@@ -422,12 +419,10 @@ namespace NOMAD.MissionPlanner
                                 { return Result(GimbalRequestOutcome.Unknown,
                                     "A payload command or a termination goes first; the other gimbal axes were not sent."); }
                                 GimbalWrites[axis.Channel] = Stopwatch.GetTimestamp();
-                                write = BeginWrite(new OutputCommand { Stream = _stream, System = system,
-                                    Component = component, Type = MAVLink.MAV_CMD.DO_SET_SERVO });
                             }
                             dispatched = true;
                             if (!await SendGimbalServoAsync(connection, system, component, axis.Channel, pwm,
-                                acknowledgeServos, write).ConfigureAwait(false))
+                                acknowledgeServos).ConfigureAwait(false))
                             { return Result(GimbalRequestOutcome.Unknown, "Servo target not confirmed; check before retrying."); }
                         }
                         lock (Gate)

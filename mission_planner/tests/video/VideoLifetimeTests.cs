@@ -270,6 +270,7 @@ internal static partial class VideoLifetimeTests
             Run("gimbal report request waits for the request slot", GimbalReportsWaitForSlot);
             Run("continuous payload sliders send calibrated PWM and preserve Safe", ContinuousPayloadSlider);
             Run("a packet reader gets each ACK while Mission Planner holds the link", AckReachesReaderOnHeldLink);
+            Run("a payload Safe gets its ACK after a command of Mission Planner", SafeAfterMissionPlannerCommand);
             Run("payload results stay until an accepted Safe", OwnPayloadResults);
             Run("payload clicks show no target that was not sent", PayloadClicksShowNoTarget);
             Run("continuous payload sliders move during the servo gimbal stream", SliderDuringServoStream);
