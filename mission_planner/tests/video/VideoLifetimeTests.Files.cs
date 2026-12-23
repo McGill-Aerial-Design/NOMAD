@@ -40,7 +40,7 @@ internal static partial class VideoLifetimeTests
                     Shows("Observation failed", Windows(183)),
                     "The operator does not get the cause of a failed observation: " + player.TrackingStatus);
                 long before = System.Diagnostics.Stopwatch.GetTimestamp();
-                Check(player.TakeSnapshot(blocked) == null, "A snapshot in a blocked folder claimed success");
+                Check(SaveSnapshot(player, blocked) == null, "A snapshot in a blocked folder claimed success");
                 // The next pictures must not replace the text for 3 s. A slow computer needs longer for the next one.
                 Check(GetField<long>(player, "_savedStatusUntil") >= before + 3 * System.Diagnostics.Stopwatch.Frequency,
                     "The next picture replaces the text of a failed snapshot");
@@ -74,6 +74,78 @@ internal static partial class VideoLifetimeTests
                 text.Contains("DirectoryNotFoundException"), "The log does not have the full errors: " + text);
         }
         finally { NotificationService.Shared = shared; Log.Flush(5000); logPath.SetValue(null, previous); Directory.Delete(directory, true); }
+    }
+
+    private static string SaveSnapshot(EmbeddedVideoPlayer player, string directory) =>
+        WaitUi(player.SaveSnapshotAsync(directory), "the snapshot");
+
+    // The disk does not answer: the UI thread goes on, and the file or its error comes later.
+    private static void SlowDisk()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-Disk-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var shared = NotificationService.Shared;
+        using var service = new NotificationService();
+        NotificationService.Shared = service;
+        using var disk = new ManualResetEventSlim();
+        try
+        {
+            var pipeline = new FakeVideoPipeline();
+            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Slow disk", Url = "udp://@:5600" }, true,
+                CancellationToken.None, () => pipeline))
+            {
+                player.StartStream(); Wait(pipeline.ReadEntered, "slow disk source");
+                PlayerVisionFrame(player, pipeline, Color.Red);
+                var files = GetField<FileQueue>(player, "_files");
+                _ = files.Run(disk.Wait);
+                var saved = player.SaveSnapshotAsync(directory);
+                var failed = player.SaveSnapshotAsync(Path.Combine(directory, "none"));
+                PlayerVisionFrame(player, pipeline, Color.Blue);
+                using (var viewer = new MapViewer(new ObstacleMemory(), new GroundGrid(), () => null, files))
+                {
+                    string map = Path.Combine(directory, "map.ply"), held = Path.Combine(directory, "held.ply");
+                    using (File.Create(held))
+                    {
+                        var written = viewer.SaveObstacles(map);
+                        UiAsync.Run(null, () => viewer.SaveObstacles(held), "Save of the obstacles");
+                        Check(!saved.IsCompleted && !failed.IsCompleted && !written.IsCompleted && Directory.GetFiles(directory).Length == 1,
+                            "A write did not wait for the disk");
+                        disk.Set();
+                        WaitUi(() => service.Notifications.Any(note => note.Title == "Save of the obstacles failed"), "the error of a held file");
+                        Check(written.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && File.ReadAllText(map).EndsWith("end_header\n"),
+                            "The obstacles are not in the file");
+                    }
+                }
+                string path = WaitUi(saved, "the snapshot");
+                Check(WaitUi(failed, "the failed snapshot") == null && service.Notifications.Any(note => note.Title == "Snapshot failed"),
+                    "A snapshot without a folder gave no error");
+                using (var picture = new Bitmap(path))
+                { Check(picture.GetPixel(0, 0).R > 200 && picture.GetPixel(0, 0).B < 50, "The snapshot has a later picture: " + picture.GetPixel(0, 0)); }
+            }
+        }
+        finally { disk.Set(); NotificationService.Shared = shared; Directory.Delete(directory, true); }
+    }
+
+    // The operator saves other classes for the built-in model while the detection is on. The read of this file is in the load.
+    private static void DetectionReadsItsModelLater()
+    {
+        var pipeline = new FakeVideoPipeline(); string loaded = null;
+        string file = new VisionModelCatalog().BuiltinPath;
+        Check(!File.Exists(file), "The test does not start without a saved model");
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Model", Url = OwnAddress() }, true, CancellationToken.None,
+            () => pipeline, createDetector: (path, token) => { Volatile.Write(ref loaded, path); return new FakeDetector(); }))
+        {
+            player.StartStream(); Wait(pipeline.ReadEntered, "model source");
+            player.EnableDetection(true);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)); File.WriteAllText(file, "{}");
+            try
+            {
+                PlayerVisionFrame(player, pipeline, Color.Red);
+                WaitUi(() => Volatile.Read(ref loaded) != null, "the detector");
+                Check(loaded == file, "The file check of the model runs in the click: " + loaded);
+            }
+            finally { File.Delete(file); }
+        }
     }
 
     private sealed class BrokenMetadata { public string Value => throw new InvalidOperationException("Broken metadata"); }

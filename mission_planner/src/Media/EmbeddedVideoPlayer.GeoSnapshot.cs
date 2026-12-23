@@ -47,7 +47,6 @@ namespace NOMAD.MissionPlanner
         private string _geoFolder;
         private IReadOnlyList<GeoEntity> _geoEntities = Array.Empty<GeoEntity>();
         private GeoClusterReport _geoReport;
-        private Task _geoWrites = Task.CompletedTask;
         // Parent folder of the snapshot folders; tests set it.
         internal string GeoDirectory { get; set; }
         internal GeoSnapshotSet GeoSnapshots => _geo;
@@ -58,8 +57,9 @@ namespace NOMAD.MissionPlanner
         internal IReadOnlyList<GeoGhost> GeoLiveMarkers => _geoLive;
         internal string GeoLiveGap => _geoLiveGap;
         internal int GeoSelected => _geoSelected;
-        // File writes, one after the other; tests wait for them.
-        internal Task GeoWrites => _geoWrites;
+        // Geo snapshots, snapshots and the obstacles of the map. Tests wait for them.
+        private readonly FileQueue _files = new FileQueue();
+        internal Task GeoWrites => _files.Last;
 
         private void InitializeGeo()
         {
@@ -353,10 +353,7 @@ namespace NOMAD.MissionPlanner
         // done runs on the UI thread after the write, with its error or null.
         private void QueueGeoWrite(Action write, Action<Exception> done = null)
         {
-            var next = _geoWrites.ContinueWith(previous => write(), CancellationToken.None,
-                TaskContinuationOptions.None, TaskScheduler.Default);
-            _geoWrites = next;
-            next.ContinueWith(finished =>
+            _files.Run(write).ContinueWith(finished =>
             {
                 var failure = finished.Exception?.GetBaseException();
                 if (failure != null) { Log.Error("Geo snapshot files could not be saved: " + failure.Message); }
@@ -371,11 +368,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // At shutdown: saves unsaved snapshots and waits up to 3 s for the files.
-        private void FlushGeo()
+        private void FlushFiles()
         {
             ClearGeo(null);
-            try { _geoWrites.Wait(3000); }
-            catch (AggregateException) { }
+            if (!_files.Wait(3000)) { Log.Warn("The video closed before the disk took all pictures."); }
         }
 
         private object GeoMetadata(GeoSnapshot snapshot)
