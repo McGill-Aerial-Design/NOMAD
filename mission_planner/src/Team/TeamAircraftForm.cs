@@ -36,7 +36,7 @@ namespace NOMAD.MissionPlanner
         // The aircraft that the operator saved to the team.
         internal List<NOMADConfig> SavedToTeam { get; } = new List<NOMADConfig>();
         // Stops a save with its reason, for example because the aircraft armed while this window is open.
-        internal Action BeforeSave { get; set; } = () => { };
+        internal Action<NOMADConfig> BeforeSave { get; set; } = config => { };
 
         // `parameters` is null if no complete, disarmed aircraft is connected.
         internal TeamAircraftForm(NOMADProfiles local, TeamSettings settings, TeamRepository repository,
@@ -178,7 +178,7 @@ namespace NOMAD.MissionPlanner
         {
             var local = Local; string seen = Team?.Version, reason = _reason.Text;
             string parameters = _withParameters.IsChecked == true ? _parameters : null;
-            BeforeSave();
+            BeforeSave(local);
             TeamProfile saved;
             try { saved = await TeamProfiles.SaveAsync(_repository, local, seen, reason, parameters, _closing.Token); }
             catch (TeamVersionException)

@@ -50,6 +50,7 @@ namespace NOMAD.MissionPlanner
                     _lblStatus.Text = error is FormatException || error is Newtonsoft.Json.JsonSerializationException
                         ? error.Message : "Video could not start; review the input and try again";
                     _lblStatus.Foreground = WpfTheme.Error;
+                    _surface.InvalidateVisual();
                 }
             }
         }

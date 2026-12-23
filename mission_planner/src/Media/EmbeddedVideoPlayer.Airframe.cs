@@ -86,14 +86,14 @@ namespace NOMAD.MissionPlanner
             _surface.InvalidateVisual();
         }
 
-        // After the profile is saved: depth uses the new mask from the next frame.
+        // After the camera has the mask: depth uses the new mask from the next frame.
         internal void ApplyAirframe(string text)
         {
             ValidateUiThread();
             _input.AirframeMask = text;
             int count = ActiveAirframe().Count;
             SetTrackingStatus(count == 0 ? "Airframe mask cleared"
-                : "Airframe mask saved for this camera");
+                : "Airframe mask used for this camera");
         }
 
         private void EndAirframeMarking()
