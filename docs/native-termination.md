@@ -191,12 +191,13 @@ NOMAD does these checks directly before each write, and at each heartbeat. If on
 - The aircraft gave no reason to refuse `TERMINATE`: the mode is selectable, and no setting is wrong. A setting that did not come does not end the request.
 - The aircraft is armed.
 - The flight mode is the same as at **OK**. A pilot, a failsafe or a mission can change it. NOMAD cannot know which.
+  A change during the review does not stop the command. Look at the mode before you click **OK**.
 
 The first command does not need a fresh heartbeat. A busy link or a lost downlink makes the heartbeat old, although the aircraft
 is there. NOMAD then uses the last known state. The card, the review and the texts show how old the last heartbeat is.
 After a write that failed, the next command waits for a new heartbeat, because the aircraft possibly got the first one. If no
 heartbeat comes and no write was complete, NOMAD tries again 1.5 s after the fault.
-While a confirmed termination waits for the link, NOMAD sends no obstacle points.
+Until the first complete write of a confirmed termination, NOMAD sends no obstacle points.
 NOMAD accepts no second gesture while a request runs. After the end, a new gesture is possible.
 If you change the page during a request, the request goes on. The card shows it when you come back, and the result comes as a notification.
 

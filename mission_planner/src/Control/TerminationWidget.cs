@@ -121,7 +121,7 @@ namespace NOMAD.MissionPlanner
             RefreshStatus();
             _error = null;
             try { await _controller.CheckAsync(); }
-            catch (Exception) { _error = "Support could not be verified. No termination sent."; }
+            catch (Exception) { _error = "Support could not be verified."; }
             finally { _checkRuns = false; RefreshStatus(); }
         }
 
@@ -199,7 +199,7 @@ namespace NOMAD.MissionPlanner
             "The aircraft chooses its response. This latches until controller reboot.\n" +
             "This is not a LAND command.\n" +
             $"NOMAD repeats the command for up to {TerminationController.RepeatSeconds} s, until the aircraft shows TERMINATE. " +
-            "A change of mode ends this.";
+            "A change of mode after OK ends this.";
 
         internal void RefreshStatus()
         {

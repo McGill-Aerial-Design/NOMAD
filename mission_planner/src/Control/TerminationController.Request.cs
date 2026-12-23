@@ -115,8 +115,15 @@ namespace NOMAD.MissionPlanner
             try { StartThreads(); }
             catch (Exception error)
             {
-                lock (_gate) { request.End ??= "NOMAD could not start a thread (" + error.GetType().Name + ")"; }
-                Finish(request);
+                Log.Warn("A termination thread did not start: " + error.GetType().Name);
+                // The writer does each check too. Without the watch, only the end can come later, at the time limit.
+                bool writes;
+                lock (_gate)
+                {
+                    writes = _writer != null;
+                    if (!writes) { request.End ??= "NOMAD could not start a thread (" + error.GetType().Name + ")"; }
+                }
+                if (!writes) { Finish(request); }
             }
             return request.Outcome.Task;
         }
@@ -221,7 +228,9 @@ namespace NOMAD.MissionPlanner
             {
                 lock (_gate)
                 {
-                    if (started) { request.Heartbeats = _newHeartbeats; EndFirstFrame(request.SinceOk); }
+                    if (started) { request.Heartbeats = _newHeartbeats; }
+                    // After a write that failed, no complete command went out, so the other writers still give way.
+                    if (sent) { EndFirstFrame(request.SinceOk); }
                     request.Waiting = null;
                     request.Writing = false;
                     if (sent) { request.Sent++; }
@@ -305,9 +314,11 @@ namespace NOMAD.MissionPlanner
                     connection = _target?.Connection;
                 }
                 if (request?.End != null) { Finish(request); }
-                emptySince = !(WaitingBytes(connection) <= UnreadBytes) ? 0 : emptySince == 0 ? Stopwatch.GetTimestamp() : emptySince;
+                // From before the look: a packet can come after it, also when this thread then waits for the CPU.
+                long looked = Stopwatch.GetTimestamp();
+                emptySince = !(WaitingBytes(connection) <= UnreadBytes) ? 0 : emptySince == 0 ? looked : emptySince;
                 // The packet that Mission Planner read last can still be on its way to Observe.
-                if (emptySince != 0 && Age(emptySince) >= QuietMs) { Volatile.Write(ref _lastEmpty, Stopwatch.GetTimestamp()); }
+                if (emptySince != 0 && Age(emptySince) >= QuietMs) { Volatile.Write(ref _lastEmpty, looked); }
                 Thread.Sleep(PollMs);
             }
         }

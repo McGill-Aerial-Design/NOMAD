@@ -436,6 +436,11 @@ internal static partial class NativeTerminationTests
             string outcome = null;
             Starts(thread => { if (thread.Name == failed) { throw new OutOfMemoryException(); } thread.Start(); },
                 () => outcome = peer.Complete(peer.BeginRequest(peer.Capture())));
+            if (failed == "NOMAD termination watch")
+            {
+                Require(outcome == Seen && peer.ModeCommands == 1 && !FirstFrameWaits, "Without its watch, a termination has a wrong end: " + outcome + "; frames " + peer.ModeCommands);
+                continue;
+            }
             Require(outcome.Contains("NOMAD could not start a thread (OutOfMemoryException)") && !FirstFrameWaits, "A failed start gave a wrong end: " + outcome);
             // A write that began before the end can arrive after it, and the text then says so. No write begins after the end.
             int started = Started(peer);
@@ -542,7 +547,7 @@ internal static partial class NativeTerminationTests
             peer.Pump(4600);
             var request = peer.BeginRequest(captured);
             peer.Pump(1000);
-            Require(peer.Serial.Faults == 0 && peer.ModeCommands == 0 && !FirstFrameWaits && Regex.IsMatch(peer.Status,
+            Require(peer.Serial.Faults == 0 && peer.ModeCommands == 0 && FirstFrameWaits && Regex.IsMatch(peer.Status,
                 "^TERMINATE possibly sent, not confirmed[.] Heartbeat [0-9]+ s old[.] NOMAD tries again[.]$"), "A failed write was repeated without a heartbeat: " + peer.Status);
             peer.Serial.Flows.Reset();
             Fly(peer, () => peer.Serial.Stalled.IsSet, 5000, "The second write did not start");
