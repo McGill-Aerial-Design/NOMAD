@@ -93,6 +93,23 @@ internal static partial class VideoLifetimeTests
             SetField(goTo, "_command", command);
             FirstUse("fly to here badge and goal", scene.Refresh, Paint);
             SetField(goTo, "_command", null);
+
+            // A fault ends a command: the stop, then its cause in the status line, which cuts this text. A command without an
+            // aircraft faults at once and sends nothing.
+            var broken = new PlannedGoToController(scene.Peer.Config, null);
+            FirstUse("fault in a fly to here update", () => SetField(broken, "_command",
+                new FlightCommand(null, "fly to here", "GO TO stopped: ", .5, null, null, null)),
+                () => broken.Update(null, 0, 0, FollowLens));
+            Check(broken.Status.Contains("fault in the go-to update (NullReferenceException"), "The update did not fault: " +
+                broken.Status);
+            var status = GetField<System.Windows.Controls.TextBlock>(scene.Player, "_lblVisionStatus");
+            FirstUse("status line with a cut text", () => { status.Text = "Short"; status.UpdateLayout(); },
+                () => { status.Text = broken.Status; status.UpdateLayout(); });
+            var whole = new System.Windows.Controls.TextBlock { Text = status.Text, FontFamily = status.FontFamily,
+                FontSize = status.FontSize };
+            whole.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+            Check(status.ActualWidth > 0 && whole.DesiredSize.Width > status.ActualWidth, "The status line did not cut " +
+                "its text: " + whole.DesiredSize.Width + " of " + status.ActualWidth);
         }
         Check(slow.Count == 0, "The first use costs the UI thread more than " + FirstUseLimit +
             " times a later one:\n" + string.Join("\n", slow));
