@@ -71,7 +71,7 @@ internal static partial class VideoLifetimeTests
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Detection follow", Url = "udp://@:5600", TrackingCalibrated = true };
+            var profile = new VideoInputProfile { Name = "Detection follow", Url = OwnAddress(), TrackingCalibrated = true };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline, peer.Config,
                 createDetector: (path, token) => new FakeDetector(), createTracker: (token, mode) => new FakeVisualTracker()))
             {
