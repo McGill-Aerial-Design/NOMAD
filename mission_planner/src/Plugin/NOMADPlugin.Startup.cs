@@ -108,16 +108,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // One confirmation with distance and bearing before the aircraft moves.
-        private void ConfirmGoTo()
-        {
-            try { ConfirmAndStartGoTo(); }
-            catch (Exception ex)
-            {
-                Log.Error("Fly to here start failed", ex);
-                MessageBox.Show(Host.MainForm, "Fly to here did not start: " + ex.GetType().Name + ". See the log.",
-                    "NOMAD: fly to here not started");
-            }
-        }
+        // StartGoTo itself handles an error after the start, so each error here comes before it.
+        private void ConfirmGoTo() => Guard.Try("Fly to here", ConfirmAndStartGoTo, (name, error) =>
+            NotificationService.Shared?.ShowFailure(name, "Fly to here did not start",
+                ErrorText.WithoutFolders(error.GetBaseException().Message)));
 
         private void ConfirmAndStartGoTo()
         {
@@ -140,7 +134,7 @@ namespace NOMAD.MissionPlanner
                 MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
             if (answer != DialogResult.Yes) { return; }
             string refusal = player.Dispatcher.Invoke(() => player.StartGoTo(point.Lat, point.Lng));
-            if (refusal != null) { MessageBox.Show(Host.MainForm, refusal, "NOMAD: fly to here not started"); }
+            if (refusal != null) { MessageBox.Show(Host.MainForm, refusal, "NOMAD: fly to here"); }
         }
 
         // Read-only geo snapshot pins on the Flight Data map (FlightDataPins); the map exists once FlightData loads.

@@ -67,7 +67,8 @@ namespace NOMAD.MissionPlanner
         }
 
         // As TargetFollowController.Stop.
-        internal bool Stop(string reason) { Route = null; return _command?.End(reason) == true; }
+        internal bool Stop(string reason, bool fault = false)
+        { Route = null; return _command?.End(reason, fault) == true; }
 
         // Called once per UI frame while active. camera: the pose of the frame on screen and frameAge its age.
         // aircraftMinusCamera: the aircraft heading less the camera heading in that frame (the gimbal yaw offset).

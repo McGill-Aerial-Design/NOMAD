@@ -57,16 +57,28 @@ namespace NOMAD.MissionPlanner
             return Math.Sqrt(north * north + east * east).ToString("0") + " m at bearing " + bearing.ToString("0") + "°";
         }
 
-        // Returns a refusal, or null when fly to here started. A new go-to replaces a running one.
+        // Returns why fly to here did not start or did not stop, or null. A new go-to replaces a running one. After an error
+        // of a started go-to, its command shows the cause and what the aircraft got.
         internal string StartGoTo(double latitude, double longitude)
         {
             ValidateUiThread();
             if (_goTo == null) { return "open the NOMAD Video page first."; }
             if (_goTo.Active) { _goTo.Stop("GO TO stopped: a new go-to was requested"); }
-            string refusal = _goTo.Start(latitude, longitude, GoToCamera(out _, out _), IsTracking,
-                _session.DepthEnabled, ScanSecondsNow());
-            if (refusal == null) { _goToLast = true; }
-            UpdateVisionStatus();
+            string refusal = null;
+            Guard.Try("Start of fly to here", () =>
+            {
+                refusal = _goTo.Start(latitude, longitude, GoToCamera(out _, out _), IsTracking,
+                    _session.DepthEnabled, ScanSecondsNow());
+                if (refusal == null) { _goToLast = true; }
+                UpdateVisionStatus();
+            }, (name, error) =>
+            {
+                string cause = ErrorText.WithoutFolders(error.GetBaseException().Message);
+                if (!_goTo.Active) { refusal = refusal ?? "Fly to here did not start: " + cause; return; }
+                Guard.Try("Stop of fly to here", () => _goTo.Stop("GO TO stopped after an error: " + cause, fault: true),
+                    (stop, second) => refusal = "Fly to here stopped after an error: " + cause +
+                        " NOMAD does not know if the hold went out. Take over by radio if the aircraft flies on.");
+            });
             return refusal;
         }
 

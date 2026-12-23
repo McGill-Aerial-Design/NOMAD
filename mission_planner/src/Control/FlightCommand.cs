@@ -34,6 +34,8 @@ namespace NOMAD.MissionPlanner
         private readonly Action _onFinished;
         private readonly ManualResetEventSlim _finished = new ManualResetEventSlim();
         private string _reason;
+        // An error of NOMAD ended the command, so the operator gets its end also when the hold is on the link.
+        private bool _fault;
         private volatile string _outcome = HoldWaits;
         private volatile bool _ended;
         private bool _started;
@@ -188,9 +190,9 @@ namespace NOMAD.MissionPlanner
         // Ends the command with one hold while the aircraft is still ours to command. Does not wait for the link.
         // Returns whether the hold was queued; false also when the command had ended. Never throws: the plugin exit
         // must go on.
-        internal bool End(string reason)
+        internal bool End(string reason, bool fault = false)
         {
-            if (!Retire(reason)) { return false; }
+            if (!Retire(reason, fault)) { return false; }
             string refusal;
             try
             {
@@ -211,12 +213,12 @@ namespace NOMAD.MissionPlanner
         // Ends the command and sends nothing: the pilot has the aircraft. status is the whole text.
         internal void EndSilent(string status) { if (Retire(status)) { Finish(""); } }
 
-        private bool Retire(string reason)
+        private bool Retire(string reason, bool fault = false)
         {
             lock (Gate)
             {
                 if (_ended) { return false; }
-                _reason = reason; _ended = true;
+                _reason = reason; _fault = fault; _ended = true;
                 return true;
             }
         }
@@ -373,13 +375,13 @@ namespace NOMAD.MissionPlanner
                 // Somebody has given a new target, but the hold possibly stopped that flight.
                 bool withTarget = outcome == HoldWritten + "." + TargetWithHold;
                 string text = _reason + outcome;
-                if (_alert == text || (settled && _alert == null)) { return; }
+                if (_alert == text || (settled && _alert == null && !_fault)) { return; }
                 _alert = text;
                 string row = "Flight command end " + Target.System + "." + Target.Component + " " +
                     RuntimeHelpers.GetHashCode(Target.Connection);
-                NotificationService.Shared?.ShowFailure(row, settled ? "NOMAD command ended" :
+                NotificationService.Shared?.ShowFailure(row, settled ? (_fault ? "NOMAD command stopped after an error" : "NOMAD command ended") :
                     withTarget ? "Check the new target" : "Take over by radio if it flies on", text,
-                    settled ? NotificationSeverity.Info : withTarget ? NotificationSeverity.Warning :
+                    settled && !_fault ? NotificationSeverity.Info : settled || withTarget ? NotificationSeverity.Warning :
                     NotificationSeverity.Critical, NotificationCategory.Link);
                 if (settled) { return; }
                 AudioAlerts.Speak("NOMAD stopped " + _name + (withTarget ? ". Check the new target." :

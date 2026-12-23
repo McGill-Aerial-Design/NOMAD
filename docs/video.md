@@ -859,6 +859,8 @@ The operator stop, a lost target, a video end, a fault, **Save** in Settings and
   In this time, it keeps the link open for 100 ms after the write, because a link that closes at once can lose the hold.
 - **Another aircraft or link:** the hold goes to the aircraft that NOMAD commanded, if its own link is still open.
 - **Pilot mode change or disarm:** NOMAD sends nothing.
+- **Error at the start of fly to here:** before the command starts, NOMAD sends nothing and tells "did not start". After
+  that, it ends the command, and a notification gives the error and what the aircraft got.
 - **Lost heartbeat:** after 3.5 s without a heartbeat, NOMAD ends the command, sends the hold and shows a red alert.
   Mission Planner reads no heartbeat while a write to a link is stalled. Thus an old heartbeat does not show that the
   pilot has the aircraft.
