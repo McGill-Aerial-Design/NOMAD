@@ -841,7 +841,7 @@ internal static partial class NativeTerminationTests
         var widgetType = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.TerminationWidget", true);
         string review = (string)widgetType.GetMethod("ReviewText", HiddenStatic).Invoke(null, new object[] { "Synthetic (system 201)" });
         Require(review.Contains("Synthetic (system 201)") && review.Contains("repeats the command for up to 10 s") &&
-            review.Contains("change of mode ends this"), "The review did not tell about the repeats: " + review);
+            review.Contains("change of mode after OK ends this"), "The review did not tell about the repeats: " + review);
         using var peer = new Peer(initial => initial.LoseModes = 1);
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
         int confirmations = 0;
