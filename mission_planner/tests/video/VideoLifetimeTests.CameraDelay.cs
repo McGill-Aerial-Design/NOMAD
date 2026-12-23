@@ -665,7 +665,7 @@ internal static partial class VideoLifetimeTests
             scene.Run(() => scene.Player.TrackingStatus.Contains(SecondStep), "the second trial of the first window");
             int before = scene.Commands.Length;
             var second = other.MeasureCameraDelayAsync();
-            scene.Run(() => first.IsCompleted && second.IsCompleted, "the end of both checks"); scene.RunFor(300);
+            scene.Run(() => first.IsCompleted && second.IsCompleted, "the end of both checks", 60); scene.RunFor(300);
             Check(first.Result == null && second.Result != null, "The newest check must win: " + first.Result?.PoseMs + ", " +
                 second.Result?.PoseMs + ". " + scene.Seen);
             Check(string.Join(",", scene.Commands.Skip(before).Where(item => item.Pitch.HasValue)
