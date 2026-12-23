@@ -83,6 +83,8 @@ internal static partial class VideoLifetimeTests
             Run("obstacle pipeline latency", () => ObstaclePipelineLatency(false));
             Run("fly follow fault stops fly follow only; video, depth and obstacle output go on",
                 () => ObstaclePipelineLatency(true));
+            Run("flight commands hold when the aircraft's clock is lost, and go on when it comes back",
+                () => ObstaclePipelineLatency(false, clockLoss: true));
             Run("slow depth: CPU-rate scans reach the map and ArduPilot; fly follow refuses",
                 () => ObstaclePipelineLatency(false, 650));
             Run("native RTSP discovery preserves normal OPTIONS", () => NativeRtspDiscovery(false));

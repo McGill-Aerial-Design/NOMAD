@@ -175,7 +175,20 @@ internal static partial class VideoLifetimeTests
             Check(Math.Abs(around.vy) > .1 || Math.Abs(around.vx - go.vx) > .1, "A pole on the line must change the " +
                 "command: " + Show(steered) + " against " + Show(new[] { go }) + "; " + goTo.Status);
 
+            // A wall over the whole view: the go-to holds, and the status says why and what to do.
+            goTo.Stop("GO TO stopped: test");
+            var wall = Enumerable.Range(-30, 61).Select(step => new[] { 10.2, step * .5 + .2, 0 }).ToList();
+            var held = new ConcurrentQueue<Setpoint>();
+            goTo = StartedGoTo(peer, epoch, held, 40, 0, wall, out follow);
+            GoToStep(peer, goTo, follow, epoch);
+            peer.Until(() => held.Count > 0, "a setpoint in front of the wall");
+            Check(held.Last().vx == 0 && held.Last().vy == 0 && goTo.Status ==
+                "GO TO HOLDING: no path inside the camera view, 40 m. Stop and fly around by hand",
+                "A wall must hold the go-to: " + Show(held) + "; " + goTo.Status);
+            goTo.Stop("GO TO stopped: test");
+
             // The aircraft reaches the goal: one zero hold, and the go-to ends and says so.
+            goTo = StartedGoTo(peer, epoch, steered, 40, 0, PoleScene(), out follow);
             GoToStep(peer, goTo, follow, epoch, north: 39);
             peer.Until(() => steered.Last().vx == 0 && steered.Last().vy == 0, "the arrival hold");
             peer.Until(() => !FlightCommand.Commanding, "the hold on the link");

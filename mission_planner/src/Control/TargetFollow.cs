@@ -179,7 +179,12 @@ namespace NOMAD.MissionPlanner
                 // Hold at once: PathPlanner's stop rule assumes a new setpoint within CommandSeconds, and ArduCopter
                 // keeps a velocity for GUID_TIMEOUT. A frame or two without a target ends before the hold acts.
                 if (!_holding)
-                { Send(_command, 0, 0, null); _holding = true; Status = "Follow holding: target not measured."; }
+                {
+                    Send(_command, 0, 0, null); _holding = true;
+                    // Without a place of the aircraft, that is the cause, and not the target.
+                    Status = "Follow holding: " + (TryAircraft(target, out _, out _, out _, out _, out _, out _, out _) ?
+                        "target not measured" : PositionGap(target)) + ".";
+                }
                 if (jumped != null) { Status = "Follow holding: " + jumped + "."; }
                 return;
             }
@@ -266,7 +271,7 @@ namespace NOMAD.MissionPlanner
                 camera.HeadingDegrees, halfView, out north, out east, out var path);
             Route = new FollowRoute(camera.Epoch, mapEast, mapNorth, path, now);
             string steering = "";
-            if (!planned) { steering = " (no path inside the camera view; holding)"; }
+            if (!planned) { steering = " (holding: no path inside the camera view. Stop and fly around by hand)"; }
             else if (moving && north * north + east * east < .0025)
             { steering = " (holding until the aircraft can turn clear of a mapped obstacle)"; }
             else if (path.Count > 2) { steering = " (path around " + near.Count + " mapped obstacle cells)"; }

@@ -790,7 +790,8 @@ NOMAD sends ArduPilot no `OBSTACLE_DISTANCE_3D` then. A hold inside these comman
 This applies to all video windows, also to a closed pop-out window that still has **Depth** on.
 NOMAD sends a zero-velocity setpoint for the hold. ArduCopter keeps it, and after `GUID_TIMEOUT` it stops and holds.
 Some holds end the command after 3 s (no target, no fresh obstacle scan). Others last until the cause clears or the
-operator stops: inside the standoff, no path in the camera view, or no clear turn.
+operator stops: inside the standoff, no path in the camera view, or no clear turn. When there is no path in the camera
+view, NOMAD does not fly where the camera does not look. Stop the command and fly around the obstacle by hand.
 At the start, NOMAD stops the points and then waits 2.5 s after the last point before the first setpoint.
 It sends nothing in this time: no zero-velocity setpoint either. The status and the badge show
 "waiting N s for ArduPilot to clear NOMAD's points". This occurs at each start, also right after a stop.
@@ -1006,7 +1007,8 @@ While **Depth** is on, the aircraft and gimbal pose of a video frame uses the sa
 time at which the autopilot made it, not from its arrival. With the arrival time, a delay of 0.25 s puts a trunk on the
 map 1.25 m from its place at 5 m/s. NOMAD takes the two ways of the link as equally long. If they are not, the error is
 half of the difference. Without the clock there is no pose: the **Depth** tooltip shows the cause, the map gets no new
-obstacles, and the commands hold.
+obstacles, and the commands hold with this cause. If the clock comes back within 3 s, the command goes on. After 3 s it
+stops, and it does not start again by itself.
 
 While **Depth** is on, NOMAD asks the autopilot for position reports at 10 Hz. It asks 3 times at most for each
 connection, aircraft and autopilot start. Turn on **Depth** before you arm, about 10 s before you start a command.

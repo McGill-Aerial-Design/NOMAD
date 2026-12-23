@@ -83,7 +83,8 @@ internal static partial class VideoLifetimeTests
 
     // fault: instead of the latency steps, break the fly follow update and check what goes on.
     // depthMs: each fixture depth frame takes this long in the worker, as the CPU model does (0.6-0.7 s).
-    private static void ObstaclePipelineLatency(bool fault, int depthMs = 0)
+    // clockLoss: instead of the latency steps, the autopilot stops answering TIMESYNC.
+    private static void ObstaclePipelineLatency(bool fault, int depthMs = 0, bool clockLoss = false)
     {
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-latency-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -92,7 +93,7 @@ internal static partial class VideoLifetimeTests
         MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
         // The worker reads its environment when it starts.
         Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", depthMs > 0 ? depthMs.ToString() : null);
-        try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(fault, depthMs); }
+        try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(fault, depthMs, clockLoss); }
         // The cleanup below can fail too, and its error would replace this one.
         catch (Exception error) { Console.Error.WriteLine("Before the cleanup: " + error); throw; }
         finally
@@ -105,7 +106,7 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    private static void MeasureObstacleLatency(bool fault, int depthMs)
+    private static void MeasureObstacleLatency(bool fault, int depthMs, bool clockLoss)
     {
         var clock = Stopwatch.StartNew();
         var size = new Size(LatencyWidth, LatencyHeight);
@@ -326,7 +327,7 @@ internal static partial class VideoLifetimeTests
                 PumpUntil(() => GetField<double>(player, "_scanSeconds") <= FollowPreflight.MaximumDepthScanSeconds, 10,
                     () => "a measured depth scan rate that fly follow accepts: " +
                         GetField<double>(player, "_scanSeconds") + " s");
-                if (!fault) { Steps(false); }
+                if (!fault && !clockLoss) { Steps(false); }
                 // Quiet start: no motion setpoint on the wire until QuietStartSeconds after the last obstacle point;
                 // the status says so. Returns ms from the last point to the first setpoint.
                 var quiets = new List<double>();
@@ -396,6 +397,48 @@ internal static partial class VideoLifetimeTests
                 }, 5, () => "a steady follow setpoint: " + LastSetpoint() + "; " + follow.Status);
                 Check(Moved(0, 0) > 1, "The follow setpoint does not fly toward the target: " + LastSetpoint());
                 long measured = Stopwatch.GetTimestamp();
+                var goToController = GetField<PlannedGoToController>(player, "_goTo");
+                if (clockLoss)
+                {
+                    const string Cause = "no answer to TIMESYNC";
+                    void Forget() => typeof(AutopilotClock).GetField("_target", BindingFlags.Static |
+                        BindingFlags.NonPublic).SetValue(null, null);
+                    // One loss: a hold with the cause at once. The clock comes back within 3 s, and the command goes on.
+                    // The second time it stays away, and the command stops.
+                    void Lose(Func<bool> active, Func<string> status, double seconds)
+                    {
+                        PumpUntil(Holds, seconds, () => "a hold without the clock: " + LastSetpoint() + "; " + status());
+                        Check(active() && status().Contains(Cause), "The hold does not name the cause: " + status());
+                        peer.AnswerClock = true;
+                        PumpUntil(() => !Holds(), 3, () => "a velocity after the clock came back: " + status());
+                        Check(active(), "The command ended: " + status());
+                        peer.AnswerClock = false; Forget();
+                        PumpUntil(() => !active(), 6, () => "the end of the command: " + status());
+                        PumpUntil(Holds, 1, () => "the hold at the end: " + LastSetpoint());
+                        Check(status().Contains("stopped: ") && status().Contains(Cause),
+                            "The stop does not name the cause: " + status());
+                        peer.AnswerClock = true;
+                        long back = Stopwatch.GetTimestamp();
+                        PumpUntil(() => Stopwatch.GetTimestamp() - back > 3 * Stopwatch.Frequency, 4, () => "3 s");
+                        Check(!active() && Holds(), "The clock came back and the command started by itself: " + status());
+                    }
+                    // The last answer counts for SampleSeconds.
+                    peer.AnswerClock = false;
+                    long asked = Stopwatch.GetTimestamp();
+                    PumpUntil(() => Stopwatch.GetTimestamp() - asked > (AutopilotClock.SampleSeconds - 2) *
+                        Stopwatch.Frequency, AutopilotClock.SampleSeconds, () => "the last answer to get old");
+                    Check(follow.Active && !Holds(), "Fly follow must go on with the last answer: " + follow.Status);
+                    Lose(() => follow.Active, () => follow.Status, 4);
+
+                    EmbeddedVideoPlayer.RunInputAction(NomadActions.StopFollowing, null);
+                    PumpUntil(() => player.GoToRefusal() == null, 3, () => "fly to here ready: " + player.GoToRefusal());
+                    string refusedGoTo = player.StartGoTo(45 + 30 / 111132.0, 0);
+                    Check(refusedGoTo == null, "Fly to here did not start: " + refusedGoTo);
+                    PumpUntil(() => !Holds(), 6, () => "a velocity of fly to here: " + goToController.Status);
+                    peer.AnswerClock = false; Forget();
+                    Lose(() => goToController.Active, () => goToController.Status, 2);
+                    return;
+                }
                 if (fault)
                 {
                     // An obstacle memory in the map's frame whose cells are gone: Near throws inside the follow update.
@@ -442,7 +485,6 @@ internal static partial class VideoLifetimeTests
                 // Each way out of NOMAD's command: none reached the wire while it ran (its holds included: the stale
                 // scan hold of CaptureTimeGates), and one batch of the remembered points within one scan after.
                 var ways = new List<(string Way, int During, double Resume)>();
-                var goToController = GetField<PlannedGoToController>(player, "_goTo");
                 void WayOut(string way, long started, Func<bool> stopped, Action stop, bool holds = false,
                     bool error = false)
                 {

@@ -107,7 +107,8 @@ namespace NOMAD.MissionPlanner
             if (Seconds(now - _lastSend) < SendPeriod) { return; }
             string why = Seconds(now - _output.ObstacleTicks) > MaximumObstacleAge ?
                 "no fresh obstacle scan (" + (_output.ObstacleGap ?? "no depth frame") + ")" :
-                camera == null || !(frameAge >= 0 && frameAge <= MaximumFrameAge) ? "no current camera pose" :
+                camera == null || !(frameAge >= 0 && frameAge <= MaximumFrameAge) ? "no current camera pose" +
+                (_output.ObstacleGap == null ? "" : " (" + _output.ObstacleGap + ")") :
                 !aircraftMinusCamera.HasValue || !GeoMath.Finite(aircraftMinusCamera.Value) ?
                 "no aircraft heading for this frame" : null;
             if (why != null) { Hold(now, why); return; }
@@ -156,7 +157,11 @@ namespace NOMAD.MissionPlanner
                 Status = "GO TO: yawing to course, " + Math.Abs(GeoMath.Wrap(bearing -
                     camera.HeadingDegrees)).ToString("0") + "° to turn, " + range.ToString("0") + " m";
             }
-            else if (!planned) { Status = "GO TO HOLDING: no path inside the camera view, " + range.ToString("0") + " m"; }
+            else if (!planned)
+            {
+                Status = "GO TO HOLDING: no path inside the camera view, " + range.ToString("0") +
+                    " m. Stop and fly around by hand";
+            }
             else if (stopped)
             {
                 Status = "GO TO HOLDING: until the aircraft can turn clear of a mapped obstacle, " +
