@@ -100,7 +100,7 @@ namespace NOMAD.MissionPlanner
                 TextWrapping = TextWrapping.Wrap });
             if (notification.Repeats)
             {
-                var acknowledge = WpfUi.Action("Acknowledge", () => _notificationService.Acknowledge(notification.Title));
+                var acknowledge = WpfUi.Action("Acknowledge", () => _notificationService.Acknowledge(notification));
                 acknowledge.HorizontalAlignment = HorizontalAlignment.Left;
                 acknowledge.Margin = new Thickness(0, 6, 0, 0);
                 content.Children.Add(acknowledge);

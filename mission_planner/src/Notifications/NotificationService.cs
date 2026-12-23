@@ -213,7 +213,8 @@ namespace NOMAD.MissionPlanner
                 bool cooling = _lastNotificationTime.TryGetValue(key, out long last) &&
                     (now - last) / (double)Stopwatch.Frequency < NOTIFICATION_COOLDOWN_SECONDS;
                 if (cooling && !atOnce) { return false; }
-                if (open) { _notifications.RemoveAll(item => item.Open && item.Key == key); }
+                // A click on the old row does not count for the new one.
+                if (open) { _notifications.RemoveAll(item => item.Open && item.Key == key); _acknowledged.Remove(title); }
                 int row = cooling ? _notifications.FindLastIndex(item => item.Key == key &&
                     (severity == NotificationSeverity.Critical || item.Severity != NotificationSeverity.Critical)) : -1;
                 if (row >= 0) { _notifications.RemoveAt(row); }
@@ -236,13 +237,13 @@ namespace NOMAD.MissionPlanner
 
         // For this event only: the end of the alert, a new arming, the return of the aircraft or a different critical battery
         // starts the repeat again.
-        internal void Acknowledge(string title)
+        internal void Acknowledge(Notification row)
         {
             lock (_lock)
             {
-                var row = _notifications.Find(item => item.Open && item.Repeats && item.Title == title);
-                if (row == null) { return; }
-                _acknowledged.Add(title);
+                // A repeat replaced the row while its old button was still on the screen.
+                if (!row.Open || !row.Repeats || !_notifications.Contains(row)) { return; }
+                _acknowledged.Add(row.Title);
                 row.Repeats = false;
                 row.IsRead = true;
                 row.Message += $" Acknowledged at {DateTime.Now:HH:mm:ss}.";

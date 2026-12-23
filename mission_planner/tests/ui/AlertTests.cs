@@ -487,12 +487,18 @@ internal static partial class PluginUiTests
             return monitor.Phrases();
         }
         const string Title = "Aircraft 1 Not Heard";
-        Silent(5, 18); service.Acknowledge(Title);
+        const string Both = "Aircraft not heard. Last value of Battery 1 and Battery 2 was critical. Land now.";
+        Notification Row() => service.Notifications.Single(item => item.Open && item.Title == Title);
+        Silent(5, 18); var old = Row(); service.Acknowledge(old);
         string quiet = Silent(40, 18), both = Silent(1, 23);
-        service.Acknowledge(Title);
-        string less = Silent(40, 18);
-        Check(quiet == "" && both == "Aircraft not heard. Last value of Battery 1 and Battery 2 was critical. Land now." && less == "",
-            "A second critical battery after the click said: '" + quiet + "', '" + both + "', '" + less + "'");
+        // The button of the old row is possibly still on the screen.
+        service.Acknowledge(old);
+        string repeat = Silent(30, 23);
+        Check(quiet == "" && both == Both && repeat == Both && Row().Repeats,
+            "A second critical battery after the click said: '" + quiet + "', '" + both + "', '" + repeat + "'");
+        service.Acknowledge(Row());
+        string less = Silent(40, 18), again = Silent(1, 23);
+        Check(less == "" && again == Both, "Battery 2 was good and critical again after the click: '" + less + "', '" + again + "'");
     }
 
     // The aircraft has a battery monitor, but its stream does not send the message (for example MAV1_EXTRA3 = 0).

@@ -260,6 +260,9 @@ namespace NOMAD.MissionPlanner
             speak = arming != 0 && silent >= (critical != 0 ? BatterySpeechInterval.TotalSeconds : VOICE_SECONDS);
             bool told = _stoppedAlarms.TryGetValue(title, out var before) && (arming == 0 || (before.Arming == arming &&
                 (before.Critical == critical || (hold && (critical & ~before.Critical) == 0))));
+            // After a click, a battery that is good again for 30 s is a new event when it becomes critical again.
+            if (told && acknowledged && critical != before.Critical && SecondsSinceVoice(true) >= CRITICAL_REPEAT_SECONDS)
+            { _stoppedAlarms[title] = (before.Arming, critical, before.Spoken & critical); }
             if (told && (critical == 0 || acknowledged || !speak || (hold && (critical & ~before.Spoken) == 0))) { return false; }
             lock (_lock) { _acknowledged.Remove(title); }
             if (!hold || before.Arming != arming) { before = default; }

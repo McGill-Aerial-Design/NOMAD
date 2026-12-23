@@ -8,8 +8,7 @@ namespace NOMAD.MissionPlanner
     // Each packet that Mission Planner receives, on its reader thread. Mission Planner stores the values of a packet before the
     // next packet comes, but possibly after a reader here got it. Use this in place of MAVLinkInterface.OnPacketReceived and
     // OnPacketSent: these events have no lock, and Mission Planner also subscribes, for example when it finds an aircraft.
-    // Two subscriptions at the same moment can lose one of them, and then the values of Mission Planner stop. NOMAD tells the
-    // loss of its own subscription (Flight Alerts Off), but it cannot detect the loss of one of Mission Planner. So NOMAD
+    // Two subscriptions at the same moment can lose one of them, and then the values of Mission Planner stop. So NOMAD
     // subscribes one time to each link object, as early as possible, and never ends it.
     internal static class LinkPackets
     {
