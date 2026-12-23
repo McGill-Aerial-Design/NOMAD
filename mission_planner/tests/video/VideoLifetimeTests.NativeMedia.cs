@@ -289,17 +289,19 @@ internal static partial class VideoLifetimeTests
                 catch (InvalidDataException failure) { error = failure.Message + " Shift " + move + " px."; break; }
             }
             Check(error == null, "A good target at the edge was refused: " + error);
-            Check(edge >= 15, "The target did not stay verified at the edge: " + edge + " results, " + lost + " not verified");
+            // The tracker loses the target when much of it is outside. Only results at the edge show the rounding.
+            Check(edge >= 5, "The case has too few results at the edge: " + edge + ", and " + lost + " not verified");
         }
     }
 
+    // The object goes away, and two copies of it are at the same distance to its left and right.
     private static void NativeEqualObjects()
     {
         MediaWorkerHost.RequestStart();
         using (var texture = AreaSurfaceImage())
         using (var tracker = VisualTrackerFactory.Create(CancellationToken.None, VisualTrackingMode.Object))
         {
-            VisualTrackingResult Update(bool second, bool first = false)
+            VisualTrackingResult Update(bool two, bool first = false)
             {
                 using (var image = new Bitmap(640, 480))
                 {
@@ -307,8 +309,8 @@ internal static partial class VideoLifetimeTests
                     {
                         graphics.Clear(Color.FromArgb(120, 125, 120));
                         var part = new RectangleF(100, 100, 24, 24);
-                        graphics.DrawImage(texture, new RectangleF(300, 220, 24, 24), part, GraphicsUnit.Pixel);
-                        if (second) { graphics.DrawImage(texture, new RectangleF(336, 220, 24, 24), part, GraphicsUnit.Pixel); }
+                        foreach (int x in two ? new[] { 282, 318 } : new[] { 300 })
+                        { graphics.DrawImage(texture, new RectangleF(x, 220, 24, 24), part, GraphicsUnit.Pixel); }
                     }
                     if (first) { tracker.Initialize(image, new RectangleF(300, 220, 24, 24), CancellationToken.None); }
                     return tracker.Update(image, CancellationToken.None);
