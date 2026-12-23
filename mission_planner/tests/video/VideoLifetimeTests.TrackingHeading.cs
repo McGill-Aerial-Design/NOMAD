@@ -139,6 +139,7 @@ internal static partial class VideoLifetimeTests
                     }
                     int commands = player.SubmittedTrackingCommands;
                     peer.StreamAttitude = false;
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
                     if (fault == "Invalid") { peer.Attitude(float.NaN); peer.Receive(); }
                     else
                     {
@@ -148,6 +149,10 @@ internal static partial class VideoLifetimeTests
                     PlayerVisionFrame(player, pipeline, Color.Blue);
                     Check(!player.IsTracking && player.SubmittedTrackingCommands == commands,
                         fault + " aircraft attitude retained tracking or emitted another mount target");
+                    // With a stop of 0.5 s, NOMAD names the stop.
+                    Check(clock.ElapsedMilliseconds >= 500 || player.TrackingStatus ==
+                        "Gimbal tracking stopped: no new heading or heartbeat from the aircraft. Click Start tracking.",
+                        fault + " aircraft attitude: the status does not give the reason: " + player.TrackingStatus);
                 }
             }
         }
