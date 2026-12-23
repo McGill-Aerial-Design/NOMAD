@@ -95,6 +95,12 @@ internal static partial class PluginUiTests
         Case("stopped while not selected", StoppedWhileNotSelected);
         Case("fast reconnect", FastReconnect);
         Case("second radio", SecondRadio);
+        Case("silent second radio", SilentSecondRadio);
+        Case("silent at first selection", SilentAtFirstSelection);
+        Case("new battery without the handler", NewBatteryWithoutHandler);
+        Case("last voltage before a close", LastVoltageBeforeClose);
+        Case("voltage without limits", VoltageWithoutLimits);
+        Case("phrases of two aircraft", PhrasesOfTwoAircraft);
         Case("critical row", CriticalRow);
         Case("packet threads", PacketThreads);
         Case("monitor without voltage", MonitorWithoutVoltage);

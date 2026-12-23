@@ -138,24 +138,22 @@ internal static class AudioAlertsTests
         Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Spoken.Contains("one failure"), "A phrase that failed one time was lost");
         Stop();
     }
-    // The first phrase plays while the others wait.
-    private static void CriticalFirst()
+    // No worker takes a phrase from the queue, so the time of the PC does not count.
+    private static void VoiceOrder()
     {
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var worker = typeof(AudioAlerts).GetField("_speechWorker", flags);
+        var queue = (IEnumerable)typeof(AudioAlerts).GetField("_speechQueue", flags).GetValue(null);
         AudioAlerts.ApplyConfig(new NOMADConfig());
-        System.Speech.Synthesis.SpeechSynthesizer.Speaking.Reset();
-        System.Speech.Synthesis.SpeechSynthesizer.ReleaseSpeech.Reset();
-        AudioAlerts.Speak("order playing", ignoreRateLimit: true);
-        Require(System.Speech.Synthesis.SpeechSynthesizer.Speaking.Wait(2000), "The first phrase did not start");
-        AudioAlerts.Speak("order normal 1", ignoreRateLimit: true);
-        AudioAlerts.Speak("order critical 1", ignoreRateLimit: true, critical: true);
-        AudioAlerts.Speak("order normal 2", ignoreRateLimit: true);
-        AudioAlerts.Speak("order critical 2", ignoreRateLimit: true, critical: true);
-        System.Speech.Synthesis.SpeechSynthesizer.ReleaseSpeech.Set();
-        string[] Order() => System.Speech.Synthesis.SpeechSynthesizer.Spoken.Where(text => text.StartsWith("order ")).ToArray();
-        Wait(() => Order().Length == 5, "A phrase was lost");
-        Require(string.Join(", ", Order()) == "order playing, order critical 1, order critical 2, order normal 1, order normal 2",
-            "The voice order is wrong: " + string.Join(", ", Order()));
+        worker.SetValue(null, new Thread(() => { }));
+        void Say(string text, string component, bool critical) => AudioAlerts.Speak(text, component, true, critical);
+        Say("normal 1", null, false); Say("critical 1", "a", true); Say("normal 2", "b", false); Say("critical 2", null, true);
+        Say("low", "a", false); // Does not remove "critical 1".
+        Say("critical 3", "b", true); // Removes "normal 2".
+        string order = string.Join(", ", queue.Cast<object>().Select(item => item.GetType().GetField("Text").GetValue(item)));
+        worker.SetValue(null, null);
         Stop();
+        Require(order == "critical 1, critical 2, critical 3, normal 1, low", "The voice order is wrong: " + order);
     }
     // The loop starts on a different thread, because Settings applies the preferences on the UI thread.
     private static void StartWithLoop()
@@ -298,7 +296,7 @@ internal static class AudioAlertsTests
         Require(System.Media.SoundPlayer.Players.Count == players, "A retired beep pattern opened an audio device");
         Stop();
         LostVoice();
-        CriticalFirst();
+        VoiceOrder();
         CooldownClocks();
         LoopAfterBeep();
         SlowDevice();

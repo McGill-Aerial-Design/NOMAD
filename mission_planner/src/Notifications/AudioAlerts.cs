@@ -364,13 +364,15 @@ namespace NOMAD.MissionPlanner
                 if (!string.IsNullOrEmpty(item.Component))
                 {
                     // Drop any still-queued phrases from the same component — the new
-                    // one supersedes them. The currently-playing phrase (already
+                    // one supersedes them, but only a critical one supersedes a critical
+                    // one. The currently-playing phrase (already
                     // popped from the queue) is left alone.
                     var node = _speechQueue.First;
                     while (node != null)
                     {
                         var next = node.Next;
-                        if (node.Value.Component == item.Component) _speechQueue.Remove(node);
+                        if (node.Value.Component == item.Component && (item.Critical || !node.Value.Critical))
+                            _speechQueue.Remove(node);
                         node = next;
                     }
                 }
@@ -442,7 +444,8 @@ namespace NOMAD.MissionPlanner
         {
             lock (_queueLock)
             {
-                bool replaced = item.Component != null && _speechQueue.Any(waiting => waiting.Component == item.Component);
+                bool replaced = item.Component != null && _speechQueue.Any(waiting =>
+                    waiting.Component == item.Component && (waiting.Critical || !item.Critical));
                 if (item.Failed || replaced || item.Revision != _speechRevision) { return; }
                 item.Failed = true;
                 Insert(item);

@@ -233,7 +233,7 @@ when a parameter download starts, one false **No Data** alert is possible.
 | **Flight Alerts Off** (critical with voice if armed, otherwise warning) | All | Data for 15 s without a heartbeat after a start or a return, or packets that only Mission Planner gets. No check runs | No. A new arming tells it again | **Flight Alerts On**. After a loss: **Aircraft 1 Heard Again** |
 | **GPS No Data**, **EKF No Data**, **Heartbeat No Data** (warning with voice) | `GPS_RAW_INT`, `EKF_STATUS_REPORT`, `HEARTBEAT` | Armed, and no message for 15 s, if the message came before | No. A new arming tells it again | **GPS Data Again**, the same for the others. A loss of the aircraft replaces **Heartbeat No Data** |
 | **BATT1 No Data** (critical if the last value was critical, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Armed, and no voltage of this battery for 15 s, with tones and voice | No. A new arming tells it again | **BATT1 Data Again** |
-| **BATT1 Limits Not Loaded** (critical if the last value was critical, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Mission Planner does not have the battery parameters 15 s after the start or the return, and no download runs. At once if the last value was critical. Voice if armed | No. A new arming tells it again | **BATT1 Limits Loaded** |
+| **BATT1 Limits Not Loaded** (critical if the voltage is not above the last known critical voltage, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Mission Planner does not have the battery parameters 15 s after the start or the return, and no download runs. At once if it is critical. Voice if armed | No. A new arming tells it again | **BATT1 Limits Loaded** |
 | **EKF Position Unavailable** (critical) | `EKF_STATUS_REPORT` | At once, for each loss. Also at the first report, if the aircraft is armed | No | **EKF Position Validity Changed** says what is valid |
 | **EKF Position Validity Changed** (warning) | `EKF_STATUS_REPORT` | At once, when a part of the position is lost | No | The same title without a warning |
 | **GPS Fix Degraded** (warning) | `GPS_RAW_INT` | At once when the 3D fix is lost. Also at the first report without a 3D fix, if the aircraft is armed. Other changes: at most one each 30 s | No | **GPS Fix Improved** |
@@ -248,14 +248,17 @@ when a parameter download starts, one false **No Data** alert is possible.
 - If an aircraft comes back on the ground, its first values are the new start. If it comes back in flight, NOMAD compares
   them with the values before the silence. This is also true after you connect again on the same link.
 - If it comes back on a new link in Mission Planner, you see **Aircraft 1 Heard Again**, but NOMAD does not have the values
-  before the silence, except the last battery values. In flight, a position or a 3D fix that is lost at the first report still gives its alert. A smaller
+  before the silence, except the arm state and the last battery values. In flight, a position or a 3D fix that is lost at the first report still gives its alert. A smaller
   change, for example from RTK to 3D, gives no alert.
 - If the first link is still open, for example with two radios, NOMAD does not know that it is the same aircraft. You see
   **Aircraft 1 Heard Again** only when the aircraft comes back on the first link and you select it there.
 - If the last value of a battery was critical and the aircraft is armed, its alarm must not go quiet. Then **Aircraft 1 Not
   Heard**, **Flight Alerts Off**, **BATT1 No Data** and **BATT1 Limits Not Loaded** say "Land now". The notice and the voice
   come again each 30 s until the alarm runs again, the aircraft disarms, or you select a different aircraft or a log
-  playback. **Clear** does not stop them. After the aircraft is lost, NOMAD uses its last known arm state.
+  playback. **Clear** does not stop them.
+- NOMAD keeps the last arm state and the last battery values for each system id. A different selection, a different link or
+  a new connection does not change them. The battery values end when the aircraft disarms. A disconnect on the ground also
+  ends **Aircraft 1 Not Heard**.
 - If the connection of the selected aircraft closes, Mission Planner selects another open link. The loss is then told one
   time.
 - The last value is the lower one of the last message and the filtered value. A message without a voltage is not data.

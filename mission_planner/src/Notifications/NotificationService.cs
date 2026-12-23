@@ -102,14 +102,18 @@ namespace NOMAD.MissionPlanner
         // A heartbeat came since the start or the return of this aircraft.
         private bool _heard;
         private long _heardTicks;
-        private long _armedTicks; // 0: disarmed. In a silence, this is the last known arm state.
+        // The last known arm state, also in a silence.
+        private readonly AircraftRecords _records;
+        private long ArmedTicks => _messages == null ? 0 : _records.ArmedTicks(RecordKey); // 0: disarmed.
+        private bool Armed => ArmedTicks != 0;
+        private (byte, byte) RecordKey => (_messages.Aircraft.System, _messages.Aircraft.Component);
         // The aircraft with the alert "Aircraft Not Heard", until they are back. Two aircraft can have the same system id.
         private readonly HashSet<(MAVLinkInterface Link, byte System, byte Component)> _silentAircraft =
             new HashSet<(MAVLinkInterface Link, byte System, byte Component)>();
         // Why no check runs, if this is told for this selection.
         private enum Outage { None, NotHeard, AlertsOff }
         private Outage _outage;
-        private bool _outageArmed;
+        private long _outageArming; // The arming for which it is told.
         private DateTime _lastValidPacket;
         private long _packetTicks; // The last packet for Mission Planner.
         private int _missedChecks; // Checks for which only Mission Planner got packets.
@@ -120,10 +124,9 @@ namespace NOMAD.MissionPlanner
         private int _noSatellites;
         private long _observedTicks;
         private readonly Dictionary<int, int> _lastBatterySeverity = new Dictionary<int, int>();
-        private readonly Dictionary<int, (double Voltage, int Severity)> _lastBattery =
-            new Dictionary<int, (double Voltage, int Severity)>();
         // The alarms that cannot run, by title, with the arming for which it was told.
-        private readonly Dictionary<string, long> _stoppedAlarms = new Dictionary<string, long>();
+        private readonly Dictionary<string, (long Arming, bool Critical)> _stoppedAlarms =
+            new Dictionary<string, (long Arming, bool Critical)>();
         // The last voice for each title.
         private readonly Dictionary<((MAVLinkInterface Link, byte System, byte Component) Aircraft, string Title), long> _voiceTicks =
             new Dictionary<((MAVLinkInterface Link, byte System, byte Component) Aircraft, string Title), long>();
@@ -157,6 +160,8 @@ namespace NOMAD.MissionPlanner
         }
 
         public bool IsMonitoring { get; private set; }
+
+        public NotificationService() { _records = new AircraftRecords(() => Clock()); }
 
         public void StartMonitoring(int intervalMs = 1000)
         {
@@ -256,6 +261,7 @@ namespace NOMAD.MissionPlanner
             _disposed = true;
             StopMonitoring();
             _messages?.Dispose();
+            _records.Dispose();
         }
     }
 }

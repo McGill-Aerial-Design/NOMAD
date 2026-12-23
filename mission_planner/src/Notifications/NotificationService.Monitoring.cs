@@ -33,15 +33,14 @@ namespace NOMAD.MissionPlanner
                 ObserveHealthContext(null, null, null);
                 if (_messages == null) { return; }
                 // An aircraft that was lost in flight stays lost after its connection closed.
-                if (connection?.logreadmode == true) { EndSelection(); }
-                else { TellOutage(Outage.NotHeard, true, $"Still no data from system {_messages.Aircraft.System}."); }
+                if (connection?.logreadmode == true) { _records.Remove(RecordKey); EndSelection(); }
+                else { TellOutage(Outage.NotHeard, $"Still no data from system {_messages.Aircraft.System}."); }
                 return;
             }
             ObserveHealthContext(connection, mav, state);
             if (_messages == null) { StartSelection(connection, mav); }
             if (_disposed) { _messages.Dispose(); return; }
             if (!AircraftHeard(mav)) { return; }
-            NoteArmState(_messages.Armed);
             CheckData((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT, "Heartbeat", "Heartbeat", NotificationCategory.Link, () => true);
             Check("Altitude callouts", MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, () => CheckAltitudeCallouts(state));
             uint gps = (uint)MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT, ekf = (uint)MAVLink.MAVLINK_MSG_ID.EKF_STATUS_REPORT;
@@ -51,7 +50,8 @@ namespace NOMAD.MissionPlanner
             {
                 uint key = AircraftMessages.BatteryKey(battery);
                 CheckData(key, $"BATT{battery}", $"Battery {battery}", NotificationCategory.Battery,
-                    () => BatteryHealth.MustSend(mav, battery, _messages.Sent(key) || _lastBattery.ContainsKey(battery)), battery);
+                    () => BatteryHealth.MustSend(mav, battery,
+                        _messages.Sent(key) || _records.Batteries(RecordKey).ContainsKey(battery)), battery);
                 RunCheck($"Battery {battery} limits", () => CheckLimits(mav, battery));
                 RunCheck($"Battery {battery} monitoring", () => CheckOneBattery(mav, battery, _messages.Voltage(battery)));
             }
@@ -71,45 +71,39 @@ namespace NOMAD.MissionPlanner
         {
             if (ReferenceEquals(connection, _observedConnection) && ReferenceEquals(mav, _observedMav) &&
                 ReferenceEquals(state, _observedState)) { return; }
+            // The last messages can come after the last check, so the record gets them before NOMAD forgets them.
+            if (_messages != null)
+            {
+                _messages.Settle(atOnce: true);
+                _records.Update(RecordKey, _messages, _observedMav);
+            }
             // Another selection leaves the connection open. The own simulator of NOMAD closes its connection at the end.
             bool closed = _messages != null && !IsOpen(_messages.Aircraft.Link);
             bool own = closed && NativeSimulationConnection.IsOwn(_messages.Aircraft.Link);
-            if (_heard) { NoteArmState(_messages.Armed); }
-            bool lost = closed && !own && _outage != Outage.NotHeard && WasHeard(_observedMav) && WasArmed(_observedMav);
             _observedConnection = connection;
             _observedMav = mav;
             _observedState = state;
             _heard = false;
             lock (_lock) { _lastNotificationTime.Clear(); }
-            if (lost)
+            if (own) { _records.Remove(RecordKey); }
+            // A disconnect on the ground ends the loss, so the next connection is not a return.
+            if (closed && !Armed) { _silentAircraft.Remove(_messages.Aircraft); }
+            if (closed && Armed && _outage != Outage.NotHeard)
             {
-                TellOutage(Outage.NotHeard, true, $"The connection on {LinkName(_messages.Aircraft.Link)} closed while system " +
+                TellOutage(Outage.NotHeard, $"The connection on {LinkName(_messages.Aircraft.Link)} closed while system " +
                     $"{_messages.Aircraft.System} was armed.");
             }
-            if (own) { _silentAircraft.Remove(_messages.Aircraft); }
             // An aircraft that comes back on the same link in flight keeps its baselines, so a change is told.
-            bool same = mav == null ? _outage == Outage.NotHeard && _outageArmed && !own
+            bool same = mav == null ? _outage == Outage.NotHeard && Armed
                 : _messages?.Aircraft.Equals((connection, mav.sysid, mav.compid)) == true;
-            if (same) { _messages.Forget(); return; }
-            // If the selected link closes, Mission Planner selects another open link. With the same aircraft on it, a critical
-            // battery stays critical.
-            bool moved = closed && !own && mav != null &&
-                (_messages.Aircraft.System, _messages.Aircraft.Component) == (mav.sysid, mav.compid);
-            var batteries = moved ? _lastBattery.ToList() : null;
-            EndSelection();
-            batteries?.ForEach(item => _lastBattery[item.Key] = item.Value);
+            if (same) { _messages.Forget(); } else { EndSelection(); }
         }
 
         private void StartSelection(MAVLinkInterface connection, MAVState mav)
         {
             _messages = new AircraftMessages((connection, mav.sysid, mav.compid), Clock);
             _packetTicks = Clock();
-            // The aircraft or its battery is possibly silent now. Then these are its last values.
-            foreach (int battery in new[] { 1, 2 })
-            {
-                var last = BatteryHealth.Read(mav, battery);
-                if (last != null) { _lastBattery[battery] = (last.Voltage, last.Severity); }
-            }
+            _records.Start(RecordKey, mav);
         }
 
         private void EndSelection()
@@ -120,15 +114,6 @@ namespace NOMAD.MissionPlanner
         }
 
         private static bool IsOpen(MAVLinkInterface link) => link.BaseStream?.IsOpen == true;
-
-        private void NoteArmState(bool armed) => _armedTicks = !armed ? 0 : _armedTicks == 0 ? Clock() : _armedTicks;
-
-        private bool WasHeard(MAVState mav) => _messages.Sent((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT) ||
-            (mav != null && mav.lastvalidpacket != default);
-
-        // The last known arm state. For an aircraft that is silent since its selection, only Mission Planner knows it.
-        private bool WasArmed(MAVState mav) => _messages.Sent((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT) ? _armedTicks != 0
-            : mav?.cs?.armed == true;
 
         private static string LinkName(MAVLinkInterface link)
         {
@@ -146,12 +131,11 @@ namespace NOMAD.MissionPlanner
             _lastEkfPositionValidity = -1;
             _altBand = -1;
             _lastBatterySeverity.Clear();
-            _lastBattery.Clear();
             _lastBatterySpeechTicks.Clear();
             _lastSpokenSeverity.Clear();
             _stoppedAlarms.Clear();
             _outage = Outage.None;
-            _dataTicks = _armedTicks = 0;
+            _dataTicks = 0;
             bool closed;
             lock (_lock) { closed = _notifications.Any(item => item.Open); _notifications.ForEach(item => item.Open = false); }
             if (closed) { NotificationsCleared?.Invoke(this, EventArgs.Empty); } // The list shows the open rows first.
@@ -163,12 +147,12 @@ namespace NOMAD.MissionPlanner
         {
             var aircraft = _messages.Aircraft;
             _messages.Settle();
+            _records.Update(RecordKey, _messages, mav);
             bool moved = mav.lastvalidpacket != _lastValidPacket;
             _lastValidPacket = mav.lastvalidpacket;
             if (moved) { _packetTicks = Clock(); }
             if (Clock() - _messages.LastTicks >= SILENT_SECONDS * Stopwatch.Frequency)
             {
-                if (_heard) { NoteArmState(_messages.Armed); }
                 _heard = false;
                 _dataTicks = 0;
                 _messages.Forget();
@@ -178,14 +162,14 @@ namespace NOMAD.MissionPlanner
                 _missedChecks = silent ? 0 : moved ? _missedChecks + 1 : _missedChecks;
                 if (_missedChecks >= MISSED_CHECKS)
                 {
-                    NoteArmState(mav.cs.armed);
-                    TellOutage(Outage.AlertsOff, _armedTicks != 0, $"NOMAD does not get the data of system {aircraft.System} on " +
+                    _records.SetArmed(RecordKey, mav.cs.armed);
+                    TellOutage(Outage.AlertsOff, $"NOMAD does not get the data of system {aircraft.System} on " +
                         $"{LinkName(aircraft.Link)}. Restart Mission Planner after the flight.");
                 }
                 // Without a first packet, there is no aircraft that can be lost.
-                else if (silent && WasHeard(mav))
+                else if (silent && _records.Contains(RecordKey))
                 {
-                    TellOutage(Outage.NotHeard, WasArmed(mav), _outage == Outage.NotHeard
+                    TellOutage(Outage.NotHeard, _outage == Outage.NotHeard
                         ? $"Still no data from system {aircraft.System} on {LinkName(aircraft.Link)}."
                         : $"No data from system {aircraft.System} on {LinkName(aircraft.Link)} for {SILENT_SECONDS} s. " +
                             "Its other alerts wait until it is back.");
@@ -198,7 +182,7 @@ namespace NOMAD.MissionPlanner
             {
                 if (_dataTicks == 0) { _dataTicks = Clock(); }
                 if (Clock() - _dataTicks >= _messages.OldSeconds * Stopwatch.Frequency)
-                { TellOutage(Outage.AlertsOff, WasArmed(mav), $"System {aircraft.System} sends data, but no heartbeat."); }
+                { TellOutage(Outage.AlertsOff, $"System {aircraft.System} sends data, but no heartbeat."); }
                 return false;
             }
             _heard = true;
@@ -207,7 +191,7 @@ namespace NOMAD.MissionPlanner
             bool alertsWereOff = _outage == Outage.AlertsOff;
             CloseOutage();
             // On the ground, the aircraft was possibly off. In flight, a change during the silence must give its alert.
-            if (!_messages.Armed) { ResetBaselines(); }
+            if (!Armed) { ResetBaselines(); }
             TellReturn(aircraft, alertsWereOff);
             return true;
         }
@@ -217,16 +201,19 @@ namespace NOMAD.MissionPlanner
 
         // No check runs, because the aircraft is silent (NotHeard), or because its data cannot be used (AlertsOff). The alarm of a
         // critical battery stops too, so the alert says it, and in flight it comes again.
-        private void TellOutage(Outage outage, bool armed, string cause)
+        private void TellOutage(Outage outage, string cause)
         {
             string title = OutageTitle(outage);
-            var critical = _lastBattery.Where(item => armed && item.Value.Severity == 2).OrderBy(item => item.Key).ToList();
+            long arming = ArmedTicks;
+            bool armed = arming != 0;
+            var critical = _records.Batteries(RecordKey).Where(item => item.Value.IsCritical(item.Value.Lowest))
+                .OrderBy(item => item.Key).ToList();
             // A new arming tells it again.
-            bool told = _outage == outage && (_outageArmed || !armed);
-            _outageArmed = armed;
+            bool told = _outage == outage && (!armed || _outageArming == arming);
             if (told && (critical.Count == 0 || SecondsSinceVoice(title) < CRITICAL_REPEAT_SECONDS)) { return; }
             if (_outage != outage) { CloseOutage(); }
             _outage = outage;
+            _outageArming = arming;
             if (outage == Outage.NotHeard) { _silentAircraft.Add(_messages.Aircraft); }
             // This alert replaces the one of the heartbeat, so the return is one message.
             _stoppedAlarms.Remove(NO_HEARTBEAT);
@@ -235,7 +222,7 @@ namespace NOMAD.MissionPlanner
             if (critical.Count > 0)
             {
                 cause += " Last critical value: " +
-                    string.Join(", ", critical.Select(item => $"Battery {item.Key} {item.Value.Voltage:F1} V")) + " - LAND NOW";
+                    string.Join(", ", critical.Select(item => $"Battery {item.Key} {item.Value.Lowest:F1} V")) + " - LAND NOW";
                 string batteries = string.Join(" and ", critical.Select(item => $"Battery {item.Key}"));
                 voice += $" Last value of {batteries} was critical. Land now.";
             }
@@ -245,7 +232,7 @@ namespace NOMAD.MissionPlanner
             if (armed && (critical.Count > 0 || SecondsSinceVoice(title) >= VOICE_SECONDS))
             {
                 NoteVoice(title);
-                AudioAlerts.Speak(voice, component: "aircraft", ignoreRateLimit: true, critical: true);
+                Say(voice, "aircraft", critical: true);
             }
         }
 
@@ -254,6 +241,10 @@ namespace NOMAD.MissionPlanner
             if (_outage != Outage.None) { CloseRows(OutageTitle(_outage)); }
             _outage = Outage.None;
         }
+
+        // A phrase replaces a waiting one of the same component. A different aircraft has its own components.
+        private void Say(string phrase, string component, bool critical) => AudioAlerts.Speak(phrase,
+            component: $"{_messages.Aircraft.System}.{component}", ignoreRateLimit: true, critical: critical);
 
         private double SecondsSinceVoice(string title) => _voiceTicks.TryGetValue((_messages.Aircraft, title), out long ticks)
             ? (Clock() - ticks) / (double)Stopwatch.Frequency : double.MaxValue;
@@ -335,7 +326,7 @@ namespace NOMAD.MissionPlanner
             int last = _lastGpsFix;
             _lastGpsFix = fix;
             // The first report is normally only the baseline. An armed aircraft had a 3D fix, so less is a loss.
-            bool first = last == -1 && fix < 3 && _messages?.Armed == true;
+            bool first = last == -1 && fix < 3 && Armed;
             if (first) { last = 3; }
             if (last == -1 || fix == last || (fix > last && fix < 3)) { return; }
             bool atOnce = (fix < 3) != (last < 3);
@@ -371,12 +362,14 @@ namespace NOMAD.MissionPlanner
                     return;
                 }
                 bool waiting = !_messages.Came(key) &&
-                    Clock() - Math.Max(_heardTicks, _armedTicks) < _messages.OldSeconds * Stopwatch.Frequency;
-                if (_armedTicks == 0 || waiting || !mustSend()) { return; }
+                    Clock() - Math.Max(_heardTicks, ArmedTicks) < _messages.OldSeconds * Stopwatch.Frequency;
+                if (!Armed || waiting || !mustSend()) { return; }
                 string text = _stoppedAlarms.ContainsKey(title) ? "still no data." : $"no data for {_messages.OldSeconds} s.";
                 string rest = category == NotificationCategory.Link ? "NOMAD uses the last arm state."
                     : "Its other alerts wait until the data is back.";
-                TellAlarmStopped(title, category, battery, $"{name}: {text}", rest, $"{name}, no data.");
+                _records.Batteries(RecordKey).TryGetValue(battery, out var last);
+                TellAlarmStopped(title, category, last?.Lowest, last?.IsCritical(last.Lowest) == true, $"{name}: {text}", rest,
+                    $"{name}, no data.");
             });
 
         // Without the parameters, NOMAD does not know the limits of a battery.
@@ -391,33 +384,33 @@ namespace NOMAD.MissionPlanner
             }
             // Mission Planner normally loads the parameters after it connects.
             bool waiting = _messages.InTransfer || Clock() - _heardTicks < _messages.OldSeconds * Stopwatch.Frequency;
-            if (_messages.Voltage(battery) == null || (waiting && !WasCritical(battery))) { return; }
-            TellAlarmStopped(title, NotificationCategory.Battery, battery, $"{name}: its limits are not loaded.",
+            if (_messages.Voltage(battery) == null) { return; }
+            _records.Batteries(RecordKey).TryGetValue(battery, out var last);
+            bool critical = last?.IsCritical(last.Voltage) == true;
+            if (waiting && !critical && !_stoppedAlarms.ContainsKey(title)) { return; }
+            TellAlarmStopped(title, NotificationCategory.Battery, last?.Voltage, critical, $"{name}: its limits are not loaded.",
                 "It has no low or critical alarm.", $"{name}, limits not loaded.");
         }
 
-        private bool WasCritical(int battery) =>
-            _armedTicks != 0 && _lastBattery.TryGetValue(battery, out var last) && last.Severity == 2;
-
         // A new arming tells it again. The row stays open after a disarm. In flight, an alarm of a critical battery that cannot run
         // comes again until it can run.
-        private void TellAlarmStopped(string title, NotificationCategory category, int battery, string text, string rest,
-            string voice)
+        private void TellAlarmStopped(string title, NotificationCategory category, double? voltage, bool critical, string text,
+            string rest, string voice)
         {
-            bool armed = _armedTicks != 0, critical = WasCritical(battery);
-            bool told = _stoppedAlarms.TryGetValue(title, out long arming) && (!armed || arming == _armedTicks);
+            long arming = ArmedTicks;
+            bool told = _stoppedAlarms.TryGetValue(title, out var before) && (arming == 0 || before == (arming, critical));
             if (told && (!critical || SecondsSinceVoice(title) < CRITICAL_REPEAT_SECONDS)) { return; }
-            _stoppedAlarms[title] = _armedTicks;
-            string value = _lastBattery.TryGetValue(battery, out var last) ? $" Last value {last.Voltage:F1} V." : "";
+            _stoppedAlarms[title] = (arming, critical);
+            string value = voltage == null ? "" : $" Last value {voltage:F1} V.";
             AddNotification(critical ? NotificationSeverity.Critical : NotificationSeverity.Warning, category, title,
                 $"{text}{value} {(critical ? "It was critical - LAND NOW" : rest)}", atOnce: true, open: true);
             // A slow message can stop and come back again and again. The rows follow it, but the voice is not repeated each time.
-            if (!armed || (!critical && SecondsSinceVoice(title) < VOICE_SECONDS)) { return; }
+            double interval = critical ? BatterySpeechInterval.TotalSeconds : VOICE_SECONDS;
+            if (arming == 0 || SecondsSinceVoice(title) < interval) { return; }
             NoteVoice(title);
             if (category == NotificationCategory.Battery)
             { AudioAlerts.Play(critical ? AlertKind.BatteryCritical : AlertKind.BatteryWarning); }
-            AudioAlerts.Speak(voice + (critical ? " Last value was critical. Land now." : ""),
-                component: title, ignoreRateLimit: true, critical: critical);
+            Say(voice + (critical ? " Last value was critical. Land now." : ""), title, critical);
         }
 
         private void TellAlarmWorks(string title, string endTitle, string text, NotificationCategory category)
@@ -434,13 +427,6 @@ namespace NOMAD.MissionPlanner
         {
             if (voltage == null) { return; }
             var state = BatteryHealth.Read(mav, idx, voltage);
-            // The filter hides a fast fall for some messages. So the last value is the lower one.
-            double lowest = Math.Min(voltage.Value, _messages.RawVoltage(idx) ?? voltage.Value);
-            int severity = BatteryHealth.Read(mav, idx, lowest)?.Severity ?? 0;
-            // Without the limits, a critical battery stays critical.
-            if (!BatteryHealth.LimitsKnown(mav, idx) && _lastBattery.TryGetValue(idx, out var before))
-            { severity = Math.Max(severity, before.Severity); }
-            _lastBattery[idx] = (lowest, severity);
             if (state == null) return;
 
             string label = $"BATT{idx}";
@@ -470,8 +456,7 @@ namespace NOMAD.MissionPlanner
                 if (CanSpeakBattery(idx))
                 {
                     _lastSpokenSeverity[idx] = 2;
-                    AudioAlerts.Speak($"Battery {idx} critical, {state.Voltage:F1} volts. Land now.",
-                        component: $"battery.{idx}", ignoreRateLimit: true, critical: true);
+                    Say($"Battery {idx} critical, {state.Voltage:F1} volts. Land now.", $"battery.{idx}", critical: true);
                 }
             }
             else if (state.Severity == 1 && previousSeverity < 1)
@@ -483,7 +468,7 @@ namespace NOMAD.MissionPlanner
                     string phrase = state.BelowArmVoltage
                         ? $"Battery {idx} below arming voltage, {state.Voltage:F1} volts."
                         : $"Battery {idx} low, {state.Voltage:F1} volts.";
-                    AudioAlerts.Speak(phrase, component: $"battery.{idx}", ignoreRateLimit: true);
+                    Say(phrase, $"battery.{idx}", critical: false);
                 }
             }
             _lastBatterySeverity[idx] = state.Severity;
@@ -505,7 +490,7 @@ namespace NOMAD.MissionPlanner
         {
             int flags = _messages.TakeEkfFlags();
             // The first report is normally only the baseline. An armed aircraft had a position, so no position is a loss.
-            if (_lastEkfPositionValidity == -1 && _messages.Armed && flags == 0) { _lastEkfPositionValidity = 0x18; }
+            if (_lastEkfPositionValidity == -1 && Armed && flags == 0) { _lastEkfPositionValidity = 0x18; }
             CheckEKFPositionValidity(flags);
         }
 

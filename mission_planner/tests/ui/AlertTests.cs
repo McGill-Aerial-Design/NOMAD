@@ -148,7 +148,8 @@ internal static partial class PluginUiTests
     private static void SetBattery(Aircraft aircraft, int number = 1)
     {
         string prefix = number == 1 ? "BATT_" : "BATT2_";
-        foreach (var (name, value) in new[] { ("MONITOR", 4.0), ("LOW_VOLT", 21.6), ("CRT_VOLT", 21.0) })
+        foreach (var (name, value) in new[]
+            { ("MONITOR", 4.0), ("LOW_VOLT", 21.6), ("CRT_VOLT", 21.0), ("CAPACITY", 0), ("LOW_MAH", 0), ("CRT_MAH", 0) })
         { aircraft.Link.MAV.param.Add(new MAVLink.MAVLinkParam(prefix + name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
     }
 
@@ -775,7 +776,7 @@ internal static partial class PluginUiTests
         using var monitor = new Monitor(service, aircraft);
         monitor.After(aircraft.Heartbeat, () => aircraft.Gps(6), () => aircraft.Ekf(0x18));
         aircraft.Port.Open = false; monitor.Tick();
-        aircraft.Link.MAVlist.Clear(); aircraft.Link.MAVlist.AddHiddenList(1, 1);
+        Reconnect(aircraft);
         aircraft.Port.Open = true; // The connection object keeps the system id.
         monitor.Tick();
         monitor.After(aircraft.Heartbeat, () => aircraft.Gps(1), () => aircraft.Ekf(0x10));
@@ -837,7 +838,6 @@ internal static partial class PluginUiTests
         Check(rows == NoData + " | Info BATT1 Data Again", "The next message after a transfer gave: " + rows);
     }
 
-    // Mission Planner makes a new aircraft object without parameters for each connection.
     private static void ReconnectWithoutParameters(NotificationService service, string log)
     {
         const string Critical = "Battery 1, limits not loaded. Last value was critical. Land now.";
@@ -856,7 +856,7 @@ internal static partial class PluginUiTests
         monitor.Wait(30); monitor.Tick();
         string again = monitor.Phrases();
         Check(closed == LostCritical && again == LostCritical, "The closed connection of a critical battery said: " + closed + " / " + again);
-        aircraft.Link.MAVlist.Clear(); aircraft.Link.MAVlist.AddHiddenList(1, 1);
+        Reconnect(aircraft);
         aircraft.Port.Open = true; monitor.Tick();
         service.ClearAll();
         string first = Volts(0), early = Volts(10), next = Volts(10) + Volts(10);
@@ -866,6 +866,11 @@ internal static partial class PluginUiTests
         string phrases = Volts(1);
         Check(phrases.StartsWith("Battery 1 critical") && Rows().Contains(" | Info BATT1 Limits Loaded") &&
             !service.Notifications.Any(item => item.Open), "The loaded limits gave: " + Rows() + " / " + phrases);
+
+        // Some limits are not all limits. Mission Planner stores each parameter that comes.
+        aircraft.Link.MAV.param.Remove(aircraft.Link.MAV.param["BATT_CRT_MAH"]);
+        service.ClearAll(); Volts(1);
+        Check(Rows().Contains("Critical BATT1 Limits Not Loaded"), "A battery without its mAh limit has all limits: " + Rows());
 
         // A different aircraft with a good battery: one alert, but not before or during the download.
         service.ClearAll();
@@ -916,6 +921,130 @@ internal static partial class PluginUiTests
             "A critical battery that stopped before the selection gave: " + rows + " / " + phrases);
     }
 
+    // Mission Planner makes a new aircraft object without parameters for each connection.
+    private static void Reconnect(Aircraft aircraft)
+    { aircraft.Link.MAVlist.Clear(); aircraft.Link.MAVlist.AddHiddenList(1, 1); }
+
+    // The second radio of the same aircraft is silent, and Mission Planner has its old values: 24 V and disarmed.
+    private static void SilentSecondRadio(NotificationService service, string log)
+    {
+        Aircraft first = new Aircraft { Armed = true }, second = new Aircraft();
+        SetBattery(first); SetBattery(second);
+        second.Heartbeat(); second.Battery(24);
+        using var monitor = new Monitor(service, first);
+        monitor.After(first.Heartbeat, () => first.Battery(20)); monitor.Phrases();
+        first.Port.Open = false;
+        monitor.Select(second);
+        string lost = monitor.Phrases();
+        monitor.Wait(5); monitor.Tick();
+        string silent = monitor.Phrases();
+        monitor.Wait(30); monitor.Tick();
+        string again = monitor.Phrases();
+        Check(lost == LostCritical && silent == LostCritical && again == LostCritical,
+            "A silent second radio with old values said: '" + lost + "', '" + silent + "', '" + again + "'");
+    }
+
+    // The aircraft was silent before its first selection, so only Mission Planner has its values.
+    private static void SilentAtFirstSelection(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft);
+        aircraft.Heartbeat(); aircraft.Battery(20);
+        using var monitor = new Monitor(service, aircraft);
+        monitor.Wait(5); monitor.Tick();
+        string phrases = monitor.Phrases();
+        Check(phrases == LostCritical, "The first selection of a silent aircraft said: '" + phrases + "'");
+    }
+
+    // The handler of NOMAD is lost. The aircraft lands, gets a new battery and arms again.
+    private static void NewBatteryWithoutHandler(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20)); monitor.Phrases();
+        SetHidden(aircraft.Link, "_OnPacketReceived", null);
+        var mav = aircraft.Link.MAV;
+        string Seconds(int seconds)
+        {
+            for (int i = 0; i < seconds; i++)
+            { mav.lastvalidpacket = mav.lastvalidpacket.AddSeconds(1); monitor.Wait(1); monitor.Tick(); }
+            return monitor.Phrases();
+        }
+        string flight = Seconds(20);
+        mav.cs.armed = false;
+        string ground = Seconds(60);
+        mav.cs.armed = true;
+        string next = Seconds(60);
+        Check(flight == "Flight alerts are off. Last value of Battery 1 was critical. Land now." && ground == "" &&
+            next == "Flight alerts are off.",
+            "A new battery without the handler said: '" + flight + "', '" + ground + "', '" + next + "'");
+    }
+
+    // The critical voltage comes after the last check.
+    private static void LastVoltageBeforeClose(NotificationService service, string log)
+    {
+        foreach (bool closes in new[] { true, false })
+        {
+            var aircraft = new Aircraft { Armed = true };
+            SetBattery(aircraft);
+            using var monitor = new Monitor(service, aircraft);
+            monitor.After(aircraft.Heartbeat, () => aircraft.Battery(25)); monitor.Phrases();
+            aircraft.Battery(20);
+            if (closes) { aircraft.Port.Open = false; } else { Reconnect(aircraft); }
+            monitor.Tick(); monitor.Wait(5); monitor.Tick();
+            string phrases = monitor.Phrases();
+            Check(phrases == LostCritical,
+                "The last voltage before a " + (closes ? "close" : "fast reconnect") + " was lost: '" + phrases + "'");
+        }
+    }
+
+    // Without its limits, a new voltage is compared with the critical limit before. The filter is the same as for the alarm.
+    private static void VoltageWithoutLimits(NotificationService service, string log)
+    {
+        const string Critical = "Battery 1, limits not loaded. Last value was critical. Land now.";
+        Aircraft aircraft = new Aircraft { Armed = true }, second = new Aircraft(2);
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        string Volts(double volts)
+        {
+            monitor.Wait(1); monitor.After(aircraft.Heartbeat, () => aircraft.Battery(volts));
+            return monitor.Phrases();
+        }
+        Volts(20);
+        aircraft.Port.Open = false; monitor.Tick();
+        Reconnect(aircraft);
+        aircraft.Port.Open = true; monitor.Tick(); monitor.Phrases();
+        string good = Volts(24), oneValue = Volts(20);
+        Check(good + oneValue == "", "24 V, and then one value of 20 V in the filter, said: '" + good + "', '" + oneValue + "'");
+        string low = "";
+        for (int i = 0; i < 6; i++) { low += Volts(20); }
+        Check(low == Critical, "20 V without the limits said: '" + low + "'");
+
+        // The operator selects a different aircraft and comes back.
+        monitor.Select(second); monitor.After(second.Heartbeat); monitor.Wait(30); monitor.Phrases();
+        monitor.Select(aircraft);
+        string back = Volts(20);
+        Check(back == Critical, "The selection of a different aircraft forgot the critical battery: '" + back + "'");
+        for (int i = 0; i < 8; i++) { back = Volts(25); }
+        var row = service.Notifications.Single(item => item.Title == "BATT1 Limits Not Loaded" && item.Open);
+        Check(back == "" && row.Severity == NotificationSeverity.Warning,
+            "25 V without the limits is still critical: " + row.Message);
+    }
+
+    // The phrase of aircraft 1 waits while aircraft 2 is lost.
+    private static void PhrasesOfTwoAircraft(NotificationService service, string log)
+    {
+        Aircraft first = new Aircraft { Armed = true }, second = new Aircraft(2) { Armed = true };
+        SetBattery(first);
+        using var monitor = new Monitor(service, first);
+        monitor.After(first.Heartbeat, () => first.Battery(20)); monitor.Phrases();
+        monitor.Wait(5); monitor.Tick();
+        monitor.Select(second); monitor.After(second.Heartbeat); monitor.Wait(5); monitor.Tick();
+        string phrases = monitor.Phrases();
+        Check(phrases == LostCritical + " | Aircraft not heard.", "The losses of two aircraft said: " + phrases);
+    }
+
     // The selected link closes, and Mission Planner selects the second radio of the same aircraft. It has no parameters there.
     private static void SecondRadio(NotificationService service, string log)
     {
@@ -939,7 +1068,7 @@ internal static partial class PluginUiTests
         var aircraft = new Aircraft { Armed = true };
         using var monitor = new Monitor(service, aircraft);
         monitor.After(aircraft.Heartbeat, () => aircraft.Gps(6));
-        aircraft.Link.MAVlist.Clear(); aircraft.Link.MAVlist.AddHiddenList(1, 1);
+        Reconnect(aircraft);
         monitor.Tick(); monitor.Lose();
         string rows = AlertRows(service, NotificationCategory.Link);
         Check(rows == "Critical Aircraft 1 Not Heard", "A silent aircraft after a fast reconnect gave: " + rows);
@@ -1099,6 +1228,7 @@ internal static partial class PluginUiTests
         Check(service.Notifications.Count == 0,
             "The playback of a log gave a flight alert: " + service.Notifications.FirstOrDefault()?.Title);
         aircraft.Link.logreadmode = false;
+        monitor.Tick(); // The selection starts with a check. A message before it does not count.
         monitor.After(aircraft.Heartbeat, () => aircraft.Battery(15), () => aircraft.Ekf(0));
         bool Told(string title) => service.Notifications.Any(item => item.Title == title);
         Check(Told("BATT1 Critical") && Told("EKF Position Unavailable"),

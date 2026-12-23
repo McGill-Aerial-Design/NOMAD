@@ -26,7 +26,6 @@ namespace NOMAD.MissionPlanner
         private readonly Dictionary<uint, double> _rawVoltage = new Dictionary<uint, double>();
         private long _lastTicks;
         private long? _transferTicks;
-        private bool _armed;
         private int _ekfFlags;
         private int? _worstEkfFlags;
 
@@ -38,7 +37,6 @@ namespace NOMAD.MissionPlanner
 
         internal (MAVLinkInterface Link, byte System, byte Component) Aircraft { get; }
         internal long LastTicks { get { lock (_gate) { return _lastTicks; } } }
-        internal bool Armed { get { lock (_gate) { return _armed; } } }
 
         // The key of a message is its id. Battery 1 and battery 2 use the same message, so battery 2 has its own key.
         internal static uint BatteryKey(int battery) => (uint)MAVLink.MAVLINK_MSG_ID.BATTERY_STATUS | (uint)(battery - 1) << 24;
@@ -87,12 +85,13 @@ namespace NOMAD.MissionPlanner
             lock (_gate)
             {
                 _ticks.Clear(); _old.Clear(); _voltage.Clear(); _rawVoltage.Clear();
-                _newest = null; _worstEkfFlags = null; _transferTicks = null; _armed = false;
+                _newest = null; _worstEkfFlags = null; _transferTicks = null;
             }
         }
 
         // The last message before a silence has no next packet. After 1 s, Mission Planner has its values too.
-        internal void Settle() { lock (_gate) { if (_newest?.Ticks <= _clock() - Stopwatch.Frequency) { UseNewest(); } } }
+        internal void Settle(bool atOnce = false)
+        { lock (_gate) { if (atOnce || _newest?.Ticks <= _clock() - Stopwatch.Frequency) { UseNewest(); } } }
 
         private void UseNewest()
         {
@@ -117,10 +116,6 @@ namespace NOMAD.MissionPlanner
             uint key = message.msgid;
             switch ((MAVLink.MAVLINK_MSG_ID)message.msgid)
             {
-                case MAVLink.MAVLINK_MSG_ID.HEARTBEAT:
-                    _armed = (message.ToStructure<MAVLink.mavlink_heartbeat_t>().base_mode &
-                        (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0;
-                    break;
                 case MAVLink.MAVLINK_MSG_ID.EKF_STATUS_REPORT:
                     _ekfFlags = message.ToStructure<MAVLink.mavlink_ekf_status_report_t>().flags & 0x18;
                     _worstEkfFlags = Math.Min(_worstEkfFlags ?? _ekfFlags, _ekfFlags);
