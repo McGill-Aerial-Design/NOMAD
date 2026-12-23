@@ -587,13 +587,18 @@ internal static partial class VideoLifetimeTests
     {
         var input = GetField<VideoInputProfile>(player, "_input");
         VideoDepthSample Applied() => (VideoDepthSample)lastDepth.GetValue(player);
+        // A frame that arrives just after a stall of the computer has no fresh gimbal report, so NOMAD correctly does not
+        // scan it. Then the next frame must scan, in the same 2 s.
+        bool Scanned(VideoDepthSample before) => !ReferenceEquals(Applied(), before) &&
+            GetField<string>(player, "_depthRefusal")?.StartsWith("no gimbal attitude report", StringComparison.Ordinal) != true;
+        string Refusal() => ": " + GetField<string>(player, "_depthRefusal");
         try
         {
             input.CameraDelayEstimateMs = 250;
             var before = Applied();
             pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a depth frame with a 250 ms camera delay");
             before = Applied();
-            pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a second depth frame");
+            pumpUntil(() => Scanned(before), 2, () => "a second depth frame" + Refusal());
             long expected = Applied().ReceivedTicks - Stopwatch.Frequency / 4;
             Check(GetField<string>(player, "_depthRefusal") == null && Math.Abs(follow.ObstacleTicks - expected) <= 1,
                 "The scan time must be the receipt less the 250 ms camera delay: off by " +
@@ -603,7 +608,7 @@ internal static partial class VideoLifetimeTests
             before = Applied();
             pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a depth frame with a 600 ms camera delay");
             before = Applied();
-            pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a second 600 ms depth frame");
+            pumpUntil(() => Scanned(before), 2, () => "a second 600 ms depth frame" + Refusal());
             Check(GetField<string>(player, "_depthRefusal") == null,
                 "A frame captured 0.6 s ago was not scanned: " + GetField<string>(player, "_depthRefusal"));
             // Older than DepthAliveSeconds (2 s): no scan, and fly follow holds.

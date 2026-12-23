@@ -29,35 +29,41 @@ namespace NOMAD.MissionPlanner
             // The link that was the last one with the aircraft while it was active; null before the first.
             internal string Last;
             internal bool Lost;
-            // The link that lost the aircraft while it was active, until it is active again. Back: it hears the aircraft again.
+            // The link that lost the aircraft while it was active, until it is active again. BackTicks: how long it hears the
+            // aircraft again, up to StartTicks. Only then it is back, so a link that comes and goes has one warning.
             internal string Gone;
-            internal bool Back;
+            internal int BackTicks;
             // Ticks since a link heard the aircraft for the first time, up to StartTicks.
             internal int Ticks;
             internal Notice Shown;
+
+            internal State Copy() => (State)MemberwiseClone();
         }
 
         // "heard" has the IDs of the links that hear the aircraft. Returns null for the notice when nothing changed.
         internal static (State State, Notice Notice) Next(State old, string active, IReadOnlyCollection<string> heard)
         {
+            int backTicks = old.Gone == null || !heard.Contains(old.Gone) ? 0 : System.Math.Min(old.BackTicks + 1, StartTicks);
+            var waiting = old.Copy();
+            waiting.BackTicks = backTicks;
             if (heard.Contains(active))
             {
-                bool back = old.Gone != null && heard.Contains(old.Gone);
-                bool changed = active != old.Last;
-                if (!changed && !old.Lost && back == old.Back) { return (old, null); }
+                bool changed = active != old.Last, wasBack = old.BackTicks == StartTicks, isBack = backTicks == StartTicks;
+                if (!changed && !old.Lost && isBack == wasBack) { return (waiting, null); }
                 // The active link changed because of a loss, or the link that came back is lost again.
                 string loser = changed ? (old.Last != null && !heard.Contains(old.Last) ? old.Last : null) :
-                    !old.Lost && old.Back ? old.Gone : null;
+                    !old.Lost && wasBack ? old.Gone : null;
                 var notice = loser != null ?
                     new Notice { Warning = true, Title = loser + " lost the aircraft", Text = "Active link: " + active } :
                     new Notice { Title = (old.Last == null || (old.Lost && !changed) ? "Link connected: " : "Active link: ") + active };
                 string gone = loser ?? (old.Gone == active ? null : old.Gone);
-                return (new State { Last = active, Gone = gone, Back = gone != null && heard.Contains(gone),
+                bool returned = gone != null && heard.Contains(gone);
+                if (loser == null && gone != null && !returned) { notice.Text = gone + " still does not hear the aircraft."; }
+                return (new State { Last = active, Gone = gone, BackTicks = returned ? StartTicks : 0,
                     Ticks = StartTicks, Shown = notice }, notice);
             }
             int ticks = old.Ticks == 0 && heard.Count == 0 ? 0 : System.Math.Min(old.Ticks + 1, StartTicks);
-            var waiting = new State { Last = old.Last, Lost = old.Lost, Gone = old.Gone, Back = old.Back,
-                Ticks = ticks, Shown = old.Shown };
+            waiting.Ticks = ticks;
             // Without a heartbeat, the router can select a link that never had the aircraft, only to announce itself.
             string silent = active == LinkType.None || (heard.Count == 0 && old.Last != null) ? old.Last : active;
             // The router selects a link again before the next tick when the last link still hears the aircraft.
@@ -69,8 +75,9 @@ namespace NOMAD.MissionPlanner
                     string.Join(", ", heard) + (heard.Count == 1 ? " has" : " have") + " the aircraft.",
             };
             bool same = old.Lost && old.Shown.Key == lost.Key;
-            return (new State { Last = old.Last, Lost = true, Gone = old.Gone, Back = old.Back, Ticks = ticks,
-                Shown = same ? old.Shown : lost }, same ? null : lost);
+            waiting.Lost = true;
+            if (!same) { waiting.Shown = lost; }
+            return (waiting, same ? null : lost);
         }
 
         private State _state = new State();

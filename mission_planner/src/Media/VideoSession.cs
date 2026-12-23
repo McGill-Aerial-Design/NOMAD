@@ -53,6 +53,24 @@ namespace NOMAD.MissionPlanner
         public VideoState State { get { lock (_gate) { return _state; } } }
         public string Error { get { lock (_gate) { return _error; } } }
         internal string VisionError { get { lock (_gate) { return _visionError; } } }
+        // For the status bar: the newest error comes first, so an old text does not hide a later one. Null: no error.
+        internal string AnalysisError
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    if (_trackerError == null || _visionError == null) { return _trackerError ?? _visionError; }
+                    return _visionErrorIsNewer ? _visionError + " " + _trackerError : _trackerError + " " + _visionError;
+                }
+            }
+        }
+        private bool _visionErrorIsNewer;
+        // Call these two with _gate.
+        private void SetVisionError(string text) { _visionError = text; _visionErrorIsNewer = true; }
+        private void SetTrackerError(string text) { _trackerError = text; _visionErrorIsNewer = false; }
+        // The end of an error text: after a stop, the video does not continue.
+        private static string VideoContinues(CancellationToken token) => token.IsCancellationRequested ? "" : " Video continues.";
         internal bool DetectionEnabled { get { lock (_gate) { return _detectionEnabled; } } }
         internal void ConfigureDetection(bool enabled, string modelProfilePath)
         {
@@ -86,7 +104,7 @@ namespace NOMAD.MissionPlanner
                 _cancellation = new CancellationTokenSource();
                 var token = _cancellation.Token;
                 var generation = ++_generation;
-                _error = null;
+                _error = null; _trackerError = null; _targetFault = null;
                 _state = VideoState.Starting;
                 _worker = Task.Factory.StartNew(() => Run(pipeline, shareKey, generation, token), CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -157,8 +175,10 @@ namespace NOMAD.MissionPlanner
                 ++_generation; ++_detectionRevision; _plainRecovery = true; CancelLater(_visionCancellation); _detectionEnabled = false; _detectionLoading = false;
                 RetireRegion(); ClearPendingFrame(); _pendingTracking = null;
                 ++_depthRevision; _depthEnabled = false; _pendingDepth = null; _depthStatus = null;
-                _visionError = "Media worker stopped (" + MediaWorkerHost.LastFailure + "); detection, tracking and " +
-                    "depth are off. Select again after video recovers.";
+                SetVisionError("Media worker stopped (" + MediaWorkerHost.LastFailure + "); detection, tracking and " +
+                    "depth are off. Select again after video recovers.");
+                _trackerError = null;
+                _targetFault = "Tracking stopped: the media worker stopped (" + MediaWorkerHost.LastFailure + ").";
                 _state = VideoState.Starting;
             }
         }
@@ -200,7 +220,14 @@ namespace NOMAD.MissionPlanner
                     }
                     RunWork("Tracking", () => source.IsCancellationRequested,
                         () => Show(tracking.Update(frame.Image, frame.ReceivedTicks, frame.Sequence, frame.Motion)),
-                        (name, error) => Show(tracking.End("Tracking stopped: the tracker failed. Select the target again.")));
+                        (name, error) =>
+                        {
+                            var ended = tracking.End("Tracking stopped: the tracker failed. Select the target again.");
+                            Show(ended);
+                            // The next target clears the text of the status bar, and Auto follow selects it at once. Null: a
+                            // new selection or the end of the media worker ended this target first.
+                            if (ended != null) { Guard.Notify(name, error); }
+                        });
                     lock (candidate.Gate) { candidate.TrackingDone = true; }
                 }, source.Token, tracking.Warm, tracking.Dispose);
                 try

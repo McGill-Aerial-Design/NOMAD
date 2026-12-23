@@ -262,7 +262,8 @@ namespace NOMAD.MissionPlanner
         {
             lock (_visionGate)
             {
-                if (_tracking && revision == _trackingRevision) { RetireTracking(reason); }
+                // A failed tracker is the first cause, also when its request ends later.
+                if (_tracking && revision == _trackingRevision && !RetireFailedTarget()) { RetireTracking(reason); }
             }
         }
 
@@ -340,12 +341,12 @@ namespace NOMAD.MissionPlanner
             _displayedVideoFrame.Generation == _session.Generation && _session.State == VideoState.Streaming &&
             _session.HasRegion(_regionRevision);
 
-        // The tracker ended the target with an error. Its text is the reason for fly follow and for the operator, not one
+        // The tracker or the media worker ended the target with an error. Its text is the reason for fly follow and for the operator, not one
         // of the results of the error: "Video stale" or "Target lost". It can run in the tracking lock, as RetireTracking
         // can: it takes only the locks of the session and of the flight command, never the output lock.
         private bool RetireFailedTarget()
         {
-            string error = _session.TrackerError;
+            string error = _session.TargetFault;
             if (error == null || !SelectedRegion.HasValue || _session.HasRegion(_regionRevision)) { return false; }
             StopFlyFollow(error.Replace("Tracking stopped: ", "").TrimEnd('.'));
             RetireTracking(error);
@@ -473,7 +474,11 @@ namespace NOMAD.MissionPlanner
                 else if (result.Outcome != GimbalRequestOutcome.Busy)
                 { RetireTrackingRequest(revision, "Gimbal request not confirmed; select again before retrying"); }
             }
-            catch (Exception) { RetireTrackingRequest(revision, "Gimbal request failed; check before selecting again"); }
+            catch (Exception error)
+            {
+                RetireTrackingRequest(revision, "Gimbal request failed; check before selecting again");
+                Log.Error("Gimbal tracking request failed", error);
+            }
             finally { Interlocked.Exchange(ref _trackingInFlight, 0); }
         }
 
@@ -510,7 +515,7 @@ namespace NOMAD.MissionPlanner
             { RetireTracking("Selection expired; select the current image again"); }
             if (SelectedRegion.HasValue && RegionReady && _latestTrackingSample?.Fresh != true)
             { DisarmTracking("Video stale"); }
-            string error = _session.TrackerError ?? _session.VisionError;
+            string error = _session.AnalysisError;
             // The fly follow selection hint shows for 3 s at most, and never after fly follow stops.
             if (_trackingFeedback == FlyFollowSelectionHint && (_flightFollow?.Active != true ||
                 Stopwatch.GetTimestamp() > _flyFollowHintUntil)) { _trackingFeedback = null; }

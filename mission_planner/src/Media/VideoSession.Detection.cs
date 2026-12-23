@@ -96,9 +96,9 @@ namespace NOMAD.MissionPlanner
                     _owner._detectionLoading = false;
                     ++_owner._detectionRevision;
                     string message = MediaWire.OperatorError(error.GetBaseException().Message);
-                    _owner._visionError = message == MediaWire.OperationUnavailable
-                        ? "Selected model unavailable; video continues. Review the model or press Detect to retry."
-                        : message + " Video continues.";
+                    _owner.SetVisionError(message == MediaWire.OperationUnavailable
+                        ? "Selected model unavailable." + VideoContinues(_token) + " Review the model or press Detect to retry."
+                        : message + VideoContinues(_token));
                 }
             }
 

@@ -165,11 +165,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // The text for the log of the parent. Only the operations on image data give the message: the messages of the
-        // others can contain a camera address or a path of the operator.
+        // others can contain a camera address or a path of the operator. "estimate-airframe" also loads its model.
         private static string Detail(string operation, Exception error)
         {
-            bool images = operation == "initialize" || operation == "track" || operation == "detect" ||
-                operation == "estimate" || operation == "estimate-airframe";
+            bool images = operation == "initialize" || operation == "track" || operation == "detect" || operation == "estimate";
             string text = "";
             for (var cause = error; cause != null; cause = cause.InnerException)
             {

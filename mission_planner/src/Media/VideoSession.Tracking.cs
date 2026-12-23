@@ -15,6 +15,9 @@ namespace NOMAD.MissionPlanner
         private bool _trackerReady, _selectionFound, _selectionActive, _trackerLoading;
         private VisualTrackingMode _trackerMode;
         private string _trackerError;
+        // Why the tracker or the media worker ended the current target. Null: it did not. The next selection clears it.
+        private string _targetFault;
+        internal string TargetFault { get { lock (_gate) { return _targetFault; } } }
         internal bool TrackerLoading { get { lock (_gate) { return _trackerLoading; } } }
         internal bool TrackerReady { get { lock (_gate) { return _trackerReady; } } }
         internal string TrackerError { get { lock (_gate) { return _trackerError; } } }
@@ -36,7 +39,7 @@ namespace NOMAD.MissionPlanner
                 _pendingSelection = new RegionSelection
                 { Frame = retained, Bounds = bounds, Sequence = source.Sequence,
                     Generation = source.Generation, ReceivedTicks = source.ReceivedTicks, Mode = mode };
-                _selectionActive = true;
+                _selectionActive = true; _targetFault = null;
                 // The operator read the end of the last target. The error of a load stays until the next load.
                 if (_trackerReady) { _trackerError = null; }
                 ClearPendingFrame();
@@ -123,7 +126,10 @@ namespace NOMAD.MissionPlanner
                     () => _tracker = _owner._createTracker(_token, _mode), (name, error) =>
                     {
                         lock (_owner._gate)
-                        { _owner._trackerReady = false; _owner._trackerError = error.Message + " Video continues."; }
+                        {
+                            _owner._trackerReady = false;
+                            _owner.SetTrackerError(error.Message + VideoContinues(_token)); _owner._targetFault = error.Message;
+                        }
                     });
                 lock (_owner._gate)
                 {
@@ -219,7 +225,7 @@ namespace NOMAD.MissionPlanner
             internal VideoRegionResult End(string text)
             {
                 lock (_owner._gate)
-                { if (_revision == _owner._selectionRevision) { _owner._trackerError = text; } }
+                { if (_revision == _owner._selectionRevision) { _owner.SetTrackerError(text); _owner._targetFault = text; } }
                 return Lost(text);
             }
 
@@ -280,8 +286,8 @@ namespace NOMAD.MissionPlanner
                 {
                     lock (_owner._gate)
                     {
-                        _owner._trackerError = _owner._trackerError ??
-                            "Tracking stopped: " + error.GetBaseException().Message + " Video continues.";
+                        if (_owner._trackerError != null) { return; }
+                        _owner.SetTrackerError("Tracking stopped: " + error.GetBaseException().Message + VideoContinues(_token));
                     }
                 });
             }

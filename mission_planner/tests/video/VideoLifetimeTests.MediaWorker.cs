@@ -440,6 +440,61 @@ internal static partial class VideoLifetimeTests
         finally { Log.Flush(5000); path.SetValue(null, previous); }
     }
 
+    // A failed depth estimate and a failed detection: each turns off only itself, and the log has the cause. The newest error
+    // comes first, and the end of the media worker replaces the text of an old target.
+    private static void AnalysisFailures()
+    {
+        const string old = "Old tracker text.";
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-analysis-" + Guid.NewGuid().ToString("N"));
+        string log = Path.Combine(directory, "analysis.log");
+        var path = typeof(Log).GetField("_logPath", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the analysis failures");
+        Log.Flush(5000); var previous = path.GetValue(null);
+        try
+        {
+            Directory.CreateDirectory(directory); path.SetValue(null, log);
+            MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+            using (var session = new VideoSession(MediaWorkerPipeline.Create, (model, token) => new FakeDetector
+                { Fail = true, Cause = "Analysis cause" }))
+            {
+                void Until(Func<bool> ready, string name) => Check(SpinWait.SpinUntil(ready, 30000), "Timed out waiting for " + name +
+                    ": " + session.State + "; " + session.DepthStatus + "; " + session.AnalysisError);
+                session.MarkAirframe = true; // The fixture worker refuses this estimate.
+                session.ConfigureDepth(true); session.Start("fixture");
+                Until(() => !session.DepthEnabled, "the depth failure");
+                Check(session.DepthStatus == "Depth off: " + MediaWire.OperationUnavailable && session.AnalysisError == null &&
+                    session.State == VideoState.Streaming, "A depth failure shows: " + session.DepthStatus + "; " + session.AnalysisError);
+                session.MarkAirframe = false; session.ConfigureDepth(true);
+                Until(() => session.TakeDepthSample() != null, "depth after its failure");
+                SetField(session, "_trackerError", old);
+                session.ConfigureDetection(true, "");
+                Until(() => session.VisionError != null, "the detection failure");
+                Check(session.AnalysisError == "Selected model unavailable. Video continues. Review the model or press Detect to " +
+                    "retry. " + old && !session.DetectionEnabled, "The newest error is not first: " + session.AnalysisError);
+                session.TakeDepthSample();
+                Until(() => session.TakeDepthSample() != null, "depth after a detection failure");
+                MediaWorkerHost.CrashFixture();
+                Until(() => session.TargetFault != null, "the end of the media worker");
+                Check(session.AnalysisError.StartsWith("Media worker stopped (it exited with code 74)", StringComparison.Ordinal) &&
+                    !session.AnalysisError.Contains(old) && session.TargetFault.Contains("it exited with code 74"),
+                    "After the end of the media worker: " + session.AnalysisError + " / " + session.TargetFault);
+            }
+            Check(Log.Flush(30000), "The log did not finish.");
+            string text = File.ReadAllText(log);
+            Check(text.Contains("Depth failed") && text.Contains("Detection failed") && text.Contains("Analysis cause") &&
+                text.Contains("estimate-airframe failed: InvalidDataException 0x80131501" + Environment.NewLine),
+                "The log does not have the causes, or it has the message of a model load: " + text);
+        }
+        finally
+        {
+            Log.Flush(5000); path.SetValue(null, previous);
+            try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "analysis failure worker exit"); }
+            finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
     private static void MediaWorkerIsolation()
     {
         VideoTrackingSample lastTracking = null;
