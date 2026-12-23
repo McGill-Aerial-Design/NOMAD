@@ -29,7 +29,7 @@ internal static partial class VideoLifetimeTests
         try
         {
             var pipeline = new FakeVideoPipeline();
-            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Files", Url = "udp://@:5600" }, true,
+            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Files", Url = OwnAddress() }, true,
                 CancellationToken.None, () => pipeline))
             {
                 player.StartStream(); Wait(pipeline.ReadEntered, "file test source");
@@ -92,7 +92,7 @@ internal static partial class VideoLifetimeTests
         {
             var pipeline = new FakeVideoPipeline();
             System.Threading.Tasks.Task<string> saved, failed;
-            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Slow disk", Url = "udp://@:5600" }, true,
+            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Slow disk", Url = OwnAddress() }, true,
                 CancellationToken.None, () => pipeline))
             {
                 player.StartStream(); Wait(pipeline.ReadEntered, "slow disk source");
@@ -142,7 +142,7 @@ internal static partial class VideoLifetimeTests
                 disk.Set();
                 foreach (var task in waiting) { Check(File.Exists(WaitUi(task, "a waiting snapshot")), "A waiting snapshot has no file"); }
                 Check(label.Text == stopped, "The snapshot replaced \"" + stopped + "\" with: " + label.Text);
-                pipeline = new FakeVideoPipeline(); player.StartStream(); Wait(pipeline.ReadEntered, "the second start"); PlayerVisionFrame(player, pipeline, Color.Red);
+                pipeline = new FakeVideoPipeline(); player.StartStream(); WaitUi(() => pipeline.ReadEntered.IsSet, "the second start"); PlayerVisionFrame(player, pipeline, Color.Red);
                 // The window closes while the disk is slow. It does not wait, and a failure still arrives.
                 service.ClearAll(); disk.Reset(); _ = files.Run(disk.Wait);
                 saved = player.SaveSnapshotAsync(directory);
