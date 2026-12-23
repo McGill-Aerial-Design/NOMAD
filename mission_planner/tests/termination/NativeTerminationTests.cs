@@ -149,6 +149,10 @@ internal static class NativeTerminationTests
             DiscoveryBusyScenarios();
             WidgetReviewScenarios();
             InstalledScenarios();
+            PageCloseScenario();
+            HostSubscriptionScenario();
+            TwoSessionsScenario();
+            OtherLinkScenario();
             Console.WriteLine("PASS actual MP discovery/readback/ACK/observation/name/lifecycle loopback checks");
         }
         finally
@@ -827,6 +831,83 @@ internal static class NativeTerminationTests
             Require(!peer.Complete(pending) && !peer.CanRequest, "A late record made nonselectable termination available");
         }
         Console.WriteLine("PASS termination card shows only for installed firmware; lost records, failed check, lost link");
+    }
+
+    private static object Session(Peer peer, string name) => Activator.CreateInstance(
+        typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner." + name, true), HiddenInstance, null,
+        new object[] { peer.Config }, null);
+    private static bool Responding(object session) =>
+        (bool)session.GetType().BaseType.GetProperty("Responding", HiddenInstance).GetValue(session);
+
+    // Mission Planner gives the same id to each subscriber of one message, and it removes the oldest one. So the end of a
+    // page stopped the heartbeats of the termination until the next connection.
+    private static void PageCloseScenario()
+    {
+        foreach (string page in new[] { "FenceParameters", "ControlMappingSession" })
+        {
+            using var peer = new Peer();
+            Require(peer.CanRequest, "The fixture for a closed page was not ready: " + peer.Status);
+            ((IDisposable)Session(peer, page)).Dispose();
+            Pump(peer, 4000, armed: true);
+            Require(peer.CanRequest, "The end of " + page + " stopped the heartbeats of the termination: " + peer.Status);
+        }
+        Console.WriteLine("PASS a page that closes does not stop the termination");
+    }
+
+    // Mission Planner ends subscriptions of its own.
+    private static void HostSubscriptionScenario()
+    {
+        foreach (var message in new[] { MAVLink.MAVLINK_MSG_ID.HEARTBEAT, MAVLink.MAVLINK_MSG_ID.AVAILABLE_MODES,
+            MAVLink.MAVLINK_MSG_ID.SYSTEM_TIME })
+        {
+            using var peer = new Peer();
+            peer.SendBootTime(60000); peer.Pump(100);
+            peer.Connection.UnSubscribeToPacketType(peer.Connection.SubscribeToPacketType(message, packet => true, 201, 42));
+            if (message == MAVLink.MAVLINK_MSG_ID.HEARTBEAT) { Pump(peer, 4000, armed: true); }
+            Require(peer.CanRequest, "Mission Planner stopped the heartbeats of the termination: " + peer.Status);
+            Require(peer.CheckSupport(), "Mission Planner stopped the mode list of the termination: " + peer.Status);
+            peer.SendBootTime(100); peer.Pump(100);
+            Require(!peer.CanRequest, "Mission Planner stopped the boot time of the termination");
+            peer.SendHeartbeat(0); peer.Pump(100);
+            peer.WaitDiscovery();
+        }
+        Console.WriteLine("PASS the end of a subscription in Mission Planner does not stop the termination");
+    }
+
+    private static void TwoSessionsScenario()
+    {
+        using var peer = new Peer();
+        peer.DisposeController();
+        object first = Session(peer, "FenceParameters"), second = Session(peer, "ControlMappingSession");
+        ((IDisposable)second).Dispose();
+        Pump(peer, 4000, armed: false);
+        Require(Responding(first), "The end of one page stopped the heartbeats of a different page");
+        ((IDisposable)first).Dispose();
+        Pump(peer, 4000, armed: false);
+        Require(!Responding(first), "A closed page still read heartbeats");
+        Console.WriteLine("PASS one of two pages that closes does not stop the other one");
+    }
+
+    // The readers get the packets of each link. An aircraft with the same ids on a different link is not this aircraft.
+    private static void OtherLinkScenario()
+    {
+        using var peer = new Peer();
+        object page = Session(peer, "FenceParameters");
+        Pump(peer, 100, armed: true);
+        Require(peer.CanRequest && Responding(page), "The fixture for a second link was not ready: " + peer.Status);
+        var packets = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.LinkPackets", true);
+        var other = new MAVLinkInterface();
+        for (int elapsed = 0; elapsed < 4000; elapsed += 50)
+        {
+            var readers = (Action<MAVLinkInterface, MAVLink.MAVLinkMessage>)packets.GetField("Received", HiddenStatic).GetValue(null);
+            readers(other, new MAVLink.MAVLinkMessage(new MAVLink.MavlinkParse().GenerateMAVLinkPacket20(
+                MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t {
+                    autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA, base_mode = 129 }, false, 201, 42), DateTime.UtcNow));
+            peer.Pump(50);
+        }
+        Require(!peer.CanRequest && !Responding(page), "A heartbeat of a different link counted for this aircraft");
+        ((IDisposable)page).Dispose();
+        Console.WriteLine("PASS a different link with the same ids does not count");
     }
 
     private static void FinishWidget(Peer peer, Task task)

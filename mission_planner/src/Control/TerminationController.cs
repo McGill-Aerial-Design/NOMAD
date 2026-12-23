@@ -18,7 +18,7 @@ namespace NOMAD.MissionPlanner
         private readonly NOMADConfig _config;
         private OutputController.NativeTarget _target;
         private MAVState _mav;
-        private int[] _subscriptions = Array.Empty<int>();
+        private Action<MAVLinkInterface, MAVLink.MAVLinkMessage> _reader;
         private uint? _mode, _observedMode;
         private string _name, _outcome;
         private TaskCompletionSource<MAVLink.mavlink_available_modes_t?> _discovery;
@@ -51,28 +51,27 @@ namespace NOMAD.MissionPlanner
             }
             Invalidate();
             if (target == null || mav == null || !target.IsCurrent) { return; }
+            LinkPackets.Watch(target.Connection);
+            // This reader gets each packet of each link, so it drops the others before it takes a lock.
+            Action<MAVLinkInterface, MAVLink.MAVLinkMessage> reader = (link, packet) =>
+            {
+                if (ReferenceEquals(link, target.Connection) && packet.sysid == target.System &&
+                    packet.compid == target.Component && (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT ||
+                    packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.AVAILABLE_MODES ||
+                    packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SYSTEM_TIME)) { Observe(target, mav, packet); }
+            };
             lock (_gate)
             {
                 if (_disposed) { return; }
                 _target = target;
                 _mav = mav;
+                _reader = reader;
             }
-            var ids = new[]
-            {
-                target.Connection.SubscribeToPacketType(MAVLink.MAVLINK_MSG_ID.HEARTBEAT,
-                    packet => Observe(target, mav, packet), target.System, target.Component, false),
-                target.Connection.SubscribeToPacketType(MAVLink.MAVLINK_MSG_ID.AVAILABLE_MODES,
-                    packet => Observe(target, mav, packet), target.System, target.Component, false),
-                target.Connection.SubscribeToPacketType(MAVLink.MAVLINK_MSG_ID.SYSTEM_TIME,
-                    packet => Observe(target, mav, packet), target.System, target.Component, false),
-            };
+            LinkPackets.Received += reader;
+            // A different binding can have ended this one before its reader was there.
             bool keep;
-            lock (_gate)
-            {
-                keep = ReferenceEquals(_target, target);
-                if (keep) { _subscriptions = ids; }
-            }
-            if (!keep) { Unsubscribe(target, ids); return; }
+            lock (_gate) { keep = ReferenceEquals(_target, target); }
+            if (!keep) { LinkPackets.Received -= reader; return; }
             ScheduleDiscovery(target);
         }
 
@@ -139,23 +138,22 @@ namespace NOMAD.MissionPlanner
             return false;
         }
 
-        private bool Observe(OutputController.NativeTarget target, MAVState mav, MAVLink.MAVLinkMessage packet)
+        private void Observe(OutputController.NativeTarget target, MAVState mav, MAVLink.MAVLinkMessage packet)
         {
             // Never take OutputController's gate while holding our gate: native dispatch guards take the reverse order.
-            if (!target.IsCurrent || !ReferenceEquals(target.Connection.MAV, mav) ||
-                packet.sysid != target.System || packet.compid != target.Component) { return true; }
+            if (!target.IsCurrent || !ReferenceEquals(target.Connection.MAV, mav)) { return; }
             if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SYSTEM_TIME)
             {
                 ObserveBoot(target, packet);
-                return true;
+                return;
             }
             lock (_gate)
             {
-                if (_disposed || !ReferenceEquals(_target, target)) { return true; }
+                if (_disposed || !ReferenceEquals(_target, target)) { return; }
                 if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.AVAILABLE_MODES)
                 {
                     double age = (DateTime.UtcNow - packet.rxtime).TotalSeconds;
-                    if (packet.rxtime.Kind != DateTimeKind.Utc || age < 0 || age > 3.5) { return true; }
+                    if (packet.rxtime.Kind != DateTimeKind.Utc || age < 0 || age > 3.5) { return; }
                     var mode = packet.ToStructure<MAVLink.mavlink_available_modes_t>();
                     bool expected = _requestedIndex == 0 || mode.mode_index == _requestedIndex;
                     if (mode.number_modes == 0 || mode.mode_index == 0 || mode.mode_index > mode.number_modes ||
@@ -163,7 +161,7 @@ namespace NOMAD.MissionPlanner
                     {
                         _supported = _configurationSupported = false;
                         if (expected) { _discovery?.TrySetResult(null); }
-                        return true;
+                        return;
                     }
                     float encodedMode = mode.custom_mode;
                     int terminator = Array.IndexOf(mode.mode_name, (byte)0);
@@ -176,7 +174,7 @@ namespace NOMAD.MissionPlanner
                         {
                             _selectable = _supported = _configurationSupported = false;
                             _discovery?.TrySetResult(null);
-                            return true;
+                            return;
                         }
                         bool selectable = (mode.properties & (uint)MAVLink.MAV_MODE_PROPERTY.NOT_USER_SELECTABLE) == 0;
                         // A repeated request can give a late second record. It must not undo a nonselectable one.
@@ -199,7 +197,7 @@ namespace NOMAD.MissionPlanner
                     var heartbeat = packet.ToStructure<MAVLink.mavlink_heartbeat_t>();
                     double age = (DateTime.UtcNow - packet.rxtime).TotalSeconds;
                     if (heartbeat.autopilot != (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA ||
-                        packet.rxtime.Kind != DateTimeKind.Utc || age < 0 || age > 3.5) { return true; }
+                        packet.rxtime.Kind != DateTimeKind.Utc || age < 0 || age > 3.5) { return; }
                     _heartbeat = Stopwatch.GetTimestamp() - (long)(age * Stopwatch.Frequency);
                     _armed = (heartbeat.base_mode & (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0;
                     _observedMode = (heartbeat.base_mode & (byte)MAVLink.MAV_MODE_FLAG.CUSTOM_MODE_ENABLED) != 0
@@ -208,7 +206,6 @@ namespace NOMAD.MissionPlanner
                     if (!_ambiguous && _mode.HasValue && _observedMode == _mode) { mav.cs.mode = _name; }
                 }
             }
-            return true;
         }
 
         private void ObserveBoot(OutputController.NativeTarget target, MAVLink.MAVLinkMessage packet)
@@ -597,17 +594,15 @@ namespace NOMAD.MissionPlanner
 
         private void Invalidate()
         {
-            OutputController.NativeTarget target;
-            int[] subscriptions;
+            Action<MAVLinkInterface, MAVLink.MAVLinkMessage> reader;
             lock (_gate)
             {
-                target = _target;
-                subscriptions = _subscriptions;
+                reader = _reader;
                 _target = null;
                 _bindingRevision++;
                 _bootMilliseconds = null;
                 _mav = null;
-                _subscriptions = Array.Empty<int>();
+                _reader = null;
                 _mode = _observedMode = null;
                 _name = _outcome = null;
                 _heartbeat = 0;
@@ -619,12 +614,7 @@ namespace NOMAD.MissionPlanner
                 _armed = _supported = _configurationSupported = _selectable = _busy = _ambiguous = false;
                 _seenTermination = _installed = _listAnswered = false;
             }
-            Unsubscribe(target, subscriptions);
-        }
-
-        private static void Unsubscribe(OutputController.NativeTarget target, int[] subscriptions)
-        {
-            foreach (int id in subscriptions) { target.Connection.UnSubscribeToPacketType(id); }
+            LinkPackets.Received -= reader;
         }
 
         public void Dispose()

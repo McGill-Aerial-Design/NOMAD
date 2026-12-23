@@ -8,6 +8,10 @@ $compiler = Find-RoslynCompiler
 $hostRoot = Join-Path ${env:ProgramFiles(x86)} 'Mission Planner'
 $output = Join-Path $root 'build/tests/termination'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
+# The end of one such subscription can remove a different one. See LinkPackets in docs/architecture.md.
+$subscribers = Get-ChildItem (Join-Path $root 'mission_planner/src') -Recurse -Filter *.cs |
+    Select-String -Pattern 'SubscribeToPacketType(' -SimpleMatch
+if ($subscribers) { throw "Read packets through LinkPackets: $($subscribers -join '; ')" }
 $plugin = Join-Path $root 'mission_planner/src/bin/Release/NOMADPlugin.dll'
 $references = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Xml.Linq.dll', "/r:$plugin")
 foreach ($name in @('MissionPlanner.exe', 'MissionPlanner.ArduPilot.dll', 'MissionPlanner.Comms.dll',
