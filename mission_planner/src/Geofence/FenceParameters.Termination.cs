@@ -10,6 +10,8 @@ namespace NOMAD.MissionPlanner
     {
         private TerminationController _termination;
         private string _descentLimit;
+        // The termination settings that the aircraft did not give, as a text, or null.
+        private string _unread;
         internal string TerminationStatus { get; private set; } = "Requires the advertised native extension.";
 
         internal async Task ReadTerminationAsync(TerminationController termination)
@@ -17,29 +19,44 @@ namespace NOMAD.MissionPlanner
             _termination = termination;
             var mav = _target.Connection.MAVlist[_target.System, _target.Component];
             string firmware = mav.cs.firmware.ToString();
-            _descentLimit = firmware == "ArduCopter2" ? "WP_SPD_DN" : firmware == "ArduPlane" ? "Q_WP_SPD_DN" : null;
-            if (termination == null || _descentLimit == null || !mav.param.ContainsKey(_descentLimit) ||
-                new[] { "AFS_ENABLE", "AFS_TERM_ACTION", "AFS_TERM_RATE" }.Any(name => !mav.param.ContainsKey(name)))
+            _unread = null;
+            // Only the extension has this setting and the mode.
+            if (termination == null || (termination.NoTermination && !mav.param.ContainsKey("AFS_TERM_RATE")))
             { TerminationStatus = "Unavailable: matching native TERMINATE extension and descent capability required."; return; }
             try
             {
                 EnsureCurrentRead();
                 if (!await termination.CheckConfigurationAsync().ConfigureAwait(false))
                 { TerminationStatus = "Unavailable: native TERMINATE capability could not be verified."; return; }
+                _descentLimit = termination.DescentLimit;
+                // The check asked for each setting, and Mission Planner lists each answer.
+                if (!mav.param.ContainsKey(_descentLimit))
+                { TerminationStatus = "Unavailable: " + _descentLimit + " not read. Read the settings again."; return; }
                 float limit = await ReadParameterAsync(_descentLimit).ConfigureAwait(false);
                 EnsureCurrentRead();
                 if (!Finite(limit) || limit < 2)
                 { TerminationStatus = "Unavailable: native descent capability is below 2 m/s or invalid."; return; }
                 var settings = new List<FenceParameter>();
+                var unread = new List<string>();
                 foreach (string name in new[] { "AFS_TERM_ACTION", "AFS_TERM_RATE", "AFS_RC_FAIL_TIME",
                     "AFS_RC", "AFS_GEOFENCE", "AFS_ENABLE" })
                 {
-                    if (!mav.param.ContainsKey(name)) { continue; }
-                    var parameter = await ReadParameterAsync(name, firmware).ConfigureAwait(false);
-                    ConstrainTermination(parameter, limit);
-                    settings.Add(parameter);
+                    if (!mav.param.ContainsKey(name)) { unread.Add(name); continue; }
+                    try
+                    {
+                        var parameter = await ReadParameterAsync(name, firmware).ConfigureAwait(false);
+                        ConstrainTermination(parameter, limit);
+                        settings.Add(parameter);
+                    }
+                    catch (TimeoutException) { unread.Add(name); }
                 }
                 Parameters.AddRange(settings);
+                if (unread.Count > 0)
+                {
+                    _unread = string.Join(", ", unread) + " not read. Read the settings again.";
+                    TerminationStatus = _unread;
+                    return;
+                }
                 TerminationStatus = $"Separate descent rate: 2–{limit} m/s ({_descentLimit}). Normal LAND/QLAND is unchanged.";
             }
             catch (Exception error) { TerminationStatus = "Termination settings unavailable: " + error.Message; }
@@ -77,7 +94,7 @@ namespace NOMAD.MissionPlanner
 
         private async Task<bool> CheckTerminationChangesAsync(IDictionary<string, float> changes, bool verifySettings)
         {
-            if (_termination == null || !CanApply || !_termination.CanConfigure(_target.Generation)) { return false; }
+            if (_termination == null || _unread != null || !CanApply || !_termination.CanConfigure(_target.Generation)) { return false; }
             float? Candidate(string name) => changes.TryGetValue(name, out float value) ? value :
                 Parameters.Where(p => p.Name == name).Select(p => (float?)p.Value).FirstOrDefault();
             float? action = Candidate("AFS_TERM_ACTION"), rate = Candidate("AFS_TERM_RATE");

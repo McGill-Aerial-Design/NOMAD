@@ -132,6 +132,7 @@ internal static partial class NativeFenceParametersTests
             }
         }
         TestTermination(directory);
+        TestUnreadTermination();
         Output.GetMethod("Shutdown", Static).Invoke(null, null);
     }
 
@@ -144,12 +145,12 @@ internal static partial class NativeFenceParametersTests
             peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
             peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
             peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
-            Check(Field<IList>(peer.Controller, "Parameters").Count == 3 && peer.ModeRequests == 1 && peer.Writes == 0,
+            Check(Field<IList>(peer.Controller, "Parameters").Count == 3 && peer.ModeRequests >= 2 && peer.Writes == 0,
                 "Automatic stock-aircraft discovery preserves ordinary Fence without extension settings/writes");
             peer.AddTermination(false, 1.9f, 0);
             peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
             var parameters = Field<IList>(peer.Controller, "Parameters");
-            Check(parameters.Count == 9 && peer.ModeRequests == 2 && peer.Writes == 0,
+            Check(parameters.Count == 9 && peer.Writes == 0,
                 "Advertised disabled extension exposes supported settings without enabling it");
             object action = parameters.Cast<object>().Single(p => Field<string>(p, "Name") == "AFS_TERM_ACTION");
             Check(Field<IList>(action, "Options").Count == 1 && (bool)Call(action, "Allows", 44f) &&
@@ -260,6 +261,35 @@ internal static partial class NativeFenceParametersTests
                 { ["AFS_TERM_ACTION"] = 44, ["AFS_TERM_RATE"] = 2.8f, ["AFS_ENABLE"] = 1 });
             Check(peer.Writes == 1 && limited.Contains("Stopped at AFS_TERM_RATE") && !limited.Contains("may have changed") && peer.Values["AFS_ENABLE"] == 0 &&
                 peer.Values["AFS_TERM_RATE"] == 2.2f, "Descent capability reduced during sequence blocks rate/enabling writes");
+        }
+    }
+
+    // The page has the rule of the termination card: it names a setting that did not come. It writes nothing without it.
+    private static void TestUnreadTermination()
+    {
+        foreach (string missing in new[] { "AFS_RC", "WP_SPD_DN" })
+        {
+            using (var peer = new Peer())
+            {
+                peer.AddTermination(false);
+                peer.Values.Remove(missing);
+                var param = peer.Connection.MAV.param;
+                var kept = param.Where(item => item.Name != missing).ToList();
+                param.Clear(); param.AddRange(kept);
+                using (var shared = (IDisposable)Create("TerminationController", peer.Config))
+                {
+                    peer.Heartbeat(false); peer.Pump(30);
+                    peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
+                    peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
+                    peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
+                    string status = (string)peer.Controller.GetType().GetProperty("TerminationStatus", Hidden).GetValue(peer.Controller);
+                    Check(status.Contains(missing + " not read"), "The page did not name the setting that did not come: " + status);
+                    peer.Heartbeat(false); peer.Pump(30);
+                    string applied = peer.Apply(new Dictionary<string, float> { ["AFS_TERM_ACTION"] = 44, ["AFS_ENABLE"] = 1 });
+                    Check(peer.Writes == 0 && (missing == "WP_SPD_DN" || applied.Contains(missing + " not read")),
+                        "The page wrote termination settings without " + missing + ": " + applied);
+                }
+            }
         }
     }
 
@@ -491,7 +521,7 @@ internal static partial class NativeFenceParametersTests
             AircraftType = plane ? MAVLink.MAV_TYPE.FIXED_WING : MAVLink.MAV_TYPE.QUADROTOR;
             foreach (var pair in new Dictionary<string, float> { ["AFS_ENABLE"] = 0, ["AFS_TERM_ACTION"] = 0,
                 ["AFS_TERM_RATE"] = rate, ["AFS_RC"] = 1, ["AFS_RC_FAIL_TIME"] = timeout, ["AFS_GEOFENCE"] = 1,
-                [plane ? "Q_WP_SPD_DN" : "WP_SPD_DN"] = 3 })
+                [plane ? "Q_WP_SPD_DN" : "WP_SPD_DN"] = 3, ["AHRS_OPTIONS"] = 2 })
             { Values[pair.Key] = pair.Value; Parameter(pair.Key, pair.Value); }
             Heartbeat(false); Pump(80);
         }
@@ -528,7 +558,8 @@ internal static partial class NativeFenceParametersTests
                         Check(request.target_system == 201 && request.target_component == 42, "Read addressed captured target");
                         string name = Encoding.ASCII.GetString(request.param_id).TrimEnd('\0');
                         ReadNames.Add(name);
-                        if (!LoseAnswers) { Parameter(name, Values[name]); }
+                        // An aircraft does not answer a request for a setting that it does not have.
+                        if (!LoseAnswers && Values.TryGetValue(name, out float value)) { Parameter(name, value); }
                         Heartbeat(_armedState);
                     }
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_SET)

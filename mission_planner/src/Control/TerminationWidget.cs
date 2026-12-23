@@ -25,7 +25,8 @@ namespace NOMAD.MissionPlanner
         private readonly Func<bool> _canInteract;
         private readonly Func<IWin32Window, string, DialogResult> _confirm;
         internal Task PendingReview { get; private set; } = Task.CompletedTask;
-        private bool _busy, _waitingForRelease, _reviewCancelled, _confirming;
+        // Busy: a review or a request runs. A check does not hold the gesture back.
+        private bool _busy, _checkRuns, _waitingForRelease, _reviewCancelled, _confirming;
         private long _generation;
         private uint _mode;
         private string _target, _error;
@@ -114,14 +115,14 @@ namespace NOMAD.MissionPlanner
 
         private async Task CheckSupportAsync()
         {
-            if (_busy || _controller == null || _shutdown.IsCancellationRequested) { return; }
-            _busy = true;
+            if (_busy || _checkRuns || _controller == null || _shutdown.IsCancellationRequested) { return; }
+            _checkRuns = true;
             _gesture.Reset();
             RefreshStatus();
             _error = null;
             try { await _controller.CheckAsync(); }
             catch (Exception) { _error = "Support could not be verified. No termination sent."; }
-            finally { _busy = false; RefreshStatus(); }
+            finally { _checkRuns = false; RefreshStatus(); }
         }
 
         private void PrepareReview()
@@ -183,17 +184,32 @@ namespace NOMAD.MissionPlanner
         internal void RefreshStatus()
         {
             if (IsDisposed) { return; }
-            Visibility = _controller?.Installed == true ? System.Windows.Visibility.Visible
+            bool unknown = _controller?.Unknown == true;
+            Visibility = unknown || _controller?.Installed == true ? System.Windows.Visibility.Visible
                 : System.Windows.Visibility.Collapsed;
-            _check.IsEnabled = !_busy && _controller != null && !_shutdown.IsCancellationRequested;
+            _check.IsEnabled = !_busy && !_checkRuns && _controller?.Heard == true && !_shutdown.IsCancellationRequested;
             string detail = _error ?? _controller?.Status ?? "Termination unavailable.";
-            string summary = "Unavailable · check support";
+            string vertical = _controller?.VerticalProblem;
+            // The aircraft can terminate, but the operator must know this.
+            string warning = vertical != null ? "Refused in vertical flight · " + vertical : _controller?.Unread;
+            bool checking = _checkRuns || (unknown && _controller.Checking), attention = warning != null;
+            string summary;
             if (_waitingForRelease) { summary = "Release both Shift keys to review."; }
-            else if (_busy) { summary = "Checking support…"; }
+            else if (_busy) { summary = "Request pending"; }
             else if (_controller?.Observed == true) { summary = "Observed · reboot required"; }
-            else if (_controller?.Supported == true && !_controller.Armed) { summary = "Supported · disarmed"; }
-            else if (_controller?.CanRequest == true) { summary = "Hover · press/release both Shifts to review"; }
+            else if (_controller?.CanRequest == true)
+            { summary = vertical != null ? warning + ". Both Shifts to review" : (warning ?? "Hover") + " · press/release both Shifts to review"; }
+            else if (checking && _controller.Heard) { summary = "Checking support…"; }
+            else if (_controller?.Supported == true) { summary = warning == null ? "Supported · disarmed" : "Disarmed · " + warning; }
+            else
+            {
+                attention = true;
+                summary = _controller?.Connected != true ? "Not connected" : !_controller.Heard ? "Unavailable · no heartbeat" :
+                    unknown ? "Not ready · NOMAD tries again" : "Unavailable · " + (_controller.Problem ?? "check support");
+            }
+            if (vertical != null) { detail = "The aircraft refuses TERMINATE in vertical flight: " + vertical + ". " + detail; }
             _status.Text = summary;
+            _status.Foreground = attention ? WpfTheme.Warning : WpfTheme.SecondaryText;
             ToolTip = detail;
             _status.ToolTip = detail;
             _check.ToolTip = detail;
