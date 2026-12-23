@@ -1289,15 +1289,12 @@ internal static partial class PluginUiTests
 
     private static Notification BatteryAlert(NotificationService service)
     {
-        var aircraft = new global::MissionPlanner.MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1 }.MAV;
-        aircraft.cs.battery_voltage = 44.4; aircraft.cs.battery_usedmah = 21000;
+        var aircraft = new Aircraft();
         foreach (var (name, value) in new[] { ("BATT_MONITOR", 4.0), ("BATT_CAPACITY", 22000.0), ("BATT_CRT_MAH", 4400.0) })
-        { aircraft.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
-        bool sound = AudioAlerts.Enabled, speech = AudioAlerts.SpeechEnabled;
-        AudioAlerts.Enabled = AudioAlerts.SpeechEnabled = false;
-        try { CallHidden(service, "CheckOneBattery", aircraft, 1, 44.4); }
-        finally { AudioAlerts.Enabled = sound; AudioAlerts.SpeechEnabled = speech; }
-        return service.Notifications.Single();
+        { aircraft.Link.MAV.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(44.4, usedMah: 21000));
+        return service.Notifications.Single(item => item.Category == NotificationCategory.Battery);
     }
 
     private static void BatteryAction(NotificationService service, string log)
