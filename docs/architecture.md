@@ -189,6 +189,8 @@ then do not come to a different part of NOMAD, and there is no error.
 autopilot heartbeat of each link. A heartbeat of a ground station, a companion computer or a gimbal is not proof of an
 aircraft, and the link that the router selects is not proof. Each new loss opens the toast. The row of a link has the rank
 of a flight alert.
+A path can have the name of the user. The notifications of `Guard` and the log show `%USERPROFILE%` for the user folder,
+and `~` for a home folder of Linux. In a notification, a path in quotation marks keeps only its last name.
 A cancellation that arrives at `Guard` is a failure, because a timeout can arrive as a cancellation. If the owner cancels
 its own work, the owner catches the cancellation with a `when` on its own token.
 Unsubscribe events and dispose timers, frames,

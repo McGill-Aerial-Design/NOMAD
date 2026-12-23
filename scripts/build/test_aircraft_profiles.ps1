@@ -214,8 +214,15 @@ function Invoke-AircraftProfileTests {
     } finally { [IO.File]::WriteAllText($primary, $validPrimary) }
     $filterType = $Plugin.GetType('NOMAD.MissionPlanner.GimbalArrowKeyFilter', $true)
     $filter = $filterType.GetConstructor([type[]]@($profilesType)).Invoke([object[]]@($selectedAlpha))
+    # The save of a change in flight runs in a queue.
+    $queue = $profilesType.GetProperty('Files', [Reflection.BindingFlags]'Instance,NonPublic').GetValue($selectedAlpha, $null)
+    $wait = $queue.GetType().GetMethod('Wait', [Reflection.BindingFlags]'Instance,NonPublic')
+    function Wait-Save {
+        if (-not $wait.Invoke($queue, [object[]]@(10000))) { throw 'The save of the arrow keys did not end in 10 s.' }
+    }
     try {
         $filterType.GetMethod('SetEnabled').Invoke($null, [object[]]@($true)) | Out-Null
+        Wait-Save
         $afterToggle = Load-Profiles
         if (-not $afterToggle.Selected.Config.GimbalArrowKeysEnabled -or
             $afterToggle.Aircraft[1].Config.GimbalArrowKeysEnabled) {
@@ -223,7 +230,7 @@ function Invoke-AircraftProfileTests {
         }
         $heldPrimary = [IO.File]::Open($primary, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
         $rejected = $false
-        try { $filterType.GetMethod('SetEnabled').Invoke($null, [object[]]@($false)) | Out-Null }
+        try { $filterType.GetMethod('SetEnabled').Invoke($null, [object[]]@($false)) | Out-Null; Wait-Save }
         catch { $rejected = $true }
         finally { $heldPrimary.Dispose() }
         if ($rejected -or $filterType.GetProperty('Enabled').GetValue($null, $null) -or
@@ -235,7 +242,8 @@ function Invoke-AircraftProfileTests {
     } finally { $filter.Dispose() }
     # Each case starts from the same valid file, and one failure does not stop the next case.
     $failed = @()
-    foreach ($case in @('Test-OldProfile', 'Test-UnknownFieldError', 'Test-SecondWindow', 'Test-SameAircraft',
+    foreach ($case in @('Test-OldProfile', 'Test-CopyForRollback', 'Test-CopyOfBackup', 'Test-CopyOfEqualText',
+        'Test-UnknownFieldError', 'Test-SecondWindow', 'Test-SameAircraft',
         'Test-CopyOfOldAircraft', 'Test-SelectedAircraft', 'Test-SelectedCamera', 'Test-ChoiceWithoutTarget',
         'Test-RemovedAircraft', 'Test-RemovedTwice', 'Test-ThreeWindows', 'Test-SameName', 'Test-NoticeEnds',
         'Test-NoticeAtConnect', 'Test-UnsavedChoiceEnds', 'Test-FirstSaves', 'Test-BackupOnly', 'Test-BackupNotice',
@@ -313,6 +321,91 @@ function Test-OldProfile {
         $loaded.SelectedVideoInput.Url -ne 'rtsp://old.invalid/live') { throw 'A NOMAD 0.5.0 profile lost its settings.' }
     if ([IO.File]::ReadAllText($primary) -cne $old) { throw 'The load changed the NOMAD 0.5.0 file.' }
     if ((Load-Config $oldConfig.ToString()).AircraftName -ne 'Old aircraft') { throw 'An export of NOMAD 0.5.0 does not load.' }
+}
+
+# With one copy, PowerShell gives its name and not a list: use @(Get-Copies).
+function Get-Copies { [IO.Directory]::GetFiles($directory, 'profiles.before-*.json') | Sort-Object }
+function Remove-Copies { foreach ($name in [IO.Directory]::GetFiles($directory, 'profiles.before-*')) { [IO.File]::Delete($name) } }
+function Save-Note([string]$Note) {
+    $profiles = Load-Profiles; $profiles.Selected.Config.ReceiverType = $Note; $profiles.Save()
+}
+
+# An older version refuses a file of this version. So each file of an older version must stay beside it.
+function Test-CopyForRollback {
+    $old = Get-OldProfile
+    $changed = $old.Replace('rtsp://old.invalid/live', 'rtsp://changed.invalid/live')
+    Save-Note 'New'
+    if (@(Get-Copies).Count -ne 0) { throw 'A file of this version gave a copy.' }
+    try {
+        # An update, a rollback with a change in the old version, and an update again.
+        [IO.File]::WriteAllText($primary, $old)
+        Save-Note 'First'; Save-Note 'Second'
+        $copies = @(Get-Copies)
+        if ($copies.Count -ne 1 -or [IO.File]::ReadAllText($copies[0]) -cne $old) { throw 'The old file is not there for a rollback.' }
+        # The name has the second, so the next copy needs a later one.
+        $second = [DateTime]::Now.ToString('yyyyMMdd-HHmmss')
+        while ([DateTime]::Now.ToString('yyyyMMdd-HHmmss') -eq $second) { Start-Sleep -Milliseconds 20 }
+        [IO.File]::WriteAllText($primary, $changed)
+        Save-Note 'Third'; Save-Note 'Fourth'
+        $copies = @(Get-Copies)
+        if ($copies.Count -ne 2 -or [IO.File]::ReadAllText($copies[0]) -cne $old -or
+            [IO.File]::ReadAllText($copies[1]) -cne $changed) { throw 'The second old file is not there for a rollback.' }
+        # Each name of the next 5 minutes is taken. The save must work, and the operator must know that there is no copy.
+        $start = $copies[1].Substring(0, $copies[1].Length - 'yyyyMMdd-HHmmss.json'.Length); $now = [DateTime]::Now
+        foreach ($later in 0..300) {
+            $taken = $start + $now.AddSeconds($later).ToString('yyyyMMdd-HHmmss') + '.json'
+            if (-not [IO.File]::Exists($taken)) { [IO.File]::WriteAllText($taken, 'Taken') }
+        }
+        [IO.File]::WriteAllText($primary, $old)
+        Invoke-WithNotifications {
+            Save-Note 'Fifth'
+            $shown = @($service.Notifications | ForEach-Object { $_.Title + ' ' + $_.Message }) -join ''
+            if (-not $shown.Contains('Copy of the old aircraft profiles failed') -or $shown.Contains($directory)) {
+                throw ('The operator does not know that there is no copy, or gets a path: ' + $shown)
+            }
+        }
+        if ((Load-Profiles).Selected.Config.ReceiverType -ne 'Fifth') { throw 'The missing copy stopped the save.' }
+        if ([IO.File]::ReadAllText($copies[1]) -cne $changed) { throw 'A copy was written over.' }
+        if ([IO.Directory]::GetFiles($directory, 'profiles.before-*.tmp').Count -ne 0) { throw 'A failed copy left a temporary file.' }
+    } finally { Remove-Copies }
+}
+
+# The primary file is missing, and the backup is the only old file. The second save replaces it.
+function Test-CopyOfBackup {
+    $old = Get-OldProfile
+    try {
+        Save-Note 'One'; Save-Note 'Two'; [IO.File]::Delete($primary); Save-Note 'Three'
+        if (@(Get-Copies).Count -ne 0) { throw 'A backup of this version gave a copy.' }
+        [IO.File]::Delete($primary); [IO.File]::WriteAllText($backup, $old)
+        Save-Note 'First'; Save-Note 'Second'
+        $copies = @(Get-Copies)
+        if ($copies.Count -ne 1 -or [IO.File]::ReadAllText($copies[0]) -cne $old) { throw 'The old backup is not there for a rollback.' }
+    } finally { Remove-Copies }
+}
+
+# An old file can have the same text as this version writes for it, for example with empty lists. Then the operator adds a camera
+# that the old version refuses.
+function Test-CopyOfEqualText {
+    Save-Note 'Same'
+    $new = [IO.File]::ReadAllText($primary)
+    $files = [ordered]@{
+        'no version' = [regex]::Replace($new, ',\s*"SavedBy": "[^"]*"', '')
+        'a different version' = [regex]::Replace($new, '"SavedBy": "[^"]*"', '"SavedBy": "0.0.1"')
+        'a different build' = $new + ' '
+    }
+    foreach ($name in $files.Keys) {
+        try {
+            [IO.File]::WriteAllText($primary, $files[$name])
+            $profiles = Load-Profiles
+            $profiles.Selected.Config = Load-Config ('{"AircraftName":"' + $profiles.Selected.Name + '","SelectedVideoInputName":"New",' +
+                '"VideoInputs":[{"Name":"New","Url":"rtsp://new.invalid/live"}]}')
+            $profiles.Save()
+            $copies = @(Get-Copies)
+            if ($copies.Count -ne 1 -or [IO.File]::ReadAllText($copies[0]) -cne $files[$name]) { throw ('No copy of a file with ' + $name) }
+            Save-Note 'After'
+            if (@(Get-Copies).Count -ne 1) { throw ('A second copy after a file with ' + $name) }
+        } finally { Remove-Copies }
+    }
 }
 
 # Only the retired name is accepted. The error must say where to look.
@@ -524,14 +617,22 @@ function Test-NoticeEnds {
     }
 }
 
+# The work with the file runs in a queue on a different thread. Returns its result.
+function Wait-File($Task) {
+    if (-not $Task.Wait(15000)) { throw 'The work with the profile file did not end in 15 s.' }
+    return $Task.Result
+}
+
 # As the plugin at a start, a connect and after Cancel.
 function Invoke-CheckFile($Profiles, [bool]$Current = $true) {
     $check = $profilesType.GetMethod('CheckFile', [Reflection.BindingFlags]'Instance,NonPublic')
-    $check.Invoke($Profiles, [object[]]@([Func[bool]]{ $Current }.GetNewClosure())) | Out-Null
+    # Not a script block, because the queue has no PowerShell.
+    $isCurrent = [Linq.Expressions.Expression]::Lambda([Func[bool]], [Linq.Expressions.Expression]::Constant($Current)).Compile()
+    Wait-File $check.Invoke($Profiles, [object[]]@($isCurrent)) | Out-Null
 }
 
 function Invoke-Hidden($Profiles, [string]$Name, [object[]]$Values) {
-    $profilesType.GetMethod($Name, [Reflection.BindingFlags]'Instance,NonPublic').Invoke($Profiles, $Values) | Out-Null
+    $profilesType.GetMethod($Name, [Reflection.BindingFlags]'Instance,NonPublic').Invoke($Profiles, $Values) | ForEach-Object { if ($_ -is [Threading.Tasks.Task]) { Wait-File $_ } } | Out-Null
 }
 
 # At a connect, NOMAD compares this window with the file. A window that never saved must know it too.
@@ -733,7 +834,7 @@ function Test-LoadDuringSave {
 # What Settings shows. "Notice" is the warning at its top.
 function Get-Draft($Profiles, [bool]$Connected = $false) {
     $hidden = [Reflection.BindingFlags]'Instance,NonPublic'
-    $draft = $profilesType.GetMethod('Draft', $hidden).Invoke($Profiles, @())
+    $draft = Wait-File $profilesType.GetMethod('Draft', $hidden).Invoke($Profiles, @())
     $values = @{}
     foreach ($field in $draft.GetType().GetFields($hidden)) { $values[$field.Name] = $field.GetValue($draft) }
     if ($Connected) { $values.Notice = $values.Connected + $values.Notice }

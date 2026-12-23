@@ -23,6 +23,8 @@ namespace NOMAD.MissionPlanner
 
         public List<AircraftProfile> Aircraft { get; set; } = new List<AircraftProfile>();
         public string SelectedId { get; set; } = "";
+        // The NOMAD version that wrote the file. Empty in a file from before this field.
+        public string SavedBy { get; set; } = "";
         [JsonIgnore] public AircraftProfile Selected => Aircraft.Single(profile =>
             string.Equals(profile.Id, SelectedId, StringComparison.OrdinalIgnoreCase));
 
@@ -133,7 +135,7 @@ namespace NOMAD.MissionPlanner
             var document = NOMADConfig.ReadToken(json) as JObject ??
                 throw new JsonSerializationException("Expected an aircraft profile collection.");
             if (document.Properties().Any(property =>
-                    property.Name != nameof(Aircraft) && property.Name != nameof(SelectedId)) ||
+                    property.Name != nameof(Aircraft) && property.Name != nameof(SelectedId) && property.Name != nameof(SavedBy)) ||
                 document[nameof(SelectedId)]?.Type != JTokenType.String ||
                 !(document[nameof(Aircraft)] is JArray aircraft))
             {
