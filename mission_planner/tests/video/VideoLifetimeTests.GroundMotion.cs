@@ -298,20 +298,21 @@ internal static partial class VideoLifetimeTests
                 TrackingCalibrated = true });
             SentAngles(-45);
             peer.MotionPosition(45, 0, 200, 100); peer.Receive(30);
-            long Step(float yaw)
+            // Tracking waits for the answer to its first command only.
+            long Step(float yaw, bool answered)
             {
                 var command = GimbalController.RequestTrackingTargetAsync(-45, yaw, OutputController.Generation,
                     GimbalController.ManualRevision, () => true);
                 peer.Until(() => command.IsCompleted, "a gimbal step");
-                Check(command.Result.Submitted && command.Result.AcknowledgedTicks == null, "The step to " + yaw +
-                    " degrees: " + command.Result.Message);
+                Check(command.Result.Submitted && command.Result.AcknowledgedTicks.HasValue == answered,
+                    "The step to " + yaw + " degrees: " + command.Result.Message);
                 long sent = Stopwatch.GetTimestamp();
                 for (int frame = 0; frame < 12; frame++)
                 { history.Capture(Stopwatch.GetTimestamp(), MotionProfile); peer.Pump(50); }
                 return sent;
             }
-            Step(0);
-            long second = Step(90);
+            Step(0, answered: true);
+            long second = Step(90, answered: false);
             double? At(double seconds) =>
                 history.Snapshot(second + (long)(seconds * Stopwatch.Frequency), 0).Heading?.RelativeDegrees;
             double? early = At(.2), late = At(.4);

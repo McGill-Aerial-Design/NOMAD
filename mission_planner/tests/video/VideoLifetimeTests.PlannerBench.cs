@@ -506,8 +506,22 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // Four flights at 5 m/s that hit a trunk, or passed it at 0.12 m to 0.22 m, before the speed limit for late reports.
+    private static void LateReportsFlySlower()
+    {
+        foreach (var (seed, aircraft, name, up, down) in new[] { (38, PathPlanner.Fast, "fast", .25, .25),
+            (2, PathPlanner.Fast, "fast", .25, .25), (36, MiddleAircraft, "middle", .4, .1),
+            (14, MiddleAircraft, "middle", .2, .3) })
+        {
+            var run = FlyFollowBench(BenchForest(seed, false), BenchLatency, false, new ModelAircraft(aircraft, BenchHold),
+                link: new BenchLink { Every = .1, Up = up, Down = down });
+            Check(run.Collisions == 0 && run.Clearance >= BenchMinimumClearance, "Seed " + seed + ", " + name + ", " + up +
+                " s up and " + down + " s down: the nearest trunk is " + run.Clearance.ToString("0.00") + " m away");
+        }
+    }
+
     // Report only, opt-in, for the tables in docs/video.md. NOMAD_PLANNER_AGE=frames: older frames; links: telemetry
-    // links with and without the autopilot's clock; rates: depth scan rates. Open and walled corridors.
+    // links with and without the autopilot's clock; late: slow links; rates: depth scan rates. Open and walled corridors.
     private static void PathPlannerAtOldPoses()
     {
         string wanted = Environment.GetEnvironmentVariable("NOMAD_PLANNER_AGE");
@@ -555,6 +569,15 @@ internal static partial class VideoLifetimeTests
                         Row("envelope", envelope, first, 10, BenchScan, BenchLatency, BenchFrame, link);
                     }
                 }
+            }
+        }
+        if (wanted == "late")
+        {
+            foreach (var (every, up, down) in new[] { (.1, .2, .2), (.1, .4, .1), (.1, .2, .3), (.1, .25, .25),
+                (.1, .3, .3), (.2, .2, .3) })
+            {
+                Row("envelope", envelope, 0, 40, BenchScan, BenchLatency, BenchFrame,
+                    new BenchLink { Every = every, Up = up, Down = down });
             }
         }
         if (wanted != "rates") { return; }

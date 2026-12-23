@@ -1297,7 +1297,19 @@ report. Each row has the middle, fast and slow aircraft, 10 seeds, open and wall
 | 0.5 s | 0.2 s to 0.65 s | 58 | 0 | 0.59 m | 54 | 0 | 0.77 m |
 | 0.5 s | 0.5 s to 0.95 s | 59 | 0 | 0.35 m | 59 | 0 | 0.46 m |
 
-In the last three rows, the version before had more clearance. An old report still costs clearance now. Reports 0.5 s to 0.95 s old leave no margin to the 0.35 m vehicle radius.
+`NOMAD_PLANNER_AGE=late` gives the reason for the speed limit with late reports. Each row has 40 seeds (240 runs,
+2026-12-23). "Up" is the delay to the aircraft, "down" is the delay of its reports:
+
+| Reports | Up, down | Reached | Collisions | Nearest trunk | Mean time | No limit: reached | Collisions | Nearest trunk | Mean time |
+|---|---|---|---|---|---|---|---|---|---|
+| 10 Hz | 0.2 s, 0.2 s | 232 | 0 | 0.69 m | 27.9 s | 235 | 0 | 0.45 m | 26.0 s |
+| 10 Hz | 0.4 s, 0.1 s | 227 | 0 | 0.54 m | 34.6 s | 233 | 1 | −0.16 m | 27.7 s |
+| 10 Hz | 0.2 s, 0.3 s | 235 | 0 | 0.53 m | 30.8 s | 235 | 3 | 0.28 m | 26.6 s |
+| 10 Hz | 0.25 s, 0.25 s | 234 | 0 | 0.70 m | 32.7 s | 229 | 5 | 0.12 m | 29.5 s |
+| 10 Hz | 0.3 s, 0.3 s | 230 | 0 | 0.64 m | 41.0 s | 229 | 0 | 0.44 m | 29.9 s |
+| 5 Hz | 0.2 s, 0.3 s | 234 | 0 | 0.53 m | 34.3 s | 229 | 3 | 0.21 m | 29.9 s |
+
+In the last three rows of the table before it, the version before had more clearance. An old report still costs clearance now. Reports 0.5 s to 0.95 s old leave no margin to the 0.35 m vehicle radius.
 
 The 10-seed result for the slower aircraft is not a safe result. With 40 seeds, it hits trunks at all
 depth scan rates. The stop rule does not include this aircraft. Results for exact depth, open and walled

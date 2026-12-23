@@ -140,7 +140,8 @@ internal static partial class VideoLifetimeTests
         using (var peer = new TrackingPeer { ClockUpMs = LateMs, ClockDownMs = LateMs, AnswerClock = false })
         using (var history = new VideoMotionHistory(peer.Config))
         {
-            peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 4,
+            // This mount (Gremsy) reports its measured angle, so no time to reach a target counts.
+            peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 6,
                 MAVLink.MAV_PARAM_TYPE.INT8, null);
             peer.Until(() => peer.BootMs > 1000, "an autopilot that runs for 1 s");
             peer.StreamAttitude = false;
