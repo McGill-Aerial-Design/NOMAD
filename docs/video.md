@@ -6,9 +6,11 @@ the gimbal. Only explicit [fly follow](#fly-follow) moves the aircraft; payload 
 ## Video inputs
 
 In **Settings -> Video**, add a named **Network stream** or **Camera / capture card**
-input and Save. Editing a definition does not switch playback. Choose the active
+input and Save. A Save starts the Dashboard video again, and the HUD video if it played. It stops the
+video on the Video page. Click **Play** there. Choose the active
 input in Dashboard or Video; that selection is saved for the aircraft and updates
-HUD and both views. A stopped player stays stopped. Removing the final input leaves
+HUD and both views. A stopped HUD or Video page stays stopped. The Dashboard always plays the selected input.
+After an error it shows the text; click the picture to play again. Removing the final input leaves
 video unconfigured. Profiles use `VideoInputs` and `SelectedVideoInputName`.
 
 For local capture, click **Refresh** and choose the Windows device. Refresh reads
@@ -103,7 +105,8 @@ that folds back (is not monotonic) inside the output view.
 The calibration scales with the frame width. The aspect ratio of the frame must be in 1% of the calibration aspect
 ratio. If not, video stops with an error, for example a 4:3 HDMI mode with a 16:9 calibration. A lens change starts
 the video again with the new lens. No frame from the earlier lens gets to a view or a tracker after the change.
-Two inputs with one source and different lenses cannot play at the same time.
+Two inputs with one source and different settings cannot play at the same time. After a change, a window waits up to 5 s
+until the other windows left the old settings. Then it stops with an error.
 
 For Walksnail goggles with HDMI out:
 
@@ -787,7 +790,7 @@ The same SITL compared other ArduPilot-owned ways to follow a target moving at 5
 
 During fly follow and fly to here, NOMAD's planner is the only obstacle avoidance on NOMAD's setpoints.
 NOMAD sends ArduPilot no `OBSTACLE_DISTANCE_3D` then. A hold inside these commands counts too.
-This applies to all video windows, also to a closed pop-out window that still has **Depth** on.
+This applies to all video windows. A close of the pop-out window ends its video, **Depth**, fly follow and fly to here.
 NOMAD sends a zero-velocity setpoint for the hold. ArduCopter keeps it, and after `GUID_TIMEOUT` it stops and holds.
 Some holds end the command after 3 s (no target, no fresh obstacle scan). Others last until the cause clears or the
 operator stops: inside the standoff, no path in the camera view, or no clear turn.

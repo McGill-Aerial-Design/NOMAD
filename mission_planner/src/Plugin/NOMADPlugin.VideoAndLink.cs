@@ -164,6 +164,7 @@ namespace NOMAD.MissionPlanner
                 VideoPipeline.ShareKey(config.SelectedVideoInput)), Guard.NotifyClick);
             // The HUD must not show the old camera after the operator selected a different one.
             if (!changed) { StopHudVideo(); }
+            NOMADMainScreen.RefreshVideoInputs();
             return true;
         }
 
