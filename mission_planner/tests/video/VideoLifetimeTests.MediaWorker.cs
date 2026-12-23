@@ -508,7 +508,7 @@ internal static partial class VideoLifetimeTests
         {
             Directory.CreateDirectory(directory);
             MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory; MediaWorkerHost.RequestStart();
-            var profile = new VideoInputProfile { Name = "Worker death", Url = "udp://@:5600", TrackingCalibrated = true };
+            var profile = new VideoInputProfile { Name = "Worker death", Url = OwnAddress(), TrackingCalibrated = true };
             int holds = 0, moves = 0;
             using (var peer = new TrackingPeer())
             using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
