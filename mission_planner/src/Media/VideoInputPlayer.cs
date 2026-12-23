@@ -27,7 +27,7 @@ namespace NOMAD.MissionPlanner
         private readonly TextBlock _empty;
         private string _inputName;
         private bool _loading;
-        private bool _savingModel;
+        private bool _savingModel, _measuring;
         private long _modelRevision;
         private readonly CancellationToken _shutdown;
         internal EmbeddedVideoPlayer Player { get; }
@@ -139,6 +139,8 @@ namespace NOMAD.MissionPlanner
             finally { _loading = false; }
             if (_inputName == input?.Name)
             {
+                // Another window measured the camera delay of this input.
+                if (input != null) { Player?.ApplyCameraDelay(input); }
                 RefreshModel(input);
                 return;
             }
@@ -196,11 +198,13 @@ namespace NOMAD.MissionPlanner
         private async Task MeasureCameraDelayAsync()
         {
             var input = _config.SelectedVideoInput;
-            if (input == null || Player.MeasuringDelay || _updateInput == null) { return; }
+            if (Player.MeasuringDelay) { Player.StopCameraDelayCheck(); return; }
+            if (input == null || _measuring || _updateInput == null) { return; }
             if (MessageBox.Show(WpfUi.OwnerForm(this),
-                "Point the camera at a still, well-lit scene with nothing moving.\n\n" +
-                "NOMAD will tilt the gimbal 10° four times, time how long the picture takes to change, and " +
-                "return the gimbal to its current angle.", "Measure camera delay",
+                "Point the camera at a still, well-lit scene with much detail and nothing moving.\n\n" +
+                "NOMAD tilts the gimbal by 10°, " + CameraDelayProbe.Steps + " times, for about 20 s. It compares " +
+                "the movement in the picture with the angle reports of the gimbal. Then the gimbal goes back to its " +
+                "present angle.\n\nTo stop the check, open More again and click \"Stop delay check\".", "Measure camera delay",
                 System.Windows.Forms.MessageBoxButtons.OKCancel,
                 System.Windows.Forms.MessageBoxIcon.Information) != System.Windows.Forms.DialogResult.OK) { return; }
             await SaveMeasuredDelayAsync(input);
@@ -210,16 +214,21 @@ namespace NOMAD.MissionPlanner
         private async Task SaveMeasuredDelayAsync(VideoInputProfile input)
         {
             var button = Player.VideoControls.MeasureDelayButton;
-            button.IsEnabled = false;
+            var text = button.Content;
+            button.Content = "Stop delay check";
+            _measuring = true;
             try
             {
-                int? delay = await Player.MeasureCameraDelayAsync();
-                if (!delay.HasValue || IsDisposed) { return; }
-                if (await _updateInput(_config, input.Name, value => value.CameraDelayEstimateMs = delay.Value))
-                { Player.ApplyCameraDelay(delay.Value); }
+                var delay = await Player.MeasureCameraDelayAsync();
+                if (delay == null || IsDisposed) { return; }
+                if (await _updateInput(_config, input.Name, value => value.SetCameraDelay(delay)))
+                {
+                    var saved = _config.SelectedVideoInput;
+                    if (!IsDisposed && saved != null) { Player.ApplyCameraDelay(saved); }
+                }
                 else { Player.SetTrackingStatus("Camera delay not used; close Settings, then measure again"); }
             }
-            finally { if (!IsDisposed) { button.IsEnabled = true; } }
+            finally { _measuring = false; button.Content = text; }
         }
 
         // The painted airframe goes to this camera profile and to depth.

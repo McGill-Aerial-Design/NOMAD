@@ -23,6 +23,16 @@ namespace NOMAD.MissionPlanner
         }
     }
 
+    // The newest attitude report of an autopilot mount. Demand: a servo mount reports the angle that it was told, not
+    // the angle that it has.
+    internal sealed class GimbalReport
+    {
+        internal long Ticks { get; }
+        internal double Pitch { get; }
+        internal bool Demand { get; }
+        internal GimbalReport(long ticks, double pitch, bool demand) { Ticks = ticks; Pitch = pitch; Demand = demand; }
+    }
+
     internal sealed class VideoMotionSnapshot
     {
         // Same link and aircraft, and the frame received less than the given seconds ago.
@@ -43,14 +53,18 @@ namespace NOMAD.MissionPlanner
         internal GroundCameraEstimate Orientation { get; }
         // Aircraft position and heading at the frame time; null without HOME, position or ATTITUDE.
         internal AircraftFix Aircraft { get; }
+        // For the camera delay check; null without an autopilot mount or a report in the last 0.5 s.
+        internal GimbalReport Gimbal { get; }
         internal object Epoch { get; }
         internal bool IsCurrent => IsCurrentWithin(.5);
         // The pose stays that of the frame time; a depth frame applied late keeps it (see ApplyDepth).
         internal bool IsCurrentWithin(double seconds) => _isCurrent?.Invoke(seconds) == true;
         internal VideoMotionSnapshot(object epoch, VideoHeadingEstimate heading, Func<double, bool> isCurrent,
             GroundCameraEstimate camera = null, string cameraGap = null, BodyAttitude body = null,
-            GroundCameraEstimate orientation = null, AircraftFix aircraft = null, bool armed = false)
+            GroundCameraEstimate orientation = null, AircraftFix aircraft = null, bool armed = false,
+            GimbalReport gimbal = null)
         {
+            Gimbal = gimbal;
             Armed = armed;
             Epoch = epoch; Heading = heading; _isCurrent = isCurrent; Camera = camera; Aircraft = aircraft;
             CameraGap = cameraGap; Body = body; Orientation = orientation;
@@ -149,7 +163,13 @@ namespace NOMAD.MissionPlanner
                     Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) >= 0 &&
                     Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) < seconds, camera, gap,
                 Body(frameReceivedTicks, delayMilliseconds), Orientation(frameReceivedTicks, delayMilliseconds),
-                Aircraft(frameReceivedTicks, delayMilliseconds), _armed);
+                Aircraft(frameReceivedTicks, delayMilliseconds), _armed, NewestReport());
+        }
+
+        private GimbalReport NewestReport()
+        {
+            var pose = _poses.Count == 0 ? null : _poses[_poses.Count - 1];
+            return pose == null ? null : new GimbalReport(pose.Ticks, pose.Pitch, pose.BodyTilt);
         }
 
         private AircraftFix Aircraft(long frameReceivedTicks, int delayMilliseconds)
@@ -639,10 +659,13 @@ namespace NOMAD.MissionPlanner
             samples.Add(sample);
         }
 
+        // A negative delay asks for a time after the picture: heading and position are then predicted within the limit
+        // of Bracket, and the gimbal pose is the newest report.
         private bool QueryTicks(long received, int delayMilliseconds, out long ticks)
         {
             ticks = received - (long)(delayMilliseconds / 1000.0 * Stopwatch.Frequency);
-            return delayMilliseconds >= 0 && delayMilliseconds <= 2000 && received <= _now &&
+            return delayMilliseconds >= VideoInputProfile.MinimumPoseDelayMs &&
+                delayMilliseconds <= VideoInputProfile.MaximumPoseDelayMs && received <= _now &&
                 Seconds(_now - received) < .5 && ticks > 0;
         }
         private bool Current() => _target?.IsCurrent == true && ReferenceEquals(_target.Connection.MAV, _mav);

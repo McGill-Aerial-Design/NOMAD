@@ -38,13 +38,15 @@ namespace NOMAD.MissionPlanner
             if (_goTo == null || IsDisposed) { return "open the NOMAD Video page first."; }
             if (!FlightReady.IsCompleted) { return FlightLoading; }
             if (_flightFollow.Active) { return "Stop fly follow first: one NOMAD flight command runs at a time."; }
-            return FollowPreflight.Refusal(_goTo.Preflight(IsTracking, _session.DepthEnabled, ScanSecondsNow())) ??
+            return FollowPreflight.Refusal(_goTo.Preflight(IsTracking, _session.DepthEnabled, ScanSecondsNow(),
+                _input)) ??
                 (GoToCamera(out _, out _) == null ? "Fly to here needs a current camera pose." : null);
         }
 
         // The go-to preflight warnings (the avoidance division, proximity advice) for the confirmation, one per line.
         internal string GoToWarnings() => _goTo == null ? "" : string.Join("\n", _goTo.Preflight(IsTracking,
-            _session.DepthEnabled, ScanSecondsNow()).Where(item => item.State == PreflightState.Warn).Select(item => item.Fix));
+            _session.DepthEnabled, ScanSecondsNow(), _input).Where(item => item.State == PreflightState.Warn)
+            .Select(item => item.Fix));
 
         // Distance and bearing from the aircraft for the confirmation; null without a fresh aircraft position.
         internal string GoToSummary(double latitude, double longitude)
@@ -71,7 +73,7 @@ namespace NOMAD.MissionPlanner
             Guard.Try("Start of fly to here", () =>
             {
                 refusal = _goTo.Start(latitude, longitude, GoToCamera(out _, out _), IsTracking,
-                    _session.DepthEnabled, ScanSecondsNow());
+                    _session.DepthEnabled, ScanSecondsNow(), _input);
                 started = refusal == null;
                 if (started) { _goToLast = true; }
                 UpdateVisionStatus();
