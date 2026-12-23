@@ -342,7 +342,9 @@ supported `FENCE_*` parameters with native firmware metadata. Missing metadata i
 read-only. Apply lists changes and the captured aircraft/system/component, defaults to
 Cancel, requires a fresh disarmed heartbeat and verifies each write by a separate read.
 Writes are sequential: a failure stops remaining changes, earlier writes remain and
-the page requires a new Read before retrying. Review actual fence responses before flight;
+the page requires a new Read before retrying. If you open a different page during Apply, the confirmed
+writes continue and a notification shows the result. An armed or different aircraft, or Save in
+Settings, stops them. The warning then tells you if the fence can be off. Review actual fence responses before flight;
 parameter readback does not qualify containment or touchdown. Controlled termination
 shows supported extension settings only after native capability discovery: separate
 descent speed, controlled response 44 and AFS RC/fence triggers. See the
