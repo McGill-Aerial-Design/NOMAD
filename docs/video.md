@@ -269,8 +269,8 @@ near the measured inliers before learning it.
 After visual uncertainty, three unique matches are required to resume an active
 intent. **Stop tracking**, manual input or stale imagery requires explicit
 **Start tracking** again after verification; visual recovery alone never rearms it.
-When NOMAD ends the gimbal tracking, the status bar keeps the reason until you start tracking again. NOMAD also shows one
-alert and writes one log line.
+When NOMAD ends the gimbal tracking, the status bar keeps the reason until you start tracking again, select a target, click
+**Stop tracking** or move the gimbal. NOMAD also shows one alert and writes one log line.
 **Clear**, source/aircraft/profile changes discard the reference. Another view taking
 tracking ownership disarms the previous owner. These activation interlocks apply to Object too.
 Repetitive tiles, featureless surfaces, moving vegetation, parallax and large view

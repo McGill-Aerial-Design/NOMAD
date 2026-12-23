@@ -137,9 +137,11 @@ internal static partial class VideoLifetimeTests
                         PlayerVisionFrame(player, pipeline, Color.Blue);
                         Check(player.StartTracking(), "Fault fixture could not restart explicitly");
                     }
+                    // Before the last frame, because NOMAD measures its stop from there.
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    PlayerVisionFrame(player, pipeline, Color.Blue);
                     int commands = player.SubmittedTrackingCommands;
                     peer.StreamAttitude = false;
-                    var clock = System.Diagnostics.Stopwatch.StartNew();
                     if (fault == "Invalid") { peer.Attitude(float.NaN); peer.Receive(); }
                     else
                     {

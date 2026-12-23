@@ -39,6 +39,28 @@ namespace NOMAD.MissionPlanner
                 NotificationService.Shared?.ShowFailure("Gimbal tracking end", "Gimbal tracking stopped", text), Guard.LogOnly));
         }
 
+        private const string StartAgain = "Click Start tracking.", SelectAgain = "Select the target again.";
+
+        // In the tracking lock. An older feedback text must not hide the reason.
+        private void KeepTrackingEnd(string cause, string next)
+        {
+            _trackingFeedback = null;
+            _trackingEnd = "Gimbal tracking stopped: " + cause.TrimEnd('.') + ". " + next;
+            TellTrackingEnd(_trackingEnd);
+        }
+
+        // Without a verified target, the operator cannot click Start tracking.
+        private string TrackingEndLine() => SelectedRegion.HasValue && !RegionReady
+            ? _trackingEnd.Replace(StartAgain, "Searching for the target.") : _trackingEnd;
+
+        // There is no new result. When the tracker gave up the target, the video can still play.
+        private void EndWithoutResult()
+        {
+            if (RetireFailedTarget()) { return; }
+            if (_tracking && !_session.HasRegion(_regionRevision)) { RetireTracking("Target lost; select again", "target lost"); }
+            else { DisarmTracking(VideoStop); }
+        }
+
         private void DisarmTracking(string reason)
         {
             // The end of the tracker or of the media worker is the first cause of all other reasons.
@@ -51,8 +73,7 @@ namespace NOMAD.MissionPlanner
                 if (reason == OperatorStop || reason == ManualInput) { _trackingEnd = null; }
                 else if (_tracking)
                 {
-                    _trackingEnd = "Gimbal tracking stopped: " + reason + ". Click Start tracking.";
-                    TellTrackingEnd(_trackingEnd);
+                    KeepTrackingEnd(reason, StartAgain);
                 }
                 ++_trackingRevision; _tracking = false; _trackingPaused = false;
                 _trackingTarget = null; _trackingMav = null; _trackingUnappliedYawChange = 0;
