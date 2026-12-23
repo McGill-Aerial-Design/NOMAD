@@ -1299,6 +1299,107 @@ internal static class NativeOutputTests
         }
     }
     // The operator selects a different aircraft and comes back during a command.
+    // An attitude report of the mount that stands still since the given time.
+    private static void Report(float pitch, float? yaw = 0, long? since = null, bool moves = false) => GimbalController.Observe(
+        GimbalController.BindingRevision, moves ? (long?)null : since ?? GimbalController.Ticks(), pitch, yaw);
+    private static string StartRefusal()
+    { GimbalController.TryWrittenTarget(out _, out _, out _, out string refusal); return refusal; }
+    private static void MountReportGivesTheAngles()
+    {
+        using (var clock = new TestClock())
+        {
+            var connection = Reset(); clock.Advance(1100);
+            Report(-60, moves: true);
+            Require(StartRefusal() == GimbalController.UnknownAngle, "A mount that moves gave its angles: " + StartRefusal());
+            Report(-60, 20);
+            Require(GimbalController.TargetPitchDeg == -60 && GimbalController.TargetRollDeg == 0 &&
+                GimbalController.TargetYawDeg == 20 && StartRefusal() == null && GimbalController.FromReport,
+                "After a new connection, the report of the mount did not give the angles: " + GimbalController.TargetPitchDeg);
+            GimbalController.NudgeScreenTarget(0, 1, 2); clock.Drain();
+            Require(connection.Pitch == -5800 && connection.Yaw == 2000 && !GimbalController.FromReport,
+                "An arrow key did not start from the reported angles: " + connection.Pitch + " / " + connection.Yaw);
+            // The pilot turns the camera with the transmitter.
+            clock.Advance(1100);
+            Report(-30, 20, moves: true);
+            Require(StartRefusal()?.Contains("not at its last command") == true,
+                "Tracking can start while the pilot moves the camera: " + StartRefusal());
+            clock.Advance(600);
+            Require(StartRefusal() == null, "Without new reports, tracking stays refused: " + StartRefusal());
+            Report(-10, 20);
+            GimbalController.NudgeScreenTarget(0, 1, 2); clock.Drain();
+            Require(connection.Pitch == -800, "After the pilot moved the camera, an arrow key sent " + connection.Pitch);
+            // The normal error of a mount does not change the command.
+            clock.Advance(1100); Report(-11, 23);
+            Require(GimbalController.TargetPitchDeg == -8 && GimbalController.TargetYawDeg == 20, "A small error of the mount changed " +
+                "the command to " + GimbalController.TargetPitchDeg + " / " + GimbalController.TargetYawDeg);
+            // Straight down, the report has no exact yaw. The last one stays, so the arrow keys still work.
+            Report(-90, null);
+            Require(GimbalController.TargetPitchDeg == -90 && GimbalController.TargetYawDeg == 20 && StartRefusal() == null,
+                "Straight down, NOMAD forgot the yaw: " + GimbalController.TargetYawDeg + ", " + StartRefusal());
+        }
+        using (var clock = new TestClock())
+        {
+            Reset(); long old = GimbalController.BindingRevision;
+            Reset(); clock.Advance(1100);
+            Report(-90, null);
+            Require(GimbalController.TargetPitchDeg == -90 && StartRefusal() == GimbalController.UnknownAngle,
+                "Straight down, NOMAD knows a yaw that nobody reported: " + GimbalController.TargetYawDeg);
+            Reset(); old = GimbalController.BindingRevision; Reset(); clock.Advance(1100);
+            GimbalController.Observe(old, GimbalController.Ticks(), -60, 0);
+            Require(float.IsNaN(GimbalController.TargetPitchDeg), "The mount of the aircraft before gave the angles");
+            Require(Complete(GimbalController.SetModeAsync(MountMode.RcTargeting)).Submitted, "The fixture mode was refused");
+            clock.Advance(1100); Report(-60);
+            Require(float.IsNaN(GimbalController.TargetPitchDeg), "In RC mode, a report gave the start of a movement");
+        }
+    }
+    // The mount turns 30 deg/s and its report comes late. Arrow keys before and during the travel count from the command.
+    private static void SlowMountKeepsTheCommand()
+    {
+        foreach (int late in new[] { 700, 2500 })
+        using (var clock = new TestClock())
+        {
+            var connection = Reset(); Known(); clock.Advance(1100); Report(0);
+            var command = GimbalController.RequestScreenTargetAsync(-60, 0, 0); clock.Drain(); Complete(command);
+            for (int time = 0; time <= late + 3300; time += 50)
+            {
+                double mount = time < late ? 0 : Math.Max(-62, -.03 * (time - late));
+                Report((float)mount, 0, GimbalController.Ticks() - Stopwatch.Frequency / 2, mount < 0 && mount > -62);
+                Require(GimbalController.TargetPitchDeg <= -60, "A report that is " + late + " ms late set the command back to " +
+                    GimbalController.TargetPitchDeg + " deg");
+                if (time == 500 || time == late + 800) { GimbalController.NudgeScreenTarget(0, -1, 1); clock.Drain(); }
+                clock.Advance(50);
+            }
+            Require(connection.Pitch == -6200 && GimbalController.TargetPitchDeg == -62 && StartRefusal() == null,
+                "Two arrow keys during the travel to -60 deg gave " + connection.Pitch + ", not -62 deg");
+            Report(0);
+            Require(GimbalController.TargetPitchDeg == 0, "After the pilot moved the mount back to its old place, the angle is " +
+                GimbalController.TargetPitchDeg);
+            // A new command comes during a travel, and the report shows the end of that travel first.
+            Report(-40, moves: true);
+            command = GimbalController.RequestScreenTargetAsync(10, 0, 0); clock.Drain(); Complete(command);
+            clock.Advance(600); Report(-60, 0, GimbalController.Ticks() - Stopwatch.Frequency / 2);
+            Require(GimbalController.TargetPitchDeg == 10, "The end of an earlier travel changed the new command to " +
+                GimbalController.TargetPitchDeg);
+        }
+    }
+    // A mount at its mechanical limit gets Look Down again, and a command that the link lost.
+    private static void CommandWithoutMovementEnds()
+    {
+        foreach (var (stands, command) in new[] { (-80, -90), (0, -60) })
+        using (var clock = new TestClock())
+        {
+            var connection = Reset(); clock.Advance(1100); Report(stands);
+            var sent = GimbalController.RequestScreenTargetAsync(command, 0, 0); clock.Drain(); Complete(sent);
+            clock.Advance(4900); Report(stands, 0, GimbalController.Ticks() - Stopwatch.Frequency / 2);
+            Require(GimbalController.TargetPitchDeg == command && StartRefusal()?.Contains("not at its last command") == true,
+                "Before 5 s, a mount at " + stands + " deg gave the angle " + GimbalController.TargetPitchDeg);
+            clock.Advance(200); Report(stands, 0, GimbalController.Ticks() - Stopwatch.Frequency / 2);
+            Require(GimbalController.TargetPitchDeg == stands && StartRefusal() == null, "5 s after a command to " + command +
+                " deg that did not move the mount, the angle is " + GimbalController.TargetPitchDeg + ": " + StartRefusal());
+            GimbalController.NudgeScreenTarget(0, 1, 2); clock.Drain();
+            Require(connection.Pitch == (stands + 2) * 100, "The next arrow key sent " + connection.Pitch);
+        }
+    }
     private static void SameAircraftAgainStartsNew()
     {
         var connection = ResetServo(out _);
@@ -1605,6 +1706,7 @@ internal static class NativeOutputTests
             StoppedStepStaysTheLastCommand, LimitIsSentOneTime, MovementNeedsAKnownAngle, ADifferentModeMakesTheAnglesUnknown,
             HeldStickWaitsForAnAnswer, SlowAnswersDoNotCollectMovement, ArrowKeySurvivesAStick, PadReleaseLeavesTheOtherStick,
             PayloadTellsAHeldStick, EndOfAMovementIsReportedOneTime, SameAircraftAgainStartsNew,
+            MountReportGivesTheAngles, SlowMountKeepsTheCommand, CommandWithoutMovementEnds,
             OldAircraftGetsAndGivesNothing,
             HeldStickDoesNotReplaceAClick, FailedRequestStaysOffTheScreen, RefusedMovementStaysOffTheScreen,
             PitchStickKeepsYaw, MovementNeedsMavlinkTargeting, ModeOfTheOldAircraftIsForgotten, PendingManualRetirement,
