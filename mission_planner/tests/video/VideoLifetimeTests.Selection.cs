@@ -164,9 +164,12 @@ internal static partial class VideoLifetimeTests
             "Camera selection replaced the aircraft/output owner.");
         var selectModel = typeof(NOMADPlugin).GetMethod("UpdateActiveVideoInput", BindingFlags.Instance | BindingFlags.NonPublic);
         Func<NOMADConfig, string, string, bool> saveModel = (owner, name, model) =>
-            WaitUi((System.Threading.Tasks.Task<bool>)selectModel.Invoke(plugin, new object[] { owner, name,
-                (Action<VideoInputProfile>)(value => value.DetectorModelProfilePath = model) }),
-                "model selection persistence");
+        {
+            var change = (System.Threading.Tasks.Task<bool>)selectModel.Invoke(plugin, new object[] { owner, name,
+                (Action<VideoInputProfile>)(value => value.DetectorModelProfilePath = model) });
+            Check(profiles.Files.Wait(10000), "The model still waits for its file.");
+            return change.Result;
+        };
         string modelPath = Path.Combine(directory, "external-model.json");
         Check(saveModel(config, "Alternate", modelPath) &&
             config.SelectedVideoInput.DetectorModelProfilePath == modelPath &&

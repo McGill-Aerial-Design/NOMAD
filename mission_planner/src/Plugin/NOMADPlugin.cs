@@ -336,29 +336,29 @@ namespace NOMAD.MissionPlanner
             _gimbalArrowKeyFilter = null;
         }
 
-        // Settings is modal and pauses the joystick, so the operator could not stop the aircraft while it is open. The
-        // message is a toast, because a message box also blocks the stop button.
+        // Settings is modal and pauses the joystick, so the operator could not stop the aircraft while it is open.
         private static bool FlightCommandBlocksSettings()
         {
             string command = FlightCommand.ActiveName;
             if (command == null) { return false; }
-            NotificationToast.ShowToast(new Notification
-            {
-                Severity = NotificationSeverity.Warning, Category = NotificationCategory.System,
-                Title = "Settings did not open", Message = "Stop " + command + " first. Then open Settings.",
-            });
+            ShowSettingsToast("Settings did not open", "Stop " + command + " first. Then open Settings.");
             return true;
         }
 
-        private static void TellSettingsWait() => NotificationService.Shared?.ShowFailure("Settings", "Settings did not open",
-            "NOMAD still saves the last change, because the disk is slow. Try again.");
+        // Not a message box: that also blocks the stop button.
+        private static void ShowSettingsToast(string title, string message) => NotificationToast.ShowToast(new Notification
+        { Severity = NotificationSeverity.Warning, Category = NotificationCategory.System, Title = title, Message = message });
 
         private bool _savingSettings;
         private async void ShowSettings()
         {
             var session = _videoShutdown;
             if (!IsActiveSession(session)) { return; }
-            if (_savingSettings) { TellSettingsWait(); return; }
+            if (_savingSettings)
+            {
+                ShowSettingsToast("Settings is not open yet", "NOMAD first completes the last save and the payload commands.");
+                return;
+            }
             if (FlightCommandBlocksSettings()) { return; }
             _savingSettings = true;
             var previousConfig = _config;
@@ -367,16 +367,26 @@ namespace NOMAD.MissionPlanner
             bool inputStopped = false;
             try
             {
+                // The draft comes after each save that waits, and the disk can stop for a long time. The joystick, the gimbal
+                // and the payloads work until the draft is here.
+                SettingsDraft draft = null;
+                var reading = Guard.TryAsync("Settings", async () => draft = await _profiles.Draft(), Guard.NotifyClick);
+                bool late = await Task.WhenAny(reading, Task.Delay(3000)) != reading;
+                if (!IsActiveSession(session)) { return; }
+                if (late)
+                {
+                    NotificationService.Shared?.ShowFailure("Settings", "Settings did not open",
+                        "NOMAD still saves the last change, because the disk is slow. Try again.");
+                    return;
+                }
+                // A command can start during each wait.
+                if (draft == null || FlightCommandBlocksSettings()) { return; }
                 PauseCustomInputs();
                 inputStopped = true;
                 await (PayloadController.Current?.WaitForPendingAsync() ?? Task.CompletedTask);
-                // The draft comes after each save that waits, and the disk can stop for a long time.
-                SettingsDraft draft = null;
-                bool connected = MainV2.comPort?.BaseStream?.IsOpen == true;
-                var reading = Guard.TryAsync("Settings", async () => draft = await _profiles.Draft(connected), Guard.NotifyClick);
-                if (await Task.WhenAny(reading, Task.Delay(3000)) != reading) { TellSettingsWait(); return; }
-                // A command can start during the wait.
-                if (draft == null || !IsActiveSession(session) || FlightCommandBlocksSettings()) { return; }
+                if (!IsActiveSession(session) || FlightCommandBlocksSettings()) { return; }
+                NotificationService.Shared?.RemoveFailure("Settings");
+                if (MainV2.comPort?.BaseStream?.IsOpen == true) { draft.Notice = draft.Connected + draft.Notice; }
                 using (var form = new NOMADSettingsForm(draft, _config))
                 {
                     bool connectionChanged = false;
@@ -399,7 +409,7 @@ namespace NOMAD.MissionPlanner
                     };
                     bool saved = form.ShowDialog() == DialogResult.OK;
                     if (!IsActiveSession(session)) { return; }
-                    if (!saved) { CheckProfileFile(); return; }
+                    if (!saved) { _ = CheckProfileFile(); return; }
                     FlightCommand.EndCurrent("Settings saved");
                     // Without these versions, the team window asks to compare again. The profiles are already safe.
                     try { form.SaveTeamVersions(); }

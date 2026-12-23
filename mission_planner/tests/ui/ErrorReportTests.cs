@@ -1016,7 +1016,7 @@ internal static partial class PluginUiTests
                 "A selection that was not saved gave no cause, or gave a path.");
             var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
                 (Action<VideoInputProfile>)(input => input.CameraDelayEstimateMs = 50));
-            Pump(() => change.IsCompleted);
+            Check(profiles.Files.Wait(10000), "The delay still waits for its file.");
             Check(change.IsCompleted && change.Result && config.SelectedVideoInput.CameraDelayEstimateMs == 50 &&
                 Shows(service, "Camera settings changed. Not saved", "Configuration was not saved. "),
                 "A measured delay did not work without the file, or gave no cause.");
@@ -1119,7 +1119,7 @@ internal static partial class PluginUiTests
             SetHidden(plugin, "_videoShutdown", session); SetHidden(plugin, "_profiles", profiles); SetHidden(plugin, "_config", config);
             var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
                 (Action<VideoInputProfile>)(input => input.DetectorModelProfilePath = Path.Combine(folder, model)));
-            Pump(() => change.IsCompleted);
+            Check(profiles.Files.Wait(10000), "The model still waits for its file.");
             Check(change.IsCompleted && change.Result && config.SelectedVideoInput.DetectorModelProfilePath.EndsWith(model),
                 "The model did not change: " + model);
             return config;

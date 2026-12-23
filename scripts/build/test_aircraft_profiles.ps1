@@ -733,9 +733,10 @@ function Test-LoadDuringSave {
 # What Settings shows. "Notice" is the warning at its top.
 function Get-Draft($Profiles, [bool]$Connected = $false) {
     $hidden = [Reflection.BindingFlags]'Instance,NonPublic'
-    $draft = $profilesType.GetMethod('Draft', $hidden).Invoke($Profiles, [object[]]@($Connected))
+    $draft = $profilesType.GetMethod('Draft', $hidden).Invoke($Profiles, @())
     $values = @{}
     foreach ($field in $draft.GetType().GetFields($hidden)) { $values[$field.Name] = $field.GetValue($draft) }
+    if ($Connected) { $values.Notice = $values.Connected + $values.Notice }
     return [pscustomobject]$values
 }
 

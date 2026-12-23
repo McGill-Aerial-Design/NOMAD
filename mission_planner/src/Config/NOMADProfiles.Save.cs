@@ -29,7 +29,8 @@ namespace NOMAD.MissionPlanner
         private sealed class Stored
         {
             internal readonly FileQueue Files = new FileQueue();
-            // The plugin stopped. A save that still runs must not show a notification in the next start.
+            // The plugin stopped. The next start reads the file, so a save that still waits must not write it or show a
+            // notification.
             internal volatile bool Ended;
             // What this window read from the file or wrote to it last. Null until then.
             internal NOMADProfiles Content;
@@ -57,7 +58,7 @@ namespace NOMAD.MissionPlanner
                     "It is used now, but not saved: " + error.GetBaseException().Message)));
         }
 
-        // For the plugin stop. A save that needs more time goes on, and only the log gets its result.
+        // For the plugin stop. A save that did not start to write by then is lost, and the log says so.
         internal void EndSaves()
         {
             if (!Files.Wait(3000)) { Log.Warn("NOMAD stopped before the disk had the aircraft profiles."); }
@@ -139,6 +140,7 @@ namespace NOMAD.MissionPlanner
         // Returns what the file has now.
         private NOMADProfiles Write(bool settings)
         {
+            if (_stored.Ended) { throw new IOException("NOMAD stopped before the disk could take the change."); }
             NOMADProfiles before = _stored.Content, file = ReadUnlocked(_path);
             Exception Refused(string cause) => new IOException(!settings ? "On the ground, open Settings and click Save. " + cause :
                 cause + " Nothing was saved. Close Settings, open it again and make your entries again.");
@@ -210,14 +212,14 @@ namespace NOMAD.MissionPlanner
 
         // For Settings: the present file, with the camera and the arrow keys of this window. The other changes in flight stay
         // when no other window changed the aircraft. The aircraft gets nothing before Save.
-        internal async Task<SettingsDraft> Draft(bool connected)
+        internal async Task<SettingsDraft> Draft()
         {
             SettingsDraft draft = null;
-            await Files.Run(() => draft = ReadDraft(connected)).ConfigureAwait(false);
+            await Files.Run(() => draft = ReadDraft()).ConfigureAwait(false);
             return draft;
         }
 
-        private SettingsDraft ReadDraft(bool connected)
+        private SettingsDraft ReadDraft()
         {
             NOMADProfiles file;
             try { file = ReadPresent(_path); }
@@ -237,13 +239,13 @@ namespace NOMAD.MissionPlanner
             bool same = Settings(_stored.Content?.Find(SelectedId)?.Config) == Settings(other.Config);
             other.Config = Merged(other.Config, Selected.Config, other.Config, same);
             string notice = Compare(file);
-            if (notice != "") { notice += " Save takes the values of the file." + Keep; }
-            if (notice != "" && connected)
+            if (notice == "") { return new SettingsDraft { Profiles = file }; }
+            return new SettingsDraft
             {
-                notice = "Save changes the outputs of the connected aircraft \"" + Selected.Name +
-                    "\" at once. Check its PWM limits and Safe positions first. " + notice;
-            }
-            return new SettingsDraft { Profiles = file, Notice = notice };
+                Profiles = file, Notice = notice + " Save takes the values of the file." + Keep,
+                Connected = "Save changes the outputs of the connected aircraft \"" + Selected.Name +
+                    "\" at once. Check its PWM limits and Safe positions first. ",
+            };
         }
 
         // Each warning comes from this one comparison: what this window uses now for its aircraft, and what "file" has.
@@ -277,14 +279,16 @@ namespace NOMAD.MissionPlanner
         }
 
         // At the start, at a connect and after Cancel in Settings. False when NOMAD could not read the file. "current" says that
-        // the plugin uses these profiles also after the read.
+        // the plugin uses these profiles also after the read. The text is from this moment: the file does not have a later
+        // change yet, and that is no difference.
         internal async Task<bool> CheckFile(Func<bool> current)
         {
             bool read = false;
+            string text = Text(this);
             await Files.Run(() => read = Guard.Try(ProfileFile, () =>
             {
                 var file = ReadPresent(_path);
-                if (current()) { Tell(file, true); }
+                if (current()) { Copy(text).Tell(file, true); }
             }, (work, error) =>
             { if (current()) { Show("Aircraft settings not checked", error.GetBaseException().Message, false); } })).ConfigureAwait(false);
             return read;
@@ -307,11 +311,11 @@ namespace NOMAD.MissionPlanner
         }
     }
 
-    // What Settings shows. Notice: the warning at its top.
+    // What Settings shows. Notice: the warning at its top. Connected: comes before it when the aircraft is connected.
     internal sealed class SettingsDraft
     {
         internal NOMADProfiles Profiles;
-        internal string Notice = "";
+        internal string Notice = "", Connected = "";
         internal bool CanSave = true, HasAircraft = true;
     }
 }

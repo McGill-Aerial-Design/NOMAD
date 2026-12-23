@@ -168,12 +168,13 @@ namespace NOMAD.MissionPlanner
         }
 
         // Changes the active camera (model choice, measured delay, airframe mask), then tries to save it. True when it changed.
-        private async Task<bool> UpdateActiveVideoInput(NOMADConfig config, string inputName,
+        private Task<bool> UpdateActiveVideoInput(NOMADConfig config, string inputName,
             Action<VideoInputProfile> change)
         {
             var input = config?.SelectedVideoInput;
             if (!IsActiveSession(_videoShutdown) || _savingSettings || !ReferenceEquals(config, _config) ||
-                input == null || !string.Equals(input.Name, inputName, StringComparison.OrdinalIgnoreCase)) { return false; }
+                input == null || !string.Equals(input.Name, inputName, StringComparison.OrdinalIgnoreCase))
+            { return Task.FromResult(false); }
             NOMADProfiles snapshot = null;
             if (!Guard.Try("Video input change", () =>
             {
@@ -181,11 +182,9 @@ namespace NOMAD.MissionPlanner
                 change(snapshot.Selected.Config.SelectedVideoInput);
                 snapshot.Selected.Config.SelectedVideoInput.Validate();
                 change(input);
-            }, Guard.NotifyClick)) { return false; }
-            _savingSettings = true;
-            await snapshot.SaveChoice("Camera settings changed.");
-            _savingSettings = false;
-            return true;
+            }, Guard.NotifyClick)) { return Task.FromResult(false); }
+            snapshot.SaveChoice("Camera settings changed.");
+            return Task.FromResult(true);
         }
 
         private static string BuildHudVideoPipeline(VideoInputProfile input)

@@ -687,6 +687,14 @@ internal static partial class VideoLifetimeTests
                 ExportInUse("with other values in the file");
                 service.RemoveFailure("Aircraft profiles");  // Only Cancel can give the next notice.
                 string shown = "";
+                // The aircraft connects after the click, while Settings waits for the file.
+                MissionPlanner.MainV2.comPort = port;
+                _ = start.Files.Run(() =>
+                {
+                    SpinWait.SpinUntil(() => GetField<bool>(flight.Plugin, "_savingSettings"), 10000);
+                    Thread.Sleep(200);
+                    MissionPlanner.MainV2.comPort = flight.Peer.Connection;
+                });
                 Check(OpenSettings(flight, form =>
                 {
                     shown = Warning(form);
@@ -774,6 +782,7 @@ internal static partial class VideoLifetimeTests
         {
             var profiles = GetField<NOMADProfiles>(flight.Plugin, "_profiles");
             string path = GetField<string>(profiles, "_path");
+            var port = MissionPlanner.MainV2.comPort;
             var config = profiles.Selected.Config;
             config.VideoInputs = TwoInputs().VideoInputs; config.SelectedVideoInputName = "Synthetic";
             profiles.Save();
@@ -791,7 +800,28 @@ internal static partial class VideoLifetimeTests
                     GimbalArrowKeyFilter.SetEnabled(true);
                     Check(GimbalArrowKeyFilter.Enabled && config.GimbalArrowKeysEnabled, "The arrow keys wait for the disk");
                 }
+                var painted = new AirframeMask(); painted.Paint(0, 0, true, 0);
+                string mask = painted.Encode(), model = path + ".model.json";
+                foreach (var change in new Action<VideoInputProfile>[] { input => input.DetectorModelProfilePath = model,
+                    input => input.CameraDelayEstimateMs = 95, input => input.AirframeMask = mask })
+                {
+                    var used = (Task<bool>)typeof(NOMADPlugin).GetMethod("UpdateActiveVideoInput", Private).Invoke(flight.Plugin,
+                        new object[] { config, "Alternate", change });
+                    Check(used.IsCompleted && used.Result, "The model, the delay or the mask waits for the disk");
+                }
+                Check(config.SelectedVideoInput.CameraDelayEstimateMs == 95 && config.SelectedVideoInput.AirframeMask == mask &&
+                    config.SelectedVideoInput.DetectorModelProfilePath == model, "The camera does not use its new model, delay and mask");
+                // A connect checks the file, and Loop also records the flight.
+                MissionPlanner.MainV2.comPort = flight.Peer.Connection;
+                var loop = Stopwatch.StartNew();
+                flight.Plugin.Loop(); flight.Plugin.Loop();
+                Check(loop.ElapsedMilliseconds < 2000 && !GetField<Task<bool>>(flight.Plugin, "_fileCheck").IsCompleted,
+                    "Loop waited for the disk: " + loop.ElapsedMilliseconds + " ms");
                 config.SelectedVideoInput.LatencyMs = 150; // Only the memory has it: no save has this value.
+                using var keys = new GimbalArrowKeyFilter(profiles);
+                SetField(flight.Plugin, "_gimbalArrowKeyFilter", keys);
+                void InputsWork(string when) => Check(ReferenceEquals(GetField<GimbalArrowKeyFilter>(flight.Plugin,
+                    "_gimbalArrowKeyFilter"), keys) && !GetField<bool>(keys, "_disposed"), "NOMAD paused the inputs " + when);
 
                 // The view says why it refuses a camera while Settings waits.
                 using (var view = new VideoInputPlayer(config, true, CancellationToken.None, () => new FakeVideoPipeline(),
@@ -811,13 +841,28 @@ internal static partial class VideoLifetimeTests
                     Check(refused?.Contains("wait for the save to end") == true && config.SelectedVideoInputName == "Alternate",
                         "The view does not say why the camera did not change: " + refused);
                 }
+                InputsWork("for a Settings that did not open");
                 Check(Told("Settings did not open") == 1 && service.Notifications.Count == 1,
                     "Settings gave " + Told("Settings did not open") + " notices for a disk that does not answer");
-                disk.Set(); WaitForSaves(flight);
+                // A flight command starts while Settings waits for its file.
+                using (var begin = new System.Windows.Forms.Timer { Interval = 200 })
+                {
+                    begin.Tick += (sender, args) => { begin.Stop(); flight.Fly(false); disk.Set(); };
+                    begin.Start();
+                    Check(OpenSettings(flight, form => form.DialogResult = DialogResult.Cancel) == 0 && flight.Active,
+                        "Settings opened during " + flight.Name + ": " + flight.Status);
+                    InputsWork("during " + flight.Name);
+                }
+                flight.Stop(); flight.ReadAll();
+                WaitForSaves(flight);
+                Check(Told("Check the aircraft settings") == 0, "The connect tells a change that waited for its save");
                 var file = NOMADProfiles.LoadFromPaths(path, path + ".bak").Selected.Config;
-                Check(file.SelectedVideoInputName == "Alternate" && file.GimbalArrowKeysEnabled && file.SelectedVideoInput.LatencyMs != 150,
+                Check(file.SelectedVideoInputName == "Alternate" && file.GimbalArrowKeysEnabled && file.SelectedVideoInput.LatencyMs != 150 &&
+                    file.SelectedVideoInput.CameraDelayEstimateMs == 95 && file.SelectedVideoInput.AirframeMask == mask &&
+                    file.SelectedVideoInput.DetectorModelProfilePath == model,
                     "The file does not have the last choices: " + file.SelectedVideoInputName + ", " + file.GimbalArrowKeysEnabled);
                 Check(OpenSettings(flight, form => form.DialogResult = DialogResult.Cancel) == 1, "Settings does not open after the save");
+                Check(Told("Settings did not open") == 0, "The notice stays after Settings opened");
                 WaitForSaves(flight);
 
                 // A different window has the lock of the file.
@@ -842,19 +887,52 @@ internal static partial class VideoLifetimeTests
                     finally { release.Set(); Wait(window, "the other window"); }
                 }
 
-                // NOMAD stops with a save that cannot succeed, and starts again.
+                SaveDuringANotice(profiles, path);
+
+                // NOMAD stops with a save that waits, and starts again. The next start read the file already.
+                Check(SelectCamera(flight, "Synthetic"), "The camera did not change");
+                WaitForSaves(flight); Check(InFile() == "Synthetic", "The file does not have the last camera");
                 disk.Reset(); _ = profiles.Files.Run(disk.Wait);
-                System.IO.File.WriteAllText(path, "{");
                 Check(SelectCamera(flight, "Alternate"), "The camera did not change before the stop");
                 var clock = Stopwatch.StartNew();
-                profiles.EndSaves();
+                flight.ExitPlugin();
                 Check(clock.ElapsedMilliseconds >= 2900, "The stop waited only " + clock.ElapsedMilliseconds + " ms for the file");
                 NotificationService.Shared = next;
                 disk.Set(); WaitForSaves(flight);
-                Check(next.Notifications.Count == 0, "A save of the stopped plugin gave a notification in the next start");
+                Check(InFile() == "Synthetic" && next.Notifications.Count == 0,
+                    "A save of the stopped plugin changed the file, or gave a notification in the next start");
             }
-            finally { disk.Set(); NotificationService.Shared = previous; }
+            finally { disk.Set(); NotificationService.Shared = previous; MissionPlanner.MainV2.comPort = port; }
         }
+    }
+
+    // Save in Settings stops the UI thread until the saves before it end. One of them fails and shows a notification there.
+    private static void SaveDuringANotice(NOMADProfiles profiles, string path)
+    {
+        string good = System.IO.File.ReadAllText(path), refused = null;
+        int toasts = 0;
+        var ui = new Thread(() =>
+        {
+            using (var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-2000, -2000) })
+            {
+                owner.Show();
+                NotificationToast.Attach(NotificationService.Shared, owner);
+                _ = profiles.Files.Run(() => Thread.Sleep(500));
+                profiles.SaveChoice("Test change.");
+                try { profiles.Save(); }
+                catch (System.IO.IOException error) { refused = error.Message; }
+                Application.DoEvents();
+                toasts = Application.OpenForms.Cast<Form>().Count(form => form.GetType().Name == "ToastForm");
+                NotificationToast.Detach();
+            }
+        }) { IsBackground = true };
+        ui.SetApartmentState(ApartmentState.STA);
+        System.IO.File.WriteAllText(path, "{");
+        ui.Start();
+        Check(ui.Join(15000), "Save in Settings waits for a notification that waits for Save");
+        System.IO.File.WriteAllText(path, good);
+        NotificationService.Shared.ClearAll();
+        Check(refused != null && toasts > 0, "The save gave no error, or no notification: " + refused + ", " + toasts);
     }
 
     private static void CommandEndsAtAircraftChange() => ForBoth(flight =>

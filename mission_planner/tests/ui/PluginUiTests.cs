@@ -993,7 +993,8 @@ internal static partial class PluginUiTests
                 "\"behavior\":\"RelayToggle\",\"channel\":0,\"safe_pwm\":1000}]");
         }
         other.Save();
-        var draft = window.Draft(true).Result;
+        var draft = window.Draft().Result;
+        draft.Notice = draft.Connected + draft.Notice; // As for a connected aircraft: the longest warning.
         using (var settings = new NOMADSettingsForm(draft, window.Selected.Config))
         {
             Capture(settings, directory, "settings-warning.png", new Size(1180, 760));
@@ -1013,7 +1014,7 @@ internal static partial class PluginUiTests
         }
         // The file cannot be read: only an export is possible, also after a different selection.
         File.WriteAllText(path, "{");
-        using (var settings = new NOMADSettingsForm(window.Draft(false).Result, window.Selected.Config))
+        using (var settings = new NOMADSettingsForm(window.Draft().Result, window.Selected.Config))
         {
             object Part(string name) => typeof(NOMADSettingsForm).GetField(name, Hidden).GetValue(settings);
             ((System.Windows.Controls.ComboBox)Part("_cmbAircraft")).SelectedIndex = 1;
