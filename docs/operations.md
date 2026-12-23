@@ -461,6 +461,14 @@ notification for each held stick.
   has not sent it. The angles show a dash, because NOMAD does not know them.
 - While an angle shows a dash, NOMAD refuses each movement and **Start tracking**. Click **Center** or **Look Down**
   first. **Look Down** sends 0° for a roll or yaw that is not known.
+- For an autopilot mount, the video page reads the attitude report of the mount. If the mount stands still for 0.5 s and is
+  more than 5° from the last command, NOMAD uses the reported pitch and yaw as its angles. The window then shows **Gimbal
+  angles from the report of the mount**. This occurs at the earliest 1 s after a command. Thus you do not need **Center**
+  after a connection, and a movement starts from the angle that the pilot set with the transmitter.
+  - While the mount moves more than 5° from the last command, **Start tracking** is refused.
+  - More than 80° up or down, NOMAD does not use the reported yaw.
+  - For a servo mount (`MNT1_TYPE` 1), the report is the demand of the autopilot, not a measured angle.
+  - Without video, or without a report, NOMAD keeps the last command. A NOMAD servo gimbal has no report.
 - A click or movement during a gimbal command waits for the end of that command. Only the newest one waits.
 - A movement does not replace a click that has not ended. The pad and the stick also do not replace an arrow key. They
   move the gimbal again after the click or key.

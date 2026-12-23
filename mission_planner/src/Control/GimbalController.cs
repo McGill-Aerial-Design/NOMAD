@@ -57,6 +57,7 @@ namespace NOMAD.MissionPlanner
                 return new Written(_preset, sent.Mode.HasValue ? sent : _mode, all || sent.Pitch.HasValue ? sent : _pitch,
                     all || sent.Roll.HasValue ? sent : _roll, all || sent.Yaw.HasValue ? sent : _yaw);
             }
+            internal bool Has(GimbalDispatch sent) => sent != null && (_pitch == sent || _yaw == sent);
             // Takes back a refused command, but not an axis that a different command wrote after it.
             internal Written Without(GimbalDispatch sent, Written before) => new Written(_preset,
                 _mode == sent ? before._mode : _mode, _pitch == sent ? before._pitch : _pitch,
@@ -111,9 +112,37 @@ namespace NOMAD.MissionPlanner
                 pitch = _written.Pitch; roll = _written.Roll; yaw = _written.Yaw;
                 bool input = _waiting != null || (_running != null && !_running.Automatic);
                 refusal = input ? "Wait for the end of the gimbal command, then try again." :
-                    float.IsNaN(pitch + roll + yaw) ? UnknownAngle : null;
+                    float.IsNaN(pitch + roll + yaw) ? UnknownAngle :
+                    Ticks() < _awayUntil ? "The gimbal is not at its last command. Try again when it does not move." : null;
                 return refusal == null;
             }
+        }
+        // More than the error of a mount that holds its command. A smaller limit would let that error change the command.
+        internal const float AwayDegrees = 5;
+        // The last change of the written angles, and the end of the time in which a report shows the mount away from them.
+        private static long _changed, _awayUntil;
+        private static GimbalDispatch _report;
+        internal static bool FromReport { get { lock (StateGate) { return _written.Has(_report); } } }
+        // A fresh attitude report of an autopilot mount, in the frames of DO_MOUNT_CONTROL. It did not change since the given
+        // time, or this time is null. The RC transmitter, a mission or a different station can move the mount, so a mount
+        // that stands away from the last command gives the angles for the next movement. Without a yaw (straight down), only
+        // the pitch counts. A known roll stays: a mount without a roll axis reports the roll of the aircraft.
+        internal static void Observe(long binding, long? since, float pitch, float? yaw)
+        {
+            lock (StateGate)
+            {
+                if (binding != _bindingRevision || _running != null || _waiting != null ||
+                    _written.Mode != MountMode.MavlinkTargeting) { return; }
+                bool near = Math.Abs(_written.Pitch - pitch) <= AwayDegrees &&
+                    (yaw == null || Math.Abs(GeoMath.Wrap(_written.Yaw - yaw.Value)) <= AwayDegrees);
+                // On a slow link, the mount and its report follow a command late.
+                if (near || since == null || since < _changed + Stopwatch.Frequency)
+                { _awayUntil = near ? 0 : Ticks() + Stopwatch.Frequency / 2; return; }
+                _awayUntil = 0;
+                _report = new GimbalDispatch(null, pitch, float.IsNaN(_written.Roll) ? 0 : _written.Roll, yaw ?? double.NaN);
+                _written = _written.With(_report);
+            }
+            RaiseTargetChanged();
         }
         private static bool LiveInput(Request request) => request != null && !request.Automatic &&
             request.Revision == _modeRevision;
@@ -242,7 +271,7 @@ namespace NOMAD.MissionPlanner
                 Interlocked.Increment(ref _takenRevision);
                 Interlocked.Exchange(ref _lastSubmittedPose, null);
                 Interlocked.Increment(ref _modeRevision);
-                _written = _start;
+                _written = _start; _changed = Ticks(); _awayUntil = 0;
                 retired = _waiting; _waiting = null;
                 SetInputStatus("Idle");
             }
@@ -709,7 +738,7 @@ namespace NOMAD.MissionPlanner
                     before = before ?? _written;
                     var changed = next(_written);
                     modeChanged = changed.Mode != _written.Mode;
-                    _written = changed;
+                    _written = changed; _changed = Ticks(); _awayUntil = 0;
                 }
                 if (modeChanged) { RaiseModeChanged(); }
             }

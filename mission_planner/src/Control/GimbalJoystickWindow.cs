@@ -363,7 +363,8 @@ namespace NOMAD.MissionPlanner
         private static string Readout(string axis, float angle) =>
             float.IsNaN(angle) ? axis + ": —" : $"{axis}: {angle,+6:0.0}°";
         private string TargetCaption() =>
-            float.IsNaN(_targetPitch + _targetRoll + _targetYaw) ? GimbalController.UnknownAngle : "Gimbal target, not measured:";
+            float.IsNaN(_targetPitch + _targetRoll + _targetYaw) ? GimbalController.UnknownAngle :
+            GimbalController.FromReport ? "Gimbal angles from the report of the mount:" : "Gimbal target, not measured:";
 
         private static string ModeLabel(MountMode mode)
         {

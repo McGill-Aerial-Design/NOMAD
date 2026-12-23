@@ -349,10 +349,42 @@ namespace NOMAD.MissionPlanner
                     long reached = servo ? _reportedDemand.Step(ticks, pitch, roll, yaw, _profile) : ticks;
                     Add(_poses, new PoseSample(ticks, reached, pitch, roll, yaw, earth && !servo, source, servo));
                     _lastPose = packet;
+                    ObserveMount();
                 }
                 return;
             }
             _poses.Clear(); _lastPose = null;
+        }
+
+        // Gives the newest mount report to the gimbal controls, with the time since which it stands still.
+        private void ObserveMount()
+        {
+            long binding = GimbalController.BindingRevision;
+            if (!_target.IsCurrent || !TryCommandAngles(_poses[_poses.Count - 1], out double pitch, out double yaw)) { return; }
+            // Straight down or up, a small movement gives a large change of the yaw.
+            bool vertical = Math.Abs(pitch) > 80;
+            long newest = _poses[_poses.Count - 1].Ticks, since = newest;
+            for (int index = _poses.Count - 2; index >= 0 && Seconds(newest - since) < SteadySeconds; index--)
+            {
+                if (Seconds(since - _poses[index].Ticks) > SteadySeconds ||
+                    !TryCommandAngles(_poses[index], out double before, out double yawBefore) ||
+                    Math.Abs(before - pitch) > SteadyDegrees ||
+                    (!vertical && Math.Abs(GeoMath.Wrap(yawBefore - yaw)) > SteadyDegrees)) { break; }
+                since = _poses[index].Ticks;
+            }
+            GimbalController.Observe(binding, Seconds(newest - since) < SteadySeconds ? (long?)null : since, (float)pitch,
+                vertical ? (float?)null : (float)yaw);
+        }
+        private const double SteadySeconds = .5, SteadyDegrees = 1;
+
+        // The frames of DO_MOUNT_CONTROL: the pitch is to the horizon, the yaw is to the nose of the aircraft.
+        private bool TryCommandAngles(PoseSample pose, out double pitch, out double yaw)
+        {
+            pitch = yaw = 0;
+            if (!TryHeading(pose.Ticks, out double aircraft) ||
+                !TryCameraAngles(pose.Ticks, pose, aircraft, out pitch, out _, out double heading)) { return false; }
+            yaw = GeoMath.Wrap(heading - aircraft);
+            return true;
         }
 
         private byte PrimaryMount()

@@ -383,6 +383,34 @@ internal static partial class VideoLifetimeTests
         internal double CaptureMilliseconds;
     }
 
+    // The heading of the aircraft is 0, so the yaw to its nose is the reported yaw.
+    private static void MountReportGivesTheGimbalAngles()
+    {
+        using (var peer = new TrackingPeer())
+        using (var history = new VideoMotionHistory(peer.Config))
+        {
+            peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 6,
+                MAVLink.MAV_PARAM_TYPE.INT8, null);
+            GimbalController.ApplyProfile(peer.Config);
+            void Reports(int milliseconds, Func<double, double> pitch)
+            {
+                var clock = Stopwatch.StartNew();
+                while (clock.ElapsedMilliseconds < milliseconds)
+                {
+                    peer.Attitude(0); peer.MotionMount(1, pitchDegrees: pitch(clock.Elapsed.TotalSeconds)); peer.Receive(30);
+                    history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
+                }
+            }
+            Reports(2000, seconds => -10 - 10 * seconds);
+            Check(float.IsNaN(GimbalController.TargetPitchDeg), "A mount that moves gave the gimbal pitch " +
+                GimbalController.TargetPitchDeg);
+            Reports(2000, seconds => -45);
+            Check(Math.Abs(GimbalController.TargetPitchDeg + 45) < .1 && Math.Abs(GimbalController.TargetYawDeg - 30) < .1,
+                "The report of a mount that stands still did not give the gimbal angles: " + GimbalController.TargetPitchDeg +
+                " / " + GimbalController.TargetYawDeg);
+        }
+    }
+
     private static void NativeMotionReferences()
     {
         using (var peer = new TrackingPeer())
