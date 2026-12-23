@@ -223,6 +223,8 @@ A new worker has 10 s to answer for the first time. After that, it has 2 s for e
 The worker starts with the priority of Mission Planner. With a lower one it cannot start when other programs fill the CPU.
 After its first answer it has a lower priority, because the aircraft link goes before the video.
 A stop during the start ends the start at once.
+The load of a tracker also runs both trackers on drawings, so that the first tracking call reads no code from the disk. If a
+tracker does not verify its drawing, it still loads, and `media-worker.log` has one line.
 When a worker stops, `nomad.log` names the limit or the exit code, and the last operation of each resource.
 The worker exits when the Mission Planner process ends, not when Mission Planner stops answering.
 Windows can suspend Mission Planner for seconds while it writes a crash report. The video gate suspends

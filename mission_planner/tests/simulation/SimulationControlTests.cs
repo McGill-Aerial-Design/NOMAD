@@ -133,6 +133,11 @@ internal static class SimulationControlTests
 
     private static async Task QueryEncoding()
     {
+        // A program that the query started keeps the output open for 8 s. The query must end.
+        var clock = Stopwatch.StartNew();
+        await Reject<TimeoutException>(() => SimulationSession.WslQueryAsync("/c start /b ping -n 9 127.0.0.1", "cmd.exe"),
+            "A query with an open output gave no error").ConfigureAwait(false);
+        Check(clock.ElapsedMilliseconds < 6000, "A query waited " + clock.ElapsedMilliseconds + " ms for its open output");
         var read = typeof(SimulationSession).GetMethod("ReadQueryAsync", BindingFlags.Static | BindingFlags.NonPublic);
         foreach (var encoding in new[] { Encoding.UTF8, Encoding.Unicode })
         using (var input = new MemoryStream(encoding.GetBytes("WSL test: café 日本語\r\n")))
@@ -197,19 +202,34 @@ internal static class SimulationControlTests
     private static void PageErrors(string directory)
     {
         var failures = new List<string>();
-        void Case(string name, string settings, Action<NOMADSimulationView, System.Windows.Controls.TextBlock> test, bool held = false)
+        void Case(string name, string settings, Action<NOMADSimulationView, System.Windows.Controls.TextBlock> test, bool held = false,
+            SimulationSession session = null)
         {
             File.WriteAllText(SimulationPreferences.StoragePath, settings);
             try
             {
                 using (held ? new FileStream(SimulationPreferences.StoragePath, FileMode.Open, FileAccess.Read, FileShare.None) : null)
-                using (var view = new NOMADSimulationView(null, CancellationToken.None, detectOnOpen: false))
-                { test(view, Hidden<System.Windows.Controls.TextBlock>(view, "_status")); }
+                using (var view = new NOMADSimulationView(session, CancellationToken.None, detectOnOpen: false))
+                {
+                    var status = Hidden<System.Windows.Controls.TextBlock>(view, "_status");
+                    view.CreateControl();
+                    Check(status.Text == "Reading the saved settings…" && Hidden<System.Windows.Controls.TextBox>(view, "_tools").Text == "" &&
+                        !Hidden<System.Windows.Controls.Button>(view, "_start").IsEnabled,
+                        "The page read its files on the UI thread, or can start before it has them: " + status.Text);
+                    Pump(() => Hidden<string>(view, "_wait") == null, "The page did not read its settings");
+                    test(view, status);
+                }
             }
             catch (Exception error) { failures.Add(name + ": " + error.Message); }
         }
+        void Pump(Func<bool> done, string message)
+        {
+            var clock = Stopwatch.StartNew();
+            while (!done() && clock.ElapsedMilliseconds < 10000) { Application.DoEvents(); Thread.Sleep(5); }
+            Check(done(), message);
+        }
         void Shows(System.Windows.Controls.TextBlock status, string text) =>
-            Check(status.Text.Contains(text), "The page does not show \"" + text + "\": " + status.Text);
+            Pump(() => status.Text.Contains(text), "The page does not show \"" + text + "\" but: " + status.Text);
         const string unread = "The saved simulation settings cannot be read";
         var options = Options(directory); string good = Newtonsoft.Json.JsonConvert.SerializeObject(options);
         Case("saved values", good, (view, status) =>
@@ -229,6 +249,21 @@ internal static class SimulationControlTests
         options.ScenarioPath = bad;
         Case("damaged scenario", Newtonsoft.Json.JsonConvert.SerializeObject(options), (view, status) =>
             Shows(status, "Scenario bad scenario.json cannot be used"));
+        options.ScenarioPath = Path.Combine(directory, "moved scenario.json");
+        Case("missing scenario", Newtonsoft.Json.JsonConvert.SerializeObject(options), (view, status) =>
+            Shows(status, "The scenario moved scenario.json is not there"));
+        // The start and the stop after it fail. The operator must know that a simulator can still run.
+        using (var session = new SimulationSession(new NativeStub { CloseFault = new IOException("The link stays open") },
+            (a, b, c) => throw new IOException("No launch in this test")))
+        {
+            Case("failed cleanup", good, (view, status) =>
+            {
+                Hidden<System.Windows.Controls.Button>(view, "_start").RaiseEvent(
+                    new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Shows(status, "No launch in this test");
+                Shows(status, "Cleanup failed — The link stays open");
+            }, session: session);
+        }
         Case("wrong folder", good, (view, status) =>
         {
             var tools = Hidden<System.Windows.Controls.TextBox>(view, "_tools");
@@ -237,6 +272,71 @@ internal static class SimulationControlTests
             { RoutedEvent = System.Windows.Input.Keyboard.LostKeyboardFocusEvent });
             Shows(status, "The scenario folder cannot be used");
         });
+        Case("failed read", good, (view, status) =>
+        {
+            var read = typeof(NOMADSimulationView).GetMethod("Read", BindingFlags.Instance | BindingFlags.NonPublic);
+            string shown = null;
+            read.Invoke(view, new object[] { "Reading…", (Action)(() => throw new IOException("The disk is gone")), (Action<string>)(cause => shown = cause) });
+            Check(!Hidden<System.Windows.Controls.TextBox>(view, "_tools").IsEnabled, "The page is not off during a read");
+            Pump(() => Hidden<string>(view, "_wait") == null, "A failed read leaves the page off");
+            Check(shown?.Contains("The disk is gone") == true && Hidden<System.Windows.Controls.TextBox>(view, "_tools").IsEnabled,
+                "A failed read gave no cause, or left the page off: " + shown);
+        });
+        // The operator types a new tools folder and then clicks Start: the scenario must be from the new folder.
+        string other = Path.Combine(directory, "other tools"); Directory.CreateDirectory(Path.Combine(other, "scenarios"));
+        File.WriteAllText(Path.Combine(other, "interactive.py"), "# owned test marker");
+        File.WriteAllText(Path.Combine(other, "scenarios", "new.json"),
+            "{\"schema\":1,\"name\":\"New folder\",\"backend\":\"sitl\",\"frame\":\"quad\",\"system_id\":201}");
+        string launched = null;
+        using (var session = new SimulationSession(new NativeStub(), (a, b, c) =>
+            { launched = a.ToolsDirectory + "|" + b.Name; throw new IOException("No launch in this test"); }))
+        {
+            Case("new tools folder", good, (view, status) =>
+            {
+                var start = Hidden<System.Windows.Controls.Button>(view, "_start");
+                var tools = Hidden<System.Windows.Controls.TextBox>(view, "_tools");
+                void LoseFocus() => tools.RaiseEvent(new System.Windows.Input.KeyboardFocusChangedEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, 0, tools, null)
+                { RoutedEvent = System.Windows.Input.Keyboard.LostKeyboardFocusEvent });
+                void Click() => start.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                LoseFocus();
+                Check(start.IsEnabled, "A focus change without a new folder turned Start off");
+                File.Delete(Options(directory).ScenarioPath); // The page keeps a selected scenario while its file exists.
+                tools.Text = other; LoseFocus();
+                Check(!start.IsEnabled && status.Text.StartsWith("Reading the scenarios…"), "Start is possible with the old scenarios: " + status.Text);
+                Pump(() => start.IsEnabled, "The new scenarios did not come: " + status.Text);
+                Click(); Pump(() => launched != null && start.IsEnabled, "The new folder did not start: " + status.Text);
+                Check(launched == other + "|New folder", "The start used " + launched);
+                // A key can start it without a focus change.
+                launched = null; tools.Text = Path.Combine(directory, "no tools"); Click();
+                Pump(() => start.IsEnabled, "The missing folder left Start off");
+                Check(launched == null, "Start used the scenarios of the folder before: " + launched);
+                Check(status.Text.Contains("click Start again") && status.Text.Contains("has no folder \"scenarios\""),
+                    "A Start that only read the new folder gave no text: " + status.Text);
+            }, session: session);
+        }
+        options = Options(directory);
+        // Start saves the settings and checks the files. The UI thread does not wait for that.
+        int ui = Thread.CurrentThread.ManagedThreadId, launch = 0;
+        using (var session = new SimulationSession(new NativeStub(), (a, b, c) =>
+            { launch = Thread.CurrentThread.ManagedThreadId; throw new IOException("No launch in this test"); }))
+        {
+            Case("start", good, (view, status) =>
+            {
+                var start = Hidden<System.Windows.Controls.Button>(view, "_start");
+                void Click() => start.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                using (new FileStream(SimulationPreferences.StoragePath, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    Click();
+                    Check(!start.IsEnabled, "A second Start is possible during the save");
+                    Pump(() => start.IsEnabled, "Start stays off after a failed save: " + status.Text);
+                    Check(launch == 0 && status.Text.StartsWith("Configuration was not saved"), "A failed save gave no cause: " + status.Text);
+                }
+                Click();
+                Pump(() => start.IsEnabled, "Start stays off after a failed launch: " + status.Text);
+                Check(launch != 0 && launch != ui, "The UI thread started the simulation");
+                Check(status.Text.Contains("No launch in this test"), "A failed launch gave no cause: " + status.Text);
+            }, session: session);
+        }
         Case("timed out start", good, (view, status) =>
         {
             var scenario = SimulationScenario.Load(Options(directory).ScenarioPath);
@@ -255,6 +355,7 @@ internal static class SimulationControlTests
     {
         internal bool Connected, Foreign;
         internal int Opens, Closes;
+        internal Exception CloseFault;
         internal TaskCompletionSource<bool> Hold;
         internal Action Dispatched;
         public bool CanStart(out string reason) { reason = "foreign connection"; return !Foreign; }
@@ -268,7 +369,7 @@ internal static class SimulationControlTests
             Connected = true;
         }
         public void CloseTransport() { }
-        public void CloseOwned() { Connected = false; Closes++; }
+        public void CloseOwned() { Connected = false; Closes++; if (CloseFault != null) { throw CloseFault; } }
     }
 
     private static ProcessStartInfo Child(string mode, SimulationScenario scenario, string directory = null) => new ProcessStartInfo(_exe,

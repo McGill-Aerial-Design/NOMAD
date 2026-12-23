@@ -143,8 +143,8 @@ These calibrations support normal position servos: PWM selects an angle.
 Continuous-rotation servos need a neutral/speed calibration and are not supported
 by this position mapping. Servo tracking uses image-error PID feedback, a filtered
 derivative, limited acceleration and anti-windup to move the requested position.
-The servo's own controller still drives its motor. The camera delay estimate and
-receiver buffering reduce feedback gain for delayed imagery. Measure the camera delay
+The servo's own controller still drives its motor. A longer time from the command to the
+picture gives a lower feedback gain. The camera delay check measures this time. Do the check
 on the Video page; wrong delay or angle calibration can still cause poor tracking.
 The tracking rate setting limits requested angle change, not measured shaft speed.
 NOMAD also uses the tracking rate as the slowest speed of the gimbal. Set it at or below the real gimbal speed.
@@ -322,13 +322,51 @@ Fresh GPS/altitude, consistent HOME and a mount-target estimate reproject a veri
 point into a coarse search region. The amber diamond is a hint and never authorizes
 unseen-target steering. A contradictory unique visual match disables the prior.
 
-**Camera delay** is measured, not typed. Point the camera at a still scene and play live
-video. Click **Center** or **Look Down** in the gimbal window: the check starts from the angle that NOMAD sent last.
-Then choose **⋯ → Measure delay**. NOMAD tilts the gimbal 10° four times. Before each tilt, it waits until the
-picture is still for 3 s, so that the late picture of an earlier movement does not count. It times
-the first changed frame after each command, saves the median less receiver buffering
-(0-2000 ms) to this camera and restores the gimbal angle. Settings shows the saved
-value.
+**Camera delay** is measured, not typed. It is the receipt time of a picture less the receipt time of the
+telemetry of the same moment. NOMAD uses it to find the aircraft and gimbal pose of each picture. It is negative when
+the telemetry arrives after the picture. Then the gimbal pose of a picture is the last report.
+
+1. Point the camera at a still, bright scene with much detail.
+2. Click **Center** or **Look Down** in the gimbal window. The check starts from the angle that NOMAD sent last.
+3. Play live video and choose **⋯ → Measure delay**.
+4. Wait for 8 steps. To stop the check, choose **⋯ → Stop delay check**. The gimbal then goes back.
+
+Before each step, NOMAD waits until the picture is still for 3 s. Thus the late picture of an earlier movement does not
+count. In each step, the gimbal tilts 10°. NOMAD finds the time half way of the movement in the pictures and in the
+attitude reports of the gimbal. The difference is the camera delay. The time of the command and the start of the gimbal are not
+in it. NOMAD saves a value from -300 ms to 2000 ms in the camera profile. Settings shows the value.
+The status shows the new value and the value before it. If they are far apart, do the check again in another scene.
+
+The check gives a reason and saves no value in these cases:
+
+- The scene moves or has too little contrast. Choose a brighter scene with more detail.
+- The picture does not show clearly when the gimbal is half way. Choose a scene with more detail, or set a higher
+  gimbal speed for the check.
+- The autopilot sends no gimbal attitude report, or the reports are more than 150 ms apart.
+- The steps do not agree.
+
+In a simulation with 300 scenes for each link and gimbal speed, the largest error of a saved value was 27 ms on USB
+and LTE, and 56 ms on a serial telemetry link with 5% loss. No error was above 60 ms. This means fewer than about 1 of
+100 checks, not never. It is not confirmed with a real camera.
+
+A gimbal on NOMAD servo outputs does not report its angle. An autopilot mount of `MNT1_TYPE` 1 (servo), 2 (Solo),
+4 (SToRM32 with MAVLink), 7 (brushless PWM) or 13 (CADDX) reports its target, not its angle. NOMAD then uses
+the time when the aircraft received the command. Thus the time that the gimbal needs to move is in the value. In the
+simulation the value was up to 0.1 s too long for a fast gimbal and up to 0.2 s for a gimbal with 20°/s. The status,
+Settings and the preflight show "probably less". On a serial link with a very fast gimbal it was also up to 60 ms too
+short. NOMAD asks before it saves such a value:
+
+- **Yes** saves it. With a value that is too long, NOMAD puts targets, obstacles and marks at a wrong position. For 0.1 s
+  too long, the error is 1 m at 10 m/s, and 3° in a turn of 30°/s.
+- **No** keeps the saved value.
+
+**Measure again** when Settings or the preflight says so:
+
+- An older NOMAD version measured the value. NOMAD keeps it and does not correct it.
+- You changed the video source or the jitter buffer after the check.
+
+An older NOMAD version cannot read a profile with a new measurement. Before you go back to an older version, restore
+the copy of the profile file from before the update.
 
 The check does not start during a NOMAD flight command. It stops when one of these occurs:
 
@@ -627,7 +665,7 @@ relative to the aircraft, to a tilt between them.
 The mask uses the gimbal and aircraft pose at the capture time of the frame.
 Measure the camera delay before you fly with a mask (**More** → **Measure delay**).
 Without it, NOMAD uses the receipt time, and the mask moves before the image when the aircraft tilts.
-A servo mount reports its demand, not its angle. While the demand moves faster than **Tracking rate**, NOMAD has no
+A mount of type 1, 2, 4, 7 or 13 reports its target, not its angle. While the demand moves faster than **Tracking rate**, NOMAD has no
 gimbal pose: Depth makes no scan and is blind until the gimbal can be at the demand.
 
 In Gazebo, the aircraft body tilted 15° to 30° at 10°/s to 120°/s with a servo gimbal. The camera was level,
@@ -1044,6 +1082,9 @@ Then come warnings, marked ! (amber). A warning never blocks the start:
 
 - Obstacle avoidance: "During fly follow and fly to here, NOMAD's planner is the only obstacle avoidance.
   ArduPilot avoidance acts when NOMAD does not command." This warning is always there.
+- Camera delay, when it is not measured, or when you must measure it again. The button then shows "Check" and not
+  "Ready". A camera delay of 500 ms or more blocks the start, because fly follow and fly to here do not use pictures
+  that are older than 0.5 s. This age does not include the delay of the telemetry, which NOMAD does not measure.
 - `PRX1_TYPE` (2) and `AVOID_ENABLE` (bit 1, value 2), when not set: ArduPilot brakes for NOMAD's obstacle points
   when you fly manually only with these values.
 - Other proximity sensor, when a `PRX*_TYPE` is not 0 or 2: ArduPilot also brakes at its own margin during NOMAD
@@ -1314,7 +1355,7 @@ Start checks (the fly follow checks, with these changes):
 | Obstacle scan (fly to here) | A scan in the last 1 s. Fly where Depth sees the ground ahead. |
 | Aircraft link, vehicle, armed, flight mode | ArduCopter, armed, GUIDED. |
 | `GUID_TIMEOUT` | As for fly follow. |
-| Warnings | As for fly follow: the avoidance division, `PRX1_TYPE`, `AVOID_ENABLE` and another proximity sensor. |
+| Warnings | As for fly follow: the avoidance division, camera delay, `PRX1_TYPE`, `AVOID_ENABLE` and another proximity sensor. |
 | Goal | 2 m to 300 m from the aircraft, and not within 1 m of a mapped obstacle point. |
 
 Fly follow and fly to here do not run at the same time. NOMAD refuses the second command.

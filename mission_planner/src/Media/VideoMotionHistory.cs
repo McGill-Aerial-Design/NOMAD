@@ -23,6 +23,16 @@ namespace NOMAD.MissionPlanner
         }
     }
 
+    // The newest attitude report of an autopilot mount. Demand: some mounts report the angle that they were told, not
+    // the angle that they have.
+    internal sealed class GimbalReport
+    {
+        internal long Ticks { get; }
+        internal double Pitch { get; }
+        internal bool Demand { get; }
+        internal GimbalReport(long ticks, double pitch, bool demand) { Ticks = ticks; Pitch = pitch; Demand = demand; }
+    }
+
     internal sealed class VideoMotionSnapshot
     {
         // Same link and aircraft, and the frame received less than the given seconds ago.
@@ -43,14 +53,18 @@ namespace NOMAD.MissionPlanner
         internal GroundCameraEstimate Orientation { get; }
         // Aircraft position and heading at the frame time; null without HOME, position or ATTITUDE.
         internal AircraftFix Aircraft { get; }
+        // For the camera delay check; null without an autopilot mount or a report in the last 0.5 s.
+        internal GimbalReport Gimbal { get; }
         internal object Epoch { get; }
         internal bool IsCurrent => IsCurrentWithin(.5);
         // The pose stays that of the frame time; a depth frame applied late keeps it (see ApplyDepth).
         internal bool IsCurrentWithin(double seconds) => _isCurrent?.Invoke(seconds) == true;
         internal VideoMotionSnapshot(object epoch, VideoHeadingEstimate heading, Func<double, bool> isCurrent,
             GroundCameraEstimate camera = null, string cameraGap = null, BodyAttitude body = null,
-            GroundCameraEstimate orientation = null, AircraftFix aircraft = null, bool armed = false)
+            GroundCameraEstimate orientation = null, AircraftFix aircraft = null, bool armed = false,
+            GimbalReport gimbal = null)
         {
+            Gimbal = gimbal;
             Armed = armed;
             Epoch = epoch; Heading = heading; _isCurrent = isCurrent; Camera = camera; Aircraft = aircraft;
             CameraGap = cameraGap; Body = body; Orientation = orientation;
@@ -149,7 +163,13 @@ namespace NOMAD.MissionPlanner
                     Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) >= 0 &&
                     Seconds(Stopwatch.GetTimestamp() - frameReceivedTicks) < seconds, camera, gap,
                 Body(frameReceivedTicks, delayMilliseconds), Orientation(frameReceivedTicks, delayMilliseconds),
-                Aircraft(frameReceivedTicks, delayMilliseconds), _armed);
+                Aircraft(frameReceivedTicks, delayMilliseconds), _armed, NewestReport());
+        }
+
+        private GimbalReport NewestReport()
+        {
+            var pose = _poses.Count == 0 ? null : _poses[_poses.Count - 1];
+            return pose == null ? null : new GimbalReport(pose.Ticks, pose.Pitch, pose.Demand);
         }
 
         private AircraftFix Aircraft(long frameReceivedTicks, int delayMilliseconds)
@@ -317,6 +337,11 @@ namespace NOMAD.MissionPlanner
             _freshGround = MeasureGroundHeight(position, home.altitude / 1000.0, utc);
         }
 
+        // The mounts of ArduPilot that report their target angle, because their gimbal sends none: servo, Solo, SToRM32
+        // with MAVLink, brushless PWM and CADDX (get_attitude_quaternion of each AP_Mount backend).
+        internal static bool ReportsDemand(double mountType) =>
+            mountType == 1 || mountType == 2 || mountType == 4 || mountType == 7 || mountType == 13;
+
         // A gimbal on NOMAD servo outputs has no feedback: NOMAD's own command is its pose. An autopilot mount has only
         // its own attitude reports; NOMAD never uses its command for that, so a missing report refuses the pose.
         private void CapturePose(DateTime utc)
@@ -333,8 +358,9 @@ namespace NOMAD.MissionPlanner
                 var reported = packet.ToStructure<MAVLink.mavlink_gimbal_device_attitude_status_t>();
                 // ArduPilot servo mounts (MNT_TYPE 1) have no attitude feedback: they report the servo demand,
                 // which is relative to the body (AP_Mount_Servo::get_attitude_quaternion), in every mode.
-                bool servo = _mav.param.ContainsKey("MNT" + primary + "_TYPE") &&
-                    _mav.param["MNT" + primary + "_TYPE"].Value == 1;
+                string typeName = "MNT" + primary + "_TYPE";
+                double type = _mav.param.ContainsKey(typeName) ? _mav.param[typeName].Value : 0;
+                bool servo = type == 1, demand = ReportsDemand(type);
                 if (!TryReportedPose(reported, out double pitch, out double roll, out double yaw, out bool earth, servo))
                 { _poses.Clear(); _lastPose = null; _reportedDemand.Reset(); return; }
                 if (_lastPose != null && Rebooted(_lastPose
@@ -345,9 +371,9 @@ namespace NOMAD.MissionPlanner
                 if (!ReferenceEquals(_lastPose, packet))
                 {
                     long ticks = Ticks(packet, utc);
-                    // A servo report is the demand, not a measurement: it holds only once the gimbal can be there.
-                    long reached = servo ? _reportedDemand.Step(ticks, pitch, roll, yaw, _profile) : ticks;
-                    Add(_poses, new PoseSample(ticks, reached, pitch, roll, yaw, earth && !servo, source, servo));
+                    // A demand is not a measurement: it holds only once the gimbal can be there.
+                    long reached = demand ? _reportedDemand.Step(ticks, pitch, roll, yaw, _profile) : ticks;
+                    Add(_poses, new PoseSample(ticks, reached, pitch, roll, yaw, earth && !servo, source, servo, demand));
                     _lastPose = packet;
                     ObserveMount();
                 }
@@ -711,10 +737,13 @@ namespace NOMAD.MissionPlanner
             samples.Add(sample);
         }
 
+        // A negative delay asks for a time after the picture: heading and position are then predicted within the limit
+        // of Bracket, and the gimbal pose is the newest report.
         private bool QueryTicks(long received, int delayMilliseconds, out long ticks)
         {
             ticks = received - (long)(delayMilliseconds / 1000.0 * Stopwatch.Frequency);
-            return delayMilliseconds >= 0 && delayMilliseconds <= 2000 && received <= _now &&
+            return delayMilliseconds >= VideoInputProfile.MinimumPoseDelayMs &&
+                delayMilliseconds <= VideoInputProfile.MaximumPoseDelayMs && received <= _now &&
                 Seconds(_now - received) < .5 && ticks > 0;
         }
         private bool Current() => _target?.IsCurrent == true && ReferenceEquals(_target.Connection.MAV, _mav);
@@ -812,12 +841,14 @@ namespace NOMAD.MissionPlanner
             internal bool EarthYaw { get; }
             // Roll and pitch relative to the aircraft body (servo demand), not to the horizon.
             internal bool BodyTilt { get; }
+            // The report is the angle that the mount was told.
+            internal bool Demand { get; }
             internal string Source { get; }
             internal PoseSample(long ticks, long reached, double pitch, double roll, double yaw, bool earth,
-                string source, bool bodyTilt = false) : base(ticks)
+                string source, bool bodyTilt = false, bool demand = false) : base(ticks)
             {
                 ReachedTicks = reached; Pitch = pitch; Roll = roll; Yaw = yaw; EarthYaw = earth; Source = source;
-                BodyTilt = bodyTilt;
+                BodyTilt = bodyTilt; Demand = demand;
             }
         }
     }

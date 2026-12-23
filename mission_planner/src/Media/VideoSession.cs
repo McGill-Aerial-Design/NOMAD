@@ -269,7 +269,7 @@ namespace NOMAD.MissionPlanner
                             if (display.Completion.IsFaulted) { display.Completion.GetAwaiter().GetResult(); }
                             image = MediaPixels.Own(image, received);
                             if (_trackingAircraft != null) { motionHistory.Capture(received, _trackingProfile); }
-                            var motion = motionHistory.Snapshot(received, _trackingProfile.CameraDelayEstimateMs);
+                            var motion = motionHistory.Snapshot(received, _trackingProfile.PictureDelayMs);
                             bool enabled; string path; long revision;
                             lock (_gate) { enabled = _detectionEnabled; path = _modelProfilePath; revision = _detectionRevision; }
                             frame = new VideoFrame(image, Array.Empty<VideoDetection>(), Interlocked.Increment(ref _sequence),

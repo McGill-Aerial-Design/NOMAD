@@ -27,6 +27,7 @@ namespace NOMAD.MissionPlanner
                     if (field.Name == nameof(VideoInputProfile.ServoGimbalAxes))
                     { ServoGimbalAxis.Parse(field.Value); continue; }
                     var type = typeof(VideoInputProfile).GetProperty(field.Name)?.PropertyType;
+                    type = type == null ? null : Nullable.GetUnderlyingType(type) ?? type;
                     bool valid = type == typeof(string) ? field.Value.Type == JTokenType.String :
                         type == typeof(int) ? field.Value.Type == JTokenType.Integer :
                         type == typeof(double) ? (field.Value.Type == JTokenType.Integer ||

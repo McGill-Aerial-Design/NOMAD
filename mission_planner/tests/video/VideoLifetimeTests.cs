@@ -75,6 +75,7 @@ internal static partial class VideoLifetimeTests
             Run("media worker replaces a damaged vision file and names one that is in use", DamagedVisionFile);
             Run("native worker start that fails after launch stops the launched child", MediaWorkerFailedStart);
             Run("media worker failures reach the operator and the logs", MediaWorkerErrors);
+            Run("a tracker loads its code before its first timed call", TrackerLoadsItsCode);
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
             Run("media worker cancels an operation that waits for the GPU", CanceledWaitForTheGpu);
@@ -300,7 +301,9 @@ internal static partial class VideoLifetimeTests
             Run("model construction cancellation joins and disposes during shutdown", ModelLoadShutdown);
             Run("detection targeting picks, confirms, re-acquires and auto-chooses boxes", DetectionTargetingRules);
             Run("built-in model classes persist for the built-in choice", BuiltinClassSelection);
-            Run("camera delay probe samples, thresholds, estimates and steps", CameraDelayProbeRules);
+            Run("camera delay probe: samples and step targets", CameraDelayProbeRules);
+            Run("camera delay probe: known delays", CameraDelayProbeResults);
+            Run("camera delay probe: refusals", CameraDelayProbeRefusals);
             Run("camera delay check: another aircraft gets no gimbal command",
                 () => CameraDelayCheckStopsFor("aircraft", "the aircraft, its connection or the saved settings changed"));
             Run("camera delay check: another aircraft gets no servo command",
@@ -328,11 +331,19 @@ internal static partial class VideoLifetimeTests
                 () => CameraDelayCheckRemembers("flight", "a NOMAD flight command is active"));
             Run("camera delay check: a page switch and back during the acknowledgement counts",
                 () => CameraDelayCheckRemembers("page", "the Video page is hidden"));
-            Run("camera delay check: a complete check", CompleteCameraDelayCheck);
+            Run("camera delay check: a complete check", () => CompleteCameraDelayCheck(300, 100));
             Run("camera delay check: the picture of an earlier movement does not count", EarlierMovementDoesNotCount);
             Run("camera delay check: a slow movement is not a still picture", SlowMovementIsNotStill);
             Run("camera delay check: a slow gimbal ends each movement before the next one", SlowGimbalEndsEachMovement);
             Run("camera delay check: a start during tracking is complete", CameraDelayCheckStartsDuringTracking);
+            Run("camera delay check: telemetry later than the picture", () => CompleteCameraDelayCheck(40, 200));
+            Run("camera delay check of a servo gimbal", CameraDelayCheckOfAServoGimbal);
+            Run("camera delay in the video profile", CameraDelayInTheProfile);
+            Run("camera delay: each open window gets a new value", MeasuredDelayReachesEachWindow);
+            Run("camera delay: the operator confirms a value that can be too long", UncertainDelayNeedsTheOperator);
+            Run("camera delay: a pose after the picture", PoseAfterThePicture);
+            Run("camera delay check needs a gimbal report", CameraDelayCheckNeedsAReport);
+            Run("camera delay check: the operator stops it", OperatorStopsTheCameraDelayCheck);
             Run("camera delay check: each stop gives a notice", EachStoppedCheckGivesANotice);
             Run("camera delay check: a short busy link delays the return", ShortBusyLinkDelaysTheReturn);
             Run("camera delay check: Look Down during the return wins", OperatorWinsDuringTheReturn);
