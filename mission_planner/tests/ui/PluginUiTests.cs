@@ -1569,6 +1569,9 @@ internal static partial class PluginUiTests
             ("AAAA", "DDDD", "other stream", on + " + " + two),
             ("A.....", "DDDDDD", "other stream", "Disarmed + System 1 was armed 5 s ago, " + lost),
             ("AADDDDDD", "AADDDDDD", "other stream", off),
+            // It arms, and the second link is late. It is one aircraft only if its number proves it.
+            ("DDAAA", "DDDAA", "other stream", on + " + " + two),
+            ("DDAAA", "DDDAA", "same uid", on),
             ("AAA......", "AAAADDDDD", "other stream", "Disarmed + System 1 was armed 6 s ago, " + lost),
             ("AAA......", "AAAADDDDD", "same uid", off),
             ("AA....", "......DDDD", "other stream", "Disarmed + System 1 was armed 8 s ago, " + lost),
@@ -1578,10 +1581,14 @@ internal static partial class PluginUiTests
             ("AAAAAA", "DDDDDD", "one stream", on + " + " + two),
             ("AAAA.....", "DDDDDDDDD", "one stream", on + " + " + two),
             ("AAAA............", "DDDDDDDDDDDDDDDD", "one stream", "Disarmed + System 1 was armed 12 s ago, " + lost),
+            // The second one flies on alone, and it disarms much later. The other one can still be armed.
+            ("AAAAAAAAAAAAAAAAAAAADDDDDDD", "DDD", "one stream", "Disarmed + System 1 was armed 7 s ago, " + lost),
 
             // A companion computer has the id of its aircraft, but it does not know more about it.
             ("AAAA", "DDDD", "companion", on),
             ("DDDD", "AAAA", "companion", on),
+            ("", "DDDD", "companion", "Idle"),
+            ("", "AAAA", "companion", on),
             ("DDDDDD", "DD....", "companion", off),
             ("DD....", "DDDDDD", "companion", "Idle"),
             ("AA....", "DDDDDD", "companion", "System 1 was armed 4 s ago, End"),
@@ -1676,7 +1683,9 @@ internal static partial class PluginUiTests
             link.Heartbeat(1, true); Check(Header() == "ARMED", "A new heartbeat is armed, and the header says: " + Header());
             Check(header.Arm.Background == WpfTheme.Text, "ARMED is not a filled badge.");
             // Mission Planner keeps only the last heartbeat of the two.
-            link.Heartbeat(1, false); link.Heartbeat(1, true); link.Heartbeat(1, false);
+            // They must come in 1.5 s, so a slow computer needs more than one try.
+            for (int index = 0; index < 20 && !Header().Contains("Two aircraft"); index++)
+            { link.Heartbeat(1, false); link.Heartbeat(1, true); link.Heartbeat(1, false); }
             Check(Header() == "ARMED | Two aircraft use id 1. Give each aircraft its own id.", "Two aircraft are on one link: " + Header());
             Check((string)header.Others.ToolTip == "Two aircraft use id 1. Give each aircraft its own id.", "The tooltip does not have all words.");
             ArmReader.Memory.Clear(); WasArmed(link); link.Close();

@@ -1872,6 +1872,10 @@ internal static partial class PluginUiTests
         mav.lastvalidpacket = DateTime.UtcNow;
         monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3, 17), () => aircraft.Battery(25));
         Check(Cards().EndsWith("COLOR 25.0V"), "The aircraft is not live again: " + Cards());
+        // The header says nothing about a log playback, so this card shows the arm state of the log.
+        aircraft.Link.logreadmode = true; string playback = Cards(); aircraft.Link.logreadmode = false;
+        Check(playback.Split('|')[0].EndsWith(" · ARMED ") && !Cards().Contains("ARMED"),
+            "The cards of a log playback show: " + playback + ", and after it: " + Cards());
         byte id = mav.sysid;
         mav.sysid = 9;
         string other = Cards();

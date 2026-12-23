@@ -26,7 +26,8 @@ namespace NOMAD.MissionPlanner
     //   it is disarmed, and each armed source ended with a disarm             DISARMED
     //   it is disarmed, but an armed source went silent                       DISARMED, and "System 1 was armed 12 s ago, its signal was lost"
     // The last line ends after 30 minutes, or when a different stream shows the same autopilot (the same uid) disarmed.
-    // One aircraft sends one heartbeat each second, so armed, disarmed and armed in 1.5 s are two aircraft.
+    // One aircraft sends one heartbeat each second, so armed, disarmed and armed in 1.5 s are two aircraft. After this, no disarm
+    // on that stream proves that both are disarmed.
     internal sealed class ArmMemory
     {
         // Longer than a flight of the team. After this time, an old "armed" says nothing about the aircraft.
@@ -39,8 +40,8 @@ namespace NOMAD.MissionPlanner
             private static readonly TimeSpan Return = TimeSpan.FromSeconds(1.5), Hold = TimeSpan.FromSeconds(10);
             private TimeSpan? _armed, _seen;
             private bool _disarmed;
-            internal bool Seen => _seen != null;
             internal bool IsActive(TimeSpan now) => now - _seen <= Hold;
+            internal bool WasSeen(TimeSpan now) => now - _seen <= Limit;
 
             internal void Hear(bool armed, TimeSpan now)
             {
@@ -53,7 +54,7 @@ namespace NOMAD.MissionPlanner
         private sealed class Source
         {
             internal object Stream;
-            internal int System, Component;
+            internal int System, Component, Order;
             internal string Uid = "";
             internal bool Armed, Simulated;
             internal TimeSpan Heard;
@@ -64,8 +65,8 @@ namespace NOMAD.MissionPlanner
             internal bool IsFresh(TimeSpan now) => now - Heard <= Fresh;
             internal TimeSpan? Lost(TimeSpan now) => Armed && !IsFresh(now) ? ArmedAt : LostAt;
             // A stream with two aircraft has only one uid.
-            internal bool IsSameAircraft(Source other) => Stream != other.Stream && Uid != "" && Uid == other.Uid &&
-                !Conflict.Seen && !other.Conflict.Seen;
+            internal bool IsSameAircraft(Source other, TimeSpan now) => Stream != other.Stream && Uid != "" && Uid == other.Uid &&
+                !Conflict.WasSeen(now) && !other.Conflict.WasSeen(now);
         }
 
         // The readers of the links write, and the screens read. No call to Mission Planner is inside this lock.
@@ -75,6 +76,7 @@ namespace NOMAD.MissionPlanner
         // Two aircraft with one id can have different streams.
         private readonly Dictionary<(int System, int Component), Conflict> _conflicts = new Dictionary<(int, int), Conflict>();
         private readonly ConditionalWeakTable<object, object> _simulations = new ConditionalWeakTable<object, object>();
+        private int _order;
 
         // "now" is from a clock that never jumps.
         internal void Hear(object stream, int system, int component, bool armed, bool simulated, string uid, TimeSpan now)
@@ -83,19 +85,22 @@ namespace NOMAD.MissionPlanner
             {
                 if (!_sources.TryGetValue((stream, system, component), out var source))
                 {
-                    _sources.Add((stream, system, component), source = new Source { Stream = stream, System = system, Component = component });
+                    _sources.Add((stream, system, component), source =
+                        new Source { Stream = stream, System = system, Component = component, Order = _order++ });
                 }
                 source.Simulated = simulated || _simulations.TryGetValue(stream, out _);
                 if (!string.IsNullOrEmpty(uid)) { source.Uid = uid; }
                 source.Conflict.Hear(armed, now);
-                if (!source.Simulated)
+                // One aircraft on two links: the heartbeats of the slower link are late, so only the oldest stream counts.
+                if (!source.Simulated && !_sources.Values.Any(other => other.System == system && other.Component == component &&
+                    other.Order < source.Order && other.IsFresh(now) && other.IsSameAircraft(source, now)))
                 {
                     if (!_conflicts.TryGetValue((system, component), out var conflict))
                     { _conflicts.Add((system, component), conflict = new Conflict()); }
                     conflict.Hear(armed, now);
                 }
                 // The heartbeat of a second aircraft is not a disarm of the first one.
-                if (!armed && source.Armed && (!source.IsFresh(now) || source.Conflict.IsActive(now))) { source.LostAt = source.ArmedAt; }
+                if (!armed && source.Armed && (!source.IsFresh(now) || source.Conflict.WasSeen(now))) { source.LostAt = source.ArmedAt; }
                 if (armed) { source.ArmedAt = now; }
                 source.Armed = armed; source.Heard = now;
             }
@@ -148,11 +153,11 @@ namespace NOMAD.MissionPlanner
         {
             if (sources.Any(source => now - source.ArmedAt <= Fresh)) { return (ArmState.Armed, null); }
             var lost = sources.Where(source => now - source.Lost(now) <= Limit && !sources.Any(other => !other.Armed &&
-                other.Heard > source.Lost(now) && other.IsSameAircraft(source))).Max(source => source.Lost(now));
-            // Component 1 is the autopilot. A companion computer does not know more about the aircraft.
-            var autopilot = sources.Any(source => source.Component == 1) ? sources.Where(source => source.Component == 1) : sources;
+                other.Heard > source.Lost(now) && other.IsSameAircraft(source, now))).Max(source => source.Lost(now));
+            // Component 1 is the autopilot. A companion computer does not know that the aircraft is disarmed.
+            bool disarmed = sources.Any(source => source.Component == 1 && source.IsFresh(now));
             var age = now - lost;
-            return (autopilot.Any(source => source.IsFresh(now)) ? ArmState.Disarmed : ArmState.Unknown, age is TimeSpan time ?
+            return (disarmed ? ArmState.Disarmed : ArmState.Unknown, age is TimeSpan time ?
                 (time.TotalSeconds < 60 ? (int)time.TotalSeconds + " s ago" : (int)time.TotalMinutes + " min ago") : null);
         }
     }

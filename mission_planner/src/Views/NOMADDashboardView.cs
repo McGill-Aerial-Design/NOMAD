@@ -72,7 +72,7 @@ namespace NOMAD.MissionPlanner
         private void UpdateDataCore()
         {
             UpdateCard("Flight mode", _lblFlightMode, () => ShowValue(_lblFlightMode, (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT,
-                mav => UpdateFlightModeCard(mav.cs), LastMode));
+                mav => UpdateFlightModeCard(mav.cs, MainV2.comPort.logreadmode), LastMode));
             UpdateCard("GPS", _lblGpsFix, () => ShowValue(_lblGpsFix, (uint)MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT,
                 mav => UpdateGpsCard(mav.cs), mav => Last(GpsText(mav.cs))));
             UpdateCard("Battery", _lblBattery, () => ShowValue(_lblBattery, AircraftMessages.BatteryKey(1),
@@ -126,10 +126,11 @@ namespace NOMAD.MissionPlanner
             return (mav.cs.connected ? "Not heard since " : "Not connected · last data ") + time + mode;
         }
 
-        private void UpdateFlightModeCard(CurrentState cs)
+        private void UpdateFlightModeCard(CurrentState cs, bool playback)
         {
-            // Only the header shows the arm state. This card is slower, so the two could disagree.
-            _lblFlightMode.Text = cs.mode ?? "UNKNOWN";
+            // The header shows the arm state of a live aircraft. This card is slower, so the two could disagree. A log playback has
+            // no live aircraft, so the header says nothing about it.
+            _lblFlightMode.Text = (cs.mode ?? "UNKNOWN") + (playback && cs.armed ? " · ARMED" : "");
             _lblFlightMode.Foreground = WpfTheme.Text;
         }
 
