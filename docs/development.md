@@ -118,6 +118,10 @@ Examine the primary failure first. `-Exact <case name>` runs one case, and
 `-Except <case name>` leaves one out. CI runs `path planner forest benchmark` in a different job than all other video
 cases. Both jobs fail if no case has that name.
 
+A video case that does not end in 10 minutes fails. The gate prints the managed stack of each thread and the owners of
+the locks, and then it ends the program. No later case runs. The longest case needs 3.5 minutes on a GitHub machine. The
+other gates have no such limit: GitHub stops their job after 30 minutes and shows only the last lines.
+
 The video gate also measures what stopped while its cases ran. It changes no check. Each kind of gap has a witness:
 
 - `machine`: a second process of high priority. Only the computer can stop it.

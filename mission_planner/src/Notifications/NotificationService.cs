@@ -80,6 +80,7 @@ namespace NOMAD.MissionPlanner
         private const int GPS_START_SECONDS = 30;
         private const double GPS_HDOP_WARNING = 2.0;
         private const double GPS_HDOP_CRITICAL = 4.0;
+        private const int RETURN_SECONDS = 3; // For the first message of a critical battery after a return.
         private const int SILENT_SECONDS = AircraftMessages.SILENT_SECONDS;
         private const int MISSED_CHECKS = 5;
         // The voice for the same alert of one aircraft. The alarm of a critical battery that cannot run repeats faster.
@@ -120,9 +121,10 @@ namespace NOMAD.MissionPlanner
         private int _noSatellites;
         private long _observedTicks;
         private readonly Dictionary<int, int> _lastBatterySeverity = new Dictionary<int, int>();
-        // The alarms that cannot run and the outage, by title, with the arming for which it was told. Spoken: also by the voice.
-        private readonly Dictionary<string, (long Arming, int Critical, bool Spoken)> _stoppedAlarms =
-            new Dictionary<string, (long Arming, int Critical, bool Spoken)>();
+        // The alarms that cannot run and the outage, by title, with the arming for which it was told. One bit for each battery:
+        // Critical for the row, Spoken for the voice.
+        private readonly Dictionary<string, (long Arming, int Critical, int Spoken)> _stoppedAlarms =
+            new Dictionary<string, (long Arming, int Critical, int Spoken)>();
         // The last voice for each title. A critical phrase has its own time, so a warning before it does not delay it.
         private readonly Dictionary<((MAVLinkInterface Link, byte System, byte Component) Aircraft, string Title, bool Critical),
             long> _voiceTicks = new Dictionary<((MAVLinkInterface, byte, byte), string, bool), long>();

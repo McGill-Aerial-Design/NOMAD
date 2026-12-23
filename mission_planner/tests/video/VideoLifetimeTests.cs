@@ -164,6 +164,7 @@ internal static partial class VideoLifetimeTests
             Run("command end: a failed thread start refuses the command and loses no hold", CommandWithoutThreadStart);
             Run("command end: a full thread pool does not delay the hold", CommandEndWithFullThreadPool);
             Run("command end: Settings Save writes one hold", CommandEndsAtSettingsSave);
+            Run("settings: a save uses the present file, not the old values of this window", SettingsUseThePresentFile);
             Run("command end: another aircraft on the link; the hold goes to the old one", CommandEndsAtAircraftChange);
             Run("command end: another link; the hold goes to the old aircraft", CommandEndsAtLinkChange);
             Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);
@@ -409,6 +410,9 @@ internal static partial class VideoLifetimeTests
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void ConfigureVideoTestStorage()
     {
+        // Not on the speakers of this computer. Without a sound device, the failure of a phrase is a notification, and it can
+        // come in a later case. The case for the spoken alert turns the voice on without a device.
+        AudioAlerts.Enabled = false;
         var directory = Path.Combine(Path.GetTempPath(), "NOMAD-Video-" + Guid.NewGuid().ToString("N"));
         _videoUserData = directory;
         Directory.CreateDirectory(directory);
@@ -447,7 +451,8 @@ internal static partial class VideoLifetimeTests
             (_exact.Count > 0 && !_exact.Contains(name))) { return; }
         if (_list) { Console.WriteLine(name); return; }
         if (_failed.Count > 0 && !_keepGoing) { _skipped++; return; }
-        _stalls.Begin(name);
+        string role = _failed.Count == 0 ? "primary" : "after primary failure";
+        _stalls.Begin(name, role);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
@@ -458,7 +463,6 @@ internal static partial class VideoLifetimeTests
         catch (Exception error)
         {
             long failedAfter = clock.ElapsedMilliseconds;
-            string role = _failed.Count == 0 ? "primary" : "after primary failure";
             _failed.Add(name);
             Console.Out.Flush();
             Console.Error.WriteLine("FAIL: " + name + " (" + role + ", after " + failedAfter + " ms)");
@@ -481,6 +485,8 @@ internal static partial class VideoLifetimeTests
         if (_except != null && !_excepted)
         { Console.Error.WriteLine("FAIL: no video case has the name of --except: " + _except); return 1; }
         if (_list) { return 0; }
+        // The cleanup after the cases can wait for ever too.
+        _stalls.Begin("the cleanup after the last case", _failed.Count == 0 ? "primary" : "after primary failure");
         Console.WriteLine(_stalls.Summary());
         if (_except != null) { Console.WriteLine("Not in this run: " + _except); }
         Console.WriteLine("Video cases: passed " + _passed + ", failed " + _failed.Count + ", skipped " + _skipped +
