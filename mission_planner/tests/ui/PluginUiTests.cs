@@ -1611,6 +1611,7 @@ internal static partial class PluginUiTests
             Capture(screen, directory, "dashboard.png", new Size(1180, 760));
             Capture(settings, directory, "settings.png", settings.Size);
             Capture(input, directory, "input-editor.png", input.Size);
+            simulation.CreateControl(); Pump(() => HiddenField(simulation, "_wait") == null);
             Capture(simulation, directory, "simulation.png", new Size(1180, 760));
             Check(!simulationSession.Status.Active, "An inactive simulation render launched a simulator.");
             config.VideoInputs.Add(new VideoInputProfile { Name = "Example receiver", Url = "rtsp://camera.invalid/live" });
