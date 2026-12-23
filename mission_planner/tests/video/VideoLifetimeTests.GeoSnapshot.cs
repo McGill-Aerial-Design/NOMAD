@@ -621,7 +621,7 @@ internal static partial class VideoLifetimeTests
                 var profile = new VideoInputProfile { Name = "Geo", Url = "udp://@:5600", TrackingCalibrated = true,
                     TrackingMaxRateDegSec = 60 };
                 UseServoGimbal(peer, profile);
-                GimbalController.SetTargetAngles(-45, 0);
+                SentAngles(-45);
                 var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
                     GimbalController.ManualRevision, () => true);
                 peer.Until(() => command.IsCompleted, "geo frame pose"); Check(command.Result.Submitted, "No pose");
