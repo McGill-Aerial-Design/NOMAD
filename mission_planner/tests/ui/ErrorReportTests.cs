@@ -888,9 +888,26 @@ internal static partial class PluginUiTests
             {
                 var mask = new AirframeMask(); mask.Paint(0, 0, true, 0);
                 SetHidden(player.Player, "_airframeDraft", mask);
-                var saved = (Task)CallHidden(player, "SaveAirframeAsync");
-                Pump(() => saved.IsCompleted);
-                Check(saved.IsCompleted && config.SelectedVideoInput.AirframeMask == mask.Encode() && !mask.IsEmpty &&
+                // Mission Planner's message loop keeps this context. Here, Windows Forms removes it after each DoEvents,
+                // and the rest of the work would then run on a different thread.
+                var context = SynchronizationContext.Current;
+                bool install = WindowsFormsSynchronizationContext.AutoInstall;
+                WindowsFormsSynchronizationContext.AutoInstall = false;
+                SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+                Task saved;
+                try
+                {
+                    saved = (Task)CallHidden(player, "SaveAirframeAsync");
+                    Pump(() => saved.IsCompleted);
+                }
+                finally
+                {
+                    SynchronizationContext.SetSynchronizationContext(context);
+                    WindowsFormsSynchronizationContext.AutoInstall = install;
+                }
+                Check(saved.IsCompleted, "The mask is not at the camera after 3 s.");
+                saved.GetAwaiter().GetResult();
+                Check(config.SelectedVideoInput.AirframeMask == mask.Encode() && !mask.IsEmpty &&
                     player.Player.TrackingStatus == "Airframe mask used for this camera",
                     "The mask did not work without the file, or its status is wrong: " + player.Player.TrackingStatus);
             }

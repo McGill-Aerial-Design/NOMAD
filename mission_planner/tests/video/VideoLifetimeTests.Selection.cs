@@ -121,8 +121,8 @@ internal static partial class VideoLifetimeTests
             (string)GetField<System.Windows.Controls.ComboBox>(preview, "_selector").SelectedItem == "Alternate" && second.Starts == 1,
             "Failed selection did not restore the selector/current playback.");
         var failure = GetField<System.Windows.Controls.TextBlock>(preview, "_selectionError");
-        Check(failure.Visibility == System.Windows.Visibility.Visible && failure.Text.Contains("not changed or saved"),
-            "Failed source save silently restored the selection without an immediately visible explanation.");
+        Check(failure.Visibility == System.Windows.Visibility.Visible && failure.Text.Contains("The camera was not changed."),
+            "A refused camera change silently restored the selection without an immediately visible explanation.");
     }
 
     private static void ActiveVideoInputSave()

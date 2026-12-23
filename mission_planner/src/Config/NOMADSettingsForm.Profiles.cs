@@ -46,16 +46,13 @@ namespace NOMAD.MissionPlanner
             Profiles = candidate;
         }
 
-        private void Export(Func<NOMADConfig> config)
-        {
-            var warning = MessageBox.Show(
-                "Review connection URLs and device details before sharing.",
-                "Export NOMAD Configuration",
-                MessageBoxButtons.OKCancel,
-                MessageBoxIcon.Warning
-            );
-            if (warning != DialogResult.OK) return;
+        // Where to export; null after Cancel. A test cannot use the Windows dialog, so it replaces this.
+        private readonly Func<string> _askExportPath;
 
+        private string AskExportPath()
+        {
+            if (MessageBox.Show("Review connection URLs and device details before sharing.", "Export NOMAD Configuration",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) { return null; }
             using (var dialog = new SaveFileDialog
             {
                 AddExtension = true,
@@ -66,21 +63,20 @@ namespace NOMAD.MissionPlanner
                 OverwritePrompt = true,
                 Title = "Export NOMAD Configuration"
             })
-            {
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            { return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null; }
+        }
 
-                Guard.Try("Export of the configuration", () =>
-                {
-                    config().ExportToFile(dialog.FileName);
-                    MessageBox.Show(
-                        $"Configuration exported to:\n{Path.GetFullPath(dialog.FileName)}",
-                        "NOMAD Configuration",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information
-                    );
-                }, (name, error) => MessageBox.Show($"Could not export the configuration:\n{error.Message}", "Export Configuration",
-                    MessageBoxButtons.OK, MessageBoxIcon.Error));
-            }
+        private void Export(Func<NOMADConfig> config)
+        {
+            string path = _askExportPath();
+            if (path == null) { return; }
+            Guard.Try("Export of the configuration", () =>
+            {
+                config().ExportToFile(path);
+                MessageBox.Show($"Configuration exported to:\n{Path.GetFullPath(path)}", "NOMAD Configuration",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }, (name, error) => MessageBox.Show($"Could not export the configuration:\n{error.Message}", "Export Configuration",
+                MessageBoxButtons.OK, MessageBoxIcon.Error));
         }
     }
 }

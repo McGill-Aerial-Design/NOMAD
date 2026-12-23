@@ -546,6 +546,25 @@ internal static partial class VideoLifetimeTests
                 return values.ToString();
             }
             string InFile() => Values(NOMADProfiles.LoadFromPaths(path, path + ".bak").Aircraft.Single(item => item.Id == one).Config);
+            // Clicks the real menu item and reads the file. OpenSettings closes the message box and gives its text.
+            void ExportInUse(string state)
+            {
+                string export = path + ".export.json", box = "no message box";
+                System.IO.File.Delete(export);
+                try
+                {
+                    OpenSettings(flight, form =>
+                    {
+                        SetField(form, "_askExportPath", (Func<string>)(() => export));
+                        GetField<System.Windows.Controls.MenuItem>(form, "_exportInUse").RaiseEvent(
+                            new System.Windows.RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+                    });
+                }
+                catch (InvalidOperationException error) { box = error.Message; }
+                Check(box.Contains("Configuration exported to") && System.IO.File.Exists(export) &&
+                    Values(NOMADConfig.Deserialize(System.IO.File.ReadAllText(export))) == Values(Config()) && Used() == 1900,
+                    "The values in use are not in the export, " + state + ": " + box);
+            }
             int added = 0;
             service.NotificationAdded += (sender, args) => added++;
             // Loop and Settings read the connection of Mission Planner; the fixture gives its link to the outputs only.
@@ -581,6 +600,7 @@ internal static partial class VideoLifetimeTests
                 Check(added == 1 && service.Notifications.Count == 1 &&
                     service.Notifications[0].Title == "Aircraft settings not checked",
                     "A failed check at the connect must give one notice, but gave " + added);
+                ExportInUse("with a file that NOMAD cannot read");
                 System.IO.File.WriteAllText(path, good);
                 flight.Plugin.Loop();
                 Check(Told().StartsWith("\"" + before.AircraftName + "\": The profile file has other values: payloads,") &&
@@ -594,6 +614,7 @@ internal static partial class VideoLifetimeTests
                 Check(Told() != "", "A change to a different open link gives no check");
                 MissionPlanner.MainV2.comPort = flight.Peer.Connection;
 
+                ExportInUse("with other values in the file");
                 string shown = "";
                 Check(OpenSettings(flight, form =>
                 {

@@ -44,6 +44,7 @@ namespace NOMAD.MissionPlanner
         {
             Profiles = draft.Profiles;
             _inUse = inUse;
+            _askExportPath = AskExportPath;
             _canSave = draft.CanSave;
             InitializeComponents(draft.Notice);
             LoadSettings();
