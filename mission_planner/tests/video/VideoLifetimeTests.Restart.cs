@@ -212,12 +212,15 @@ internal static partial class VideoLifetimeTests
         SetField(plugin, "_config", config);
         SetField(plugin, "_videoShutdown", shutdown);
         NOMADMainScreen.SetStaticConfig(config);
+        // As the start of the plugin. After the plugin exit of an earlier case, a new window gets no video.
+        NOMADMainScreen.SetVideoShutdown(shutdown.Token);
         try
         {
             using var screen = new NOMADMainScreen(config);
             typeof(NOMADMainScreen).GetMethod("ShowView", Private).Invoke(screen, new object[] { "Dashboard" });
             var dashboard = GetField<Control>(screen, "_dashboardView");
             var player = GetField<VideoInputPlayer>(dashboard, "_videoHost").Player;
+            Check(!player.IsDisposed, "The Dashboard has no video before the selection.");
             Check((bool)typeof(NOMADPlugin).GetMethod("SelectActiveVideoInput", Private)
                 .Invoke(plugin, new object[] { config, "Alternate" }), "The selection was refused.");
             Check(GetField<VideoInputProfile>(player, "_input").Name == "Alternate",
@@ -225,7 +228,11 @@ internal static partial class VideoLifetimeTests
             NOMADMainScreen.SetStaticConfig(OwnInputs());
             Check(dashboard.IsDisposed && player.IsDisposed, "A hidden NOMAD screen keeps the old video after a Save.");
         }
-        finally { NOMADMainScreen.SetStaticConfig(null); System.IO.File.Delete(file); }
+        finally
+        {
+            NOMADMainScreen.SetStaticConfig(null); NOMADMainScreen.SetVideoShutdown(CancellationToken.None);
+            System.IO.File.Delete(file);
+        }
     }
 
     private static void ClosedPopOutReleasesVideo()
@@ -233,6 +240,7 @@ internal static partial class VideoLifetimeTests
         using var shutdown = new CancellationTokenSource();
         var plugin = new NOMADPlugin();
         SetField(plugin, "_videoShutdown", shutdown);
+        NOMADMainScreen.SetVideoShutdown(shutdown.Token);
         var config = OwnInputs();
         var input = config.SelectedVideoInput;
         SetField(plugin, "_config", config);
@@ -266,7 +274,7 @@ internal static partial class VideoLifetimeTests
         finally
         {
             GetField<Form>(plugin, "_popOutForm")?.Dispose();
-            NOMADMainScreen.SetStaticConfig(null);
+            NOMADMainScreen.SetStaticConfig(null); NOMADMainScreen.SetVideoShutdown(CancellationToken.None);
         }
     }
 
