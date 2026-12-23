@@ -352,7 +352,15 @@ internal static partial class VideoLifetimeTests
         {
             var worker = CurrentMediaWorker();
             WaitMedia(() => GetField<string>(worker, "_lastPing").Contains("detector:idle"), "a ping of the detector");
-            Check(NtSuspendProcess(worker.Process.Handle) == 0, "The worker was not suspended");
+            // The answer to an open ping can be on its way. The next ping then has the changed epoch, and the worker ends the
+            // connection. So the suspension starts without an open ping, and the next one waits for the worker.
+            for (int attempt = 1; ; attempt++)
+            {
+                Check(NtSuspendProcess(worker.Process.Handle) == 0, "The worker was not suspended");
+                if (!stale || Interlocked.Read(ref worker.ControlStarted) == 0) { break; }
+                Check(NtResumeProcess(worker.Process.Handle) == 0 && attempt < 50, "Each suspension found an open ping");
+                Thread.Sleep(20);
+            }
             if (stale)
             {
                 // A changed epoch makes the reply to this ping a stale one.
