@@ -383,6 +383,43 @@ internal static partial class VideoLifetimeTests
         internal double CaptureMilliseconds;
     }
 
+    // A negative camera delay: the telemetry of the moment of the picture comes after the picture. Heading and position
+    // are predicted, and the gimbal pose is the last report.
+    private static void PoseAfterThePicture()
+    {
+        using (var peer = new TrackingPeer())
+        using (var history = new VideoMotionHistory(peer.Config))
+        {
+            peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 6,
+                MAVLink.MAV_PARAM_TYPE.INT8, null);
+            peer.MotionPosition(45, 0, 200, 100); peer.MotionMount(1); peer.Attitude(1); peer.Receive();
+            long ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
+            var pose = history.Snapshot(ticks, -70);
+            Check(pose.Heading != null && pose.Aircraft != null && pose.Body != null && pose.Camera != null,
+                "With a camera delay of -70 ms a picture has no pose: " + pose.CameraGap);
+            Check(Math.Abs(pose.Camera.PitchDegrees + 45) < .01 && Math.Abs(pose.Aircraft.HeadingDegrees - 57.3) < .1 &&
+                pose.Camera.CaptureTicks == ticks + (long)(.07 * Stopwatch.Frequency) && pose.Gimbal != null &&
+                !pose.Gimbal.Demand && Math.Abs(pose.Gimbal.Pitch + 45) < .01, "The pose after the picture is wrong");
+            Check(history.Snapshot(ticks, -301).Camera == null, "A delay below the limit gave a pose");
+        }
+        // The mounts that report their target. Their first report is no pose yet: the gimbal can still move to it.
+        foreach (int type in new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 })
+        {
+            using (var peer = new TrackingPeer())
+            using (var history = new VideoMotionHistory(peer.Config))
+            {
+                peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", type,
+                    MAVLink.MAV_PARAM_TYPE.INT8, null);
+                peer.MotionPosition(45, 0, 200, 100); peer.MotionMount(1); peer.Attitude(1); peer.Receive();
+                long ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
+                var pose = history.Snapshot(ticks, 0);
+                bool target = type == 1 || type == 2 || type == 4 || type == 7 || type == 13;
+                Check(pose.Gimbal?.Demand == target && (pose.Camera == null) == target, "Mount type " + type +
+                    ": reports its target " + pose.Gimbal?.Demand + ", pose " + (pose.Camera != null) + ", " + pose.CameraGap);
+            }
+        }
+    }
+
     private static void NativeMotionReferences()
     {
         using (var peer = new TrackingPeer())

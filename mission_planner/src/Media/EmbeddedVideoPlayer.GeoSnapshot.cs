@@ -155,7 +155,7 @@ namespace NOMAD.MissionPlanner
                     CultureInfo.InvariantCulture) + "_" + Guid.NewGuid().ToString("N").Substring(0, 8));
             }
             var snapshot = _geo.Add(camera, frame.Image.Size, frame.Sequence, frame.ReceivedUtc, target, hover, issues);
-            snapshot.CameraDelayMs = _input.CameraDelayEstimateMs;
+            snapshot.CameraDelayMs = _input.PictureDelayMs;
             _geoShown = snapshot;
             _geoPixels = FrozenPixels(frame.Image);
             var retained = frame.Retain();

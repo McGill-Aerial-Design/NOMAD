@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -36,7 +37,10 @@ namespace NOMAD.MissionPlanner
         private EmbeddedVideoPlayer _preview;
         private System.Windows.Forms.Integration.ElementHost _previewHost;
         private string _previewUrl, _actionError, _settingsProblem, _scenarioProblem;
-        private bool _detecting, _detectionStarted;
+        private bool _opened;
+        // The work that comes before a start, and null when the page is ready.
+        private string _wait = "Reading the saved settings…";
+        private string _toolsRead; // The folder of the scenarios in the list.
         private readonly Func<VideoInputProfile> _videoInput;
 
         internal NOMADSimulationView(SimulationSession session, CancellationToken shutdown, bool detectOnOpen = true,
@@ -44,26 +48,9 @@ namespace NOMAD.MissionPlanner
         {
             _session = session; _shutdown = shutdown; _detectOnOpen = detectOnOpen; _videoInput = videoInput;
             ForeColor = NOMADTheme.TEXT_PRIMARY;
-            var preferences = new SimulationPreferences();
-            Guard.Try("Read of the simulation settings", () => preferences = SimulationPreferences.Load(), (name, error) =>
-                _settingsProblem = "The saved simulation settings cannot be read, and Start replaces them: " + error.Message);
-            if (string.IsNullOrEmpty(preferences.ToolsDirectory))
-            {
-                var directory = new DirectoryInfo(Path.GetDirectoryName(typeof(NOMADSimulationView).Assembly.Location));
-                for (int i = 0; directory != null && i < 8; i++, directory = directory.Parent)
-                {
-                    string candidate = Path.Combine(directory.FullName, "scripts", "simulation");
-                    if (File.Exists(Path.Combine(candidate, "interactive.py"))) { preferences.ToolsDirectory = candidate; break; }
-                }
-            }
-            _tools.Text = preferences.ToolsDirectory; _distribution.Text = preferences.Distribution;
-            _workspace.Text = preferences.Workspace; _world.Text = preferences.WorldPath;
-            _python.Text = preferences.PythonExecutable;
-            _visible.IsChecked = preferences.Visible; _autoConnect.IsChecked = preferences.AutoConnect;
-            _minutes.Text = Math.Max(1, Math.Min(1440, preferences.DurationMinutes)).ToString();
             var layout = new System.Windows.Controls.StackPanel { Margin = new System.Windows.Thickness(0, 0, 0, 8) };
             _browseTools = WpfUi.Action("Browse…", BrowseTools);
-            _loadScenario = WpfUi.Action("Load scenario…", LoadScenario);
+            _loadScenario = AsyncButton("Load scenario…", LoadScenario);
             _loadWorld = WpfUi.Action("Load world…", LoadWorld);
             layout.Children.Add(Row("Simulation tools folder", _tools, _browseTools));
             _detect = AsyncButton("Detect setup", DetectSetup);
@@ -81,7 +68,7 @@ namespace NOMAD.MissionPlanner
             _connect = AsyncButton("Connect", () => _session.ConnectAsync());
             _stop = AsyncButton("Stop simulation", () => _session.StopAsync());
             _logs = WpfUi.Action("Open logs", () => { var path = _session?.Status.Directory;
-                if (Directory.Exists(path)) { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } });
+                if (!string.IsNullOrEmpty(path)) { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } });
             foreach (var action in new[] { _start, _connect, _stop, _logs }) { actions.Children.Add(action); }
             layout.Children.Add(actions);
             layout.Children.Add(_status);
@@ -92,8 +79,8 @@ namespace NOMAD.MissionPlanner
             { Content = layout, MaxHeight = 500, VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto });
             header.Dock = DockStyle.Top; header.AutoSize = true;
             Controls.Add(header);
-            _tools.LostKeyboardFocus += (sender, args) => ReadScenarios(null);
-            ReadScenarios(preferences.ScenarioPath);
+            _tools.LostKeyboardFocus += (sender, args) =>
+            { if (_wait == null && _tools.Text != _toolsRead) { ReadScenarios(); } };
             if (_session != null) { _session.Changed += OnChanged; }
             UpdateData();
         }
@@ -101,15 +88,71 @@ namespace NOMAD.MissionPlanner
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            if (!_detectOnOpen || _detectionStarted || _session == null) { return; }
-            _detectionStarted = true;
-            UiAsync.Run(this, DetectSetup, "Simulation setup detection");
+            if (_opened) { return; }
+            _opened = true;
+            UiAsync.Run(this, ReadSaved, "Read of the simulation settings");
+        }
+
+        // The disk can block for seconds, so the pool reads it, and the controls are off in that time. "show" gets the cause of
+        // a failure, or null. The controls come back in each case.
+        private async Task Read(string wait, Action work, Action<string> show)
+        {
+            _wait = wait; UpdateData();
+            string failure = null;
+            await Guard.TryAsync("Simulation page", () => Task.Run(work), (name, error) => failure = "The page: " + error.Message);
+            // The continuation can resume off the UI thread; WPF controls must only be touched on it.
+            UiAsync.RunSync(this, () =>
+            {
+                _wait = null;
+                try { show(failure); }
+                finally { UpdateData(); }
+            }, "Simulation page");
+        }
+
+        private Task ReadSaved()
+        {
+            var preferences = new SimulationPreferences();
+            var scenarios = new ScenarioList();
+            string problem = null;
+            return Read("Reading the saved settings…", () =>
+            {
+                Guard.Try("Read of the simulation settings", () => preferences = SimulationPreferences.Load(), (name, error) =>
+                    problem = "The saved simulation settings cannot be read, and Start replaces them: " + error.Message);
+                if (string.IsNullOrEmpty(preferences.ToolsDirectory)) { preferences.ToolsDirectory = FindTools(); }
+                scenarios = FindScenarios(preferences.ToolsDirectory, preferences.ScenarioPath);
+            }, failure =>
+            {
+                _settingsProblem = problem ?? failure;
+                ShowSaved(preferences, scenarios);
+            });
+        }
+
+        private static string FindTools()
+        {
+            var directory = new DirectoryInfo(Path.GetDirectoryName(typeof(NOMADSimulationView).Assembly.Location));
+            for (int i = 0; directory != null && i < 8; i++, directory = directory.Parent)
+            {
+                string candidate = Path.Combine(directory.FullName, "scripts", "simulation");
+                if (File.Exists(Path.Combine(candidate, "interactive.py"))) { return candidate; }
+            }
+            return "";
+        }
+
+        private void ShowSaved(SimulationPreferences preferences, ScenarioList scenarios)
+        {
+            _tools.Text = preferences.ToolsDirectory; _toolsRead = _tools.Text; _distribution.Text = preferences.Distribution;
+            _workspace.Text = preferences.Workspace; _world.Text = preferences.WorldPath;
+            _python.Text = preferences.PythonExecutable;
+            _visible.IsChecked = preferences.Visible; _autoConnect.IsChecked = preferences.AutoConnect;
+            _minutes.Text = Math.Max(1, Math.Min(1440, preferences.DurationMinutes)).ToString();
+            ShowScenarios(scenarios);
+            if (_detectOnOpen && _session != null) { UiAsync.Run(this, DetectSetup, "Simulation setup detection"); }
         }
 
         private async Task DetectSetup()
         {
-            if (_detecting || IsDisposed || _session?.Status.Active == true || _shutdown.IsCancellationRequested) { return; }
-            _detecting = true; _actionError = null; UpdateData();
+            if (_wait != null || IsDisposed || _session?.Status.Active == true || _shutdown.IsCancellationRequested) { return; }
+            _wait = "Finding WSL and the simulator folder…"; _actionError = null; UpdateData();
             string distributionText = _distribution.Text.Trim(), workspaceText = _workspace.Text.Trim();
             SimulationSetup found = null; string error = null;
             await Guard.TryAsync("Simulation setup detection",
@@ -121,7 +164,7 @@ namespace NOMAD.MissionPlanner
 
         private void ApplyDetection(SimulationSetup found, string error)
         {
-            _detecting = false;
+            _wait = null;
             if (found != null && !_shutdown.IsCancellationRequested)
             {
                 _distribution.Items.Clear();
@@ -167,6 +210,13 @@ namespace NOMAD.MissionPlanner
         }
         private async Task Start()
         {
+            // A key can start this while the folder has the focus.
+            if (_tools.Text != _toolsRead)
+            {
+                ReadScenarios();
+                _actionError = "The tools folder changed. Check the scenario, then click Start again.";
+                return;
+            }
             var scenario = _scenarios.SelectedItem as SimulationScenario;
             if (scenario == null) { throw new InvalidOperationException("Choose or load a scenario configuration."); }
             if (!int.TryParse(_minutes.Text, out int minutes) || minutes < 1 || minutes > 1440)
@@ -174,55 +224,99 @@ namespace NOMAD.MissionPlanner
             var options = new SimulationPreferences { ToolsDirectory = _tools.Text.Trim(), Distribution = _distribution.Text.Trim(),
                 Workspace = _workspace.Text.Trim(), PythonExecutable = _python.Text.Trim(), ScenarioPath = scenario.Path, WorldPath = _world.Text.Trim(),
                 Visible = _visible.IsChecked == true, AutoConnect = _autoConnect.IsChecked == true, DurationMinutes = minutes };
-            options.Validate(); options.Save(); _settingsProblem = null;
-            await _session.StartAsync(options, scenario);
+            // The status of the session replaces this text when the session is active. No step of StartAsync needs the UI
+            // thread: the page marshals its events, and the native connection marshals its own work.
+            _wait = "Saving the settings…"; UpdateData();
+            try
+            {
+                await Task.Run(() =>
+                {
+                    options.Validate(); options.Save(); _settingsProblem = null;
+                    return _session.StartAsync(options, scenario);
+                });
+            }
+            finally { _wait = null; }
         }
         private void BrowseTools()
         {
             using (var dialog = new FolderBrowserDialog { Description = "Choose scripts/simulation from a NOMAD source checkout",
                 ShowNewFolderButton = false })
-            { if (dialog.ShowDialog(FindForm()) == DialogResult.OK) { _tools.Text = dialog.SelectedPath; ReadScenarios(null); } }
+            { if (dialog.ShowDialog(FindForm()) == DialogResult.OK) { _tools.Text = dialog.SelectedPath; ReadScenarios(); } }
         }
-        // One bad file or folder must not hide the other scenarios. The page shows the first problem.
-        private void ReadScenarios(string selected)
+        // The scenarios for the list, and the first problem.
+        private sealed class ScenarioList
         {
-            void Failed(string name, Exception error) =>
-                _scenarioProblem = _scenarioProblem ?? name + " cannot be used: " + error.Message;
-            string previous = selected ?? (_scenarios.SelectedItem as SimulationScenario)?.Path;
-            _scenarios.Items.Clear(); _scenarioProblem = null;
+            internal readonly List<SimulationScenario> Items = new List<SimulationScenario>();
+            internal SimulationScenario Selected;
+            internal string Problem;
+        }
+        private void ReadScenarios()
+        {
+            string tools = _toolsRead = _tools.Text, selected = (_scenarios.SelectedItem as SimulationScenario)?.Path;
+            var list = new ScenarioList();
+            UiAsync.Run(this, () => Read("Reading the scenarios…", () => list = FindScenarios(tools, selected), failure =>
+            {
+                list.Problem = list.Problem ?? failure;
+                ShowScenarios(list);
+            }), "Scenario list");
+        }
+        // Reads the disk only. One bad file or folder must not hide the other scenarios.
+        private static ScenarioList FindScenarios(string tools, string selected)
+        {
+            var list = new ScenarioList();
+            string missing = null;
+            void Failed(string name, Exception error) => list.Problem = list.Problem ?? name + " cannot be used: " + error.Message;
+            void Add(string path) => Guard.Try("Scenario " + Path.GetFileName(path),
+                () => list.Items.Add(SimulationScenario.Load(path)), Failed);
             Guard.Try("The scenario folder", () =>
             {
-                string directory = Path.Combine(_tools.Text, "scenarios");
-                if (!Directory.Exists(directory)) { return; }
-                foreach (string path in Directory.GetFiles(directory, "*.json").OrderBy(value => value))
+                string directory = Path.Combine(tools, "scenarios");
+                if (!Directory.Exists(directory))
                 {
-                    Guard.Try("Scenario " + Path.GetFileName(path),
-                        () => _scenarios.Items.Add(SimulationScenario.Load(path)), Failed);
+                    if (tools != "") { missing = "The simulation tools folder has no folder \"scenarios\"."; }
+                    return;
                 }
+                foreach (string path in Directory.GetFiles(directory, "*.json").OrderBy(value => value)) { Add(path); }
             }, Failed);
-            if (File.Exists(previous))
-            { Guard.Try("Scenario " + Path.GetFileName(previous), () => AddScenario(previous), Failed); }
-            if (_scenarios.SelectedIndex < 0 && _scenarios.Items.Count > 0) { _scenarios.SelectedIndex = 0; }
-            UpdateData();
+            if (File.Exists(selected))
+            {
+                if (!list.Items.Any(item => IsAt(item, selected))) { Add(selected); }
+                list.Selected = list.Items.FirstOrDefault(item => IsAt(item, selected));
+            }
+            else if (!string.IsNullOrEmpty(selected))
+            { list.Problem = list.Problem ?? "The scenario " + Path.GetFileName(selected) + " is not there. Choose a different one."; }
+            // The two causes are different: the scenario of the operator, and the folder of the others.
+            if (missing != null) { list.Problem = list.Problem == null ? missing : list.Problem + " " + missing; }
+            return list;
         }
-        private void AddScenario(string path)
+        private static bool IsAt(SimulationScenario scenario, string path) =>
+            string.Equals(scenario.Path, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
+        private void ShowScenarios(ScenarioList list)
         {
-            var existing = _scenarios.Items.Cast<SimulationScenario>().FirstOrDefault(item =>
-                string.Equals(item.Path, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase));
-            var loaded = SimulationScenario.Load(path);
+            _scenarioProblem = list.Problem;
+            _scenarios.Items.Clear();
+            foreach (var scenario in list.Items) { _scenarios.Items.Add(scenario); }
+            _scenarios.SelectedItem = list.Selected ?? list.Items.FirstOrDefault();
+        }
+        private void ShowScenario(SimulationScenario loaded)
+        {
+            var existing = _scenarios.Items.Cast<SimulationScenario>().FirstOrDefault(item => IsAt(item, loaded.Path));
             if (existing == null) { _scenarios.Items.Add(loaded); }
             else { _scenarios.Items[_scenarios.Items.IndexOf(existing)] = loaded; }
             _scenarios.SelectedItem = loaded;
         }
-        private void LoadScenario()
+        private async Task LoadScenario()
         {
+            string path;
             using (var dialog = new OpenFileDialog { Filter = "Simulation scenario (*.json)|*.json", CheckFileExists = true })
-            { if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
-                {
-                    _actionError = null;
-                    Guard.Try("Load scenario", () => AddScenario(dialog.FileName), (name, error) => _actionError = error.Message);
-                    UpdateData();
-                } }
+            { path = dialog.ShowDialog(FindForm()) == DialogResult.OK ? dialog.FileName : null; }
+            if (path == null) { return; }
+            SimulationScenario loaded = null;
+            await Read("Reading the scenario…", () => loaded = SimulationScenario.Load(path), failure =>
+            {
+                _actionError = failure;
+                if (loaded != null) { ShowScenario(loaded); }
+            });
         }
         private void LoadWorld()
         {
@@ -234,23 +328,26 @@ namespace NOMAD.MissionPlanner
         {
             if (IsDisposed || Disposing) { return; }
             var status = _session?.Status;
-            _start.IsEnabled = status != null && !status.Active && !_detecting && status.Phase != "Cleanup failed" && !_shutdown.IsCancellationRequested;
+            string wait = status?.Active == true ? null : _wait;
+            _start.IsEnabled = status != null && !status.Active && wait == null && status.Phase != "Cleanup failed" && !_shutdown.IsCancellationRequested;
             _connect.IsEnabled = status?.CanConnect == true;
             // A disabled button says what blocks it.
             _start.ToolTip = _start.IsEnabled ? null : _shutdown.IsCancellationRequested ? "Mission Planner is closing." :
                 status == null ? "Simulation owner unavailable." :
                 status.Active ? "A simulation is running. Stop it first." :
-                _detecting ? "Wait until NOMAD finds WSL and the simulator folder." :
+                wait != null ? "Wait. " + wait :
                 "The last cleanup failed. See the status and the logs.";
             _connect.ToolTip = _connect.IsEnabled ? null : status?.Active != true ? "Start a simulation first." :
                 "Wait until the simulator has started. Connect is off while its link is connected.";
             System.Windows.Controls.ToolTipService.SetShowOnDisabled(_start, true);
             System.Windows.Controls.ToolTipService.SetShowOnDisabled(_connect, true);
             _stop.IsEnabled = status?.Active == true;
-            _logs.IsEnabled = Directory.Exists(status?.Directory);
-            _status.Text = _detecting ? "Finding WSL and the simulator folder…" :
-                _actionError ?? (status == null ? "Simulation owner unavailable." : status.Phase + " — " + status.Message);
-            foreach (string problem in new[] { _settingsProblem, _scenarioProblem }.Where(text => text != null))
+            _logs.IsEnabled = !string.IsNullOrEmpty(status?.Directory);
+            _status.Text = wait ?? _actionError ??
+                (status == null ? "Simulation owner unavailable." : status.Phase + " — " + status.Message);
+            // After a start that failed, _actionError has only the cause of the start.
+            string cleanup = _actionError != null && status?.Phase == "Cleanup failed" ? status.Phase + " — " + status.Message : null;
+            foreach (string problem in new[] { cleanup, _settingsProblem, _scenarioProblem }.Where(text => text != null))
             { _status.Text += "\n" + problem; }
             _status.Text = ErrorText.WithoutFolders(_status.Text);
             string fovWarning = status?.Active == true && status.VideoUrl != ""
@@ -259,7 +356,7 @@ namespace NOMAD.MissionPlanner
             _url.Text = status?.VideoUrl ?? "";
             foreach (var control in new System.Windows.UIElement[] { _tools, _distribution, _workspace, _python, _scenarios, _world,
                 _visible, _autoConnect, _minutes, _browseTools, _loadScenario, _loadWorld, _detect })
-            { control.IsEnabled = status?.Active != true && !_detecting; }
+            { control.IsEnabled = status?.Active != true && wait == null; }
             if (_shutdown.IsCancellationRequested || !Visible || string.IsNullOrEmpty(status?.VideoUrl)) { PausePreview(); return; }
             if (_previewUrl == status.VideoUrl) { return; }
             PausePreview(); _previewUrl = status.VideoUrl;
