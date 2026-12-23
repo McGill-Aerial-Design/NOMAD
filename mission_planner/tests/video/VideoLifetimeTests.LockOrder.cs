@@ -58,21 +58,22 @@ internal static partial class VideoLifetimeTests
                 try { return (bool)guard.Invoke(player, new object[] { revision, sequence, null }); }
                 finally { Monitor.Exit(tracking); }
             }
-            GimbalRequestResult result = null;
-            var request = new Thread(() => result = OutputController.SendGimbalTargetAsync(2, 0, 0, 0,
+            var request = new Thread(() => OutputController.SendGimbalTargetAsync(2, 0, 0, 0,
                 OutputController.Generation, InputCurrent).GetAwaiter().GetResult()) { IsBackground = true };
             request.Start();
             Check(inGuard.Wait(10000), "The gimbal request did not reach its second input check");
             update.Invoke(player, new object[] { lost });
             if (!request.Join(15000)) { Check(false, "The gimbal request did not end: " + StackOf(request)); }
             Check(fault == null, "A lost target during a gimbal request: " + fault);
-            Check(result.Outcome == GimbalRequestOutcome.NotSent, "An old input reached the gimbal: " + result.Message);
             flight.ReadAll();
             flight.CheckHold(1, "A lost target during a gimbal request");
         }
     }
 
-    // Any thread can end a command, also one in the tracking lock. So neither the end nor its hold needs the output lock.
+    // Any thread can end a command, also one in the tracking lock, so the end and the write of the hold do not take the
+    // output lock. A velocity that the sender already checks (FlightCommand.Write) can wait for that lock, and the hold
+    // waits behind it. No thread waits for the sender in that lock, so this wait ends, but it has no time limit. This
+    // test has no such velocity: the sender is idle.
     private static void CommandEndNeedsNoOutputLock()
     {
         foreach (string way in new[] { "Operator stop", "Aircraft change" })

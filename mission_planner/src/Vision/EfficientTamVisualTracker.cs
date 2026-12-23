@@ -37,7 +37,7 @@ namespace NOMAD.MissionPlanner
         {
             VisionRuntime.EnsureDirectMlLoaded(token);
             token.ThrowIfCancellationRequested();
-            _core = new EfficientTamCore(modelDirectory, true);
+            _core = new EfficientTamCore(modelDirectory, true, token);
         }
 
         public void Initialize(Bitmap frame, RectangleF bounds, CancellationToken token, VisualFrameContext context = default)

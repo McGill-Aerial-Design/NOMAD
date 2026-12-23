@@ -1005,9 +1005,9 @@ internal static partial class VideoLifetimeTests
                 Check(opened == 0 && flight.Active, "Settings opened during " + flight.Name + ": " + flight.Status);
                 Check(toasts.Count == 1, "The operator got " + toasts.Count + " messages");
                 var host = (System.Windows.Forms.Integration.ElementHost)toasts[0].Controls[0];
-                var text = (System.Windows.Controls.StackPanel)((System.Windows.Controls.Border)host.Child).Child;
-                Check(((System.Windows.Controls.TextBlock)text.Children[1]).Text == "Stop " + flight.Name +
-                    " first. Then open Settings.", "The message does not say what to stop");
+                var texts = LogicalTree(host.Child).OfType<System.Windows.Controls.TextBlock>().Select(block => block.Text).ToList();
+                Check(texts.Count(text => text == "Stop " + flight.Name + " first. Then open Settings.") == 1,
+                    "The message does not say what to stop: " + string.Join(" | ", texts));
                 flight.Stop();
                 flight.ReadAll();
                 flight.CheckHold(1, "Operator stop");

@@ -21,14 +21,17 @@ jobs:
       - uses: actions/checkout@v5
       - uses: microsoft/setup-msbuild@v3
       - uses: ./.github/actions/stage-mission-planner
-      # prepare_vision.ps1 checks the SHA-256 of each cached file before it uses the file.
+      # prepare_vision.ps1 checks the SHA-256 of each cached file before it uses the file. It packs a file again if the
+      # input, the packer or the packed file does not match the key of this file. Without a cache, it packs all files.
       - uses: actions/cache@v5
         with:
           path: |
             build/vision/*.zip
             build/vision/*.onnx
             build/vision/*.txt
-          key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1') }}
+            build/vision/packed
+            build/vision/packed-keys
+          key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1', 'scripts/build/VisionPacker.cs') }}
       - name: Build product DLL (never install)
         run: powershell -NoProfile -File scripts/build/build_plugin_windows.ps1
       - name: Build offline Windows setup (never install)
@@ -82,7 +85,9 @@ jobs:
             build/vision/*.zip
             build/vision/*.onnx
             build/vision/*.txt
-          key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1') }}
+            build/vision/packed
+            build/vision/packed-keys
+          key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1', 'scripts/build/VisionPacker.cs') }}
       - uses: actions/download-artifact@v6
         with:
           name: unchecked-build
