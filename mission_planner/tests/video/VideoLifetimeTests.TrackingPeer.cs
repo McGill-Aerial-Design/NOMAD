@@ -45,6 +45,10 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // NOMAD knows the angles, as after a click on Center. Sends nothing.
+    private static void SentAngles(float pitch) =>
+        GimbalController.Record(GimbalController.BindingRevision, new GimbalDispatch(null, pitch, 0, 0));
+
     private sealed class TrackingPeer : IDisposable
     {
         internal readonly NOMADConfig Config = new NOMADConfig { AircraftName = "Synthetic tracking peer" };
@@ -67,10 +71,15 @@ internal static partial class VideoLifetimeTests
         internal (int Channel, int Pwm)[] ServoTargets { get { lock (_gate) { return _servoTargets.ToArray(); } } }
         private readonly List<(int Message, int Microseconds)> _intervals = new List<(int, int)>();
         internal (int Message, int Microseconds)[] IntervalRequests { get { lock (_gate) { return _intervals.ToArray(); } } }
-        internal volatile bool StreamAttitude = true;
+        internal volatile bool StreamAttitude = true, StreamHeartbeat = true;
         // Optional: sees each packet NOMAD sent, with the Stopwatch time the peer decoded it (on the peer thread).
         internal volatile Action<MAVLink.MAVLinkMessage, long> Observer;
         internal int ServoAckLimit = int.MaxValue, ServoAckDelayMs;
+        // False: the aircraft gets no time or report request, so it does not confirm a payload command.
+        internal volatile bool Reports = true;
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        // Optional: the peer gives no servo ACK before this event.
+        internal volatile ManualResetEventSlim HeldServoAck;
         private float _heading;
         private uint _boot = 1, _marker;
         private long _attitudeTicks, _heartbeatTicks;
@@ -107,8 +116,10 @@ internal static partial class VideoLifetimeTests
             _link = new Thread(Link) { IsBackground = true };
             _link.Start();
             OutputController.CurrentConnection = () => Connection;
+            Config.AudioAlerts = false; AudioAlerts.Shutdown();  // No speech on the computer that runs the tests.
             OutputController.Initialize(Config);
             GimbalController.ApplyProfile(Config);
+            SentAngles(0);  // Tracking needs a known angle.
             Heartbeat(4); Pump(80);
             Until(() => Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE) != null,
                 "initial selected attitude");
@@ -165,7 +176,7 @@ internal static partial class VideoLifetimeTests
                 long now = Stopwatch.GetTimestamp();
                 if (!StreamAttitude) { return; }
                 if ((now - _attitudeTicks) / (double)Stopwatch.Frequency > .1) { Attitude(_heading, boot: _boot); }
-                if (_heartbeat.HasValue && (now - _heartbeatTicks) / (double)Stopwatch.Frequency > 1)
+                if (StreamHeartbeat && _heartbeat.HasValue && (now - _heartbeatTicks) / (double)Stopwatch.Frequency > 1)
                 { Heartbeat(_heartbeat.Value.Mode, _heartbeat.Value.Armed); }
             }
         }
@@ -269,9 +280,15 @@ internal static partial class VideoLifetimeTests
                     Observer?.Invoke(packet, Stopwatch.GetTimestamp());
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.MOUNT_CONTROL)
                     { Interlocked.Increment(ref _mountTargets); }
+                    else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.TIMESYNC && Reports)
+                    {
+                        Send(MAVLink.MAVLINK_MSG_ID.TIMESYNC, new MAVLink.mavlink_timesync_t
+                        { tc1 = _clock.ElapsedMilliseconds * 1000000 + 1, ts1 = packet.ToStructure<MAVLink.mavlink_timesync_t>().ts1 });
+                    }
                     else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG)
                     {
                         var command = packet.ToStructure<MAVLink.mavlink_command_long_t>();
+                        if (command.command == (ushort)MAVLink.MAV_CMD.REQUEST_MESSAGE && Reports) { SendReport((int)command.param1); }
                         if (command.command == (ushort)MAVLink.MAV_CMD.DO_MOUNT_CONTROL)
                         { Interlocked.Increment(ref _mountTargets); }
                         else if (command.command == (ushort)MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL)
@@ -291,6 +308,7 @@ internal static partial class VideoLifetimeTests
                             if (acknowledge)
                             {
                                 if (ServoAckDelayMs > 0) { Thread.Sleep(ServoAckDelayMs); }
+                                HeldServoAck?.Wait(1500);
                                 Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t
                                 { command = command.command, result = (byte)MAVLink.MAV_RESULT.ACCEPTED });
                             }
@@ -305,7 +323,26 @@ internal static partial class VideoLifetimeTests
             _workerState = "stopped";
         }
 
-        private void Send(MAVLink.MAVLINK_MSG_ID id, object payload, byte system = 201)
+        // The aircraft does each servo command at once. It has no RELAY_STATUS.
+        private void SendReport(int message)
+        {
+            int Pwm(int channel) { lock (_gate) { return _servoTargets.LastOrDefault(target => target.Channel == channel).Pwm; } }
+            if (message == (int)MAVLink.MAVLINK_MSG_ID.SYS_STATUS)
+            {
+                Send(MAVLink.MAVLINK_MSG_ID.SYS_STATUS, new MAVLink.mavlink_sys_status_t
+                { onboard_control_sensors_enabled = (uint)MAVLink.MAV_SYS_STATUS_SENSOR.MOTOR_OUTPUTS });
+            }
+            else if (message == (int)MAVLink.MAVLINK_MSG_ID.SERVO_OUTPUT_RAW)
+            {
+                Send(MAVLink.MAVLINK_MSG_ID.SERVO_OUTPUT_RAW, new MAVLink.mavlink_servo_output_raw_t
+                {
+                    time_usec = (uint)(_clock.ElapsedMilliseconds * 1000), servo9_raw = (ushort)Pwm(9), servo10_raw = (ushort)Pwm(10),
+                    servo14_raw = (ushort)Pwm(14),
+                });
+            }
+        }
+
+        internal void Send(MAVLink.MAVLINK_MSG_ID id, object payload, byte system = 201)
         {
             lock (_gate)
             {

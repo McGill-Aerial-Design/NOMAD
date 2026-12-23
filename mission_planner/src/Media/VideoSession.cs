@@ -31,7 +31,7 @@ namespace NOMAD.MissionPlanner
         private long _detectionRevision, _sequence;
         private long _generation;
         private VideoState _state;
-        private string _error;
+        private string _error, _streamFault;
         private readonly NOMADConfig _trackingAircraft;
         private VideoInputProfile _trackingProfile;
 
@@ -53,6 +53,9 @@ namespace NOMAD.MissionPlanner
 
         public VideoState State { get { lock (_gate) { return _state; } } }
         public string Error { get { lock (_gate) { return _error; } } }
+        // The error that ended the camera, from the error until the next stream. The state stays Streaming while the
+        // camera closes, and the last pictures can still be fresh: do not take a new target from them.
+        internal string StreamFault { get { lock (_gate) { return _streamFault; } } }
         internal string VisionError { get { lock (_gate) { return _visionError; } } }
         // For the status bar: the newest error comes first, so an old text does not hide a later one. Null: no error.
         internal string AnalysisError
@@ -140,7 +143,7 @@ namespace NOMAD.MissionPlanner
                             {
                                 generation = _generation;
                                 if (_state == VideoState.Stopping || _state == VideoState.Disposed) { return; }
-                                _state = VideoState.Streaming;
+                                _state = VideoState.Streaming; _streamFault = null;
                             }
                             ReadFrames(resource, generation, token);
                         }
@@ -162,7 +165,11 @@ namespace NOMAD.MissionPlanner
                 lock (_gate)
                 {
                     if (_state != VideoState.Disposed && !(token.IsCancellationRequested && IsWorkerFailure(error)))
-                    { _error = error.Message; }
+                    {
+                        _error = !IsWorkerFailure(error) ? error.Message :
+                            "Media worker stopped (" + MediaWorkerHost.LastFailure + "). Start the video again.";
+                        EndTarget(_error);
+                    }
                 }
             });
             lock (_gate)
@@ -173,6 +180,13 @@ namespace NOMAD.MissionPlanner
                     _cancellation?.Dispose(); _cancellation = null;
                 }
             }
+        }
+
+        // The end of the media worker can have ended the target before this, and then its text stays.
+        private void EndTarget(string cause)
+        {
+            lock (_gate)
+            { RetireRegion(); _targetFault = _targetFault ?? "Tracking stopped: the video failed: " + cause; }
         }
 
         private static bool IsWorkerFailure(Exception error) => error is MediaWorkerException ||
@@ -279,6 +293,12 @@ namespace NOMAD.MissionPlanner
                         }
                         finally { frame?.Dispose(); MediaPixels.Dispose(image); }
                     }
+                }
+                // Now, because the end of the lanes and of the camera can take seconds. The view would say "Video stale".
+                catch (Exception error) when (!token.IsCancellationRequested && !IsWorkerFailure(error))
+                {
+                    lock (_gate) { _streamFault = error.Message; EndTarget(error.Message); }
+                    throw;
                 }
                 finally
                 {

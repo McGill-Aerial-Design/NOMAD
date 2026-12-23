@@ -74,6 +74,7 @@ internal static partial class VideoLifetimeTests
             Run("media worker holds the vision folders that it uses", HeldVisionFolders);
             Run("media worker replaces a damaged vision file and names one that is in use", DamagedVisionFile);
             Run("native worker start that fails after launch stops the launched child", MediaWorkerFailedStart);
+            Run("media worker failures reach the operator and the logs", MediaWorkerErrors);
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
             Run("media worker cancels an operation that waits for the GPU", CanceledWaitForTheGpu);
@@ -100,6 +101,7 @@ internal static partial class VideoLifetimeTests
             Run("camera EOF, unplug and failed startup reach every viewer and permit explicit restart", SharedCameraEndAndFailure);
             Run("camera close joins before reopen, source generations fence late pixels and networks stay separate",
                 SharedCameraClosingAndSourceChange);
+            Run("shared camera error reaches fly follow before the camera is closed", SharedCameraErrorBeforeClose);
             Run("playback controls attached", PlaybackControlsAttached);
             Run("video options open in an overlay sheet", VideoOptionsSheet);
             Run("WPF video actions preserve native playback, host DPI and fullscreen keyboard input", WpfVideoActions);
@@ -107,6 +109,7 @@ internal static partial class VideoLifetimeTests
             Run("tracking refusal stays visible after fresh video", TrackingFailureFeedback);
             Run("silent video shows stale status and releases HUD pixels until fresh recovery", StaleVideoDisplay);
             Run("snapshot files preserve captures and handle write failure", SnapshotFilesAndFailure);
+            Run("a failed snapshot or observation gives its cause and leaves no file", FailedPictureFiles);
             Run("video toggles fit enabled labels at enlarged fonts", VideoToggleButtonSizing);
             Run("disabled buttons remain readable and inactive in the dark theme", DisabledButtonsKeepContrast);
             Run("tracking ray geometry and calibrated image directions", TrackingRayGeometry);
@@ -166,6 +169,34 @@ internal static partial class VideoLifetimeTests
             Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);
             Run("command end: a disconnect or a failed write says that no hold went out", CommandEndWithoutHold);
             Run("command end: the hold is checked again when it is written", CommandEndChecksAtTheWrite);
+            Run("command end: an old heartbeat keeps the hold", OldHeartbeatKeepsTheHold);
+            Run("command end: a lost heartbeat ends with a hold and an alert", LostHeartbeatEndsWithAHold);
+            Run("command end: a guided target of Mission Planner gets no hold", MissionPlannerTargetGetsNoHold);
+            Run("command end: a target that stalls after the stop gets no hold", () => AStalledTargetGetsNoHold(false));
+            Run("command end: a target to the same point that stalls gets no hold", () => AStalledTargetGetsNoHold(true));
+            Run("command end: a target on another link cancels the hold that waits", ATargetOnAnotherLinkCancelsTheHold);
+            Run("command end: a target during the write of the hold alerts", ATargetDuringTheWriteOfTheHoldAlerts);
+            Run("command end: a target on a closed link cancels nothing", ATargetOnAClosedLinkCancelsNothing);
+            Run("command end: one other write gives no long wait", ABusyLinkGivesNoLongWait);
+            Run("command end: many small writes delay the hold shortly", () => ManySmallWritesDelayTheHoldShortly(false));
+            Run("command end: many small writes delay the exit shortly", () => ManySmallWritesDelayTheHoldShortly(true));
+            Run("command end: a late report of a target alerts", ALateReportAlerts);
+            Run("command end: the limit of the waits leaves time for one report", TheLimitLeavesTimeForOneReport);
+            Run("command end: a refused velocity gives no alert", ARefusedVelocityGivesNoAlert);
+            Run("command end: the exit has time for the hold", TheExitHasTimeForTheHold);
+            Run("command end: each aircraft has its own alert", EachAircraftHasItsOwnAlert);
+            Run("command end: no alert before the first velocity", NoAlertBeforeTheFirstVelocity);
+            Run("command end: a guided target of another station gets no hold", AnotherStationGetsTheAircraft);
+            Run("command end: a command on another link ends nothing", ACommandOnAnotherLinkEndsNothing);
+            Run("command end: a reposition command of this computer gets no hold", MissionPlannerRepositionGetsNoHold);
+            Run("command end: commands leave the packet events of Mission Planner alone", CommandsLeaveThePacketEventsAlone);
+            Run("command end: a new Fly To Here altitude ends nothing", MissionPlannerAltitudeEndsNothing);
+            Run("command end: a target that Mission Planner could not send gives an alert",
+                FailedMissionPlannerTargetAlerts);
+            Run("command end: a target of Mission Planner after the hold comes last", ALateMissionPlannerTargetComesLast);
+            Run("command end: a hold that waits 1 s gives an alert until the end is known", AWaitingHoldAlerts);
+            Run("command end: alerts show and speak only when the aircraft can fly on", AlertsOnlyWhenTheAircraftCanFlyOn);
+            Run("command end: the pilot comes before a closed link", ThePilotComesBeforeAClosedLink);
             Run("command end: another window sends no obstacle points during fly follow",
                 () => CommandWithholdsPointsOfAnotherPlayer(true));
             Run("command end: another window sends no obstacle points during fly to here",
@@ -174,6 +205,7 @@ internal static partial class VideoLifetimeTests
             Run("command end: Settings opens only after the stop", SettingsWaitForTheCommandEnd);
             Run("fly to here preflight: shared items, go-to items, avoidance division", PlannedGoToPreflight);
             Run("fly to here in a live player: map menu host, refusal, button and badge", PlannedGoToInPlayer);
+            Run("fly to here is blocked in the map menu when its warnings fail", FailedGoToWarnings);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
             Run("obstacle columns fade with the age of their cell", ObstacleColumnsFadeByAge);
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);
@@ -189,6 +221,7 @@ internal static partial class VideoLifetimeTests
             Run("lock order: a lost target during a gimbal request ends fly follow", LostTargetDuringGimbalRequest);
             Run("lock order: a failed tracker during a gimbal request ends fly follow", FailedTrackerDuringGimbalRequest);
             Run("a gimbal request that ends after its target keeps the first cause", GimbalRequestEndsAfterItsTarget);
+            Run("the end of the media worker during a status update keeps the first cause", FaultDuringStatusUpdate);
             Run("lock order: the end of a flight command does not wait for the output lock", CommandEndNeedsNoOutputLock);
             Run("busy native requests retain elapsed visual steering time", TrackingBusyVisualTime);
             Run("fresh 30 Hz tracking samples reach bounded native requests", TrackingRequestCadence);
@@ -257,6 +290,7 @@ internal static partial class VideoLifetimeTests
             Run("the status bar and fly follow name a tracker failure", TrackerFailureInPlayer);
             Run("a depth or detection failure turns off only itself", AnalysisFailures);
             Run("a failed picture ends the stream with its cause", DisplayFailure);
+            Run("depth without a media worker gives the reason", DepthWithoutWorker);
             Run("a media worker that dies ends fly follow with its cause", WorkerDeathDuringFlyFollow);
             Run("pending tracker initialization waits for a fresh result without control admission", PendingRegionInitialization);
             Run("tracking samples stay independent of newer plain display frames", TrackingSampleDisplayIndependence);
@@ -270,8 +304,7 @@ internal static partial class VideoLifetimeTests
             Run("gimbal report request waits for the request slot", GimbalReportsWaitForSlot);
             Run("continuous payload sliders send calibrated PWM and preserve Safe", ContinuousPayloadSlider);
             Run("a packet reader gets each ACK while Mission Planner holds the link", AckReachesReaderOnHeldLink);
-            Run("a payload Safe gets its ACK after a command of Mission Planner", SafeAfterMissionPlannerCommand);
-            Run("payload results stay until an accepted Safe", OwnPayloadResults);
+            Run("payload results stay until a confirmed Safe", OwnPayloadResults);
             Run("payload clicks show no target that was not sent", PayloadClicksShowNoTarget);
             Run("continuous payload sliders move during the servo gimbal stream", SliderDuringServoStream);
             Run("servo gimbal calibration and video profiles stay isolated", ServoGimbalConfiguration);
@@ -417,6 +450,12 @@ internal static partial class VideoLifetimeTests
         { Application.DoEvents(); Thread.Sleep(1); }
         Check(ready(), "Timed out waiting for " + name);
     }
+
+    private static int _lastPort = 20000;
+
+    // Each player that plays gets its own address. The stop of a player ends on a worker. A player with the same address
+    // that starts before that end joins the open receiver, as Dashboard, Video and HUD do, and its own pipeline stays closed.
+    private static string OwnAddress() => "udp://@:" + Interlocked.Increment(ref _lastPort);
 
     private static void CheckClean(FakeVideoPipeline fake)
     {

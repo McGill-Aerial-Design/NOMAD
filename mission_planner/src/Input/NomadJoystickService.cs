@@ -47,7 +47,7 @@ namespace NOMAD.MissionPlanner
         // The plugin exit, which can run on Mission Planner's plugin thread. A payload that a control holds right now goes to
         // Safe before the output retires. A latched payload stays: a program that closes must not move it. The wait has a limit,
         // because a stalled link must not stop Mission Planner from closing. Mission Planner closes the link after this, and a
-        // written frame can still be lost then. A Safe without its own ACK does not end, so the wait uses its full time and
+        // written frame can still be lost then. A Safe without a report does not end, so the wait uses its full time and
         // keeps the link open after the write.
         public void Dispose()
         {

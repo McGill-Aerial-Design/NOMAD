@@ -9,76 +9,63 @@ using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using NOMAD.MissionPlanner;
 
-// A payload Safe goes out at once, also on a busy link, and its status tells what happened.
+// A payload Safe goes out at once, also on a busy link, and only a new report of its output confirms it.
 internal static partial class PayloadTests
 {
-    private const string Sent = "Safe sent, not confirmed", Changed = "Aircraft or link changed";
+    private const string Sent = "Safe sent, not confirmed", Changed = "Aircraft, link or settings changed";
     private static readonly (string Name, Action Run)[] SafeCases =
     {
         ("busy link without an answer", SafeOnBusyLink),
         ("stalled write", SafeWriteStalls),
         ("no other request waits", SafeHoldsNoOtherRequest),
-        ("servo gimbal tracking", SafeDuringServoTracking),
-        ("gimbal with ACK stops between its axes", SafeStopsGimbalBetweenAxes),
+        ("three payloads", ThreeSafes),
         ("activation of a servo stops at its Safe", () => ActivationStopsAtSafe("servo")),
         ("activation of a relay stops at its Safe", () => ActivationStopsAtSafe("lamp")),
         ("relay pulse stops at its Safe", () => ActivationStopsAtSafe("pump")),
         ("servo repeat stops at its Safe", () => ActivationStopsAtSafe("winch")),
-        ("repeats of an activation", ActivationRepeats),
-        ("termination during an activation and Safes without an answer", TerminationAtOnce),
-        ("ACK rejected", SafeRejected),
-        ("no answer, end of the Safe", SafeWithoutAnswerEnds),
-        ("result of each payload until its accepted Safe", OwnResults),
+        ("activation that waits for the write lock during its Safe", ActivationNeverFollowsSafe),
+        ("writes of each command without an answer", WritesWithoutAnswer),
+        ("termination goes before the payload commands", TerminationGoesFirst),
+        ("termination before an activation that starts", TerminationBeforeActivation),
+        ("termination before the other gimbal axes", TerminationBeforeGimbal),
+        ("ACKs confirm nothing", AcksConfirmNothing),
+        ("reports before the Safe on a slow uplink", ReportsBeforeSafe),
+        ("old report that comes late", OldReportComesLate),
+        ("clock of the autopilot", ClockOfAutopilot),
+        ("autopilot starts again during a Safe", AutopilotRestarts),
+        ("report during a pulse", ReportDuringPulse),
+        ("safety switch", SafetySwitch),
+        ("different command to the output of a Safe", OtherCommandDuringSafe),
+        ("tracking on the channel of a Safe without a gimbal angle", SafeRetiresTracking),
+        ("hazardous payload before its first Safe", HazardousNeedsSafe),
+        ("relay without reports", RelayWithoutReports),
+        ("pulse of a relay that is ON", PulseStartsWithOff),
+        ("pulse that leaves its relay ON", PulseLeavesRelayOn),
+        ("result of each payload until its confirmed Safe", OwnResults),
         ("lock of each aircraft after a Safe without an answer", () => LockOfEachAircraft("safe")),
-        ("lock of each aircraft after a rejected Safe", () => LockOfEachAircraft("rejected")),
         ("lock of each aircraft after an activation without an answer", () => LockOfEachAircraft("activation")),
         ("lock after new settings", LockAfterNewSettings),
-        ("relay initialization in doubt", RelayInitializationInDoubt),
         ("request without an answer on a different connection", RequestOnOtherConnection),
-        ("held gimbal stick after a Safe of its servo", SafeRetiresGimbalStick),
         ("age of each action of one sample", EachActionIsNotLate),
-        ("pulse retired after its relay OFF", PulseRetiredAfterRelayOff),
+        ("activation on a link that takes no data", ActivationOnStalledLink),
         ("write fault", SafeWriteFault),
         ("aircraft change", () => SafeEndsOnChange("aircraft")),
         ("link change", () => SafeEndsOnChange("stream")),
-        ("link closed before the write", SafeOnClosedLink),
-        ("new aircraft while the old Safe waits", SafeForNewAircraft),
-        ("three payloads without an answer", ThreeSafesWithoutAnswer),
-        ("two payloads on a free link", TwoSafesOnFreeLink),
+        ("link closed", () => SafeEndsOnChange("close")),
+        ("link closed during the write", () => SafeEndsOnChange("write")),
+        ("plugin exit", () => SafeEndsOnChange("exit")),
         ("input lost", () => AutomaticSafeOnBusyLink("lost")),
         ("conflict", () => AutomaticSafeOnBusyLink("conflict")),
         ("release", () => AutomaticSafeOnBusyLink("release")),
         ("Settings opens", () => AutomaticSafeOnBusyLink("settings")),
         ("exit", () => WithLongExit(() => AutomaticSafeOnBusyLink("exit"))),
-        ("exit with a held axis", () => WithLongExit(ExitOnFreeLink)),
         ("exit with a stalled write", ExitWithStalledWrite),
         ("exit with a latched payload", ExitKeepsLatchedPayload),
-        ("late activation", ActivationIsNotLate),
-        ("target after an activation timeout", TargetAfterActivationTimeout),
         ("target after a command that was not sent", TargetAfterUnsentCommand),
         ("target during a Safe", TargetDuringSafe),
-        ("quiet link, first ACK counts", FirstAckCountsOnQuietLink),
-        ("late ACK of the gimbal stream", () => AckOfDifferentCommand("stream")),
-        ("late ACK of the activation of a different payload", () => AckOfDifferentCommand("activation")),
-        ("late ACK of the Safe of a different payload", () => AckOfDifferentCommand("Safe")),
-        ("late ACK of a command of Mission Planner itself", () => AckOfDifferentCommand("Mission Planner")),
-        ("ACK of a stopped activation after more than 2 s", () => LateAckOfStoppedActivation(MAVLink.MAV_RESULT.ACCEPTED)),
-        ("rejection of a stopped activation after more than 2 s", () => LateAckOfStoppedActivation(MAVLink.MAV_RESULT.DENIED)),
-        ("two payloads on a slow radio with lost frames", TwoSafesOnSlowRadio),
-        ("one rejected and one accepted Safe with lost frames", RejectedAndAcceptedSafe),
-        ("late ACK of the same Safe", AckOfSameSafe),
-        ("ACK to a different station, aircraft or command", ForeignAcks),
-        ("no late ACK on a new link", NoLateAckOnNewLink),
-        ("termination before the other gimbal axes", () => TerminationBeforeGimbal(false)),
-        ("termination waits for a gimbal axis without an answer", () => TerminationBeforeGimbal(true)),
-        ("termination before an activation that starts", TerminationBeforeActivation),
-        ("activation gets the ACK of a different Safe", ActivationInDoubt),
         ("axis positions during the gimbal stream", AxisDuringServoStream),
-        ("lost position during the gimbal stream", LostPositionLocks),
-        ("position in doubt", () => PositionInDoubt(false)),
-        ("hazardous position in doubt", () => PositionInDoubt(true)),
-        ("pulse with an ACK in doubt", PulseInDoubt),
-        ("positions after a lost ACK", PositionsAfterLostAck),
+        ("positions without an ACK", PositionsWithoutAck),
+        ("lost last position", LostPosition),
         ("held axis after a Safe", SafeRetiresAxis),
         ("switch from activate to Safe", () => SwitchToSafe("AxisSwitch3", true)),
         ("button pair from activate to Safe", () => SwitchToSafe("ButtonPair", true)),
@@ -89,7 +76,6 @@ internal static partial class PayloadTests
         ("switch to Safe during a conflict", SwitchToSafeInConflict),
         ("switch to Safe without an aircraft", SwitchToSafeWithoutAircraft),
         ("centered axis after a Safe", () => CenteredAxisKeepsSafe("click")),
-        ("centered axis after a held Safe button", () => CenteredAxisKeepsSafe("button")),
         ("centered axis after a lost input", () => CenteredAxisKeepsSafe("lost")),
         ("centered axis after Settings", () => CenteredAxisKeepsSafe("settings")),
         ("centered axis after a failed tick", () => CenteredAxisKeepsSafe("fault")),
@@ -98,7 +84,6 @@ internal static partial class PayloadTests
         ("centered axis at the start", () => CenteredAxisKeepsSafe("start")),
         ("write fault in each native request", FaultFreesLink),
         ("tick during the exit", TickDuringExit),
-        ("winch after its repeat window", WinchAfterRepeatWindow),
         ("exit keeps the link open after a Safe", () => WithLongExit(ExitKeepsLinkOpen, 3000)),
     };
 
@@ -119,54 +104,68 @@ internal static partial class PayloadTests
 
     private static int DirectCount(MissionPlanner.MAVLinkInterface connection)
     { lock (connection.Commands) { return connection.Direct.Count; } }
+
     // Each case holds the link busy until this returns, so the deadline only ends a failed test.
     private static void WaitDirect(MissionPlanner.MAVLinkInterface connection, int expected, string diagnostic) =>
         Check(SpinWait.SpinUntil(() => DirectCount(connection) >= expected, 15000), diagnostic);
+
     private static void WaitStatus(PayloadController owner, string id, string text) =>
         Check(SpinWait.SpinUntil(() => owner.Status(id).Contains(text), 30000),
             "The status did not become \"" + text + "\": " + owner.Status(id));
+
     // The Safe of a different payload can end later.
     private static void WaitNoWork() =>
         Check(SpinWait.SpinUntil(() => !PayloadController.HasPendingWork, 30000), "The payload work did not end");
+
     private static void CheckLocked(PayloadController owner, MissionPlanner.MAVLinkInterface connection, string id)
     {
-        int before = connection.Commands.Count;
+        // The Safe itself can go out again in this time.
+        int Active() => Count(connection, command => IsRepeat(command) || command.Second == 2000 || command.Second == 1);
+        int before = Active();
         Act(owner, id, "activate");
-        Check(connection.Commands.Count == before, "An activation went out before an accepted Safe");
+        Check(Active() == before, "An activation went out before a confirmed Safe");
     }
-    private static NativeSafe Last(MissionPlanner.MAVLinkInterface connection, int channel)
-    {
-        lock (connection.Commands)
-        {
-            var frame = connection.Wire.Last(command => command.First == channel);
-            return new NativeSafe { Pwm = frame.Second, Ack = frame.Ack };
-        }
-    }
+
+    private static MissionPlanner.NativeCommand Last(MissionPlanner.MAVLinkInterface connection, int channel)
+    { lock (connection.Commands) { return connection.Wire.Last(command => command.First == channel); } }
+
     private struct NativeSafe { internal float Pwm; internal bool Ack; }
+
     private static (NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) Activated()
     {
         var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("other", "ServoToggle", 9));
-        Check(Act(fixture.Owner, "servo", "activate").Contains("Command accepted"), "The fixture did not activate its payload");
+        Check(Act(fixture.Owner, "servo", "activate").Contains("Command confirmed"), "The fixture did not activate its payload");
         return fixture;
     }
 
+    // Lost: the aircraft does not get the servo and relay commands. Cut: it gets nothing, and nothing comes from it.
     private static readonly Func<MissionPlanner.NativeCommand, Task<bool>> Lost = command => MissionPlanner.MAVLinkInterface.Lost,
         Accept = command => Task.FromResult(true);
-    private const string Unanswered = "servo: Safe sent, not confirmed. NOMAD sends it again until the aircraft answers.";
-    // The time until NOMAD takes an ACK as lost. A short time makes a case without answers fast.
-    private static void WithAckWait(int milliseconds, Action test)
+    private static void Cut(MissionPlanner.MAVLinkInterface connection) { connection.Silent = true; connection.Send = Lost; }
+    private static void Restore(MissionPlanner.MAVLinkInterface connection) { connection.Send = Accept; connection.Silent = false; }
+    private const string Unanswered = "servo: Safe sent, not confirmed. NOMAD sends it again until the aircraft reports servo output 8.";
+    // NOMAD writes a command again after writeMs, and a command without a confirmation ends after limitMs.
+    private static void WithTimes(int writeMs, int limitMs, Action test)
     {
-        int time = OutputController.AckWaitMs;
-        OutputController.AckWaitMs = milliseconds;
+        int write = OutputController.WriteMs, limit = OutputController.LimitMs;
+        OutputController.WriteMs = writeMs; OutputController.LimitMs = limitMs;
         try { test(); }
-        finally { OutputController.AckWaitMs = time; }
+        finally { OutputController.WriteMs = write; OutputController.LimitMs = limit; }
     }
     private static int Count(MissionPlanner.MAVLinkInterface connection, Func<MissionPlanner.NativeCommand, bool> kind)
     { lock (connection.Commands) { return connection.Commands.Count(kind); } }
+
     private static int Count(MissionPlanner.MAVLinkInterface connection, int channel, float value) =>
         Count(connection, command => command.First == channel && command.Second == value);
+
     private static void WaitCount(MissionPlanner.MAVLinkInterface connection, int channel, float value, string diagnostic) =>
         Check(SpinWait.SpinUntil(() => Count(connection, channel, value) > 0, 10000), diagnostic);
+
+    // The reports of the outputs that the aircraft sends by itself.
+    private static void Report(MissionPlanner.MAVLinkInterface connection, bool relay, int times)
+    { for (int report = 0; report < times; report++) { connection.Report(relay); Thread.Sleep(20); } }
+    private static bool IsRepeat(MissionPlanner.NativeCommand command) =>
+        command.Kind == MAVLink.MAV_CMD.DO_REPEAT_RELAY || command.Kind == MAVLink.MAV_CMD.DO_REPEAT_SERVO;
 
     // Mission Planner holds the link all the time. A Safe does not need the link for itself, so it goes on and ends.
     private static void SafeOnBusyLink()
@@ -179,7 +178,7 @@ internal static partial class PayloadTests
             if (Thread.CurrentThread.ManagedThreadId == caller) { fault = "The Safe ran on its caller thread"; }
             if (!Task.Run(() => target.NativeRequestBusy).Wait(10000)) { fault = "The Safe held the output lock"; }
         };
-        connection.giveComport = true; connection.Send = Lost;
+        connection.giveComport = true; Cut(connection);
         var watch = Stopwatch.StartNew();
         var safe = fixture.Owner.ActAsync("servo", "safe");
         WaitDirect(connection, 2, "No Safe went out on the busy link: " + fixture.Owner.Status("servo"));
@@ -195,14 +194,15 @@ internal static partial class PayloadTests
             command.Second == 1000 && command.System == 4 && command.Component == 2), "The Safe had the wrong output or aircraft");
         // Settings awaits this task before its window opens.
         Check(fixture.Owner.WaitForPendingAsync(200).Wait(8000), "A Safe without an answer holds the Settings window for ever");
-        connection.Send = Accept; Wait(safe);
-        Check(safe.Result == "servo: Safe accepted." && connection.giveComport && !PayloadController.HasPendingWork,
-            "The answer on the busy link did not end the Safe: " + safe.Result);
+        Restore(connection); Wait(safe);
+        Check(safe.Result == "servo: Safe confirmed: servo output 8 reports 1000 µs." && connection.giveComport &&
+            !PayloadController.HasPendingWork, "The report on the busy link did not end the Safe: " + safe.Result);
         connection.giveComport = false;
         Act(fixture.Owner, "servo", "activate");
-        Check(Last(connection, 8).Pwm == 2000, "The accepted Safe did not unlock the payload");
+        Check(Last(connection, 8).Second == 2000, "The confirmed Safe did not unlock the payload");
     }
 
+    // A stalled write holds the write lock of Mission Planner, so nothing goes out. The user interface goes on.
     private static void SafeWriteStalls()
     {
         var fixture = Activated(); var connection = fixture.Connection;
@@ -218,23 +218,18 @@ internal static partial class PayloadTests
                 Check(fixture.Owner.Status("servo").Contains("Nothing sent yet"),
                     "The status claimed a Safe that the link did not take: " + fixture.Owner.Status("servo"));
                 CheckLocked(fixture.Owner, connection, "servo");
-                other = fixture.Owner.ActAsync("other", "safe");
-                WaitCount(connection, 9, 1000, "A stalled write of one payload held the Safe of another payload");
-                Check(Task.Run(() => PayloadController.HasPendingWork && OutputController.CaptureTarget(fixture.Config) != null)
-                    .Wait(10000), "A stalled write blocked the user interface");
-                // The stalled frame can still go out, so this ACK does not tell which of the two Safes the aircraft got.
-                Check(!SpinWait.SpinUntil(() => other.IsCompleted, 300), "An ACK during a stalled write counted for a Safe: " +
-                    fixture.Owner.Status("other"));
+                Check(Task.Run(() => { other = fixture.Owner.ActAsync("other", "safe"); }).Wait(10000) && Task.Run(() =>
+                    PayloadController.HasPendingWork && OutputController.CaptureTarget(fixture.Config) != null).Wait(10000),
+                    "A stalled write blocked the user interface");
             }
             finally { release.Set(); }
             Wait(safe); Wait(other); WaitNoWork();
-            Check(safe.Result.Contains("Safe accepted") && other.Result.Contains("Safe accepted"),
+            Check(safe.Result.Contains("Safe confirmed") && other.Result.Contains("Safe confirmed"),
                 "The Safes did not end after the link moved again: " + safe.Result);
-            Check(Last(connection, 8).Pwm == 1000, "An action from the stall went out after the Safe");
         }
     }
 
-    // A Safe without an answer holds no other request. Only its own payload and the servo gimbal wait.
+    // A Safe without an answer holds no other request, and only its own payload waits.
     private static void SafeHoldsNoOtherRequest()
     {
         var fixture = ServoGimbal(); var connection = fixture.Connection;
@@ -242,222 +237,470 @@ internal static partial class PayloadTests
         var target = OutputController.CaptureTarget(fixture.Config);
         var safe = fixture.Owner.ActAsync("servo", "safe");
         WaitStatus(fixture.Owner, "servo", Sent);
-        Check(!target.NativeRequestBusy && !OutputController.BeginTermination(), "A Safe without an answer holds the link");
-        Check(target.SendAsync(MAVLink.MAV_CMD.DO_SET_MODE, 1, 29, first: true).Wait(5000), "A termination did not go out during a Safe");
-        OutputController.EndTermination();
+        Check(!target.NativeRequestBusy, "A Safe without an answer holds the link");
         Check(target.ReadParameterAsync("SERVO8_TRIM").Wait(5000) && connection.Reads == 1, "A parameter read did not go out during a Safe");
         connection.Write = () => Task.FromResult(true);
         Check(target.WriteParameterAsync("SERVO8_TRIM", 1000, () => true).Wait(5000), "A parameter write did not go out during a Safe");
         var gimbal = Track(1); Wait(gimbal);
-        Check(gimbal.Result.Outcome == GimbalRequestOutcome.Busy && OutputController.ServoGimbalWaits &&
-            GimbalController.LastCommandStatus == OutputController.GimbalWaitText,
-            "The servo gimbal does not say why it waits: " + GimbalController.LastCommandStatus);
+        Check(gimbal.Result.Submitted, "The servo gimbal waits for the Safe of a different channel: " + gimbal.Result.Message);
         CheckLocked(fixture.Owner, connection, "servo");
-        var other = fixture.Owner.ActAsync("other", "activate");
-        WaitCount(connection, 9, 2000, "The Safe of one payload refused the activation of another one");
-        // A mount gimbal uses a different command.
-        var axes = fixture.Config.SelectedGimbalAxes; fixture.Config.SelectedGimbalAxes = null;
-        Check(!OutputController.ServoGimbalWaits, "A mount gimbal waits for a servo Safe");
-        fixture.Config.SelectedGimbalAxes = axes;
-        connection.Send = Accept; Wait(safe); Wait(other);
-        Check(safe.Result.Contains("Safe accepted") && !target.NativeRequestBusy && !OutputController.ServoGimbalWaits,
-            "The Safe did not end: " + safe.Result);
-    }
-
-    private static void SafeDuringServoTracking()
-    {
-        var fixture = ServoGimbal(); var connection = fixture.Connection;
-        Wait(Track(0)); Wait(Track(1));
-        Check(!connection.Commands.Last().Ack, "The fixture did not start the servo stream");
-        using (var entered = new ManualResetEventSlim())
-        using (var release = new ManualResetEventSlim())
-        {
-            var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            connection.Send = command =>
-            {
-                if (command.First == 14) { entered.Set(); release.Wait(5000); }
-                return command.First == 8 ? held.Task : Task.FromResult(true);
-            };
-            var frame = Track(2);
-            Check(entered.Wait(5000), "The servo stream did not write");
-            var safe = fixture.Owner.ActAsync("servo", "safe");
-            try { WaitCount(connection, 8, 1000, "Servo tracking kept the Safe from the link"); }
-            finally { release.Set(); }
-            Wait(frame);
-            Check(frame.Result.Submitted, "The Safe stopped a servo target half way, and tracking ended: " + frame.Result.Message);
-            int before = Count(connection, command => command.First >= 14);
-            float pitch = GimbalController.TargetPitchDeg;
-            long claim = GimbalController.ManualRevision;
-            for (int next = 3; next < 33; next++)
-            {
-                var result = Track(next); Wait(result);
-                Check(result.Result.Outcome == GimbalRequestOutcome.Busy, "Servo tracking sent a target during a Safe");
-                GimbalController.ApplyStick(0, 1, .05f, true); GimbalController.NudgeScreenTarget(0, 1, 5);
-            }
-            Check(Count(connection, command => command.First >= 14) == before && !safe.IsCompleted, "The servo gimbal sent a command during a Safe");
-            Check(GimbalController.TargetPitchDeg == pitch && GimbalController.ManualRevision == claim,
-                "The gimbal target moved during the wait, so the gimbal jumps after it: " + GimbalController.TargetPitchDeg);
-            connection.Send = Accept; held.SetResult(true); Wait(safe);
-            Check(safe.Result.Contains("Safe accepted"), "Servo tracking changed the Safe result: " + safe.Result);
-            var after = Track(33); Wait(after);
-            Check(after.Result.Submitted, "Servo tracking did not go on after the Safe");
-        }
-    }
-
-    // The first axis waits for its ACK in the helper of Mission Planner. So the first ACK does not tell which command it answers.
-    private static void SafeStopsGimbalBetweenAxes()
-    {
-        var fixture = ServoGimbal(); var connection = fixture.Connection;
-        var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        connection.Send = command => command.First == 14 ? held.Task : command.First == 8 ? MissionPlanner.MAVLinkInterface.Lost :
-            Task.FromResult(true);
-        var gimbal = GimbalController.RequestScreenTargetAsync(5, 0, 5);
-        WaitCommands(connection, 2, "First gimbal axis");
-        var safe = fixture.Owner.ActAsync("servo", "safe");
-        WaitCount(connection, 8, 1000, "A gimbal axis that waits for its ACK held the Safe");
-        held.SetResult(true); Wait(gimbal);
-        Check(gimbal.Result.Outcome == GimbalRequestOutcome.Unknown && Count(connection, command => command.First == 15) == 0,
-            "The next gimbal axis went before the Safe: " + gimbal.Result.Message);
-        Check(!SpinWait.SpinUntil(() => safe.IsCompleted, 300), "The ACK of a gimbal axis can count for a Safe");
+        Check(Act(fixture.Owner, "other", "activate").Contains("Command confirmed"), "The Safe of one payload held the activation of another one");
+        Check(!safe.IsCompleted, "The ACK or report of a different output ended the Safe: " + fixture.Owner.Status("servo"));
         connection.Send = Accept; Wait(safe);
-        Check(safe.Result.Contains("Safe accepted"), "The Safe did not end after the gimbal axis: " + safe.Result);
+        Check(safe.Result.Contains("Safe confirmed"), "The Safe did not end: " + safe.Result);
+    }
+
+    // Each payload goes on by itself. The first frame of one Safe is lost, and the aircraft refuses the command of another one.
+    private static void ThreeSafes()
+    {
+        var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("other", "ServoToggle", 9), Definition("lamp", "RelayToggle", 2));
+        var connection = fixture.Connection; var ids = new[] { "servo", "other", "lamp" };
+        foreach (string id in ids) { Act(fixture.Owner, id, "activate"); }
+        connection.Send = command => command.First == 8 && Count(connection, 8, 1000) == 1 ? MissionPlanner.MAVLinkInterface.Lost :
+            Task.FromResult(command.First != 9);
+        var watch = Stopwatch.StartNew();
+        var safes = ids.Select(id => fixture.Owner.ActAsync(id, "safe")).ToArray();
+        WaitDirect(connection, 6, "Not each payload got a Safe");
+        Check(watch.ElapsedMilliseconds < 900 && connection.Direct.Skip(3).Take(3).Select(command => command.First).Distinct().Count() == 3,
+            "A payload waited for the Safe of a different one: " + watch.ElapsedMilliseconds + " ms");
+        Wait(Task.WhenAll(safes[0], safes[2]));
+        Check(safes[0].Result.Contains("Safe confirmed") && safes[2].Result == "lamp: Safe confirmed: relay 2 reports OFF.",
+            "A lost frame or the refusal of a different payload changed a Safe: " + safes[0].Result + " | " + safes[2].Result);
+        Check(!safes[1].IsCompleted, "The ACK of a different payload ended a refused Safe");
+        WaitStatus(fixture.Owner, "other", "The aircraft refused a command of this type.");
+        connection.Send = Accept; Wait(safes[1]);
+        Check(safes[1].Result.Contains("Safe confirmed"), "The refused Safe did not go on: " + safes[1].Result);
     }
 
     // The Safe ends the repeats of its activation, and nobody sends the activation after it.
-    private static void ActivationStopsAtSafe(string id)
+    private static void ActivationStopsAtSafe(string id) => WithTimes(200, 8000, () =>
     {
         var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("lamp", "RelayToggle", 2),
             Definition("pump", "RelayPulse", 1), Definition("winch", "ServoBidirectional", 10, 1500));
         var connection = fixture.Connection;
-        bool Active(MissionPlanner.NativeCommand command) => command.Kind == MAVLink.MAV_CMD.DO_REPEAT_RELAY ||
-            command.Kind == MAVLink.MAV_CMD.DO_REPEAT_SERVO || command.Second == 2000 || (command.First == 2 && command.Second == 1);
+        bool Active(MissionPlanner.NativeCommand command) => IsRepeat(command) || command.Second == 2000 ||
+            (command.First == 2 && command.Second == 1);
         connection.Send = command => Active(command) ? MissionPlanner.MAVLinkInterface.Lost : Task.FromResult(true);
+        int writes = id == "pump" || id == "winch" ? 1 : 2;
         var activation = fixture.Owner.ActAsync(id, id == "winch" ? "positive" : "activate");
-        Check(SpinWait.SpinUntil(() => Count(connection, Active) == 2, 5000), "The activation without an answer was not sent again");
+        Check(SpinWait.SpinUntil(() => Count(connection, Active) == writes, 5000), "The activation did not go out");
         var safe = fixture.Owner.ActAsync(id, "safe");
         Wait(activation); Wait(safe);
-        Check(!activation.Result.Contains("Command accepted") && safe.Result.Contains("Safe accepted") &&
-            fixture.Owner.Status(id).Contains("Safe accepted") && fixture.Owner.Unconfirmed(id) == null,
-            "The activation result hid the accepted Safe: " + fixture.Owner.Status(id));
-        Check(!SpinWait.SpinUntil(() => Count(connection, Active) != 2, 2300) && !Active(connection.Commands.Last()),
+        Check(safe.Result.Contains("Safe confirmed") && fixture.Owner.Status(id).Contains("Safe confirmed") && fixture.Owner.Unconfirmed(id) == null,
+            "The activation result hid the confirmed Safe: " + fixture.Owner.Status(id));
+        int sent = Count(connection, Active);
+        Check(!SpinWait.SpinUntil(() => Count(connection, Active) != sent, 700) && !Active(connection.Commands.Last()),
             "NOMAD sent the activation again after the Safe");
         Check(!PayloadController.HasPendingWork, "NOMAD stayed busy after the Safe");
         connection.Send = Accept;
         // The payload is known to be off, so a toggle turns it on.
-        Check(Act(fixture.Owner, id, id == "winch" ? "positive" : id == "pump" ? "activate" : "toggle").Contains("Command accepted"),
-            "The accepted Safe did not unlock the payload: " + fixture.Owner.Status(id));
-    }
+        string next = Act(fixture.Owner, id, id == "winch" ? "positive" : id == "pump" ? "activate" : "toggle");
+        Check(next.Contains(writes == 1 ? "Command accepted" : "Command confirmed"), "The confirmed Safe did not unlock the payload: " + next);
+    });
 
-    // Exactly the repeats of Mission Planner, also for a repeat command, which can move the payload two times.
-    private static void ActivationRepeats() => WithAckWait(200, () =>
+    // The activation has its last input check behind it and waits for the write of a different thread. The Safe comes in this time.
+    private static void ActivationNeverFollowsSafe()
     {
         foreach (string id in new[] { "servo", "winch" })
         {
             var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("winch", "ServoBidirectional", 10, 1500));
-            var connection = fixture.Connection;
-            connection.Send = Lost;
+            var connection = fixture.Connection; Task<string> activation, safe;
+            var last = new ManualResetEventSlim(); int checks = 0;
+            Monitor.Enter(connection.writelock);
+            try
+            {
+                activation = fixture.Owner.ActAsync(id, id == "winch" ? "positive" : "activate",
+                    inputStillCurrent: () => { if (Interlocked.Increment(ref checks) == 2) { last.Set(); } return true; });
+                Check(last.Wait(5000), "The activation did not come to its write");
+                Thread.Sleep(50);
+                safe = fixture.Owner.ActAsync(id, "safe");
+                Thread.Sleep(50);
+            }
+            finally { Monitor.Exit(connection.writelock); }
+            Wait(activation); Wait(safe);
+            Check(connection.Commands.All(command => !IsRepeat(command) && command.Second != 2000),
+                "The activation went out after the request of its Safe: " + Traffic(connection));
+            Check(safe.Result.Contains("Safe confirmed"), "The Safe did not end: " + safe.Result);
+        }
+    }
+
+    // A servo or relay value goes out 4 times: a second frame changes nothing. A second pulse could move the payload again.
+    private static void WritesWithoutAnswer() => WithTimes(200, 1200, () =>
+    {
+        foreach (string id in new[] { "servo", "lamp", "winch", "pump" })
+        {
+            var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("lamp", "RelayToggle", 2),
+                Definition("winch", "ServoBidirectional", 10, 1500), Definition("pump", "RelayPulse", 1));
+            var connection = fixture.Connection; bool pulse = id == "winch" || id == "pump";
+            // The aircraft gets only the OFF before the relay pulse.
+            connection.Send = command => id == "pump" && command.Kind == MAVLink.MAV_CMD.DO_SET_RELAY ? Task.FromResult(true) :
+                MissionPlanner.MAVLinkInterface.Lost;
             string result = Act(fixture.Owner, id, id == "winch" ? "positive" : "activate");
-            Check(connection.Commands.Select(command => command.Repeat).SequenceEqual(new[] { 0, 1, 2, 3 }) &&
-                connection.Commands.All(command => command.First == connection.Commands[0].First &&
-                    command.Second == connection.Commands[0].Second && command.Fourth == connection.Commands[0].Fourth),
-                "The activation was not sent 4 times: " + connection.Commands.Count);
-            Check(result.Contains("use Safe") && !connection.giveComport, "An activation without an answer did not say so: " + result);
+            int Writes() => Count(connection, command => IsRepeat(command) == pulse);
+            int sent = Writes();
+            Check(sent == (pulse ? 1 : 4) && !connection.giveComport, "The " + id + " went out " + sent + " times without an answer");
+            Check(result.Contains("sent, not confirmed") && result.Contains("use Safe"), "The status of a lost command: " + result);
             CheckLocked(fixture.Owner, connection, id);
+            Check(!SpinWait.SpinUntil(() => Writes() != sent, 500), "The " + id + " went out again after its end");
             connection.Send = Accept;
-            Check(Act(fixture.Owner, id, "safe").Contains("Safe accepted"), "The Safe after a lost activation did not end");
+            Check(Act(fixture.Owner, id, "safe").Contains("Safe confirmed"), "The Safe after a lost command did not end");
         }
     });
 
-    // No payload command holds the link, so each termination goes out at its first try.
-    private static void TerminationAtOnce()
+    // From OK to the end of the first write of a termination, no payload frame goes out.
+    private static void TerminationGoesFirst() => WithTimes(200, 8000, () =>
     {
         var fixture = Activated(); var connection = fixture.Connection;
-        connection.Send = command => command.Kind == MAVLink.MAV_CMD.DO_SET_MODE ? Task.FromResult(true) : MissionPlanner.MAVLinkInterface.Lost;
+        connection.Send = Lost;
         var activation = fixture.Owner.ActAsync("other", "activate");
         WaitCount(connection, 9, 2000, "The activation did not go out");
-        var target = OutputController.CaptureTarget(fixture.Config);
-        void Terminate(string moment)
+        OutputController.BeginTermination();
+        // A write that started before can still end.
+        Thread.Sleep(50);
+        int frames = DirectCount(connection), requests = Volatile.Read(ref connection.Requests);
+        var safe = fixture.Owner.ActAsync("servo", "safe");
+        Check(!SpinWait.SpinUntil(() => DirectCount(connection) != frames || Volatile.Read(ref connection.Requests) != requests, 700),
+            "A payload frame went out before the termination: " + Traffic(connection));
+        Check(fixture.Owner.Status("servo").Contains("Nothing sent yet"), "The status claimed a Safe: " + fixture.Owner.Status("servo"));
+        connection.Send = Accept; OutputController.EndTermination();
+        Wait(safe); Wait(activation);
+        Check(safe.Result.Contains("Safe confirmed") && activation.Result.Contains("Command confirmed"),
+            "The payload commands did not go on after the termination: " + safe.Result + " | " + activation.Result);
+    });
+
+    // The termination comes between the click and the write.
+    private static void TerminationBeforeActivation()
+    {
+        var fixture = Activated(); int before = fixture.Connection.Commands.Count, checks = 0;
+        var activation = fixture.Owner.ActAsync("other", "activate", inputStillCurrent: () =>
         {
-            Check(!OutputController.BeginTermination(), "A payload command holds the link " + moment);
-            var termination = target.SendAsync(MAVLink.MAV_CMD.DO_SET_MODE, 1, 29, first: true);
-            Check(termination.Wait(5000) && termination.Result, "The termination was not accepted at its first try " + moment);
-            OutputController.EndTermination();
-        }
-        Terminate("during an activation without an answer");
-        var safes = new[] { fixture.Owner.ActAsync("other", "safe"), fixture.Owner.ActAsync("servo", "safe") };
-        for (int gesture = 0; gesture < 20; gesture++) { Terminate("at gesture " + gesture + " after the Safe"); Thread.Sleep(50); }
-        Check(safes.All(safe => !safe.IsCompleted), "The fixture answered a Safe");
-        int before = DirectCount(connection);
-        WaitDirect(connection, before + 2, "The terminations stopped the Safes");
-        connection.Send = Accept; Check(Task.WhenAll(safes).Wait(40000), "The Safes did not end after the terminations"); Wait(activation);
-        Check(safes.All(safe => safe.Result.Contains("Safe accepted")), "The terminations changed the Safes");
+            if (++checks == 2) { OutputController.BeginTermination(); }
+            return true;
+        });
+        Wait(activation); OutputController.EndTermination();
+        Check(checks == 2 && fixture.Connection.Commands.Count == before && activation.Result.Contains("busy"),
+            "An activation went before the termination: " + checks + ", " + activation.Result);
+        Check(Act(fixture.Owner, "other", "activate").Contains("Command confirmed"), "The termination locked the payload");
     }
 
-    private static void SafeRejected()
+    private static void TerminationBeforeGimbal()
+    {
+        var fixture = ServoGimbal(); var connection = fixture.Connection;
+        var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.Send = command => command.First == 14 ? held.Task : Task.FromResult(true);
+        var gimbal = GimbalController.RequestScreenTargetAsync(5, 0, 5);
+        WaitCommands(connection, 2, "First gimbal axis");
+        OutputController.BeginTermination();
+        try { held.SetResult(true); Wait(gimbal); }
+        finally { OutputController.EndTermination(); }
+        Check(gimbal.Result.Outcome == GimbalRequestOutcome.Unknown && connection.Commands.All(command => command.First != 15),
+            "The next gimbal axis went before the termination: " + gimbal.Result.Message);
+    }
+
+    // The Safe is lost. No number of ACKs of its command type can confirm it, and a refusal does not end it.
+    private static void AcksConfirmNothing()
     {
         var fixture = Activated(); var connection = fixture.Connection;
-        connection.Send = command => Task.FromResult(false);
-        string result = Act(fixture.Owner, "servo", "safe");
-        Check(result.Contains("rejected") && !result.Contains("accepted"), "A rejected Safe did not say so: " + result);
-        connection.Send = Accept;
+        connection.Send = Lost;
+        var safe = fixture.Owner.ActAsync("servo", "safe");
+        WaitStatus(fixture.Owner, "servo", Sent);
+        for (int ack = 0; ack < 20; ack++)
+        { connection.Acknowledge(MAVLink.MAV_CMD.DO_SET_SERVO, ack % 2 == 0 ? MAVLink.MAV_RESULT.ACCEPTED : MAVLink.MAV_RESULT.DENIED); }
+        WaitDirect(connection, 4, "The Safe stopped after an ACK");
+        Check(!safe.IsCompleted, "An ACK ended a lost Safe: " + fixture.Owner.Status("servo"));
+        WaitStatus(fixture.Owner, "servo", "Servo output 8 reports 2000 µs, not 1000 µs.");
         CheckLocked(fixture.Owner, connection, "servo");
-        Check(fixture.Owner.Status("servo").Contains("needs an explicit accepted Safe") &&
-            fixture.Owner.Unconfirmed("servo")?.Contains("rejected Safe") == true && fixture.Owner.Unconfirmed("other") == null,
-            "The refused activation hid the rejected Safe: " + fixture.Owner.Unconfirmed("servo"));
-        Check(connection.Commands.Count == 2, "A rejected Safe was sent again without a request");
-        Check(Act(fixture.Owner, "servo", "safe").Contains("Safe accepted"), "A new Safe did not work after a rejected one");
+        connection.Send = Accept; Wait(safe);
+        Check(safe.Result.Contains("Safe confirmed"), "The Safe did not end: " + safe.Result);
     }
 
-    private static void SafeWithoutAnswerEnds()
+    // The activation is still on its way, and the Safe behind it is lost. Until then, the aircraft reports the Safe value.
+    private static void ReportsBeforeSafe()
     {
-        foreach (bool exit in new[] { false, true })
+        var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("lamp", "RelayToggle", 2));
+        foreach (bool relay in new[] { false, true })
         {
-            var fixture = Activated(); var connection = fixture.Connection;
-            connection.Send = Lost;
-            var safe = fixture.Owner.ActAsync("servo", "safe");
-            WaitStatus(fixture.Owner, "servo", Unanswered);
-            if (exit) { OutputController.Shutdown(); PayloadController.Shutdown(); } else { connection.Close(); }
-            Wait(safe);
-            Check(safe.Result.Contains(Changed) && safe.Result.Contains("not confirmed") && !PayloadController.HasPendingWork,
-                "The end of the link did not end the Safe with a true status: " + safe.Result);
-            int before = DirectCount(connection);
-            Check(!SpinWait.SpinUntil(() => DirectCount(connection) != before, 1500), "The Safe went on after its end");
+            string id = relay ? "lamp" : "servo"; int active = relay ? 1 : 2000, channel = relay ? 2 : 8;
+            var connection = fixture.Connection; connection.Send = Accept;
+            Act(fixture.Owner, id, "safe");
+            connection.Delay();
+            var activation = fixture.Owner.ActAsync(id, "activate");
+            WaitCount(connection, channel, active, "The activation did not go out");
+            // After the end of its write.
+            lock (connection.writelock) { connection.Send = Lost; }
+            var safe = fixture.Owner.ActAsync(id, "safe"); Wait(activation);
+            WaitStatus(fixture.Owner, id, Sent);
+            Report(connection, relay, 10);
+            Check(!safe.IsCompleted, "A report from before the Safe confirmed it, but the activation comes after it: " + fixture.Owner.Status(id));
+            connection.Deliver(); Report(connection, relay, 3);
+            Check(connection.At()[relay, channel] == active && !safe.IsCompleted, "The late activation did not show: " + fixture.Owner.Status(id));
+            connection.Send = Accept; Wait(safe);
+            Check(safe.Result.Contains("Safe confirmed") && connection.At()[relay, channel] == (relay ? 0 : 1000), "The Safe did not end: " + safe.Result);
         }
     }
 
-    private static void OwnResults() => WithAckWait(200, () =>
+    // The time of a report counts, not the moment at which it comes.
+    private static void OldReportComesLate()
+    {
+        var fixture = Activated(); var connection = fixture.Connection;
+        connection.Send = Lost;
+        var safe = fixture.Owner.ActAsync("servo", "safe");
+        WaitStatus(fixture.Owner, "servo", Sent);
+        Thread.Sleep(100);
+        var aircraft = connection.At();
+        lock (connection.writelock)
+        {
+            // The output was at 1000 before, and the aircraft made this report then.
+            aircraft[false, 8] = 1000; connection.Report(false, ageMs: 5000); aircraft[false, 8] = 2000;
+        }
+        Check(!SpinWait.SpinUntil(() => safe.IsCompleted, 300), "An old report that came late confirmed a lost Safe: " + fixture.Owner.Status("servo"));
+        connection.Send = Accept; Wait(safe);
+        Check(safe.Result.Contains("Safe confirmed"), "The Safe did not end: " + safe.Result);
+    }
+
+    private static void ClockOfAutopilot()
+    {
+        const long second = 1000000000;
+        // The microseconds of SERVO_OUTPUT_RAW start again after 4294.967296 s, the milliseconds of RELAY_STATUS 1000 times later.
+        const long wrap = 4294967296000;
+        foreach (var item in new[] { (Unit: 1000, Boot: 100 * second), (Unit: 1000, Boot: wrap - second), (Unit: 1000000, Boot: 100 * second),
+            (Unit: 1000000, Boot: 1000 * wrap - second) })
+        {
+            var time = new AircraftTime(); var request = time.Request();
+            bool Newer(long boot) => time.IsNewer(unchecked((uint)(boot / item.Unit)), item.Unit, 200);
+            Check(!time.Known && !Newer(item.Boot + second), "A report counted before an answer");
+            time.Read(new MAVLink.mavlink_timesync_t { tc1 = item.Boot, ts1 = request.ts1 + 1 });
+            Check(!time.Known, "The answer to a different station counted");
+            time.Read(new MAVLink.mavlink_timesync_t { tc1 = item.Boot, ts1 = request.ts1 });
+            Check(time.Known && Newer(item.Boot + second / 5) && Newer(item.Boot + 10 * second), "A newer report did not count at " + item.Boot);
+            Check(!Newer(item.Boot + second / 5 - second / 100) && !Newer(item.Boot - second) && !Newer(item.Boot - 60 * second) &&
+                !Newer(item.Boot + 1800 * second), "An old report counted at " + item.Boot);
+            // A Safe can go on for hours. A later answer replaces the first one.
+            request = time.Request();
+            time.Read(new MAVLink.mavlink_timesync_t { tc1 = item.Boot + 3600 * second, ts1 = request.ts1 });
+            Check(Newer(item.Boot + 3601 * second) && !Newer(item.Boot + second), "A later answer did not replace the first one");
+            time.Restart();
+            Check(!Newer(item.Boot + 3601 * second), "An answer from before the restart counted");
+        }
+        var numbers = Enumerable.Range(0, 1000).Select(number => new AircraftTime().Request().ts1).ToArray();
+        Check(numbers.Distinct().Count() == numbers.Length, "Two requests have the same number");
+    }
+
+    private static void AutopilotRestarts() => WithTimes(200, 60000, () =>
+    {
+        var fixture = Activated(); var connection = fixture.Connection;
+        connection.Send = Lost;
+        var safe = fixture.Owner.ActAsync("servo", "safe");
+        WaitStatus(fixture.Owner, "servo", "Servo output 8 reports 2000 µs");
+        // The clock starts again at 2 s. The Safe must not wait until the new clock comes to the old time.
+        connection.At().BootNs += 2000000000 - connection.At().NowNs;
+        connection.Send = Accept; Wait(safe);
+        Check(safe.Result.Contains("Safe confirmed"), "A Safe did not end after a restart of the autopilot: " + safe.Result);
+    });
+
+    // The relay was ON before the pulse, so it is OFF only during the pulse. The Safe is lost.
+    private static void ReportDuringPulse()
+    {
+        var pump = Definition("pump", "RelayPulse", 1); pump["pulse_ms"] = 1500;
+        var fixture = Reset(pump); var connection = fixture.Connection;
+        connection.At()[true, 1] = 1;
+        connection.Send = Lost;
+        var safe = fixture.Owner.ActAsync("pump", "safe");
+        WaitDirect(connection, 1, "The Safe did not go out");
+        connection.At().Repeat(true, 1, 1, .8);
+        Report(connection, true, 20);
+        Check(!safe.IsCompleted, "The OFF time of a pulse confirmed a lost Safe: " + fixture.Owner.Status("pump"));
+        connection.Send = Accept; Wait(safe);
+        Check(safe.Result.Contains("Safe confirmed") && connection.At()[true, 1] == 0, "The Safe did not end: " + safe.Result);
+    }
+
+    // The aircraft accepts each command, but the output has no pulses.
+    private static void SafetySwitch() => WithTimes(200, 1200, () =>
+    {
+        foreach (bool hides in new[] { false, true })
+        {
+            var fixture = Reset(Definition("servo", "ServoToggle", 8)); var connection = fixture.Connection; var aircraft = connection.At();
+            aircraft.SwitchOn = true; aircraft.SwitchHidesValue = hides;
+            string result = Act(fixture.Owner, "servo", "safe");
+            Check(result == "servo: Safe sent. The safety switch is on, so servo output 8 possibly has no pulses. " +
+                "Release the switch, then use Safe. Check payload." && DirectCount(connection) > 1 &&
+                !PayloadController.HasPendingWork, "The Safe with the safety switch on: " + result);
+            CheckLocked(fixture.Owner, connection, "servo");
+            Check(fixture.Owner.Unconfirmed("servo")?.Contains("safety switch") == true, "The panel does not show the cause: " +
+                fixture.Owner.Unconfirmed("servo"));
+            aircraft.SwitchOn = false;
+            Check(Act(fixture.Owner, "servo", "safe").Contains("Safe confirmed") && fixture.Owner.Unconfirmed("servo") == null,
+                "The Safe with the safety switch off did not unlock the payload");
+        }
+    });
+
+    // Mission Planner moves the output after the Safe, on a slow uplink. A report from between the two must not confirm the Safe.
+    private static void OtherCommandDuringSafe()
+    {
+        int margin = OutputCheck.MarginMs; OutputCheck.MarginMs = 300;
+        try
+        {
+            var fixture = Activated(); var connection = fixture.Connection;
+            var safe = fixture.Owner.ActAsync("servo", "safe");
+            WaitCount(connection, 8, 1000, "The Safe did not go out");
+            Thread.Sleep(50);
+            connection.Delay();
+            Wait(connection.doCommandAsync(4, 2, MAVLink.MAV_CMD.DO_SET_SERVO, 8, 1700, 0, 0, 0, 0, 0, false));
+            Report(connection, false, 25);
+            Check(!safe.IsCompleted, "A report from before the other command confirmed the Safe");
+            Check(Count(connection, 8, 1000) == 2, "The Safe did not go out again at once after the other command: " + Traffic(connection));
+            connection.Deliver(); Wait(safe);
+            Check(safe.Result.Contains("Safe confirmed") && connection.At()[false, 8] == 1000, "The other command won against the Safe: " +
+                connection.At()[false, 8]);
+        }
+        finally { OutputCheck.MarginMs = margin; }
+    }
+
+    // The gimbal has no angle for the Safe PWM of the payload on its channel.
+    private static void SafeRetiresTracking()
+    {
+        var fixture = Reset(Definition("position", "ServoPosition", 14, 1000)); var connection = fixture.Connection;
+        fixture.Config.SelectedGimbalAxes = new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 14, MinimumPwm = 1200, MaximumPwm = 1800 } };
+        GimbalController.ApplyProfile(fixture.Config); GimbalController.ClaimTracking();
+        long manual = GimbalController.ManualRevision;
+        Task<GimbalRequestResult> Frame(float angle) => GimbalController.RequestTrackingTargetAsync(angle, 0, OutputController.Generation,
+            manual, () => true);
+        var frame = Frame(1); Wait(frame);
+        Check(frame.Result.Submitted && Last(connection, 14).Second != 1000, "The fixture did not track: " + frame.Result.Message);
+        Check(Act(fixture.Owner, "position", "safe").Contains("Safe confirmed"), "The Safe did not end");
+        int before = connection.Commands.Count;
+        frame = Frame(2); Wait(frame);
+        Check(!frame.Result.Submitted && connection.Commands.Count == before && Last(connection, 14).Second == 1000,
+            "Tracking moved the payload off its Safe: " + frame.Result.Message);
+    }
+
+    // The aircraft must report the output before the first activation. This is one time for each connection.
+    private static void HazardousNeedsSafe()
+    {
+        var release = Definition("release", "ServoToggle", 8, confirmations: 2);
+        var fixture = Reset(release); var connection = fixture.Connection;
+        void Refused(string moment)
+        {
+            connection.Commands.Clear();
+            string text = "";
+            for (int click = 0; click < 2; click++) { text = Act(fixture.Owner, "release", "activate"); }
+            Check(connection.Commands.Count == 0 && text == "Send Safe first: no Safe is confirmed on this connection. " +
+                "Safe moves servo output 8 to 1000 µs, also if the payload is active now.", "Activation " + moment + ": " + text);
+        }
+        void Works(string moment)
+        {
+            Check(Act(fixture.Owner, "release", "activate").Contains("Confirmation incomplete") &&
+                Act(fixture.Owner, "release", "activate").Contains("Command confirmed"), "Activation " + moment + ": " + fixture.Owner.Status("release"));
+        }
+        Refused("before the first Safe");
+        Act(fixture.Owner, "release", "safe"); Works("after the Safe");
+        // The router selects a different link: Mission Planner keeps its connection, and the aircraft is silent for some time.
+        connection.Silent = true; Thread.Sleep(100); connection.Silent = false; Works("after a change of the route");
+        var config = new NOMADConfig { ActuatorDefinitions = new JArray(release.DeepClone()) };
+        OutputController.UpdateSettings(config); PayloadController.ApplyProfile(config); Works("after settings that keep the outputs");
+        connection.sysidcurrent = 12; Refused("on a different aircraft");
+        connection.sysidcurrent = 4; Refused("after the selection of the first aircraft");
+        Act(fixture.Owner, "release", "safe"); Works("after the next Safe");
+        connection.BaseStream = new MissionPlanner.TestStream(); Refused("on a new connection");
+    }
+
+    private static void RelayWithoutReports() => WithTimes(200, 1200, () =>
+    {
+        const string text = "The aircraft does not report relay 1. ArduPilot 4.5 or later with RELAY_STATUS and a RELAY2_FUNCTION are necessary.";
+        var fixture = Reset(Definition("pump", "RelayPulse", 1, confirmations: 2)); var connection = fixture.Connection;
+        connection.At().Present = null;
+        string result = Act(fixture.Owner, "pump", "safe");
+        Check(result == "pump: Safe sent. " + text + " Check payload." && Count(connection, 1, 0) > 3, "The Safe without reports: " + result);
+        Check(connection.Requests == 3, "NOMAD asked " + connection.Requests + " times for an unknown message");
+        CheckLocked(fixture.Owner, connection, "pump");
+        // A payload that is not hazardous goes on without reports.
+        fixture = Reset(Definition("pump", "RelayPulse", 1), Definition("lamp", "RelayToggle", 2)); connection = fixture.Connection;
+        connection.At().Present = 1 << 3;
+        string on = Act(fixture.Owner, "lamp", "activate"), off = Act(fixture.Owner, "lamp", "toggle"), pulse = Act(fixture.Owner, "pump", "activate");
+        Check(on.StartsWith("Command sent. The aircraft does not report relay 2.") && off.Contains("Safe sent. The aircraft does not report relay 2.") &&
+            pulse == "Command sent. " + text && Last(connection, 2).Second == 0 && Count(connection, IsRepeat) == 1,
+            "A relay that is not hazardous: " + on + " | " + off + " | " + pulse);
+    });
+
+    // A pulse changes the relay to the other state, and back. A different source turned it ON and lets a repeat run.
+    private static void PulseStartsWithOff()
+    {
+        var fixture = Reset(Definition("pump", "RelayPulse", 1)); var connection = fixture.Connection;
+        connection.At()[true, 1] = 1; connection.At().Repeat(true, 1, 1, .03);
+        string result = Act(fixture.Owner, "pump", "activate");
+        Check(result == "Command accepted. After it, relay 1 reports OFF." && Traffic(connection) == "1=0 1=1" && IsRepeat(connection.Commands[1]) &&
+            connection.At()[true, 1] == 0 && fixture.Owner.Unconfirmed("pump") == null, "The pulse of a relay that is ON: " + result + ", " + Traffic(connection));
+    }
+
+    // Only the OFF before the pulse is lost.
+    private static void PulseLeavesRelayOn()
+    {
+        var fixture = Reset(Definition("pump", "RelayPulse", 1)); var connection = fixture.Connection;
+        connection.At()[true, 1] = 1;
+        connection.Send = command => IsRepeat(command) ? Task.FromResult(true) : MissionPlanner.MAVLinkInterface.Lost;
+        string result = Act(fixture.Owner, "pump", "activate");
+        Check(result == "Command sent, not confirmed. Relay 1 reports ON. The payload possibly stays on. Check payload and use Safe." &&
+            Count(connection, IsRepeat) == 1, "The pulse left its relay ON: " + result);
+        connection.Send = Accept; CheckLocked(fixture.Owner, connection, "pump");
+        Check(Act(fixture.Owner, "pump", "safe").Contains("Safe confirmed") && connection.At()[true, 1] == 0, "The Safe did not turn the relay OFF");
+    }
+
+    // A Safe without an answer ends with its aircraft or link, and its text is true.
+    private static void SafeEndsOnChange(string change)
+    {
+        var fixture = Activated(); var connection = fixture.Connection;
+        Cut(connection);
+        if (change == "write") { connection.OnDirect = command => connection.BaseStream.IsOpen = false; }
+        var safe = fixture.Owner.ActAsync("servo", "safe");
+        if (change != "write") { WaitDirect(connection, 2, "No Safe went out before the " + change + " changed"); }
+        if (change == "aircraft") { connection.sysidcurrent = 12; }
+        else if (change == "stream") { connection.BaseStream = new MissionPlanner.TestStream(); }
+        else if (change == "close") { connection.Close(); }
+        else if (change == "exit") { OutputController.Shutdown(); PayloadController.Shutdown(); }
+        Wait(safe);
+        Check(safe.Result.Contains(Changed) && safe.Result.Contains("not confirmed") && !PayloadController.HasPendingWork,
+            "The Safe did not report the change: " + safe.Result);
+        int sent = DirectCount(connection);
+        Check(!SpinWait.SpinUntil(() => DirectCount(connection) != sent, 1200) && connection.Direct.All(command => command.System == 4),
+            "The Safe went on after its end, or to an aircraft that the operator did not mean");
+        Restore(connection);
+        if (change == "stream") { CheckLocked(fixture.Owner, connection, "servo"); }
+    }
+
+    private static void OwnResults() => WithTimes(200, 1200, () =>
     {
         var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("lamp", "RelayToggle", 2)); var connection = fixture.Connection;
         Check(fixture.Owner.Unconfirmed("servo") == null && fixture.Owner.Unconfirmed("lamp") == null, "A payload without a command shows a result");
+        connection.At()[true, 2] = 1;
         connection.Send = command => Task.FromResult(command.Kind != MAVLink.MAV_CMD.DO_SET_RELAY);
         Act(fixture.Owner, "lamp", "safe"); Act(fixture.Owner, "servo", "safe");
-        Check(fixture.Owner.Unconfirmed("lamp")?.Contains("lamp: The aircraft rejected Safe") == true && fixture.Owner.Unconfirmed("servo") == null,
-            "The Safe of a different payload hid the rejected one: " + fixture.Owner.Unconfirmed("lamp"));
+        Check(fixture.Owner.Unconfirmed("lamp")?.Contains("lamp: Safe sent. Relay 2 reports ON.") == true && fixture.Owner.Unconfirmed("servo") == null,
+            "The Safe of a different payload hid the refused one: " + fixture.Owner.Unconfirmed("lamp"));
         connection.Send = Lost;
         Act(fixture.Owner, "servo", "activate");
-        Check(fixture.Owner.Unconfirmed("servo")?.Contains("uncertain") == true && fixture.Owner.Unconfirmed("lamp")?.Contains("rejected") == true,
-            "The two payloads do not keep their own results");
+        Check(fixture.Owner.Unconfirmed("servo")?.Contains("reports 1000 µs, not 2000 µs") == true &&
+            fixture.Owner.Unconfirmed("lamp")?.Contains("reports ON") == true,
+            "The two payloads do not keep their own results: " + fixture.Owner.Unconfirmed("servo"));
         connection.Send = Accept;
         Act(fixture.Owner, "lamp", "safe");
-        Check(fixture.Owner.Unconfirmed("lamp") == null && fixture.Owner.Unconfirmed("servo") != null, "An accepted Safe ended the wrong result");
+        Check(fixture.Owner.Unconfirmed("lamp") == null && fixture.Owner.Unconfirmed("servo") != null, "A confirmed Safe ended the wrong result");
     });
 
-    // The lock is that of one output of one aircraft. Only an accepted Safe of this aircraft removes it.
+    // The lock is that of one output of one aircraft. Only a confirmed Safe of this aircraft removes it.
     private static void LockOfEachAircraft(string reason)
     {
         var fixture = Activated(); var connection = fixture.Connection;
-        connection.Send = command => reason == "rejected" ? Task.FromResult(false) : MissionPlanner.MAVLinkInterface.Lost;
-        var pending = fixture.Owner.ActAsync(reason == "activation" ? "other" : "servo", reason == "activation" ? "activate" : "safe");
+        connection.Send = Lost;
         string id = reason == "activation" ? "other" : "servo";
+        var pending = fixture.Owner.ActAsync(id, reason == "activation" ? "activate" : "safe");
         WaitDirect(connection, 2, "The command for the first aircraft did not go out");
-        if (reason == "rejected") { Wait(pending); }
         connection.sysidcurrent = 12; Wait(pending);
         connection.Send = Accept;
         int frames = Count(connection, command => command.System == 4);
         Check(fixture.Owner.Unconfirmed(id) == null, "The second aircraft shows the lock of the first one: " + fixture.Owner.Unconfirmed(id));
-        Check(Act(fixture.Owner, id, "activate").Contains("Command accepted") && Act(fixture.Owner, id, "safe").Contains("Safe accepted"),
+        Check(Act(fixture.Owner, id, "activate").Contains("Command confirmed") && Act(fixture.Owner, id, "safe").Contains("Safe confirmed"),
             "The lock of the first aircraft locked the second one: " + fixture.Owner.Status(id));
-        Check(!SpinWait.SpinUntil(() => Count(connection, command => command.System == 4) != frames, 2300),
+        Check(!SpinWait.SpinUntil(() => Count(connection, command => command.System == 4) != frames, 1200),
             "NOMAD sent the command to the first aircraft again after the change");
         connection.sysidcurrent = 4;
         CheckLocked(fixture.Owner, connection, id);
@@ -466,47 +709,44 @@ internal static partial class PayloadTests
         // A new connection to the same aircraft keeps the lock.
         connection.BaseStream = new MissionPlanner.TestStream();
         CheckLocked(fixture.Owner, connection, id);
-        Check(Act(fixture.Owner, id, "safe").Contains("Safe accepted") && fixture.Owner.Unconfirmed(id) == null &&
-            Act(fixture.Owner, id, "activate").Contains("Command accepted"), "An accepted Safe of the first aircraft did not unlock its payload");
+        Check(Act(fixture.Owner, id, "safe").Contains("Safe confirmed") && fixture.Owner.Unconfirmed(id) == null &&
+            Act(fixture.Owner, id, "activate").Contains("Command confirmed"), "A confirmed Safe of the first aircraft did not unlock its payload");
     }
 
-    private static void LockAfterNewSettings()
+    // Without an answer, a Safe goes on. It does not hold Settings: the new settings end it, and its output stays locked.
+    private static void LockAfterNewSettings() => WithTimes(200, 600, () =>
     {
         var fixture = Activated(); var connection = fixture.Connection;
-        connection.Send = command => Task.FromResult(false);
-        Act(fixture.Owner, "servo", "safe");
-        connection.Send = Accept;
+        Cut(connection);
+        var safe = fixture.Owner.ActAsync("servo", "safe");
+        Check(!SpinWait.SpinUntil(() => safe.IsCompleted, 1500), "A Safe without an answer ended: " + fixture.Owner.Status("servo"));
+        Check(PayloadController.HasPendingWork && !PayloadController.ActivationInProgress, "A Safe without an answer holds the settings");
         // The operator gives the output a new name, and the old name a new output.
         var config = new NOMADConfig { ActuatorDefinitions = new JArray(Definition("drop", "ServoToggle", 8),
             Definition("servo", "ServoToggle", 10), Definition("lamp", "RelayToggle", 7)) };
-        OutputController.UpdateSettings(config); PayloadController.ApplyProfile(config);
+        OutputController.UpdateSettings(config); PayloadController.ApplyProfile(config); Wait(safe);
+        Restore(connection);
         var owner = PayloadController.Current;
         Check(owner != fixture.Owner, "The fixture did not make a new controller");
         CheckLocked(owner, connection, "drop");
-        Check(owner.Unconfirmed("drop")?.Contains("rejected Safe") == true && owner.Unconfirmed("servo") == null && owner.Unconfirmed("lamp") == null,
+        Check(owner.Unconfirmed("drop")?.Contains(Changed) == true && owner.Unconfirmed("servo") == null && owner.Unconfirmed("lamp") == null,
             "The panel does not show the lock of the output after new settings: " + owner.Unconfirmed("drop"));
-        Check(Act(owner, "servo", "activate").Contains("Command accepted") && Act(owner, "lamp", "activate").Contains("Command accepted"),
+        Check(Act(owner, "servo", "activate").Contains("Command confirmed") && Act(owner, "lamp", "activate").Contains("Command confirmed"),
             "New settings locked a different output");
-        Check(Act(owner, "drop", "safe").Contains("Safe accepted") && Act(owner, "drop", "activate").Contains("Command accepted"),
+        Check(Act(owner, "drop", "safe").Contains("Safe confirmed") && Act(owner, "drop", "activate").Contains("Command confirmed"),
             "A Safe did not unlock the payload after new settings");
-    }
+    });
 
-    // The relay OFF of the pulse is lost, and the ACK of a different relay command answers it.
-    private static void RelayInitializationInDoubt()
+    // The input was current at the click, but the link takes no data for some time. A payload must not move then.
+    private static void ActivationOnStalledLink()
     {
-        var fixture = Reset(Definition("pump", "RelayPulse", 1), Definition("lamp", "RelayToggle", 2)); var connection = fixture.Connection;
-        connection.Send = command => command.First == 1 ? MissionPlanner.MAVLinkInterface.Lost : Task.FromResult(true);
-        var pulse = fixture.Owner.ActAsync("pump", "activate");
-        WaitDirect(connection, 1, "The relay OFF did not go out");
-        var lamp = fixture.Owner.ActAsync("lamp", "safe");
-        Wait(pulse); string result = pulse.Result;
-        connection.Send = Accept; Wait(lamp);
-        Check(result.Contains("Relay initialization sent, not confirmed") && result.Contains("Pulse not started") &&
-            connection.Commands.All(command => command.Kind == MAVLink.MAV_CMD.DO_SET_RELAY), "A pulse started after a relay OFF in doubt: " + result);
-        CheckLocked(fixture.Owner, connection, "pump");
-        Check(fixture.Owner.Unconfirmed("pump")?.Contains("Relay initialization") == true, "The panel does not show the relay OFF in doubt");
-        Check(Act(fixture.Owner, "pump", "safe").Contains("Safe accepted") && Act(fixture.Owner, "pump", "activate").Contains("Command accepted"),
-            "A Safe did not unlock the pulse: " + fixture.Owner.Status("pump"));
+        var fixture = Reset(Definition("servo", "ServoToggle", 8)); var connection = fixture.Connection; Task<string> activation;
+        Monitor.Enter(connection.writelock);
+        try { activation = fixture.Owner.ActAsync("servo", "activate"); Thread.Sleep(2600); }
+        finally { Monitor.Exit(connection.writelock); }
+        Wait(activation);
+        Check(connection.Commands.Count == 0 && activation.Result.Contains("no new command was sent") && fixture.Owner.Unconfirmed("servo") == null,
+            "An old activation went out after a stalled link: " + activation.Result);
     }
 
     private static void SafeWriteFault()
@@ -520,384 +760,12 @@ internal static partial class PayloadTests
         CheckLocked(fixture.Owner, connection, "servo");
         connection.OnDirect = command => { };
         Wait(safe);
-        Check(safe.Result.Contains("Safe accepted"), "The Safe did not end after the link worked again: " + safe.Result);
-        connection.OnDirect = command => throw new TimeoutException("The write timed out.");
-        safe = fixture.Owner.ActAsync("servo", "safe");
-        WaitStatus(fixture.Owner, "servo", "write failed");
-        connection.sysidcurrent = 12; Wait(safe);
-        Check(safe.Result.Contains(Changed) && !PayloadController.HasPendingWork, "A failed Safe did not end with its aircraft: " + safe.Result);
+        Check(safe.Result.Contains("Safe confirmed"), "The Safe did not end after the link worked again: " + safe.Result);
         // An activation whose write fails is not sent again.
         fixture = Reset(Definition("servo", "ServoToggle", 8)); int writes = 0;
         fixture.Connection.OnDirect = command => { writes++; throw new TimeoutException("The write timed out."); };
         Check(Act(fixture.Owner, "servo", "activate").Contains("uncertain") && writes == 1 && fixture.Owner.Unconfirmed("servo") != null,
             "An activation with a failed write did not lock the payload: " + fixture.Owner.Status("servo"));
-    }
-
-    private static void SafeEndsOnChange(string change)
-    {
-        var fixture = Activated(); var connection = fixture.Connection;
-        connection.Send = Lost;
-        var safe = fixture.Owner.ActAsync("servo", "safe");
-        WaitDirect(connection, 2, "No Safe went out before the " + change + " changed");
-        if (change == "aircraft") { connection.sysidcurrent = 12; }
-        else { connection.BaseStream = new MissionPlanner.TestStream(); }
-        Wait(safe);
-        Check(safe.Result.Contains(Changed) && safe.Result.Contains("not confirmed"), "The Safe did not report the change: " + safe.Result);
-        Check(connection.Direct.All(command => command.System == 4), "A Safe went to an aircraft that the operator did not mean");
-        if (change == "stream") { CheckLocked(fixture.Owner, connection, "servo"); }
-    }
-
-    private static void SafeOnClosedLink()
-    {
-        var fixture = Activated(); var connection = fixture.Connection;
-        connection.OnDirect = command => connection.BaseStream.IsOpen = false;
-        var safe = fixture.Owner.ActAsync("servo", "safe"); Wait(safe);
-        Check(DirectCount(connection) == 1 && safe.Result.Contains(Changed) && safe.Result.Contains("not confirmed"),
-            "The Safe did not report the closed link: " + safe.Result);
-    }
-
-    private static void SafeForNewAircraft()
-    {
-        var fixture = Activated(); var connection = fixture.Connection;
-        using (var entered = new ManualResetEventSlim())
-        using (var release = new ManualResetEventSlim())
-        {
-            connection.OnDirect = command => { if (command.System == 4) { entered.Set(); release.Wait(20000); } };
-            var old = fixture.Owner.ActAsync("servo", "safe");
-            try
-            {
-                Check(entered.Wait(10000), "The Safe for the first aircraft did not start");
-                connection.sysidcurrent = 12;
-                var safe = fixture.Owner.ActAsync("servo", "safe"); Wait(safe);
-                Check(safe.Result.Contains("Safe accepted") && connection.Direct.Last().System == 12,
-                    "The Safe for the new aircraft waited for the old aircraft: " + fixture.Owner.Status("servo"));
-            }
-            finally { release.Set(); }
-            Wait(old);
-            Check(old.Result.Contains(Changed) && fixture.Owner.Status("servo").Contains("Safe accepted"),
-                "The end of the old Safe replaced the result of the new one: " + old.Result + " | " + fixture.Owner.Status("servo"));
-            connection.OnDirect = command => { };
-            Check(Act(fixture.Owner, "servo", "activate").Contains("Command accepted"), "The old Safe locked the payload of the new aircraft");
-            connection.sysidcurrent = 4;
-            CheckLocked(fixture.Owner, connection, "servo");
-        }
-    }
-
-    // Each payload gets a Safe at once, then they take turns. No payload waits for the answer to a different one.
-    private static void ThreeSafesWithoutAnswer()
-    {
-        var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("other", "ServoToggle", 9), Definition("third", "ServoToggle", 10));
-        var connection = fixture.Connection; var writes = new List<(float Channel, long Ms)>();
-        connection.OnDirect = command => { lock (writes) { writes.Add((command.First, Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency)); } };
-        connection.Send = Lost;
-        var watch = Stopwatch.StartNew();
-        var safes = new[] { "servo", "other", "third" }.Select(id => fixture.Owner.ActAsync(id, "safe")).ToArray();
-        WaitDirect(connection, 3, "Not each payload got a Safe");
-        Check(watch.ElapsedMilliseconds < 1000 && connection.Direct.Select(command => command.First).Distinct().Count() == 3,
-            "A payload waited for the Safe of a different one: " + watch.ElapsedMilliseconds + " ms");
-        WaitDirect(connection, 15, "The Safes did not go on");
-        lock (writes)
-        {
-            Check(writes.GroupBy(write => write.Channel).All(payload => payload.Count() >= 3), "One payload lost its turns");
-            var gaps = writes.Skip(3).Zip(writes.Skip(2), (next, before) => next.Ms - before.Ms).ToArray();
-            Check(gaps.All(gap => gap >= 300), "The Safes fill the link: " + string.Join(" ", gaps));
-        }
-        Check(safes.All(safe => !safe.IsCompleted), "A Safe ended without an answer");
-        // Each ACK can be that of a Safe that was lost before, so the certain answers take some time.
-        connection.Send = Accept; Check(Task.WhenAll(safes).Wait(40000), "The Safes did not end after the aircraft came back");
-        Check(safes.All(safe => safe.Result.Contains("Safe accepted")), "The Safes did not end after the aircraft came back");
-    }
-
-    private static void TwoSafesOnFreeLink()
-    {
-        var fixture = Activated(); var connection = fixture.Connection;
-        Act(fixture.Owner, "other", "activate");
-        connection.Send = async command => { await Task.Delay(200); return true; };
-        var watch = Stopwatch.StartNew();
-        var both = new[] { fixture.Owner.ActAsync("servo", "safe"), fixture.Owner.ActAsync("other", "safe") };
-        Wait(Task.WhenAll(both));
-        Check(both.All(safe => safe.Result.Contains("Safe accepted")), "Two Safes held each other: " + both[0].Result + " | " + both[1].Result);
-        Check(connection.Commands.Count <= 6 && watch.ElapsedMilliseconds < 2000, "Two Safes put the ACK of each other in doubt again and again: " +
-            connection.Commands.Count + " commands, " + watch.ElapsedMilliseconds + " ms");
-    }
-
-    // The frame of a Safe is lost, and the aircraft answers a different command late. This answer must not end the lost Safe.
-    private static void AckOfDifferentCommand(string other)
-    {
-        foreach (bool accepted in new[] { true, false })
-        {
-            var fixture = ServoGimbal(); var connection = fixture.Connection;
-            var late = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            Task pending = Task.CompletedTask;
-            Wait(Track(0));
-            connection.Send = command => command.First == 8 ? MissionPlanner.MAVLinkInterface.Lost : late.Task;
-            if (other == "stream") { Wait(Track(1)); }
-            if (other == "activation")
-            {
-                pending = fixture.Owner.ActAsync("other", "activate");
-                WaitCount(connection, 9, 2000, "The other activation did not go out");
-            }
-            // The operator moves a servo in Mission Planner itself.
-            if (other == "Mission Planner")
-            { pending = connection.doCommandAsync(4, 2, MAVLink.MAV_CMD.DO_SET_SERVO, 12, 1500, 0, 0, 0, 0, 0, true); }
-            var safe = fixture.Owner.ActAsync("servo", "safe");
-            WaitCount(connection, 8, 1000, "The Safe did not go out");
-            if (other == "Safe")
-            {
-                pending = fixture.Owner.ActAsync("other", "safe");
-                WaitCount(connection, 9, 1000, "The other Safe did not go out");
-            }
-            late.SetResult(accepted);
-            Check(!SpinWait.SpinUntil(() => safe.IsCompleted, 700), "The answer to a different command (" + other + ") ended a lost Safe: " +
-                fixture.Owner.Status("servo"));
-            CheckLocked(fixture.Owner, connection, "servo");
-            connection.Send = Accept; Wait(safe); Wait(pending);
-            Check(safe.Result.Contains("Safe accepted") && Last(connection, 8).Pwm == 1000, "The Safe did not end: " + safe.Result);
-        }
-    }
-
-    // A radio with a slow answer: the ACK of the activation comes 3 s after its last write, and each frame of the Safe is lost.
-    private static void LateAckOfStoppedActivation(MAVLink.MAV_RESULT result)
-    {
-        var fixture = Reset(Definition("servo", "ServoToggle", 8)); var connection = fixture.Connection;
-        connection.Send = Lost;
-        var activation = fixture.Owner.ActAsync("servo", "activate");
-        Check(SpinWait.SpinUntil(() => Count(connection, 8, 2000) == 2, 5000), "The activation without an answer was not sent again");
-        var safe = fixture.Owner.ActAsync("servo", "safe"); Wait(activation);
-        // The Safe goes out each second.
-        Check(SpinWait.SpinUntil(() => Count(connection, 8, 1000) == 4, 10000), "The Safe did not go out each second");
-        connection.Acknowledge(MAVLink.MAV_CMD.DO_SET_SERVO, result);
-        int before = Count(connection, 8, 1000);
-        Check(SpinWait.SpinUntil(() => safe.IsCompleted || Count(connection, 8, 1000) >= before + 2, 10000) && !safe.IsCompleted,
-            "The late answer to the activation ended a lost Safe, or the Safe stopped after it: " + fixture.Owner.Status("servo"));
-        CheckLocked(fixture.Owner, connection, "servo");
-        connection.Send = Accept; Wait(safe);
-        Check(safe.Result.Contains("Safe accepted") && Count(connection, 8, 2000) == 2, "The Safe did not end: " + safe.Result);
-        Check(Act(fixture.Owner, "servo", "activate").Contains("Command accepted"), "The accepted Safe did not unlock the payload");
-    }
-
-    // The first frame of each Safe is lost. The longest time without a frame of one payload.
-    private static long LongestSilence(MissionPlanner.MAVLinkInterface connection, int delay, Func<MissionPlanner.NativeCommand, bool> accepts,
-        Func<Task> safes)
-    {
-        var times = new Dictionary<float, long>(); long longest = 0; var clock = Stopwatch.StartNew();
-        connection.Send = async command =>
-        {
-            bool first;
-            lock (times)
-            {
-                long now = clock.ElapsedMilliseconds;
-                first = !times.TryGetValue(command.First, out long last);
-                if (!first) { longest = Math.Max(longest, now - last); }
-                times[command.First] = now;
-            }
-            if (first) { throw new TimeoutException("The frame was lost."); }
-            await Task.Delay(delay); return accepts(command);
-        };
-        Check(safes().Wait(40000), "Two Safes with one lost frame each did not end");
-        return longest;
-    }
-
-    private static void TwoSafesOnSlowRadio()
-    {
-        var fixture = Activated(); var connection = fixture.Connection;
-        Act(fixture.Owner, "other", "activate");
-        Task<string>[] both = null;
-        long silence = LongestSilence(connection, 2500, command => true, () => Task.WhenAll(
-            both = new[] { fixture.Owner.ActAsync("servo", "safe"), fixture.Owner.ActAsync("other", "safe") }));
-        Check(both.All(safe => safe.Result.Contains("Safe accepted")), "Two Safes on a slow radio: " + both[0].Result + " | " + both[1].Result);
-        Check(silence < 3000, "One Safe did not go out for " + silence + " ms");
-    }
-
-    // The aircraft rejects one Safe. NOMAD must not give this answer to the other one, also when the answers are slow.
-    private static void RejectedAndAcceptedSafe()
-    {
-        foreach (int rejected in new[] { 8, 9 })
-        {
-            var fixture = Activated(); var connection = fixture.Connection;
-            Act(fixture.Owner, "other", "activate");
-            Task<string>[] both = null;
-            long silence = LongestSilence(connection, 2500, command => command.First != rejected, () => Task.WhenAll(
-                both = new[] { fixture.Owner.ActAsync("servo", "safe"), fixture.Owner.ActAsync("other", "safe") }));
-            Check(both[0].Result.Contains(rejected == 8 ? "rejected Safe" : "Safe accepted") &&
-                both[1].Result.Contains(rejected == 9 ? "rejected Safe" : "Safe accepted"),
-                "Two Safes with different answers: " + both[0].Result + " | " + both[1].Result);
-            Check(silence < 3000, "One Safe did not go out for " + silence + " ms");
-        }
-    }
-
-    // Each ACK of the same Safe tells the same, also the late answer to its first write.
-    private static void AckOfSameSafe()
-    {
-        var fixture = Activated(); var connection = fixture.Connection;
-        var late = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        connection.Send = command => late.Task;
-        var safe = fixture.Owner.ActAsync("servo", "safe");
-        WaitDirect(connection, 3, "The Safe did not go out again");
-        late.SetResult(true); Wait(safe);
-        Check(safe.Result.Contains("Safe accepted") && connection.Commands.Count == 3, "The late ACK of the same Safe did not count: " + safe.Result);
-    }
-
-    private static void ForeignAcks()
-    {
-        const MAVLink.MAV_CMD servo = MAVLink.MAV_CMD.DO_SET_SERVO; const MAVLink.MAV_RESULT yes = MAVLink.MAV_RESULT.ACCEPTED;
-        var fixture = Activated(); var connection = fixture.Connection;
-        connection.Send = Lost;
-        var safe = fixture.Owner.ActAsync("servo", "safe");
-        WaitStatus(fixture.Owner, "servo", Sent);
-        connection.Acknowledge(servo, yes, station: 254, program: 190); connection.Acknowledge(servo, yes, station: 255, program: 191);
-        connection.Acknowledge(servo, yes, system: 12); connection.Acknowledge(MAVLink.MAV_CMD.DO_SET_RELAY, yes);
-        connection.Acknowledge(servo, MAVLink.MAV_RESULT.IN_PROGRESS);
-        Check(!SpinWait.SpinUntil(() => safe.IsCompleted, 300), "An answer to a different ground station, aircraft or command ended the Safe: " +
-            fixture.Owner.Status("servo"));
-        connection.Acknowledge(servo, yes, station: 255, program: 190); Wait(safe);
-        Check(safe.Result.Contains("Safe accepted"), "The answer to this ground station did not count: " + safe.Result);
-    }
-
-    // The answers of the old link that did not come must not put the first command on a new link in doubt.
-    private static void NoLateAckOnNewLink()
-    {
-        var fixture = ServoGimbal(); var connection = fixture.Connection;
-        Wait(Track(0)); connection.Send = Lost; Wait(Track(1)); connection.Send = Accept;
-        var old = connection.BaseStream; connection.BaseStream = new MissionPlanner.TestStream();
-        Check(Act(fixture.Owner, "servo", "safe").Contains("Safe accepted") && Count(connection, 8, 1000) == 1,
-            "An ACK on the new link was in doubt: " + Count(connection, 8, 1000) + " Safes");
-        connection.BaseStream = old;
-        Check(Act(fixture.Owner, "servo", "safe").Contains("Safe accepted") && Count(connection, 8, 1000) >= 3,
-            "The old link forgot the ACK that can still come: " + Count(connection, 8, 1000) + " Safes");
-    }
-
-    // The termination comes between the click and the write.
-    private static void TerminationBeforeActivation()
-    {
-        var fixture = Activated(); int before = fixture.Connection.Commands.Count, checks = 0;
-        var activation = fixture.Owner.ActAsync("other", "activate", inputStillCurrent: () =>
-        {
-            if (++checks == 4) { OutputController.BeginTermination(); }
-            return true;
-        });
-        Wait(activation); OutputController.EndTermination();
-        Check(checks == 4 && fixture.Connection.Commands.Count == before && activation.Result.Contains("busy"),
-            "An activation went before the termination: " + checks + ", " + activation.Result);
-        Check(Act(fixture.Owner, "other", "activate").Contains("Command accepted"), "The termination locked the payload");
-    }
-
-    // The activation is lost, and the ACK of the Safe of a different payload answers it.
-    private static string InDoubt((NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) fixture,
-        string id, string operation, double? value = null)
-    {
-        var connection = fixture.Connection;
-        int before = connection.Commands.Count, channel = fixture.Owner.Find(id).Channel;
-        connection.Send = command => command.First == channel ? MissionPlanner.MAVLinkInterface.Lost : Task.FromResult(true);
-        var activation = fixture.Owner.ActAsync(id, operation, value);
-        WaitCommands(connection, before + 1, "Activation without an answer");
-        var safe = fixture.Owner.ActAsync("servo", "safe");
-        Wait(activation); connection.Send = Accept; Wait(safe);
-        Check(safe.Result.Contains("Safe accepted"), "The Safe beside a lost activation did not end: " + safe.Result);
-        return activation.Result;
-    }
-
-    private static void ActivationInDoubt()
-    {
-        var fixture = ServoGimbal(); var connection = fixture.Connection;
-        string result = InDoubt(fixture, "other", "activate");
-        Check(result.Contains("sent, not confirmed") && result.Contains("use Safe") && fixture.Owner.TargetPwm("other") == null,
-            "The ACK of a different command confirmed a lost activation: " + result);
-        CheckLocked(fixture.Owner, connection, "other");
-        Check(Act(fixture.Owner, "other", "safe").Contains("Safe accepted") &&
-            Act(fixture.Owner, "other", "activate").Contains("Command accepted"), "A Safe did not unlock the payload after an ACK in doubt");
-        // The gimbal waits during an activation, so its stream does not put the ACK in doubt.
-        Wait(Track(0)); Wait(Track(1));
-        Check(Act(fixture.Owner, "other", "activate") == "Command accepted.", "The gimbal stream put an activation in doubt: " +
-            fixture.Owner.Status("other"));
-        var frame = Track(2); Wait(frame);
-        Check(frame.Result.Submitted, "The gimbal stream did not go on after the activation");
-    }
-
-    private static void PositionInDoubt(bool hazardous)
-    {
-        var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("position", "ServoPosition", 9, 1100, confirmations: hazardous ? 2 : 0));
-        var connection = fixture.Connection;
-        if (hazardous) { Act(fixture.Owner, "position", "position", .5); }
-        string status = InDoubt(fixture, "position", "position", .5);
-        Check(status.Contains("sent, not confirmed") && status.Contains("use Safe") == hazardous, "The status of a position in doubt: " + status);
-        CheckTarget(fixture.Owner, null, "a position in doubt"); CheckSent(fixture.Owner, 1500, "a position in doubt");
-        int before = connection.Commands.Count;
-        for (int click = 0; click < (hazardous ? 2 : 1); click++) { Act(fixture.Owner, "position", "position", .6); }
-        Check(connection.Commands.Count == (hazardous ? before : before + 1),
-            hazardous ? "A hazardous payload moved again before an accepted Safe" : "The next position after a position in doubt did not go out one time");
-        if (hazardous) { return; }
-        // Its ACK can also be that of the Safe before, so it stays in doubt and the next position does not wait for it.
-        CheckTarget(fixture.Owner, null, "the next position"); CheckSent(fixture.Owner, 1600, "the next position");
-        InDoubt(fixture, "position", "position", .5);
-        connection.sysidcurrent = 12;
-        CheckSent(fixture.Owner, null, "a change of the aircraft");
-        fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("position", "ServoPosition", 14, 1100));
-        fixture.Config.SelectedGimbalAxes = new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 14 } };
-        GimbalController.ApplyProfile(fixture.Config);
-        InDoubt(fixture, "position", "position", .5);
-        CheckSent(fixture.Owner, 1500, "a position on the channel of the gimbal");
-        Wait(GimbalController.RequestScreenTargetAsync(1, 0, 0));
-        CheckSent(fixture.Owner, null, "a gimbal command on the same channel");
-    }
-
-    // Mission Planner stops at each ACK. A pulse that goes out again after an ACK in doubt could occur two times.
-    private static void PulseInDoubt()
-    {
-        var fixture = Reset(Definition("pump", "RelayPulse", 1)); var connection = fixture.Connection;
-        int Pulses() => Count(connection, command => command.Kind == MAVLink.MAV_CMD.DO_REPEAT_RELAY);
-        // The first frame of the first pulse has no ACK. So after the pulse, NOMAD does not know which of its two frames has one.
-        connection.Send = command => command.Kind == MAVLink.MAV_CMD.DO_REPEAT_RELAY && Pulses() == 1 ?
-            MissionPlanner.MAVLinkInterface.Lost : Task.FromResult(true);
-        Check(Act(fixture.Owner, "pump", "activate").Contains("Command accepted") && Pulses() == 2, "The first pulse was not sent again");
-        WaitNoWork();
-        string result = Act(fixture.Owner, "pump", "activate");
-        Check(result.Contains("sent, not confirmed") && result.Contains("use Safe"), "The status of a pulse in doubt: " + result);
-        Check(!SpinWait.SpinUntil(() => Pulses() != 3, 2300), "A pulse in doubt went out again");
-        CheckLocked(fixture.Owner, connection, "pump");
-        Check(Act(fixture.Owner, "pump", "safe").Contains("Safe accepted"), "A Safe did not unlock the pulse");
-    }
-
-    // One lost ACK must not make each next position of a slider wait 2 s.
-    private static void PositionsAfterLostAck()
-    {
-        var fixture = Reset(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
-        connection.Send = command => connection.Commands.Count == 1 ? MissionPlanner.MAVLinkInterface.Lost : Task.FromResult(true);
-        Check(Act(fixture.Owner, "position", "position", .5).Contains("Command accepted") && connection.Commands.Count == 2,
-            "The first position was not sent again");
-        foreach (double value in new[] { .6, .7, .8 })
-        {
-            int before = connection.Commands.Count;
-            string result = Act(fixture.Owner, "position", "position", value);
-            Check(connection.Commands.Count == before + 1 && !result.Contains("use Safe"),
-                "A position after a lost ACK went out " + (connection.Commands.Count - before) + " times: " + result);
-            CheckSent(fixture.Owner, 1000 + (int)(value * 1000), "a position after a lost ACK");
-        }
-        // The list also has the writes of the cases before, on their own links.
-        var writes = (System.Collections.IEnumerable)typeof(OutputController).GetField("SentWrites",
-            BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
-        int kept = writes.Cast<object>().Count(write => ((OutputController.OutputCommand)write.GetType().GetField("Command",
-            BindingFlags.Instance | BindingFlags.NonPublic).GetValue(write)).Stream == (object)connection.BaseStream);
-        Check(kept <= 3, "The list of the writes keeps old writes: " + kept);
-    }
-
-    private static void TargetDuringSafe()
-    {
-        var fixture = Positioned(); var connection = fixture.Connection;
-        var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        connection.Send = command => command.Second == 2000 ? held.Task : MissionPlanner.MAVLinkInterface.Lost;
-        var activation = fixture.Owner.ActAsync("position", "position", 1);
-        WaitCommands(connection, 2, "Position without an answer");
-        var safe = fixture.Owner.ActAsync("position", "safe");
-        WaitDirect(connection, 3, "No Safe went out");
-        CheckTarget(fixture.Owner, null, "a Safe without an ACK");
-        // The ACK of the activation comes after the Safe. It does not tell what the aircraft did last.
-        held.SetResult(true); Wait(activation);
-        Check(!SpinWait.SpinUntil(() => safe.IsCompleted, 300), "The ACK of the activation ended the Safe");
-        CheckTarget(fixture.Owner, null, "an activation that ended during a Safe");
-        CheckSent(fixture.Owner, null, "an activation that ended during a Safe");
-        connection.Send = Accept; Wait(safe);
-        CheckTarget(fixture.Owner, 1100, "an accepted Safe");
     }
 
     private static (NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) ServoGimbal()
@@ -908,18 +776,9 @@ internal static partial class PayloadTests
         GimbalController.ApplyProfile(fixture.Config); GimbalController.ClaimTracking();
         return fixture;
     }
+
     private static Task<GimbalRequestResult> Track(int frame) => GimbalController.RequestTrackingTargetAsync(
         frame * .1f, frame * .1f, OutputController.Generation, GimbalController.ManualRevision, () => true);
-
-    private static void PulseRetiredAfterRelayOff()
-    {
-        var fixture = Reset(Definition("pump", "RelayPulse", 1)); var connection = fixture.Connection;
-        int checks = 0;
-        string result = fixture.Owner.ActAsync("pump", "activate", inputStillCurrent: () => ++checks < 6).GetAwaiter().GetResult();
-        Check(checks == 6 && connection.Commands.Count == 1 && connection.Commands[0].Second == 0, "The input did not retire after the relay OFF: " + checks);
-        Check(result.Contains("uncertain"), "A pulse that sent only its relay OFF did not say so: " + result);
-        CheckLocked(fixture.Owner, connection, "pump");
-    }
 
     // Mission Planner can have more than one connection. A helper without an answer stays on its own connection.
     private static void RequestOnOtherConnection()
@@ -931,11 +790,10 @@ internal static partial class PayloadTests
         WaitCommands(old, 2, "Request without an answer");
         var connection = new MissionPlanner.MAVLinkInterface(); MissionPlanner.MainV2.comPort = connection;
         var target = OutputController.CaptureTarget(fixture.Config);
-        bool held2 = OutputController.BeginTermination(); OutputController.EndTermination();
-        Check(!target.NativeRequestBusy && !held2, "A request on the old connection held the new one");
+        Check(!target.NativeRequestBusy, "A request on the old connection held the new one");
         var gimbal = GimbalController.RequestScreenTargetAsync(5, 0, 5); Wait(gimbal);
         Check(gimbal.Result.Submitted, "A request on the old connection held the gimbal: " + gimbal.Result.Message);
-        Check(Act(fixture.Owner, "servo", "activate").Contains("Command accepted"),
+        Check(Act(fixture.Owner, "servo", "activate").Contains("Command confirmed"),
             "A request on the old connection held an activation: " + fixture.Owner.Status("servo"));
         // The end of the old request does not free a request on the new connection.
         var second = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -944,8 +802,7 @@ internal static partial class PayloadTests
         var next = target.SendAsync(MAVLink.MAV_CMD.DO_SET_MODE, 1, 4);
         WaitCommands(connection, before + 1, "Request on the new connection");
         held.SetResult(true); Wait(request);
-        bool uses = OutputController.BeginTermination(); OutputController.EndTermination();
-        Check(uses, "The end of the old request freed the new connection");
+        Check(target.NativeRequestBusy, "The end of the old request freed the new connection");
         second.SetResult(true); Wait(next);
         Check(!target.NativeRequestBusy, "The new connection stayed busy after its request");
         // The old connection is busy as long as its helper runs, also when the operator selects it again.
@@ -958,28 +815,6 @@ internal static partial class PayloadTests
         MissionPlanner.MainV2.comPort = old;
         Check(OutputController.CaptureTarget(fixture.Config).NativeRequestBusy, "The old connection lost its request that still runs");
         held.SetResult(true); Wait(request);
-    }
-
-    private static void SafeRetiresGimbalStick()
-    {
-        var fixture = Reset(Definition("position", "ServoPosition", 14, 1100)); var connection = fixture.Connection;
-        fixture.Config.SelectedGimbalAxes = new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 14 } };
-        GimbalController.ApplyProfile(fixture.Config);
-        fixture.Config.Inputs = new JArray(JObject.FromObject(new InputBinding { Id = "pitch", Name = "Pitch", Device = "test", Enabled = true,
-            Source = "Axis", Action = "gimbal:pitch" }));
-        var service = new NomadJoystickService(fixture.Config);
-        Act(fixture.Owner, "position", "position", .5);
-        CheckTarget(fixture.Owner, 1500, "an accepted position on the channel of the gimbal");
-        Position(service, true, 0); Position(service, true, .6f);
-        Check(Last(connection, 14).Pwm != 1500, "The fixture did not move the gimbal with its stick");
-        CheckTarget(fixture.Owner, null, "a gimbal command on the same channel");
-        Act(fixture.Owner, "position", "safe");
-        CheckTarget(fixture.Owner, 1100, "an accepted Safe after a gimbal command");
-        int before = connection.Commands.Count;
-        for (int tick = 0; tick < 5; tick++) { Position(service, true, .6f + tick * .05f); }
-        Check(connection.Commands.Count == before && Last(connection, 14).Pwm == 1100, "A held gimbal stick moved the payload off its Safe");
-        Position(service, true, 0); Position(service, true, .6f);
-        Check(connection.Commands.Count > before, "The stick did not work after its center");
     }
 
     private static void EachActionIsNotLate()
@@ -1030,6 +865,7 @@ internal static partial class PayloadTests
     // Mission Planner calls the plugin exit on its plugin thread and waits for it.
     private static void Exit(NomadJoystickService service) =>
         Check(Task.Run(() => service.Dispose()).Wait(15000), "The exit did not return");
+
     // The order of the write and the end of the exit must not depend on the speed of the PC.
     private static void WithLongExit(Action test, int milliseconds = 10000)
     {
@@ -1047,7 +883,7 @@ internal static partial class PayloadTests
         var service = new NomadJoystickService(fixture.Config);
         Buttons(service, new bool[6]); Buttons(service, new[] { true, false, false, false, false, false });
         Check(connection.Commands.Count == 1 && connection.Commands[0].Kind == MAVLink.MAV_CMD.DO_REPEAT_SERVO, "The held input did not move the winch");
-        connection.giveComport = true; connection.Send = Lost;
+        connection.giveComport = true; Cut(connection);
         // The write takes 200 ms. An exit that does not wait for it retires the output first.
         var exited = new ManualResetEventSlim(); bool late = false;
         if (trigger == "exit") { connection.OnDirect = command => late |= exited.Wait(200); }
@@ -1075,29 +911,8 @@ internal static partial class PayloadTests
         Check(connection.Direct[1].Kind == MAVLink.MAV_CMD.DO_SET_SERVO && Count(connection, 10, 1500) > 0,
             "The automatic Safe did not stop the winch");
         if (trigger == "exit") { return; }
-        connection.Send = Accept; WaitStatus(fixture.Owner, "winch", "Safe accepted"); WaitNoWork();
-        Check(Last(connection, 10).Pwm == 1500, "The automatic Safe did not end: " + fixture.Owner.Status("winch"));
-    }
-
-    private static void ExitOnFreeLink()
-    {
-        var fixture = Reset(Definition("light", "ServoToggle", 8), Definition("position", "ServoPosition", 9, 1100));
-        MapPosition(fixture.Config);
-        var service = new NomadJoystickService(fixture.Config);
-        Position(service, true, 0); Position(service, true, 1);
-        // The write takes 200 ms. An exit that does not wait for it retires the output first.
-        var exited = new ManualResetEventSlim(); bool late = false;
-        fixture.Connection.Send = command => { late |= exited.Wait(200); return Task.FromResult(true); };
-        Exit(service); exited.Set();
-        OutputController.Shutdown(); PayloadController.Shutdown(); Wait(fixture.Owner.WaitForPendingAsync());
-        Check(!late && Last(fixture.Connection, 9).Pwm == 1100, "The exit retired the output before the Safe of a held axis");
-        // An axis at its center holds nothing.
-        fixture = Reset(Definition("position", "ServoPosition", 9, 1100)); MapPosition(fixture.Config);
-        service = new NomadJoystickService(fixture.Config);
-        Position(service, true, 0); Position(service, true, 1); Position(service, true, 0);
-        int before = fixture.Connection.Commands.Count;
-        service.Dispose(); Wait(fixture.Owner.WaitForPendingAsync());
-        Check(fixture.Connection.Commands.Count == before, "The exit moved a payload whose axis is at its center");
+        Restore(connection); WaitStatus(fixture.Owner, "winch", "Safe confirmed"); WaitNoWork();
+        Check(Last(connection, 10).Second == 1500, "The automatic Safe did not end: " + fixture.Owner.Status("winch"));
     }
 
     private static void ExitWithStalledWrite()
@@ -1130,16 +945,25 @@ internal static partial class PayloadTests
         // The same control now holds a different payload.
         Buttons(service, new[] { true, false, false, false, false, false });
         service.Dispose(); Wait(fixture.Owner.WaitForPendingAsync());
-        Check(Last(connection, 8).Pwm == 2000, "The exit moved a latched payload");
-        Check(Last(connection, 9).Pwm == 1000, "The exit did not send Safe for the payload that the control holds");
+        Check(Last(connection, 8).Second == 2000, "The exit moved a latched payload");
+        Check(Last(connection, 9).Second == 1000, "The exit did not send Safe for the payload that the control holds");
+        // An axis at its center holds nothing.
+        fixture = Reset(Definition("position", "ServoPosition", 9, 1100)); MapPosition(fixture.Config);
+        service = new NomadJoystickService(fixture.Config);
+        Position(service, true, 0); Position(service, true, 1); Position(service, true, 0);
+        int before = fixture.Connection.Commands.Count;
+        service.Dispose(); Wait(fixture.Owner.WaitForPendingAsync());
+        Check(fixture.Connection.Commands.Count == before, "The exit moved a payload whose axis is at its center");
     }
 
-    // The target is the last PWM that NOMAD wrote and whose outcome is not in doubt.
+    // The target is the last PWM that NOMAD wrote and that the aircraft reported.
     private static (NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) Positioned()
     {
         var fixture = Reset(Definition("position", "ServoPosition", 9, 1100));
-        Act(fixture.Owner, "position", "position", 0.25);
-        CheckTarget(fixture.Owner, 1250, "an accepted position");
+        Check(Act(fixture.Owner, "position", "position", 0.25) == "Position sent, not confirmed.", "The status of a position: " +
+            fixture.Owner.Status("position"));
+        CheckTarget(fixture.Owner, null, "a position without a report"); CheckSent(fixture.Owner, 1250, "a position");
+        WaitTarget(fixture.Owner, 1250, "a position");
         return fixture;
     }
     private static void CheckTarget(PayloadController owner, int? expected, string moment)
@@ -1156,20 +980,11 @@ internal static partial class PayloadTests
             (expected?.ToString() ?? "nothing"));
     }
 
-    private static void TargetAfterActivationTimeout() => WithAckWait(200, () =>
+    private static void WaitTarget(PayloadController owner, int expected, string moment)
     {
-        foreach (bool rejected in new[] { false, true })
-        {
-            var fixture = Positioned();
-            fixture.Connection.Send = command => rejected ? Task.FromResult(false) : MissionPlanner.MAVLinkInterface.Lost;
-            Act(fixture.Owner, "position", "position", 1);
-            CheckTarget(fixture.Owner, null, rejected ? "a rejected position" : "a position without an answer");
-            CheckSent(fixture.Owner, rejected ? (int?)null : 2000, rejected ? "a rejected position" : "a position without an answer");
-            fixture.Connection.Send = command => Task.FromResult(true);
-            Act(fixture.Owner, "position", "safe");
-            CheckTarget(fixture.Owner, 1100, "an accepted Safe");
-        }
-    });
+        SpinWait.SpinUntil(() => owner.TargetPwm("position") == expected, 10000);
+        CheckTarget(owner, expected, moment); CheckSent(owner, null, moment);
+    }
 
     private static void TargetAfterUnsentCommand()
     {
@@ -1179,76 +994,31 @@ internal static partial class PayloadTests
         CheckTarget(fixture.Owner, 1250, "a refused busy position");
         fixture.Connection.giveComport = false;
         int checks = 0;
-        string result = fixture.Owner.ActAsync("position", "position", 1, inputStillCurrent: () => ++checks < 4).GetAwaiter().GetResult();
-        Check(checks == 4 && fixture.Connection.Commands.Count == 1, "The input did not retire inside the send");
+        string result = fixture.Owner.ActAsync("position", "position", 1, inputStillCurrent: () => ++checks < 2).GetAwaiter().GetResult();
+        Check(checks == 2 && fixture.Connection.Commands.Count == 1, "The input did not retire inside the send");
         CheckTarget(fixture.Owner, 1250, "a retired position");
         Check(result.Contains("no new command was sent") && !result.Contains("uncertain") && fixture.Owner.Unconfirmed("position") == null,
             "A position that was not sent has an uncertain outcome: " + result);
-        Check(Act(fixture.Owner, "position", "position", 1).Contains("Command accepted"), "A position that was not sent locked the payload");
+        Act(fixture.Owner, "position", "position", 1); WaitTarget(fixture.Owner, 2000, "the next position");
+        // A command of Mission Planner or the gimbal moves the same output, so the target is not known any more.
+        Wait(fixture.Connection.doCommandAsync(4, 2, MAVLink.MAV_CMD.DO_SET_SERVO, 9, 1500, 0, 0, 0, 0, 0, false));
+        CheckTarget(fixture.Owner, null, "a different command to the output");
+        Act(fixture.Owner, "position", "position", .5); CheckSent(fixture.Owner, 1500, "a new position");
+        fixture.Connection.sysidcurrent = 12;
+        CheckSent(fixture.Owner, null, "a change of the aircraft");
     }
 
-    private static void ActivationIsNotLate()
+    private static void TargetDuringSafe()
     {
-        foreach (bool busy in new[] { false, true })
-        {
-            var fixture = Reset(Definition("first", "ServoToggle", 8), Definition("second", "ServoToggle", 9)); var connection = fixture.Connection;
-            Map(fixture.Config, "first:safe");
-            fixture.Config.Inputs.Add(JObject.FromObject(new InputBinding { Id = "second_input", Name = "Second", Device = "test", Enabled = true,
-                Button = 1, Action = "second:activate" }));
-            var service = new NomadJoystickService(fixture.Config);
-            Buttons(service, new bool[6]);
-            if (busy) { connection.Send = Lost; }
-            Buttons(service, new[] { true, true, false, false, false, false }, false);
-            if (busy)
-            {
-                WaitDirect(connection, 4, "The Safe of the mixed press did not go out");
-                connection.Send = Accept;
-                WaitStatus(fixture.Owner, "first", "Safe accepted");
-                WaitNoWork();
-                Check(connection.Commands.All(command => command.First == 8), "An old button press moved a payload after a long Safe");
-            }
-            else { WaitCommands(connection, 2, "Activation from the same press as a Safe"); }
-        }
-    }
-
-    private static void FirstAckCountsOnQuietLink()
-    {
-        // The activation, a different payload and a gimbal with ACK all got their own ACK in the first attempt.
-        var fixture = ServoGimbal(); var connection = fixture.Connection;
-        Act(fixture.Owner, "other", "activate");
-        Wait(GimbalController.RequestScreenTargetAsync(5, 0, 5));
-        int before = connection.Commands.Count;
-        // An ACK in doubt gives a second Safe after 2 s.
-        string result = Act(fixture.Owner, "servo", "safe");
-        Check(result.Contains("Safe accepted") && connection.Commands.Count == before + 1,
-            "The first ACK on a quiet link did not count: " + connection.Commands.Count + " commands, " + result);
-    }
-
-    // The frame of the activation is lost, and the ACK of a different command answers it. Mission Planner then does not
-    // send the activation again.
-    private static void TerminationBeforeGimbal(bool lost)
-    {
-        var fixture = ServoGimbal(); var connection = fixture.Connection;
-        var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        connection.Send = command => command.First == 14 ? held.Task : Task.FromResult(true);
-        var gimbal = GimbalController.RequestScreenTargetAsync(5, 0, 5);
-        WaitCommands(connection, 2, "First gimbal axis");
-        Check(OutputController.BeginTermination(), "A termination request did not see the gimbal request that uses the link");
-        var waits = OutputController.WaitForRequestAsync();
-        Check(!waits.IsCompleted, "A termination request did not wait for the gimbal request that uses the link");
-        if (lost)
-        {
-            Check(waits.Wait(15000) && !waits.Result, "The wait for a gimbal request without an answer has no limit");
-            held.SetResult(true); Wait(gimbal);
-        }
-        else
-        {
-            held.SetResult(true); Wait(gimbal);
-            Check(waits.Wait(10000) && waits.Result, "The end of the gimbal request did not let the termination go on");
-        }
-        Check(gimbal.Result.Outcome == GimbalRequestOutcome.Unknown && connection.Commands.All(command => command.First != 15),
-            "The next gimbal axis went before the termination: " + gimbal.Result.Message);
-        OutputController.EndTermination();
+        var fixture = Positioned(); var connection = fixture.Connection;
+        connection.Send = Lost;
+        Act(fixture.Owner, "position", "position", 1);
+        var safe = fixture.Owner.ActAsync("position", "safe");
+        WaitCount(connection, 9, 1100, "No Safe went out");
+        WaitStatus(fixture.Owner, "position", Sent);
+        CheckTarget(fixture.Owner, null, "a Safe without a report"); CheckSent(fixture.Owner, null, "a Safe without a report");
+        connection.Send = Accept; Wait(safe);
+        CheckTarget(fixture.Owner, 1100, "a confirmed Safe");
     }
 
     // The servo gimbal stream runs, so the ACK of each payload command can be that of the stream.
@@ -1263,72 +1033,97 @@ internal static partial class PayloadTests
         return fixture;
     }
 
+    // The text does not change between "sent" and "confirmed" while the axis moves. The last position gets its confirmation.
     private static void AxisDuringServoStream()
     {
         var fixture = Streaming(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
         MapPosition(fixture.Config);
         var service = new NomadJoystickService(fixture.Config);
-        int Sent() { lock (connection.Commands) { return connection.Commands.Count(command => command.First == 9); } }
+        var texts = new List<string>();
+        fixture.Owner.Changed += id => { lock (texts) { texts.Add(fixture.Owner.Status(id)); } };
+        int Sent() => Count(connection, command => command.First == 9);
         void Move()
         {
-            Position(service, true, 0);
+            Position(service, true, 0); lock (texts) { texts.Clear(); }
+            var clock = Stopwatch.StartNew(); long gap = 0;
             for (int step = 1; step <= 20; step++)
             {
                 int before = Sent();
                 var frame = Track(step); Wait(frame);
                 Check(frame.Result.Submitted, "The servo stream stopped: " + frame.Result.Message);
                 Position(service, true, .1f + step * .04f);
-                Check(Sent() == before + 1 && Last(connection, 9).Pwm > 1500, "Position " + step + " of the axis did not go out: " +
+                Check(Sent() == before + 1 && Last(connection, 9).Second > 1500, "Position " + step + " of the axis did not go out: " +
                     fixture.Owner.Status("position"));
-                Check(fixture.Owner.Status("position") == "Command accepted.", "The gimbal stream put a position in doubt: " +
-                    fixture.Owner.Status("position"));
-                CheckTarget(fixture.Owner, (int)Last(connection, 9).Pwm, "an accepted position");
+                gap = Math.Max(gap, clock.ElapsedMilliseconds); clock.Restart();
             }
+            // A slow PC can make a pause between two positions. Then the first one gets its confirmation.
+            lock (texts)
+            {
+                Check(gap >= 250 || texts.All(text => text == "Position sent, not confirmed."), "The text changed during the movement: " +
+                    string.Join(" | ", texts.Distinct()));
+            }
+            int sent = Sent();
+            WaitTarget(fixture.Owner, (int)Last(connection, 9).Second, "the last position");
+            Check(Sent() == sent && fixture.Owner.Status("position").StartsWith("Command confirmed"),
+                "The last position went out again or has no confirmation: " + fixture.Owner.Status("position"));
         }
         Move();
         var safe = fixture.Owner.ActAsync("position", "safe");
         Position(service, true, .5f); Wait(safe);
-        Check(safe.Result.Contains("Safe accepted") && Last(connection, 9).Pwm == 1100, "The Safe did not win: " + safe.Result);
-        CheckTarget(fixture.Owner, 1100, "an accepted Safe"); CheckSent(fixture.Owner, null, "an accepted Safe");
+        Check(safe.Result.Contains("Safe confirmed") && Last(connection, 9).Second == 1100, "The Safe did not win: " + safe.Result);
+        CheckTarget(fixture.Owner, 1100, "a confirmed Safe"); CheckSent(fixture.Owner, null, "a confirmed Safe");
         int after = Sent();
         Position(service, true, .6f); Position(service, true, .7f);
-        Check(Sent() == after, "A held axis moved the payload off an accepted Safe");
+        Check(Sent() == after, "A held axis moved the payload off a confirmed Safe");
         Move();
         // A lost input still gives a Safe.
         Position(service, false, 0); Wait(fixture.Owner.WaitForPendingAsync(10000));
-        Check(Last(connection, 9).Pwm == 1100 && fixture.Owner.Status("position").Contains("Safe accepted"),
+        Check(Last(connection, 9).Second == 1100 && fixture.Owner.Status("position").Contains("Safe confirmed"),
             "A lost input did not send Safe: " + fixture.Owner.Status("position"));
     }
 
-    // Only the doubt about an ACK is free. A position without any answer still locks the payload.
-    private static void LostPositionLocks() => WithAckWait(200, () =>
+    // A lost ACK holds the next position for 0.5 s, not for the time of a command.
+    private static void PositionsWithoutAck()
     {
-        var fixture = Streaming(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
-        connection.Send = command => command.First == 9 ? MissionPlanner.MAVLinkInterface.Lost : Task.FromResult(true);
-        Check(Act(fixture.Owner, "position", "position", .5).Contains("use Safe"), "A lost position did not ask for a Safe");
-        connection.Send = null;
-        int before = connection.Commands.Count;
+        var fixture = Reset(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
+        connection.Send = Lost;
+        var clock = Stopwatch.StartNew();
+        foreach (double value in new[] { .6, .7, .8 })
+        { Act(fixture.Owner, "position", "position", value); CheckSent(fixture.Owner, 1000 + (int)(value * 1000), "a position"); }
+        Check(connection.Commands.Count == 3 && clock.ElapsedMilliseconds >= 1200 && clock.ElapsedMilliseconds < 5000,
+            "Three positions without an ACK: " + connection.Commands.Count + " frames in " + clock.ElapsedMilliseconds + " ms");
+        // The last one goes out again until the aircraft reports it.
+        connection.Send = Accept; WaitTarget(fixture.Owner, 1800, "the last position");
+        Check(Count(connection, 9, 1800) == 2 && connection.Commands.Count == 4, "The last position went out " + Count(connection, 9, 1800) + " times");
+    }
+
+    private static void LostPosition() => WithTimes(200, 1200, () =>
+    {
+        var fixture = Reset(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
+        connection.Send = Lost;
+        Act(fixture.Owner, "position", "position", .5);
+        WaitStatus(fixture.Owner, "position", "Servo output 9 reports 0 µs, not 1500 µs.");
+        Check(Count(connection, 9, 1500) == 4 && fixture.Owner.Unconfirmed("position")?.Contains("use Safe") == true,
+            "A lost position: " + connection.Commands.Count + " frames, " + fixture.Owner.Status("position"));
+        connection.Send = Accept;
         Act(fixture.Owner, "position", "position", .6);
-        Check(connection.Commands.Count == before, "A position went out after a lost one, before an accepted Safe");
+        Check(Count(connection, 9, 1600) == 0, "A position went out after a lost one, before a confirmed Safe");
+        Check(Act(fixture.Owner, "position", "safe").Contains("Safe confirmed"), "The Safe did not unlock the payload");
     });
 
-    // Each trigger gives an accepted Safe at 1100. The center of the axis is 1500, and nobody touches the axis after the Safe.
+    // Each trigger gives a confirmed Safe at 1100. The center of the axis is 1500, and nobody touches the axis after the Safe.
     private static void CenteredAxisKeepsSafe(string trigger)
     {
         var fixture = Reset(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
         MapPosition(fixture.Config);
-        fixture.Config.Inputs.Add(JObject.FromObject(new InputBinding { Id = "safe_input", Name = "Safe", Device = "test", Enabled = true,
-            Button = 0, Action = "position:safe" }));
         var service = new NomadJoystickService(fixture.Config);
-        void Sample(float value, bool pressed = false) => Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState>
-            { ["test"] = new Sample { Raw = (int)Math.Round((value + 1) * 32767.5), Buttons = new[] { pressed, false, false, false, false, false } } });
+        void Sample(float value) => Position(service, true, value);
         if (trigger != "start")
         {
             Sample(0); Sample(.6f); Sample(0);
-            Check(Last(connection, 9).Pwm == 1500, "A release to the center did not move the payload to its center");
+            Check(Last(connection, 9).Second == 1500, "A release to the center did not move the payload to its center");
         }
-        if (trigger == "button") { for (int tick = 0; tick < 3; tick++) { Sample(0, true); } }
-        else if (trigger == "lost") { Position(service, false, 0); }
+        if (trigger == "lost") { Position(service, false, 0); }
         else if (trigger == "settings") { service.Stop(); }
         else if (trigger == "fault")
         {
@@ -1342,12 +1137,12 @@ internal static partial class PayloadTests
         }
         else { Act(fixture.Owner, "position", "safe"); }
         Wait(fixture.Owner.WaitForPendingAsync(10000));
-        Check(Last(connection, 9).Pwm == 1100, "The fixture did not send Safe");
+        Check(Last(connection, 9).Second == 1100, "The fixture did not send Safe");
         int before = connection.Commands.Count;
         for (int tick = 0; tick < 3; tick++) { Sample(0); }
-        Check(connection.Commands.Count == before, "A centered axis moved the payload off an accepted Safe after: " + trigger);
+        Check(connection.Commands.Count == before, "A centered axis moved the payload off a confirmed Safe after: " + trigger);
         Sample(.6f); Sample(0);
-        Check(connection.Commands.Count == before + 2 && Last(connection, 9).Pwm == 1500, "The axis did not work after: " + trigger);
+        Check(connection.Commands.Count == before + 2 && Last(connection, 9).Second == 1500, "The axis did not work after: " + trigger);
     }
 
     // One control with an action at each end: 1 is the first action, -1 is the other one, 0 is the center, null is a lost device.
@@ -1364,6 +1159,7 @@ internal static partial class PayloadTests
                 Buttons = new[] { position > 0, position < 0 } },
         }));
     }
+
     private static string Traffic(MissionPlanner.MAVLinkInterface connection)
     {
         lock (connection.Commands)
@@ -1482,23 +1278,23 @@ internal static partial class PayloadTests
         MapPosition(fixture.Config);
         var service = new NomadJoystickService(fixture.Config);
         Position(service, true, 0); Position(service, true, .6f);
-        Check(Last(connection, 9).Pwm > 1500, "The fixture did not move the payload with its axis");
+        Check(Last(connection, 9).Second > 1500, "The fixture did not move the payload with its axis");
         Act(fixture.Owner, "position", "safe");
         int before = connection.Commands.Count;
         Position(service, true, .6f); Position(service, true, .61f); Position(service, true, -.4f);
-        Check(connection.Commands.Count == before, "A held axis moved the payload off an accepted Safe");
-        Check(fixture.Owner.Status("position").Contains("Safe accepted") && fixture.Owner.Status("position").Contains(text),
+        Check(connection.Commands.Count == before, "A held axis moved the payload off a confirmed Safe");
+        Check(fixture.Owner.Status("position").Contains("Safe confirmed") && fixture.Owner.Status("position").Contains(text),
             "The status did not tell why the axis does nothing: " + fixture.Owner.Status("position"));
         Position(service, true, 0); Position(service, true, 0);
         Check(connection.Commands.Count == before && !fixture.Owner.Status("position").Contains(text),
             "The center of the axis moved the payload or kept the text: " + fixture.Owner.Status("position"));
         Position(service, true, .3f);
-        Check(connection.Commands.Count == before + 1 && Last(connection, 9).Pwm > 1500, "The axis did not work after its center");
+        Check(connection.Commands.Count == before + 1 && Last(connection, 9).Second > 1500, "The axis did not work after its center");
         // An axis that stays at its center keeps the payload at Safe.
         Position(service, true, 0); Act(fixture.Owner, "position", "safe");
         before = connection.Commands.Count;
         Position(service, true, 0); Position(service, true, 0);
-        Check(connection.Commands.Count == before && Last(connection, 9).Pwm == 1100, "A centered axis moved the payload off an accepted Safe");
+        Check(connection.Commands.Count == before && Last(connection, 9).Second == 1100, "A centered axis moved the payload off a confirmed Safe");
     }
 
     private static void TickDuringExit()
@@ -1515,7 +1311,7 @@ internal static partial class PayloadTests
             void Sample(float value, bool pressed) => Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState>
                 { ["test"] = new Sample { Raw = (int)Math.Round((value + 1) * 32767.5), Buttons = new[] { pressed, false, false, false, false, false } } });
             Sample(0, false); Sample(0, true); Sample(0, false); Sample(.6f, false);
-            Check(Last(connection, 8).Pwm == 2000 && Last(connection, 9).Pwm > 1500, "The fixture did not latch the drop and hold the axis");
+            Check(Last(connection, 8).Second == 2000 && Last(connection, 9).Second > 1500, "The fixture did not latch the drop and hold the axis");
             bool ticked = false;
             // The Safe of the axis has ended, but the exit still waits for its task. The timer ticks in this moment.
             fixture.Owner.Changed += id =>
@@ -1530,8 +1326,8 @@ internal static partial class PayloadTests
             };
             Exit(service); WaitNoWork();
             Check(ticked, "The fixture did not tick during the exit");
-            Check(Last(connection, 8).Pwm == 2000, "A tick during the exit moved a latched payload");
-            Check(Last(connection, 9).Pwm == 1100, "A tick during the exit moved a payload off its Safe");
+            Check(Last(connection, 8).Second == 2000, "A tick during the exit moved a latched payload");
+            Check(Last(connection, 9).Second == 1100, "A tick during the exit moved a payload off its Safe");
         });
     }
 
@@ -1544,33 +1340,13 @@ internal static partial class PayloadTests
         Buttons(service, new bool[6]); Buttons(service, new[] { true, false, false, false, false, false });
         long written = 0;
         connection.OnDirect = command => { if (command.Second == 1000) { Interlocked.CompareExchange(ref written, Stopwatch.GetTimestamp(), 0); } };
-        connection.Send = Lost;
+        Cut(connection);
         Exit(service);
         double open = (Stopwatch.GetTimestamp() - Interlocked.Read(ref written)) * 1000.0 / Stopwatch.Frequency;
         OutputController.Shutdown(); PayloadController.Shutdown();
         Wait(fixture.Owner.WaitForPendingAsync());
-        Check(written != 0 && Last(connection, 8).Pwm == 1000, "The exit did not send Safe for the held payload");
-        Check(open >= 100, "The link could close " + open.ToString("0") + " ms after a Safe without an ACK");
+        Check(written != 0 && Last(connection, 8).Second == 1000, "The exit did not send Safe for the held payload");
+        Check(open >= 100, "The link could close " + open.ToString("0") + " ms after a Safe without a report");
     }
 
-    private static void WinchAfterRepeatWindow()
-    {
-        var fixture = Reset(Definition("winch", "ServoBidirectional", 10, 1500)); var connection = fixture.Connection;
-        Check(Act(fixture.Owner, "winch", "negative").Contains("Command accepted") && connection.Commands.Count == 1 &&
-            connection.Commands[0].Kind == MAVLink.MAV_CMD.DO_REPEAT_SERVO && connection.Commands[0].Second == 1000,
-            "The fixture did not accept a negative repeat");
-        WaitNoWork();
-        connection.Send = command => Task.FromResult(false);
-        Check(Act(fixture.Owner, "winch", "safe").Contains("rejected Safe") && connection.Commands.Count == 2, "The rejected Safe did not say so");
-        connection.Send = command => Task.FromResult(true);
-        Check(Act(fixture.Owner, "winch", "negative").Contains("explicit accepted Safe") && connection.Commands.Count == 2,
-            "The end of the repeat window unlocked the winch after a rejected Safe");
-        Check(Act(fixture.Owner, "winch", "safe").Contains("Safe accepted") && connection.Commands.Count == 3, "A new Safe was not accepted");
-        foreach (var neutral in connection.Commands.Skip(1))
-        {
-            Check(neutral.Kind == MAVLink.MAV_CMD.DO_SET_SERVO && neutral.First == 10 && neutral.Second == 1500 && neutral.System == 4 &&
-                neutral.Component == 2 && neutral.Ack, "The Safe of the winch had the wrong output, neutral or aircraft");
-        }
-        Check(Act(fixture.Owner, "winch", "negative").Contains("Command accepted"), "An accepted Safe did not unlock the winch");
-    }
 }

@@ -8,7 +8,8 @@ using System.Threading.Tasks;
 
 namespace NOMAD.MissionPlanner
 {
-    // The input interlocks, the locks and the Safe of each payload. OutputController writes the commands and matches the ACKs.
+    // The input interlocks, the locks and the Safe of each payload. OutputController writes the commands and reads the reports of
+    // the outputs.
     internal sealed class PayloadController
     {
         private sealed class State
@@ -19,10 +20,12 @@ namespace NOMAD.MissionPlanner
             internal readonly HashSet<string> NeutralInputs = new HashSet<string>();
             internal bool Known, Active;
             internal bool LastActivationBusy;
-            // The last PWM that NOMAD wrote and whose outcome is not in doubt. Null when that is not known.
+            // The last PWM that NOMAD wrote and that the aircraft reported. Null when that is not known.
             internal int? TargetPwm;
             // The last PWM that NOMAD wrote, if it is not confirmed.
             internal int? SentPwm;
+            // Activations until now. A new position ends the confirmation of the one before.
+            internal int Activations;
             internal long OutcomeTicks;
             internal string Status = "";
             // Safe requests until now. An axis and an activation compare it to see that a Safe retired them.
@@ -37,13 +40,13 @@ namespace NOMAD.MissionPlanner
         private NOMADConfig _config;
         internal IReadOnlyList<PayloadDefinition> Definitions { get; }
         private readonly Dictionary<string, State> _states = new Dictionary<string, State>();
-        // An output without an accepted Safe after a Safe request or a command in doubt, with the reason. Only an accepted Safe
+        // An output without a confirmed Safe after a Safe request or a command in doubt, with the reason. Only a confirmed Safe
         // of the same output on the same aircraft removes it. A new connection, a different aircraft or new settings do not.
         private static readonly Dictionary<(int System, int Component, bool Relay, int Channel), string> Locks =
             new Dictionary<(int, int, bool, int), string>();
         private Task _pending = Task.CompletedTask;
         private bool _busy, _retired;
-        private long _generation = -1;
+        private long _generation = -1, _planGeneration = -1;
         private static readonly object RepeatGate = new object();
         private static long _repeatUntil;
         private static bool _repeatPending;
@@ -51,19 +54,26 @@ namespace NOMAD.MissionPlanner
         private static string _repeatId;
         internal event Action<string> Changed;
         internal event Action<string> UnsentSafeChanged;
-        internal static bool HasPendingWork
+        // Settings wait for this. A Safe does not hold them: new settings end it, and its payload stays locked.
+        internal static bool ActivationInProgress
         {
             get
             {
                 var owner = Current;
-                if (owner != null) { lock (owner._gate) { if (owner._busy || owner.SafeOpen) { return true; } } }
+                if (owner != null) { lock (owner._gate) { if (owner._busy) { return true; } } }
                 return RepeatBusy();
             }
         }
-
-        private bool SafeOpen => _states.Values.Any(state => state.Safe != null);
-        internal static bool SafeInProgress
-        { get { var owner = Current; if (owner == null) { return false; } lock (owner._gate) { return owner.SafeOpen; } } }
+        internal static bool HasPendingWork => ActivationInProgress || SafeInProgress;
+        private static bool SafeInProgress
+        {
+            get
+            {
+                var owner = Current;
+                if (owner == null) { return false; }
+                lock (owner._gate) { return owner._states.Values.Any(state => state.Safe != null); }
+            }
+        }
 
         internal PayloadController(NOMADConfig config)
         {
@@ -116,24 +126,27 @@ namespace NOMAD.MissionPlanner
         internal string Unconfirmed(string id)
         {
             var aircraft = OutputController.SelectedAircraft;
+            var definition = Find(id);
+            if (definition == null) { return null; }
             lock (_gate)
             {
-                return !_states.TryGetValue(id, out var state) ? null :
-                    state.Safe?.System == aircraft.System && state.Safe.Component == aircraft.Component ? state.Status :
-                    Lock(Find(id), aircraft);
+                var state = _states[id];
+                return state.Safe?.System == aircraft.System && state.Safe.Component == aircraft.Component ? state.Status :
+                    Lock(definition, aircraft);
             }
         }
-        // Both are null after a gimbal command on the same channel, or a change of the aircraft or link. NOMAD does not see the
-        // commands of RC or a mission.
+        // Both are null after a command of the gimbal or of Mission Planner to the same output, or a change of the aircraft or
+        // link. NOMAD does not see the commands of RC or a mission.
         internal int? TargetPwm(string id) => Shown(id, state => state.TargetPwm);
         internal int? SentPwm(string id) => Shown(id, state => state.SentPwm);
         private int? Shown(string id, Func<State, int?> pwm)
         {
             long generation = OutputController.Generation;
+            var aircraft = OutputController.SelectedAircraft;
             lock (_gate)
             {
                 return _states.TryGetValue(id, out var state) && _generation == generation &&
-                    !OutputController.GimbalWroteSince(Find(id).Channel, state.OutcomeTicks) ? pwm(state) : null;
+                    !OutputController.OtherWroteSince(aircraft, false, Find(id).Channel, state.OutcomeTicks) ? pwm(state) : null;
             }
         }
         // Without a lock, because an input check can call this while the output is locked.
@@ -163,7 +176,7 @@ namespace NOMAD.MissionPlanner
         internal bool LastActivationWasBusy(string id)
         { lock (_gate) { return _states.TryGetValue(id, out var state) && state.LastActivationBusy; } }
         // Settings and the plugin exit wait here. A link that stays busy or stalls must not hold them, so the wait has a limit.
-        // The Safe goes on after the limit, and Settings cannot save while it does.
+        // An activation goes on after the limit, and Settings cannot save while it does.
         internal Task WaitForPendingAsync(int limitMs = 3000)
         { lock (_gate) { return _pending.IsCompleted ? Task.CompletedTask : Task.WhenAny(_pending, Task.Delay(limitMs)); } }
         private void ResetInput()
@@ -173,10 +186,13 @@ namespace NOMAD.MissionPlanner
         }
         private void ObserveGeneration(long generation)
         {
+            // Only a different aircraft or connection. Settings that keep the outputs also change the other number.
+            long plan = OutputController.PlanGeneration;
+            if (_planGeneration != plan) { _planGeneration = plan; foreach (var state in _states.Values) { state.Known = false; } }
             if (_generation == generation) { return; }
             _generation = generation;
             ResetInput();
-            foreach (var state in _states.Values) { state.Known = false; state.TargetPwm = state.SentPwm = null; }
+            foreach (var state in _states.Values) { state.TargetPwm = state.SentPwm = null; }
         }
 
         internal Task<string> ActAsync(string id, string operation, double? value = null,
@@ -215,28 +231,26 @@ namespace NOMAD.MissionPlanner
                 {
                     state.LastActivationBusy = false;
                     Interlocked.Increment(ref state.Safes);
-                    if (!definition.Relay)
-                    {
-                        GimbalController.NotifyServoInput(_config, definition.Channel, definition.Safe);
-                        GimbalController.RetireStick(_config, definition.Channel);
-                    }
+                    // Tracking and a held stick of a servo gimbal on this output stop: they must not move the payload off its Safe.
+                    if (!definition.Relay) { GimbalController.NotifyServoInput(_config, definition.Channel, definition.Safe); }
                     // A Safe for the aircraft before a change does not hold the Safe for this aircraft.
                     if (state.Safe?.Generation == target.Generation) { return Task.FromResult(state.Status); }
                     state.Safe = target;
                     ResetInput();
                     state.Status = definition.Name + ": Safe requested. Nothing sent yet.";
-                    SetLock(definition, target, "No accepted Safe on this aircraft. Check payload and use Safe.");
-                    // From here, no activation of this payload writes again, and the servo gimbal waits.
-                    var command = target.Open(definition.Relay ? MAVLink.MAV_CMD.DO_SET_RELAY : MAVLink.MAV_CMD.DO_SET_SERVO, true);
-                    var sending = Task.Run(() => SafeAsync(definition, state, target, command));
+                    SetLock(definition, target, "No confirmed Safe on this aircraft. Check payload and use Safe.");
+                    var sending = Task.Run(() => SafeAsync(definition, state, target));
                     _pending = _pending.IsCompleted ? sending : Task.WhenAll(_pending, sending);
                     ShowStatus(id);
                     return sending;
                 }
                 if (_busy || state.Safe != null || locked || RepeatBusy())
-                { return SetStatus(id, "Payload busy or needs an explicit accepted Safe."); }
+                { return SetStatus(id, "Payload busy or needs an explicit confirmed Safe."); }
                 if (source == "hid" && operation == "position" && !definition.Continuous)
                 { return SetStatus(id, "Position input requires a nonhazardous payload without confirmations."); }
+                // So the operator knows on the ground that the aircraft reports this output: without a report, no Safe could unlock it.
+                if (definition.Hazardous && !state.Known)
+                { return SetStatus(id, "Send Safe first: no Safe is confirmed on this connection. " + definition.SafeEffect); }
                 if (!Confirmed(definition, state, operation, value, source, inputId))
                 { return SetStatus(id, "Confirmation incomplete or neutral needed."); }
                 if (!definition.Relay)
@@ -251,7 +265,8 @@ namespace NOMAD.MissionPlanner
                 { return SetStatus(id, "Another timed action is active."); }
                 _busy = true;
                 state.LastActivationBusy = false;
-                var activating = ActivateAsync(definition, state, operation, value, target, inputStillCurrent, state.Safes);
+                int number = Interlocked.Increment(ref state.Activations);
+                var activating = ActivateAsync(definition, state, operation, value, target, inputStillCurrent, state.Safes, number);
                 _pending = _pending.IsCompleted ? activating : Task.WhenAll(_pending, activating);
                 return activating;
             }
@@ -293,46 +308,81 @@ namespace NOMAD.MissionPlanner
         {
             lock (RepeatGate)
             {
-                // An accepted Safe ended the repeat already.
+                // A confirmed Safe ended the repeat already.
                 if (_repeatOwner != this || _repeatId != definition.Id || !_repeatPending) { return; }
                 _repeatPending = false;
-                int duration = definition.Behavior == "RelayPulse" ? definition.PulseMs : definition.HoldMs;
-                _repeatUntil = repeatAttempted ? Stopwatch.GetTimestamp() + (long)(duration * (Stopwatch.Frequency / 1000.0)) : 0;
+                _repeatUntil = repeatAttempted ? Stopwatch.GetTimestamp() + (long)(definition.TimedMs * (Stopwatch.Frequency / 1000.0)) : 0;
             }
         }
 
-        private const string InDoubt = "sent, not confirmed: the ACK can be that of a different command. Check payload";
-        private async Task<string> ActivateAsync(PayloadDefinition definition, State state, string operation,
-            double? value, OutputController.NativeTarget target, Func<bool> current, int safes)
+        // An activation that waits longer than this for its first write is too old to move a payload.
+        private const int LateMs = 2000;
+        // The checks that take locks run before a write. This is the longest time from these checks to the write.
+        private const int FreshMs = 250;
+        // The next position of a slider or axis goes out after an ACK, or after this time. The last one gets a confirmation.
+        private const int PositionMs = 500, PositionRestMs = 300;
+
+        // The first write of an activation: only for a current input on a free link. Nothing stops a frame after its write.
+        private sealed class Admission
         {
-            bool attempted = false;
-            bool relayOff = false;
-            bool repeatAttempted = false;
-            int? written = null;
-            // A Safe of this payload, new settings, the exit or a different aircraft ends the repeats of the command.
-            bool Stopped() => _retired || safes != Volatile.Read(ref state.Safes) || !target.IsCurrent;
-            bool StillCurrent() => !Stopped() && current?.Invoke() != false;
-            Task<bool?> Send(MAVLink.MAV_CMD command, float p1, float p2, float p3 = 0, float p4 = 0) =>
-                target.SendPayloadAsync(command, p1, p2, p3, p4, StillCurrent, Stopped, definition.Continuous);
+            internal OutputController.NativeTarget Target;
+            internal OutputCheck Check;
+            internal Func<bool> Stopped, Current;
+            private readonly Stopwatch _age = Stopwatch.StartNew();
+            private long _checked;
+
+            // Runs before each write.
+            internal bool GoesOn()
+            {
+                if (Stopped() || !Target.IsCurrent) { return false; }
+                if (Check.Written != 0) { return true; }
+                if (Current?.Invoke() == false) { throw new OutputController.CommandNotSentException(); }
+                if (Target.NativeRequestBusy) { throw new OutputController.NativeRequestBusyException(); }
+                if (_age.ElapsedMilliseconds > LateMs)
+                { throw new OutputController.CommandNotSentException("The link took no data in 2 s; no new command was sent."); }
+                Volatile.Write(ref _checked, _age.ElapsedMilliseconds);
+                return true;
+            }
+            // Runs in the write lock, so it takes no lock.
+            internal bool Allowed() => !Stopped() && (Check.Written != 0 ||
+                _age.ElapsedMilliseconds - Volatile.Read(ref _checked) < FreshMs);
+        }
+
+        private async Task<string> ActivateAsync(PayloadDefinition definition, State state, string operation,
+            double? value, OutputController.NativeTarget target, Func<bool> current, int safes, int number)
+        {
+            int pwm = definition.ServoPwm(operation, value);
+            // After a pulse, the output must be at Safe again.
+            var check = definition.Behavior == "RelayPulse" ? target.Check(MAVLink.MAV_CMD.DO_REPEAT_RELAY, true, definition.Channel, 0,
+                    1, 2 * definition.PulseMs / 1000f) :
+                definition.Behavior == "ServoBidirectional" ? target.Check(MAVLink.MAV_CMD.DO_REPEAT_SERVO, false, definition.Channel,
+                    definition.Safe, pwm, 1, 2 * definition.HoldMs / 1000f) :
+                definition.Relay ? target.Check(MAVLink.MAV_CMD.DO_SET_RELAY, true, definition.Channel, 1, 1) :
+                target.Check(MAVLink.MAV_CMD.DO_SET_SERVO, false, definition.Channel, pwm, pwm);
+            check.PulseMs = definition.TimedMs;
+            int? written = definition.Relay ? (int?)null : check.Value;
+            // A Safe of this payload, new settings, the exit or a different aircraft ends the repeats of the command. A Safe raises
+            // its count before its first write, and this runs in the write lock. So no activation goes out after a Safe.
+            bool Stopped() => _retired || safes != Volatile.Read(ref state.Safes) || !target.IsUnchanged;
             Task<string> Show(string message)
             {
                 // A Safe of this payload tells the status.
                 lock (_gate) { if (safes != state.Safes) { return Task.FromResult(state.Status); } }
                 return SetStatus(definition.Id, message);
             }
-            // Null: no certain answer.
-            Task<string> Finish(bool? ack, bool locks, string message, bool sent = true)
+            // Null: no certain outcome.
+            Task<string> Finish(bool? confirmed, bool locks, string message)
             {
                 bool same = target.IsCurrent;
                 lock (_gate)
                 {
-                    // A Safe of this payload set the lock.
-                    if (safes != state.Safes) { return Task.FromResult(state.Status); }
+                    // A Safe of this payload set the lock. A newer position tells its own outcome.
+                    if (safes != state.Safes || number != state.Activations) { return Task.FromResult(state.Status); }
                     if (locks || !same) { SetLock(definition, target, message); }
-                    state.Known = ack == true && same;
-                    state.Active = ack != false;
+                    state.Known = confirmed == true && same;
+                    state.Active = true;
                     state.TargetPwm = state.Known ? written : null;
-                    state.SentPwm = ack == null && sent ? written : null;
+                    state.SentPwm = state.Known || !same ? null : written;
                     state.OutcomeTicks = Stopwatch.GetTimestamp();
                 }
                 return Show(message);
@@ -345,111 +395,114 @@ namespace NOMAD.MissionPlanner
                     if (trim != definition.Safe)
                     { return await Show("Live SERVO" + definition.Channel + "_TRIM must equal profile safe/neutral PWM; no activation sent."); }
                 }
-                if (!StillCurrent()) { return await Show("Input retired; no activation sent."); }
-                if (definition.Behavior == "RelayPulse")
+                var admission = new Admission { Target = target, Check = check, Current = current, Stopped = Stopped };
+                if (definition.Continuous)
                 {
-                    attempted = true;
-                    bool? off = await Send(MAVLink.MAV_CMD.DO_SET_RELAY, definition.Channel, 0).ConfigureAwait(false);
-                    relayOff = true;
-                    if (off == false) { return await Show("Relay initialization was rejected; pulse not started."); }
-                    if (off == null)
-                    { return await Finish(null, true, "Relay initialization " + InDoubt + " and use Safe. Pulse not started."); }
-                    lock (_gate) { if (!Stopped()) { state.Known = true; state.Active = false; } }
+                    if (!await target.WriteOnceAsync(check, admission.GoesOn, admission.Allowed, PositionMs).ConfigureAwait(false))
+                    { return await Show("Input retired; no activation sent."); }
+                    string shown = await Finish(null, false, "Position sent, not confirmed.");
+                    // After a command of the gimbal or of Mission Planner to this output, the position is not NOMAD's any more.
+                    _ = ConfirmPositionAsync(definition, target, check, () => Stopped() ||
+                        number != Volatile.Read(ref state.Activations) || OutputController.OtherWroteSince(
+                            (target.System, target.Component), false, definition.Channel, check.Written), Finish);
+                    return shown;
                 }
-                if (!StillCurrent()) { return await Show("Input retired; no activation sent."); }
-                int pwm = definition.ServoPwm(operation, value);
-                attempted = true;
-                if (!definition.Relay) { written = pwm; }
-                bool? ack;
-                if (definition.Behavior == "RelayPulse")
-                { repeatAttempted = true; ack = await Send(MAVLink.MAV_CMD.DO_REPEAT_RELAY, definition.Channel, 1, 2 * definition.PulseMs / 1000f).ConfigureAwait(false); }
-                else if (definition.Behavior == "ServoBidirectional")
-                { repeatAttempted = true; ack = await Send(MAVLink.MAV_CMD.DO_REPEAT_SERVO, definition.Channel, pwm, 1, 2 * definition.HoldMs / 1000f).ConfigureAwait(false); }
-                else
-                { ack = await Send(definition.Relay ? MAVLink.MAV_CMD.DO_SET_RELAY : MAVLink.MAV_CMD.DO_SET_SERVO,
-                    definition.Channel, definition.Relay ? 1 : pwm).ConfigureAwait(false); }
-                if (!target.IsCurrent) { return await Finish(ack, true, "Aircraft changed. Check payload and use Safe."); }
-                // Each new position of a continuous payload replaces the one before, so doubt about one does not lock it.
-                return await Finish(ack, ack == null && !definition.Continuous, ack == true ? "Command accepted." : ack == false ?
-                    "Command not confirmed. Check payload." : "Command " + InDoubt + (definition.Continuous ? "." : " and use Safe."));
+                var result = await target.SetAsync(check, false, admission.GoesOn, admission.Allowed).ConfigureAwait(false);
+                if (check.Written == 0) { return await Show("Input retired; no activation sent."); }
+                if (!target.IsCurrent) { return await Finish(null, true, "Aircraft changed. Check payload and use Safe."); }
+                return await FinishSet(definition, check, result, Finish);
             }
             catch (OutputController.NativeRequestBusyException)
             {
-                repeatAttempted = false;
                 lock (_gate) { state.LastActivationBusy = true; }
                 return await Show("Mission Planner is busy; no activation sent.");
             }
             // Nothing of this action went out, so it does not change what NOMAD knows of the payload.
-            catch (OutputController.CommandNotSentException error) when (!relayOff)
-            {
-                repeatAttempted = false;
-                return await Show(error.Message);
-            }
+            catch (OutputController.CommandNotSentException error) { return await Show(error.Message); }
             catch (Exception error)
             {
                 string message = "Payload outcome uncertain. Check payload and use Safe. " + error.Message;
-                if (attempted) { return await Finish(null, true, message, OutputController.NoAnswer(error)); }
-                lock (_gate) { state.Known = false; }
-                return await Show(message);
+                return check.Written != 0 ? await Finish(null, true, message) : await Show(message);
             }
             finally
             {
-                if (definition.Timed) { CompleteRepeat(definition, repeatAttempted); }
+                if (definition.Timed) { CompleteRepeat(definition, check.Written != 0 && !check.Confirmed); }
                 lock (_gate) { _busy = false; }
             }
         }
 
-        // NOMAD writes a Safe at once, also on a busy link, and again until the aircraft answers. A Safe never holds the link.
-        // The Safe stopped the activation of its payload before the first write, so nobody sends the activation after it.
-        private async Task<string> SafeAsync(PayloadDefinition definition, State state,
-            OutputController.NativeTarget target, OutputController.OutputCommand command)
+        private static Task<string> FinishSet(PayloadDefinition definition, OutputCheck check, OutputController.SetResult result,
+            Func<bool?, bool, string, Task<string>> finish)
         {
-            bool sent = false;
-            string outcome = null;
+            if (result == OutputController.SetResult.Confirmed)
+            {
+                if (!definition.Timed) { return finish(true, false, "Command confirmed: " + check.Report); }
+                return check.Accepted ? finish(true, false, "Command accepted. After it, " + check.Report) : finish(null, true,
+                    "Command sent, not confirmed. After it, " + check.Report + check.Refusal + " Look at the payload and use Safe.");
+            }
+            // This aircraft cannot tell more, and the payload is not hazardous.
+            if (check.NotReported && !definition.Hazardous) { return finish(true, false, "Command sent. " + check.Problem()); }
+            return finish(null, true, "Command sent, not confirmed. " + check.Problem() +
+                (definition.Timed && check.Differs ? " The payload possibly stays on." : "") + " Check payload and use Safe.");
+        }
+
+        // The last position of a slider or axis. A newer position ends this. ended takes no lock.
+        private static async Task ConfirmPositionAsync(PayloadDefinition definition, OutputController.NativeTarget target,
+            OutputCheck check, Func<bool> ended, Func<bool?, bool, string, Task<string>> finish)
+        {
             try
             {
-                while (!command.Accepted.HasValue && target.IsCurrent)
+                await Task.Delay(PositionRestMs).ConfigureAwait(false);
+                var result = await target.SetAsync(check, false, () => !ended() && target.IsCurrent, () => !ended()).ConfigureAwait(false);
+                if (result != OutputController.SetResult.Stopped) { await FinishSet(definition, check, result, finish).ConfigureAwait(false); }
+            }
+            catch (Exception error)
+            {
+                await finish(null, true, "Payload outcome uncertain. Check payload and use Safe. " + error.Message).ConfigureAwait(false);
+            }
+        }
+
+        // NOMAD writes a Safe at once, also on a busy link, and again until the aircraft reports the output at Safe. A Safe never
+        // holds the link. The Safe stopped the activation of its payload before the first write.
+        private async Task<string> SafeAsync(PayloadDefinition definition, State state, OutputController.NativeTarget target)
+        {
+            int value = definition.Relay ? 0 : definition.Safe;
+            var check = target.Check(definition.Relay ? MAVLink.MAV_CMD.DO_SET_RELAY : MAVLink.MAV_CMD.DO_SET_SERVO, definition.Relay,
+                definition.Channel, value, value);
+            check.PulseMs = definition.TimedMs;
+            var result = OutputController.SetResult.Stopped;
+            string outcome;
+            try
+            {
+                result = await target.SetAsync(check, true, () => target.IsCurrent, null, fault =>
                 {
-                    if (!target.SafeIsNext(command))
-                    {
-                        await Task.Delay(OutputController.AnswerPollMs).ConfigureAwait(false);
-                        continue;
-                    }
-                    // The write puts the target in doubt until the answer comes.
                     lock (_gate) { if (state.Safe == target) { state.TargetPwm = state.SentPwm = null; } }
-                    try
-                    {
-                        if (!target.Write(command, () => true, definition.Channel, definition.Relay ? 0 : definition.Safe)) { continue; }
-                        sent = true;
-                        SafeStatus(definition, state, target, "Safe sent, not confirmed. NOMAD sends it again until the aircraft answers.");
-                    }
-                    // An automatic Safe has no operator who sends it again.
-                    catch (Exception error)
-                    {
-                        sent = true;
-                        SafeStatus(definition, state, target, "Safe not confirmed: the last write failed. NOMAD tries again. " + error.Message);
-                    }
-                }
+                    SafeStatus(definition, state, target, fault != null ? "Safe not confirmed: the last write failed. NOMAD tries again. " +
+                        fault.Message : check.Differs ? "Safe sent, not confirmed. " + check.Problem() + " NOMAD sends it again." :
+                        "Safe sent, not confirmed. NOMAD sends it again until the aircraft reports " + check.Output + ".");
+                }).ConfigureAwait(false);
+                outcome = result == OutputController.SetResult.Confirmed ? "Safe confirmed: " + check.Report :
+                    result == OutputController.SetResult.NotConfirmed ? "Safe sent. " + check.Problem() + " Check payload." :
+                    "Aircraft, link or settings changed. Safe " + (check.Written != 0 ? "not confirmed" : "not sent") + ". Check payload.";
             }
             catch (Exception error) { outcome = "Safe not confirmed. Check payload. " + error.Message; }
-            finally { OutputController.NativeTarget.Close(command); }
-            bool? answer = command.Accepted;
-            bool accepted = answer == true, current = target.IsCurrent;
-            outcome = accepted ? "Safe accepted." : answer == false ? "The aircraft rejected Safe. Check payload." :
-                outcome ?? "Aircraft or link changed. Safe " + (sent ? "not confirmed" : "not sent") + ". Check payload.";
+            bool confirmed = result == OutputController.SetResult.Confirmed;
+            // This aircraft cannot tell more, and the payload is not hazardous.
+            bool enough = confirmed || (result == OutputController.SetResult.NotConfirmed && check.NotReported && !definition.Hazardous);
+            bool current = target.IsCurrent;
             lock (_gate)
             {
-                if (accepted) { SetLock(definition, target, null); }
+                if (enough) { SetLock(definition, target, null); }
                 // After an aircraft change, a newer Safe can own this payload. Then this result is only for its caller.
                 if (state.Safe != target) { return definition.Name + ": " + outcome; }
                 state.Safe = null;
                 state.LastActivationBusy = false;
                 state.Active = false;
-                state.Known = accepted && current;
-                if (!accepted) { SetLock(definition, target, outcome); }
-                if (!definition.Relay && sent) { state.TargetPwm = state.Known ? definition.Safe : (int?)null; }
+                state.Known = enough && current;
+                if (!enough) { SetLock(definition, target, outcome); }
+                if (!definition.Relay && check.Written != 0) { state.TargetPwm = state.Known ? definition.Safe : (int?)null; }
                 state.OutcomeTicks = Stopwatch.GetTimestamp();
-                if (accepted)
+                if (enough)
                 {
                     lock (RepeatGate)
                     {

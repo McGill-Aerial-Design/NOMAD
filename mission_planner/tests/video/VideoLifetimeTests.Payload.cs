@@ -61,27 +61,27 @@ internal static partial class VideoLifetimeTests
                     slider.Value = 1100;
                     slider.Value = 1800;
                     Check(pwm.Text == "Selected 1800 µs", "Slider did not preview the requested PWM immediately");
-                    peer.Until(() => peer.ServoTargets.Length == 1 && status.Text == "Command accepted." &&
-                        PayloadController.Current.TargetPwm("camera") == 1800, "direct slider command and acknowledgement");
+                    peer.Until(() => peer.ServoTargets.Length == 1 && status.Text == "Command confirmed: servo output 14 reports 1800 µs." &&
+                        PayloadController.Current.TargetPwm("camera") == 1800, "direct slider command and its report");
                     Check(peer.ServoTargets[0] == (14, 1800), "Slider sent intermediate or uncalibrated PWM");
                     safe.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                     peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1000 &&
-                        peer.ServoTargets.Length == 2 && status.Text == "Camera pitch: Safe accepted.", "explicit Safe after slider movement");
+                        peer.ServoTargets.Length == 2 && status.Text == "Camera pitch: Safe confirmed: servo output 14 reports 1000 µs.", "explicit Safe after slider movement");
                     Check(pwm.Text.Contains("1000") && slider.Value == 1000 && peer.ServoTargets[1] == (14, 1000),
                         "Safe did not update the payload target and PWM readout");
-                    // Nobody reads the link, so no ACK comes and nobody knows the target.
+                    // Nobody reads the link, so no report comes and nobody knows the target.
                     peer.Connection.giveComport = true;
                     safe.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                     peer.Until(() => pwm.Text == "Target —", "unknown target during a direct Safe");
                     peer.Connection.giveComport = false;
-                    peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1000 && pwm.Text.Contains("1000"), "target after the ACK");
+                    peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1000 && pwm.Text.Contains("1000"), "target after the report");
                     // A Safe from a joystick or a different page stops a slider value that waits in the panel.
                     int sent = peer.ServoTargets.Length;
                     slider.Value = 1600;
                     var other = PayloadController.Current.ActAsync("camera", "safe");
                     peer.Until(() => other.IsCompleted, "Safe from a different source"); peer.Pump(300);
-                    Check(other.Result.Contains("Safe accepted") && peer.ServoTargets.Skip(sent).All(target => target == (14, 1000)),
-                        "An old slider value moved the payload off an accepted Safe");
+                    Check(other.Result.Contains("Safe confirmed") && peer.ServoTargets.Skip(sent).All(target => target == (14, 1000)),
+                        "An old slider value moved the payload off a confirmed Safe");
                     peer.Until(() => slider.Value == 1000 && pwm.Text.Contains("1000"), "slider at Safe");
                     SafeDuringSliderDrag(peer, slider, pwm);
                     sent = peer.ServoTargets.Length;
@@ -107,7 +107,7 @@ internal static partial class VideoLifetimeTests
         peer.Until(() => safe.IsCompleted && slider.Value == 1000, "Safe during the slider movement");
         sent = peer.ServoTargets.Length;
         foreach (int value in new[] { 1550, 1600, 1650 }) { slider.Value = value; peer.Pump(120); }
-        Check(peer.ServoTargets.Length == sent && pwm.Text.Contains("1000"), "A held slider moved the payload off an accepted Safe: " + pwm.Text);
+        Check(peer.ServoTargets.Length == sent && pwm.Text.Contains("1000"), "A held slider moved the payload off a confirmed Safe: " + pwm.Text);
         Mouse(System.Windows.Input.Mouse.PreviewMouseUpEvent);
         Check(slider.Value == 1000 && pwm.Text.Contains("1000"), "The slider does not show the Safe position after its release: " + slider.Value);
         Mouse(System.Windows.Input.Mouse.PreviewMouseDownEvent);
@@ -116,7 +116,7 @@ internal static partial class VideoLifetimeTests
         Mouse(System.Windows.Input.Mouse.PreviewMouseUpEvent);
         peer.Until(() => !PayloadController.HasPendingWork, "end of the slider command");
     }
-    // The common line shows only the last action. Each payload keeps its own result until its accepted Safe.
+    // The common line shows only the last action. Each payload keeps its own result until its confirmed Safe.
     private static void OwnPayloadResults()
     {
         using (var peer = new TrackingPeer())
@@ -142,20 +142,20 @@ internal static partial class VideoLifetimeTests
                     var both = new[] { owner.ActAsync("lamp", "safe"), owner.ActAsync("drop", "safe") };
                     peer.Until(() => drop.Text.StartsWith("Drop: Safe sent, not confirmed") && lamp.Text.StartsWith("Lamp: Safe sent, not confirmed") &&
                         drop.IsVisible && lamp.IsVisible, "own status of each payload");
-                    // The end of the aircraft ends both Safes without an ACK.
+                    // A change of the aircraft ends both Safes without a report.
                     peer.Connection.sysidcurrent = 202; peer.Until(() => both.All(safe => safe.IsCompleted), "end of both Safes");
                     peer.Until(() => !drop.IsVisible && !lamp.IsVisible, "no lock on a different aircraft");
                     peer.Connection.sysidcurrent = 201; peer.Connection.giveComport = false;
                     peer.Until(() => drop.IsVisible && lamp.IsVisible, "locks of the first aircraft after its selection");
-                    var accepted = owner.ActAsync("drop", "safe");
-                    peer.Until(() => accepted.IsCompleted && !drop.IsVisible, "accepted Safe of the first payload");
-                    Check(accepted.Result.Contains("Safe accepted") && lamp.IsVisible && lamp.Text.StartsWith("Lamp: Aircraft or link changed"),
-                        "The accepted Safe hid the result of a different payload: " + lamp.Text);
+                    var confirmed = owner.ActAsync("drop", "safe");
+                    peer.Until(() => confirmed.IsCompleted && !drop.IsVisible, "confirmed Safe of the first payload");
+                    Check(confirmed.Result.Contains("Safe confirmed") && lamp.IsVisible && lamp.Text.StartsWith("Lamp: Aircraft, link or settings changed"),
+                        "The confirmed Safe hid the result of a different payload: " + lamp.Text);
                     using (var later = new ActuatorControlPanel(peer.Config))
                     {
                         Check(FindPayloadControl<System.Windows.Controls.TextBlock>(later, "lamp:outcome").Text == lamp.Text &&
                             FindPayloadControl<System.Windows.Controls.TextBlock>(later, "drop:outcome").Visibility == System.Windows.Visibility.Collapsed,
-                            "A new panel does not show which payload has no accepted Safe");
+                            "A new panel does not show which payload has no confirmed Safe");
                     }
                 }
             }
@@ -186,17 +186,23 @@ internal static partial class VideoLifetimeTests
                         new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); peer.Pump(120); }
                     Click("drop:activate"); Click("drop:activate");
                     Check(drop.Text == "Target —" && peer.ServoTargets.Length == 0, "A click that sent nothing shows a target: " + drop.Text);
+                    // A hazardous payload needs its Safe first.
+                    Click("drop:safe"); Click("arm:safe");
+                    peer.Until(() => drop.Text == "Target 1000 µs" && arm.Text == "Target 1000 µs", "targets of the two Safes");
+                    Click("drop:activate"); Click("drop:activate");
+                    Check(drop.Text == "Target 1000 µs" && peer.ServoTargets.Length == 2, "A click that sent nothing changed the target: " + drop.Text);
                     Click("drop:activate");
                     peer.Until(() => drop.Text == "Target 2000 µs", "target after the third click");
+                    slider.Value = 1500;
                     peer.Connection.giveComport = true;
                     Click("arm:position"); Click("arm:position");
-                    Check(owner.Status("arm").Contains("busy") && arm.Text == "Selected 1500 µs · Target —" && peer.ServoTargets.Length == 1,
+                    Check(owner.Status("arm").Contains("busy") && arm.Text == "Selected 1500 µs · Target 1000 µs" && peer.ServoTargets.Length == 3,
                         "A refused click shows a target: " + arm.Text);
                     peer.Connection.giveComport = false;
                     slider.Value = 1700;
                     Check(arm.Text == "Selected 1700 µs", "The panel shows the slider value as a target: " + arm.Text);
                     Click("arm:safe");
-                    peer.Until(() => arm.Text == "Target 1000 µs" && slider.Value == 1000, "target of the accepted Safe");
+                    peer.Until(() => arm.Text == "Target 1000 µs" && slider.Value == 1000, "target of the confirmed Safe");
                     slider.Value = 1600; peer.Pump(120);
                     Check(arm.Text == "Selected 1600 µs · Target 1000 µs", "The panel lost the target or the slider value: " + arm.Text);
                 }
@@ -204,7 +210,7 @@ internal static partial class VideoLifetimeTests
             finally { PayloadController.Shutdown(); }
         }
     }
-    // The servo gimbal waits during a slider command, so its stream does not put the ACK in doubt. A Safe still goes first.
+    // The slider and the servo gimbal use the same link and the same type of command. A Safe still goes first.
     private static void SliderDuringServoStream()
     {
         using (var peer = new TrackingPeer())
@@ -249,17 +255,17 @@ internal static partial class VideoLifetimeTests
                             slider.Value = target;
                             peer.Until(() => Winch().Length > sent && !PayloadController.HasPendingWork, "slider position " + step);
                             Check(Winch().Length == sent + 1 && Winch().Last() == target, "The slider sent a different position");
-                            Check(owner.Status("winch") == "Command accepted." && owner.TargetPwm("winch") == target,
-                                "The gimbal stream put the slider in doubt: " + owner.Status("winch"));
                             // The panel gets the change through the message queue.
-                            peer.Until(() => pwm.Text == "Target " + target + " µs", "target in the panel");
+                            peer.Until(() => pwm.Text == "Target " + target + " µs, sent, not confirmed" || pwm.Text == "Target " + target + " µs",
+                                "target in the panel");
                         }
+                        peer.Until(() => owner.TargetPwm("winch") == 1900 && pwm.Text == "Target 1900 µs", "report of the last position");
                     }
                     // The first frame of the stream waits for its own ACK. The next frames do not.
                     Stream();
                     Slide();
                     safe.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-                    peer.Until(() => owner.Status("winch").Contains("Safe accepted"), "Safe between the slider positions");
+                    peer.Until(() => owner.Status("winch").Contains("Safe confirmed"), "Safe between the slider positions");
                     Check(Winch().Last() == 1000 && owner.TargetPwm("winch") == 1000 && slider.Value == 1000,
                         "The Safe did not win against the slider");
                     Slide();
@@ -270,7 +276,7 @@ internal static partial class VideoLifetimeTests
             finally { PayloadController.Shutdown(); }
         }
     }
-    // The payload commands depend on this property of Mission Planner: a packet reader gets each ACK, also while a request of
+    // The payload commands depend on this property of Mission Planner: a packet reader gets each packet, also while a request of
     // Mission Planner holds the link and reads the packets itself. The sequence numbers stay complete.
     private static void AckReachesReaderOnHeldLink()
     {
@@ -318,33 +324,6 @@ internal static partial class VideoLifetimeTests
             finally { LinkPackets.Received -= reader; }
         }
     }
-    // At the end of a command with an ACK, Mission Planner removes the oldest subscription to COMMAND_ACK of the same aircraft.
-    // NOMAD must still get the ACK of its Safe after that.
-    private static void SafeAfterMissionPlannerCommand()
-    {
-        using (var peer = new TrackingPeer())
-        {
-            peer.Config.ActuatorDefinitions = new JArray(new JObject
-            { ["id"] = "drop", ["name"] = "Drop", ["behavior"] = "ServoToggle", ["channel"] = 9, ["safe_pwm"] = 1000,
-                ["hazardous"] = false, ["confirmation_count"] = 0 });
-            PayloadController.ApplyProfile(peer.Config);
-            try
-            {
-                for (int round = 1; round <= 2; round++)
-                {
-                    var command = System.Threading.Tasks.Task.Run(() => peer.Connection.doCommandAsync(201, 42,
-                        MAVLink.MAV_CMD.DO_SET_SERVO, 11, 1500, 0, 0, 0, 0, 0));
-                    peer.Until(() => command.IsCompleted, "command of Mission Planner");
-                    Check(command.Result, "The aircraft did not accept the command of Mission Planner");
-                    var safe = PayloadController.Current.ActAsync("drop", "safe");
-                    peer.Until(() => safe.IsCompleted, "ACK of the Safe after a command of Mission Planner, round " + round);
-                    Check(safe.Result.Contains("Safe accepted") && peer.ServoTargets.Count(target => target == (9, 1000)) == round,
-                        "The Safe after a command of Mission Planner: " + safe.Result);
-                }
-            }
-            finally { PayloadController.Shutdown(); }
-        }
-    }
     // Mission Planner's own link class on a loopback peer. Its own request holds the link all the time and gets no answer.
     private static void SafeOnBusyMissionPlannerLink()
     {
@@ -363,28 +342,28 @@ internal static partial class VideoLifetimeTests
                 var refused = owner.ActAsync("drop", "activate");
                 peer.Until(() => refused.IsCompleted, "refused activation");
                 Check(refused.Result.Contains("busy") && peer.ServoTargets.Length == 0, "An activation went out on a busy link: " + refused.Result);
-                peer.ServoAckLimit = 1;
                 foreach (int frames in new[] { 1, 3 })
                 {
-                    // The second Safe gets no answer at first.
+                    // The second Safe gets no report at first.
+                    peer.Reports = frames == 1;
                     var safe = owner.ActAsync("drop", "safe");
                     if (frames == 3)
                     {
                         peer.Until(() => peer.ServoTargets.Length == 3, "Safe without an answer, sent again");
                         Check(!safe.IsCompleted && owner.Status("drop").Contains("Safe sent, not confirmed"), "A Safe without an answer: " + owner.Status("drop"));
-                        peer.ServoAckLimit = int.MaxValue;
+                        peer.Reports = true;
                     }
                     peer.Until(() => safe.IsCompleted, "answer to the Safe on the held link");
-                    Check(safe.Result.Contains("Safe accepted") && peer.Connection.giveComport && !holder.IsCompleted &&
+                    Check(safe.Result.Contains("Safe confirmed") && peer.Connection.giveComport && !holder.IsCompleted &&
                         peer.ServoTargets.All(target => target == (9, 1000)), "The Safe needed the link for itself: " + safe.Result);
-                    if (frames == 1) { Check(peer.ServoTargets.Length == 1, "The first ACK did not count: " + peer.ServoTargets.Length); }
+                    if (frames == 1) { Check(peer.ServoTargets.Length == 1, "The first report did not count: " + peer.ServoTargets.Length); }
                 }
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 while (!holder.IsCompleted && clock.ElapsedMilliseconds < 20000) { peer.Pump(20); }
                 Check(holder.IsFaulted && !peer.Connection.giveComport, "The request of Mission Planner did not end by itself: " + holder.Status);
                 var activation = owner.ActAsync("drop", "activate");
                 peer.Until(() => activation.IsCompleted, "activation on the free link");
-                Check(activation.Result == "Command accepted." && !peer.Connection.giveComport, "Activation on the free link: " + activation.Result);
+                Check(activation.Result.StartsWith("Command confirmed") && !peer.Connection.giveComport, "Activation on the free link: " + activation.Result);
             }
             finally { PayloadController.Shutdown(); }
         }

@@ -148,6 +148,7 @@ namespace NOMAD.MissionPlanner
             var button = WpfUi.Action(label, () => { });
             System.Windows.Automation.AutomationProperties.SetName(button, label);
             System.Windows.Automation.AutomationProperties.SetAutomationId(button, definition.Id + ":" + operation);
+            if (operation == "safe") { button.ToolTip = definition.SafeEffect; }
             button.PreviewKeyDown += (sender, args) =>
             {
                 if (args.IsRepeat && (args.Key == System.Windows.Input.Key.Enter || args.Key == System.Windows.Input.Key.Space))

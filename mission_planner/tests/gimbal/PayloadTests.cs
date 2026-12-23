@@ -10,7 +10,7 @@ using NOMAD.MissionPlanner;
 
 public class MAVLink
 {
-    public enum MAV_CMD { DO_MOUNT_CONFIGURE, DO_SET_SERVO, DO_SET_RELAY, DO_REPEAT_SERVO, DO_REPEAT_RELAY, DO_SET_MODE }
+    public enum MAV_CMD { DO_MOUNT_CONFIGURE, DO_SET_SERVO, DO_SET_RELAY, DO_REPEAT_SERVO, DO_REPEAT_RELAY, DO_SET_MODE, REQUEST_MESSAGE }
     public struct mavlink_command_long_t
     {
         public float param1, param2, param3, param4, param5, param6, param7;
@@ -18,9 +18,20 @@ public class MAVLink
         public byte target_system, target_component, confirmation;
     }
     public struct mavlink_command_ack_t { public ushort command; public byte result, target_system, target_component; }
+    public enum MAV_SYS_STATUS_SENSOR { MOTOR_OUTPUTS = 32768 }
+    public struct mavlink_sys_status_t { public uint onboard_control_sensors_enabled; }
+    public struct mavlink_timesync_t { public long tc1, ts1; }
+    public struct mavlink_relay_status_t { public uint time_boot_ms; public ushort on, present; }
+    public struct mavlink_servo_output_raw_t
+    {
+        public uint time_usec;
+        public byte port;
+        public ushort servo1_raw, servo2_raw, servo3_raw, servo4_raw, servo5_raw, servo6_raw, servo7_raw, servo8_raw,
+            servo9_raw, servo10_raw, servo11_raw, servo12_raw, servo13_raw, servo14_raw, servo15_raw, servo16_raw;
+    }
     public enum MAV_RESULT { ACCEPTED, TEMPORARILY_REJECTED, DENIED, UNSUPPORTED, FAILED, IN_PROGRESS }
     public enum MAV_COMPONENT { MAV_COMP_ID_MISSIONPLANNER = 190 }
-    public enum MAVLINK_MSG_ID { COMMAND_LONG = 76, COMMAND_ACK = 77 }
+    public enum MAVLINK_MSG_ID { SYS_STATUS = 1, SERVO_OUTPUT_RAW = 36, COMMAND_LONG = 76, COMMAND_ACK = 77, TIMESYNC = 111, RELAY_STATUS = 376 }
     public sealed class MAVLinkMessage
     {
         public uint msgid;
@@ -39,11 +50,112 @@ namespace MissionPlanner
         public byte System, Component;
         public float First, Second, Third, Fourth;
         public bool Ack;
-        // 0 for the first write of a payload command, then the number of the repeat.
-        public int Repeat;
+    }
+    // The outputs and the clock of one aircraft.
+    public sealed class Aircraft
+    {
+        public readonly int[] Servos = new int[17];
+        public int Relays;
+        // The relays that RELAY_STATUS has. Null: the firmware does not know this message.
+        public int? Present = 0xFFFF;
+        // While the switch is on, no servo has pulses. Some boards then report 0, and other boards report the value.
+        public volatile bool SwitchOn, SwitchHidesValue;
+        // The clock of the autopilot in nanoseconds. It starts at the boot.
+        public long BootNs = 3000000000000;
+        private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+        private (bool Relay, int Channel, int After, long End) _repeat;
+        public long NowNs => BootNs + (long)(_clock.Elapsed.TotalMilliseconds * 1000000);
+        public int this[bool relay, int channel]
+        {
+            get { EndRepeat(); return relay ? Relays >> channel & 1 : Servos[channel]; }
+            set
+            {
+                if (_repeat.Relay == relay && _repeat.Channel == channel) { _repeat = default; }
+                Write(relay, channel, value);
+            }
+        }
+        private void Write(bool relay, int channel, int value)
+        { if (relay) { Relays = Relays & ~(1 << channel) | value << channel; } else { Servos[channel] = value; } }
+        private void EndRepeat()
+        { if (_repeat.End != 0 && NowNs >= _repeat.End) { Write(_repeat.Relay, _repeat.Channel, _repeat.After); _repeat = default; } }
+        // ArduPilot ends a repeat with the servo at its trim, or with the relay at its value before.
+        public void Repeat(bool relay, int channel, int value, double activeSeconds)
+        {
+            int after = relay ? this[true, channel] : 1500;
+            Write(relay, channel, relay ? 1 - after : value);
+            _repeat = (relay, channel, after, NowNs + (long)(activeSeconds * 1000000000));
+        }
+        public void Apply(NativeCommand command)
+        {
+            int channel = (int)command.First;
+            switch (command.Kind)
+            {
+                case MAVLink.MAV_CMD.DO_SET_SERVO: this[false, channel] = (int)command.Second; break;
+                case MAVLink.MAV_CMD.DO_SET_RELAY: this[true, channel] = (int)command.Second; break;
+                case MAVLink.MAV_CMD.DO_REPEAT_SERVO: Repeat(false, channel, (int)command.Second, command.Fourth / 2); break;
+                case MAVLink.MAV_CMD.DO_REPEAT_RELAY: Repeat(true, channel, 1, command.Third / 2); break;
+            }
+        }
     }
     public sealed class MAVLinkInterface
     {
+        public readonly object writelock = new object();
+        private readonly Dictionary<(int System, int Component), Aircraft> _aircraft = new Dictionary<(int, int), Aircraft>();
+        public Aircraft At(int system = 4, int component = 2)
+        {
+            lock (_aircraft)
+            {
+                if (!_aircraft.TryGetValue((system, component), out var aircraft)) { _aircraft.Add((system, component), aircraft = new Aircraft()); }
+                return aircraft;
+            }
+        }
+        // The aircraft gets nothing of the time and report requests, or its answers are lost.
+        public volatile bool Silent;
+        public int Requests;
+        private readonly List<Action> _uplink = new List<Action>();
+        private bool _slow;
+        // A slow uplink: the aircraft gets the frames in their order at Deliver.
+        public void Delay() { lock (_uplink) { _slow = true; } }
+        public void Deliver()
+        {
+            while (true)
+            {
+                Action[] frames;
+                lock (_uplink) { frames = _uplink.ToArray(); _uplink.Clear(); if (frames.Length == 0) { _slow = false; return; } }
+                foreach (var frame in frames) { frame(); }
+            }
+        }
+        private void Arrive(Action frame)
+        {
+            lock (_uplink) { if (_slow) { _uplink.Add(frame); return; } }
+            frame();
+        }
+        public void Receive(MAVLink.MAVLINK_MSG_ID id, object payload, int system = 4, int component = 2) =>
+            OnPacketReceived?.Invoke(this, new MAVLink.MAVLinkMessage { msgid = (uint)id, sysid = (byte)system, compid = (byte)component, Payload = payload });
+        public void Status(int system = 4, int component = 2) => Receive(MAVLink.MAVLINK_MSG_ID.SYS_STATUS, new MAVLink.mavlink_sys_status_t
+        { onboard_control_sensors_enabled = At(system, component).SwitchOn ? 0U : (uint)MAVLink.MAV_SYS_STATUS_SENSOR.MOTOR_OUTPUTS },
+            system, component);
+        // A report of the outputs, as the aircraft makes it now or made it ageMs before.
+        public void Report(bool relay, int system = 4, int component = 2, long ageMs = 0)
+        {
+            var aircraft = At(system, component);
+            long boot = aircraft.NowNs - ageMs * 1000000;
+            if (relay)
+            {
+                if (!aircraft.Present.HasValue) { return; }
+                int on = aircraft[true, 0] | aircraft.Relays;
+                Receive(MAVLink.MAVLINK_MSG_ID.RELAY_STATUS, new MAVLink.mavlink_relay_status_t { time_boot_ms = (uint)(boot / 1000000),
+                    on = (ushort)on, present = (ushort)aircraft.Present }, system, component);
+                return;
+            }
+            object report = new MAVLink.mavlink_servo_output_raw_t { time_usec = unchecked((uint)(boot / 1000)) };
+            for (int channel = 1; channel <= 16; channel++)
+            {
+                report.GetType().GetField("servo" + channel + "_raw").SetValue(report,
+                    (ushort)(aircraft.SwitchOn && aircraft.SwitchHidesValue ? 0 : aircraft[false, channel]));
+            }
+            Receive(MAVLink.MAVLINK_MSG_ID.SERVO_OUTPUT_RAW, report, system, component);
+        }
         public static byte gcssysid = 255;
         // Mission Planner raises both events for each packet, also while a request holds the link.
         public event EventHandler<MAVLink.MAVLinkMessage> OnPacketReceived;
@@ -57,8 +169,12 @@ namespace MissionPlanner
             OnPacketSent?.Invoke(this, new MAVLink.MAVLinkMessage { msgid = (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG,
                 Payload = new MAVLink.mavlink_command_long_t { command = (ushort)command.Kind, target_system = command.System,
                     target_component = command.Component, param1 = command.First, param2 = command.Second } });
-        private void Acknowledge(NativeCommand command, bool accepted) => Acknowledge(command.Kind,
-            accepted ? MAVLink.MAV_RESULT.ACCEPTED : MAVLink.MAV_RESULT.DENIED, command.System, command.Component);
+        // True: the aircraft does the command. False: it refuses it.
+        private void Arrive(NativeCommand command, bool accepted) => Arrive(() =>
+        {
+            if (accepted) { At(command.System, command.Component).Apply(command); }
+            Acknowledge(command.Kind, accepted ? MAVLink.MAV_RESULT.ACCEPTED : MAVLink.MAV_RESULT.DENIED, command.System, command.Component);
+        });
         public TestStream BaseStream = new TestStream();
         public int sysidcurrent = 4, compidcurrent = 2;
         public bool ReadOnly, logreadmode, giveComport;
@@ -84,8 +200,11 @@ namespace MissionPlanner
         {
             var command = new NativeCommand { Kind = kind, System = system, Component = component,
                 First = p1, Second = p2, Third = p3, Fourth = p4, Ack = requireack };
-            lock (Commands) { Commands.Add(command); Wire.Add(command); }
-            RaiseSent(command);
+            lock (writelock)
+            {
+                lock (Commands) { Commands.Add(command); Wire.Add(command); }
+                RaiseSent(command);
+            }
             // Mission Planner clears the flag after a command without ACK, also when another request set it.
             if (!requireack) { giveComport = false; AnswerLater(command, Send(command)); return true; }
             giveComport = true;
@@ -94,17 +213,17 @@ namespace MissionPlanner
             // Mission Planner clears the flag at its own timeout. A write fault leaves it set.
             catch (Exception error) when (error.Message.StartsWith("Timeout on read"))
             { giveComport = false; Ended(command); throw; }
-            Acknowledge(command, accepted);
+            Arrive(command, accepted);
             giveComport = false; Ended(command);
             return accepted;
         }
-        // A frame without an answer: its task fails or does not end.
+        // A lost frame: its task fails or does not end.
         private async void AnswerLater(NativeCommand command, Task<bool> answer)
         {
             bool accepted;
             try { accepted = await answer; }
             catch (Exception) { return; }
-            Ended(command); Acknowledge(command, accepted);
+            Ended(command); Arrive(command, accepted);
         }
         // The payload commands, and all frames in the order in which the aircraft receives them.
         public readonly List<NativeCommand> Direct = new List<NativeCommand>(), Wire = new List<NativeCommand>();
@@ -112,10 +231,30 @@ namespace MissionPlanner
         // Mission Planner writes one whole frame, hides a closed stream and leaves giveComport alone.
         public void sendPacket(object message, int system, int component)
         {
+            if (message is MAVLink.mavlink_timesync_t time)
+            {
+                if (Silent || !BaseStream.IsOpen) { return; }
+                Arrive(() => Receive(MAVLink.MAVLINK_MSG_ID.TIMESYNC,
+                    new MAVLink.mavlink_timesync_t { tc1 = At(system, component).NowNs, ts1 = time.ts1 }, system, component));
+                return;
+            }
             var packet = (MAVLink.mavlink_command_long_t)message;
+            if (packet.command == (ushort)MAVLink.MAV_CMD.REQUEST_MESSAGE)
+            {
+                Interlocked.Increment(ref Requests);
+                if (!Silent && BaseStream.IsOpen)
+                {
+                    Arrive(() =>
+                    {
+                        if (packet.param1 == (float)MAVLink.MAVLINK_MSG_ID.SYS_STATUS) { Status(system, component); }
+                        else { Report(packet.param1 == (float)MAVLink.MAVLINK_MSG_ID.RELAY_STATUS, system, component); }
+                    });
+                }
+                return;
+            }
             var command = new NativeCommand { Kind = (MAVLink.MAV_CMD)packet.command, System = packet.target_system,
                 Component = packet.target_component, First = packet.param1, Second = packet.param2, Third = packet.param3,
-                Fourth = packet.param4, Ack = true, Repeat = packet.confirmation };
+                Fourth = packet.param4, Ack = true };
             OnDirect(command);
             if (!BaseStream.IsOpen) { return; }
             lock (Commands) { Commands.Add(command); Direct.Add(command); Wire.Add(command); }
@@ -190,6 +329,14 @@ internal static partial class PayloadTests
         OutputController.Initialize(config); PayloadController.ApplyProfile(config);
         return (config, connection, PayloadController.Current);
     }
+    // The first payload is hazardous, so it needs a confirmed Safe before its first activation.
+    private static (NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) Hazardous(params JObject[] definitions)
+    {
+        var fixture = Reset(definitions);
+        Check(Act(fixture.Owner, (string)definitions[0]["id"], "safe").Contains("Safe confirmed"), "The fixture has no confirmed Safe");
+        fixture.Connection.Commands.Clear();
+        return fixture;
+    }
     private static string Act(PayloadController owner, string id, string operation, double? value = null) =>
         owner.ActAsync(id, operation, value).GetAwaiter().GetResult();
     private static void Wait(Task task)
@@ -261,20 +408,16 @@ internal static partial class PayloadTests
         Check(busy.Contains("busy") && !busy.Contains("uncertain") && fixture.Connection.Commands.Count == 0,
             "Known unsent native contention was reported as an uncertain activation");
         fixture.Connection.giveComport = false;
-        Check(Act(fixture.Owner, "servo", "activate").Contains("Command accepted") &&
+        Check(Act(fixture.Owner, "servo", "activate").Contains("Command confirmed") &&
             fixture.Connection.Commands.Count == 1, "Busy refusal required Safe before a fresh explicit activation");
 
         var pulse = Definition("pump", "RelayPulse", 1); pulse["pulse_ms"] = 1500;
         fixture = Reset(pulse, Definition("winch", "ServoBidirectional", 10, 1500));
-        fixture.Connection.Ended = command =>
-        { if (command.Kind == MAVLink.MAV_CMD.DO_SET_RELAY) { fixture.Connection.giveComport = true; } };
-        busy = Act(fixture.Owner, "pump", "activate");
-        Check(busy.Contains("busy") && !busy.Contains("uncertain") && fixture.Connection.Commands.Count == 1 &&
-            fixture.Connection.Commands[0].Kind == MAVLink.MAV_CMD.DO_SET_RELAY && fixture.Connection.Commands[0].Second == 0,
-            "Busy repeat admission did not preserve the acknowledged relay OFF without activation");
+        fixture.Connection.giveComport = true;
+        Check(Act(fixture.Owner, "pump", "activate").Contains("busy") && fixture.Connection.Commands.Count == 0, "A pulse went out on a busy link");
         fixture.Connection.giveComport = false;
         Check(!PayloadController.HasPendingWork && Act(fixture.Owner, "winch", "positive").Contains("Command accepted") &&
-            fixture.Connection.Commands.Count == 2 && fixture.Connection.Commands[1].Kind == MAVLink.MAV_CMD.DO_REPEAT_SERVO,
+            fixture.Connection.Commands.Count == 1 && fixture.Connection.Commands[0].Kind == MAVLink.MAV_CMD.DO_REPEAT_SERVO,
             "An unsent repeat retained the shared native repeat reservation");
         Act(fixture.Owner, "winch", "safe");
     }
@@ -346,7 +489,8 @@ internal static partial class PayloadTests
     {
         internal bool[] Buttons = new bool[6];
         internal int Raw = 32768;
-        public int X => Raw;
+        internal bool Broken;
+        public int X => Broken ? throw new InvalidOperationException("Broken input") : Raw;
         public int Y => 32768; public int Z => 32768; public int Rx => 32768; public int Ry => 32768; public int Rz => 32768;
         public int[] GetSlider() => new[] { 32768, 32768 };
         public bool[] GetButtons() => Buttons;
@@ -405,7 +549,11 @@ internal static partial class PayloadTests
             Definition("winch", "ServoBidirectional", 10, 1500), Definition("relay", "RelayToggle", 0), Definition("pump", "RelayPulse", 1));
         Act(fixture.Owner, "servo", "activate"); Act(fixture.Owner, "servo", "safe");
         Act(fixture.Owner, "position", "position", 0.25); Act(fixture.Owner, "relay", "activate");
-        Act(fixture.Owner, "winch", "negative");
+        var winch = fixture.Owner.ActAsync("winch", "negative");
+        WaitCommands(fixture.Connection, 5, "Servo repeat");
+        Act(fixture.Owner, "pump", "activate");
+        Check(fixture.Connection.Commands.Count == 5, "A second native repeat overwrote the global slot");
+        Wait(winch);
         var commands = fixture.Connection.Commands;
         Check(commands.Count == 5 && commands[0].Kind == MAVLink.MAV_CMD.DO_SET_SERVO && commands[0].Second == 2000 &&
             commands[1].Second == 1000 && commands[2].Second == 1250 && commands[3].Kind == MAVLink.MAV_CMD.DO_SET_RELAY &&
@@ -413,8 +561,6 @@ internal static partial class PayloadTests
         Check(fixture.Connection.Reads == 1 && fixture.Connection.Parameter == "SERVO10_TRIM" && fixture.Connection.TrimSystem == 4 &&
             fixture.Connection.TrimComponent == 2 && commands[4].Kind == MAVLink.MAV_CMD.DO_REPEAT_SERVO && commands[4].Second == 1000 &&
             commands[4].Third == 1 && Math.Abs(commands[4].Fourth - 0.1f) < 0.0001, "Explicit trim query/repeat servo mapping changed");
-        Act(fixture.Owner, "pump", "activate");
-        Check(commands.Count == 5, "A second native repeat overwrote the global slot");
         Act(fixture.Owner, "winch", "safe"); Act(fixture.Owner, "pump", "activate");
         Check(commands.Count == 8 && commands[6].Kind == MAVLink.MAV_CMD.DO_SET_RELAY && commands[6].Second == 0 &&
             commands[7].Kind == MAVLink.MAV_CMD.DO_REPEAT_RELAY && commands[7].Second == 1 && Math.Abs(commands[7].Third - 0.1f) < 0.0001 &&
@@ -435,13 +581,6 @@ internal static partial class PayloadTests
         fixture.Connection.sysidcurrent = 12;
         held.SetResult(1500); Wait(pending);
         Check(fixture.Connection.Commands.Count == 0, "Calibration query retargeted changed aircraft");
-        var pulse = Reset(Definition("pump", "RelayPulse", 1));
-        var off = new TaskCompletionSource<bool>(); pulse.Connection.Send = command => off.Task;
-        pending = pulse.Owner.ActAsync("pump", "activate");
-        WaitCommands(pulse.Connection, 1, "Relay OFF initialization");
-        pulse.Connection.compidcurrent = 3; off.SetResult(true); Wait(pending);
-        Check(pulse.Connection.Commands.Count == 1 && pulse.Connection.Commands[0].Second == 0,
-            "Relay repeat sent after target changed during OFF initialization");
     }
     private static void StopAndFaults()
     {
@@ -457,8 +596,8 @@ internal static partial class PayloadTests
         Wait(pending); Wait(safe);
         Check(fixture.Connection.Commands.Count == 3 && fixture.Connection.Commands[2].Kind == MAVLink.MAV_CMD.DO_SET_RELAY &&
             fixture.Connection.Commands[2].Second == 0, "Stop did not follow the held repeat with one Safe");
-        fixture.Connection.Send = command => throw new TimeoutException("injected timeout");
-        Act(fixture.Owner, "pump", "activate");
+        fixture.Connection.Send = command => IsRepeat(command) ? throw new TimeoutException("injected timeout") : Task.FromResult(true);
+        Check(Act(fixture.Owner, "pump", "activate").Contains("uncertain"), "A pulse with a failed write has a certain outcome");
         int count = fixture.Connection.Commands.Count;
         Act(fixture.Owner, "pump", "activate");
         Check(fixture.Connection.Commands.Count == count, "Uncertain output was automatically replayed");
@@ -478,13 +617,13 @@ internal static partial class PayloadTests
             "Settings safe-drain returned before all original-target safe commands");
         held.SetResult(true); Wait(first); Wait(second); Wait(drain);
         OutputController.Initialize(new NOMADConfig());
-        Check(first.Result.Contains("Safe accepted") && second.Result.Contains("Safe accepted") && Last(fixture.Connection, 9).Ack &&
+        Check(first.Result.Contains("Safe confirmed") && second.Result.Contains("Safe confirmed") && Last(fixture.Connection, 9).Ack &&
             fixture.Connection.Commands.Skip(2).All(command => command.System == 4 && command.Second == 1000),
             "A queued Safe was retired before settings finished the original context");
     }
     private static void ConfirmationAndHid()
     {
-        var fixture = Reset(Definition("release", "ServoToggle", 8, confirmations: 2));
+        var fixture = Hazardous(Definition("release", "ServoToggle", 8, confirmations: 2));
         Map(fixture.Config, "release:activate");
         var service = new NomadJoystickService(fixture.Config);
         Buttons(service, new[] { true, false, false, false, false, false });
@@ -518,7 +657,7 @@ internal static partial class PayloadTests
         Check(fixture.Connection.Commands.Count == 1, "Held continuous axis crossed selected-aircraft generation");
         var release = Definition("release", "ServoToggle", 8, confirmations: 2);
         release["confirmation_window_ms"] = 500;
-        fixture = Reset(release);
+        fixture = Hazardous(release);
         Act(fixture.Owner, "release", "activate"); Thread.Sleep(520);
         Act(fixture.Owner, "release", "activate");
         Check(fixture.Connection.Commands.Count == 0, "Expired confirmation was reused");
@@ -533,10 +672,10 @@ internal static partial class PayloadTests
         Check(fixture.Connection.Commands.All(command => command.Second == 1000),
             "Contradictory switch pair activated its different outputs instead of safe");
     }
-    // Two Safes at the same time can put the ACK of each other in doubt. Then one of them goes out again.
+    // Each Safe ends by itself.
     private static void WaitSafes((NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) fixture)
     {
-        WaitStatus(fixture.Owner, "first", "Safe accepted"); WaitStatus(fixture.Owner, "second", "Safe accepted");
+        WaitStatus(fixture.Owner, "first", "Safe confirmed"); WaitStatus(fixture.Owner, "second", "Safe confirmed");
     }
     private static void ConflictSafetySurvivesNewInput()
     {
@@ -606,7 +745,7 @@ internal static partial class PayloadTests
     }
     private static void NamedInputSafety()
     {
-        var fixture = Reset(Definition("first", "ServoToggle", 8, confirmations: 2), Definition("second", "ServoToggle", 9));
+        var fixture = Hazardous(Definition("first", "ServoToggle", 8, confirmations: 2), Definition("second", "ServoToggle", 9));
         Map(fixture.Config, "first:activate");
         Check(fixture.Owner.ActAsync("second", "activate", source: "hid", inputId: "test_input").Result.Contains("Invalid input") &&
             fixture.Owner.ActAsync("first", "negative", source: "hid", inputId: "test_input").Result.Contains("Invalid input") &&
@@ -664,13 +803,29 @@ internal static partial class PayloadTests
         Check(!listen.Active, "Listen deadline did not retire capture");
         listen = new InputListenState(now); listen.Sample(null, false, now);
         Check(!listen.Active, "Device loss did not retire capture");
+        string broken = null;
+        try { new InputListenState(now).Sample(new Sample { Broken = true }, false, now); }
+        catch (InvalidOperationException error) { broken = error.Message; }
+        Check(broken == "Broken input", "Listen hid an unexpected error: " + broken);
+        // An axis that fails during its hold must put its payload in Safe.
+        fixture = Reset(Definition("first", "ServoToggle", 8));
+        fixture.Config.Inputs = new JArray(JObject.FromObject(new InputBinding { Id = "switch", Name = "Switch", Device = "test",
+            Enabled = true, Source = "AxisSwitch2", Axis = "X", Action = "first:activate" }));
+        service = new NomadJoystickService(fixture.Config);
+        void Switch(Sample sample) => Poll(service,
+            new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = sample });
+        Switch(new Sample { Raw = 0 }); Switch(new Sample { Raw = 65535 });
+        Check(fixture.Connection.Commands.Count == 1 && fixture.Connection.Commands[0].Second == 2000, "The switch did not activate");
+        Switch(new Sample { Broken = true });
+        Check(fixture.Connection.Commands.Count == 2 && fixture.Connection.Commands[1].Second == 1000,
+            "A broken axis did not put its payload in Safe: " + fixture.Connection.Commands.Count + " commands");
         fixture = Reset(Definition("gimbal", "ServoToggle", 8)); Map(fixture.Config, "gimbal:activate");
         service = new NomadJoystickService(fixture.Config); Buttons(service, new bool[6]); Buttons(service, new[] { true, false, false, false, false, false });
         Check(fixture.Connection.Commands.Count == 1, "Payload named gimbal could not be bound");
         fixture = Reset(Definition("first", "ServoToggle", 8));
         fixture.Config.Inputs = new JArray(JObject.FromObject(new InputBinding { Id = "pitch", Name = "Pitch", Device = "test", Enabled = true,
             Source = "Axis", Action = "gimbal:pitch" }));
-        service = new NomadJoystickService(fixture.Config); GimbalController.SetTargetAngles(0, 0);
+        service = new NomadJoystickService(fixture.Config); Known();
         Position(service, true, 1); Check(GimbalController.TargetPitchDeg == 0, "Held gimbal axis moved before center");
         Position(service, true, 0); Position(service, true, 1); Check(GimbalController.TargetPitchDeg > 0, "Centered gimbal axis did not move");
         float target = GimbalController.TargetPitchDeg; fixture.Connection.Select(); Position(service, true, 1);
@@ -707,7 +862,7 @@ internal static partial class PayloadTests
         service = new NomadJoystickService(fixture.Config); Buttons(service, new bool[6]);
         Buttons(service, new[] { true, false, false, false, false, false }, false);
         var pending = fixture.Owner.WaitForPendingAsync(); Check(!pending.IsCompleted, "Delayed trim fixture was not pending");
-        WaitReads(fixture.Connection, 1, "Mixed gimbal/payload calibration");
+        WaitReads(fixture.Connection, 1, "Mixed gimbal/payload calibration"); Known();
         Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample { Raw = 65535, Buttons = new[] { true, false, false, false, false, false } } }, false);
         trim.SetResult(1500); Wait(pending);
         Check(fixture.Connection.Commands.Any(command => command.Kind == MAVLink.MAV_CMD.DO_REPEAT_SERVO),
@@ -717,7 +872,7 @@ internal static partial class PayloadTests
         fixture.Config.Inputs = new JArray(JObject.FromObject(new InputBinding { Id = "pitch", Name = "Pitch", Device = "test", Enabled = true,
             Source = "Axis", Action = "gimbal:pitch" }), JObject.FromObject(new InputBinding { Id = "roll", Name = "Roll", Device = "other", Enabled = true,
             Source = "Axis", Action = "gimbal:roll" }));
-        service = new NomadJoystickService(fixture.Config); GimbalController.SetTargetAngles(0, 0);
+        service = new NomadJoystickService(fixture.Config); Known();
         both = new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample(), ["other"] = null };
         Poll(service, both); both["test"] = new Sample { Raw = 65535 }; Poll(service, both);
         Check(GimbalController.TargetPitchDeg == 0, "One valid gimbal axis moved while the other was missing");
@@ -891,7 +1046,7 @@ internal static partial class PayloadTests
             }
             var drain = fixture.Owner.WaitForPendingAsync();
             // The trim read holds the link, but not the Safe.
-            if (loseActiveDevice) { WaitStatus(fixture.Owner, "winch", "Safe accepted"); }
+            if (loseActiveDevice) { WaitStatus(fixture.Owner, "winch", "Safe confirmed"); }
             trim.SetResult(1500); Wait(activation); Wait(drain);
             Check(fixture.Connection.Commands.Count == 1 &&
                 fixture.Connection.Commands.All(command => command.First == 10 && command.Second == fixture.Connection.Commands[0].Second) &&
@@ -969,11 +1124,126 @@ internal static partial class PayloadTests
             "HID discovery stayed suppressed after its reacquisition interval");
     }
 
+    // A payload on a gimbal output changes the gimbal angle only with a command that went out.
+    private static void GimbalAngleFollowsTheSentPayload() => WithTimes(200, 1200, () =>
+    {
+        foreach (string answer in new[] { "accepted", "refused", "timed out", "busy", "not confirmed", "safe" })
+        {
+            int confirmations = answer == "not confirmed" ? 2 : 0;
+            var fixture = Hazardous(Definition("camera", confirmations > 0 ? "ServoToggle" : "ServoPosition", 14, 1000, confirmations));
+            // The Safe of the payload is outside the calibration of the gimbal axis.
+            fixture.Config.SelectedGimbalAxes = new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 14, MinimumPwm = 1100 },
+                new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } };
+            GimbalController.ApplyProfile(fixture.Config);
+            Check(GimbalController.RequestScreenTargetAsync(10, 0, 20).GetAwaiter().GetResult().Submitted,
+                "The fixture gimbal target was refused");
+            int before = fixture.Connection.Commands.Count;
+            long manual = GimbalController.ManualRevision;
+            if (answer == "refused") { fixture.Connection.Send = async command => { await Task.Yield(); return false; }; }
+            if (answer == "timed out")
+            { fixture.Connection.Send = async command => { await Task.Yield(); throw new TimeoutException("Timeout on read - doCommand"); }; }
+            fixture.Connection.giveComport = answer == "busy";
+            if (answer == "not confirmed") { Act(fixture.Owner, "camera", "activate"); }
+            else if (answer == "safe") { Act(fixture.Owner, "camera", "safe"); }
+            else { Act(fixture.Owner, "camera", "position", 1); }
+            Check(fixture.Connection.Commands.Count == before + (answer == "busy" || answer == "not confirmed" ? 0 : 1),
+                answer + ": the fixture sent an unexpected number of commands");
+            // The aircraft does not report the position that it refused.
+            if (answer == "refused") { WaitStatus(fixture.Owner, "camera", "The aircraft refused a command of this type."); }
+            float pitch = GimbalController.TargetPitchDeg;
+            Check(GimbalController.TargetYawDeg == 20 && (answer == "safe" ? float.IsNaN(pitch) :
+                pitch == (answer == "accepted" || answer == "timed out" ? 90 : 10)),
+                "Payload command " + answer + ": the gimbal angle on the screen is " + pitch);
+            Check(GimbalController.ManualRevision != manual == (answer != "not confirmed"),
+                "Payload command " + answer + ": tracking and the gimbal requests " + (answer == "not confirmed" ? "stopped" : "go on"));
+        }
+    });
+    // NOMAD knows the angles, as after Center. Sends nothing.
+    private static void Known() => GimbalController.Record(GimbalController.BindingRevision, new GimbalDispatch(null, 0, 0, 0));
+    private static (NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) GimbalStick()
+    {
+        var fixture = Reset(Definition("camera", "ServoPosition", 14));
+        fixture.Config.SelectedGimbalAxes = new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 14 },
+            new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } };
+        fixture.Config.Inputs = new JArray(JObject.FromObject(new InputBinding { Id = "pitch", Name = "Pitch", Device = "test",
+            Enabled = true, Source = "Axis", Action = "gimbal:pitch" }));
+        GimbalController.ApplyProfile(fixture.Config); Known();
+        return fixture;
+    }
+    // The operator holds the stick and sends the payload on the same output to Safe.
+    private static void HeldStickLeavesThePayloadSafe()
+    {
+        var fixture = GimbalStick();
+        var service = new NomadJoystickService(fixture.Config);
+        Position(service, true, 0); Position(service, true, 1);
+        Check(GimbalController.TargetPitchDeg > 0, "The fixture stick does not move the gimbal");
+        Act(fixture.Owner, "camera", "safe");
+        int commands = fixture.Connection.Commands.Count;
+        Check(fixture.Connection.Commands.Last().First == 14 && fixture.Connection.Commands.Last().Second == 1000, "Safe was not sent");
+        for (int index = 0; index < 5; index++) { Position(service, true, 1); }
+        Check(fixture.Connection.Commands.Count == commands && GimbalController.TargetPitchDeg == -90,
+            "A held stick moved the payload off its Safe to " + fixture.Connection.Commands.Last().Second + " us");
+        Position(service, true, 0); Position(service, true, 1);
+        Check(GimbalController.TargetPitchDeg > -90, "The stick does not move the gimbal after its center");
+    }
+    // The stick stops while the command of its first sample has no answer.
+    private static void MovementEndsWithItsInput()
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        GimbalController.Ticks = () => now;
+        try { MovementEnds(); }
+        finally { GimbalController.Ticks = System.Diagnostics.Stopwatch.GetTimestamp; }
+    }
+    private static void MovementEnds()
+    {
+        foreach (string end in new[] { "release", "device loss", "service stop" })
+        {
+            var fixture = GimbalStick();
+            var service = new NomadJoystickService(fixture.Config);
+            void Stick(float? value) => Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] =
+                value.HasValue ? new Sample { Raw = (int)Math.Round((value.Value + 1) * 32767.5) } : null }, false);
+            var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.Connection.Send = command => held.Task;
+            Stick(0); Stick(1); WaitCommands(fixture.Connection, 1, "The first sample");
+            float first = GimbalController.TargetPitchDeg;
+            Stick(1); Stick(1);
+            Check(GimbalController.TargetPitchDeg > first, "No movement waits before the " + end);
+            if (end == "release") { Stick(0); } else if (end == "device loss") { Stick(null); } else { service.Stop(); }
+            Check(GimbalController.TargetPitchDeg == first, "After a " + end + ", the target stays at " + GimbalController.TargetPitchDeg);
+            held.SetResult(true); Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample() });
+            Check(fixture.Connection.Commands.Count == 2 && fixture.Connection.Commands[0].First == 14 &&
+                fixture.Connection.Commands[1].First == 15, "A movement that waited went out after a " + end + ": " +
+                fixture.Connection.Commands.Count + " commands");
+        }
+    }
+    private static void SliderKeepsTheOtherAxes()
+    {
+        var fixture = Reset(Definition("camera", "ServoPosition", 14));
+        fixture.Config.SelectedGimbalAxes = new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 14 },
+            new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } };
+        GimbalController.ApplyProfile(fixture.Config);
+        Check(GimbalController.RequestScreenTargetAsync(0, 0, 40).GetAwaiter().GetResult().Submitted, "The fixture target was refused");
+        var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Connection.Send = command => held.Task;
+        var center = GimbalController.RequestScreenTargetAsync(0, 0, 0);
+        WaitCommands(fixture.Connection, 3, "Center");
+        Check(Act(fixture.Owner, "camera", "position", .75).Contains("busy"), "The payload did not wait for the gimbal command");
+        fixture.Connection.Send = command => Task.FromResult(true);
+        held.SetResult(true); Wait(center);
+        Check(!center.Result.Submitted && fixture.Connection.Commands.Count == 3, "The payload click did not stop the yaw of Center");
+        Act(fixture.Owner, "camera", "position", .75);
+        Check(fixture.Connection.Commands.Last().Second == 1750 && GimbalController.TargetPitchDeg == 45 &&
+            GimbalController.TargetYawDeg == 40, "A slider on the pitch output changed the target to " +
+            GimbalController.TargetPitchDeg + " / " + GimbalController.TargetYawDeg + ", but the yaw of Center was not sent");
+    }
     private static int Main()
     {
+        // The aircraft of these tests writes an output at once, and its answer comes at once.
+        OutputCheck.MarginMs = 10; OutputController.AskMs = 20;
         HidReacquisitionClock(); BusyActivationKeepsInputAvailable(); BusyPositionRetriesFreshSamples();
         BlockingNativeRequests();
         StableConflictDoesNotRetireOtherInput(); PreflightTestShowsInputsWithoutActing(); NomadActionsRunOncePerPress(); AbsentDeviceDoesNotRetireOtherInput(); MixedInputArbitration(); NamedInputSafety(); InvalidDefinitions(); NativeMappings(); TrimAndTargetFences(); StopAndFaults(); SequentialSafeDrain(); ConfirmationAndHid(); ConflictSafetySurvivesNewInput(); RepeatSurvivesRetirement(); MixedBatchRetiresAcrossAircraftChange();
+        GimbalAngleFollowsTheSentPayload(); SliderKeepsTheOtherAxes(); HeldStickLeavesThePayloadSafe(); MovementEndsWithItsInput();
         SafeTests();
         Console.WriteLine("Payload tests passed (native mappings, strict calibration, ACK faults, HID edges, stale targets and repeat lifetime).");
         return 0;

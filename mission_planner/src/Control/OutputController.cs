@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using MissionPlanner;
 namespace NOMAD.MissionPlanner
@@ -25,6 +26,18 @@ namespace NOMAD.MissionPlanner
             Message = message;
         }
     }
+    // What one gimbal command changes: the mode, or the angle of one or more axes.
+    internal sealed class GimbalDispatch
+    {
+        internal int? Mode { get; }
+        internal double? Pitch { get; }
+        internal double? Roll { get; }
+        internal double? Yaw { get; }
+        internal GimbalDispatch(int? mode, double? pitch, double? roll, double? yaw)
+        { Mode = mode; Pitch = pitch; Roll = roll; Yaw = yaw; }
+        internal GimbalDispatch(string axis, double angle) : this(null, axis == "Pitch" ? angle : (double?)null,
+            axis == "Roll" ? angle : (double?)null, axis == "Yaw" ? angle : (double?)null) { }
+    }
     // The host owns the stream. NOMAD never opens, closes or reads it.
     internal static partial class OutputController
     {
@@ -33,6 +46,11 @@ namespace NOMAD.MissionPlanner
         // uses no member of OutputController that takes this lock, directly or through a call: for example IsCurrent,
         // Generation, CaptureTarget, a send method or VideoMotionSnapshot.IsCurrent. The end of a flight command
         // (FlightCommand.End) runs in the tracking lock too, so the same rule applies to it.
+        // Mission Planner's write lock comes before all of these: Mission Planner can raise its connection events while it
+        // holds the write lock, and those take this lock. A thread that waits for a stalled link also holds the write lock,
+        // for a time without a limit. So NOMAD never writes to the link while it holds one of these locks. In the write
+        // lock, a termination takes only the lock of TerminationController, for the time of its checks, and it runs no
+        // ConnectionChanged handler: a handler can wait for a different lock or for the disk.
         private static readonly object Gate = new object();
         // MP 1.3.83 event logging dereferences Delegate.Target, so these handlers must have an instance target.
         private static readonly EventHandler ConnectionChangedHandler = new ConnectionEvents().OnChanged;
@@ -68,122 +86,15 @@ namespace NOMAD.MissionPlanner
         }
         private static void EndRequest(long request)
         { lock (Gate) { if (request == _request) { _payloadBusy = false; _requestConnection = null; } } }
-        // Termination requests that have not ended. While there is one, no other NOMAD request takes the link.
+        // Terminations whose first write has not ended. From BeginTermination to EndTermination, no other NOMAD request and no
+        // payload command starts. A request that uses the link now goes on. A termination must not wait for Gate, so this
+        // count does not use it.
         private static int _terminations;
-        // One servo or relay command to an aircraft. An ACK names only the command type, not the output.
-        internal sealed class OutputCommand
-        {
-            internal object Stream;
-            internal int System, Component;
-            internal MAVLink.MAV_CMD Type;
-            // A payload Safe. NOMAD writes it again until an answer is its own.
-            internal bool Safe;
-            // The start of the last write, then its end. 0 before the first write.
-            internal long WriteTime;
-            private bool? _accepted;
-            // The first certain answer of the aircraft.
-            internal bool? Accepted
-            {
-                get { lock (Gate) { return _accepted; } }
-                set { lock (Gate) { _accepted = _accepted ?? value; } }
-            }
-            // An ACK came, but it can also be that of a different command.
-            internal bool InDoubt;
-            // The first ACK after the last write that is not certain. 0: none.
-            internal long DoubtTime;
-            internal bool SameAircraft(OutputCommand other) => Stream == other.Stream && System == other.System &&
-                Component == other.Component;
-            internal bool SameAck(OutputCommand other) => SameAircraft(other) && Type == other.Type;
-        }
-        // One written frame whose ACK can still come.
-        private sealed class SentWrite
-        {
-            internal OutputCommand Command;
-            // The end of the write. Until then the frame can still go out.
-            internal long End = long.MaxValue;
-            // Each ACK goes to the oldest write that has none.
-            internal bool? Answer;
-            // An ACK came after this write.
-            internal bool AfterAck;
-        }
-        // The oldest write is first. NOMAD's payload commands and each other servo and relay command of this computer.
-        private static readonly List<SentWrite> SentWrites = new List<SentWrite>();
-        // The payload commands without an answer.
-        private static readonly List<OutputCommand> OpenCommands = new List<OutputCommand>();
-        // When NOMAD writes a command again: after 2 s, as doCommandAsync does it. A test can use a shorter time.
-        internal static int AckWaitMs = 2000;
-        private static long AckWait => AckWaitMs * Stopwatch.Frequency / 1000;
-        // How long the ACK of a frame can still come: 5 s, two times the answer time of a slow radio (2.5 s). The last write of
-        // an activation goes out after 6 s, so its ACK is certain also after a gimbal stream with lost frames.
-        private static long AckLife => AckWait * 5 / 2;
-        private static int _safeWrites;
-        // The caller holds Gate in these methods.
-        private static void RemoveOldWrites()
-        {
-            long old = Stopwatch.GetTimestamp() - AckLife;
-            // While a payload command waits, each write that can be the reason of an ACK stays in the list.
-            SentWrites.RemoveAll(write => write.End != long.MaxValue && (write.Answer.HasValue || write.End < old) &&
-                !(write.AfterAck && OpenCommands.Any(open => open.SameAck(write.Command))));
-        }
-        private static SentWrite BeginWrite(OutputCommand command)
-        {
-            RemoveOldWrites();
-            var write = new SentWrite { Command = command };
-            SentWrites.Add(write);
-            command.WriteTime = Stopwatch.GetTimestamp(); command.DoubtTime = 0;
-            if (command.Safe) { _safeWrites++; }
-            return write;
-        }
-        private static void EndWrite(SentWrite write)
-        { lock (Gate) { write.End = write.Command.WriteTime = Stopwatch.GetTimestamp(); } }
-        // The aircraft answers in the order of the writes, one time for each frame, and each frame can be lost. So an ACK is
-        // certain for a command if only its writes still wait, or if more equal ACKs came than all other commands have writes.
-        private static void Answer(OutputCommand ack, bool accepted)
-        {
-            lock (Gate)
-            {
-                RemoveOldWrites();
-                var writes = SentWrites.Where(write => write.Command.SameAck(ack)).ToList();
-                long old = Stopwatch.GetTimestamp() - AckLife;
-                var waiting = writes.Where(write => !write.Answer.HasValue && write.End >= old).ToList();
-                if (waiting.Count == 0) { return; }
-                foreach (var write in writes) { write.AfterAck = true; }
-                waiting[0].Answer = accepted;
-                int answers = writes.Count(write => write.Answer == accepted);
-                foreach (var command in OpenCommands.Where(open => open.SameAck(ack)))
-                {
-                    // The write of a different command that still runs can go out after this one. A repeat command of the
-                    // payload of a Safe has a different type.
-                    bool runs = SentWrites.Any(write => write.End == long.MaxValue && write.Command != command &&
-                        (command.Safe ? write.Command.SameAircraft(command) : write.Command.SameAck(command)));
-                    if (!runs && (waiting.All(write => write.Command == command) ||
-                        answers > writes.Count(write => write.Command != command))) { command.Accepted = accepted; }
-                    else if (command.DoubtTime == 0) { command.DoubtTime = Stopwatch.GetTimestamp(); }
-                }
-                var oldest = waiting[0].Command;
-                if (writes.All(write => write.Command != oldest || write.Answer.HasValue)) { oldest.InDoubt = true; }
-            }
-        }
-        // A servo payload command has no answer yet. The servo gimbal waits: its frames have the same command type, so with
-        // them no ACK would be certain.
-        internal static bool ServoGimbalWaits
-        {
-            get
-            {
-                lock (Gate)
-                {
-                    return _config?.SelectedGimbalAxes?.Count > 0 && OpenCommands.Any(command =>
-                        command.Stream == _stream && command.Type == MAVLink.MAV_CMD.DO_SET_SERVO);
-                }
-            }
-        }
-        internal const string GimbalWaitText = "The servo gimbal waits: a payload command has no answer yet.";
-        // Gets each ACK of this link, also while a request of Mission Planner holds it.
+        internal static void BeginTermination() { Interlocked.Increment(ref _terminations); }
+        internal static void EndTermination() { Interlocked.Decrement(ref _terminations); }
+        internal static bool TerminationWaits => Volatile.Read(ref _terminations) != 0;
+        // Reads the packets of this link, also while a request of Mission Planner holds it.
         static partial void WatchLink();
-        // For each servo channel, the last gimbal command. The payload of that channel is not at its own target after it.
-        private static readonly Dictionary<int, long> GimbalWrites = new Dictionary<int, long>();
-        internal static bool GimbalWroteSince(int channel, long time)
-        { lock (Gate) { return GimbalWrites.TryGetValue(channel, out long last) && last > time; } }
         // The helper's own timeout: each of its writes went out, and no answer came.
         internal static bool NoAnswer(Exception error) => error.Message.StartsWith("Timeout on read", StringComparison.Ordinal);
         // doCommandAsync and GetParamAsync set giveComport and clear it at each normal end and at their own timeout. A write
@@ -316,9 +227,22 @@ namespace NOMAD.MissionPlanner
                 _planGeneration++;
             }
         }
+        // The host helper writes before it returns its task, so record runs before the ACK. It returns how to take the record
+        // back after a refusal. A command without an answer counts as sent. A task that has already failed for a different
+        // reason did not write.
+        // An error in the record must not look like a failed command.
+        private static async Task<bool> RecordAsync(Task<bool> sending, Func<Action> record)
+        {
+            Action refused = null;
+            try { if (!sending.IsFaulted || NoAnswer(sending.Exception.InnerException)) { refused = record(); } }
+            catch (Exception error) { Log.Warn("The angle of a sent command was not recorded: " + error.Message); }
+            bool accepted = await sending.ConfigureAwait(false);
+            if (!accepted) { refused?.Invoke(); }
+            return accepted;
+        }
         internal static async Task<GimbalRequestResult> SendGimbalTargetAsync(int mode, double? pitch, double? roll,
             double yaw, long generation, Func<bool> inputStillCurrent, string videoInputName = null,
-            long? trackingClaim = null)
+            long? trackingClaim = null, Func<GimbalDispatch, Action> record = null)
         {
             RefreshConnection();
             MAVLinkInterface connection;
@@ -374,12 +298,11 @@ namespace NOMAD.MissionPlanner
                     !axis.TryPwm(axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw, out _))))
                 { return Result(GimbalRequestOutcome.NotSent, "Servo gimbals require calibrated angle targets; no command was sent."); }
                 // Busy is returned only before invoking any native command helper.
-                if (ServoGimbalWaits) { return Result(GimbalRequestOutcome.Busy, GimbalWaitText); }
-                if (_payloadBusy || _terminations != 0 || connection.giveComport)
+                if (_payloadBusy || TerminationWaits || connection.giveComport)
                 { return Result(GimbalRequestOutcome.Busy, "Mission Planner is busy; no gimbal command was sent."); }
                 system = (byte)_system;
                 component = (byte)_component;
-                configure = _modeGeneration != generation || _submittedMode != mode;
+                configure = !pitch.HasValue || _modeGeneration != generation || _submittedMode != mode;
                 // Confirm each new tracking owner/binding once, then stream fresh absolute positions without ACK waits.
                 acknowledgeServos = !trackingClaim.HasValue || _servoTrackingGeneration != generation ||
                     _servoTrackingClaim != trackingClaim.Value || _servoTrackingBinding != bindingRevision ||
@@ -396,12 +319,12 @@ namespace NOMAD.MissionPlanner
                     {
                         if (generation != _generation || !BindingCurrent() || inputStillCurrent?.Invoke() == false ||
                             connection != _connection || connection != CurrentConnection() || connection.BaseStream != _stream ||
-                            connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode ||
-                            connection.giveComport)
+                            connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode)
                         { return Result(GimbalRequestOutcome.NotSent, "Gimbal input was retired; no command was sent."); }
-                        if (ServoGimbalWaits) { return Result(GimbalRequestOutcome.Busy, GimbalWaitText); }
-                        if (_terminations != 0)
+                        if (TerminationWaits)
                         { return Result(GimbalRequestOutcome.Busy, "A termination goes first; no gimbal command was sent."); }
+                        if (connection.giveComport)
+                        { return Result(GimbalRequestOutcome.Busy, "Mission Planner is busy; no gimbal command was sent."); }
                     }
                     if (axes.Length != 0)
                     {
@@ -409,24 +332,27 @@ namespace NOMAD.MissionPlanner
                         foreach (var axis in axes)
                         {
                             RefreshConnection();
-                            axis.TryPwm(axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw, out int pwm);
                             lock (Gate)
                             {
                                 if (generation != _generation || !BindingCurrent() || inputStillCurrent?.Invoke() == false ||
                                     connection != _connection || connection != CurrentConnection() || connection.BaseStream != _stream ||
-                                    connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode || connection.giveComport)
+                                    connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode)
                                 { return Result(dispatched ? GimbalRequestOutcome.Unknown : GimbalRequestOutcome.NotSent,
                                     "Servo gimbal input changed; already-dispatched commands may finish."); }
                                 // An axis that waits for its ACK can hold the link for 8 s. The stream without ACK takes
                                 // only its write time, so it finishes and tracking goes on later.
-                                if (dispatched && acknowledgeServos && (_terminations != 0 || ServoGimbalWaits))
+                                if (dispatched && acknowledgeServos && TerminationWaits)
                                 { return Result(GimbalRequestOutcome.Unknown,
-                                    "A payload command or a termination goes first; the other gimbal axes were not sent."); }
-                                GimbalWrites[axis.Channel] = Stopwatch.GetTimestamp();
+                                    "A termination goes first; the other gimbal axes were not sent."); }
+                                if (connection.giveComport)
+                                { return Result(dispatched ? GimbalRequestOutcome.Unknown : GimbalRequestOutcome.Busy,
+                                    "Mission Planner is busy; the gimbal command did not go to each axis."); }
                             }
+                            double angle = axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw;
+                            axis.TryPwm(angle, out int pwm);
                             dispatched = true;
-                            if (!await SendGimbalServoAsync(connection, system, component, axis.Channel, pwm,
-                                acknowledgeServos).ConfigureAwait(false))
+                            if (!await RecordAsync(SendGimbalServoAsync(connection, system, component, axis.Channel, pwm,
+                                acknowledgeServos), () => record?.Invoke(new GimbalDispatch(axis.Axis, angle))).ConfigureAwait(false))
                             { return Result(GimbalRequestOutcome.Unknown, "Servo target not confirmed; check before retrying."); }
                         }
                         lock (Gate)
@@ -444,8 +370,9 @@ namespace NOMAD.MissionPlanner
                             : "Servo targets sent; acceptance and physical position not observed.");
                     }
                     // Native helpers may emit before returning a Task; never invoke them on the UI or under Gate.
-                    if (configure && !await connection.doCommandAsync(system, component,
-                        MAVLink.MAV_CMD.DO_MOUNT_CONFIGURE, mode, 1, 1, 0, 0, 0, 0, false).ConfigureAwait(false))
+                    if (configure && !await RecordAsync(connection.doCommandAsync(system, component,
+                        MAVLink.MAV_CMD.DO_MOUNT_CONFIGURE, mode, 1, 1, 0, 0, 0, 0, false),
+                        () => record?.Invoke(new GimbalDispatch(mode, null, null, null))).ConfigureAwait(false))
                     { return Result(GimbalRequestOutcome.NotSent, "Mission Planner did not submit the mount command."); }
                     lock (Gate)
                     {
@@ -462,11 +389,14 @@ namespace NOMAD.MissionPlanner
                         {
                             if (generation != _generation || !BindingCurrent() || inputStillCurrent?.Invoke() == false ||
                                 connection != _connection || connection != CurrentConnection() || connection.BaseStream != _stream ||
-                                connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode ||
-                                connection.giveComport)
+                                connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode)
                             { return Result(GimbalRequestOutcome.Unknown, "Mount mode may have been sent; target input was retired."); }
+                            if (connection.giveComport)
+                            { return Result(GimbalRequestOutcome.Unknown,
+                                "Mission Planner is busy; the mount mode may have been sent, but not the angles."); }
                         }
                         connection.setMountControl(system, component, pitch.Value * 100, roll.Value * 100, yaw * 100, false);
+                        record?.Invoke(new GimbalDispatch(mode, pitch, roll, yaw));
                     }
                     return Result(GimbalRequestOutcome.Submitted, "Command sent; acceptance not confirmed.");
                 }).ConfigureAwait(false);

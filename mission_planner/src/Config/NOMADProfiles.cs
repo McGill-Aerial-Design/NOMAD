@@ -161,12 +161,7 @@ namespace NOMAD.MissionPlanner
 
         internal bool CheckForConnection(NOMADProfiles active, bool connectionOpen)
         {
-            if (PayloadController.SafeInProgress)
-            {
-                throw new InvalidOperationException("A payload Safe has no answer yet. Wait for the aircraft, or disconnect " +
-                    "Mission Planner. Then the Safe ends and the payload stays locked.");
-            }
-            if (PayloadController.HasPendingWork)
+            if (PayloadController.ActivationInProgress)
             { throw new InvalidOperationException("Wait for the payload command/repeat to finish, or send Safe, before saving settings."); }
             bool connectionChanged = !string.Equals(SelectedId, active.SelectedId, StringComparison.OrdinalIgnoreCase) ||
                 !Selected.Config.HasSameRouterSettings(active.Selected.Config);

@@ -50,6 +50,7 @@ If more lines wait, NOMAD writes the number of lost lines in the log.
 If NOMAD cannot write the log for 5 s, for example because the folder is read-only, it shows the notification
 **NOMAD cannot write its log** with the path and the cause. NOMAD makes a deleted folder again.
 To correct the problem, make sure that you can write in the folder. NOMAD then writes the lines that wait.
+The media worker writes its own errors to `media-worker.log` in the same folder.
 When the host explicitly sets an absolute custom user-data directory before
 loading NOMAD, both profiles and logging use `plugins/` under Mission Planner's
 resolved user-data directory, including its application-name subdirectory.
@@ -105,8 +106,8 @@ choose continuous or two/three-position interpretation; for paired buttons, list
 for each endpoint. Listen stops on timeout, device loss, cancellation or connection
 opening. It sends no commands and does not change Mission Planner's native joystick
 settings. Opening Settings pauses NOMAD HID and arrow inputs and waits for admitted
-Safe work, 3 s at most. If a Safe continues, Settings cannot save until it ends.
-Disconnect Mission Planner to end a Safe without an answer.
+Safe work, 3 s at most. A Safe can continue during Settings. If you save then, the Safe ends without a
+[confirmation](safety.md#payload-safe) and its payload stays locked.
 Cancel restores the same live profile with fresh neutral/center required.
 
 ![Named control editor with a three-position switch and payload actions](images/input-editor.png)
@@ -219,6 +220,80 @@ NOMAD removes messages that can hold a signing key, a passkey, a Wi-Fi password,
 log. The logs contain the position of the aircraft. GitHub refuses large files, so NOMAD does not send a log above 95 MB after compression.
 Start a new repository each season, because Git keeps each log permanently.
 
+## Flight alerts
+
+NOMAD reads the packets of all aircraft on all links. One time each second, it checks the aircraft that is selected in
+Mission Planner. Each check uses only its own message from the aircraft. It starts when this message comes after the start
+or the return of the aircraft, and it stops when the message is older than 15 s. So the last value of a silent aircraft or
+of a stopped message starts no new alarm. An alarm that cannot run is an alert of its own.
+
+During a transfer of the parameter list, files or a mission, ArduPilot sends each message 4 times slower. The limit is then
+30 s, until 15 s after the transfer. A message that is already old stays old until the next one. If the radio is already full
+when a parameter download starts, one false **No Data** alert is possible.
+
+| Alert | Message | Starts | Repeats | Ends |
+|---|---|---|---|---|
+| **Aircraft 1 Not Heard** (critical with voice if armed, otherwise warning) | All | 5 to 7 s after the last data, or when the connection closes while the aircraft is armed. On the ground, only after a first packet. Again 5 s after each selection of this aircraft | No | **Aircraft 1 Heard Again** |
+| **Flight Alerts Off** (critical with voice if armed, otherwise warning) | All | Data for 15 s without a heartbeat after a start or a return, or packets that only Mission Planner gets. No check runs | No. A new arming tells it again | **Flight Alerts On**. After a loss: **Aircraft 1 Heard Again** |
+| **GPS No Data**, **EKF No Data**, **Heartbeat No Data** (warning with voice) | `GPS_RAW_INT`, `EKF_STATUS_REPORT`, `HEARTBEAT` | Armed, and no message for 15 s, if the message came before | No. A new arming tells it again | **GPS Data Again**, the same for the others. A loss of the aircraft replaces **Heartbeat No Data** |
+| **BATT1 No Data** (critical if the last value was critical, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Armed, and no voltage of this battery for 15 s, with tones and voice. At once after a return, if the last value was critical | No. A new arming tells it again | **BATT1 Data Again**, or **BATT1 Not Monitored** if the battery monitor is off now |
+| **BATT1 Limits Not Loaded** (critical if the voltage is not above the last known critical voltage, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Mission Planner does not have the battery parameters 15 s after the start, the return or the selection, and no download runs. At once if it is critical. Voice if armed | No. A new arming tells it again | **BATT1 Limits Loaded** |
+| **EKF Position Unavailable** (critical) | `EKF_STATUS_REPORT` | At once, for each loss. Also at the first report, if the aircraft is armed | No | **EKF Position Validity Changed** says what is valid |
+| **EKF Position Validity Changed** (warning) | `EKF_STATUS_REPORT` | At once, when a part of the position is lost | No | The same title without a warning |
+| **GPS Fix Degraded** (warning) | `GPS_RAW_INT` | At once when the 3D fix is lost. Also at the first report without a 3D fix, if the aircraft is armed. Other changes: at most one each 30 s | No | **GPS Fix Improved** |
+| **GPS Critical** (0 to 4 satellites) | `GPS_RAW_INT` | At the first check. For 0 satellites, 30 s after the start | Each 30 s. For 0 satellites on the ground: no | It does not repeat |
+| **GPS 1 No Satellites** (warning, GPS 2 has a fix) | `GPS_RAW_INT`, `GPS2_RAW` | 30 s after the start | Each 30 s in flight | It does not repeat |
+| **GPS Low Sats** (5 to 7), **GPS HDOP High**, **GPS HDOP Critical** | `GPS_RAW_INT` | At the first check | Each 30 s | It does not repeat |
+| **BATT1 Critical**, **BATT2 Critical** | `BATTERY_STATUS` | At once, with beeps and voice | Notice: 30 s. Beeps and voice: 10 s | It does not repeat |
+| **BATT1 Low**, **BATT1 Below Arm Voltage** (warning), the same for BATT2 | `BATTERY_STATUS` | At once, with two tones and voice | Notice: 30 s | It does not repeat |
+| **Rangefinder Issue** (warning) | `RANGEFINDER` | At the first check above 100 m | Each 30 s | It does not repeat |
+| Altitude callout (voice only) | `GLOBAL_POSITION_INT` | At each altitude step in flight | No | |
+
+- If an aircraft comes back on the ground, its first values are the new start. If it comes back in flight, NOMAD compares
+  them with the values before the silence. This is also true after you connect again on the same link.
+- If it comes back on a new link in Mission Planner, you see **Aircraft 1 Heard Again**, but NOMAD does not have the values
+  before the silence, except the arm state and the last battery values. In flight, a position or a 3D fix that is lost at the first report still gives its alert. A smaller
+  change, for example from RTK to 3D, gives no alert.
+- If the first link is still open, for example with two radios, NOMAD does not know that it is the same aircraft. You see
+  **Aircraft 1 Heard Again** only when the aircraft comes back on the first link and you select it there.
+- If the last value of a battery was critical and the aircraft is armed, its alarm must not go quiet. Then **Aircraft 1 Not
+  Heard**, **Flight Alerts Off**, **BATT1 No Data** and **BATT1 Limits Not Loaded** say "Land now". The notice and the voice
+  come again each 30 s until the alarm runs again, the aircraft disarms, or you select a different aircraft or a log
+  playback. **Clear** does not stop them.
+- NOMAD keeps the last arm state and the last battery values for each system id, also if the aircraft is not selected. A
+  different selection, a different link or a new connection does not change them. The battery values end when the aircraft
+  disarms. A disconnect on the ground also ends **Aircraft 1 Not Heard**.
+- If two links bring the same system id, the selected link gives the battery value. If it has no new value, the link with the
+  newest value gives it. Only one link gives the arm state: the selected link, or the last one until it is silent for 5 s. So a
+  late second radio does not arm an aircraft on the ground.
+- Give each aircraft its own system id. If two aircraft have the same one, NOMAD uses them as one aircraft. Then a battery
+  alarm of the selected aircraft can be missing, or it can be false because the battery is in the other aircraft.
+- NOMAD compares the last battery value with the limits that are loaded now. If they are not loaded, the last limits count.
+- If the connection of the selected aircraft closes, Mission Planner selects another open link. The loss is then told one
+  time.
+- If the data stopped on all links, the last value is the lower one of the last message and the filtered value. While the data
+  comes, for example from a second radio, the filtered value counts. A message without a voltage is not data.
+- If a voltage moves around its critical limit, a critical row of these alerts stays for 30 s.
+- If the same alert starts again in 60 s, the row and the notice follow it, but the voice does not speak. A critical last
+  value has the voice again after 10 s.
+- The voice says the phrases of critical alerts first. If the audio device refuses a phrase, NOMAD tries it one more time.
+- The row of a state that did not end stays first in the list: **Aircraft 1 Not Heard**, **Flight Alerts Off**, **No Data**
+  and **Limits Not Loaded**. It loses this place when the state ends, a disarmed aircraft comes back, or you select a different
+  aircraft. **Clear** also removes it.
+- If the battery parameters are not loaded, **BATT1 No Data** starts only for a battery that sent data before.
+- **BATT1 No Data** does not start for a monitor type that has no battery voltage: 11, 12, 18, 24, 27 and 31 of
+  `BATT_MONITOR`.
+- If **Flight Alerts Off** says that NOMAD does not get the data, restart Mission Planner after the flight.
+- If bit 8 of `BATT_OPTIONS` or `BATT2_OPTIONS` is set, ArduPilot does not send this battery. NOMAD then has no alarm for this
+  battery, and it does not tell you.
+- The simulator of NOMAD gives no alert when it closes. A log playback gives no flight alerts.
+- The text of **Aircraft 1 Not Heard** names the connection. The link router has its own notices for each link. If all links
+  lose the aircraft, you see the two notices.
+- A warning or a critical alert opens a notice for 7 s or 12 s. A maximum of four notices is normal. A new notice closes a
+  failed NOMAD action first, then the oldest warning. A warning never closes a critical alert.
+- The **Notifications** card on the Dashboard shows the newest 50 rows. NOMAD keeps 100 rows until you close Mission Planner
+  or click **Clear**. If the same change comes again in 30 s, its row moves to the top and has the new time.
+
 ## Controls check and preflight test
 
 The **Controls** page compares the connected aircraft with the [team control mapping](control-mapping.md) and corrects a
@@ -303,6 +378,7 @@ and preferred link ID in the Links settings, using the reviewed ELRS primary
 and LTE secondary topology. An empty link list opens no physical connection.
 Connect Mission Planner with UDPCl to `127.0.0.1` and the profile's local router port.
 The plugin owns sockets/serial handles and closes them on profile replacement/unload.
+When you turn the router off in Settings, an open **Link Status** window closes. Open it again for the new router.
 Aircraft-side telemetry endpoints and video/network services are commissioned separately.
 
 ## Gimbal, payload and input
@@ -314,10 +390,40 @@ The screen's pad labels and arrow keys follow that aircraft's mapping. A two-dim
 controls the selected pair, while the third target angle is retained. **Look Down** preserves
 roll and yaw; **Center** requests zero on all three axes. Payload, gimbal and input settings can be
 saved while connected. Opening Settings pauses custom HID and keyboard inputs; Save retires old
-control requests and activates the reviewed mappings. Finish pending payload commands/repeats or
+control requests and activates the reviewed mappings. Finish pending payload activations/repeats or
 send Safe before saving. Changing aircraft or physical links still requires disconnecting.
-Failed saves keep the draft open for correction. Physical HID controls retain their explicit bindings
+Failed saves keep the draft open for correction. A decimal number in Settings, a
+reconnect interval, an NMS overlap or a gimbal angle with the wrong decimal separator is refused, and the message
+names the correct one. Physical HID controls retain their explicit bindings
 and existing pitch/roll convention.
+
+The gimbal window shows the target of NOMAD, not a measured angle or mode. The line below the angles shows the result
+of the last click or movement, or why NOMAD did not send it. A command without an answer counts as sent. A command that
+the aircraft refuses does not count. NOMAD also shows a notification for each click or key without a good result, and one
+notification for each held stick.
+
+- Each click on a mode button sends the mode, also if it is already selected.
+- The pad and the stick move the gimbal only in the mode **MAVLink Tgt**. After a different mode, the angles show a dash:
+  the autopilot or the RC transmitter moves the gimbal in that mode, so NOMAD does not know the angles.
+- After each connection, or a change of aircraft, camera or settings, the window shows the mode of the profile. NOMAD
+  has not sent it. The angles show a dash, because NOMAD does not know them.
+- While an angle shows a dash, NOMAD refuses each movement and **Start tracking**. Click **Center** or **Look Down**
+  first. **Look Down** sends 0° for a roll or yaw that is not known.
+- A click or movement during a gimbal command waits for the end of that command. Only the newest one waits.
+- A movement does not replace a click that has not ended. The pad and the stick also do not replace an arrow key. They
+  move the gimbal again after the click or key.
+- While Mission Planner is busy, a click or an arrow key waits. The pad and the stick do not wait.
+- When a command takes more than 0.2 s, a held pad or stick does not move the target. The movement goes on after the
+  command. The gimbal is thus slower on a slow link.
+- When you release the pad or the stick, a movement that still waits is not sent. A lost input device or a closed window
+  has the same effect.
+- NOMAD does not send a click or movement that waited more than 3 s. The angles then go back to the last command that
+  NOMAD sent.
+- **Start tracking** is refused while a click or movement is in progress.
+- A payload control on a gimbal output stops each gimbal command and tracking at once. The angle changes when the payload
+  command is sent. A pad or stick that you hold moves the gimbal again only after you release it.
+- A payload can move a shared output outside the calibration of the gimbal axis, for example with Safe. The angle then
+  shows a dash.
 
 Select explicit HID devices; missing or ambiguously named devices are never substituted.
 After reconnect/input loss or a Safe of their payload, center analog controls and release buttons before fresh

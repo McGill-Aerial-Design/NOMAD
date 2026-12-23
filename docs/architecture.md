@@ -140,9 +140,12 @@ adjacent implementation. Mission Planner owns ACK waits and retries. Preserve
 input neutral/confirmation rules, finite/range checks and Safe/Stop behavior.
 An already-dispatched helper may finish after Stop or unload; report submitted,
 accepted, unknown and independently observed outcomes truthfully.
-Each NOMAD request through a helper with ACK uses the shared slot of `OutputController`.
-[Payload commands](safety.md#payload-commands) are the exception: NOMAD writes them directly and matches their ACKs,
-so they hold no slot. A [termination](native-termination.md#request-during-a-different-request) goes before each request in the slot.
+Each NOMAD request through a helper with ACK uses the shared slot of `OutputController`. Two kinds of command are the
+exception: NOMAD writes them directly, also on a busy link, so they hold no slot.
+
+- [Payload commands](safety.md#payload-commands): a report of the servo output or relay confirms them, not an ACK.
+- A confirmed [termination](native-termination.md#repeats-and-end): only a heartbeat confirms it. Its first write goes out
+  before each other NOMAD command.
 
 The optional router gives MP one loopback UDPCl connection and sends each command
 through one selected physical route. It owns deduplication, failover and parameter
@@ -175,10 +178,15 @@ Use `Guard.NotifyClick` for a click: the same cause shows again after 1 s. Use `
 same cause shows again after 30 s. If a failure stops, the log and the notifications do not show the number of its last
 hidden repeats. One failed action has one toast and one row, with the newest text. The notification list
 shows alerts before failed actions. The cooldown of the flight alerts is separate.
-Read packets through `LinkPackets`, not through an event of
-`MAVLinkInterface`: these events have no lock, so a late subscription can stop the values of Mission Planner.
+The cooldown is for a state that stays, for example a low battery. Use `atOnce` for a change that the operator must see
+each time. `cs.connected` only says that the port is open, and Mission Planner keeps the last values. So a flight check runs
+only while `AircraftMessages` has a new message. `AircraftRecords` feeds these messages, the arm state and the last
+batteries with the packets of each aircraft, selected or not. Do not put a value of Mission Planner into them. The table in
+[Operations](operations.md#flight-alerts) is the rule for each alert.
 Each flight check of `NotificationService` and each card of the Dashboard has its own `Guard`, so one failure does not stop
 the others. Code that shows a notification uses `Guard.LogOnly`.
+Read packets through `LinkPackets`, not through an event of `MAVLinkInterface`: these events have no lock, so a late
+subscription can stop the values of Mission Planner.
 Never use `SubscribeToPacketType` of Mission Planner. On .NET Framework, it gives the same id to each subscriber of one
 message of one aircraft. When one of them ends its subscription, Mission Planner removes the oldest one. The heartbeats
 then do not come to a different part of NOMAD, and there is no error.

@@ -32,6 +32,10 @@ namespace NOMAD.MissionPlanner
         [JsonProperty("require_neutral")] public bool RequireNeutral { get; set; } = true;
         [JsonIgnore] internal bool Relay => Behavior == "RelayToggle" || Behavior == "RelayPulse";
         [JsonIgnore] internal bool Timed => Behavior == "ServoBidirectional" || Behavior == "RelayPulse";
+        // How long the output of a timed payload is active.
+        [JsonIgnore] internal int TimedMs => !Timed ? 0 : Relay ? PulseMs : HoldMs;
+        [JsonIgnore] internal string SafeEffect => (Relay ? "Safe turns relay " + Channel + " OFF" :
+            "Safe moves servo output " + Channel + " to " + Safe + " µs") + ", also if the payload is active now.";
         [JsonIgnore] internal bool Continuous => Behavior == "ServoPosition" && !Hazardous && Confirmations == 0;
         internal string[] Operations => Behavior == "ServoBidirectional" ? new[] { "negative", "positive" } :
             Behavior == "ServoPosition" ? new[] { "position" } : new[] { "activate" };

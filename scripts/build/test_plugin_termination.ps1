@@ -23,7 +23,7 @@ $exe = Join-Path $output 'NativeTerminationTests.exe'
 $references += Get-WpfTestReferences
 & $compiler /nologo /target:exe /langversion:latest "/out:$exe" `
     ("/win32manifest:" + (Join-Path $root 'mission_planner/tests/ui/host.manifest')) @references `
-    (Join-Path $root 'mission_planner/tests/termination/NativeTerminationTests.cs')
+    (Join-Path $root 'mission_planner/tests/termination/*.cs')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item -LiteralPath $plugin -Destination $output -Force
 if ($CompileOnly) { exit 0 }

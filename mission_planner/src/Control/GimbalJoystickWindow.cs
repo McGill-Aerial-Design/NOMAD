@@ -67,13 +67,13 @@ namespace NOMAD.MissionPlanner
         // Local mirror of GimbalController target so display label code can read
         // without crossing threads. Authoritative state lives in GimbalController.
         private float _targetPitch, _targetRoll, _targetYaw;
-        // Mount mode currently selected — mirrors GimbalController.
+        // The mode that NOMAD sent last, or the profile preset — mirrors GimbalController.
         private MountMode _mountMode = MountMode.MavlinkTargeting;
         private string _modeLabel = "MAVLINK";
 
         // UI
         private JoystickPad _pad;
-        private System.Windows.Controls.TextBlock _lblPitch, _lblRoll, _lblYaw, _lblMode, _lblWait, _lblRate;
+        private System.Windows.Controls.TextBlock _lblPitch, _lblRoll, _lblYaw, _lblMode, _lblRate, _lblStatus, _lblTarget;
         private System.Windows.Controls.Slider _trkRate;
         private System.Windows.Controls.Button _btnRetract, _btnNeutral, _btnRcTgt, _btnMavTgt, _btnCenter, _btnLevel;
         private System.Windows.Controls.CheckBox _chkTopMost, _chkArrowKeys;
@@ -126,6 +126,7 @@ namespace NOMAD.MissionPlanner
                 _streamTimer?.Stop();
                 _streamTimer?.Dispose();
                 _streamTimer = null;
+                _gimbalInput.Reset();
                 GimbalController.TargetChanged -= OnExternalTargetChanged;
                 GimbalController.MaxRateChanged -= OnExternalMaxRateChanged;
                 GimbalController.ModeChanged -= OnExternalModeChanged;
@@ -149,9 +150,9 @@ namespace NOMAD.MissionPlanner
                 _targetPitch = pitch;
                 _targetRoll = roll;
                 _targetYaw = GimbalController.TargetYawDeg;
-                if (_lblPitch != null) _lblPitch.Text = $"Pitch: {_targetPitch,+6:0.0}°";
-                if (_lblRoll != null) _lblRoll.Text = $"Roll: {_targetRoll,+6:0.0}°";
-                if (_lblYaw != null) _lblYaw.Text = $"Yaw: {_targetYaw,+6:0.0}°";
+                if (_lblPitch != null) _lblPitch.Text = Readout("Pitch", _targetPitch);
+                if (_lblRoll != null) _lblRoll.Text = Readout("Roll", _targetRoll);
+                if (_lblYaw != null) _lblYaw.Text = Readout("Yaw", _targetYaw);
             }, "Gimbal angle display");
         }
 
@@ -172,13 +173,16 @@ namespace NOMAD.MissionPlanner
         private void OnExternalModeChanged(MountMode mode)
         {
             if (IsDisposed) return;
-            UiAsync.RunSync(this, () =>
-            {
-                _mountMode = mode;
-                _modeLabel = ModeLabel(mode);
-                UpdateModeLabel();
-                HighlightModeButtons();
-            }, "Gimbal mode display");
+            UiAsync.RunSync(this, ShowMode, "Gimbal mode display");
+        }
+
+        // Reads the mode here, because two events from different threads can come in the wrong order.
+        private void ShowMode()
+        {
+            _mountMode = GimbalController.SelectedMode;
+            _modeLabel = ModeLabel(_mountMode);
+            UpdateModeLabel();
+            HighlightModeButtons();
         }
 
         private void OnArrowKeysEnabledChanged(bool enabled)
@@ -199,14 +203,16 @@ namespace NOMAD.MissionPlanner
             root.Children.Add(title);
             var bottom = new System.Windows.Controls.StackPanel();
             System.Windows.Controls.DockPanel.SetDock(bottom, System.Windows.Controls.Dock.Bottom);
+            _lblTarget = WpfUi.Text(TargetCaption());
+            bottom.Children.Add(_lblTarget);
             var readouts = new System.Windows.Controls.WrapPanel();
             _lblPitch = MakeReadout("Pitch: +0.0°"); _lblRoll = MakeReadout("Roll: +0.0°");
             _lblYaw = MakeReadout("Yaw: +0.0°"); _lblMode = MakeReadout("Selected mode: MAVLINK");
             readouts.Children.Add(_lblPitch); readouts.Children.Add(_lblRoll);
             readouts.Children.Add(_lblYaw); readouts.Children.Add(_lblMode);
-            _lblWait = MakeReadout("Waits for a payload command"); _lblWait.Foreground = WpfTheme.Warning;
-            _lblWait.Visibility = System.Windows.Visibility.Hidden; readouts.Children.Add(_lblWait);
             bottom.Children.Add(readouts);
+            _lblStatus = WpfUi.Text(GimbalController.LastInputStatus);
+            bottom.Children.Add(_lblStatus);
             var rate = new System.Windows.Controls.DockPanel();
             var rateTitle = WpfUi.Text("Max Rate (deg/s):");
             System.Windows.Controls.DockPanel.SetDock(rateTitle, System.Windows.Controls.Dock.Left);
@@ -223,13 +229,12 @@ namespace NOMAD.MissionPlanner
             { GimbalController.MaxRateDegSec = (float)_trkRate.Value; _lblRate.Text = $"{_trkRate.Value}"; };
             rate.Children.Add(_trkRate); bottom.Children.Add(rate);
             var buttons = new System.Windows.Controls.WrapPanel();
-            _btnMavTgt = WpfUi.Action("MAVLink Tgt", () => SetModePreset("MAVLINK", MountMode.MavlinkTargeting));
-            _btnRcTgt = WpfUi.Action("RC Tgt", () => SetModePreset("RC", MountMode.RcTargeting));
-            _btnNeutral = WpfUi.Action("Neutral", () => SetModePreset("NEUTRAL", MountMode.Neutral));
-            _btnRetract = WpfUi.Action("Retract", () => SetModePreset("RETRACT", MountMode.Retract));
+            _btnMavTgt = WpfUi.Action("MAVLink Tgt", () => GimbalController.SetMode(MountMode.MavlinkTargeting));
+            _btnRcTgt = WpfUi.Action("RC Tgt", () => GimbalController.SetMode(MountMode.RcTargeting));
+            _btnNeutral = WpfUi.Action("Neutral", () => GimbalController.SetMode(MountMode.Neutral));
+            _btnRetract = WpfUi.Action("Retract", () => GimbalController.SetMode(MountMode.Retract));
             _btnCenter = WpfUi.Action("Center", () => SnapAngles(0, 0, 0));
-            _btnLevel = WpfUi.Action("Look Down −90°", () => SnapAngles(-90,
-                GimbalController.TargetRollDeg, GimbalController.TargetYawDeg));
+            _btnLevel = WpfUi.Action("Look Down −90°", () => { _ = GimbalController.LookDownAsync(); });
             buttons.Children.Add(_btnMavTgt); buttons.Children.Add(_btnRcTgt); buttons.Children.Add(_btnNeutral);
             buttons.Children.Add(_btnRetract); buttons.Children.Add(_btnCenter); buttons.Children.Add(_btnLevel);
             _chkTopMost = new System.Windows.Controls.CheckBox { Content = "Always on top" };
@@ -289,22 +294,19 @@ namespace NOMAD.MissionPlanner
         // ============================================================
         // Stream loop — integrate stick → target angles, send MAVLink
         // ============================================================
-        private readonly GimbalInputState _gimbalInput = new GimbalInputState();
+        private readonly GimbalInputState _gimbalInput = new GimbalInputState(GimbalController.EndStick);
         private void OnStreamTick(object sender, EventArgs e)
         {
             float dt = 1f / STREAM_HZ;
             float sx = GimbalCommand.ApplyDeadzone(_stickX, STICK_DEADZONE);
             float sy = GimbalCommand.ApplyDeadzone(_stickY, STICK_DEADZONE);
 
-            bool active = _gimbalInput.CanMove(true, sx, sy, OutputController.Generation, GimbalController.StickRevision);
+            bool active = _gimbalInput.CanMove(true, sx, sy, OutputController.Generation, GimbalController.TakenRevision);
 
             if (active)
             {
-                GimbalController.ApplyScreenStick(sx, sy, dt,
-                    send: _mountMode == MountMode.MavlinkTargeting);
+                GimbalController.ApplyScreenStick(sx, sy, dt, send: true);
             }
-
-            _lblWait.Visibility = OutputController.ServoGimbalWaits ? System.Windows.Visibility.Visible : System.Windows.Visibility.Hidden;
 
             // Mirror controller state into our display fields (TargetChanged
             // also pushes this, but mirroring each tick keeps things visible
@@ -312,24 +314,19 @@ namespace NOMAD.MissionPlanner
             _targetPitch = GimbalController.TargetPitchDeg;
             _targetRoll = GimbalController.TargetRollDeg;
             _targetYaw = GimbalController.TargetYawDeg;
-            if (_lblPitch != null) _lblPitch.Text = $"Pitch: {_targetPitch,+6:0.0}°";
-            if (_lblRoll != null) _lblRoll.Text = $"Roll: {_targetRoll,+6:0.0}°";
-            if (_lblYaw != null) _lblYaw.Text = $"Yaw: {_targetYaw,+6:0.0}°";
+            if (_lblPitch != null) _lblPitch.Text = Readout("Pitch", _targetPitch);
+            if (_lblRoll != null) _lblRoll.Text = Readout("Roll", _targetRoll);
+            if (_lblYaw != null) _lblYaw.Text = Readout("Yaw", _targetYaw);
+            // The result of the last click or movement, or why it was not sent.
+            if (_lblStatus != null) _lblStatus.Text = GimbalController.LastInputStatus;
+            if (_lblTarget != null) _lblTarget.Text = TargetCaption();
+            if (_mountMode != GimbalController.SelectedMode) ShowMode();
         }
 
-        // ============================================================
-        // Mode preset — apply the selected mode immediately. Target requests wait
-        // for native dispatch; vehicle acceptance remains unverified.
-        // ============================================================
-        private void SetModePreset(string label, MountMode mode)
-        {
-            _mountMode = mode;
-            _modeLabel = label;
-            UpdateModeLabel();
-            HighlightModeButtons();
-
-            GimbalController.SetMode(mode);
-        }
+        private static string Readout(string axis, float angle) =>
+            float.IsNaN(angle) ? axis + ": —" : $"{axis}: {angle,+6:0.0}°";
+        private string TargetCaption() =>
+            float.IsNaN(_targetPitch + _targetRoll + _targetYaw) ? GimbalController.UnknownAngle : "Gimbal target, not measured:";
 
         private static string ModeLabel(MountMode mode)
         {

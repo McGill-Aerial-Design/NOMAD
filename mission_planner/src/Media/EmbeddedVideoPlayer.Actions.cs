@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Linq;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -23,8 +22,8 @@ namespace NOMAD.MissionPlanner
             }
             switch (action)
             {
-                case "nomad:center": _ = ReportGimbalAsync(action, () => GimbalController.RequestScreenTargetAsync(0, 0, 0)); break;
-                case "nomad:down": _ = ReportGimbalAsync(action, GimbalController.LookDownAsync); break;
+                case "nomad:center": _ = GimbalController.RequestScreenTargetAsync(0, 0, 0); break;
+                case "nomad:down": _ = GimbalController.LookDownAsync(); break;
                 default: Report(action, () => GoToHost == null ? OpenPage : GoToHost.RunVideoAction(action, on)); break;
             }
         }
@@ -36,17 +35,6 @@ namespace NOMAD.MissionPlanner
             try { refusal = run(); }
             catch (Exception error) { refusal = "Failed: " + error.Message; }
             if (refusal != null) { Refuse(action, refusal); }
-        }
-
-        // The answer comes from the aircraft and can be late, so this does not wait for the UI thread.
-        private static async Task ReportGimbalAsync(string action, Func<Task<GimbalRequestResult>> request)
-        {
-            try
-            {
-                var result = await request().ConfigureAwait(false);
-                if (!result.Submitted) { Refuse(action, result.Message); }
-            }
-            catch (Exception error) { Refuse(action, "Failed: " + error.Message); }
         }
 
         // The reason is the title, because the service hides a repeated title for 30 s.
@@ -83,7 +71,10 @@ namespace NOMAD.MissionPlanner
                         Press(VideoControls.DepthMapButton, _showDepthMap, on);
                 case "nomad:geo": return FreezeGeo();
                 case "nomad:snapshot":
-                    return TakeSnapshot(Environment.GetFolderPath(Environment.SpecialFolder.Desktop)) == null ? _lblStatus.Text : null;
+                    // A failed snapshot gives its own notification.
+                    bool picture = _displayFrame != null;
+                    TakeSnapshot();
+                    return picture ? null : _lblStatus.Text;
                 case "nomad:play": return Press(VideoControls.PlayButton, _playbackRequested, on);
                 default: return Press(VideoControls.FullscreenButton);
             }
