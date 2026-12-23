@@ -97,7 +97,7 @@ internal static partial class VideoLifetimeTests
         Refused("the steps do not agree", ProbeCheck(out var jumping, jitter: step => step % 4 < 2 ? 0 : .3), jumping);
         // The picture changes only at one end of the movement: early on the way up and late on the way down.
         Refused("not show clearly", ProbeCheck(out var end, speed: 10, scene: (angle, area) =>
-            area % 2 * (angle < 1 ? 0 : 60)), end);
+            (float)(area % 2 * (angle < 1 ? 0 : 60))), end);
         Refused("the delay is", ProbeCheck(out var early, .05, .45), early);
     }
 
