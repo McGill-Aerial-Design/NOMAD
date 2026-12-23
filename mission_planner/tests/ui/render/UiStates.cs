@@ -175,7 +175,7 @@ internal static class UiStates
         {
             var (age, loss, rate) = links[index];
             var stats = physical[index] is object link ? (LinkSourceStats)Get(link, "Stats") : null;
-            stats.IsOpen = stats.IsConnected = age < 10;
+            stats.IsOpen = stats.IsConnected = stats.IsHeard = age < 10;
             stats.LatencyMs = 20 + loss * 9; stats.PacketLossPercent = loss; stats.DataRateBps = rate;
             stats.FramesReceived = 48210; stats.FramesForwarded = 47980; stats.FramesDuplicate = 230;
             stats.HeartbeatCount = 912;
