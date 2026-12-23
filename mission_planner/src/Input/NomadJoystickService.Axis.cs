@@ -49,7 +49,8 @@ namespace NOMAD.MissionPlanner
             }
             else if (AxisProps.TryGetValue(name, out var property))
             {
-                raw = (int)property.GetValue(state, null);
+                // Not GetValue, which hides the error of a device in a TargetInvocationException.
+                raw = ((Func<int>)property.GetMethod.CreateDelegate(typeof(Func<int>), state))();
             }
             else
             {

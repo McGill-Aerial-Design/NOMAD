@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 using MissionPlanner;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using JoystickBase = MissionPlanner.Joystick.JoystickBase;
 using Wpf = System.Windows.Controls;
@@ -87,8 +88,10 @@ namespace NOMAD.MissionPlanner
             var use = WpfUi.Action("Use control", () =>
             {
                 StopListen("");
-                Guard.Try("Control editor", () => { Inputs = BuildCandidate(); DialogResult = DialogResult.OK; },
-                    (name, cause) => error.Text = cause.Message);
+                try { Inputs = BuildCandidate(); DialogResult = DialogResult.OK; }
+                // An input that is not valid. The button reports each other error.
+                catch (Exception exception) when (exception is ArgumentException || exception is JsonException)
+                { error.Text = exception.Message; }
             });
             var cancel = WpfUi.Action("Cancel", () => { DialogResult = DialogResult.Cancel; Close(); });
             use.IsDefault = true; cancel.IsCancel = true;

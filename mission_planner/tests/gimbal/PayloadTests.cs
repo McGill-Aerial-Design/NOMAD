@@ -266,9 +266,9 @@ internal static class PayloadTests
         internal bool[] Buttons = new bool[6];
         internal int Raw = 32768;
         internal bool Broken;
-        public int X => Raw;
+        public int X => Broken ? throw new InvalidOperationException("Broken input") : Raw;
         public int Y => 32768; public int Z => 32768; public int Rx => 32768; public int Ry => 32768; public int Rz => 32768;
-        public int[] GetSlider() => Broken ? throw new InvalidOperationException("Broken input") : new[] { 32768, 32768 };
+        public int[] GetSlider() => new[] { 32768, 32768 };
         public bool[] GetButtons() => Buttons;
     }
     private static void Map(NOMADConfig config, string action, string other = "")
@@ -632,8 +632,18 @@ internal static class PayloadTests
         try { new InputListenState(now).Sample(new Sample { Broken = true }, false, now); }
         catch (InvalidOperationException error) { broken = error.Message; }
         Check(broken == "Broken input", "Listen hid an unexpected error: " + broken);
-        binding.Source = "AxisSwitch2"; binding.Axis = "Slider1"; state.Reset();
-        Check(!state.Sample(binding, new Sample { Broken = true }) && !state.Ready, "A broken axis kept its control");
+        // An axis that fails during its hold must put its payload in Safe.
+        fixture = Reset(Definition("first", "ServoToggle", 8));
+        fixture.Config.Inputs = new JArray(JObject.FromObject(new InputBinding { Id = "switch", Name = "Switch", Device = "test",
+            Enabled = true, Source = "AxisSwitch2", Axis = "X", Action = "first:activate" }));
+        service = new NomadJoystickService(fixture.Config);
+        void Switch(Sample sample) => Poll(service,
+            new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = sample });
+        Switch(new Sample { Raw = 0 }); Switch(new Sample { Raw = 65535 });
+        Check(fixture.Connection.Commands.Count == 1 && fixture.Connection.Commands[0].Second == 2000, "The switch did not activate");
+        Switch(new Sample { Broken = true });
+        Check(fixture.Connection.Commands.Count == 2 && fixture.Connection.Commands[1].Second == 1000,
+            "A broken axis did not put its payload in Safe: " + fixture.Connection.Commands.Count + " commands");
         fixture = Reset(Definition("gimbal", "ServoToggle", 8)); Map(fixture.Config, "gimbal:activate");
         service = new NomadJoystickService(fixture.Config); Buttons(service, new bool[6]); Buttons(service, new[] { true, false, false, false, false, false });
         Check(fixture.Connection.Commands.Count == 1, "Payload named gimbal could not be bound");
