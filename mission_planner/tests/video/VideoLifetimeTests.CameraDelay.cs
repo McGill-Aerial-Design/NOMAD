@@ -142,6 +142,8 @@ internal static partial class VideoLifetimeTests
 
         internal (int System, double? Pitch, long Ticks)[] Commands
         { get { lock (_commands) { return _commands.ToArray(); } } }
+        // Null before the first command, and after one that has only a mode.
+        internal double? LastPitch => Commands.LastOrDefault().Pitch;
 
         internal string Seen => string.Join("; ", Commands.Select(item => item.System + ": " +
             (item.Pitch?.ToString("0.0") ?? "mode"))) + ". Status: " + Player.TrackingStatus + ". Notifications: " +
@@ -246,7 +248,7 @@ internal static partial class VideoLifetimeTests
         {
             var check = scene.Player.MeasureCameraDelayAsync();
             scene.Run(() => scene.Player.TrackingStatus.Contains("2/4"), "the second trial");
-            Check(scene.Commands.Last().Pitch == 10, "The first trial did not move the gimbal. " + scene.Seen);
+            Check(scene.LastPitch == 10, "The first trial did not move the gimbal. " + scene.Seen);
             int before = scene.Commands.Length;
             switch (change)
             {
@@ -279,7 +281,7 @@ internal static partial class VideoLifetimeTests
                 "One notification must say why the check stopped and that the gimbal did not go back: " + scene.Seen);
             if (mode)
             {
-                Check(scene.Commands.Length == before + 1 && !scene.Commands.Last().Pitch.HasValue,
+                Check(scene.Commands.Length == before + 1 && !scene.LastPitch.HasValue,
                     "Only the " + change + " click may go out: " + scene.Seen);
                 var again = scene.Player.MeasureCameraDelayAsync(); scene.RunFor(1500);
                 Check(again.IsCompleted && again.Result == null && scene.Commands.Length == before + 1 &&
@@ -349,7 +351,7 @@ internal static partial class VideoLifetimeTests
             Check(!check.IsCompleted && !scene.Player.IsTracking, "The check did not take the gimbal: " + scene.Seen);
             scene.Run(() => check.IsCompleted, "the check after tracking");
             Check(check.Result.HasValue && !scene.Player.IsTracking && scene.Notes.Length == 0 &&
-                Math.Abs(scene.Commands.Last().Pitch.Value - start) < .1, "The check stopped itself: " + scene.Seen);
+                Math.Abs((scene.LastPitch ?? double.NaN) - start) < .1, "The check stopped itself: " + scene.Seen);
         }
     }
 
@@ -363,14 +365,14 @@ internal static partial class VideoLifetimeTests
             {
                 double start = GimbalController.TargetPitchDeg;
                 var check = scene.Player.MeasureCameraDelayAsync();
-                scene.Run(() => scene.Commands.LastOrDefault().Pitch == start + 10, "the first movement of check " + round);
+                scene.Run(() => scene.LastPitch == start + 10, "the first movement of check " + round);
                 scene.RunFor(100);
                 Check(scene.Player.TrackingStatus.Contains("1/4"), "The check does not wait for the picture. " + scene.Seen);
                 int before = scene.Commands.Length;
                 GimbalController.NudgeScreenTarget(0, 1, 6);
                 scene.Run(() => check.IsCompleted, "the stop of check " + round); scene.RunFor(300);
                 Check(check.Result == null && scene.Commands.Skip(before).Count(item => item.Pitch.HasValue) == 1 &&
-                    scene.Commands.Last().Pitch == start + 16, "Only the movement of the operator may go out: " + scene.Seen);
+                    scene.LastPitch == start + 16, "Only the movement of the operator may go out: " + scene.Seen);
                 Check(scene.Notes.Length == round && scene.Notes.Last().Message.EndsWith("so the gimbal did not go back.",
                     StringComparison.Ordinal), "Stop " + round + " left the gimbal off its angle without a notice: " +
                     scene.Seen);
@@ -385,7 +387,7 @@ internal static partial class VideoLifetimeTests
         {
             SetField(scene.Player, "_returnSeconds", 60.0);
             var check = scene.Player.MeasureCameraDelayAsync();
-            scene.Run(() => scene.Commands.LastOrDefault().Pitch == 10, "the first movement");
+            scene.Run(() => scene.LastPitch == 10, "the first movement");
             scene.RunFor(200);
             scene.Peer.Connection.giveComport = true;
             try
@@ -395,7 +397,7 @@ internal static partial class VideoLifetimeTests
             }
             finally { scene.Peer.Connection.giveComport = false; }
             scene.Run(() => check.IsCompleted, "the end of the return");
-            scene.Run(() => scene.Commands.Last().Pitch == 0, "the return after a short busy time");
+            scene.Run(() => scene.LastPitch == 0, "the return after a short busy time");
             Check(scene.Notes.Length == 0, "A return that was sent gave a warning: " + scene.Seen);
         }
     }
@@ -490,12 +492,12 @@ internal static partial class VideoLifetimeTests
         using (var scene = new DelayScene(60000))
         {
             var check = scene.Player.MeasureCameraDelayAsync();
-            scene.Run(() => scene.Commands.LastOrDefault().Pitch == 10, "the first movement");
+            scene.Run(() => scene.LastPitch == 10, "the first movement");
             scene.RunFor(200);
             scene.Peer.Connection.giveComport = true;
             try { scene.Run(() => check.IsCompleted, "the check without a change of the picture"); scene.RunFor(300); }
             finally { scene.Peer.Connection.giveComport = false; }
-            Check(scene.Commands.Last().Pitch == 10, "The return went out on a busy link. " + scene.Seen);
+            Check(scene.LastPitch == 10, "The return went out on a busy link. " + scene.Seen);
             Check(check.Result == null && scene.Player.TrackingStatus.Contains("no scene change within 3 s"),
                 "The status is wrong: " + scene.Player.TrackingStatus);
             Check(scene.Notes.Length == 1 && scene.Notes[0].Title == "Camera delay check: the gimbal did not go back",
@@ -536,7 +538,7 @@ internal static partial class VideoLifetimeTests
             scene.Run(() => check.IsCompleted, "the end of the check after a fault");
             Check(check.Exception?.GetBaseException() is ArgumentException, "The fault was hidden: " + check.Exception + ". " +
                 scene.Seen);
-            scene.Run(() => scene.Commands.Last().Pitch == 0, "the return of the gimbal after a fault");
+            scene.Run(() => scene.LastPitch == 0, "the return of the gimbal after a fault");
             Check(!scene.Player.MeasuringDelay && scene.Notes.Length == 0, "After a fault, the check never starts again, or " +
                 "it gave a warning: " + scene.Seen);
         }
@@ -566,7 +568,7 @@ internal static partial class VideoLifetimeTests
         {
             SetField(scene.Player, "_returnSeconds", 60.0);
             var check = scene.Player.MeasureCameraDelayAsync();
-            scene.Run(() => scene.Commands.LastOrDefault().Pitch == 10, "the first movement");
+            scene.Run(() => scene.LastPitch == 10, "the first movement");
             int before = scene.Commands.Length;
             scene.RunFor(200);
             scene.Peer.Connection.giveComport = true;
@@ -600,7 +602,7 @@ internal static partial class VideoLifetimeTests
             scene.Filming = false; scene.Peer.HeldServoAck = ack;
             try
             {
-                scene.Run(() => scene.Commands.Last().Pitch == 0, "the return without its acknowledgement");
+                scene.Run(() => scene.LastPitch == 0, "the return without its acknowledgement");
                 Check(!check.IsCompleted, "The check did not wait for the return. " + scene.Seen);
                 scene.Player.Dispose();
             }
@@ -622,7 +624,7 @@ internal static partial class VideoLifetimeTests
             scene.Run(() => check.IsCompleted, "the check without video");
             Check(check.Result == null && scene.Player.TrackingStatus == "Camera delay check stopped: no live video",
                 "The status does not name the lost video: " + scene.Player.TrackingStatus);
-            scene.Run(() => scene.Commands.Last().Pitch == 0, "the return of the gimbal");
+            scene.Run(() => scene.LastPitch == 0, "the return of the gimbal");
             Check(scene.Notes.Length == 0, "A return that was sent gave a warning: " + scene.Seen);
         }
     }
@@ -669,11 +671,11 @@ internal static partial class VideoLifetimeTests
                 new object[] { "Learning the airframe mask", false });
             scene.Filming = false; scene.RunFor(200);
             var sweep = RunSweep(scene, check, -3);
-            scene.Run(() => scene.Commands.Last().Pitch == -3 || sweep.IsCompleted, "the sweep target");
+            scene.Run(() => scene.LastPitch == -3 || sweep.IsCompleted, "the sweep target");
             Check(!sweep.IsCompleted && check.Stopped == null, "The sweep stopped itself: " + check.Stopped + ". " + scene.Seen);
             SetField(scene.Player, "_learner", null);
             scene.Run(() => sweep.IsCompleted, "the end of the sweep");
-            scene.Run(() => Math.Abs(scene.Commands.Last().Pitch.Value - check.Pitch) < .1, "the return of the sweep");
+            scene.Run(() => Math.Abs((scene.LastPitch ?? double.NaN) - check.Pitch) < .1, "the return of the sweep");
             Check(scene.Notes.Length == 0, "A return that was sent gave a warning: " + scene.Seen);
         }
     }
@@ -714,13 +716,13 @@ internal static partial class VideoLifetimeTests
                 scene.Run(() => scene.Player.DisplayedVideoFrame?.Fresh == true, "a new picture");
                 var check = scene.Player.MeasureCameraDelayAsync();
                 scene.Run(() => check.IsCompleted, "camera delay check " + round);
-                Check(check.Result.HasValue && scene.Commands.Last().Pitch == 0, "Check " + round + " failed: " + scene.Seen);
+                Check(check.Result.HasValue && scene.LastPitch == 0, "Check " + round + " failed: " + scene.Seen);
                 if (round == 2) { break; }
                 int before = scene.Commands.Length;
                 var sweep = StartSweep(scene, -3);
-                scene.Run(() => scene.Commands.Last().Pitch == -3, "the sweep target");
+                scene.Run(() => scene.LastPitch == -3, "the sweep target");
                 SetField(scene.Player, "_learner", null);
-                scene.Run(() => sweep.IsCompleted && scene.Commands.Last().Pitch == 0, "the return of the sweep");
+                scene.Run(() => sweep.IsCompleted && scene.LastPitch == 0, "the return of the sweep");
                 Check(scene.Commands.Skip(before).Count(item => item.Pitch.HasValue) == 4,
                     "The sweep sent other commands than three steps and a return: " + scene.Seen);
                 SetField(GetField<VideoSession>(scene.Player, "_session"), "_depthEnabled", false);
@@ -740,7 +742,7 @@ internal static partial class VideoLifetimeTests
             scene.Run(() => sweep.IsCompleted, "the end of the sweep after a fault");
             Check(sweep.Exception?.GetBaseException().Message == "injected sweep fault",
                 "The fault of the sweep was hidden: " + sweep.Exception);
-            scene.Run(() => scene.Commands.Last().Pitch == 0, "the return of the gimbal after a fault");
+            scene.Run(() => scene.LastPitch == 0, "the return of the gimbal after a fault");
             Check(GetField<AirframeLearner>(scene.Player, "_learner") == null,
                 "After a fault, learning goes on, so the obstacle memory takes no scans");
         }
@@ -773,12 +775,12 @@ internal static partial class VideoLifetimeTests
                 "The sweep did not end well: " + sweep.Exception + ". " + scene.Seen);
             if (!close)
             {
-                scene.Peer.Until(() => scene.Commands.Last().Pitch == 0, "the return of the sweep");
+                scene.Peer.Until(() => scene.LastPitch == 0, "the return of the sweep");
                 Check(scene.Notes.Length == 0, "A return that was sent gave a warning: " + scene.Seen);
                 return;
             }
             scene.Peer.Pump(500);
-            Check(scene.Commands.Last().Pitch < 0 && scene.Commands.Count(item => item.Pitch.HasValue) == 2 &&
+            Check(scene.LastPitch < 0 && scene.Commands.Count(item => item.Pitch.HasValue) == 2 &&
                 scene.Notes.Length == 1 && scene.Notes[0].Title == "Airframe sweep: the gimbal did not go back" &&
                 scene.Notes[0].Message == "the Video page is hidden",
                 "A closed page must not move the gimbal, and one notification must say so: " + scene.Seen);
