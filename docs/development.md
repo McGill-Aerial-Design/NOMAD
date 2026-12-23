@@ -216,8 +216,9 @@ deadlines do not require an available parent thread-pool worker. The video gate
 exhausts a two-thread pool during startup and a stalled resource handshake,
 then checks the existing one-recovery path and final handle retirement.
 A new worker has 10 s to answer for the first time. After that, it has 2 s for each control request.
-The worker starts with normal priority. With a lower priority it cannot start when other programs fill the CPU.
-After its first answer it has a lower priority than Mission Planner, because the aircraft link goes before the video.
+The worker starts with the priority of Mission Planner. With a lower one it cannot start when other programs fill the CPU.
+After its first answer it has a lower priority, because the aircraft link goes before the video.
+A stop during the start ends the start at once.
 The load of a tracker also runs both trackers on a drawing, so that the first tracking call reads no code from the disk.
 When a worker stops, `nomad.log` names the limit or the exit code, and the last operation of each resource.
 The worker exits when the Mission Planner process ends, not when Mission Planner stops answering.

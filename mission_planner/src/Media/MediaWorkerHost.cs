@@ -149,7 +149,7 @@ namespace NOMAD.MissionPlanner
                 // Fixture: a closed job makes the real attach fail after the child has started.
                 if (FixtureMode && FixtureFailAttach) { job.Dispose(); }
                 job.Attach(process);
-                // The start has the normal priority. Below it, other programs that fill the CPU leave the worker no time:
+                // The start has the priority of Mission Planner. Below it, other programs that fill the CPU leave the worker no time:
                 // it did not open its pipe in 20 s.
                 worker = new Worker(process, job, pipe, secret, epoch);
                 worker.Control = new MediaChannel(worker, true, token);
@@ -304,7 +304,9 @@ namespace NOMAD.MissionPlanner
                     long now = Stopwatch.GetTimestamp();
                     if (Control == null)
                     {
-                        if ((now - _created) / (double)Stopwatch.Frequency > StartSeconds)
+                        // Shutdown waits for the end of this start, so the start must end at once.
+                        if (Volatile.Read(ref _shutdown) != 0) { Stop(); }
+                        else if ((now - _created) / (double)Stopwatch.Frequency > StartSeconds)
                         { Fail("it did not start within " + StartSeconds + " s"); }
                         continue;
                     }
