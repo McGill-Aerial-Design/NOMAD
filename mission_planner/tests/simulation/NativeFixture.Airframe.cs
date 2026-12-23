@@ -210,6 +210,8 @@ namespace NOMAD.Simulation
                         if (stage == "start")
                         {
                             if (frame?.Fresh != true || frame.Motion?.Orientation == null || inStage < 3) { return; }
+                            // As the operator: learning and the poses start from an angle that NOMAD sent.
+                            Require(Complete(GimbalController.RequestScreenTargetAsync(0, 0, 0)).Submitted, "center_not_submitted");
                             // Video stays in-process (PipelineProbe reads and erases the capture stamp); Depth runs in
                             // the real media worker, which the session allows only when it owns an isolated pipeline.
                             session.GetType().GetField("_isolated", BindingFlags.Instance | BindingFlags.NonPublic)
