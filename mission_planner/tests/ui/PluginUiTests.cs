@@ -104,6 +104,7 @@ internal static partial class PluginUiTests
         GimbalSelectedModeAtOpen();
         TerminationInstructionFits();
         InputEditorInterpretation(directory);
+        InputEditorFault();
         using (var form = new InactiveRenderForm { ClientSize = new Size(300, 120), StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), ShowInTaskbar = false })
         using (var controller = new TerminationController(new NOMADConfig()))
@@ -397,6 +398,25 @@ internal static partial class PluginUiTests
             disposed == 2 && !hostItem.IsDisposed,
             $"Plugin cleanup retained menus or removed a host item: count={menu.Items.Count}, " +
             $"owned disposed={disposed}, host disposed={hostItem.IsDisposed}.");
+    }
+
+    // The timer of the editor runs 20 times in a second, so an error must end Listen and give its cause one time.
+    private static void InputEditorFault()
+    {
+        using var editor = new InputBindingEditorForm(new NOMADConfig(), -1);
+        FieldInfo Field(string name) => typeof(InputBindingEditorForm).GetField(name, Hidden);
+        var pending = new InputListenState(System.Diagnostics.Stopwatch.GetTimestamp());
+        Field("_listen").SetValue(editor, pending);
+        object button = Field("_listenButton").GetValue(editor);
+        Field("_listenButton").SetValue(editor, null);
+        string cause = null;
+        try { typeof(InputBindingEditorForm).GetMethod("PollListen", Hidden).Invoke(editor, new object[] { editor, EventArgs.Empty }); }
+        catch (TargetInvocationException error) { cause = error.InnerException.Message; }
+        finally { Field("_listenButton").SetValue(editor, button); }
+        string status = ((System.Windows.Controls.TextBlock)Field("_status").GetValue(editor)).Text;
+        Check(cause == null && !pending.Active && Field("_listen").GetValue(editor) == null &&
+            status.StartsWith("Listening failed: ", StringComparison.Ordinal),
+            "An error of Listen left the editor: " + cause + " / " + status);
     }
 
     private static void InputEditorInterpretation(string directory)

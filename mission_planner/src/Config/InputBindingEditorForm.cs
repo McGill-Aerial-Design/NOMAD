@@ -87,8 +87,8 @@ namespace NOMAD.MissionPlanner
             var use = WpfUi.Action("Use control", () =>
             {
                 StopListen("");
-                try { Inputs = BuildCandidate(); DialogResult = DialogResult.OK; }
-                catch (Exception exception) { error.Text = exception.Message; }
+                Guard.Try("Control editor", () => { Inputs = BuildCandidate(); DialogResult = DialogResult.OK; },
+                    (name, cause) => error.Text = cause.Message);
             });
             var cancel = WpfUi.Action("Cancel", () => { DialogResult = DialogResult.Cancel; Close(); });
             use.IsDefault = true; cancel.IsCancel = true;
@@ -201,7 +201,9 @@ namespace NOMAD.MissionPlanner
             if (_listen == null && (Connected || _status.Text == "Disconnect the aircraft before listening."))
             { _status.Text = ReadyStatus(); }
         }
-        private void PollListen(object sender, EventArgs args)
+        private void PollListen(object sender, EventArgs args) =>
+            Guard.Try("Listen for input", SampleListen, (name, error) => StopListen("Listening failed: " + error.Message));
+        private void SampleListen()
         {
             UpdateListenAvailability(); if (_listen == null) { return; }
             _listen.Sample(Connected ? null : NomadJoystickService.SafeGetState(_capture), Connected,
