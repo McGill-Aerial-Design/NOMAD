@@ -21,8 +21,8 @@ namespace NOMAD.MissionPlanner
     {
         private const int TOAST_WIDTH = 340;
         private const int TOAST_HEIGHT = 78; // The smallest height. A toast grows with its text.
-        // A line has 16 pixels: 5 lines for the title and 8 for the message. The Dashboard has the full text of a longer one.
-        private const int MAX_TITLE_HEIGHT = 80, MAX_MESSAGE_HEIGHT = 128;
+        // A line has 16 pixels: 6 lines for the title and 7 for the message. The Dashboard has the full text of a longer one.
+        private const int MAX_TITLE_HEIGHT = 96, MAX_MESSAGE_HEIGHT = 112;
         private const int TOAST_MARGIN = 10;
         private const int MAX_VISIBLE = 4;
 
