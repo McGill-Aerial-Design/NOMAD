@@ -18,7 +18,20 @@ using NOMAD.MissionPlanner;
 // Only the selected-port global and generation are isolated. All native editor methods,
 // row/column types, MAV state/cache and the recording transport are actual MP API types.
 namespace MissionPlanner { public static class MainV2 { public static MAVLinkInterface comPort; } }
-namespace NOMAD.MissionPlanner { internal static class OutputController { internal static long Generation; } }
+namespace NOMAD.MissionPlanner
+{
+    internal static class OutputController { internal static long Generation; }
+    internal static class Log
+    {
+        internal static readonly List<string> Errors = new List<string>();
+        internal static void Error(string message, Exception error) => Errors.Add(message + ": " + error.Message);
+    }
+    internal sealed class NotificationService
+    {
+        internal static NotificationService Shared => null;
+        internal void AddFailure(string name, Exception error, int repeatSeconds) { }
+    }
+}
 
 internal static class NativeFenceDraftTests
 {
@@ -177,15 +190,28 @@ internal static class NativeFenceDraftTests
                 original = Values(planner);
             }
             if (fault == 8) { Set(port, "_giveComport", true); }
-            if (fault != 0) { Check(!draft.TryStage(out _), "stale context or native row failure rejected"); }
+            string refusal = "";
+            if (fault != 0) { Check(!draft.TryStage(out refusal), "stale context or native row failure rejected"); }
             Check(Values(planner) == original && !planner.quickadd, "decline/stale/fault preserves original grid values");
             if (fault == 4)
             {
+                Check(refusal == "Could not stage the fence (injected row fault). The previous Plan rows were restored." &&
+                    Log.Errors.Contains("Fence staging failed: injected row fault"), "cause of a failed stage: " + refusal);
                 Check(ReferenceEquals(planner.Commands.Rows[0].Tag, row.Tag) &&
                     ReferenceEquals(planner.Commands.Rows[0].Cells[8].Tag, row.Cells[8].Tag), "rollback preserves row and cell tags");
             }
             Set(port, "_baseStream", stream);
             Set(port, "_giveComport", false);
+        }
+        using (var planner = Planner())
+        {
+            var draft = new NativeFenceDraft(planner, points);
+            planner.Commands.RowsAdded += (sender, args) => throw new Exception("lasting row fault");
+            Check(!draft.TryStage(out string refusal) && !planner.quickadd &&
+                refusal == "Staging and restoration failed. Review the native Plan draft before any Write." &&
+                Log.Errors.Contains("Fence staging failed: lasting row fault") &&
+                Log.Errors.Contains("Restore of the Plan rows failed: lasting row fault"),
+                "failed restore: " + refusal + " / " + string.Join("; ", Log.Errors));
         }
         using (var planner = Planner())
         {
