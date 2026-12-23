@@ -265,7 +265,8 @@ internal static class PayloadTests
     {
         internal bool[] Buttons = new bool[6];
         internal int Raw = 32768;
-        public int X => Raw;
+        internal bool Broken;
+        public int X => Broken ? throw new InvalidOperationException("Broken input") : Raw;
         public int Y => 32768; public int Z => 32768; public int Rx => 32768; public int Ry => 32768; public int Rz => 32768;
         public int[] GetSlider() => new[] { 32768, 32768 };
         public bool[] GetButtons() => Buttons;
@@ -627,13 +628,29 @@ internal static class PayloadTests
         Check(!listen.Active, "Listen deadline did not retire capture");
         listen = new InputListenState(now); listen.Sample(null, false, now);
         Check(!listen.Active, "Device loss did not retire capture");
+        string broken = null;
+        try { new InputListenState(now).Sample(new Sample { Broken = true }, false, now); }
+        catch (InvalidOperationException error) { broken = error.Message; }
+        Check(broken == "Broken input", "Listen hid an unexpected error: " + broken);
+        // An axis that fails during its hold must put its payload in Safe.
+        fixture = Reset(Definition("first", "ServoToggle", 8));
+        fixture.Config.Inputs = new JArray(JObject.FromObject(new InputBinding { Id = "switch", Name = "Switch", Device = "test",
+            Enabled = true, Source = "AxisSwitch2", Axis = "X", Action = "first:activate" }));
+        service = new NomadJoystickService(fixture.Config);
+        void Switch(Sample sample) => Poll(service,
+            new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = sample });
+        Switch(new Sample { Raw = 0 }); Switch(new Sample { Raw = 65535 });
+        Check(fixture.Connection.Commands.Count == 1 && fixture.Connection.Commands[0].Second == 2000, "The switch did not activate");
+        Switch(new Sample { Broken = true });
+        Check(fixture.Connection.Commands.Count == 2 && fixture.Connection.Commands[1].Second == 1000,
+            "A broken axis did not put its payload in Safe: " + fixture.Connection.Commands.Count + " commands");
         fixture = Reset(Definition("gimbal", "ServoToggle", 8)); Map(fixture.Config, "gimbal:activate");
         service = new NomadJoystickService(fixture.Config); Buttons(service, new bool[6]); Buttons(service, new[] { true, false, false, false, false, false });
         Check(fixture.Connection.Commands.Count == 1, "Payload named gimbal could not be bound");
         fixture = Reset(Definition("first", "ServoToggle", 8));
         fixture.Config.Inputs = new JArray(JObject.FromObject(new InputBinding { Id = "pitch", Name = "Pitch", Device = "test", Enabled = true,
             Source = "Axis", Action = "gimbal:pitch" }));
-        service = new NomadJoystickService(fixture.Config); GimbalController.SetTargetAngles(0, 0);
+        service = new NomadJoystickService(fixture.Config); Known();
         Position(service, true, 1); Check(GimbalController.TargetPitchDeg == 0, "Held gimbal axis moved before center");
         Position(service, true, 0); Position(service, true, 1); Check(GimbalController.TargetPitchDeg > 0, "Centered gimbal axis did not move");
         float target = GimbalController.TargetPitchDeg; fixture.Connection.Select(); Position(service, true, 1);
@@ -670,7 +687,7 @@ internal static class PayloadTests
         service = new NomadJoystickService(fixture.Config); Buttons(service, new bool[6]);
         Buttons(service, new[] { true, false, false, false, false, false }, false);
         var pending = fixture.Owner.WaitForPendingAsync(); Check(!pending.IsCompleted, "Delayed trim fixture was not pending");
-        WaitReads(fixture.Connection, 1, "Mixed gimbal/payload calibration");
+        WaitReads(fixture.Connection, 1, "Mixed gimbal/payload calibration"); Known();
         Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample { Raw = 65535, Buttons = new[] { true, false, false, false, false, false } } }, false);
         trim.SetResult(1500); Wait(pending);
         Check(fixture.Connection.Commands.Any(command => command.Kind == MAVLink.MAV_CMD.DO_REPEAT_SERVO),
@@ -680,7 +697,7 @@ internal static class PayloadTests
         fixture.Config.Inputs = new JArray(JObject.FromObject(new InputBinding { Id = "pitch", Name = "Pitch", Device = "test", Enabled = true,
             Source = "Axis", Action = "gimbal:pitch" }), JObject.FromObject(new InputBinding { Id = "roll", Name = "Roll", Device = "other", Enabled = true,
             Source = "Axis", Action = "gimbal:roll" }));
-        service = new NomadJoystickService(fixture.Config); GimbalController.SetTargetAngles(0, 0);
+        service = new NomadJoystickService(fixture.Config); Known();
         both = new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample(), ["other"] = null };
         Poll(service, both); both["test"] = new Sample { Raw = 65535 }; Poll(service, both);
         Check(GimbalController.TargetPitchDeg == 0, "One valid gimbal axis moved while the other was missing");
@@ -928,11 +945,122 @@ internal static class PayloadTests
             "HID discovery stayed suppressed after its reacquisition interval");
     }
 
+    // A payload on a gimbal output changes the gimbal angle only with a command that went out.
+    private static void GimbalAngleFollowsTheSentPayload()
+    {
+        foreach (string answer in new[] { "accepted", "refused", "timed out", "busy", "not confirmed", "safe" })
+        {
+            int confirmations = answer == "not confirmed" ? 2 : 0;
+            var fixture = Reset(Definition("camera", confirmations > 0 ? "ServoToggle" : "ServoPosition", 14, 1000, confirmations));
+            // The Safe of the payload is outside the calibration of the gimbal axis.
+            fixture.Config.SelectedGimbalAxes = new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 14, MinimumPwm = 1100 },
+                new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } };
+            GimbalController.ApplyProfile(fixture.Config);
+            Check(GimbalController.RequestScreenTargetAsync(10, 0, 20).GetAwaiter().GetResult().Submitted,
+                "The fixture gimbal target was refused");
+            int before = fixture.Connection.Commands.Count;
+            long manual = GimbalController.ManualRevision;
+            if (answer == "refused") { fixture.Connection.Send = async command => { await Task.Yield(); return false; }; }
+            if (answer == "timed out")
+            { fixture.Connection.Send = async command => { await Task.Yield(); throw new TimeoutException("Timeout on read - doCommand"); }; }
+            fixture.Connection.giveComport = answer == "busy";
+            if (answer == "not confirmed") { Act(fixture.Owner, "camera", "activate"); }
+            else if (answer == "safe") { Act(fixture.Owner, "camera", "safe"); }
+            else { Act(fixture.Owner, "camera", "position", 1); }
+            Check(fixture.Connection.Commands.Count == before + (answer == "busy" || answer == "not confirmed" ? 0 : 1),
+                answer + ": the fixture sent an unexpected number of commands");
+            float pitch = GimbalController.TargetPitchDeg;
+            Check(GimbalController.TargetYawDeg == 20 && (answer == "safe" ? float.IsNaN(pitch) :
+                pitch == (answer == "accepted" || answer == "timed out" ? 90 : 10)),
+                "Payload command " + answer + ": the gimbal angle on the screen is " + pitch);
+            Check(GimbalController.ManualRevision != manual == (answer != "not confirmed"),
+                "Payload command " + answer + ": tracking and the gimbal requests " + (answer == "not confirmed" ? "stopped" : "go on"));
+        }
+    }
+    // NOMAD knows the angles, as after Center. Sends nothing.
+    private static void Known() => GimbalController.Record(GimbalController.BindingRevision, new GimbalDispatch(null, 0, 0, 0));
+    private static (NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) GimbalStick()
+    {
+        var fixture = Reset(Definition("camera", "ServoPosition", 14));
+        fixture.Config.SelectedGimbalAxes = new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 14 },
+            new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } };
+        fixture.Config.Inputs = new JArray(JObject.FromObject(new InputBinding { Id = "pitch", Name = "Pitch", Device = "test",
+            Enabled = true, Source = "Axis", Action = "gimbal:pitch" }));
+        GimbalController.ApplyProfile(fixture.Config); Known();
+        return fixture;
+    }
+    // The operator holds the stick and sends the payload on the same output to Safe.
+    private static void HeldStickLeavesThePayloadSafe()
+    {
+        var fixture = GimbalStick();
+        var service = new NomadJoystickService(fixture.Config);
+        Position(service, true, 0); Position(service, true, 1);
+        Check(GimbalController.TargetPitchDeg > 0, "The fixture stick does not move the gimbal");
+        Act(fixture.Owner, "camera", "safe");
+        int commands = fixture.Connection.Commands.Count;
+        Check(fixture.Connection.Commands.Last().First == 14 && fixture.Connection.Commands.Last().Second == 1000, "Safe was not sent");
+        for (int index = 0; index < 5; index++) { Position(service, true, 1); }
+        Check(fixture.Connection.Commands.Count == commands && GimbalController.TargetPitchDeg == -90,
+            "A held stick moved the payload off its Safe to " + fixture.Connection.Commands.Last().Second + " us");
+        Position(service, true, 0); Position(service, true, 1);
+        Check(GimbalController.TargetPitchDeg > -90, "The stick does not move the gimbal after its center");
+    }
+    // The stick stops while the command of its first sample has no answer.
+    private static void MovementEndsWithItsInput()
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        GimbalController.Ticks = () => now;
+        try { MovementEnds(); }
+        finally { GimbalController.Ticks = System.Diagnostics.Stopwatch.GetTimestamp; }
+    }
+    private static void MovementEnds()
+    {
+        foreach (string end in new[] { "release", "device loss", "service stop" })
+        {
+            var fixture = GimbalStick();
+            var service = new NomadJoystickService(fixture.Config);
+            void Stick(float? value) => Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] =
+                value.HasValue ? new Sample { Raw = (int)Math.Round((value.Value + 1) * 32767.5) } : null }, false);
+            var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.Connection.Send = command => held.Task;
+            Stick(0); Stick(1); WaitCommands(fixture.Connection, 1, "The first sample");
+            float first = GimbalController.TargetPitchDeg;
+            Stick(1); Stick(1);
+            Check(GimbalController.TargetPitchDeg > first, "No movement waits before the " + end);
+            if (end == "release") { Stick(0); } else if (end == "device loss") { Stick(null); } else { service.Stop(); }
+            Check(GimbalController.TargetPitchDeg == first, "After a " + end + ", the target stays at " + GimbalController.TargetPitchDeg);
+            held.SetResult(true); Poll(service, new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> { ["test"] = new Sample() });
+            Check(fixture.Connection.Commands.Count == 2 && fixture.Connection.Commands[0].First == 14 &&
+                fixture.Connection.Commands[1].First == 15, "A movement that waited went out after a " + end + ": " +
+                fixture.Connection.Commands.Count + " commands");
+        }
+    }
+    private static void SliderKeepsTheOtherAxes()
+    {
+        var fixture = Reset(Definition("camera", "ServoPosition", 14));
+        fixture.Config.SelectedGimbalAxes = new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 14 },
+            new ServoGimbalAxis { Axis = "Yaw", Channel = 15 } };
+        GimbalController.ApplyProfile(fixture.Config);
+        Check(GimbalController.RequestScreenTargetAsync(0, 0, 40).GetAwaiter().GetResult().Submitted, "The fixture target was refused");
+        var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Connection.Send = command => held.Task;
+        var center = GimbalController.RequestScreenTargetAsync(0, 0, 0);
+        WaitCommands(fixture.Connection, 3, "Center");
+        Check(Act(fixture.Owner, "camera", "position", .75).Contains("busy"), "The payload did not wait for the gimbal command");
+        fixture.Connection.Send = command => Task.FromResult(true);
+        held.SetResult(true); Wait(center);
+        Check(!center.Result.Submitted && fixture.Connection.Commands.Count == 3, "The payload click did not stop the yaw of Center");
+        Act(fixture.Owner, "camera", "position", .75);
+        Check(fixture.Connection.Commands.Last().Second == 1750 && GimbalController.TargetPitchDeg == 45 &&
+            GimbalController.TargetYawDeg == 40, "A slider on the pitch output changed the target to " +
+            GimbalController.TargetPitchDeg + " / " + GimbalController.TargetYawDeg + ", but the yaw of Center was not sent");
+    }
     private static int Main()
     {
         HidReacquisitionClock(); BusyActivationKeepsInputAvailable(); BusyPositionRetriesFreshSamples();
         BlockingNativeRequests();
         StableConflictDoesNotRetireOtherInput(); PreflightTestShowsInputsWithoutActing(); NomadActionsRunOncePerPress(); AbsentDeviceDoesNotRetireOtherInput(); MixedInputArbitration(); NamedInputSafety(); InvalidDefinitions(); NativeMappings(); TrimAndTargetFences(); StopAndFaults(); SequentialSafeDrain(); SafeRejectionOutcomes(); ConfirmationAndHid(); ConflictSafetySurvivesNewInput(); RepeatSurvivesRetirement(); MixedBatchRetiresAcrossAircraftChange();
+        GimbalAngleFollowsTheSentPayload(); SliderKeepsTheOtherAxes(); HeldStickLeavesThePayloadSafe(); MovementEndsWithItsInput();
         Console.WriteLine("Payload tests passed (native mappings, strict calibration, ACK faults, HID edges, stale targets and repeat lifetime).");
         return 0;
     }

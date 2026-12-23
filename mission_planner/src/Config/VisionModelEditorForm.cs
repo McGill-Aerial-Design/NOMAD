@@ -239,7 +239,7 @@ namespace NOMAD.MissionPlanner
         {
             if (!float.TryParse(field.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out float value) ||
                 float.IsNaN(value) || float.IsInfinity(value) || value < min || value > max)
-            { throw new FormatException("Enter a valid " + name + "."); }
+            { throw new FormatException("Enter a valid " + name + ". " + WpfNumberBox.DecimalHint(CultureInfo.CurrentCulture)); }
             return value;
         }
 

@@ -97,7 +97,8 @@ namespace NOMAD.MissionPlanner
             link.Name = _name.Text.Trim(); link.Enabled = _enabled.IsChecked == true; link.Transport = (string)_transport.SelectedItem;
             link.Priority = Integer(_priority, "priority", int.MinValue, int.MaxValue);
             if (!double.TryParse(_reconnect.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double reconnect))
-            { throw new ArgumentException("Enter a positive reconnect interval in seconds."); }
+            { throw new ArgumentException("Enter a positive reconnect interval in seconds. " +
+                WpfNumberBox.DecimalHint(CultureInfo.InvariantCulture)); }
             link.ReconnectSeconds = reconnect;
             if (link.Transport == "UDP") { link.BindAddress = _bind.Text.Trim(); link.RemotePort = Integer(_remotePort, "remote port", 0, 65535); }
             if (link.Transport != "COM") { link.RemoteHost = _host.Text.Trim(); link.Port = Integer(_port, "port", 0, 65535); }

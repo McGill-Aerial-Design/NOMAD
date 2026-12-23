@@ -1,19 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Diagnostics;
-using System.Text;
 using System.Threading.Tasks;
 using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
 {
     // Native firmware owns entry checks, RC/fence responses, phase selection and the reboot latch.
-    internal sealed class TerminationController : IDisposable
+    internal sealed partial class TerminationController : IDisposable
     {
-        private const int DiscoveryTimeoutMilliseconds = 30000;
-        // One lost record must not hide the termination of an aircraft that has it.
-        private const int ModeRecordAttempts = 3;
-        private const int FirstRetryMilliseconds = 5000, LastRetryMilliseconds = 60000;
         private readonly object _gate = new object();
         private readonly NOMADConfig _config;
         private OutputController.NativeTarget _target;
@@ -21,18 +16,14 @@ namespace NOMAD.MissionPlanner
         private Action<MAVLinkInterface, MAVLink.MAVLinkMessage> _reader;
         private uint? _mode, _observedMode;
         private string _name, _outcome;
-        private TaskCompletionSource<MAVLink.mavlink_available_modes_t?> _discovery;
-        private TaskCompletionSource<bool> _checking;
-        private Task _bindingDiscovery = Task.CompletedTask;
-        private int _requestedIndex, _modeCount;
         private long _heartbeat;
         private long _bindingRevision;
         private uint? _bootMilliseconds;
-        private bool _armed, _supported, _configurationSupported, _selectable, _busy, _disposed, _ambiguous;
-        private bool _seenTermination, _installed;
-        // The aircraft gave its full mode list, or it refused to give one.
-        private bool _listAnswered;
-        private int _discoveryRevision;
+        // Busy: a request runs. Selectable and ambiguous: from the TERMINATE records.
+        private bool _armed, _selectable, _busy, _disposed, _ambiguous;
+        // The last aircraft had TERMINATE. It stays known without a link, so that the card can show why it is not available.
+        private bool _installed;
+        private int _aircraft;
 
         internal TerminationController(NOMADConfig config)
         {
@@ -58,84 +49,28 @@ namespace NOMAD.MissionPlanner
                 if (ReferenceEquals(link, target.Connection) && packet.sysid == target.System &&
                     packet.compid == target.Component && (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT ||
                     packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.AVAILABLE_MODES ||
+                    packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_VALUE ||
+                    packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_ACK ||
                     packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SYSTEM_TIME)) { Observe(target, mav, packet); }
             };
             lock (_gate)
             {
-                if (_disposed) { return; }
+                // The timer of the plugin and a check can bind at the same time. The timer corrects an old binding.
+                if (_disposed || _target != null) { return; }
                 _target = target;
-                _mav = mav;
                 _reader = reader;
+                _mav = mav;
+                int aircraft = target.System << 8 | target.Component;
+                if (_aircraft != aircraft) { _installed = false; }
+                _aircraft = aircraft;
+                _reading = true;
             }
             LinkPackets.Received += reader;
             // A different binding can have ended this one before its reader was there.
             bool keep;
-            lock (_gate) { keep = ReferenceEquals(_target, target); }
+            lock (_gate) { keep = Owns(target); }
             if (!keep) { LinkPackets.Received -= reader; return; }
-            ScheduleDiscovery(target);
-        }
-
-        private void ScheduleDiscovery(OutputController.NativeTarget target)
-        {
-            lock (_gate)
-            {
-                if (_disposed || target == null || !ReferenceEquals(_target, target)) { return; }
-                Task previous = _checking?.Task ?? _bindingDiscovery;
-                int revision = ++_discoveryRevision;
-                // Retired native helpers may still finish; do not overlap their scan with the new binding.
-                _bindingDiscovery = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await previous.ConfigureAwait(false);
-                        if (!target.IsCurrent) { return; }
-                        lock (_gate) { if (!ReferenceEquals(_target, target) || _disposed) { return; } }
-                        if (!await WaitForReadyAsync(target).ConfigureAwait(false)) { return; }
-                        await CheckNativeAsync(true, target).ConfigureAwait(false);
-                    }
-                    catch (Exception) { SetOutcome(target, "Support could not be verified. Check to retry."); }
-                    _ = RetryDiscoveryAsync(target, revision);
-                });
-            }
-        }
-
-        // An incomplete mode list does not show that the aircraft has no termination, and the operator cannot see a hidden
-        // card. So the scan repeats until the aircraft answers. An armed aircraft gets no new scan, because a scan can
-        // delay a payload command. A settings read waits only for a scan that runs now.
-        private async Task RetryDiscoveryAsync(OutputController.NativeTarget target, int revision)
-        {
-            for (int delay = FirstRetryMilliseconds; ; delay = Math.Min(2 * delay, LastRetryMilliseconds))
-            {
-                if (!Incomplete(target, revision)) { return; }
-                await Task.Delay(delay).ConfigureAwait(false);
-                if (!Incomplete(target, revision) || !await WaitForReadyAsync(target).ConfigureAwait(false) ||
-                    !Incomplete(target, revision)) { return; }
-                if (Armed) { continue; }
-                await CheckNativeAsync(true, target, disarmedOnly: true).ConfigureAwait(false);
-            }
-        }
-
-        private bool Incomplete(OutputController.NativeTarget target, int revision)
-        {
-            bool current = target.IsCurrent;
-            lock (_gate)
-            { return current && !_disposed && ReferenceEquals(_target, target) && revision == _discoveryRevision && !_listAnswered; }
-        }
-
-        private async Task<bool> WaitForReadyAsync(OutputController.NativeTarget target)
-        {
-            while (target.IsCurrent)
-            {
-                bool fresh;
-                lock (_gate)
-                {
-                    if (_disposed || !ReferenceEquals(_target, target)) { return false; }
-                    fresh = Fresh;
-                }
-                if (fresh && !target.NativeRequestBusy) { return true; }
-                await Task.Delay(100).ConfigureAwait(false);
-            }
-            return false;
+            Task.Run(() => ReadAircraftAsync(target));
         }
 
         private void Observe(OutputController.NativeTarget target, MAVState mav, MAVLink.MAVLinkMessage packet)
@@ -149,48 +84,16 @@ namespace NOMAD.MissionPlanner
             }
             lock (_gate)
             {
-                if (_disposed || !ReferenceEquals(_target, target)) { return; }
-                if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.AVAILABLE_MODES)
+                if (!Owns(target)) { return; }
+                if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_VALUE)
+                { ObserveSetting(packet.ToStructure<MAVLink.mavlink_param_value_t>()); }
+                else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_ACK)
+                { ObserveAck(packet.ToStructure<MAVLink.mavlink_command_ack_t>()); }
+                else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.AVAILABLE_MODES)
                 {
                     double age = (DateTime.UtcNow - packet.rxtime).TotalSeconds;
                     if (packet.rxtime.Kind != DateTimeKind.Utc || age < 0 || age > 3.5) { return; }
-                    var mode = packet.ToStructure<MAVLink.mavlink_available_modes_t>();
-                    bool expected = _requestedIndex == 0 || mode.mode_index == _requestedIndex;
-                    if (mode.number_modes == 0 || mode.mode_index == 0 || mode.mode_index > mode.number_modes ||
-                        (_requestedIndex != 0 && _modeCount != 0 && mode.number_modes != _modeCount))
-                    {
-                        _supported = _configurationSupported = false;
-                        if (expected) { _discovery?.TrySetResult(null); }
-                        return;
-                    }
-                    float encodedMode = mode.custom_mode;
-                    int terminator = Array.IndexOf(mode.mode_name, (byte)0);
-                    string name = Encoding.UTF8.GetString(mode.mode_name, 0,
-                        terminator < 0 ? mode.mode_name.Length : terminator);
-                    if (string.Equals(name, "TERMINATE", StringComparison.OrdinalIgnoreCase))
-                    {
-                        bool validMode = mode.custom_mode <= byte.MaxValue && (double)encodedMode == mode.custom_mode;
-                        if (!validMode)
-                        {
-                            _selectable = _supported = _configurationSupported = false;
-                            _discovery?.TrySetResult(null);
-                            return;
-                        }
-                        bool selectable = (mode.properties & (uint)MAVLink.MAV_MODE_PROPERTY.NOT_USER_SELECTABLE) == 0;
-                        // A repeated request can give a late second record. It must not undo a nonselectable one.
-                        if (_checking != null) { _selectable &= selectable; }
-                        else { _selectable = selectable; }
-                        if (!selectable) { _supported = false; }
-                        _ambiguous |= _mode.HasValue && _mode.Value != mode.custom_mode;
-                        // Remember out-of-order IDs for conflicts without establishing selectability.
-                        if (expected || !_mode.HasValue) { _mode = mode.custom_mode; _name = name; }
-                        if (expected && _requestedIndex != 0) { _seenTermination = _installed = true; }
-                    }
-                    if (_requestedIndex != 0 && expected)
-                    {
-                        _modeCount = mode.number_modes;
-                        _discovery?.TrySetResult(mode);
-                    }
+                    ObserveRecord(packet.ToStructure<MAVLink.mavlink_available_modes_t>());
                 }
                 else
                 {
@@ -199,6 +102,9 @@ namespace NOMAD.MissionPlanner
                     if (heartbeat.autopilot != (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA ||
                         packet.rxtime.Kind != DateTimeKind.Utc || age < 0 || age > 3.5) { return; }
                     _heartbeat = Stopwatch.GetTimestamp() - (long)(age * Stopwatch.Frequency);
+                    // Fixed wing, or one of the VTOL types.
+                    _planeType = heartbeat.type == (byte)MAVLink.MAV_TYPE.FIXED_WING ||
+                        (heartbeat.type >= (byte)MAVLink.MAV_TYPE.VTOL_DUOROTOR && heartbeat.type <= (byte)MAVLink.MAV_TYPE.VTOL_RESERVED5);
                     _armed = (heartbeat.base_mode & (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0;
                     _observedMode = (heartbeat.base_mode & (byte)MAVLink.MAV_MODE_FLAG.CUSTOM_MODE_ENABLED) != 0
                         ? (uint?)heartbeat.custom_mode : null;
@@ -221,7 +127,6 @@ namespace NOMAD.MissionPlanner
                     !(_bootMilliseconds.Value > uint.MaxValue - 60000 && boot < 60000);
                 _bootMilliseconds = boot;
                 if (!reboot) { return; }
-                _supported = _configurationSupported = false;
                 _heartbeat = 0;
                 _bindingRevision++;
             }
@@ -233,9 +138,16 @@ namespace NOMAD.MissionPlanner
             (Stopwatch.GetTimestamp() - _heartbeat) / (double)Stopwatch.Frequency <= 3.5;
         private bool ObservedNow => Fresh && !_ambiguous && _mode.HasValue && _observedMode == _mode;
         internal bool Observed { get { lock (_gate) { return ObservedNow; } } }
-        internal bool Supported { get { lock (_gate) { return Fresh && _supported && _selectable && !_ambiguous; } } }
-        // This aircraft advertised TERMINATE on this connection. A later failed check or lost link does not clear it.
+        internal bool Supported { get { lock (_gate) { return Fresh && _mode.HasValue && CurrentProblem == null; } } }
+        // This aircraft gave a TERMINATE mode in this session.
         internal bool Installed { get { lock (_gate) { return _installed; } } }
+        internal bool NoTermination { get { lock (_gate) { return _none; } } }
+        internal bool Connected { get { lock (_gate) { return _target != null; } } }
+        internal bool Heard { get { lock (_gate) { return Fresh; } } }
+        // It is not known yet if this aircraft can terminate, and the operator must see that.
+        internal bool Unknown { get { lock (_gate) { return ModeUnknown; } } }
+        private bool ModeUnknown => _target != null && _heartbeat != 0 && !_mode.HasValue && !_none && !_ambiguous;
+        internal bool Checking { get { lock (_gate) { return _reading; } } }
         internal bool Armed { get { lock (_gate) { return Fresh && _armed; } } }
 
         internal string Status
@@ -248,9 +160,16 @@ namespace NOMAD.MissionPlanner
                     if (!Fresh) { return "No fresh aircraft heartbeat."; }
                     if (ObservedNow)
                     { return "TERMINATE observed. Reboot required."; }
-                    if (_supported && !_armed) { return "TERMINATE supported; aircraft is not armed."; }
-                    return _outcome ?? (_supported ? "TERMINATE supported."
-                        : "TERMINATE support unverified; Check to retry.");
+                    if (ModeUnknown)
+                    {
+                        return _waitsForLink ? "The termination check waits for a request of Mission Planner." :
+                            _reading ? "The aircraft has not answered the termination check yet." :
+                            "The aircraft did not answer the termination check. NOMAD tries again.";
+                    }
+                    string problem = CurrentProblem, unread = string.Join(", ", UnreadNames);
+                    if (problem != null) { return "The aircraft refuses TERMINATE: " + problem + "."; }
+                    return ((_armed ? _outcome : null) ?? (_armed ? "TERMINATE supported." : "TERMINATE supported; aircraft is not armed.")) +
+                        (unread == "" ? "" : " " + unread + " not read. NOMAD asks again.");
                 }
             }
         }
@@ -261,246 +180,11 @@ namespace NOMAD.MissionPlanner
         }
 
         private bool CanSend(OutputController.NativeTarget target, uint? mode) =>
-            !_disposed && ReferenceEquals(_target, target) && target != null && _supported && _selectable && !_ambiguous &&
-            mode.HasValue && _mode == mode && Fresh && _armed && _observedMode != mode && ConfigurationCurrent();
+            Owns(target) && target != null && mode.HasValue && _mode == mode && Fresh && _armed && _observedMode != mode &&
+            CurrentProblem == null;
 
-        private bool ConfigurationCurrent()
-        {
-            try
-            {
-                var parameters = _mav?.param;
-                if (parameters == null || !parameters.ContainsKey("AFS_ENABLE") ||
-                    !parameters.ContainsKey("AFS_TERM_ACTION") || !parameters.ContainsKey("AFS_TERM_RATE"))
-                { return false; }
-                float rate = (float)parameters["AFS_TERM_RATE"];
-                return (float)parameters["AFS_ENABLE"] == 1 && (float)parameters["AFS_TERM_ACTION"] == 44 &&
-                    !float.IsNaN(rate) && !float.IsInfinity(rate) && rate >= 2;
-            }
-            catch (Exception) { return false; }
-        }
-
-        internal Task<bool> CheckAsync() => CheckSupportAsync(true);
-        internal Task<bool> CheckConfigurationAsync() => CheckSupportAsync(false);
-
-        private async Task<bool> CheckSupportAsync(bool requireConfigured)
-        {
-            UpdateBinding();
-            Task automatic;
-            OutputController.NativeTarget target;
-            lock (_gate)
-            {
-                automatic = _bindingDiscovery; target = _target;
-                if (_disposed || target == null || !Fresh) { return false; }
-            }
-            if (!target.IsCurrent) { return false; }
-            if (automatic.IsCompleted) { return await CheckNativeAsync(requireConfigured, target).ConfigureAwait(false); }
-            if (await Task.WhenAny(automatic, Task.Delay(DiscoveryTimeoutMilliseconds)).ConfigureAwait(false) != automatic)
-            { return false; }
-            await automatic.ConfigureAwait(false);
-            bool current = target?.IsCurrent == true;
-            lock (_gate)
-            {
-                return current && ReferenceEquals(_target, target) &&
-                    (requireConfigured ? _supported : _configurationSupported);
-            }
-        }
-
-        internal bool CanConfigure(long generation)
-        {
-            lock (_gate)
-            {
-                return !_disposed && !_busy && _target?.Generation == generation && _configurationSupported &&
-                    !_ambiguous && Fresh && !_armed && !ObservedNow;
-            }
-        }
-
-        internal void RetireConfiguredSupport()
-        {
-            lock (_gate)
-            {
-                _supported = false;
-                _bindingRevision++;
-                _outcome = "Termination settings are changing; activation unavailable.";
-            }
-        }
-
-        internal void RefreshConfiguredSupport() => ScheduleDiscovery(_target);
-
-        internal async Task WaitForDiscoveryAsync()
-        {
-            UpdateBinding();
-            Task automatic, checking;
-            OutputController.NativeTarget target;
-            lock (_gate)
-            {
-                automatic = _bindingDiscovery;
-                checking = _checking?.Task ?? Task.CompletedTask;
-                target = _target;
-                if (_disposed || target == null || !Fresh)
-                { throw new InvalidOperationException("Fresh aircraft heartbeat required before reading settings."); }
-            }
-            if (!target.IsCurrent) { throw new InvalidOperationException("Aircraft changed; read again."); }
-            var discovery = Task.WhenAll(automatic, checking);
-            if (await Task.WhenAny(discovery, Task.Delay(DiscoveryTimeoutMilliseconds)).ConfigureAwait(false) != discovery)
-            { throw new InvalidOperationException("Aircraft discovery is still pending; retry reading settings."); }
-            await discovery.ConfigureAwait(false);
-            bool current = target.IsCurrent;
-            lock (_gate)
-            {
-                if (_disposed || !current || !ReferenceEquals(_target, target) || !Fresh)
-                { throw new InvalidOperationException("Fresh aircraft heartbeat required before reading settings."); }
-            }
-            // A retired controller's already-dispatched helper may still own the shared native request.
-            if (target.NativeRequestBusy)
-            { throw new InvalidOperationException("Aircraft request is still busy; retry reading settings."); }
-        }
-
-        private async Task<bool> CheckNativeAsync(bool requireConfigured, OutputController.NativeTarget target,
-            bool disarmedOnly = false)
-        {
-            TaskCompletionSource<bool> checking;
-            bool joining;
-            lock (_gate)
-            {
-                if (_disposed || target == null || !ReferenceEquals(_target, target) ||
-                    (_busy && _checking == null)) { return false; }
-                joining = _checking != null;
-                checking = _checking ?? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                if (!joining)
-                {
-                    _checking = checking;
-                    _busy = true;
-                    _supported = false;
-                    _configurationSupported = false;
-                    _selectable = true;
-                    _seenTermination = false;
-                    _requestedIndex = _modeCount = 0;
-                    _discovery = null;
-                    _outcome = "Checking support...";
-                }
-            }
-            if (joining)
-            {
-                await checking.Task.ConfigureAwait(false);
-                bool current = target.IsCurrent;
-                lock (_gate)
-                {
-                    return current && ReferenceEquals(_target, target) &&
-                        (requireConfigured ? _supported : _configurationSupported);
-                }
-            }
-            try
-            {
-                var clock = Stopwatch.StartNew();
-                bool advertised = await DiscoverModesAsync(target, clock, disarmedOnly).ConfigureAwait(false);
-                if (!advertised) { return SetOutcome(target, "Native capability discovery was incomplete or invalid."); }
-                if (!target.IsCurrent) { return false; }
-                float enabled = await ReadWhenAvailableAsync(target, () => target.ReadParameterAsync("AFS_ENABLE"), clock)
-                    .ConfigureAwait(false);
-                float action = await ReadWhenAvailableAsync(target, () => target.ReadParameterAsync("AFS_TERM_ACTION"), clock)
-                    .ConfigureAwait(false);
-                float rate = await ReadWhenAvailableAsync(target, () => target.ReadParameterAsync("AFS_TERM_RATE"), clock)
-                    .ConfigureAwait(false);
-                bool current = target.IsCurrent;
-                lock (_gate)
-                {
-                    if (!current || !ReferenceEquals(_target, target)) { return false; }
-                    _supported = advertised && _selectable && !_ambiguous && enabled == 1 && action == 44 &&
-                        !float.IsNaN(rate) && !float.IsInfinity(rate) && rate >= 2;
-                    _configurationSupported = advertised && !_ambiguous &&
-                        target.Connection.MAVlist[target.System, target.Component].param.ContainsKey("AFS_TERM_RATE");
-                    _outcome = _supported ? null : "Termination is not configured or selectable.";
-                    return requireConfigured ? _supported : _configurationSupported;
-                }
-            }
-            catch (Exception) { return SetOutcome(target, "Support could not be verified. No termination sent."); }
-            finally
-            {
-                lock (_gate)
-                {
-                    if (ReferenceEquals(_target, target)) { _busy = false; _checking = null; }
-                    checking.TrySetResult(true);
-                }
-            }
-        }
-
-        private async Task<T> ReadWhenAvailableAsync<T>(OutputController.NativeTarget target, Func<Task<T>> read,
-            Stopwatch clock)
-        {
-            while (clock.ElapsedMilliseconds < DiscoveryTimeoutMilliseconds && target.IsCurrent)
-            {
-                lock (_gate)
-                {
-                    if (_disposed || !ReferenceEquals(_target, target))
-                    { throw new InvalidOperationException("Discovery aircraft changed."); }
-                }
-                if (!target.NativeRequestBusy)
-                {
-                    try { return await read().ConfigureAwait(false); }
-                    catch (OutputController.NativeRequestBusyException) { }
-                }
-                await Task.Delay(100).ConfigureAwait(false);
-            }
-            throw new InvalidOperationException("Native discovery connection did not become available.");
-        }
-
-        private async Task<bool> DiscoverModesAsync(OutputController.NativeTarget target, Stopwatch clock,
-            bool disarmedOnly)
-        {
-            int count = 1;
-            try
-            {
-                // Request each index: pinned ArduPilot emits only the first record for index zero.
-                // Scan the complete list so a later conflicting TERMINATE cannot be accepted.
-                for (int index = 1; index <= count; index++)
-                {
-                    var reply = new TaskCompletionSource<MAVLink.mavlink_available_modes_t?>(
-                        TaskCreationOptions.RunContinuationsAsynchronously);
-                    lock (_gate)
-                    {
-                        if (!ReferenceEquals(_target, target) || _disposed) { return false; }
-                        _requestedIndex = index;
-                        _discovery = reply;
-                    }
-                    for (int attempt = 0; attempt < ModeRecordAttempts && !reply.Task.IsCompleted; attempt++)
-                    {
-                        int remaining = DiscoveryTimeoutMilliseconds - (int)clock.ElapsedMilliseconds;
-                        if (remaining <= 0 || (disarmedOnly && Armed)) { return false; }
-                        var request = ReadWhenAvailableAsync(target,
-                            () => target.SendAsync(MAVLink.MAV_CMD.REQUEST_MESSAGE, 435, index,
-                                current: () => { lock (_gate) { return ReferenceEquals(_target, target); } }), clock);
-                        if (await Task.WhenAny(request, Task.Delay(remaining)).ConfigureAwait(false) != request) { return false; }
-                        if (!await request.ConfigureAwait(false))
-                        {
-                            lock (_gate) { if (ReferenceEquals(_target, target)) { _listAnswered = true; } }
-                            return false;
-                        }
-                        remaining = Math.Min(2500, DiscoveryTimeoutMilliseconds - (int)clock.ElapsedMilliseconds);
-                        await Task.WhenAny(reply.Task, Task.Delay(Math.Max(0, remaining))).ConfigureAwait(false);
-                    }
-                    if (!reply.Task.IsCompleted) { return false; }
-                    var record = await reply.Task.ConfigureAwait(false);
-                    if (!record.HasValue || !target.IsCurrent) { return false; }
-                    count = record.Value.number_modes;
-                }
-                lock (_gate)
-                {
-                    if (!ReferenceEquals(_target, target)) { return false; }
-                    _listAnswered = true;
-                    return _seenTermination && _mode.HasValue && !_ambiguous;
-                }
-            }
-            finally
-            {
-                lock (_gate)
-                {
-                    if (ReferenceEquals(_target, target))
-                    { _requestedIndex = _modeCount = 0; _discovery = null; }
-                }
-            }
-        }
-
-        // Captured before the confirmation dialog; no future aircraft/profile may inherit that confirmation.
+        // Captured before the confirmation dialog; no future aircraft/profile may inherit that confirmation. A setting that
+        // changes does not end it: CanSend tests the present values at the request, and refuses if one of them refuses.
         internal bool TryCaptureRequest(out long generation, out uint mode)
         {
             lock (_gate)
@@ -558,11 +242,8 @@ namespace NOMAD.MissionPlanner
             finally { lock (_gate) { if (ReferenceEquals(_target, target)) { _busy = false; } } }
         }
 
-        private bool SetOutcome(OutputController.NativeTarget target, string outcome)
-        {
-            lock (_gate) { if (ReferenceEquals(_target, target)) { _outcome = outcome; } }
-            return false;
-        }
+        private void SetOutcome(OutputController.NativeTarget target, string outcome)
+        { lock (_gate) { if (ReferenceEquals(_target, target)) { _outcome = outcome; } } }
 
         private void Invalidate()
         {
@@ -578,14 +259,13 @@ namespace NOMAD.MissionPlanner
                 _mode = _observedMode = null;
                 _name = _outcome = null;
                 _heartbeat = 0;
-                _discovery?.TrySetResult(null);
-                _discovery = null;
-                _bindingDiscovery = _checking?.Task ?? _bindingDiscovery;
-                _checking = null;
-                _requestedIndex = _modeCount = 0;
-                _armed = _supported = _configurationSupported = _selectable = _busy = _ambiguous = false;
-                _seenTermination = _installed = _listAnswered = false;
+                _armed = _busy = _none = _planeType = _reading = _waitsForLink = false;
+                _terminations.Clear(); _settings.Clear();
+                SetMode();
+                StartAgain();
+                Signal(ref _changed); Signal(ref _wake); Signal(ref _burst);
             }
+            // Observe ignores the packets that still come for the old target.
             LinkPackets.Received -= reader;
         }
 

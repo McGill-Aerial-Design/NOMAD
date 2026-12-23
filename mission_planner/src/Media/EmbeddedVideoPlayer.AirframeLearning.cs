@@ -32,7 +32,9 @@ namespace NOMAD.MissionPlanner
             if (_learner != null && !_learnTurnWait) { StopAirframeLearning(null); return; }
             var frame = _displayedVideoFrame;
             var motion = frame?.Fresh == true && frame.Motion?.IsCurrent == true ? frame.Motion : null;
-            string refusal = !_session.DepthEnabled ? "Turn on Depth before learning the airframe." :
+            // The sweep starts from the last angle that NOMAD sent, and goes back to it.
+            string refusal = !GimbalController.TryWrittenTarget(out float pitch, out float roll, out float yaw,
+                out string unknown) ? unknown : !_session.DepthEnabled ? "Turn on Depth before learning the airframe." :
                 motion?.Orientation == null || motion.Body == null ? "Learning needs the aircraft attitude and the " +
                     "gimbal angle: connect the aircraft and use a gimbal that reports its angle, or command it from " +
                     "NOMAD." : motion.Armed ? "Learn the airframe on the ground: disarm the aircraft first." : null;
@@ -47,7 +49,7 @@ namespace NOMAD.MissionPlanner
             if (_learnTurnWait) { _learnTurnWait = false; _learnPass = 1; }
             else { _learner = new AirframeLearner(); _learnPass = 0; }
             VideoControls.AirframeLearnButton.Content = "Stop learning";
-            _ = SweepAsync(_learner, AirframeLearner.SweepTargets(_input, frame.Image.Size));
+            _ = SweepAsync(_learner, AirframeLearner.SweepTargets(_input, frame.Image.Size), pitch, roll, yaw);
         }
 
         // Between the sweeps: the operator turns the aircraft, then clicks Continue.
@@ -80,10 +82,9 @@ namespace NOMAD.MissionPlanner
         // holding at each target, then the gimbal goes back where it was. After the first pass NOMAD waits for the
         // turn; after the second the result shows. Manual gimbal input, video or Depth off, a refused command or
         // arming stops learning.
-        private async Task SweepAsync(AirframeLearner learner, List<(float Pitch, float Yaw)> targets)
+        private async Task SweepAsync(AirframeLearner learner, List<(float Pitch, float Yaw)> targets,
+            float startPitch, float roll, float startYaw)
         {
-            float startPitch = GimbalController.TargetPitchDeg, roll = GimbalController.TargetRollDeg;
-            float startYaw = GimbalController.TargetYawDeg;
             float pitch = startPitch, yaw = startYaw;
             long manual = GimbalController.ManualRevision;
             string stop = null;

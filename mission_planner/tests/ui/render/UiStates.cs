@@ -201,8 +201,11 @@ internal static class UiStates
         Set(controller, "_mav", mav);
         // Two minutes ahead: the heartbeat stays fresh while the images are taken.
         Set(controller, "_heartbeat", Stopwatch.GetTimestamp() + 120 * Stopwatch.Frequency);
-        Set(controller, "_supported", true); Set(controller, "_selectable", true); Set(controller, "_installed", true);
+        Set(controller, "_selectable", true); Set(controller, "_installed", true);
         Set(controller, "_armed", armed);
+        var settings = (Dictionary<string, float>)Get(controller, "_settings");
+        foreach (var item in new[] { ("AFS_ENABLE", 1f), ("AFS_TERM_ACTION", 44f), ("AFS_TERM_RATE", 2f), ("AFS_RC", 1f), ("AFS_GEOFENCE", 1f),
+            ("AFS_RC_FAIL_TIME", 4f), ("WP_SPD_DN", 3f), ("Q_WP_SPD_DN", 3f), ("AHRS_OPTIONS", 2f) }) { settings[item.Item1] = item.Item2; }
         Set(controller, "_mode", (uint?)44); Set(controller, "_observedMode", (uint?)observed);
         return controller;
     }
@@ -778,7 +781,7 @@ internal static class UiStates
             RenderPluginUi.Dialog("gimbal", state, () =>
             {
                 Aircraft(config, connected);
-                typeof(GimbalController).GetMethod("SetTargetAnglesCore", Hidden).Invoke(null, new object[] { pitch, 0f, yaw });
+                GimbalController.Record(GimbalController.BindingRevision, new GimbalDispatch(null, pitch, 0, yaw));
                 return (Form)Activator.CreateInstance(typeof(GimbalJoystickWindow), Hidden, null, new object[] { config },
                     null);
             }, null, new Size(340, 520), new Size(300, 470));
@@ -830,7 +833,9 @@ internal static class UiStates
             });
         TerminationController Live(bool armed, uint observed = 0) =>
             Terminator(config, Telemetry(config, "Auto", true, 6, 20, 24, 3000), armed, observed);
-        // Without termination on the aircraft, the card is hidden: there is nothing to draw.
+        // For an aircraft that answered without termination, the card is hidden: there is nothing to draw.
+        Shot("not-ready", () => { var controller = Live(true); Set(controller, "_mode", null); return controller; });
+        Shot("setting-not-read", () => { var controller = Live(true); ((Dictionary<string, float>)Get(controller, "_settings")).Remove("AFS_RC"); return controller; });
         Shot("disarmed", () => Live(false));
         Shot("ready", () => Live(true));
         Shot("release-keys", () => Live(true), true);

@@ -17,7 +17,7 @@ internal static partial class VideoLifetimeTests
             var first = new FakeVideoPipeline { HoldRead = true, LateFrame = new Bitmap(1, 1) };
             var next = new FakeVideoPipeline();
             int created = 0;
-            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "First", Url = "udp://@:5600" },
+            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "First", Url = OwnAddress() },
                 true, CancellationToken.None, () => ++created == 1 ? first : next))
             {
                 player.StartStream(); Wait(first.ReadEntered, "pending restart original input");

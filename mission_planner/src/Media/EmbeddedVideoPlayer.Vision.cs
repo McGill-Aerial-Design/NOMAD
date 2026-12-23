@@ -184,11 +184,15 @@ namespace NOMAD.MissionPlanner
             { SetTrackingStatus("Calibrate this input in Settings → Video before tracking"); return false; }
             if (_input.ServoGimbalAxes.Count > 0 && !_input.ServoGimbalAxes.Any(axis => axis.Axis == "Pitch" || axis.Axis == "Yaw"))
             { SetTrackingStatus("Automatic tracking needs a pitch or yaw gimbal axis"); return false; }
-            if (_input.ServoGimbalAxes.Any(axis => axis.Axis == "Roll") && Math.Abs(GimbalController.TargetRollDeg) > .1)
+            // Before the angles: an input after this line stops the tracking that starts here.
+            long manual = GimbalController.ManualRevision;
+            if (!GimbalController.TryWrittenTarget(out float currentPitch, out float currentRoll, out float currentYaw,
+                out string refusal))
+            { SetTrackingStatus(refusal); return false; }
+            if (_input.ServoGimbalAxes.Any(axis => axis.Axis == "Roll") && Math.Abs(currentRoll) > .1)
             { SetTrackingStatus("Level the gimbal roll before automatic tracking"); return false; }
             if (!_input.DropOldFrames || _input.QueueMaxBuffers != 1)
             { SetTrackingStatus("Tracking needs Drop old frames and a one-frame queue in Settings → Video"); return false; }
-            float currentPitch = GimbalController.TargetPitchDeg, currentYaw = GimbalController.TargetYawDeg;
             if (currentPitch < _input.PitchMinDeg || currentPitch > _input.PitchMaxDeg ||
                 currentYaw < _input.YawMinDeg || currentYaw > _input.YawMaxDeg)
             { SetTrackingStatus("Move the manual target inside the calibrated limits before tracking"); return false; }
@@ -201,7 +205,6 @@ namespace NOMAD.MissionPlanner
             var mav = target?.Connection.MAV;
             if (!TryAircraftHeading(target, mav, out float heading))
             { SetTrackingStatus("Tracking requires fresh aircraft attitude and heartbeat"); return false; }
-            long manual = GimbalController.ManualRevision;
             lock (_visionGate)
             {
                 if (!_selectedRegion.HasValue || !_regionReady) { return false; }
@@ -373,6 +376,8 @@ namespace NOMAD.MissionPlanner
                 {
                     if (FreshTrackingVideo()) { PauseTracking("Tracking delayed; waiting for verified image"); }
                     else { DisarmTracking("Video receipt gap"); }
+                    // The end of the tracker or of the media worker can retire the target here.
+                    if (!_selectedRegion.HasValue) { return; }
                 }
                 _selectionInitialized = true;
                 _latestTrackingSample = sample;
@@ -534,7 +539,9 @@ namespace NOMAD.MissionPlanner
             { _lblVisionStatus.Foreground = WpfTheme.Warning; }
             else { _lblVisionStatus.ClearValue(System.Windows.Controls.TextBlock.ForegroundProperty); }
             _lblStatus.ToolTip = _lblStatus.Text + "\n" + detail;
-            _lblVisionStatus.ToolTip = _lblVisionStatus.Text + "\n" + detail.Replace(" | ", "\n");
+            // The bar can show a line of the detail, so each line comes one time.
+            _lblVisionStatus.ToolTip = string.Join("\n",
+                (_lblVisionStatus.Text + "\n" + detail.Replace(" | ", "\n")).Split('\n').Distinct());
             _detectButton.Content = _session.DetectionLoading ? "Loading…" : _session.DetectionEnabled ? "Detect on" : "Detect";
             VideoControls.AutoFollowCaption.Text = _autoFollow ? "Auto follow on" : "Auto follow";
             AutomationProperties.SetName(VideoControls.AutoFollowButton, VideoControls.AutoFollowCaption.Text);

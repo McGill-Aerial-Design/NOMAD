@@ -18,6 +18,8 @@ namespace NOMAD.MissionPlanner
 
         private void DisarmTracking(string reason)
         {
+            // The end of the tracker or of the media worker is the first cause of all other reasons.
+            if (RetireFailedTarget()) { return; }
             StopFlyFollow(reason);
             if (!SelectedRegion.HasValue)
             { RetireTracking(reason + "; select again"); return; }
@@ -57,7 +59,8 @@ namespace NOMAD.MissionPlanner
             }
             // Native dispatch holds its output lock before entering our input guard.
             bool validHeading = TryAircraftHeading(target, mav, out float heading);
-            float pitch = GimbalController.TargetPitchDeg, yaw = GimbalController.TargetYawDeg;
+            // During an operator request, the next frame tries again.
+            if (!GimbalController.TryWrittenTarget(out float pitch, out _, out float yaw, out _)) { return true; }
             lock (_visionGate)
             {
                 if (!_tracking || !_trackingPaused || revision != _trackingRevision ||

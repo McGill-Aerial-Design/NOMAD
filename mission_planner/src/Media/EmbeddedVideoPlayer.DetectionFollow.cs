@@ -63,6 +63,8 @@ namespace NOMAD.MissionPlanner
                 return;
             }
             _followWhenReady = false;
+            // The session refuses a new target, and the refusal would replace the cause on the screen.
+            if (_session.StreamFault != null) { return; }
             var frame = _displayedVideoFrame;
             if (frame?.Fresh != true || frame.Generation != _session.Generation || !CurrentDetections(frame)) { return; }
             float minimum = DetectionTargeting.MinimumSize(frame.Image.Size);
