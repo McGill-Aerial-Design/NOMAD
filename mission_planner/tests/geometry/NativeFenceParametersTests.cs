@@ -531,6 +531,7 @@ internal static partial class NativeFenceParametersTests
         internal volatile bool LoseAnswers;
         // The aircraft does not answer the next request for this setting.
         internal volatile string LoseOnce;
+        internal uint Mode;
         internal Action<string> OnWrite;
         internal bool IgnoreValue, RetireAfterWrite, LowerLimitAfterWrite;
         internal bool Announce = true, Selectable = true;
@@ -671,8 +672,11 @@ internal static partial class NativeFenceParametersTests
             _armedState = armed;
             Send(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, new MAVLink.mavlink_heartbeat_t
             { autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA, type = (byte)AircraftType,
-                base_mode = (byte)(armed ? 129 : 1), mavlink_version = 3 });
+                base_mode = (byte)(armed ? 129 : 1), custom_mode = Mode, mavlink_version = 3 });
         }
+        // The time since the aircraft started.
+        internal void Clock(uint milliseconds) =>
+            Send(MAVLink.MAVLINK_MSG_ID.ATTITUDE, new MAVLink.mavlink_attitude_t { time_boot_ms = milliseconds });
         internal void Load(IDictionary<string, float> values)
         {
             foreach (var pair in values) { Values[pair.Key] = pair.Value; }

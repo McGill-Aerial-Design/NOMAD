@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using MissionPlanner;
+using MissionPlanner.Utilities;
 using Newtonsoft.Json.Linq;
 using NOMAD.MissionPlanner;
 using ButtonBase = System.Windows.Controls.Primitives.ButtonBase;
@@ -136,7 +137,9 @@ internal static class UiStates
         var mav = _beating;
         if (mav == null) { return; }
         var heartbeat = new MAVLink.mavlink_heartbeat_t { autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA,
-            type = (byte)mav.aptype, base_mode = (byte)(mav.cs.armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) };
+            type = (byte)mav.aptype, base_mode = (byte)(mav.cs.armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0),
+            custom_mode = (uint)ControlMapping.Buttons.Select(button => button.For(MappedAircraft.QuadPlane))
+                .FirstOrDefault(mode => mode.Name == mav.cs.mode).Number };
         byte[] packet = new MAVLink.MavlinkParse().GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, heartbeat, false, 1, 1);
         mav.addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow.AddSeconds(-age)));
         var link = MainV2.comPort;
@@ -259,6 +262,12 @@ internal static class UiStates
             foreach (string name in new[] { "Normal", "Selected", "Hover", "Focus", "Disabled" })
             { list.Items.Add(InState(new System.Windows.Controls.ListBoxItem { Content = name }, name)); }
             body.Add(list);
+            // The items of an open combo box. Its list is in a window of its own, which the sheet cannot draw.
+            var open = new System.Windows.Controls.StackPanel { Background = WpfTheme.Card, Width = 220, Margin = new System.Windows.Thickness(0, 8, 0, 8),
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
+            foreach (string name in new[] { "Normal", "Selected", "Hover", "Focus", "Disabled" })
+            { open.Children.Add(InState(new System.Windows.Controls.ComboBoxItem { Content = name, IsSelected = name == "Selected" }, name)); }
+            body.Add(open);
             body.Add(new System.Windows.Controls.ProgressBar { Maximum = 1, Value = .4 });
             body.Add(new System.Windows.Controls.Expander { Header = "Expander", IsExpanded = true, Content = "Content" });
             var panel = new Panel { Size = new Size(760, 900) };
@@ -287,7 +296,10 @@ internal static class UiStates
     {
         void Force(string key) => item.SetValue((System.Windows.DependencyPropertyKey)
             Member(item, key, type => type.GetField(key, Hidden)).GetValue(null), true);
-        if (state == "Hover") { Force("IsMouseOverPropertyKey"); }
+        // The mouse and the arrow keys both highlight an item of a combo box.
+        bool choice = item is System.Windows.Controls.ComboBoxItem;
+        if (choice && (state == "Hover" || state == "Focus")) { Force("IsHighlightedPropertyKey"); }
+        else if (state == "Hover") { Force("IsMouseOverPropertyKey"); }
         if (state == "Pressed") { Force("IsPressedPropertyKey"); }
         if (state == "Focus") { Force(item is System.Windows.Controls.ComboBox ? "IsKeyboardFocusWithinPropertyKey" : "IsKeyboardFocusedPropertyKey"); }
         if (state == "Disabled") { item.IsEnabled = false; }
@@ -453,16 +465,21 @@ internal static class UiStates
         Add("AFS_TERM_RATE", "Terminate rate", 2, "Hz", 50);
     }
 
+    // The value of each mode button, from docs/control-mapping.md.
+    private static readonly int[] ModePulses = { 1158, 1293, 1428, 1563, 1698, 1833 };
+
     // The parameters that Mission Planner loaded give the comparison. The preflight test reads the channel values.
     private static void ControlMappingPage()
     {
-        void Shot(string state, NOMADConfig config, Dictionary<string, double> changes, bool test = false)
+        void Shot(string state, NOMADConfig config, Dictionary<string, double> changes, Action<NOMADControlsView, MAVState> act = null,
+            string mode = "QLOITER")
         {
             NOMADControlsView view = null;
+            MAVState mav = null;
             RenderPluginUi.Page("controls", state, () =>
             {
-                var mav = Aircraft(config, changes != null);
-                if (changes != null) { LoadMapping(mav, changes); }
+                mav = Aircraft(config, changes != null);
+                if (changes != null) { LoadMapping(mav, changes); mav.cs.mode = mode; NameSwitchFunction(); }
                 view = new NOMADControlsView(config, CancellationToken.None);
                 var session = Get(view, "_session");
                 if (session != null)
@@ -474,25 +491,174 @@ internal static class UiStates
                     view.UpdateData();
                 }
                 return Screen(config, null, "Controls", "_controlsView", view);
-            }, control =>
+            }, control => { act?.Invoke(view, mav); act = null; });
+        }
+        // The sticks and the switches. Channel 8 has the mode buttons.
+        void Move(NOMADControlsView view, int channels, params int[] pulses)
+        {
+            foreach (int pulse in pulses)
             {
-                if (!test) { return; }
-                view.StartTest(); test = false;
-                foreach (int pulse in new[] { 1000, 2000, 1500 })
+                foreach (int channel in Enumerable.Range(1, channels).Where(channel => channel != ControlMapping.ModeChannel)) { Pulse(channel, pulse); }
+                Call(view, "ObserveTest");
+            }
+        }
+        void Pulse(int channel, int pulse) => typeof(CurrentState).GetProperty("ch" + channel + "in").SetValue(MainV2.comPort.MAV.cs, pulse);
+        // The aircraft changes to the mode of the button and reports it, as the header then shows.
+        void Press(NOMADControlsView view, params int[] buttons)
+        {
+            foreach (int button in buttons)
+            {
+                Pulse(ControlMapping.ModeChannel, ModePulses[button - 1]); Call(view, "ObserveTest");
+                MainV2.comPort.MAV.cs.mode = ControlMapping.Buttons[button - 1].For(MappedAircraft.QuadPlane).Name;
+                Thread.Sleep(20); Beat(); Call(view, "ObserveTest");
+            }
+        }
+        // The ground station device answers, and its controls are at rest.
+        void Joystick(NOMADControlsView view, bool passed)
+        {
+            foreach (var item in ((GroundInputTest)Get(view, "_ground")).Items)
+            {
+                // A button has no center: its position is 0 when it is off.
+                item.Problem = false; item.Low = item.High = passed; item.State = "Off"; item.Position = item.Name == "Release" ? 0 : 0.5;
+            }
+            Call(view, "ObserveTest");
+        }
+        // The test starts with the transmitter at rest and the button of QLOITER on.
+        void Start(NOMADControlsView view, int channels)
+        {
+            foreach (int channel in Enumerable.Range(1, channels)) { Pulse(channel, channel <= 4 ? 1500 : 1000); }
+            Pulse(3, 1000); Pulse(ControlMapping.ModeChannel, ModePulses[1]);
+            view.StartTest();
+        }
+        // Each control goes through its full travel.
+        void Pass(NOMADControlsView view)
+        {
+            Start(view, 16); Move(view, 16, 1000, 2000, 1500); Press(view, 1, 2, 3, 4, 5, 6, 2); Joystick(view, true);
+        }
+        // A test in the middle: the sticks and two mode buttons are done, and channels 9 to 12 have no signal.
+        void Middle(NOMADControlsView view)
+        {
+            Start(view, 8); Move(view, 4, 1000, 2000, 1500); Press(view, 1, 2); Pulse(1, 1800); Call(view, "ObserveTest");
+        }
+        // The state that a correction leaves in the page. The in-memory aircraft cannot answer a parameter write.
+        void Result(NOMADControlsView view, StateLevel level, string text, Dictionary<string, float> before, params ParameterChange[] changes)
+        {
+            var originals = (Dictionary<string, float>)Get(view, "Originals"); originals.Clear();
+            foreach (var item in before) { originals[item.Key] = item.Value; }
+            Set(view, "_originalsGeneration", ((ControlMappingSession)Get(view, "_session")).Generation);
+            Set(view, "_restart", level == StateLevel.Normal); Set(view, "_started", DateTime.UtcNow.AddMinutes(-10));
+            Set(view, "_problem", level == StateLevel.Normal ? null : text); Set(view, "_changes", changes.ToList());
+            Call(view, "ShowResult", level, text);
+            view.UpdateData();
+        }
+        ParameterChange Change(string name, float before, float after) => new ParameterChange { Name = name, Before = before, After = after };
+        // The aircraft goes silent: its last heartbeat is old.
+        void Silence(NOMADControlsView view)
+        {
+            Beat(10); _beating = null;
+            long then = Stopwatch.GetTimestamp() - 10 * Stopwatch.Frequency;
+            typeof(DisarmedAircraftSession).GetField("_heartbeat", Hidden).SetValue(Get(view, "_session"), then); Set(view, "_sessionStart", then);
+        }
+        var saved = Config();
+        var standard = new Dictionary<string, double>();
+        var different = new Dictionary<string, double> { ["FLTMODE1"] = 17, ["Q_RTL_MODE"] = 0, ["RC5_OPTION"] = 0,
+            ["RC7_OPTION"] = 153, ["RC10_OPTION"] = 28 };
+        Shot("disconnected", saved, null);
+        Shot("reading", saved, standard, (view, mav) => { mav.param.TotalReported = 900; view.UpdateData(); });
+        foreach (var (state, type) in new[] { ("no-standard", MAVLink.MAV_TYPE.GROUND_ROVER), ("type-unknown", MAVLink.MAV_TYPE.GENERIC) })
+        {
+            Shot(state, saved, standard, (view, mav) =>
+            {
+                mav.param.Clear(); LoadParameters(mav, new Dictionary<string, double> { ["FENCE_TYPE"] = 7 });
+                mav.aptype = type; Beat(); view.UpdateData();
+            });
+        }
+        Shot("healthy", saved, standard);
+        Shot("different", saved, different);
+        Shot("choice", saved, new Dictionary<string, double> { ["RC10_OPTION"] = 28 }, (view, mav) => RenderPluginUi.Check(
+            ((System.Windows.Controls.Grid)Get(view, "_rows")).Children.OfType<System.Windows.Controls.TextBlock>()
+                .Any(cell => cell.Text.StartsWith("Relay1")), "The page shows the number of a function, and not its name."));
+        Shot("armed", saved, different, (view, mav) =>
+        {
+            mav.cs.armed = true; Beat();
+            typeof(DisarmedAircraftSession).GetField("_armed", Hidden).SetValue(Get(view, "_session"), true);
+            view.UpdateData();
+        });
+        var fixes = new[] { Change("FLTMODE1", 17, 11), Change("Q_RTL_MODE", 0, 1), Change("RC5_OPTION", 0, 153), Change("RC7_OPTION", 153, 0) };
+        // The aircraft during a correction: it has the new value of the first settings.
+        Dictionary<string, double> Fixed(int count) => different.ToDictionary(item => item.Key, item =>
+            fixes.Take(count).Where(change => change.Name == item.Key).Select(change => (double)change.After).DefaultIfEmpty(item.Value).First());
+        Shot("writing", saved, Fixed(1), (view, mav) =>
+        {
+            Set(view, "_busy", true); Set(view, "_writing", fixes.ToList()); Set(view, "_sent", fixes.Take(2).ToList());
+            Call(view, "ShowDifferences"); Call(view, "ShowState");
+        });
+        Shot("fixed", saved, new Dictionary<string, double> { ["RC7_OPTION"] = 0 }, (view, mav) => Result(view, StateLevel.Normal,
+            "Fixed and verified 4 settings.", fixes.ToDictionary(change => change.Name, change => change.Before), fixes));
+        Shot("fix-stopped", saved, Fixed(1), (view, mav) =>
+        {
+            Set(view, "_unconfirmed", "Q_RTL_MODE");
+            Result(view, StateLevel.Critical, "Return landing: NOMAD could not confirm the new value.",
+                fixes.Take(2).ToDictionary(change => change.Name, change => change.Before), fixes);
+        });
+        Shot("undo-stopped", saved, Fixed(2), (view, mav) =>
+        {
+            Set(view, "_unconfirmed", "RC7_OPTION"); Set(view, "_undid", true);
+            Result(view, StateLevel.Critical, "Channel 7: NOMAD could not confirm the new value.",
+                fixes.ToDictionary(change => change.Name, change => change.Before),
+                fixes.Reverse().Select(change => Change(change.Name, change.After, change.Before)).ToArray());
+        });
+        typeof(NOMADControlsView).GetField("_unconfirmed", Hidden).SetValue(null, null);
+        Shot("test-start", saved, standard, (view, mav) => { Start(view, 12); Joystick(view, false); });
+        Shot("test", saved, standard, (view, mav) => Middle(view));
+        // The aircraft gets a press, but it does not change its mode in the time limit.
+        Shot("test-mode-refused", saved, standard, (view, mav) =>
+        {
+            Start(view, 12); Joystick(view, false); Pulse(ControlMapping.ModeChannel, ModePulses[2]); Call(view, "ObserveTest");
+            RenderPluginUi.Pump((int)TransmitterTest.ModeLimit.TotalMilliseconds + 700); Call(view, "ObserveTest");
+        });
+        Shot("test-armed", saved, standard, (view, mav) => { Start(view, 12); Move(view, 12, 1000, 1500); Pulse(5, 2000); mav.cs.armed = true;
+            Beat(); Call(view, "ObserveTest"); });
+        Shot("test-complete", saved, standard, (view, mav) => Pass(view));
+        Shot("test-passed", saved, standard, (view, mav) => { Pass(view); view.Answer(true); });
+        // A switch of the ground station keeps its position after the test.
+        var switched = Config();
+        switched.Inputs.Add(JObject.FromObject(new InputBinding { Id = "light", Name = "Light switch", Enabled = true,
+            Device = "Example USB controller", Source = "AxisSwitch2", Axis = "Y", Action = "light:positive" }));
+        Shot("test-passed-switch", switched, standard, (view, mav) => { Pass(view); view.Answer(true); });
+        Shot("test-wrong", saved, standard, (view, mav) => { Pass(view); Pulse(9, 2000); Call(view, "ObserveTest"); view.Answer(false); });
+        Shot("test-stopped", saved, standard, (view, mav) => { Middle(view); view.StopTest(""); });
+        Shot("test-link-lost", saved, standard, (view, mav) => { Middle(view); Silence(view); Call(view, "ObserveTest"); });
+        Shot("test-ground", saved, null, (view, mav) => view.StartTest());
+        Shot("long", Config(true), new Dictionary<string, double> { ["FLTMODE1"] = 17 }, (view, mav) =>
+            { Start(view, 8); Move(view, 4, 1000, 2000, 1500); }, "Unknown");
+        // The question before a write, from the same method as on the page.
+        foreach (var (action, changes) in new[] { ("Fix", fixes), ("Undo", fixes.Select(change => Change(change.Name, change.After, change.Before)).ToArray()) })
+        {
+            RenderPluginUi.Dialog("controls-question", action.ToLowerInvariant(), () =>
+            {
+                LoadMapping(Aircraft(saved, true), different);
+                using (var view = new NOMADControlsView(saved, CancellationToken.None))
                 {
-                    for (int channel = 1; channel <= 8; channel++)
-                    { typeof(CurrentState).GetProperty("ch" + channel + "in").SetValue(MainV2.comPort.MAV.cs, pulse); }
-                    Call(view, "ObserveTest");
+                    return (System.Windows.Forms.Form)view.GetType().GetMethod("Question", Hidden).Invoke(view, new object[] { changes.ToList(), action,
+                        action == "Fix" ? ((List<ControlDifference>)Get(view, "_differences")).ToDictionary(item => item.Name, item => item.Why) :
+                            new Dictionary<string, string>() });
                 }
             });
         }
-        var saved = Config();
-        Shot("disconnected", saved, null);
-        Shot("healthy", saved, new Dictionary<string, double>());
-        Shot("different", saved, new Dictionary<string, double> { ["FLTMODE1"] = 17, ["Q_RTL_MODE"] = 0, ["RC5_OPTION"] = 0,
-            ["RC7_OPTION"] = 153, ["RC10_OPTION"] = 28 });
-        Shot("test", saved, new Dictionary<string, double>(), true);
-        Shot("long", Config(true), new Dictionary<string, double> { ["FLTMODE1"] = 17 }, true);
+    }
+
+    // Mission Planner gets the name of a switch function from its parameter files. A download at its start clears them.
+    // The render has one name in memory, so an image does not depend on the files of this computer.
+    private static void NameSwitchFunction()
+    {
+        var names = (IDictionary)typeof(ParameterMetaDataRepositoryAPMpdef).GetField("_parameterMetaDataXML", Hidden).GetValue(null);
+        names["ArduPlane"] = System.Xml.Linq.XDocument.Parse("<paramfile><vehicles><parameters name=\"ArduPlane\">" +
+            "<param name=\"ArduPlane:RC10_OPTION\"><values><value code=\"28\">Relay1 On/Off</value></values></param>" +
+            "</parameters></vehicles></paramfile>");
+        // The first read puts the name in the cache of Mission Planner, which keeps it when the files are cleared.
+        RenderPluginUi.Check(ParameterMetaDataRepository.GetParameterOptionsInt("RC10_OPTION", "ArduPlane").Count == 1,
+            "The synthetic switch function has no name.");
     }
 
     private static void LoadMapping(MAVState mav, Dictionary<string, double> changes)
@@ -505,6 +671,11 @@ internal static class UiStates
         foreach (var item in ControlMapping.QuadPlane) { values[item.Parameter] = item.Value; }
         foreach (var item in ControlMapping.Switches) { values["RC" + item.Channel + "_OPTION"] = item.Option; }
         foreach (var item in changes) { values[item.Key] = item.Value; }
+        LoadParameters(mav, values);
+    }
+
+    private static void LoadParameters(MAVState mav, Dictionary<string, double> values)
+    {
         foreach (var item in values)
         { mav.param.Add(new MAVLink.MAVLinkParam(item.Key, item.Value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
         mav.param.TotalReported = values.Count;

@@ -17,7 +17,7 @@ namespace NOMAD.MissionPlanner
         private static void RefuseWhileArmed()
         {
             if (MainV2.Comports.Any(connection => connection.BaseStream?.IsOpen == true && connection.MAVlist.Any(aircraft => aircraft.cs.armed)))
-            { throw new InvalidOperationException("Disarm each aircraft first. NOMAD does not use the team repository during a flight."); }
+            { throw new InvalidOperationException("Land first. Then disarm each aircraft."); }
         }
 
         private void TeamAircraft_Click(object sender, EventArgs args)

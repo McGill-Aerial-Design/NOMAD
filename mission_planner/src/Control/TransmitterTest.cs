@@ -9,10 +9,19 @@ namespace NOMAD.MissionPlanner
     internal sealed class TransmitterTest
     {
         private static readonly int[] ArmingOptions = { 153, 154, 165 };
+        // The last line of the function of an arm switch.
+        internal const string ArmWarning = "Test this last: it arms the aircraft.";
         private static readonly string[,] StickEnds = { { "Left", "Right" }, { "Nose down", "Nose up" }, { "Low", "High" }, { "Left", "Right" } };
         private readonly List<Action<Func<int, double>>> _observers = new List<Action<Func<int, double>>>();
+        // The heartbeat comes one time each second, and the aircraft needs a moment to change its mode.
+        internal static readonly TimeSpan ModeLimit = TimeSpan.FromSeconds(3);
         private int _modeChannel, _lastButton;
+        private (int Mode, DateTime Received)? _reported;
+        private string _modeName;
+        private DateTime _now;
         internal readonly List<ControlTestItem> Items = new List<ControlTestItem>();
+        // The mode buttons that the pilot pressed, but the aircraft did not report the mode.
+        internal readonly HashSet<ControlTestItem> Refused = new HashSet<ControlTestItem>();
 
         internal TransmitterTest(Func<string, double?> read, Func<string, double?, string> describe)
         {
@@ -21,7 +30,7 @@ namespace NOMAD.MissionPlanner
             if (_modeChannel > 0)
             {
                 for (int button = 1; button <= ControlMapping.Buttons.Length; button++)
-                { AddModeButton(button, describe("FLTMODE" + button, read("FLTMODE" + button))); }
+                { AddModeButton(button, describe("FLTMODE" + button, read("FLTMODE" + button)), read("FLTMODE" + button)); }
             }
             for (int channel = 1; channel <= 16; channel++)
             {
@@ -30,8 +39,10 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        internal void Observe(Func<int, double> channel)
+        // "reported" is the mode in the last heartbeat, and "modeName" is its name for the operator.
+        internal void Observe(Func<int, double> channel, (int Mode, DateTime Received)? reported, string modeName, DateTime now)
         {
+            _reported = reported; _modeName = modeName; _now = now;
             foreach (var observe in _observers) { observe(channel); }
             if (_modeChannel > 0) { _lastButton = ControlMapping.ButtonAt(channel(_modeChannel)) ?? _lastButton; }
         }
@@ -54,28 +65,39 @@ namespace NOMAD.MissionPlanner
                 bool center = Math.Abs(item.Position - 0.5) < 0.05;
                 // The throttle has no neutral position.
                 item.Active = !center || index == 2;
-                item.State = center ? "Center" : StickEnds[index, item.Position < 0.5 ? 0 : 1] + " · " + item.Position.ToString("P0");
+                item.State = center ? "At center" : StickEnds[index, item.Position < 0.5 ? 0 : 1] + " · " + item.Position.ToString("P0");
             });
         }
 
-        private void AddModeButton(int button, string mode)
+        // A check mark means that the aircraft reported the mode of this button after the pilot pressed it. The aircraft acts only
+        // when the channel changes, so a different mode without a press is normal.
+        private void AddModeButton(int button, string words, double? mode)
         {
-            var item = Add("Mode button " + button, mode);
+            var item = Add("Mode button " + button, words);
+            DateTime? pressed = null;
             _observers.Add(channels =>
             {
                 double pwm = channels(_modeChannel);
-                if (!Valid(pwm, item)) { return; }
+                if (!Valid(pwm, item)) { pressed = null; return; }
                 item.Active = ControlMapping.ButtonAt(pwm) == button;
                 item.Position = item.Active ? 1 : 0;
-                // The buttons share one channel. A button passes when the channel changes to its value.
-                if (item.Active && _lastButton != 0 && _lastButton != button) { item.Low = item.High = true; }
-                item.State = item.Active ? item.Passed ? "On" : "On. Press another first" : item.Passed ? "Tested" : "Press it";
+                if (!item.Active) { pressed = null; }
+                // The buttons share one channel. A press is a change of the channel to the value of this button.
+                else if (_lastButton != 0 && _lastButton != button) { pressed = _now; Refused.Remove(item); }
+                // A heartbeat from before the press says nothing about the press.
+                bool answered = pressed != null && _reported?.Received > pressed;
+                if (answered && _reported?.Mode == mode) { item.Low = item.High = true; pressed = null; Refused.Remove(item); }
+                else if (answered && _now - pressed >= ModeLimit) { Refused.Add(item); }
+                item.State = Refused.Contains(item) ? item.Active ? "Pressed. The aircraft stays in " + _modeName + "." :
+                        "The aircraft did not change its mode. Press it again." :
+                    !item.Active ? item.Passed ? "" : "Press it" : item.Passed ? "On now" :
+                    pressed != null ? "Pressed" : "On now. Press a different button.";
             });
         }
 
         private void AddSwitch(int channel, string function, bool arms)
         {
-            var item = Add("Channel " + channel, function + (arms ? "\nTest this last: it arms the aircraft." : ""));
+            var item = Add("Channel " + channel, function + (arms ? "\n" + ArmWarning : ""));
             _observers.Add(channels =>
             {
                 double pwm = channels(channel);

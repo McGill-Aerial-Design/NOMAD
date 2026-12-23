@@ -247,8 +247,13 @@ namespace NOMAD.MissionPlanner
             if (newView != null)
             {
                 newView.Dock = DockStyle.Fill;
+                // A page with a WpfPage frame has its own header and edge.
+                bool framed = newView is NOMADControlsView;
+                _pageHeaderHost.Visible = !framed;
+                _viewContainer.Padding = framed ? Padding.Empty : PagePadding;
                 _viewContainer.Controls.Add(newView);
                 _currentView = newView;
+                if (framed) { ShowPageHeader(); }
                 if (newView is NOMADSimulationView simulation) { simulation.UpdateData(); }
             }
         }
@@ -266,7 +271,13 @@ namespace NOMAD.MissionPlanner
         }
 
         // Mission Planner can change its list of links during the read. That must not stop a change of the page.
-        private void ShowPageHeader() => Guard.Try("Page header", () => _pageHeader.Show(_pageTitle), Guard.Notify);
+        private void ShowPageHeader() => Guard.Try("Page header", () =>
+        {
+            if (!(_currentView is NOMADControlsView controls)) { _pageHeader.Show(_pageTitle); return; }
+            // This page has its own header. Its state line and its buttons also depend on the arm state.
+            controls.ShowHeader();
+            if (_updateTimer?.Enabled == true) { controls.UpdateData(); }
+        }, Guard.Notify);
 
         // ============================================================
         // Update Timer
