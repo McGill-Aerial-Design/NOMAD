@@ -210,9 +210,24 @@ internal static class NativeTerminationTests
             Require(peer.ModeCommands == 1, "Payload Safes without an answer held each termination: " + outcome);
             Console.WriteLine("Safes without an answer: the last refusal came at " + refused + " ms; the gesture at " +
                 started + " ms was accepted at " + clock.ElapsedMilliseconds + " ms");
-            peer.AnswerServo = true;
-            Require(peer.Complete(first).Contains("not confirmed") && peer.Complete(second).Contains("Safe accepted"),
-                "The termination changed the result of a payload Safe: " + first.Result + " | " + second.Result);
+            // The aircraft answers only the second payload. Neither its ACKs nor that of the termination confirm the first Safe.
+            var retry = payload.GetField("SafeRetryMs", HiddenStatic);
+            object time = retry.GetValue(null);
+            retry.SetValue(null, 500);
+            try
+            {
+                peer.AnswerServo = channel => channel == 10;
+                var wait = Stopwatch.StartNew();
+                while (peer.ServoAnswers[10] == 0 && wait.ElapsedMilliseconds < 12000) { peer.Pump(10); }
+                peer.Pump(1000);
+                Require(peer.ServoAnswers[10] > 0 && !first.IsCompleted && peer.ServoAnswers[9] == 0,
+                    "The ACK of a different command confirmed the first Safe: " + peer.ServoAnswers[10]);
+                // A Safe goes on until its own answer, also after a termination.
+                peer.AnswerServo = channel => true;
+                Require(peer.Complete(first).Contains("Safe accepted") && peer.Complete(second).Contains("Safe accepted") &&
+                    peer.ServoAnswers[9] > 0, "The termination ended a payload Safe: " + first.Result + " | " + second.Result);
+            }
+            finally { retry.SetValue(null, time); }
             payload.GetMethod("Shutdown", HiddenStatic).Invoke(null, null);
         }
         Console.WriteLine("PASS termination goes before payload Safes without an answer");
@@ -881,7 +896,8 @@ internal static class NativeTerminationTests
         internal readonly ManualResetEventSlim ReleaseRate = new ManualResetEventSlim();
         internal readonly ManualResetEventSlim DiscoverySeen = new ManualResetEventSlim();
         internal readonly ManualResetEventSlim ReleaseDiscovery = new ManualResetEventSlim();
-        internal volatile bool AnswerServo;
+        internal volatile Func<int, bool> AnswerServo = channel => false;
+        internal readonly int[] ServoAnswers = new int[17];
         internal readonly ManualResetEventSlim ServoSeen = new ManualResetEventSlim();
         internal uint Mode = 29;
         internal byte System = 201;
@@ -1006,8 +1022,11 @@ internal static class NativeTerminationTests
                             ServoSeen.Set();
                             // The answers are lost, not the aircraft.
                             SendHeartbeat(0, Armed);
-                            if (AnswerServo)
-                            { Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t { command = command.command }); }
+                            if (AnswerServo((int)command.param1))
+                            {
+                                Interlocked.Increment(ref ServoAnswers[(int)command.param1]);
+                                Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t { command = command.command });
+                            }
                         }
                         if (!discovery && !setMode && command.command != 185) { continue; }
                         Require(command.target_system == System && command.target_component == 42,
