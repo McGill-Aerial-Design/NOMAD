@@ -108,7 +108,7 @@ namespace NOMAD.MissionPlanner
             }
             catch (Exception ex)
             {
-                Log.Error("Fly to here preflight failed: " + ex);
+                Log.Error("Fly to here preflight failed", ex);
                 refusal = "preflight failed (" + ex.GetType().Name + "; see the log).";
             }
             _goToItem.Enabled = refusal == null;
@@ -125,7 +125,7 @@ namespace NOMAD.MissionPlanner
             try { ConfirmAndStartGoTo(); }
             catch (Exception ex)
             {
-                Log.Error("Fly to here start failed: " + ex);
+                Log.Error("Fly to here start failed", ex);
                 MessageBox.Show(Host.MainForm, "Fly to here did not start: " + ex.GetType().Name + ". See the log.",
                     "NOMAD: fly to here not started");
             }

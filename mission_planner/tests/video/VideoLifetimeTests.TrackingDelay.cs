@@ -17,7 +17,7 @@ internal static partial class VideoLifetimeTests
         {
             var pipeline = new FakeVideoPipeline();
             FakeVisualTracker tracker = null;
-            var profile = new VideoInputProfile { Name = "Processing delay", Url = "udp://@:5600",
+            var profile = new VideoInputProfile { Name = "Processing delay", Url = OwnAddress(),
                 TrackingMode = mode.ToString(), TrackingCalibrated = true, TrackingMaxRateDegSec = 60 };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, selected) => tracker = new FakeVisualTracker()))

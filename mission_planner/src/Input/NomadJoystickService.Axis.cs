@@ -35,47 +35,41 @@ namespace NOMAD.MissionPlanner
             value = 0;
             if (state == null || string.IsNullOrWhiteSpace(name) || float.IsNaN(deadzone) ||
                 float.IsInfinity(deadzone) || deadzone < 0 || deadzone >= 1) { return false; }
-            try
+            int raw;
+            if (name.Equals("Slider1", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Slider2", StringComparison.OrdinalIgnoreCase))
             {
-                int raw;
-                if (name.Equals("Slider1", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("Slider2", StringComparison.OrdinalIgnoreCase))
-                {
-                    int index = name.Equals("Slider1", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
-                    var sliders = state.GetSlider();
-                    if (sliders == null || sliders.Length <= index)
-                    {
-                        return false;
-                    }
-                    raw = sliders[index];
-                }
-                else if (AxisProps.TryGetValue(name, out var property))
-                {
-                    raw = (int)property.GetValue(state, null);
-                }
-                else
+                int index = name.Equals("Slider1", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+                var sliders = state.GetSlider();
+                if (sliders == null || sliders.Length <= index)
                 {
                     return false;
                 }
-                if (raw < 0 || raw > 65535)
-                {
-                    return false;
-                }
-                // The unsigned axis midpoint falls between these two integer samples.
-                if (raw == 32767 || raw == 32768) { return true; }
-                float normalized = (raw - 32767.5f) / 32767.5f;
-                if (Math.Abs(normalized) < deadzone)
-                {
-                    return true;
-                }
-                float signed = (normalized < 0 ? -1 : 1) * (Math.Abs(normalized) - deadzone) / (1 - deadzone);
-                value = invert ? -signed : signed;
-                return true;
+                raw = sliders[index];
             }
-            catch
+            else if (AxisProps.TryGetValue(name, out var property))
+            {
+                // Not GetValue, which hides the error of a device in a TargetInvocationException.
+                raw = ((Func<int>)property.GetMethod.CreateDelegate(typeof(Func<int>), state))();
+            }
+            else
             {
                 return false;
             }
+            if (raw < 0 || raw > 65535)
+            {
+                return false;
+            }
+            // The unsigned axis midpoint falls between these two integer samples.
+            if (raw == 32767 || raw == 32768) { return true; }
+            float normalized = (raw - 32767.5f) / 32767.5f;
+            if (Math.Abs(normalized) < deadzone)
+            {
+                return true;
+            }
+            float signed = (normalized < 0 ? -1 : 1) * (Math.Abs(normalized) - deadzone) / (1 - deadzone);
+            value = invert ? -signed : signed;
+            return true;
         }
 
     }

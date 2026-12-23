@@ -31,7 +31,7 @@ namespace NOMAD.MissionPlanner
             _lblUnreadCount.Margin = new Thickness(8, 0, 0, 0);
             _lblUnreadCount.Padding = new Thickness(5, 1, 5, 1);
             _lblUnreadCount.Foreground = WpfTheme.Text;
-            _lblUnreadCount.Background = WpfTheme.Accent;
+            _lblUnreadCount.Background = WpfTheme.Hover;
             title.Children.Add(_lblUnreadCount);
             header.Children.Add(title);
             root.Children.Add(header);
@@ -61,8 +61,10 @@ namespace NOMAD.MissionPlanner
             }
             if (_disposed) { return; }
             _notificationListPanel.Children.Clear();
-            // Alerts come first, so failed NOMAD work cannot push them out of the 50 rows. OrderBy keeps the time order.
-            foreach (var notification in _notificationService.Notifications.OrderBy(item => item.GivesWay).Take(50))
+            // Open alerts come first and failed NOMAD work comes last, so an alert stays in the 50 rows. OrderBy keeps the time
+            // order.
+            var rows = _notificationService.Notifications.OrderBy(item => item.Open ? 0 : item.GivesWay ? 2 : 1).Take(50);
+            foreach (var notification in rows)
             {
                 _notificationListPanel.Children.Add(CreateItem(notification));
             }
@@ -89,10 +91,10 @@ namespace NOMAD.MissionPlanner
             meta.Children.Add(new TextBlock { Text = notification.Category.ToString(), Foreground = WpfTheme.Text,
                 FontWeight = FontWeights.Bold, TextTrimming = TextTrimming.CharacterEllipsis });
             meta.Children.Add(new TextBlock { Text = notification.TimestampFormatted, Foreground = WpfTheme.SecondaryText,
-                FontSize = 10 });
+                FontSize = NOMADTheme.TEXT_META });
             row.Children.Add(meta);
             var content = new StackPanel { Margin = new Thickness(0, 6, 8, 6) };
-            content.Children.Add(new TextBlock { Text = notification.Title ?? "", Foreground = severity,
+            content.Children.Add(new TextBlock { Text = notification.Title ?? "", Foreground = WpfTheme.Text,
                 FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap });
             content.Children.Add(new TextBlock { Text = notification.Message ?? "", Foreground = WpfTheme.SecondaryText,
                 TextWrapping = TextWrapping.Wrap });

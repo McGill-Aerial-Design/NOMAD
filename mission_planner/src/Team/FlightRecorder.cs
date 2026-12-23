@@ -54,7 +54,7 @@ namespace NOMAD.MissionPlanner
             return sample;
         }
 
-        private static bool IsOpen(MAVLinkInterface connection) => connection?.BaseStream?.IsOpen == true &&
+        internal static bool IsOpen(MAVLinkInterface connection) => connection?.BaseStream?.IsOpen == true &&
             !connection.logreadmode;
 
         // Only a simulated ArduPilot has it.

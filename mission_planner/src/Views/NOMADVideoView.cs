@@ -51,19 +51,18 @@ namespace NOMAD.MissionPlanner
             videoHost.BackColor = Color.Black;
             _split.Panel1.Controls.Add(videoHost);
 
-            try
+            Guard.Try("Actuator controls", () =>
             {
                 _actuatorPanel = new ActuatorControlPanel(_config) { Dock = DockStyle.Fill, BackColor = NOMADTheme.CARD_BG };
                 _split.Panel2.Controls.Add(_actuatorPanel);
-            }
-            catch (Exception ex)
+            }, (name, error) =>
             {
-                var error = WpfUi.Text($"Actuator controls unavailable: {ex.Message}");
-                error.Foreground = WpfTheme.Error;
-                error.Margin = new System.Windows.Thickness(NOMADTheme.PAD);
-                var errorHost = WpfUi.Host(error); errorHost.BackColor = NOMADTheme.CARD_BG;
+                var text = WpfUi.Text($"Actuator controls unavailable: {error.Message}");
+                text.Foreground = WpfTheme.Error;
+                text.Margin = new System.Windows.Thickness(NOMADTheme.PAD);
+                var errorHost = WpfUi.Host(text); errorHost.BackColor = NOMADTheme.CARD_BG;
                 _split.Panel2.Controls.Add(errorHost);
-            }
+            });
             _split.Panel2.Controls.Add(SidebarHeader());
 
             var tab = WpfUi.Action("◂ Payloads", () => ShowSidebar(true));

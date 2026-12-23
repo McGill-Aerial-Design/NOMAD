@@ -211,13 +211,18 @@ namespace NOMAD.MissionPlanner
                 {
                     run.Failure = error.Message;
                     Log.Error("Simulation start failed", error);
-                    try { File.WriteAllText(Path.Combine(run.Directory, "startup-error.log"), error.ToString()); }
-                    catch (Exception logError) when (logError is IOException || logError is UnauthorizedAccessException)
-                    { Log.Error("startup-error.log was not written", logError); }
                     Update(run, "Failed", error.Message + " Open the session logs for details.");
                 }
                 run.Started.TrySetResult(true);
-                await StopAsync(run).ConfigureAwait(false);
+                // The stop starts first: the text of an error reads symbols from the disk.
+                var stopped = StopAsync(run);
+                if (!canceled)
+                {
+                    try { File.WriteAllText(Path.Combine(run.Directory, "startup-error.log"), error.ToString()); }
+                    catch (Exception logError) when (logError is IOException || logError is UnauthorizedAccessException)
+                    { Log.Error("startup-error.log was not written", logError); }
+                }
+                await stopped.ConfigureAwait(false);
                 if (!canceled) { throw; }
             }
         }

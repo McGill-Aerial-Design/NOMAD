@@ -21,7 +21,7 @@ namespace NOMAD.MissionPlanner
             _isCurrent = isCurrent;
             _open = open;
             ForeColor = Color.White;
-            BackColor = NOMADTheme.ACCENT;
+            BackColor = NOMADTheme.BRAND;
             _strip.ContextMenuStripChanged += HostContextChanged;
             HostContextChanged(this, EventArgs.Empty);
         }
