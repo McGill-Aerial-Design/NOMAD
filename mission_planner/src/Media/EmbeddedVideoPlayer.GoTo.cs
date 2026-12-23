@@ -94,6 +94,9 @@ namespace NOMAD.MissionPlanner
             if (_goTo?.Active != true) { return; }
             if (IsTracking) { StopGoTo("gimbal tracking started"); return; }
             var camera = GoToCamera(out double age, out double? aircraftMinusCamera);
+            // While the camera closes, the go-to holds and stops as without this text, but it names the first cause.
+            string fault = _session.StreamFault;
+            if (fault != null) { _flightFollow.ObstacleGap = "the video failed: " + fault; }
             _goTo.Update(camera, age, aircraftMinusCamera, _input);
         }
 

@@ -69,6 +69,81 @@ internal static partial class PluginUiTests
         Case("console failure", ConsoleFailure);
         Case("failed flight check", FailedFlightCheck);
         Case("no satellites", NoSatellites);
+        Case("first EKF report", FirstEkfReport);
+        Case("EKF position losses", EkfPositionLosses);
+        Case("GPS fix losses", GpsFixLosses);
+        Case("small GPS fix changes", SmallFixChanges);
+        Case("silent aircraft", SilentAircraft);
+        Case("log playback", LogPlayback);
+        Case("battery change", BatteryChange);
+        Case("battery no data", BatteryNoData);
+        Case("critical battery no data", CriticalBatteryNoData);
+        Case("battery never sent", BatteryNeverSent);
+        Case("battery unknown", BatteryUnknown);
+        Case("hidden battery", HiddenBattery);
+        Case("battery without a voltage", BatteryWithoutVoltage);
+        Case("GPS and EKF no data", GpsAndEkfNoData);
+        Case("rangefinder and altitude", RangefinderAndAltitude);
+        Case("value not stored", ValueNotStored);
+        Case("short EKF loss", ShortEkfLoss);
+        Case("reconnect in flight", ReconnectInFlight);
+        Case("disarmed return", DisarmedReturn);
+        Case("two silent aircraft", TwoSilentAircraft);
+        Case("transfer after no data", TransferAfterNoData);
+        Case("reconnect without parameters", ReconnectWithoutParameters);
+        Case("loss voice", LossVoice);
+        Case("stopped while not selected", StoppedWhileNotSelected);
+        Case("fast reconnect", FastReconnect);
+        Case("second radio", SecondRadio);
+        Case("silent second radio", SilentSecondRadio);
+        Case("changed while not selected", ChangedWhileNotSelected);
+        Case("never selected", NeverSelected);
+        Case("late heartbeat", LateHeartbeat);
+        Case("warning then critical", WarningThenCritical);
+        Case("end of a playback", EndOfPlayback);
+        Case("slow ground reconnect", SlowGroundReconnect);
+        Case("limits after a stop", LimitsAfterStop);
+        Case("live battery in an outage", LiveBatteryInOutage);
+        Case("battery of a second radio", BatteryOfSecondRadio);
+        Case("good second radio", GoodSecondRadio);
+        Case("delayed critical voice", DelayedCriticalVoice);
+        Case("guard, critical capacity", CriticalCapacity);
+        Case("guard, unknown capacity", UnknownCapacity);
+        Case("slow selected radio", SlowSelectedRadio);
+        Case("armed after the last voltage", ArmedAfterLastVoltage);
+        Case("failure at the selection", FailureAtSelection);
+        Case("second critical battery", SecondCriticalBattery);
+        Case("guard, critical outages", CriticalOutages);
+        Case("guard, two aircraft on one link", TwoAircraftOnOneLink);
+        Case("simulation not selected", SimulationNotSelected);
+        Case("guard, running simulation", RunningSimulation);
+        Case("heard before the selection", HeardBeforeSelection);
+        Case("new battery without the handler", NewBatteryWithoutHandler);
+        Case("last voltage before a close", LastVoltageBeforeClose);
+        Case("voltage without limits", VoltageWithoutLimits);
+        Case("phrases of two aircraft", PhrasesOfTwoAircraft);
+        Case("critical row", CriticalRow);
+        Case("packet threads", PacketThreads);
+        Case("monitor without voltage", MonitorWithoutVoltage);
+        Case("slow transfer", SlowTransfer);
+        Case("end of a transfer", EndOfTransfer);
+        Case("read by name", ReadByName);
+        Case("no data voice", NoDataVoice);
+        Case("fast fall", FastFall);
+        Case("loss with a critical battery", LossWithCriticalBattery);
+        Case("armed without a fix", ArmedWithoutFix);
+        Case("no heartbeat", NoHeartbeat);
+        Case("lost handler", LostHandler);
+        Case("return on a new link", ReturnOnNewLink);
+        Case("closed rows refresh", ClosedRowsRefresh);
+        Case("stop in a check", StopInCheck);
+        Case("closed connection", ClosedConnection);
+        Case("critical battery voice", CriticalBatteryVoice);
+        Case("notice order", NoticeOrder);
+        Case("EKF lost at the start", EkfLostAtStart);
+        Case("power cycle", PowerCycle);
+        Case("same system id", SameSystemId);
+        Case("flapping EKF", FlappingEkf);
         Case("failed toast", FailedToast);
         Case("failed card", FailedCard);
         Case("failed link status", FailedLinkStatus);
@@ -499,6 +574,8 @@ internal static partial class PluginUiTests
         try
         {
             service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "Land now");
+            service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "New", atOnce: true);
+            Check(open.Count == 1, "A repeated alert has more than one toast: " + open.Count);
             var battery = open[0];
             foreach (var cause in new Exception[] { new IOException(), new TimeoutException(), new FormatException() })
             { UiAsync.Run(null, () => Task.FromException(cause), "One command"); }
@@ -641,29 +718,14 @@ internal static partial class PluginUiTests
     // A GPS check that fails must not hide a critical battery in the same second.
     private static void FailedFlightCheck(NotificationService service, string log)
     {
-        var previous = global::MissionPlanner.MainV2.comPort;
-        bool sound = AudioAlerts.Enabled, speech = AudioAlerts.SpeechEnabled;
-        AudioAlerts.Enabled = AudioAlerts.SpeechEnabled = false;
-        var port = new global::MissionPlanner.MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1, logreadmode = true };
-        global::MissionPlanner.MainV2.comPort = port;
-        try
-        {
-            port.MAV.cs.satcount = 3;
-            port.MAV.cs.battery_voltage = 10;
-            foreach (var (name, value) in new[] { ("BATT_MONITOR", 4.0), ("BATT_CRT_VOLT", 20.4) })
-            { port.MAV.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
-            Check(port.MAV.cs.connected, "The fixture has no connected aircraft.");
-            service.NotificationAdded += (sender, args) =>
-            { if (args.Notification.Category == NotificationCategory.GPS) { throw new IOException("GPS cause"); } };
-            CallHidden(service, "MonitorTimer_Elapsed", null, null);
-            Check(Shows(service, "BATT1 Critical", "LAND NOW"), "A failed GPS check stopped the battery check.");
-            Check(Shows(service, "GPS monitoring failed", "GPS cause"), "A failed GPS check gave no notification.");
-        }
-        finally
-        {
-            global::MissionPlanner.MainV2.comPort = previous;
-            AudioAlerts.Enabled = sound; AudioAlerts.SpeechEnabled = speech;
-        }
+        var aircraft = new Aircraft();
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        service.NotificationAdded += (sender, args) =>
+        { if (args.Notification.Category == NotificationCategory.GPS) { throw new IOException("GPS cause"); } };
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3, 3), () => aircraft.Battery(15));
+        Check(Shows(service, "BATT1 Critical", "LAND NOW"), "A failed GPS check stopped the battery check.");
+        Check(Shows(service, "GPS monitoring failed", "GPS cause"), "A failed GPS check gave no notification.");
     }
 
     private static void NoSatellites(NotificationService service, string log)

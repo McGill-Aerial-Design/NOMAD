@@ -16,7 +16,7 @@ internal static partial class VideoLifetimeTests
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Independent samples", Url = "udp://@:5600",
+            var profile = new VideoInputProfile { Name = "Independent samples", Url = OwnAddress(),
                 TrackingCalibrated = true };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
@@ -92,7 +92,7 @@ internal static partial class VideoLifetimeTests
             foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .5) })
             { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32, null); }
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Selection flow", Url = "udp://@:5600", TrackingCalibrated = true };
+            var profile = new VideoInputProfile { Name = "Selection flow", Url = OwnAddress(), TrackingCalibrated = true };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
             {
@@ -165,7 +165,7 @@ internal static partial class VideoLifetimeTests
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Box frame", Url = "udp://@:5600", TrackingCalibrated = true };
+            var profile = new VideoInputProfile { Name = "Box frame", Url = OwnAddress(), TrackingCalibrated = true };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
             {
@@ -216,7 +216,7 @@ internal static partial class VideoLifetimeTests
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Depth tint", Url = "udp://@:5600", TrackingCalibrated = true };
+            var profile = new VideoInputProfile { Name = "Depth tint", Url = OwnAddress(), TrackingCalibrated = true };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
             {
@@ -481,26 +481,57 @@ internal static partial class VideoLifetimeTests
     // The display lane refuses a detection that is larger than its image.
     private sealed class OversizeDetector : IVideoDetector
     {
+        internal readonly ManualResetEventSlim Release = new ManualResetEventSlim();
         public string Identity => "oversize detector";
         public IReadOnlyList<VideoDetection> Detect(Bitmap frame, CancellationToken token) =>
             new[] { new VideoDetection(2, "car", .8f, new RectangleF(0, 0, frame.Width + 10, frame.Height)) };
-        public void Dispose() { }
+        public void Dispose() => Release.Wait();
     }
 
-    // An error of the display lane ends the stream with its cause, not with a picture that stands still.
+    // An error of the display lane ends the stream with its cause, not with a picture that stands still. Fly follow gets the
+    // cause at once: here the detector holds the end of the stream.
     private static void DisplayFailure()
     {
-        var pipeline = new FakeVideoPipeline();
-        using (var session = new VideoSession(() => pipeline, (path, token) => new OversizeDetector()))
+        var pipeline = new FakeVideoPipeline(); var detector = new OversizeDetector();
+        using (var session = new VideoSession(() => pipeline, (path, token) => detector))
         {
             session.ConfigureDetection(true, ""); session.Start("fake");
             var clock = Stopwatch.StartNew();
-            while (session.State != VideoState.Stopped && clock.ElapsedMilliseconds < 30000)
-            { pipeline.Frames.Add(SolidVideoImage(Color.Red)); Thread.Sleep(50); }
-            Check(session.State == VideoState.Stopped && session.Error == "Detection exceeds its image.",
-                "A failed picture left the stream " + session.State + " with the error: " + session.Error);
+            string fault;
+            try
+            {
+                while ((fault = session.TargetFault) == null && clock.ElapsedMilliseconds < 15000)
+                { pipeline.Frames.Add(SolidVideoImage(Color.Red)); Thread.Sleep(50); }
+            }
+            // The stream cannot end before this, so an earlier fault did not wait for the end.
+            finally { detector.Release.Set(); }
+            Check(fault != null, "Fly follow did not get the cause before the end of the stream");
+            Wait(session.Completion, "the end of the stream");
+            Check(session.State == VideoState.Stopped && session.Error == "Detection exceeds its image." &&
+                session.TargetFault == "Tracking stopped: the video failed: Detection exceeds its image.",
+                "A failed picture left the stream " + session.State + " with: " + session.Error + " / " + session.TargetFault);
         }
         CheckClean(pipeline);
+    }
+
+    // Depth that cannot get a media worker gives the reason of the last end, not the text for a bad model.
+    private static void DepthWithoutWorker()
+    {
+        string cause = MediaWorkerHost.LastFailure;
+        try
+        {
+            MediaWorkerHost.LastFailure = "a test cause";
+            using (var session = new VideoSession(() => new FakeVideoPipeline()))
+            {
+                var type = typeof(VideoSession).GetNestedType("DepthWorker", System.Reflection.BindingFlags.NonPublic);
+                object depth = Activator.CreateInstance(type, Private, null, new object[] { session, CancellationToken.None }, null);
+                SetField(depth, "_revision", GetField<long>(session, "_depthRevision"));
+                type.GetMethod("Fail", Private).Invoke(depth, new object[] { new MediaWorkerException() });
+                Check(session.DepthStatus == "Depth off: the media worker stopped (a test cause)." &&
+                    session.AnalysisError == session.DepthStatus, "Depth shows: " + session.DepthStatus);
+            }
+        }
+        finally { MediaWorkerHost.LastFailure = cause; }
     }
 
     // What the operator reads in the status bar, and why fly follow stopped.
@@ -519,7 +550,7 @@ internal static partial class VideoLifetimeTests
                 Action<EmbeddedVideoPlayer, FakeVideoPipeline, List<FakeVisualTracker>, Func<string>> test)
             {
                 var pipeline = new FakeVideoPipeline(); var trackers = new List<FakeVisualTracker>();
-                var profile = new VideoInputProfile { Name = "Tracker failure", Url = "udp://@:5600", TrackingCalibrated = true };
+                var profile = new VideoInputProfile { Name = "Tracker failure", Url = OwnAddress(), TrackingCalibrated = true };
                 using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline, peer.Config,
                     createTracker: (token, mode) =>
                     { var tracker = new FakeVisualTracker(); prepare?.Invoke(tracker); trackers.Add(tracker); return tracker; }))
@@ -556,7 +587,13 @@ internal static partial class VideoLifetimeTests
                     Select(player, pipeline, () => session.TrackerError != null);
                     WaitUi(() => { Tick(player); return !player.SelectedRegion.HasValue; }, "failed selection");
                     if (bar() != expected) { wrong.Add("After " + fault.GetType().Name + ", the bar shows: " + bar()); }
-                    if (depth) { return; }
+                    if (depth)
+                    {
+                        string tip = GetField<System.Windows.Controls.TextBlock>(player, "_lblVisionStatus").ToolTip as string;
+                        if (tip == null || tip.IndexOf(depthOff) < 0 || tip.IndexOf(depthOff) != tip.LastIndexOf(depthOff))
+                        { wrong.Add("The tooltip does not have the depth error one time: " + tip); }
+                        return;
+                    }
                     healthy = true;
                     // The tracker that is loaded now can be an unhealthy one.
                     Select(player, pipeline, () => player.RegionReady);
@@ -824,7 +861,7 @@ internal static partial class VideoLifetimeTests
             StartPosition = FormStartPosition.Manual, Size = new Size(800, 600) };
         var pipeline = new FakeVideoPipeline();
         FakeVisualTracker tracker = null;
-        using var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Slow selection", Url = "udp://@:5600" },
+        using var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Slow selection", Url = OwnAddress() },
             true, CancellationToken.None, () => pipeline,
             createTracker: (token, mode) => tracker = new FakeVisualTracker { HoldUpdates = true });
         form.Controls.Add(WpfUi.Host(player)); form.Show();

@@ -40,13 +40,13 @@ namespace NOMAD.MissionPlanner
             NotificationsCleared?.Invoke(this, EventArgs.Empty);
         }
 
-        // Call this with _lock. A full list loses its oldest failure first, then its oldest alert.
+        // Call this with _lock. A full list loses its oldest failure first, then its oldest alert that is not open.
         private void AddRow(Notification notification)
         {
             _notifications.Add(notification);
             if (_notifications.Count <= MAX_NOTIFICATIONS) { return; }
             int failure = _notifications.FindIndex(item => item.GivesWay);
-            _notifications.RemoveAt(failure < 0 ? 0 : failure);
+            _notifications.RemoveAt(failure >= 0 ? failure : _notifications.FindIndex(item => !item.Open));
         }
     }
 }

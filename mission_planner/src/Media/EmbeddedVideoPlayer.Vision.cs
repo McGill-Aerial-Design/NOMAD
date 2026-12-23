@@ -376,6 +376,8 @@ namespace NOMAD.MissionPlanner
                 {
                     if (FreshTrackingVideo()) { PauseTracking("Tracking delayed; waiting for verified image"); }
                     else { DisarmTracking("Video receipt gap"); }
+                    // The end of the tracker or of the media worker can retire the target here.
+                    if (!_selectedRegion.HasValue) { return; }
                 }
                 _selectionInitialized = true;
                 _latestTrackingSample = sample;
@@ -537,7 +539,9 @@ namespace NOMAD.MissionPlanner
             { _lblVisionStatus.Foreground = WpfTheme.Warning; }
             else { _lblVisionStatus.ClearValue(System.Windows.Controls.TextBlock.ForegroundProperty); }
             _lblStatus.ToolTip = _lblStatus.Text + "\n" + detail;
-            _lblVisionStatus.ToolTip = _lblVisionStatus.Text + "\n" + detail.Replace(" | ", "\n");
+            // The bar can show a line of the detail, so each line comes one time.
+            _lblVisionStatus.ToolTip = string.Join("\n",
+                (_lblVisionStatus.Text + "\n" + detail.Replace(" | ", "\n")).Split('\n').Distinct());
             _detectButton.Content = _session.DetectionLoading ? "Loading…" : _session.DetectionEnabled ? "Detect on" : "Detect";
             VideoControls.AutoFollowCaption.Text = _autoFollow ? "Auto follow on" : "Auto follow";
             AutomationProperties.SetName(VideoControls.AutoFollowButton, VideoControls.AutoFollowCaption.Text);

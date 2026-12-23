@@ -71,7 +71,10 @@ namespace NOMAD.MissionPlanner
                         Press(VideoControls.DepthMapButton, _showDepthMap, on);
                 case "nomad:geo": return FreezeGeo();
                 case "nomad:snapshot":
-                    return TakeSnapshot(Environment.GetFolderPath(Environment.SpecialFolder.Desktop)) == null ? _lblStatus.Text : null;
+                    // A failed snapshot gives its own notification.
+                    bool picture = _displayFrame != null;
+                    TakeSnapshot();
+                    return picture ? null : _lblStatus.Text;
                 case "nomad:play": return Press(VideoControls.PlayButton, _playbackRequested, on);
                 default: return Press(VideoControls.FullscreenButton);
             }
