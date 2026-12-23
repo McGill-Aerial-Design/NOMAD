@@ -211,7 +211,7 @@ namespace NOMAD.MissionPlanner
             if (camera.CaptureTicks < _learnFrom) { return "gimbal moving"; }
             _learnServo = camera.Source?.Contains("servo") == true;
             if (depth.Airframe == null) { return "the airframe model is loading"; }
-            if (motion.Armed) { return AircraftArmed; }  // The sweep stops itself.
+            if (motion.Armed) { return AircraftArmed; }
             if (_learner.Pass(body.YawDegrees) != _learnPass)
             { return _learnPass == 0 ? "keep the aircraft heading" : "the aircraft turned back"; }
             _learner.Vote(new AirframeView(depth.ImageSize, _input, camera, body), depth.Airframe,

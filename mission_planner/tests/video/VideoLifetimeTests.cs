@@ -327,6 +327,7 @@ internal static partial class VideoLifetimeTests
             Run("camera delay check: a complete check", CompleteCameraDelayCheck);
             Run("camera delay check: the picture of an earlier movement does not count", EarlierMovementDoesNotCount);
             Run("camera delay check: a slow movement is not a still picture", SlowMovementIsNotStill);
+            Run("camera delay check: a slow gimbal ends each movement before the next one", SlowGimbalEndsEachMovement);
             Run("camera delay check: a start during tracking is complete", CameraDelayCheckStartsDuringTracking);
             Run("camera delay check: each stop gives a notice", EachStoppedCheckGivesANotice);
             Run("camera delay check: a short busy link delays the return", ShortBusyLinkDelaysTheReturn);
@@ -371,6 +372,9 @@ internal static partial class VideoLifetimeTests
                 () => AirframeSweepStopsFor("aircraft", "the aircraft, its connection or the saved settings changed"));
             Run("airframe sweep: Retract wins in a movement", () => AirframeSweepStopsFor("Retract", "manual gimbal input"));
             Run("airframe sweep: arming stops it in a movement", () => AirframeSweepStopsFor("arm", "the aircraft is armed"));
+            Run("airframe sweep: an old heartbeat stops it in a movement", () => AirframeSweepStopsFor("silence",
+                "NOMAD does not know if the aircraft is disarmed"));
+            Run("airframe sweep: arming during a step without an answer ends learning at once", ArmingDuringAStepEndsLearning);
             Run("airframe sweep: a flight command stops it",
                 () => AirframeSweepStopsFor("flight", "a NOMAD flight command is active"));
             Run("airframe sweep: another page stops it", () => AirframeSweepStopsFor("page", "the Video page is hidden"));

@@ -324,8 +324,8 @@ unseen-target steering. A contradictory unique visual match disables the prior.
 
 **Camera delay** is measured, not typed. Point the camera at a still scene and play live
 video. Click **Center** or **Look Down** in the gimbal window: the check starts from the angle that NOMAD sent last.
-Then choose **⋯ → Measure delay**. NOMAD waits until the picture is still for 3 s, so that the late picture of an earlier
-movement does not count. It then tilts the gimbal 10° four times, times
+Then choose **⋯ → Measure delay**. NOMAD tilts the gimbal 10° four times. Before each tilt, it waits until the
+picture is still for 3 s, so that the late picture of an earlier movement does not count. It times
 the first changed frame after each command, saves the median less receiver buffering
 (0-2000 ms) to this camera and restores the gimbal angle. Settings shows the saved
 value.
@@ -674,7 +674,7 @@ While NOMAD learns, the scans are not masked, so the obstacle memory takes no ne
 ArduPilot gets only the obstacles that were confirmed before. During a sweep, keep the heading within 20°.
 A sweep stops for the same reasons as the [camera delay check](#gps-and-altitude-search-prediction): another gimbal
 control, gimbal tracking, another aircraft, connection or gimbal profile, saved settings, a NOMAD flight command, or
-another page. Arming also stops it. Without a heartbeat of the aircraft, the sweep does not start.
+another page. Arming also stops it. Without a heartbeat of the aircraft in the last 3.5 s, the sweep does not start, or it stops.
 NOMAD then sends no more gimbal commands, so the gimbal stays where it is. A notification gives the reason.
 A sweep also stops when a gimbal command is refused or gets no answer, when the link is busy for 2 s, or when
 **Depth** or the video goes off. After a refused command, the gimbal stays where it is, and a notification tells you.

@@ -23,6 +23,8 @@ internal static partial class VideoLifetimeTests
         internal volatile bool Filming = true;
         // While it runs, the picture changes slowly: about 100 of 255 brightness levels in 1 s, a little in each frame.
         internal volatile Stopwatch Drift;
+        // The picture follows each movement this slowly, as with a slow gimbal and a scene of low contrast.
+        internal volatile bool SlowGimbal;
         private readonly List<FakeVideoPipeline> _pipelines = new List<FakeVideoPipeline>();
         private readonly VideoInputProfile _input;
         private readonly List<EmbeddedVideoPlayer> _others = new List<EmbeddedVideoPlayer>();
@@ -202,19 +204,24 @@ internal static partial class VideoLifetimeTests
 
         private void Film()
         {
+            double follows = 50;
+            var step = Stopwatch.StartNew();
             while (!_stopping)
             {
                 long shown = Stopwatch.GetTimestamp() - DelayMs * Stopwatch.Frequency / 1000;
                 double pitch = Commands.LastOrDefault(item => item.Pitch.HasValue && item.Ticks <= shown).Pitch ?? 0;
+                bool start = Math.Round(pitch / 10) % 2 == 0;
+                double most = 20 * step.Elapsed.TotalSeconds; step.Restart();
+                follows += Math.Max(-most, Math.Min(most, (start ? 50 : 74) - follows));
                 // One waiting picture at most: a queue would add its own delay.
                 FakeVideoPipeline[] pipelines;
                 lock (_pipelines) { pipelines = _pipelines.ToArray(); }
                 foreach (var pipeline in pipelines)
                 {
                     long? drift = Drift?.ElapsedMilliseconds / 10 % 200;
-                    int level = drift.HasValue ? 50 + (int)Math.Min(drift.Value, 200 - drift.Value) : 0;
+                    int level = drift.HasValue ? 50 + (int)Math.Min(drift.Value, 200 - drift.Value) : (int)Math.Round(follows);
                     if (Filming && pipeline.Frames.Count == 0)
-                    { pipeline.Frames.Add(SolidVideoImage(drift.HasValue ? Color.FromArgb(level, level, level) : Math.Round(pitch / 10) % 2 == 0 ? Color.DimGray : Color.White)); }
+                    { pipeline.Frames.Add(SolidVideoImage(drift.HasValue || SlowGimbal ? Color.FromArgb(level, level, level) : start ? Color.DimGray : Color.White)); }
                 }
                 Thread.Sleep(10);
             }
@@ -376,6 +383,21 @@ internal static partial class VideoLifetimeTests
             var seconds = Stopwatch.StartNew();
             scene.Run(() => check.IsCompleted, "the check after a slow movement");
             Check(check.Result >= 100 && check.Result < seconds.ElapsedMilliseconds / 4, "The delay is " + check.Result + " ms, not 100 ms. " + scene.Seen);
+        }
+    }
+
+    // Each movement changes the picture for 1.2 s, and the picture is 1 s late. A trial that starts during the movement before
+    // it would take the rest of that movement for its own.
+    private static void SlowGimbalEndsEachMovement()
+    {
+        using (var scene = new DelayScene(1000))
+        {
+            SetField(scene.Player, "_earlierPictureSeconds", 1.2);
+            scene.SlowGimbal = true; scene.RunFor(1500);
+            var check = scene.Player.MeasureCameraDelayAsync();
+            scene.Run(() => check.IsCompleted, "the check of a slow gimbal");
+            // The picture shows a movement about 0.4 s after its start; 200 ms of the delay are of the receiver.
+            Check(check.Result >= 800 && check.Result < 1700, "The delay is " + check.Result + " ms, not 1200 ms. " + scene.Seen);
         }
     }
 
@@ -871,6 +893,27 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // A servo step gets no acknowledgement for some seconds, and the aircraft arms: the obstacle memory takes scans at once.
+    private static void ArmingDuringAStepEndsLearning()
+    {
+        using (var scene = new DelayScene(100, servo: true))
+        {
+            scene.Peer.ServoAckLimit = 2;
+            SetField(scene.Player, "_sweepPause", new Func<int, Task>(wait => Task.Delay(1)));
+            var sweep = StartSweep(scene, -60);
+            scene.Run(() => scene.Peer.ServoTargets.Length >= 3, "a step without an acknowledgement");
+            scene.Peer.Heartbeat(4); scene.Peer.Refresh();
+            var clock = Stopwatch.StartNew();
+            scene.Run(() => GetField<AirframeLearner>(scene.Player, "_learner") == null, "the end of the learning after the arming");
+            Check(!sweep.IsCompleted && clock.ElapsedMilliseconds < 1000, "Learning ended only " + clock.ElapsedMilliseconds +
+                " ms after the arming");
+            scene.Run(() => sweep.IsCompleted, "the end of the sweep");
+            scene.RunFor(300);
+            Check(scene.Notes.Length == 1 && scene.Notes[0].Title == "Airframe sweep stopped: the aircraft is armed",
+                "One notification must say why the sweep stopped: " + scene.Seen);
+        }
+    }
+
     // A change from outside during the pause between two steps of the airframe sweep, in the middle of a movement. The
     // sweep sends no more steps and no return.
     private static void AirframeSweepStopsFor(string change, string reason)
@@ -891,6 +934,7 @@ internal static partial class VideoLifetimeTests
                 case "Retract": GimbalController.SetMode(MountMode.Retract); break;
                 case "aircraft": scene.Peer.Connection.sysidcurrent = 202; break;
                 case "arm": scene.Peer.Heartbeat(4); scene.Peer.Refresh(); break;
+                case "silence": scene.Peer.StreamHeartbeat = false; scene.Peer.Latest(MAVLink.MAVLINK_MSG_ID.HEARTBEAT).rxtime = DateTime.UtcNow.AddSeconds(-4); break;
                 case "flight": scene.StartFlightCommand(); break;
                 case "page": scene.ShowPage("Controls"); break;
             }

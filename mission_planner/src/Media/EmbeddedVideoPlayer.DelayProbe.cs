@@ -22,8 +22,8 @@ namespace NOMAD.MissionPlanner
         // How long a command of the sweep or of a return waits for a busy link. A field, so that a test does not depend on
         // the speed of the computer.
         private double _busySeconds = 2;
-        // The picture of a movement before the check can arrive this late. As the first change, it would shift each trial to
-        // the movement before, and the delay would be about 0. A field for the tests, as above.
+        // The picture of the movement before a trial can arrive this late, or the gimbal can still move slowly. As the first
+        // change, it would give a delay that has nothing to do with the command. A field for the tests, as above.
         private double _earlierPictureSeconds = ChangeTimeoutSeconds;
         private bool _measuringDelay;
         // The video of the running check, and whether it ended.
@@ -48,12 +48,15 @@ namespace NOMAD.MissionPlanner
             return refusal == null ? GimbalController.OperatorCheck.TryStart(Outside, out refusal) : null;
         }
 
-        // Any thread. Null when the newest heartbeat of the present aircraft says that it is disarmed.
+        // Any thread. Null when the newest heartbeat of the present aircraft says that it is disarmed. After a lost downlink,
+        // an old heartbeat says nothing: the pilot can arm by radio.
         private static string NotDisarmed(OutputController.NativeTarget aircraft)
         {
             var heartbeat = aircraft?.IsCurrent == true ? aircraft.Connection.MAVlist[aircraft.System, aircraft.Component]?
                 .getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT) : null;
-            if (heartbeat == null) { return DisarmUnknown; }
+            if (heartbeat == null || heartbeat.rxtime.Kind != DateTimeKind.Utc) { return DisarmUnknown; }
+            double age = (DateTime.UtcNow - heartbeat.rxtime).TotalSeconds;
+            if (age < 0 || age > 3.5) { return DisarmUnknown; }
             return (heartbeat.ToStructure<MAVLink.mavlink_heartbeat_t>().base_mode &
                 (byte)MAVLink.MAV_MODE_FLAG.SAFETY_ARMED) != 0 ? AircraftArmed : null;
         }
@@ -93,7 +96,7 @@ namespace NOMAD.MissionPlanner
                 {
                     SetTrackingStatus("Measuring camera delay " + (trial + 1) + "/" + CameraDelayProbe.Trials +
                         "; keep the scene still");
-                    var still = await StillSceneAsync(check, trial == 0 ? _earlierPictureSeconds : 0);
+                    var still = await StillSceneAsync(check);
                     if (still.Baseline == null || check.Stopped != null) { return Stop("the scene is not still"); }
                     float target = trial % 2 == 0 ? moved : check.Pitch;
                     long sent = Stopwatch.GetTimestamp();
@@ -180,9 +183,9 @@ namespace NOMAD.MissionPlanner
 
         // Waits for consecutive quiet frames that also last this time, then returns the last one as the baseline and a
         // noise-based threshold. A slow movement changes each frame only a little, so the first quiet frame counts too.
-        private async Task<(float[] Baseline, float Threshold)> StillSceneAsync(GimbalController.OperatorCheck check,
-            double seconds)
+        private async Task<(float[] Baseline, float Threshold)> StillSceneAsync(GimbalController.OperatorCheck check)
         {
+            double seconds = _earlierPictureSeconds;
             var quiet = new Queue<float>();
             float[] previous = null, first = null;
             long sequence = -1;
