@@ -209,6 +209,8 @@ internal static partial class VideoLifetimeTests
             Run("fly to here preflight: shared items, go-to items, avoidance division", PlannedGoToPreflight);
             Run("fly to here in a live player: map menu host, refusal, button and badge", PlannedGoToInPlayer);
             Run("fly to here is blocked in the map menu when its warnings fail", FailedGoToWarnings);
+            Run("fly to here after an error at its start: the text follows the state", GoToStartErrors);
+            Run("an error in the update of a command gives a notification with its end", CommandUpdateErrors);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
             Run("obstacle columns fade with the age of their cell", ObstacleColumnsFadeByAge);
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);
