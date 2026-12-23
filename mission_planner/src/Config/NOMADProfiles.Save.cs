@@ -30,6 +30,8 @@ namespace NOMAD.MissionPlanner
             internal NOMADProfiles Content;
             // The time of the backup, when this window started from it. Until a save from Settings.
             internal DateTime? BackupTime;
+            // Settings shows the file. If the file is gone at Save, the operator did not see that.
+            internal bool ShowsFile;
         }
 
         public void Save() => Save(true);
@@ -107,8 +109,8 @@ namespace NOMAD.MissionPlanner
             {
                 string name = Path.GetFileName(path);
                 throw new IOException(error.Message + " Do not close this window. On the ground, export each aircraft in Settings. " +
-                    "Then close Mission Planner, move " + name + " and " + name + ".bak to a different folder, start Mission " +
-                    "Planner and load each export in Settings.");
+                    "Then close Mission Planner, move " + name + " and " + name + ".bak to a different folder and start " +
+                    "Mission Planner. In Settings, for each export, click New, then load it.");
             }
         }
 
@@ -116,13 +118,14 @@ namespace NOMAD.MissionPlanner
         private NOMADProfiles Write(bool settings)
         {
             NOMADProfiles before = _stored.Content, file = ReadUnlocked(_path);
-            // Two saves in flight would replace the file and its backup, and nobody checked the values of this window.
-            if (file == null && !settings && before != null)
-            { throw new IOException("On the ground, open Settings and click Save. " + Compare(null)); }
             Exception Refused(string cause) => new IOException(!settings ? "On the ground, open Settings and click Save. " + cause :
-                cause + " Nothing was saved. Close Settings, open it again for the present file and make your entries again.");
-            if (file != null && before == null) { throw Refused(OtherWindow + "This window started when there was no profile file."); }
-            if (file != null && Text(file) != Text(before)) { MergeInto(file, before, Refused); }
+                cause + " Nothing was saved. Close Settings, open it again and make your entries again.");
+            // Two saves in flight would replace the file and its backup, and nobody checked the values of this window.
+            if (file == null && before != null && (!settings || _stored.ShowsFile)) { throw Refused(Compare(null)); }
+            string again = settings ? "" : "Save in Settings uses the file; make this change again after it. ";
+            if (file != null && before == null)
+            { throw Refused(again + OtherWindow + "This window started when there was no profile file."); }
+            if (file != null && Text(file) != Text(before)) { MergeInto(file, before, cause => Refused(again + cause)); }
             else { file = this; }
             NOMADConfig.WriteAtomically(_path, Text(file));
             _stored.Content = Deserialize(Text(this));
@@ -134,14 +137,15 @@ namespace NOMAD.MissionPlanner
         private AircraftProfile Find(string id) => Aircraft.FirstOrDefault(aircraft =>
             string.Equals(aircraft.Id, id, StringComparison.OrdinalIgnoreCase));
 
-        // Without the selected camera and the arrow keys: the last use of an aircraft is not a change of the aircraft.
-        private static string Settings(NOMADConfig config)
+        // Without the selected camera and the arrow keys: they belong to the window and not to the aircraft.
+        private static string Settings(NOMADConfig config) => config == null ? "" : Parts(config).ToString();
+
+        private static JObject Parts(NOMADConfig config)
         {
-            if (config == null) { return ""; }
             var settings = JObject.FromObject(config);
             settings.Remove(nameof(NOMADConfig.SelectedVideoInputName));
             settings.Remove(nameof(NOMADConfig.GimbalArrowKeysEnabled));
-            return settings.ToString();
+            return settings;
         }
 
         // Puts what is different between "before" and this window into "file".
@@ -193,15 +197,18 @@ namespace NOMAD.MissionPlanner
                 return new SettingsDraft { Profiles = Clone(), CanSave = false, Notice =
                     "Export only: Settings shows the values of this window and cannot save them. " + error.Message };
             }
+            _stored.ShowsFile = false;
             if (file == null) { return new SettingsDraft { Profiles = Clone(), Notice = Compare(null) }; }
-            file._path = _path; file._stored.Content = Deserialize(Text(file));
+            file._path = _path; file._stored.Content = Deserialize(Text(file)); file._stored.ShowsFile = true;
             var other = file.Find(SelectedId);
+            const string Keep = " To keep the values in use, export them first with Profile actions.";
             if (other == null)
-            { return new SettingsDraft { Profiles = file, HasAircraft = false, Notice = Compare(file) + " Select an aircraft." }; }
+            { return new SettingsDraft { Profiles = file, HasAircraft = false, Notice = Compare(file) + " Select an aircraft." + Keep }; }
             file.SelectedId = other.Id;
             bool same = Settings(_stored.Content?.Find(SelectedId)?.Config) == Settings(other.Config);
             other.Config = Merged(other.Config, Selected.Config, other.Config, same);
             string notice = Compare(file);
+            if (notice != "") { notice += " Save takes the values of the file." + Keep; }
             if (notice != "" && connected)
             {
                 notice = "Save changes the outputs of the connected aircraft \"" + Selected.Name +
@@ -222,10 +229,11 @@ namespace NOMAD.MissionPlanner
             }
             var other = file.Find(SelectedId);
             if (other == null) { return "The profile file does not have \"" + Selected.Name + "\"."; }
-            JObject now = JObject.FromObject(Selected.Config), then = JObject.FromObject(other.Config);
+            JObject now = Parts(Selected.Config), then = Parts(other.Config);
+            // The payloads first: a notice that pops up has only about 90 characters.
             string parts = string.Join(", ", now.Properties().Where(item => !JToken.DeepEquals(item.Value, then[item.Name]))
-                .Select(item => PartName(item.Name)).Distinct());
-            return parts == "" ? "" : "The profile file has other values than this window uses: " + parts + ".";
+                .Select(item => PartName(item.Name)).Distinct().OrderBy(part => part != "payloads"));
+            return parts == "" ? "" : "The profile file has other values: " + parts + ".";
         }
 
         private static string PartName(string property)
@@ -234,27 +242,33 @@ namespace NOMAD.MissionPlanner
             {
                 case nameof(NOMADConfig.ActuatorDefinitions): return "payloads";
                 case nameof(NOMADConfig.VideoInputs): return "cameras (also detection model, delay and airframe mask)";
-                case nameof(NOMADConfig.SelectedVideoInputName): return "selected camera";
-                case nameof(NOMADConfig.GimbalArrowKeysEnabled): return "arrow keys";
                 case nameof(NOMADConfig.Inputs): return "input controls";
                 default: return property.StartsWith("Router") ? "links" : property.Contains("Gimbal") ? "gimbal" : "other settings";
             }
         }
 
-        // At the start, at a connect and after Cancel in Settings.
-        internal void CheckFile() => Guard.Try(ProfileFile, () => Tell(ReadPresent(_path), true), (work, error) =>
-            NotificationService.Shared?.ShowFailure(work, "Aircraft settings not checked", error.GetBaseException().Message));
+        // At the start, at a connect and after Cancel in Settings. False when NOMAD could not read the file. "current" says that
+        // the plugin uses these profiles also after the read.
+        internal bool CheckFile(Func<bool> current) => Guard.Try(ProfileFile, () =>
+        {
+            var file = ReadPresent(_path);
+            if (current()) { Tell(file, true); }
+        }, (work, error) => Show("Aircraft settings not checked", error.GetBaseException().Message, false));
 
-        // A notice pops up with about 90 characters only, so the aircraft and the action come first.
         private void Tell(NOMADProfiles file, bool again)
         {
             string text = Compare(file);
+            if (text == "") { NotificationService.Shared?.RemoveFailure(ProfileFile); return; }
+            string action = file != null && file.Find(SelectedId) == null ? "select an aircraft." : "click Save.";
+            Show("Check the aircraft settings", "\"" + Selected.Name + "\": " + text + " On the ground, open Settings and " + action, again);
+        }
+
+        private static void Show(string title, string text, bool again)
+        {
             var service = NotificationService.Shared;
-            if (text == "") { service?.RemoveFailure(ProfileFile); return; }
-            text = "\"" + Selected.Name + "\": on the ground, open Settings and click Save. " + text;
             if (!again && service?.Notifications.Any(row => row.FailedWork == ProfileFile && row.Message == text) == true) { return; }
             Log.Warn(text);
-            service?.ShowFailure(ProfileFile, "Check the aircraft settings", text);
+            service?.ShowFailure(ProfileFile, title, text);
         }
     }
 

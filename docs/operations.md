@@ -77,13 +77,18 @@ Rules for two Mission Planner windows and for a missing profile file:
 - The selected aircraft, the selected camera and the arrow keys never refuse a save.
 - Camera, detection model, camera delay, airframe mask and arrow keys change in flight also without a save.
 - At the start, at a connect and after **Cancel** in Settings, NOMAD compares the aircraft in use with the file.
-- Any difference gives a notice: on the ground, open Settings and click **Save** to use the file.
+- A different value gives a notice: on the ground, open Settings and click **Save** to use the file.
+- The selected camera and the arrow keys belong to the window, so they give no notice.
+- If NOMAD cannot read the file at a connect, it tells you and tries again until it can.
 - Settings shows the file, with the selected camera and the arrow keys of this window.
 - A warning at the top of Settings names the parts that are different from the values in use.
 - **Save** changes the outputs of a connected aircraft at once, so check its PWM limits and Safe positions first.
 - **Cancel** changes nothing.
-- If the file changes while Settings is open, a save can be refused; open Settings again and repeat your entries.
-- If the file does not have the aircraft in use, select an aircraft before you do anything else in Settings.
+- To keep the values in use, click **Profile actions**, **Export the values in use…** before you click **Save**.
+- If NOMAD refused a change in flight, make it again after **Save** in Settings.
+- If the file changes or is gone while Settings is open, a save can be refused; open Settings again and repeat your
+  entries.
+- If the file does not have the aircraft in use, you can only select an aircraft or export the values in use.
 - If NOMAD cannot read the file, you can only export from Settings.
 - If the file is missing, NOMAD uses the values of the window, or at the start the `.bak` without the last save.
 - Only **Save** in Settings makes a missing file again, so check each aircraft first.

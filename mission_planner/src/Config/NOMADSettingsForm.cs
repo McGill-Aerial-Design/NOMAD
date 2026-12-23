@@ -29,17 +29,21 @@ namespace NOMAD.MissionPlanner
         private NumericUpDown _numRouterLocalPort, _numJoyGimbalMaxRate;
         private Label _profileContext;
         private readonly bool _canSave;
+        private readonly NOMADConfig _inUse;
         private Button _save, _actions;
+        private MenuItem _exportInUse;
 
         public NOMADProfiles Profiles { get; private set; }
         public NOMADConfig Config { get => Profiles.Selected.Config; private set => Profiles.Selected.Config = value; }
 
         public NOMADSettingsForm(NOMADProfiles profiles) :
-            this(new SettingsDraft { Profiles = (profiles ?? new NOMADProfiles(null)).Clone() }) { }
+            this(new SettingsDraft { Profiles = (profiles ?? new NOMADProfiles(null)).Clone() }, profiles?.Selected.Config) { }
 
-        internal NOMADSettingsForm(SettingsDraft draft)
+        // inUse: what the plugin uses now. Settings only exports it.
+        internal NOMADSettingsForm(SettingsDraft draft, NOMADConfig inUse)
         {
             Profiles = draft.Profiles;
+            _inUse = inUse;
             _canSave = draft.CanSave;
             InitializeComponents(draft.Notice);
             LoadSettings();
@@ -67,7 +71,10 @@ namespace NOMAD.MissionPlanner
             var reset = new MenuItem { Header = "Reset profile…" }; reset.Click += BtnReset_Click; menu.Items.Add(reset);
             menu.Items.Add(new Separator());
             var load = new MenuItem { Header = "Load configuration…" }; load.Click += BtnLoadConfig_Click; menu.Items.Add(load);
-            var export = new MenuItem { Header = "Export configuration…" }; export.Click += BtnExportConfig_Click; menu.Items.Add(export);
+            var export = new MenuItem { Header = "Export configuration…" }; export.Click += (sender, args) =>
+                Export(() => { SaveSettings(); return Config; }); menu.Items.Add(export);
+            _exportInUse = new MenuItem { Header = "Export the values in use…" }; menu.Items.Add(_exportInUse);
+            _exportInUse.Click += (sender, args) => Export(() => _inUse);
             menu.Items.Add(new Separator());
             var team = new MenuItem { Header = "Team aircraft…" }; team.Click += TeamAircraft_Click; menu.Items.Add(team);
             actions.ContextMenu = menu; actions.Click += (sender, args) => { menu.PlacementTarget = actions; menu.IsOpen = true; };

@@ -89,16 +89,17 @@ namespace NOMAD.MissionPlanner
             });
         }
 
-        // Without an aircraft in the list, only the list and Cancel work.
+        // Without an aircraft in the list, only the list, the export of the values in use and Cancel work.
         private void ShowSelection()
         {
             bool selected = _cmbAircraft.SelectedItem != null;
             var line = (System.Windows.Controls.Panel)_cmbAircraft.Parent;
             var tab = (System.Windows.Controls.Panel)line.Parent;
             foreach (System.Windows.UIElement item in line.Children.Cast<object>().Concat(tab.Children.Cast<object>())
-                .Concat(_tabControl.Items.Cast<object>().Skip(1)).Except(new object[] { _cmbAircraft, line }))
+                .Concat(_tabControl.Items.Cast<object>().Skip(1)).Concat(_actions.ContextMenu.Items.Cast<object>())
+                .Except(new object[] { _cmbAircraft, line, _exportInUse }))
             { item.IsEnabled = selected; }
-            _actions.IsEnabled = selected; _save.IsEnabled = selected && _canSave;
+            _save.IsEnabled = selected && _canSave;
             _btnRemoveAircraft.IsEnabled = selected && Profiles.Aircraft.Count > 1;
         }
 

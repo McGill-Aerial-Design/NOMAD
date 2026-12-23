@@ -847,7 +847,7 @@ internal static partial class PluginUiTests
         }
         other.Save();
         var draft = window.Draft(true);
-        using (var settings = new NOMADSettingsForm(draft))
+        using (var settings = new NOMADSettingsForm(draft, window.Selected.Config))
         {
             Capture(settings, directory, "settings-warning.png", new Size(1180, 760));
             settings.MinimumSize = Size.Empty;
@@ -861,12 +861,12 @@ internal static partial class PluginUiTests
             var text = ((System.Windows.Controls.Panel)root).Children.OfType<System.Windows.Controls.TextBlock>()
                 .Single(block => block.Text.StartsWith("WARNING: "));
             var place = text.TransformToAncestor(root).TransformBounds(new System.Windows.Rect(text.RenderSize));
-            Check(text.Text == "WARNING: " + draft.Notice && text.Text.Contains("selected camera") && text.ActualHeight > 0 && place.Top >= 0 && place.Left >= 0 &&
+            Check(text.Text == "WARNING: " + draft.Notice && text.Text.Contains("payloads") && text.Text.Contains("cameras") && text.ActualHeight > 0 && place.Top >= 0 && place.Left >= 0 &&
                 place.Bottom <= 380 && place.Right <= 590, "The warning is not on the screen: " + place + " " + text.Text);
         }
         // The file cannot be read: only an export is possible, also after a different selection.
         File.WriteAllText(path, "{");
-        using (var settings = new NOMADSettingsForm(window.Draft(false)))
+        using (var settings = new NOMADSettingsForm(window.Draft(false), window.Selected.Config))
         {
             object Part(string name) => typeof(NOMADSettingsForm).GetField(name, Hidden).GetValue(settings);
             ((System.Windows.Controls.ComboBox)Part("_cmbAircraft")).SelectedIndex = 1;

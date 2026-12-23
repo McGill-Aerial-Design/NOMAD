@@ -531,42 +531,96 @@ internal static partial class VideoLifetimeTests
             NOMADConfig Config() => GetField<NOMADConfig>(flight.Plugin, "_config");
             int Used() => (int)GetField<NOMADConfig>(PayloadController.Current, "_config").ActuatorDefinitions[0]["pwm_max"];
             string Told() => service.Notifications.FirstOrDefault(item => item.FailedWork == "Aircraft profiles")?.Message ?? "";
-            string Warning(Form form) => LogicalTree(((System.Windows.Forms.Integration.ElementHost)form.Controls[0]).Child)
-                .OfType<System.Windows.Controls.TextBlock>().Select(block => block.Text)
-                .FirstOrDefault(text => text.StartsWith("WARNING: ") && text.Length > 9) ?? "no warning";
+            System.Windows.DependencyObject Page(Form form) =>
+                ((System.Windows.Forms.Integration.ElementHost)form.Controls[0]).Child;
+            string Warning(Form form) => LogicalTree(Page(form)).OfType<System.Windows.Controls.TextBlock>()
+                .Select(block => block.Text).FirstOrDefault(text => text.StartsWith("WARNING: ") && text.Length > 9) ?? "no warning";
+            void ClickSave(Form form) => LogicalTree(Page(form)).OfType<System.Windows.Controls.Button>()
+                .Single(button => button.Content as string == "Save")
+                .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            // All values of the aircraft, without the camera and the arrow keys, which belong to the window.
+            string Values(NOMADConfig config)
+            {
+                var values = Newtonsoft.Json.Linq.JObject.FromObject(config);
+                values.Remove("SelectedVideoInputName"); values.Remove("GimbalArrowKeysEnabled");
+                return values.ToString();
+            }
+            string InFile() => Values(NOMADProfiles.LoadFromPaths(path, path + ".bak").Aircraft.Single(item => item.Id == one).Config);
+            int added = 0;
+            service.NotificationAdded += (sender, args) => added++;
+            // Loop and Settings read the connection of Mission Planner; the fixture gives its link to the outputs only.
+            var port = MissionPlanner.MainV2.comPort;  // It is closed.
+            void Use(MissionPlanner.MAVLinkInterface connection) { MissionPlanner.MainV2.comPort = connection; flight.Plugin.Loop(); }
             try
             {
+                MissionPlanner.MainV2.comPort = flight.Peer.Connection;
+                NotificationService.Shared = service;
                 OtherWindow(other =>
                 {
-                    other.Selected.Config.ActuatorDefinitions = Limit(1500);
                     other.Selected.Config.SelectedVideoInputName = "Alternate"; other.Selected.Config.GimbalArrowKeysEnabled = true;
                 });
-                NotificationService.Shared = service;
-                // This window saved nothing since then.
+                service.RemoveFailure("Aircraft profiles");
                 flight.Plugin.Loop();
-                Check(Told().StartsWith("\"" + before.AircraftName + "\": on the ground, open Settings and click Save.") &&
-                    Told().Contains("payloads"), "The connect does not tell a corrected limit: " + Told());
+                Check(Told() == "", "The camera of the other window gave a notice: " + Told());
+
+                OtherWindow(other =>
+                {
+                    var config = other.Selected.Config;
+                    config.ActuatorDefinitions = Limit(1500); config.JoystickGimbalMaxRateDegSec = 33.3f; config.Airframe = "Hexa";
+                    config.VideoInputs[0].LatencyMs = 215; config.VideoInputs[0].CameraDelayEstimateMs = 85;
+                    config.VideoInputs[0].YawMinDeg = -45; config.VideoInputs[0].TrackingMode = "Area";
+                });
+                string good = System.IO.File.ReadAllText(path), expected = InFile();
+                service.RemoveFailure("Aircraft profiles");
+                flight.Plugin.Loop();
+                Check(Told() == "", "NOMAD tells it without a new connect: " + Told());
+                // The check of a connect waits until the file can be read. This window saved nothing until now.
+                System.IO.File.WriteAllText(path, "{");
+                added = 0;
+                Use(port); Use(flight.Peer.Connection); flight.Plugin.Loop();
+                Check(added == 1 && service.Notifications.Count == 1 &&
+                    service.Notifications[0].Title == "Aircraft settings not checked",
+                    "A failed check at the connect must give one notice, but gave " + added);
+                System.IO.File.WriteAllText(path, good);
+                flight.Plugin.Loop();
+                Check(Told().StartsWith("\"" + before.AircraftName + "\": The profile file has other values: payloads,") &&
+                    Told().EndsWith("On the ground, open Settings and click Save."), "The connect does not tell a corrected limit: " + Told());
                 service.RemoveFailure("Aircraft profiles");
                 flight.Plugin.Loop();
                 Check(Told() == "", "NOMAD tells it again without a new connect: " + Told());
+                var second = new MissionPlanner.MAVLinkInterface();
+                SetField(second, "_baseStream", new FaultLink(flight.Peer.Connection.BaseStream).GetTransparentProxy());
+                Use(second);
+                Check(Told() != "", "A change to a different open link gives no check");
+                MissionPlanner.MainV2.comPort = flight.Peer.Connection;
 
                 string shown = "";
-                Check(OpenSettings(flight, form => { shown = Warning(form); form.DialogResult = DialogResult.Cancel; }) == 1,
-                    "Settings did not open");
+                Check(OpenSettings(flight, form =>
+                {
+                    shown = Warning(form);
+                    Check(ReferenceEquals(GetField<NOMADConfig>(form, "_inUse"), Config()), "Settings does not export the values in use");
+                    form.DialogResult = DialogResult.Cancel;
+                }) == 1, "Settings did not open");
                 Check(shown.Contains("Save changes the outputs of the connected aircraft \"" + before.AircraftName + "\" at once.") &&
-                    shown.Contains("payloads") && !shown.Contains("selected camera") && !shown.Contains("arrow keys"),
+                    shown.Contains("payloads") && shown.Contains("Save takes the values of the file"),
                     "Settings does not say what Save does: " + shown);
                 Check(Used() == 1900 && ReferenceEquals(Config(), before), "Cancel changed the aircraft: " + Used());
                 Check(Told().Contains("payloads"), "Cancel does not tell that this window has old values: " + Told());
 
-                OpenSettings(flight, form => form.DialogResult = DialogResult.OK);
+                OpenSettings(flight, ClickSave);
                 Check(Used() == 1500, "Save did not use the new limit of the connected aircraft: " + Used());
+                Check(Values(Config()) == expected && InFile() == expected,
+                    "Save without an entry changed a value of the file: " + Values(Config()) + " / " + InFile() + " / " + expected);
                 Check(Config().SelectedVideoInputName == "Synthetic" && !Config().GimbalArrowKeysEnabled,
                     "Save took the camera or the arrow keys of the other window: " + Config().SelectedVideoInputName);
                 Check(Told() == "", "The notice stayed after Save: " + Told());
 
-                string backup = System.IO.File.ReadAllText(path + ".bak");
-                System.IO.File.Delete(path);
+                // The file goes away while Settings is open.
+                string backup = System.IO.File.ReadAllText(path + ".bak"), refused = "no message box";
+                try { OpenSettings(flight, form => { System.IO.File.Delete(path); ClickSave(form); }); }
+                catch (InvalidOperationException error) { refused = error.Message; }
+                Check(refused.Contains("The profile file is missing") && refused.Contains("open it again") && !System.IO.File.Exists(path),
+                    "Save made a file that Settings did not announce: " + refused);
                 foreach (string camera in new[] { "Alternate", "Synthetic", "Alternate" })
                 {
                     typeof(NOMADPlugin).GetMethod("SelectActiveVideoInput", Private).Invoke(flight.Plugin,
@@ -577,7 +631,7 @@ internal static partial class VideoLifetimeTests
                     "A camera change made a new file, or destroyed the last good backup");
                 Check(service.Notifications.Any(item => item.Title == "Camera changed. Not saved" &&
                     item.Message.Contains("The profile file is missing")), "The operator does not know that the file is missing");
-                OpenSettings(flight, form => { shown = Warning(form); form.DialogResult = DialogResult.OK; });
+                OpenSettings(flight, form => { shown = Warning(form); ClickSave(form); });
                 Check(shown.Contains("The profile file is missing") && System.IO.File.Exists(path) &&
                     service.Notifications.Count == 0, "Settings does not say that the file is missing, or did not make it: " + shown);
 
@@ -586,20 +640,27 @@ internal static partial class VideoLifetimeTests
                 OpenSettings(flight, form =>
                 {
                     var list = GetField<System.Windows.Controls.ComboBox>(form, "_cmbAircraft");
-                    var root = ((System.Windows.Forms.Integration.ElementHost)form.Controls[0]).Child;
-                    string Enabled() => string.Join(", ", LogicalTree(root).OfType<System.Windows.Controls.Button>()
-                        .Where(button => button.IsEnabled).Select(button => button.Content as string).OrderBy(name => name));
-                    Check(list.SelectedItem == null && list.IsEnabled && Enabled() == "Cancel",
+                    var menu = GetField<System.Windows.Controls.Button>(form, "_actions").ContextMenu.Items;
+                    // A button on a tab that was never open does not know that its tab is disabled.
+                    bool Usable(System.Windows.DependencyObject item) => item == null ||
+                        (item as System.Windows.UIElement)?.IsEnabled != false &&
+                        Usable(System.Windows.LogicalTreeHelper.GetParent(item));
+                    string Enabled() => string.Join(", ", LogicalTree(Page(form)).OfType<System.Windows.Controls.Button>()
+                        .Where(Usable).Select(button => button.Content as string)
+                        .Concat(menu.OfType<System.Windows.Controls.MenuItem>().Where(item => item.IsEnabled)
+                            .Select(item => item.Header as string)).OrderBy(name => name, StringComparer.Ordinal));
+                    Check(list.SelectedItem == null && list.IsEnabled &&
+                        Enabled() == "Cancel, Export the values in use…, Profile actions ▾",
                         "Without an aircraft, Settings allows: " + Enabled());
                     list.SelectedItem = list.Items.Cast<AircraftProfile>().Single(aircraft => aircraft.Id == two);
-                    Check(new[] { "New", "Copy", "Profile actions", "Save" }.All(name => Enabled().Contains(name)),
+                    Check(new[] { "New", "Copy", "Load configuration", "Team aircraft", "Save" }.All(name => Enabled().Contains(name)),
                         "After the selection, Settings allows only: " + Enabled());
-                    form.DialogResult = DialogResult.OK;
+                    ClickSave(form);
                 });
                 Check(GetField<NOMADProfiles>(flight.Plugin, "_profiles").SelectedId == two && Used() == 1600,
                     "The selected aircraft does not have its limit: " + Used());
             }
-            finally { NotificationService.Shared = previous; }
+            finally { NotificationService.Shared = previous; MissionPlanner.MainV2.comPort = port; }
         }
     }
 

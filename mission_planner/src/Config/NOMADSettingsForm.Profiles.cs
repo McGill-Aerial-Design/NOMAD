@@ -46,7 +46,7 @@ namespace NOMAD.MissionPlanner
             Profiles = candidate;
         }
 
-        private void BtnExportConfig_Click(object sender, EventArgs e)
+        private void Export(Func<NOMADConfig> config)
         {
             var warning = MessageBox.Show(
                 "Review connection URLs and device details before sharing.",
@@ -71,8 +71,7 @@ namespace NOMAD.MissionPlanner
 
                 Guard.Try("Export of the configuration", () =>
                 {
-                    SaveSettings();
-                    Config.ExportToFile(dialog.FileName);
+                    config().ExportToFile(dialog.FileName);
                     MessageBox.Show(
                         $"Configuration exported to:\n{Path.GetFullPath(dialog.FileName)}",
                         "NOMAD Configuration",
