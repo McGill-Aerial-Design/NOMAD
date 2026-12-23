@@ -1672,12 +1672,20 @@ internal static class NativeOutputTests
         connection = Reset();
         var repeated = System.Windows.Forms.Message.Create(IntPtr.Zero, 0x0100,
             (IntPtr)System.Windows.Forms.Keys.Up, (IntPtr)(1L << 30));
-        OutputController.Initialize(new NOMADConfig());
-        Require(!GimbalArrowKeyFilter.TryHandleMessage(ref repeated) && connection.Modes == 0,
-            "Held arrow repeated into new profile");
+        OutputController.Initialize(new NOMADConfig()); Known();
+        Require(GimbalArrowKeyFilter.TryHandleMessage(ref repeated), "The focused control gets the repeats of a held arrow key");
+        DrainGimbal();
+        Require(connection.Modes == 0 && connection.Targets == 0, "Held arrow repeated into new profile");
         MissionPlanner.MainV2.comPort = new MissionPlanner.MAVLinkInterface();
-        Require(!GimbalArrowKeyFilter.TryHandleMessage(ref repeated) && MissionPlanner.MainV2.comPort.Modes == 0,
+        OutputController.RefreshConnection(); Known();
+        GimbalArrowKeyFilter.TryHandleMessage(ref repeated); DrainGimbal();
+        Require(MissionPlanner.MainV2.comPort.Modes == 0 && MissionPlanner.MainV2.comPort.Targets == 0,
             "Held arrow repeated into new selected aircraft");
+        var pressed = System.Windows.Forms.Message.Create(IntPtr.Zero, 0x0100, (IntPtr)System.Windows.Forms.Keys.Up, IntPtr.Zero);
+        Require(GimbalArrowKeyFilter.TryHandleMessage(ref pressed), "The fixture key was not handled"); DrainGimbal();
+        Require(MissionPlanner.MainV2.comPort.Targets == 1, "The first message of an arrow key did not move the gimbal");
+        var other = System.Windows.Forms.Message.Create(IntPtr.Zero, 0x0100, (IntPtr)System.Windows.Forms.Keys.A, (IntPtr)(1L << 30));
+        Require(!GimbalArrowKeyFilter.TryHandleMessage(ref other), "NOMAD took a key that is not an arrow key");
         int reads = 0;
         OutputController.CurrentConnection = () => { reads++; return connection; };
         OutputController.Shutdown();

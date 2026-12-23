@@ -72,12 +72,12 @@ namespace NOMAD.MissionPlanner
 
         internal static bool TryHandleMessage(ref Message message)
         {
-            // Both the application filter and floating window reject held-key repeats.
-            if ((message.LParam.ToInt64() & (1L << 30)) != 0) { return false; }
-            return TryHandleKey((Keys)message.WParam.ToInt32());
+            return TryHandleKey((Keys)message.WParam.ToInt32(), (message.LParam.ToInt64() & (1L << 30)) != 0);
         }
 
-        internal static bool TryHandleKey(Keys key)
+        // A held key moves the gimbal one time. Its repeats are also handled, or the focused control, for example a payload
+        // slider, would take them.
+        internal static bool TryHandleKey(Keys key, bool repeat = false)
         {
             float x = 0f, y = 0f;
             switch (key & Keys.KeyCode)
@@ -98,7 +98,7 @@ namespace NOMAD.MissionPlanner
                     return false;
             }
 
-            GimbalController.NudgeScreenTarget(x, y, KEY_NUDGE_DEG);
+            if (!repeat) { GimbalController.NudgeScreenTarget(x, y, KEY_NUDGE_DEG); }
             return true;
         }
 
