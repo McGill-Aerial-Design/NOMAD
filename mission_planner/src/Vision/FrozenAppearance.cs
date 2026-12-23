@@ -25,7 +25,7 @@ namespace NOMAD.MissionPlanner
                     // A masked uniform shaft can use local shape/colour; constant NCC cannot establish identity.
                     if (double.IsNaN(deviation.Val0) || double.IsInfinity(deviation.Val0) ||
                         (!_hasTexture && foregroundMask == null))
-                    { throw new ArgumentException("Select a region with distinctive texture or edges."); }
+                    { throw new SelectionRefusedException("Select a region with distinctive texture or edges."); }
                 }
                 using (var gray = new Mat())
                 {

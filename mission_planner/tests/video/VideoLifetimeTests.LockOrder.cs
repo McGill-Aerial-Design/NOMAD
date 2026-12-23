@@ -12,8 +12,15 @@ internal static partial class VideoLifetimeTests
     private static object OutputLock => typeof(OutputController).GetField("Gate",
         System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
 
+    private static void LostTargetDuringGimbalRequest() =>
+        TargetEndDuringGimbalRequest(null, "Fly follow stopped: Target lost; select again");
+
+    private static void FailedTrackerDuringGimbalRequest() =>
+        TargetEndDuringGimbalRequest(TrackerFault, "Fly follow stopped: the tracker failed. Select the target again");
+
     // A gimbal request checks its input in the output lock while the UI thread, in the tracking lock, ends fly follow.
-    private static void LostTargetDuringGimbalRequest()
+    // targetFault: null, or the reason that the session has when the sample arrives.
+    private static void TargetEndDuringGimbalRequest(string targetFault, string expected)
     {
         using (var flight = new FlyingCommand(true))
         {
@@ -26,6 +33,7 @@ internal static partial class VideoLifetimeTests
             SetField(player, "_selectedRegion", new RectangleF(40, 30, 20, 20));
             SetField(player, "_tracking", true);
             SetField(player, "_latestReceivedTicks", now);
+            SetField(session, "_targetFault", targetFault);
             long revision = GetField<long>(player, "_trackingRevision"), sequence = GetField<long>(player, "_latestSequence");
             var guard = typeof(EmbeddedVideoPlayer).GetMethod("TrackingInputCurrent", Private);
             var update = typeof(EmbeddedVideoPlayer).GetMethod("UpdateVisionSample", Private);
@@ -67,6 +75,30 @@ internal static partial class VideoLifetimeTests
             Check(fault == null, "A lost target during a gimbal request: " + fault);
             flight.ReadAll();
             flight.CheckHold(1, "A lost target during a gimbal request");
+            Check(flight.Status.StartsWith(expected), "Fly follow gives a different reason: " + flight.Status);
+        }
+    }
+
+    // A gimbal request that ends after its target: the first cause stays the reason of fly follow.
+    private static void GimbalRequestEndsAfterItsTarget()
+    {
+        const string request = "Gimbal request not confirmed; select again before retrying";
+        foreach (var (fault, expected) in new[] { (null, request), (TrackerFault, "the tracker failed. Select the target again") })
+        {
+            using (var flight = new FlyingCommand(true))
+            {
+                flight.Fly(false);
+                SetField(flight.Player, "_selectedRegion", new RectangleF(40, 30, 20, 20));
+                SetField(flight.Player, "_tracking", true);
+                SetField(GetField<VideoSession>(flight.Player, "_session"), "_targetFault", fault);
+                typeof(EmbeddedVideoPlayer).GetMethod("RetireTrackingRequest", Private).Invoke(flight.Player,
+                    new object[] { GetField<long>(flight.Player, "_trackingRevision"), request });
+                Check(flight.Status.StartsWith("Fly follow stopped: " + expected + ";", StringComparison.Ordinal) &&
+                    flight.Player.TrackingStatus == (fault ?? request) && !flight.Player.IsTracking,
+                    "The request ended with: " + flight.Status + " / " + flight.Player.TrackingStatus);
+                flight.ReadAll();
+                flight.CheckHold(1, "The end of a gimbal request");
+            }
         }
     }
 
