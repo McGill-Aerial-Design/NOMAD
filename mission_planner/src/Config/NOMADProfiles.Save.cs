@@ -162,7 +162,6 @@ namespace NOMAD.MissionPlanner
         private NOMADProfiles Write(bool settings, out Exception noCopy)
         {
             noCopy = null;
-            if (_stored.Ended) { throw new IOException("NOMAD stopped before the disk could take the change."); }
             NOMADProfiles before = _stored.Content, file = ReadUnlocked(_path);
             // This save, or the next one, replaces the backup too.
             string old = file == null ? _path + ".bak" : _path;
@@ -177,6 +176,8 @@ namespace NOMAD.MissionPlanner
             else { file = this; }
             noCopy = KeepOldFile(old);
             SavedBy = file.SavedBy = NomadRelease.Version;
+            // Directly before the write, because the work above can wait for the disk.
+            if (_stored.Ended) { throw new IOException("NOMAD stopped before the disk could take the change."); }
             NOMADConfig.WriteAtomically(_path, Text(file));
             _stored.Content = Deserialize(Text(this));
             if (settings) { _stored.BackupTime = null; }

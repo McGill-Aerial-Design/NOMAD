@@ -88,6 +88,9 @@ Rules for two Mission Planner windows and for a missing profile file:
 - **Cancel** changes nothing.
 - To keep the values in use, click **Profile actions**, **Export the values in use…** before you click **Save**.
 - If NOMAD refused a change in flight, make it again after **Save** in Settings.
+- A change in flight works at once. If the disk does not have it after 5 s, NOMAD shows a notification until the save ends.
+- Settings waits up to 3 s for the last save. If the disk is slower, Settings does not open; try again.
+- At its stop, NOMAD waits up to 3 s for the last save. A later save is lost, and the log tells it.
 - If the file changes or is gone while Settings is open, a save can be refused; open Settings again and repeat your
   entries.
 - If the file does not have the aircraft in use, you can only select an aircraft or export the values in use.

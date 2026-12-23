@@ -392,6 +392,7 @@ namespace NOMAD.MissionPlanner
                 while (!safe.IsCompleted && FlightCommand.ActiveName == null) { await Task.WhenAny(safe, Task.Delay(50)); }
                 if (!IsActiveSession(session) || FlightCommandBlocksSettings()) { return; }
                 NotificationService.Shared?.RemoveFailure("Settings");
+                GimbalJoystickWindow.CopyUnsavedRate(_config, draft.HasAircraft ? draft.Profiles.Selected.Config : null);
                 if (MainV2.comPort?.BaseStream?.IsOpen == true) { draft.Notice = draft.Connected + draft.Notice; }
                 using (var form = new NOMADSettingsForm(draft, _config))
                 {

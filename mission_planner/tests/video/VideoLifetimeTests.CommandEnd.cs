@@ -941,6 +941,54 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    private static void GimbalRateWhileSettingsOpens()
+    {
+        float previous = GimbalController.MaxRateDegSec;
+        var pending = new TaskCompletionSource<string>();
+        using (var flight = new FlyingCommand(true))
+        {
+            var profiles = GetField<NOMADProfiles>(flight.Plugin, "_profiles");
+            string path = GetField<string>(profiles, "_path");
+            var config = profiles.Selected.Config;
+            config.JoystickGimbalMaxRateDegSec = 60;
+            profiles.Save();
+            SetField(flight.Plugin, "_config", config);
+            PayloadController.ApplyProfile(config);
+            SetField(PayloadController.Current, "_pending", pending.Task);
+            GimbalController.MaxRateDegSec = 60;
+            using var keys = new GimbalArrowKeyFilter(profiles)
+                { CanSave = () => !GetField<bool>(flight.Plugin, "_savingSettings") };
+            SetField(flight.Plugin, "_gimbalArrowKeyFilter", keys);
+            using var window = (GimbalJoystickWindow)Activator.CreateInstance(typeof(GimbalJoystickWindow), Private, null,
+                new object[] { config }, null);
+            using var change = new System.Windows.Forms.Timer { Interval = 200 };
+            bool waited = false;
+            change.Tick += (sender, args) =>
+            {
+                change.Stop();
+                // Settings has its values now, and waits for the payload command.
+                waited = profiles.Files.Wait(10000) && GetField<bool>(flight.Plugin, "_savingSettings");
+                GetField<System.Windows.Controls.Slider>(window, "_trkRate").Value = 42;
+                pending.SetResult("");
+            };
+            try
+            {
+                change.Start();
+                Check(OpenSettings(flight, ClickSave) == 1 && waited, "Settings did not wait for the payload command");
+                WaitForSaves(flight);
+                float saved = NOMADProfiles.LoadFromPaths(path, path + ".bak").Selected.Config.JoystickGimbalMaxRateDegSec;
+                Check(GimbalController.MaxRateDegSec == 42 && saved == 42,
+                    "Save put an old gimbal rate back: " + GimbalController.MaxRateDegSec + ", in the file " + saved);
+            }
+            finally
+            {
+                pending.TrySetResult("");
+                GimbalJoystickWindow.SaveLastRate();
+                GimbalController.MaxRateDegSec = previous;
+            }
+        }
+    }
+
     // Save in Settings stops the UI thread until the saves before it end. One of them fails and shows a notification there.
     private static void SaveDuringANotice(NOMADProfiles profiles, string path)
     {
