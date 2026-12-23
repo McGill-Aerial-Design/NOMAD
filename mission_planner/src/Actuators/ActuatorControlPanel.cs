@@ -23,13 +23,14 @@ namespace NOMAD.MissionPlanner
         {
             internal PayloadDefinition Definition;
             internal System.Windows.Controls.Slider Slider;
-            internal System.Windows.Controls.TextBlock Pwm, UnsentSafe;
+            internal System.Windows.Controls.TextBlock Pwm, UnsentSafe, Outcome;
             internal bool Updating;
             internal bool Pending;
             internal int? ControllerPwm, SentPwm;
             internal long Revision, UpdatedTicks, Generation;
-            // The Safe requests at the last slider movement. A later Safe retires that movement.
+            // The Safe requests when the operator took the slider. A later Safe retires each movement until the release.
             internal int Safes;
+            internal bool Held;
         }
         public ActuatorControlPanel(NOMADConfig config)
         {
@@ -71,6 +72,11 @@ namespace NOMAD.MissionPlanner
                     System.Windows.Automation.AutomationProperties.SetAutomationId(row.UnsentSafe, definition.Id + ":unsent-safe");
                     layout.Children.Add(row.UnsentSafe);
                     ShowUnsentSafe(row);
+                    row.Outcome = new System.Windows.Controls.TextBlock { Foreground = WpfTheme.Warning,
+                        TextWrapping = System.Windows.TextWrapping.Wrap };
+                    System.Windows.Automation.AutomationProperties.SetAutomationId(row.Outcome, definition.Id + ":outcome");
+                    layout.Children.Add(row.Outcome);
+                    ShowOutcome(row);
                     _payloadRows.Add(definition.Id, row);
                     if (definition.Behavior == "ServoPosition")
                     {
@@ -81,15 +87,23 @@ namespace NOMAD.MissionPlanner
                         System.Windows.Automation.AutomationProperties.SetName(row.Slider, definition.Name);
                         System.Windows.Automation.AutomationProperties.SetAutomationId(row.Slider, definition.Id + ":slider");
                         layout.Children.Add(row.Slider);
+                        row.Slider.PreviewMouseDown += (sender, args) => HoldSlider(row);
+                        row.Slider.PreviewKeyDown += (sender, args) => { if (!args.IsRepeat) { HoldSlider(row); } };
+                        row.Slider.PreviewMouseUp += (sender, args) => ReleaseSlider(row);
+                        row.Slider.LostMouseCapture += (sender, args) => ReleaseSlider(row);
+                        // The mouse can hold the slider when a key or the focus goes.
+                        row.Slider.PreviewKeyUp += (sender, args) => { if (!row.Slider.IsMouseCaptureWithin) { ReleaseSlider(row); } };
+                        row.Slider.LostKeyboardFocus += (sender, args) => { if (!row.Slider.IsMouseCaptureWithin) { ReleaseSlider(row); } };
                         row.Slider.ValueChanged += (sender, args) =>
                         {
+                            if (definition.Continuous && !row.Updating && SafeSinceHold(row)) { return; }
                             int pwm = (int)row.Slider.Value;
                             SetPwm(row, pwm);
                             if (definition.Continuous && !row.Updating)
                             {
                                 Interlocked.Increment(ref row.Revision);
                                 row.UpdatedTicks = Stopwatch.GetTimestamp(); row.Generation = OutputController.Generation;
-                                row.Safes = _owner.Safes(definition.Id);
+                                if (!row.Held) { row.Safes = _owner.Safes(definition.Id); }
                                 row.Pending = true;
                                 GimbalController.NotifyServoInput(_config, definition.Channel, pwm);
                             }
@@ -122,7 +136,7 @@ namespace NOMAD.MissionPlanner
             _sliderTimer.Tick += (sender, args) => UiAsync.Run(this, async () =>
             {
                 // A gimbal command or a different aircraft ends a target without a payload command.
-                foreach (var row in _payloadRows.Values.Where(row => row.SentPwm.HasValue)) { ShowTarget(row); }
+                foreach (var row in _payloadRows.Values.Where(row => row.ControllerPwm.HasValue || row.SentPwm.HasValue)) { ShowTarget(row); }
                 await SendSliderAsync();
             }, "Payload slider");
             if (_payloadRows.Values.Any(row => !row.Definition.Relay)) { _sliderTimer.Start(); }
@@ -157,6 +171,15 @@ namespace NOMAD.MissionPlanner
             row.Updating = true;
             try { row.Slider.Value = pwm; }
             finally { row.Updating = false; }
+        }
+        private void HoldSlider(PayloadRow row) { row.Held = true; row.Safes = _owner.Safes(row.Definition.Id); }
+        private bool SafeSinceHold(PayloadRow row) => row.Held && row.Safes != _owner.Safes(row.Definition.Id);
+        private void ReleaseSlider(PayloadRow row)
+        {
+            bool retired = SafeSinceHold(row);
+            row.Held = false;
+            // Show the target of the Safe again, not the position of the slider that NOMAD did not send.
+            if (retired && row.Definition.Continuous) { row.ControllerPwm = null; ShowTarget(row); }
         }
         private static double Position(PayloadRow row) => (row.Slider.Value - row.Definition.Minimum) /
             (double)(row.Definition.Maximum - row.Definition.Minimum);
@@ -221,6 +244,12 @@ namespace NOMAD.MissionPlanner
         }
         private void ShowUnsentSafe(PayloadRow row) => row.UnsentSafe.Visibility = _owner.UnsentSafe(row.Definition.Id) ?
             System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+        // The common line shows only the last action, which can be that of a different payload.
+        private void ShowOutcome(PayloadRow row)
+        {
+            row.Outcome.Text = _owner.Unconfirmed(row.Definition.Id) ?? "";
+            row.Outcome.Visibility = row.Outcome.Text.Length == 0 ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+        }
         private void OnUnsentSafeChanged(string id) => UiAsync.RunSync(this, () =>
         { if (_payloadRows.TryGetValue(id, out var row)) { ShowUnsentSafe(row); } }, "Payload input position");
         private void OnChanged(string id)
@@ -232,7 +261,7 @@ namespace NOMAD.MissionPlanner
                     ShowStatus(_owner.Status(id));
                     if (_payloadRows.TryGetValue(id, out var row))
                     {
-                        ShowTarget(row);
+                        ShowTarget(row); ShowOutcome(row);
                     }
                 }, "Payload state"); }
         }

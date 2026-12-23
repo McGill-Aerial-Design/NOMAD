@@ -260,6 +260,7 @@ internal static partial class VideoLifetimeTests
             Run("payload Safe on a busy Mission Planner link", SafeOnBusyMissionPlannerLink);
             Run("gimbal report request waits for the request slot", GimbalReportsWaitForSlot);
             Run("continuous payload sliders send calibrated PWM and preserve Safe", ContinuousPayloadSlider);
+            Run("payload results stay until an accepted Safe", OwnPayloadResults);
             Run("continuous payload sliders move during the servo gimbal stream", SliderDuringServoStream);
             Run("servo gimbal calibration and video profiles stay isolated", ServoGimbalConfiguration);
             Run("video servo gimbal tracking yields to a shared payload slider", ServoGimbalTracking);

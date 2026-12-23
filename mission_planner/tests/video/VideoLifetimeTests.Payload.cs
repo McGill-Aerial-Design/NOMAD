@@ -83,10 +83,78 @@ internal static partial class VideoLifetimeTests
                     Check(other.Result.Contains("Safe accepted") && peer.ServoTargets.Skip(sent).All(target => target == (14, 1000)),
                         "An old slider value moved the payload off an accepted Safe");
                     peer.Until(() => slider.Value == 1000 && pwm.Text.Contains("1000"), "slider at Safe");
+                    SafeDuringSliderDrag(peer, slider, pwm);
                     sent = peer.ServoTargets.Length;
                     slider.Value = 1600;
                     panel.Dispose(); peer.Pump(100);
                     Check(peer.ServoTargets.Length == sent, "Disposed payload view sent its pending slider value");
+                }
+            }
+            finally { PayloadController.Shutdown(); }
+        }
+    }
+    // The operator holds the slider while a joystick sends Safe. The movement after the Safe does not move the payload.
+    private static void SafeDuringSliderDrag(TrackingPeer peer, System.Windows.Controls.Slider slider, System.Windows.Controls.TextBlock pwm)
+    {
+        void Mouse(System.Windows.RoutedEvent action) => slider.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(
+            System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, System.Windows.Input.MouseButton.Left) { RoutedEvent = action });
+        int sent = peer.ServoTargets.Length;
+        Mouse(System.Windows.Input.Mouse.PreviewMouseDownEvent);
+        slider.Value = 1500;
+        peer.Until(() => peer.ServoTargets.Length == sent + 1 && pwm.Text.Contains("1500") && !PayloadController.HasPendingWork,
+            "slider position before the Safe");
+        var safe = PayloadController.Current.ActAsync("camera", "safe");
+        peer.Until(() => safe.IsCompleted && slider.Value == 1000, "Safe during the slider movement");
+        sent = peer.ServoTargets.Length;
+        foreach (int value in new[] { 1550, 1600, 1650 }) { slider.Value = value; peer.Pump(120); }
+        Check(peer.ServoTargets.Length == sent && pwm.Text.Contains("1000"), "A held slider moved the payload off an accepted Safe: " + pwm.Text);
+        Mouse(System.Windows.Input.Mouse.PreviewMouseUpEvent);
+        Check(slider.Value == 1000 && pwm.Text.Contains("1000"), "The slider does not show the Safe position after its release: " + slider.Value);
+        Mouse(System.Windows.Input.Mouse.PreviewMouseDownEvent);
+        slider.Value = 1400;
+        peer.Until(() => peer.ServoTargets.Length == sent + 1 && peer.ServoTargets.Last() == (14, 1400), "slider position after a new press");
+        Mouse(System.Windows.Input.Mouse.PreviewMouseUpEvent);
+        peer.Until(() => !PayloadController.HasPendingWork, "end of the slider command");
+    }
+    // The common line shows only the last action. Each payload keeps its own result until its accepted Safe.
+    private static void OwnPayloadResults()
+    {
+        using (var peer = new TrackingPeer())
+        using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new Point(-2000, -2000), ClientSize = new Size(900, 400) })
+        {
+            peer.Config.ActuatorDefinitions = new JArray(
+                new JObject { ["id"] = "drop", ["name"] = "Drop", ["behavior"] = "ServoToggle", ["channel"] = 9, ["safe_pwm"] = 1000,
+                    ["hazardous"] = false, ["confirmation_count"] = 0 },
+                new JObject { ["id"] = "lamp", ["name"] = "Lamp", ["behavior"] = "RelayToggle", ["channel"] = 2, ["safe_pwm"] = 1000,
+                    ["hazardous"] = false, ["confirmation_count"] = 0 });
+            PayloadController.ApplyProfile(peer.Config);
+            try
+            {
+                using (var panel = new ActuatorControlPanel(peer.Config) { Dock = DockStyle.Fill })
+                {
+                    form.Controls.Add(panel); form.Show(); peer.Pump(80);
+                    var owner = PayloadController.Current;
+                    var drop = FindPayloadControl<System.Windows.Controls.TextBlock>(panel, "drop:outcome");
+                    var lamp = FindPayloadControl<System.Windows.Controls.TextBlock>(panel, "lamp:outcome");
+                    Check(!drop.IsVisible && !lamp.IsVisible, "A payload without a command shows a result");
+                    peer.Connection.giveComport = true;
+                    var both = new[] { owner.ActAsync("lamp", "safe"), owner.ActAsync("drop", "safe") };
+                    peer.Until(() => drop.Text.StartsWith("Drop: Safe sent, not confirmed") && lamp.Text.StartsWith("Lamp: Safe sent, not confirmed") &&
+                        drop.IsVisible && lamp.IsVisible, "own status of each payload");
+                    // The end of the aircraft ends both Safes without an ACK.
+                    peer.Connection.sysidcurrent = 202; peer.Until(() => both.All(safe => safe.IsCompleted), "end of both Safes");
+                    peer.Connection.sysidcurrent = 201; peer.Connection.giveComport = false;
+                    var accepted = owner.ActAsync("drop", "safe");
+                    peer.Until(() => accepted.IsCompleted && !drop.IsVisible, "accepted Safe of the first payload");
+                    Check(accepted.Result.Contains("Safe accepted") && lamp.IsVisible && lamp.Text.StartsWith("Lamp: Aircraft or link changed"),
+                        "The accepted Safe hid the result of a different payload: " + lamp.Text);
+                    using (var later = new ActuatorControlPanel(peer.Config))
+                    {
+                        Check(FindPayloadControl<System.Windows.Controls.TextBlock>(later, "lamp:outcome").Text == lamp.Text &&
+                            FindPayloadControl<System.Windows.Controls.TextBlock>(later, "drop:outcome").Visibility == System.Windows.Visibility.Collapsed,
+                            "A new panel does not show which payload has no accepted Safe");
+                    }
                 }
             }
             finally { PayloadController.Shutdown(); }
