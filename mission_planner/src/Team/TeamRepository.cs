@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -132,7 +133,12 @@ namespace NOMAD.MissionPlanner
                 string partial = Folder + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
                 Directory.CreateDirectory(partial);
                 try { await CloneAsync(partial, token).ConfigureAwait(false); }
-                catch { Delete(partial); throw; }
+                catch
+                {
+                    // The caller shows the first error. Nothing uses a copy with this name again.
+                    Guard.Try("Delete of an incomplete team copy", () => Delete(partial), Guard.LogOnly);
+                    throw;
+                }
                 if (Directory.Exists(Folder)) { Delete(Folder); }
                 Directory.Move(partial, Folder);
             }
@@ -203,7 +209,8 @@ namespace NOMAD.MissionPlanner
             var line = lines.FirstOrDefault(text => text.StartsWith("remote: error:")) ??
                 lines.FirstOrDefault(text => text.Contains("[remote rejected]")) ??
                 lines.FirstOrDefault(text => text.StartsWith("fatal:") || text.StartsWith("error:"));
-            return "Git stopped: " + (line ?? "exit " + result.ExitCode);
+            // The address of the repository is private.
+            return "Git stopped: " + Regex.Replace(line ?? "exit " + result.ExitCode, @"\w+://[^\s'""]+", "(address)");
         }
 
         private FileStream Lock()
@@ -211,7 +218,7 @@ namespace NOMAD.MissionPlanner
             Directory.CreateDirectory(Path.GetDirectoryName(Folder));
             try
             { return new FileStream(Folder + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-            catch (IOException error)
+            catch (IOException error) when (FlightLog.IsInUse(error))
             { throw new IOException("NOMAD already uses this team repository. Try again in a moment.", error); }
         }
     }
