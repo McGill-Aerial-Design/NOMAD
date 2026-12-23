@@ -199,11 +199,16 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        private bool _connected;
+
         /// <summary>
         /// Called periodically during FlightData updates.
         /// </summary>
         public override bool Loop()
         {
+            bool connected = MainV2.comPort?.BaseStream?.IsOpen == true;
+            if (connected && !_connected) { _profiles?.RepeatOldValues(); }
+            _connected = connected;
             OutputController.RefreshConnection();
             _termination?.UpdateBinding();
             var flights = CurrentFlights();
@@ -344,7 +349,8 @@ namespace NOMAD.MissionPlanner
                 await (PayloadController.Current?.WaitForPendingAsync() ?? System.Threading.Tasks.Task.CompletedTask);
                 // A command can start during the wait.
                 if (!IsActiveSession(session) || FlightCommandBlocksSettings()) { return; }
-                using (var form = new NOMADSettingsForm(_profiles))
+                var draft = _profiles.Draft(MainV2.comPort?.BaseStream?.IsOpen == true, out string notice);
+                using (var form = new NOMADSettingsForm(draft, notice))
                 {
                     bool connectionChanged = false;
                     form.FormClosing += (sender, args) =>

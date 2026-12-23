@@ -98,6 +98,7 @@ internal static partial class PluginUiTests
         LongMenu();
         FieldLabels();
         Theme(directory);
+        SettingsWarning(directory);
         SettingsInputPause();
         GimbalScreenAxes();
         GimbalPreferenceFailure(directory);
@@ -531,7 +532,7 @@ internal static partial class PluginUiTests
             checkbox.IsChecked = true;
             Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
                 service.Notifications.Count == 1 && service.Notifications[0].Severity == NotificationSeverity.Warning &&
-                service.Notifications[0].Message.StartsWith("Arrow keys changed. It is not saved: "),
+                service.Notifications[0].Message.StartsWith("Arrow keys changed. It is used now, but not saved: "),
                 "A failed save refused the arrow keys, or hid its warning.");
             Capture(window, directory, "gimbal-save-failure.png", window.Size);
             using var notifications = new NotificationPanel(service);
@@ -822,6 +823,57 @@ internal static partial class PluginUiTests
         settings.Scale(new SizeF(1.5f, 1.5f));
         calibrated.BringIntoView();
         Capture(settings, directory, "camera-calibration-review-150.png", settings.Size);
+    }
+
+    // The longest warning must be on the screen without a scroll, also in the smallest room: 1180 x 760 at 200 %.
+    private static void SettingsWarning(string directory)
+    {
+        string path = Path.Combine(directory, "settings-warning.json");
+        NOMADProfiles Window() => NOMADProfiles.LoadFromPaths(path, path + ".bak");
+        VideoInputProfile Camera(string name) => new VideoInputProfile { Name = name, Url = "rtsp://camera.invalid/live" };
+        var start = new NOMADProfiles(new NOMADConfig { AircraftName = "Example Copter", SelectedVideoInputName = "Front camera",
+            VideoInputs = new List<VideoInputProfile> { Camera("Front camera"), Camera("Rear camera") } });
+        string first = start.SelectedId;
+        start.Add(new NOMADConfig { AircraftName = "Example Plane" }); start.SelectedId = first;
+        typeof(NOMADProfiles).GetField("_path", Hidden).SetValue(start, path);
+        start.Save();
+        NOMADProfiles window = Window(), other = Window();
+        foreach (var aircraft in other.Aircraft) { aircraft.Config.GimbalMountMode = 3; }
+        other.Save();
+        foreach (var camera in window.Selected.Config.VideoInputs)
+        {
+            camera.CameraDelayEstimateMs = 90; camera.AirframeMask = "mask"; camera.DetectorModelProfilePath = @"C:\models\a.json";
+        }
+        using (var settings = new NOMADSettingsForm(window.Draft(true, out string notice), notice))
+        {
+            Capture(settings, directory, "settings-warning.png", new Size(1180, 760));
+            settings.MinimumSize = Size.Empty;
+            Capture(settings, directory, "settings-warning-small.png", new Size(590, 380));
+            var root = (System.Windows.FrameworkElement)((System.Windows.Forms.Integration.ElementHost)settings.Controls[0]).Child;
+            var image = new System.Windows.Media.Imaging.RenderTargetBitmap(1180, 760, 192, 192, System.Windows.Media.PixelFormats.Pbgra32);
+            image.Render(root);
+            var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+            using (var stream = File.Create(Path.Combine(directory, "settings-warning-200.png"))) { png.Save(stream); }
+            var text = ((System.Windows.Controls.Panel)root).Children.OfType<System.Windows.Controls.TextBlock>()
+                .Single(block => block.Text.StartsWith("WARNING: "));
+            var place = text.TransformToAncestor(root).TransformBounds(new System.Windows.Rect(text.RenderSize));
+            Check(text.Text == "WARNING: " + notice && text.ActualHeight > 0 && place.Top >= 0 && place.Left >= 0 &&
+                place.Bottom <= 380 && place.Right <= 590, "The warning is not on the screen: " + place + " " + text.Text);
+        }
+        // The aircraft of this window is not in the file: the operator must select one, also the one that the file selects.
+        other = Window(); other.RemoveSelected(); other.Save();
+        using (var settings = new NOMADSettingsForm(window.Draft(false, out string missing), missing))
+        {
+            var list = (System.Windows.Controls.ComboBox)typeof(NOMADSettingsForm).GetField("_cmbAircraft", Hidden).GetValue(settings);
+            Check(list.SelectedItem == null, "Settings selected an aircraft that the operator did not select.");
+            string refused = "";
+            try { settings.Profiles.Save(); } catch (IOException error) { refused = error.Message; }
+            Check(refused.Contains("Select an aircraft"), "Settings saved without a selection: " + refused);
+            list.SelectedIndex = 0;
+            settings.Profiles.Save();
+            Check(Window().Selected.Name == "Example Plane", "The selected aircraft is not in the file.");
+        }
     }
 
     // The 3D map with the real scan path: a field of flat ground and two poles, flown north past them. Each frame

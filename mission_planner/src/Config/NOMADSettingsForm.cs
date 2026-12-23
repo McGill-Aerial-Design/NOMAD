@@ -32,14 +32,18 @@ namespace NOMAD.MissionPlanner
         public NOMADProfiles Profiles { get; private set; }
         public NOMADConfig Config { get => Profiles.Selected.Config; private set => Profiles.Selected.Config = value; }
 
-        public NOMADSettingsForm(NOMADProfiles profiles)
+        public NOMADSettingsForm(NOMADProfiles profiles) : this(profiles, "") { }
+
+        internal NOMADSettingsForm(NOMADProfiles profiles, string notice)
         {
             Profiles = (profiles ?? new NOMADProfiles(null)).Clone();
-            InitializeComponents();
+            string refused = Profiles.Refused;
+            InitializeComponents(notice);
             LoadSettings();
+            if (refused == NOMADProfiles.SelectFirst) { _cmbAircraft.SelectedItem = null; Profiles.Refused = refused; }
         }
 
-        private void InitializeComponents()
+        private void InitializeComponents(string notice)
         {
             Text = "NOMAD Settings"; ClientSize = new System.Drawing.Size(780, 670);
             MinimumSize = new System.Drawing.Size(760, 600);
@@ -51,6 +55,9 @@ namespace NOMAD.MissionPlanner
             DockPanel.SetDock(hint, System.Windows.Controls.Dock.Right); context.Children.Add(hint);
             _profileContext = WpfUi.Section(""); _profileContext.Margin = new Thickness(0); context.Children.Add(_profileContext);
             root.Children.Add(context);
+            var warning = WpfUi.Text("WARNING: " + notice);
+            warning.Foreground = WpfTheme.Warning; warning.Visibility = notice == "" ? Visibility.Collapsed : Visibility.Visible;
+            DockPanel.SetDock(warning, System.Windows.Controls.Dock.Top); root.Children.Add(warning);
             var footer = new DockPanel(); DockPanel.SetDock(footer, System.Windows.Controls.Dock.Bottom);
             var actions = WpfUi.Action("Profile actions ▾", () => { });
             var menu = new ContextMenu();

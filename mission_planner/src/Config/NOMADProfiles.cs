@@ -75,7 +75,7 @@ namespace NOMAD.MissionPlanner
         public NOMADProfiles Clone()
         {
             var clone = Deserialize(Text(this));
-            clone._path = _path; clone._stored = _stored;
+            clone._path = _path; clone._stored = _stored; clone.Refused = Refused;
             return clone;
         }
 

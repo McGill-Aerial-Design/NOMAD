@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -16,8 +17,7 @@ namespace NOMAD.MissionPlanner
     public sealed partial class NOMADProfiles
     {
         private const string OtherWindow = "A different Mission Planner window changed the aircraft profiles. ";
-        private const string NotSaved = "Nothing was saved. Restart this Mission Planner after landing to load that change, " +
-            "then make yours again.";
+        private const string UseSettings = "Open Settings after landing and click Save to use the present file.";
         private const string OldValues = "Aircraft profiles", UnsavedChoice = "Aircraft profile change",
             MissingFile = "Aircraft profile file";
         // A click can save, so the wait is short. A load happens on the ground.
@@ -34,6 +34,9 @@ namespace NOMAD.MissionPlanner
             // The old aircraft of this window that the operator knows already.
             internal string Told = "";
         }
+        internal const string SelectFirst = "Nothing was saved. Select an aircraft in the list first.";
+        // Why a draft of Settings cannot be saved; null when it can.
+        [JsonIgnore] internal string Refused { get; set; }
 
         public void Save() => Save(true);
 
@@ -41,14 +44,15 @@ namespace NOMAD.MissionPlanner
         // now, it goes into the file with the next good save.
         internal void SaveChoice(string done) => Guard.Try(UnsavedChoice, () => Save(false), (work, error) =>
             NotificationService.Shared?.ShowFailure(work, done + " Not saved",
-                done + " It is not saved: " + error.GetBaseException().Message));
+                done + " It is used now, but not saved: " + error.GetBaseException().Message));
 
         private void Save(bool settings)
         {
             Validate();
+            if (Refused != null) { throw new IOException(Refused); }
             NOMADProfiles before = _stored.Content, file = null;
             Locked(_path, SaveWaitMilliseconds, "Nothing was saved. Try again.", () => file = Write(settings));
-            Tell(file, before, settings);
+            Tell(file, before);
         }
 
         // Lock order: this lock is the last one. Its work only reads and writes files, and takes no other lock, waits for no
@@ -92,17 +96,19 @@ namespace NOMAD.MissionPlanner
             NOMADProfiles before = _stored.Content, file = File.Exists(_path) ? ReadAtSave() : null;
             // A new file from the backup would hide at the next start that the profiles are old.
             if (file == null && !settings && _stored.BackupTime != null)
-            { throw new IOException("The profiles are from the backup. Check each aircraft in Settings, then click Save."); }
+            { throw new IOException("The profiles are from the backup. Open Settings after landing, check each aircraft and click Save."); }
+            string wayOut = " Nothing was saved. " + (!settings ? UseSettings : "Export the aircraft if you need your entries. " +
+                "Then close Settings and open it again: it shows the present file, and you must make your entries again.");
             if (file != null && before == null)
-            { throw new IOException(OtherWindow + "This window started when there was no profile file. " + NotSaved); }
-            if (file != null && Text(file) != Text(before)) { MergeInto(file, before); }
-            else if (file != null) { file = this; }
+            { throw new IOException(OtherWindow + "This window started when there was no profile file." + wayOut); }
+            if (file != null && Text(file) == Text(before)) { file = this; }
+            else if (file != null) { MergeInto(file, before, wayOut); }
             NOMADConfig.WriteAtomically(_path, Text(file ?? this));
             _stored.Content = Deserialize(Text(this));
             return file;
         }
 
-        private void Tell(NOMADProfiles file, NOMADProfiles before, bool settings)
+        private void Tell(NOMADProfiles file, NOMADProfiles before)
         {
             NotificationService.Shared?.RemoveFailure(UnsavedChoice);
             if (_stored.BackupTime != null) { NotificationService.Shared?.RemoveFailure(MissingFile); }
@@ -115,7 +121,7 @@ namespace NOMAD.MissionPlanner
                     Path.GetFileName(_path) + ".bak.");
             }
             _stored.BackupTime = null;
-            TellOldValues(file ?? this, settings);
+            TellOldValues(file ?? this);
         }
 
         private NOMADProfiles ReadAtSave()
@@ -145,7 +151,7 @@ namespace NOMAD.MissionPlanner
         }
 
         // Puts what is different between "before" and this window into "file".
-        private void MergeInto(NOMADProfiles file, NOMADProfiles before)
+        private void MergeInto(NOMADProfiles file, NOMADProfiles before, string wayOut)
         {
             bool old = before.Aircraft.Any(item => Settings(item.Config) != Settings(file.Find(item.Id)?.Config));
             foreach (string id in before.Aircraft.Concat(Aircraft).Select(item => item.Id)
@@ -155,10 +161,10 @@ namespace NOMAD.MissionPlanner
                 string wasSettings = Settings(was?.Config), settings = Settings(now?.Config), others = Settings(other?.Config);
                 bool changed = settings != wasSettings && settings != others;
                 if (changed && wasSettings != others)
-                { throw new IOException(OtherWindow + "Both windows changed \"" + (now ?? was).Name + "\". " + NotSaved); }
+                { throw new IOException(OtherWindow + "Both windows changed \"" + (now ?? was).Name + "\"." + wayOut); }
                 // It can be a copy of an aircraft that the other window corrected.
                 if (changed && was == null && old)
-                { throw new IOException(OtherWindow + "\"" + now.Name + "\" can have old values of it. " + NotSaved); }
+                { throw new IOException(OtherWindow + "\"" + now.Name + "\" can have old values of it." + wayOut); }
                 if (was != null && now != null && other != null) { other.Config = Merged(was.Config, now.Config, other.Config, changed); }
                 else if (changed && now != null) { file.Aircraft.Add(now); }
                 else if (changed) { file.Aircraft.Remove(other); }
@@ -167,7 +173,7 @@ namespace NOMAD.MissionPlanner
             if (SelectedId != before.SelectedId && file.Find(SelectedId) != null || file.Find(file.SelectedId) == null)
             { file.SelectedId = (file.Find(SelectedId) ?? file.Aircraft.FirstOrDefault())?.Id; }
             try { file.Validate(); }
-            catch (JsonException error) { throw new IOException(OtherWindow + error.Message + " " + NotSaved); }
+            catch (JsonException error) { throw new IOException(OtherWindow + error.Message + wayOut); }
         }
 
         // A camera or arrow keys that this window did not change come from the file.
@@ -182,20 +188,85 @@ namespace NOMAD.MissionPlanner
             return result;
         }
 
-        // The aircraft uses the values of this window, for example a PWM limit, until the restart.
-        private void TellOldValues(NOMADProfiles file, bool tellAgain)
+        // For Settings: the present file with the changes in flight of this window, so a save there never uses old values. The
+        // aircraft gets nothing before that save. "notice" is what the operator must know first.
+        internal NOMADProfiles Draft(bool connected, out string notice)
         {
-            string names = ReferenceEquals(file, this) ? "" : string.Join(", ", file.Aircraft.Concat(Aircraft)
+            NOMADProfiles draft = null;
+            notice = "";
+            try { Locked(_path, SaveWaitMilliseconds, "", () => draft = File.Exists(_path) ? ReadAtSave() : null); }
+            catch (IOException error)
+            {
+                draft = Clone();
+                draft.Refused = error.Message;
+                notice = "Export only: Settings shows the values of this window and cannot save them. " + error.Message;
+                return draft;
+            }
+            if (draft == null) { return Clone(); }
+            draft._path = _path;
+            draft._stored = new Stored { Content = Deserialize(Text(draft)), BackupTime = _stored.BackupTime };
+            NOMADConfig now = Selected.Config, was = _stored.Content?.Find(SelectedId)?.Config ?? now;
+            var lost = InFlight(was, now);
+            if (draft.Find(SelectedId) is AircraftProfile other)
+            {
+                draft.SelectedId = other.Id;
+                bool unsaved = Settings(now) != Settings(was), refused = unsaved && Settings(was) != Settings(other.Config);
+                other.Config = Merged(was, now, other.Config, unsaved && !refused);
+                lost = lost.Intersect(InFlight(other.Config, now));
+                if (connected && Settings(now) != Settings(other.Config))
+                {
+                    notice = "Save changes the outputs of the connected aircraft \"" + Selected.Name +
+                        "\" at once. Check its PWM limits and Safe positions first. ";
+                }
+            }
+            else
+            {
+                draft.Refused = SelectFirst;
+                notice = "The file does not have \"" + Selected.Name + "\", which this window uses. Select an aircraft. ";
+            }
+            string discarded = string.Join(", ", lost), names = Different(draft);
+            if (discarded != "") { notice += "Save discards these changes of this window: " + discarded + ". "; }
+            if (names != "") { notice += OtherWindow + "New, changed or removed: " + names + ". Settings shows the present file."; }
+            return draft;
+        }
+
+        // What an operator can change in flight and "to" has different from "from". A camera that "from" does not have is
+        // different in each part, also when its new value is empty.
+        private static IEnumerable<string> InFlight(NOMADConfig from, NOMADConfig to)
+        {
+            if (from.SelectedVideoInputName != to.SelectedVideoInputName) { yield return "selected camera"; }
+            if (from.GimbalArrowKeysEnabled != to.GimbalArrowKeysEnabled) { yield return "arrow keys"; }
+            foreach (var camera in to.VideoInputs)
+            {
+                var old = from.VideoInputs.Find(input => input.Name == camera.Name);
+                if (old?.DetectorModelProfilePath != camera.DetectorModelProfilePath)
+                { yield return "detection model of " + camera.Name; }
+                if (old?.CameraDelayEstimateMs != camera.CameraDelayEstimateMs) { yield return "camera delay of " + camera.Name; }
+                if (old?.AirframeMask != camera.AirframeMask) { yield return "airframe mask of " + camera.Name; }
+            }
+        }
+
+        private string Different(NOMADProfiles file) => ReferenceEquals(file, this) ? "" : string.Join(", ",
+            file.Aircraft.Concat(Aircraft)
                 .Where(item => Settings(file.Find(item.Id)?.Config) != Settings(Find(item.Id)?.Config))
                 .Select(item => "\"" + (file.Find(item.Id) ?? item).Name + "\"").Distinct());
-            if (names == "" && _stored.Told != "") { NotificationService.Shared?.RemoveFailure(OldValues); }
-            bool tell = names != "" && (tellAgain || names != _stored.Told);
-            _stored.Told = names;
-            if (!tell) { return; }
-            Log.Warn("The file has other values than this window: " + names);
+
+        // The aircraft uses the values of this window, for example a PWM limit, until a save from Settings.
+        private void TellOldValues(NOMADProfiles file)
+        {
+            string known = _stored.Told;
+            _stored.Told = Different(file);
+            if (_stored.Told == "") { NotificationService.Shared?.RemoveFailure(OldValues); }
+            else if (_stored.Told != known) { RepeatOldValues(); }
+        }
+
+        // Also at a connect: that is the last moment on the ground.
+        internal void RepeatOldValues()
+        {
+            if (_stored.Told == "") { return; }
+            Log.Warn("The file has other values than this window: " + _stored.Told);
             NotificationService.Shared?.ShowFailure(OldValues, "This window uses old aircraft settings", OtherWindow +
-                "New, changed or removed: " + names + ". This window keeps its old values until you " +
-                "restart this Mission Planner. Do that after landing.");
+                "New, changed or removed: " + _stored.Told + ". " + UseSettings);
         }
     }
 }

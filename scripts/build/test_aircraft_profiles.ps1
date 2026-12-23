@@ -238,9 +238,11 @@ function Invoke-AircraftProfileTests {
     foreach ($case in @('Test-OldProfile', 'Test-UnknownFieldError', 'Test-SecondWindow', 'Test-SameAircraft',
         'Test-CopyOfOldAircraft', 'Test-SelectedAircraft', 'Test-SelectedCamera', 'Test-ChoiceWithoutTarget',
         'Test-RemovedAircraft', 'Test-RemovedTwice', 'Test-ThreeWindows', 'Test-SameName', 'Test-NoticeEnds',
-        'Test-NoticeForEachSave', 'Test-UnsavedChoiceEnds', 'Test-FirstSaves', 'Test-BackupOnly', 'Test-BackupNotice',
+        'Test-NoticeAtConnect', 'Test-UnsavedChoiceEnds', 'Test-FirstSaves', 'Test-BackupOnly', 'Test-BackupNotice',
         'Test-MissingFile', 'Test-BusyFile', 'Test-LoadDuringSave', 'Test-AbandonedSave', 'Test-DamagedFileAtSave',
-        'Test-RefusedFileCause', 'Test-ChoiceOfOtherWindow', 'Test-SaveAfterBackup', 'Test-OtherRights', 'Test-TwoProcesses')) {
+        'Test-RefusedFileCause', 'Test-DraftOfPresentFile', 'Test-DraftOfConnectedAircraft', 'Test-DraftKeepsUnsaved',
+        'Test-DraftNamesLostChanges', 'Test-DraftWithoutAircraft', 'Test-DraftOfDamagedFile', 'Test-ChangeWhileSettingsOpen',
+        'Test-DraftAfterFirstSave', 'Test-DraftAfterBackup', 'Test-ChoiceOfOtherWindow', 'Test-SaveAfterBackup', 'Test-OtherRights', 'Test-TwoProcesses')) {
         [IO.File]::WriteAllText($primary, $validPrimary)
         Write-Host ('Profile case: ' + $case)
         try { & $case } catch { $failed += $case + ': ' + $_.Exception.Message }
@@ -387,7 +389,7 @@ function Test-SameAircraft {
             & $changes[$two] $second.Selected
             # The same result in both windows is not a conflict.
             if ($one -eq $two) { $second.Save() }
-            else { Assert-SaveRefused $second @('Both windows changed "', 'Nothing was saved', 'after landing') }
+            else { Assert-SaveRefused $second @('Both windows changed "', 'Nothing was saved', 'open it again', 'make your entries again') }
         }
     }
 }
@@ -397,7 +399,7 @@ function Test-CopyOfOldAircraft {
     $first = Load-Profiles; $second = Load-Profiles
     Set-Channel $first 3; $first.Save()
     $copy = $second.Selected.Config.Clone(); $copy.AircraftName = 'Copy'; $second.Add($copy) | Out-Null
-    Assert-SaveRefused $second @('"Copy" can have old values', 'after landing')
+    Assert-SaveRefused $second @('"Copy" can have old values', 'open it again')
 }
 
 # Two windows for two aircraft. A different selection is not an old value.
@@ -526,8 +528,8 @@ function Invoke-Hidden($Profiles, [string]$Name, [object[]]$Values) {
     $profilesType.GetMethod($Name, [Reflection.BindingFlags]'Instance,NonPublic').Invoke($Profiles, $Values) | Out-Null
 }
 
-# A change in flight tells the operator one time that the window has old values. A save from Settings tells it each time.
-function Test-NoticeForEachSave {
+# A save tells the operator one time that the window has old values. A connect tells it again, on the ground.
+function Test-NoticeAtConnect {
     Invoke-WithNotifications {
         $first = Load-Profiles; $second = Load-Profiles
         Set-Channel $first 3; $first.Save()
@@ -538,8 +540,11 @@ function Test-NoticeForEachSave {
         $second.Selected.Config.GimbalArrowKeysEnabled = -not $second.Selected.Config.GimbalArrowKeysEnabled
         Invoke-Hidden $second 'SaveChoice' @('Arrow keys changed.')
         if ((Get-OldValuesNotice) -ne '') { throw 'A change in flight repeated the warning.' }
-        $second.Aircraft[1].Config.ReceiverType = 'Two'; $second.Save()
-        if ((Get-OldValuesNotice) -eq '') { throw 'The second save from Settings gave no warning.' }
+        Invoke-Hidden $second 'RepeatOldValues' $null
+        if ((Get-OldValuesNotice) -eq '') { throw 'The connect gave no warning.' }
+        $hide.Invoke($service, [object[]]@('Aircraft profiles')) | Out-Null
+        Invoke-Hidden $first 'RepeatOldValues' $null
+        if ((Get-OldValuesNotice) -ne '') { throw 'A window with the present values gave a warning.' }
     }
 }
 
@@ -567,9 +572,9 @@ function Test-FirstSaves {
         $first = Load-Profiles; $second = Load-Profiles; $third = Load-Profiles
         $first.Selected.Config.ReceiverType = 'First'; $first.Save()
         $second.Selected.Config.ReceiverType = 'Second'
-        Assert-SaveRefused $second @('there was no profile file', 'after landing')
+        Assert-SaveRefused $second @('there was no profile file', 'open it again')
         # Without a change of its own. Its aircraft is not in the file, so this save is not a success.
-        Assert-SaveRefused $third @('there was no profile file', 'after landing')
+        Assert-SaveRefused $third @('there was no profile file', 'open it again')
         if ((Load-Profiles).Selected.Config.ReceiverType -ne 'First') { throw 'The first save is lost.' }
     } finally { [IO.File]::WriteAllText($backup, $keptBackup) }
 }
@@ -686,6 +691,148 @@ function Test-LoadDuringSave {
     if (-not $message.Contains('Close the other Mission Planner window')) { throw ('A load during a save was not refused: ' + $message) }
 }
 
+# What Settings shows and saves. "Notice" is the warning at its top.
+function Get-Draft($Profiles, [bool]$Connected = $false) {
+    $values = [object[]]@($Connected, $null)
+    $draft = $profilesType.GetMethod('Draft', [Reflection.BindingFlags]'Instance,NonPublic').Invoke($Profiles, $values)
+    return [pscustomobject]@{ Profiles = $draft; Notice = [string]$values[1] }
+}
+
+function Assert-Notice([string]$Notice, [string[]]$Has, [string[]]$HasNot = @()) {
+    foreach ($part in $Has) { if (-not $Notice.Contains($part)) { throw ('The warning does not say ' + $part + ': ' + $Notice) } }
+    foreach ($part in $HasNot) { if ($Notice.Contains($part)) { throw ('The warning says ' + $part + ': ' + $Notice) } }
+}
+
+# The other window corrects the aircraft that is not selected here. A selection of it must use the correction.
+function Test-DraftOfPresentFile {
+    $window = Load-Profiles
+    if ((Get-Draft $window $true).Notice -ne '') { throw 'Settings shows a warning without a change of a different window.' }
+    $other = Load-Profiles; $other.Aircraft[1].Config.JoystickGimbalMaxRateDegSec = 41; $other.Save()
+    $file = [IO.File]::ReadAllText($primary); $old = $window.Aircraft[1].Config.JoystickGimbalMaxRateDegSec
+    $open = Get-Draft $window $true
+    Assert-Notice $open.Notice @('"Profile Beta"', 'Settings shows the present file') @('at once', 'discards')
+    # The same as Cancel: nothing else follows.
+    if ([IO.File]::ReadAllText($primary) -cne $file -or $window.Aircraft[1].Config.JoystickGimbalMaxRateDegSec -ne $old) {
+        throw 'The opening of Settings changed the file or the aircraft in use.'
+    }
+    $open.Profiles.SelectedId = $added.Id; $open.Profiles.Save()
+    if ($open.Profiles.Selected.Config.JoystickGimbalMaxRateDegSec -ne 41 -or
+        (Load-Profiles).Selected.Config.JoystickGimbalMaxRateDegSec -ne 41) { throw 'A save from Settings used the old value.' }
+}
+
+function Test-DraftOfConnectedAircraft {
+    $window = Load-Profiles; $other = Load-Profiles; Set-Channel $other 3; $other.Save()
+    $line = 'Save changes the outputs of the connected aircraft "Profile Alpha" at once. Check its PWM limits and Safe positions first.'
+    Assert-Notice (Get-Draft $window $true).Notice @($line)
+    Assert-Notice (Get-Draft $window $false).Notice @('"Profile Alpha"') @('at once')
+}
+
+# The second window has cameras A and B, and changes in flight that are not in the file. $Change is for the first window.
+function Get-DraftAfter([scriptblock]$Change, [switch]$Camera, [switch]$Settings) {
+    [IO.File]::WriteAllText($primary, $validPrimary)
+    $start = Load-Profiles
+    $start.Selected.Config.VideoInputs = (Load-Config ('{"VideoInputs":[{"Name":"A","Url":"rtsp://a.invalid/live"},' +
+        '{"Name":"B","Url":"rtsp://b.invalid/live","CameraDelayEstimateMs":80}],"SelectedVideoInputName":"A"}')).VideoInputs
+    $start.Selected.Config.SelectedVideoInputName = 'A'; $start.Selected.Config.GimbalArrowKeysEnabled = $false; $start.Save()
+    $first = Load-Profiles; $second = Load-Profiles
+    & $Change $first; $first.Save()
+    if ($Camera) { $second.Selected.Config.SelectedVideoInputName = 'B'; $second.Selected.Config.GimbalArrowKeysEnabled = $true }
+    if ($Settings) {
+        # A delay of 0 is a change too, also when the camera is not in the file.
+        $rear = $second.Selected.Config.VideoInputs[1]
+        $rear.CameraDelayEstimateMs = 0; $rear.DetectorModelProfilePath = 'C:\models\a.json'; $rear.AirframeMask = 'mask'
+    }
+    return Get-Draft $second
+}
+
+# The file has a change of the other aircraft only, so the changes in flight stay in Settings and go into the file.
+function Test-DraftKeepsUnsaved {
+    $open = Get-DraftAfter { param($first) $first.Aircraft[1].Config.ReceiverType = 'Other' } -Camera
+    Assert-Notice $open.Notice @('"Profile Beta"') @('discards')
+    $open.Profiles.Save(); $file = (Load-Profiles).Selected.Config
+    if ($file.SelectedVideoInputName -ne 'B' -or -not $file.GimbalArrowKeysEnabled) { throw 'Settings lost a choice of this window.' }
+    # A delay that failed to save, and no change of the other window.
+    $window = Load-Profiles; $window.Selected.Config.VideoInputs[1].CameraDelayEstimateMs = 95
+    $open = Get-Draft $window
+    if ($open.Notice -ne '') { throw ('Settings warns about a change that it keeps: ' + $open.Notice) }
+    $open.Profiles.Save()
+    if ((Load-Profiles).Selected.Config.VideoInputs[1].CameraDelayEstimateMs -ne 95) { throw 'The delay is not in the file.' }
+}
+
+# Both windows changed this aircraft, so the file wins. The operator must know each change that goes away.
+function Test-DraftNamesLostChanges {
+    $parts = @('detection model of B', 'camera delay of B', 'airframe mask of B')
+    $open = Get-DraftAfter { param($first) Set-Channel $first 3 } -Camera -Settings
+    Assert-Notice $open.Notice ($parts + 'Save discards these changes of this window: ') @('selected camera', 'arrow keys', ' of A')
+    if ($open.Profiles.Selected.Config.ActuatorDefinitions[0]['channel'].ToObject([int]) -ne 3 -or
+        $open.Profiles.Selected.Config.SelectedVideoInputName -ne 'B') { throw 'Settings does not show the file with the selected camera.' }
+    $open = Get-DraftAfter { param($first) $first.Selected.Config.VideoInputs.RemoveAt(1) } -Camera -Settings
+    Assert-Notice $open.Notice ($parts + 'selected camera') @('arrow keys', ' of A')
+    $open = Get-DraftAfter { param($first) $first.Selected.Config.VideoInputs[1].Name = 'Rear' } -Camera -Settings
+    Assert-Notice $open.Notice ($parts + 'selected camera') @('arrow keys', ' of A', 'Rear')
+    $open = Get-DraftAfter { param($first) $first.RemoveSelected() } -Camera -Settings
+    Assert-Notice $open.Notice ($parts + 'selected camera' + 'arrow keys') @(' of A')
+}
+
+# The other window removed the aircraft of this window.
+function Test-DraftWithoutAircraft {
+    $window = Load-Profiles; $other = Load-Profiles; $other.RemoveSelected(); $other.Save()
+    $open = Get-Draft $window
+    Assert-Notice $open.Notice @('The file does not have "Profile Alpha", which this window uses. Select an aircraft.')
+    Assert-SaveRefused $open.Profiles @('Nothing was saved', 'Select an aircraft')
+}
+
+function Test-DraftOfDamagedFile {
+    $window = Load-Profiles; $window.Selected.Config.ReceiverType = 'In use'
+    [IO.File]::WriteAllText($primary, '{')
+    $open = Get-Draft $window
+    Assert-Notice $open.Notice @('Export only', 'profiles.json', 'load each export')
+    if ($open.Profiles.Selected.Config.ReceiverType -ne 'In use') { throw 'Settings does not show the values of this window for an export.' }
+    # The file is good again, but Settings still shows the values of this window.
+    [IO.File]::WriteAllText($primary, $validPrimary)
+    Assert-SaveRefused $open.Profiles @('Nothing was saved')
+    if ((Get-SaveError (Get-Draft $window).Profiles) -ne '') { throw 'Settings does not save after the repair.' }
+}
+
+function Test-ChangeWhileSettingsOpen {
+    $window = Load-Profiles; $open = Get-Draft $window
+    $other = Load-Profiles; Set-Channel $other 3; $other.Save()
+    $open.Profiles.Selected.Config.ReceiverType = 'Entry'
+    Assert-SaveRefused $open.Profiles @('Both windows changed "Profile Alpha"', 'open it again', 'make your entries again')
+    $again = (Get-Draft $window).Profiles; $again.Selected.Config.ReceiverType = 'Entry'; $again.Save()
+    $file = (Load-Profiles).Selected.Config
+    if ($file.ReceiverType -ne 'Entry' -or $file.ActuatorDefinitions[0]['channel'].ToObject([int]) -ne 3) {
+        throw 'The second try did not save both changes.'
+    }
+}
+
+# Two windows start without a file. After the first save, Settings of the second window is the way out.
+function Test-DraftAfterFirstSave {
+    $keptBackup = [IO.File]::ReadAllText($backup)
+    [IO.File]::Delete($primary); [IO.File]::Delete($backup)
+    try {
+        $first = Load-Profiles; $second = Load-Profiles; $first.Save()
+        $open = Get-Draft $second
+        Assert-Notice $open.Notice @('The file does not have "', 'Select an aircraft')
+        # As the list of aircraft does for a selection.
+        $profilesType.GetProperty('Refused', [Reflection.BindingFlags]'Instance,NonPublic').SetValue($open.Profiles, $null)
+        $open.Profiles.Save()
+        if ((Load-Profiles).SelectedId -ne $first.SelectedId) { throw 'The first aircraft is lost.' }
+    } finally { [IO.File]::WriteAllText($backup, $keptBackup) }
+}
+
+# This window started from the backup. A different window made the file again, so a save from Settings ends the warning.
+function Test-DraftAfterBackup {
+    Invoke-WithNotifications {
+        [IO.File]::Delete($primary)
+        $window = Load-Profiles; Invoke-Hidden $window 'TellBackup' $null
+        [IO.File]::WriteAllText($primary, $validPrimary)
+        (Get-Draft $window).Profiles.Save()
+        $titles = @($service.Notifications | ForEach-Object { $_.Title }) -join '; '
+        if ($titles -ne '') { throw ('A warning stayed: ' + $titles) }
+    }
+}
+
 # One window changes a payload, the other one only its arrow keys. The file must get both, in each order.
 function Test-ChoiceOfOtherWindow {
     foreach ($choiceFirst in @($true, $false)) {
@@ -711,6 +858,10 @@ function Test-SaveAfterBackup {
         Invoke-Hidden $draft 'SaveChoice' @('Arrow keys changed.')
         if ([IO.File]::Exists($primary)) { throw 'A change in flight made a new file from the backup.' }
         if ((Get-Titles) -ne 'NOMAD uses old aircraft profiles; Arrow keys changed. Not saved') { throw ('Wrong notices: ' + (Get-Titles)) }
+        $shown = @($service.Notifications | ForEach-Object { $_.Message }) -join ' '
+        foreach ($part in @('It is used now, but not saved', 'Open Settings after landing, check each aircraft and click Save')) {
+            if (-not $shown.Contains($part)) { throw ('The notice does not say ' + $part + ': ' + $shown) }
+        }
         # The operator checked the aircraft in Settings.
         $draft.Save()
         if ((Get-Titles) -ne '') { throw ('The warning stayed after the save from Settings: ' + (Get-Titles)) }

@@ -872,7 +872,7 @@ internal static partial class PluginUiTests
             SetHidden(profiles, "_path", Path.Combine(log, "profiles.json")); // The log is a file, not a folder.
             Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Front") && config.SelectedVideoInputName == "Front",
                 "A camera did not change, because the file cannot have it.");
-            Check(Shows(service, "Camera changed. Not saved", "It is not saved: Configuration was not saved. ") &&
+            Check(Shows(service, "Camera changed. Not saved", "It is used now, but not saved: Configuration was not saved. ") &&
                 !service.Notifications.Any(item => item.Message.Contains(Path.GetDirectoryName(log))),
                 "A selection that was not saved gave no cause, or gave a path.");
             var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
@@ -881,6 +881,18 @@ internal static partial class PluginUiTests
             Check(change.IsCompleted && change.Result && config.SelectedVideoInput.CameraDelayEstimateMs == 50 &&
                 Shows(service, "Camera settings changed. Not saved", "Configuration was not saved. "),
                 "A measured delay did not work without the file, or gave no cause.");
+            using (var player = new VideoInputPlayer(config, true, CancellationToken.None,
+                () => throw new InvalidOperationException("The test plays no video."), null,
+                (owner, name, update) => (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", owner, name, update)))
+            {
+                var mask = new AirframeMask(); mask.Paint(0, 0, true, 0);
+                SetHidden(player.Player, "_airframeDraft", mask);
+                var saved = (Task)CallHidden(player, "SaveAirframeAsync");
+                Pump(() => saved.IsCompleted);
+                Check(saved.IsCompleted && config.SelectedVideoInput.AirframeMask == mask.Encode() && !mask.IsEmpty &&
+                    player.Player.TrackingStatus == "Airframe mask used for this camera",
+                    "The mask did not work without the file, or its status is wrong: " + player.Player.TrackingStatus);
+            }
             change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
                 (Action<VideoInputProfile>)(input => input.Url = "not an address"));
             Pump(() => change.IsCompleted);

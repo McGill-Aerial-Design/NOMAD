@@ -71,11 +71,9 @@ namespace NOMAD.MissionPlanner
 
         private void AircraftSelectionChanged(object sender, EventArgs args)
         {
-            if (_loadingAircraft || !(_cmbAircraft.SelectedItem is AircraftProfile next) ||
-                next.Id == Profiles.SelectedId)
-            {
-                return;
-            }
+            if (_loadingAircraft || !(_cmbAircraft.SelectedItem is AircraftProfile next)) { return; }
+            if (Profiles.Refused == NOMADProfiles.SelectFirst) { Profiles.Refused = null; }
+            if (next.Id == Profiles.SelectedId) { return; }
             Review("Aircraft selection", "Aircraft profile requires review", () =>
             {
                 SaveSettings();
