@@ -10,16 +10,25 @@ namespace NOMAD.MissionPlanner
     internal class MediaWorkerPipeline : IVideoPipeline
     {
         private MediaChannel _channel;
+        private bool _failed;
         internal static IVideoPipeline Create() => new MediaWorkerPipeline();
         public void Start(string pipeline, CancellationToken token)
         {
-            _channel = MediaWorkerHost.Open(token);
-            _channel.Call(new MediaMessage { Operation = "pipeline" }, token);
-            _channel.Call(new MediaMessage { Operation = "start", Text = pipeline }, token);
+            _channel = MediaChannel.OpenFor(new MediaMessage { Operation = "pipeline" }, token, out _);
+            try { _channel.Call(new MediaMessage { Operation = "start", Text = pipeline }, token); }
+            catch (Exception error) when (!(error is OperationCanceledException)) { _failed = true; throw; }
         }
-        public Bitmap ReadFrame(CancellationToken token, out long ticks, out DateTime utc) =>
-            _channel.ReadFrame(token, out ticks, out utc);
-        public void Dispose() { _channel?.StopAndWait(); }
+        public Bitmap ReadFrame(CancellationToken token, out long ticks, out DateTime utc)
+        {
+            try { return _channel.ReadFrame(token, out ticks, out utc); }
+            catch (Exception error) when (!(error is OperationCanceledException)) { _failed = true; throw; }
+        }
+        public void Dispose()
+        {
+            // The first error goes to the operator, and it tells the session if a new worker can help.
+            if (_failed) { Guard.Try("Cleanup after a failed video", _channel.StopAndWait, Guard.LogOnly); }
+            else { _channel?.StopAndWait(); }
+        }
     }
 
     internal sealed class MediaWorkerDetector : IVideoDetector
@@ -28,9 +37,8 @@ namespace NOMAD.MissionPlanner
         public string Identity { get; }
         internal MediaWorkerDetector(string path, CancellationToken token)
         {
-            _channel = MediaWorkerHost.Open(token);
-            try { Identity = _channel.Call(new MediaMessage { Operation = "detector", Model = path ?? "" }, token).Text; }
-            catch { _channel.StopAndWait(); throw; }
+            _channel = MediaChannel.OpenFor(new MediaMessage { Operation = "detector", Model = path ?? "" }, token, out var reply);
+            Identity = reply.Text;
         }
         public IReadOnlyList<VideoDetection> Detect(Bitmap image, CancellationToken token)
         {
@@ -49,9 +57,9 @@ namespace NOMAD.MissionPlanner
         internal string Provider { get; }
         internal MediaWorkerTracker(CancellationToken token, VisualTrackingMode mode, bool gpu)
         {
-            _channel = MediaWorkerHost.Open(token);
-            try { Provider = _channel.Call(new MediaMessage { Operation = "tracker", Mode = (int)mode, Gpu = gpu }, token).Text; }
-            catch { _channel.StopAndWait(); throw; }
+            _channel = MediaChannel.OpenFor(new MediaMessage { Operation = "tracker", Mode = (int)mode, Gpu = gpu }, token,
+                out var reply);
+            Provider = reply.Text;
         }
         public void Initialize(Bitmap image, RectangleF bounds, CancellationToken token, VisualFrameContext context = default)
         { _channel.ImageCall("initialize", image, token, bounds, context); }
@@ -78,13 +86,9 @@ namespace NOMAD.MissionPlanner
         internal MediaWorkerDepth(Size frame, CancellationToken token)
         {
             FrameSize = frame;
-            _channel = MediaWorkerHost.Open(token);
-            try
-            {
-                Identity = _channel.Call(new MediaMessage { Operation = "depth",
-                    Width = frame.Width, Height = frame.Height }, token).Text;
-            }
-            catch { _channel.StopAndWait(); throw; }
+            _channel = MediaChannel.OpenFor(new MediaMessage { Operation = "depth", Width = frame.Width, Height = frame.Height },
+                token, out var reply);
+            Identity = reply.Text;
         }
         // Relative disparity per cell. With markAirframe, also the share of airframe pixels per airframe cell; else null.
         // A frame twice the model input width or more goes at the input size (1920x1080: 8.4 ms of copies and IPC at

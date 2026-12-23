@@ -94,7 +94,15 @@ internal static partial class VideoLifetimeTests
         Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", depthMs > 0 ? depthMs.ToString() : null);
         try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(fault, depthMs); }
         // The cleanup below can fail too, and its error would replace this one.
-        catch (Exception error) { Console.Error.WriteLine("Before the cleanup: " + error); throw; }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("Before the cleanup: " + error);
+            string log = Path.Combine(directory, "plugins", "NOMAD", "media-worker.log");
+            // A log that cannot be read must not replace the real error.
+            try { if (File.Exists(log)) { Console.Error.WriteLine("media-worker.log: " + ReadShared(log)); } }
+            catch (IOException failure) { Console.Error.WriteLine("media-worker.log cannot be read: " + failure.Message); }
+            throw;
+        }
         finally
         {
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
@@ -587,13 +595,26 @@ internal static partial class VideoLifetimeTests
     {
         var input = GetField<VideoInputProfile>(player, "_input");
         VideoDepthSample Applied() => (VideoDepthSample)lastDepth.GetValue(player);
+        // The next depth frame. The UI thread of this test sends the gimbal reports, so a computer that stops it for 0.5 s
+        // also stops the reports, and NOMAD correctly refuses the frames of that time. The UI gets only the newest depth
+        // frame, and at most two older ones are in the lanes: more than 3 refused frames are a fault of NOMAD.
+        void NextFrame(string name)
+        {
+            for (int missing = 0; ;)
+            {
+                var before = Applied();
+                pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => name);
+                string refusal = GetField<string>(player, "_depthRefusal");
+                if (refusal?.StartsWith("no gimbal attitude report", StringComparison.Ordinal) != true) { return; }
+                Check(++missing <= 3, name + ": " + missing + " depth frames without a gimbal report: " + refusal);
+            }
+        }
         try
         {
             input.CameraDelayEstimateMs = 250;
             var before = Applied();
             pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a depth frame with a 250 ms camera delay");
-            before = Applied();
-            pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a second depth frame");
+            NextFrame("a second depth frame");
             long expected = Applied().ReceivedTicks - Stopwatch.Frequency / 4;
             Check(GetField<string>(player, "_depthRefusal") == null && Math.Abs(follow.ObstacleTicks - expected) <= 1,
                 "The scan time must be the receipt less the 250 ms camera delay: off by " +
@@ -602,8 +623,7 @@ internal static partial class VideoLifetimeTests
             input.CameraDelayEstimateMs = 600;
             before = Applied();
             pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a depth frame with a 600 ms camera delay");
-            before = Applied();
-            pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a second 600 ms depth frame");
+            NextFrame("a second 600 ms depth frame");
             Check(GetField<string>(player, "_depthRefusal") == null,
                 "A frame captured 0.6 s ago was not scanned: " + GetField<string>(player, "_depthRefusal"));
             // Older than DepthAliveSeconds (2 s): no scan, and fly follow holds.

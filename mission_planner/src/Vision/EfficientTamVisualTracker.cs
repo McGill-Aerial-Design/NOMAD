@@ -58,7 +58,7 @@ namespace NOMAD.MissionPlanner
                 (bounds.Right - _left) * scale, (bounds.Bottom - _top) * scale);
             token.ThrowIfCancellationRequested();
             if (!Measure(prediction, out RectangleF found, out double area) || Overlap(found, bounds) <= 0)
-            { throw new ArgumentException("Cannot separate the selected object; drag a tighter outline around it."); }
+            { throw new SelectionRefusedException("Cannot separate the selected object; drag a tighter outline around it."); }
             _core.Commit(prediction);
             _last = found; _lastArea = area; _missed = 0; _confirmations = 0; _recovering = false;
             Centre(found.X + found.Width / 2, found.Y + found.Height / 2);

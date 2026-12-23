@@ -16,11 +16,14 @@ namespace System.Media
     {
         public static readonly ConcurrentQueue<SoundPlayer> Players = new ConcurrentQueue<SoundPlayer>();
         public Stream Stream { get; }
+        // Windows plays one of these sounds for each process: a new one ends the one before.
+        public static volatile SoundPlayer Looping;
+        public static volatile int LoopThread;
         public bool Stopped, Disposed;
         public SoundPlayer(Stream stream) { Stream = stream; Players.Enqueue(this); }
-        public void PlayLooping() { }
-        public void PlaySync() { }
-        public void Stop() { Stopped = true; }
+        public void PlayLooping() { LoopThread = Thread.CurrentThread.ManagedThreadId; Looping = this; }
+        public void PlaySync() { Looping = null; }
+        public void Stop() { Stopped = true; Looping = null; }
         public void Dispose() { Disposed = true; }
     }
 }
@@ -35,6 +38,7 @@ namespace System.Speech.Synthesis
         public static readonly ManualResetEventSlim ReleaseSpeech = new ManualResetEventSlim(true);
         public static int Disposals;
         public static bool FailPreparation, FailSpeech;
+        public static int FailuresLeft;
         public int Rate { get; set; }
         public int Volume { get; set; }
         public void SetOutputToDefaultAudioDevice()
@@ -45,7 +49,8 @@ namespace System.Speech.Synthesis
         }
         public void Speak(string text)
         {
-            if (FailSpeech) { throw new InvalidOperationException("Injected lost audio device"); }
+            if (FailSpeech || Interlocked.Decrement(ref FailuresLeft) >= 0)
+            { throw new InvalidOperationException("Injected lost audio device"); }
             Spoken.Enqueue(text); Speaking.Set();
             if (!ReleaseSpeech.Wait(3000)) { throw new Exception("Speech was not released"); }
         }
@@ -122,21 +127,93 @@ internal static class AudioAlertsTests
         AudioAlerts.Speak("during the loss", ignoreRateLimit: true);
         Wait(() => NotificationService.Failures.Contains("Voice alerts: Injected lost audio device"),
             "A lost voice gave no notification");
-        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Disposals == disposals + 1, "The failed synthesizer stayed in use");
+        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Disposals == disposals + 2,
+            "A failed phrase did not get one more try, or the failed synthesizer stayed in use");
         System.Speech.Synthesis.SpeechSynthesizer.FailSpeech = false;
         AudioAlerts.Speak("after the loss", ignoreRateLimit: true);
         Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Spoken.Contains("after the loss"), "The voice did not come back");
+        Require(!System.Speech.Synthesis.SpeechSynthesizer.Spoken.Contains("during the loss"), "A phrase got more than two tries");
+        System.Speech.Synthesis.SpeechSynthesizer.FailuresLeft = 1;
+        AudioAlerts.Speak("one failure", ignoreRateLimit: true);
+        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Spoken.Contains("one failure"), "A phrase that failed one time was lost");
+        Stop();
+    }
+    // No worker takes a phrase from the queue, so the time of the PC does not count.
+    private static void VoiceOrder()
+    {
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var worker = typeof(AudioAlerts).GetField("_speechWorker", flags);
+        var queue = (IEnumerable)typeof(AudioAlerts).GetField("_speechQueue", flags).GetValue(null);
+        AudioAlerts.ApplyConfig(new NOMADConfig());
+        worker.SetValue(null, new Thread(() => { }));
+        void Say(string text, string component, bool critical) => AudioAlerts.Speak(text, component, true, critical);
+        Say("normal 1", null, false); Say("critical 1", "a", true); Say("normal 2", "b", false); Say("critical 2", null, true);
+        Say("low", "a", false); // Does not remove "critical 1".
+        Say("critical 3", "b", true); // Removes "normal 2".
+        string order = string.Join(", ", queue.Cast<object>().Select(item => item.GetType().GetField("Text").GetValue(item)));
+        worker.SetValue(null, null);
+        Stop();
+        Require(order == "critical 1, critical 2, critical 3, normal 1, low", "The voice order is wrong: " + order);
+    }
+    // The loop starts on a different thread, because Settings applies the preferences on the UI thread.
+    private static void StartWithLoop()
+    {
+        AudioAlerts.ApplyConfig(new NOMADConfig());
+        Wait(() => System.Media.SoundPlayer.Looping != null, "The silent loop did not start");
+    }
+    // The silent loop keeps the audio device awake for the next voice alert. The unknown kind has no audible beep.
+    private static void LoopAfterBeep()
+    {
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+        void Pattern() => typeof(AudioAlerts).GetMethod("PlayPattern", flags).Invoke(null, new object[]
+            { (AlertKind)99, typeof(AudioAlerts).GetField("_speechRevision", flags).GetValue(null) });
+        StartWithLoop();
+        var loop = System.Media.SoundPlayer.Looping;
+        Require(System.Media.SoundPlayer.LoopThread != Thread.CurrentThread.ManagedThreadId, "The loop starts on the thread of the caller");
+        Pattern();
+        Require(System.Media.SoundPlayer.Looping == loop, "An alert sound ended the silent loop");
+        new System.Media.SoundPlayer(Stream.Null).PlaySync();
+        Pattern();
+        Require(System.Media.SoundPlayer.Looping == loop, "The silent loop did not start again after another sound");
+        Stop();
+        Require(System.Media.SoundPlayer.Looping == null, "Mute did not end the silent loop");
+    }
+    // An audio device that does not answer keeps the lock of the loop. Settings and Shutdown must not wait for it on the UI
+    // thread.
+    private static void SlowDevice()
+    {
+        StartWithLoop();
+        var device = typeof(AudioAlerts).GetField("_keepWarmLock", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        using (var held = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        {
+            var slow = new Thread(() => { lock (device) { held.Set(); release.Wait(20000); } }) { IsBackground = true };
+            slow.Start();
+            Require(held.Wait(5000), "The slow device did not start");
+            var ui = new Thread(() =>
+            {
+                AudioAlerts.ApplyConfig(new NOMADConfig { AudioAlerts = false });
+                AudioAlerts.ApplyConfig(new NOMADConfig());
+                AudioAlerts.Shutdown();
+            }) { IsBackground = true };
+            ui.Start();
+            bool ended = ui.Join(10000);
+            release.Set();
+            Require(ended, "Settings or Shutdown waited for a slow audio device");
+        }
+        Wait(() => System.Media.SoundPlayer.Looping == null, "The loop did not end after the slow device came back");
+        Require(Log.Errors.Any(line => line.StartsWith("Audio keep-warm stop failed")), "The log does not have the slow device");
         Stop();
     }
     private static int Main()
     {
-        AudioAlerts.ApplyConfig(new NOMADConfig());
+        StartWithLoop();
         System.Speech.Synthesis.SpeechSynthesizer.ReleaseSpeech.Reset();
         AudioAlerts.Speak("already dispatched", ignoreRateLimit: true);
         Require(System.Speech.Synthesis.SpeechSynthesizer.Speaking.Wait(2000), "First speech did not start");
         AudioAlerts.Speak("queued before mute", ignoreRateLimit: true);
         AudioAlerts.ApplyConfig(new NOMADConfig { AudioAlerts = false });
-        Require(System.Media.SoundPlayer.Players.All(player => player.Stopped && player.Disposed && !player.Stream.CanRead),
+        Wait(() => System.Media.SoundPlayer.Players.All(player => player.Stopped && player.Disposed && !player.Stream.CanRead),
             "Mute retained the keep-warm player or owned WAV stream");
         System.Speech.Synthesis.SpeechSynthesizer.ReleaseSpeech.Set();
         Stop();
@@ -198,7 +275,7 @@ internal static class AudioAlertsTests
         System.Speech.Synthesis.SpeechSynthesizer.FailPreparation = true;
         AudioAlerts.ApplyConfig(new NOMADConfig());
         AudioAlerts.Speak("missing device", ignoreRateLimit: true);
-        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Disposals == disposals + 1,
+        Wait(() => System.Speech.Synthesis.SpeechSynthesizer.Disposals == disposals + 2,
             "Failed speech initialization leaked its synthesizer");
         System.Speech.Synthesis.SpeechSynthesizer.FailPreparation = false;
         AudioAlerts.Speak("device recovered", ignoreRateLimit: true);
@@ -212,15 +289,18 @@ internal static class AudioAlertsTests
 
         long retired = (long)typeof(AudioAlerts).GetField("_speechRevision", BindingFlags.Static | BindingFlags.NonPublic)
             .GetValue(null);
-        AudioAlerts.Shutdown(); AudioAlerts.ApplyConfig(new NOMADConfig());
+        AudioAlerts.Shutdown(); StartWithLoop();
         int players = System.Media.SoundPlayer.Players.Count;
         typeof(AudioAlerts).GetMethod("PlayPattern", BindingFlags.Static | BindingFlags.NonPublic)
             .Invoke(null, new object[] { AlertKind.BatteryWarning, retired });
         Require(System.Media.SoundPlayer.Players.Count == players, "A retired beep pattern opened an audio device");
         Stop();
         LostVoice();
+        VoiceOrder();
         CooldownClocks();
-        Console.WriteLine("PASS audio mute, stale initialization, reenable, altitude, resource retirement and lost voice");
+        LoopAfterBeep();
+        SlowDevice();
+        Console.WriteLine("PASS audio mute, stale initialization, reenable, altitude, resource retirement, lost voice, voice order and silent loop");
         return 0;
     }
 }
