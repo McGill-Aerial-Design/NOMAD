@@ -36,6 +36,9 @@ namespace NOMAD.MissionPlanner
             if (args.Length != 7 || !int.TryParse(args[2], out _parent) || !long.TryParse(args[3], out _epoch)) { return 64; }
             _pipe = args[0]; _secret = args[1]; CacheRoot = Path.GetFullPath(args[4]); _gst = args[5];
             _fixture = args[6] == "fixture"; _prefix = "Local\\NOMAD.Media." + _secret + ".";
+            // NOMAD_FIXTURE_START_MS: a fixture start takes this long, as on a stopped disk or a full CPU.
+            if (_fixture && int.TryParse(Environment.GetEnvironmentVariable("NOMAD_FIXTURE_START_MS"), out int startMs))
+            { Thread.Sleep(startMs); }
             // Exit with Mission Planner, not with its heartbeat: Windows can suspend a live Mission Planner for
             // seconds (a crash report dump took 3 s), and the job object already kills this worker on a host crash.
             Process parent;
