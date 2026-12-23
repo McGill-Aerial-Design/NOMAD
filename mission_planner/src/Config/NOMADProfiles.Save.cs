@@ -42,6 +42,8 @@ namespace NOMAD.MissionPlanner
         internal FileQueue Files => _stored.Files;
         private NotificationService Notices => _stored.Ended ? null : NotificationService.Shared;
 
+        // The UI thread waits here, and the save shows notifications. So a receiver of a notification must not wait for the UI
+        // thread: it uses BeginInvoke.
         public void Save() => Files.Run(() => Save(true)).GetAwaiter().GetResult();
 
         // For what the operator changes in flight. The change works in this window in each case. If the file cannot have it
