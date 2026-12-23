@@ -172,6 +172,8 @@ Use `Guard.NotifyClick` for a click: the same cause shows again after 1 s. Use `
 same cause shows again after 30 s. If a failure stops, the log and the notifications do not show the number of its last
 hidden repeats. One failed action has one toast and one row, with the newest text. The notification list
 shows alerts before failed actions. The cooldown of the flight alerts is separate.
+Read packets through `LinkPackets`, not through an event of
+`MAVLinkInterface`: these events have no lock, so a late subscription can stop the values of Mission Planner.
 Each flight check of `NotificationService` and each card of the Dashboard has its own `Guard`, so one failure does not stop
 the others. Code that shows a notification uses `Guard.LogOnly`.
 `LinkNotices` tells the operator if a link loses the aircraft. After each router tick, it uses the last

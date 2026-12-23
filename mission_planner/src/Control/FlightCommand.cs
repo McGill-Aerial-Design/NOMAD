@@ -3,6 +3,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.Threading;
+using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
 {
@@ -74,6 +75,8 @@ namespace NOMAD.MissionPlanner
         // Returns a refusal reason, or null when the command became the active one.
         internal string Start()
         {
+            // Without this, a new target ends the command too, but NOMAD does not know if the aircraft got it.
+            Guard.Try("Watch of the guided targets", () => LinkPackets.Watch(Target.Connection), Guard.LogOnly);
             _guidedAtStart = GuidedTarget;
             lock (Gate)
             {
@@ -85,48 +88,57 @@ namespace NOMAD.MissionPlanner
                 catch (Exception error)
                 { return "NOMAD could not start its setpoint sender (" + error.GetType().Name + "). Try again."; }
                 _current = this; _started = true; _unfinished++;
+                // In the lock: an end finds this command only after it, so Finish always leaves after the join.
+                LinkPackets.Sent += OnPacketSent;
+                LinkPackets.Received += OnPacketReceived;
+                return null;
             }
-            // Without this event, a new target ends the command too, but NOMAD does not know if the aircraft got it.
-            Guard.Try("Watch of the guided targets", () =>
-            {
-                Target.Connection.OnPacketSent += OnPacketSent;
-                Target.Connection.OnPacketReceived += OnPacketReceived;
-            }, Guard.LogOnly);
-            return null;
         }
 
-        // Mission Planner calls the two handlers for each packet, on the thread of the sender or of the reader. They take
-        // no lock of NOMAD. This one runs after a write that did not fail, but also when the stream closed before it.
-        // NOMAD sends no message of this kind.
-        private void OnPacketSent(object sender, MAVLink.MAVLinkMessage packet)
+        // The two handlers run on the thread of the sender or of the reader, for the packets of each link. They take no
+        // lock of NOMAD. The link can close before the write, and Mission Planner reports the packet as sent then.
+        private void OnPacketSent(MAVLinkInterface link, MAVLink.MAVLinkMessage packet)
         {
-            if (IsTarget(packet) && LinkOpen) { Take("Mission Planner has the aircraft (its own guided target)."); }
+            if (link == Target.Connection && TakesAircraft(packet) && LinkOpen)
+            { Take("Mission Planner has the aircraft (its own guided target)."); }
         }
 
-        // A command of another station, for example of a companion computer. ArduPilot sends no message of these kinds.
-        private void OnPacketReceived(object sender, MAVLink.MAVLinkMessage packet)
+        // A command of another station, for example QGroundControl or a companion computer. What the autopilot sends itself
+        // is not a command to it.
+        private void OnPacketReceived(MAVLinkInterface link, MAVLink.MAVLinkMessage packet)
         {
-            if (IsTarget(packet) || IsGuidedItem(packet))
+            bool autopilot = packet.sysid == Target.System && packet.compid == Target.Component;
+            if (link == Target.Connection && !autopilot && TakesAircraft(packet))
             { Take("another station has the aircraft (its guided target)."); }
         }
 
-        private bool IsTarget(MAVLink.MAVLinkMessage packet) =>
-            packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_GLOBAL_INT &&
-            packet.ToStructure<MAVLink.mavlink_set_position_target_global_int_t>().target_system == Target.System;
-
-        // The older form: a mission item with current = 2 is not in a mission, it is the guided target.
-        private bool IsGuidedItem(MAVLink.MAVLinkMessage packet)
+        // The messages that send an ArduCopter to a position. NOMAD sends none of them. ArduPilot also obeys a message to
+        // system 0 (all systems) and does not compare the component.
+        private bool TakesAircraft(MAVLink.MAVLinkMessage packet)
         {
-            if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.MISSION_ITEM_INT)
+            bool ForAircraft(byte system) => system == Target.System || system == 0;
+            const ushort reposition = (ushort)MAVLink.MAV_CMD.DO_REPOSITION;
+            switch ((MAVLink.MAVLINK_MSG_ID)packet.msgid)
             {
-                var item = packet.ToStructure<MAVLink.mavlink_mission_item_int_t>();
-                return item.current == 2 && item.target_system == Target.System;
-            }
-            if (packet.msgid != (uint)MAVLink.MAVLINK_MSG_ID.MISSION_ITEM) { return false; }
+                case MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_GLOBAL_INT:  // Fly To Here.
+                    return ForAircraft(packet.ToStructure<MAVLink.mavlink_set_position_target_global_int_t>().target_system);
+                case MAVLink.MAVLINK_MSG_ID.COMMAND_INT:  // "Go to location" of QGroundControl.
+                    var command = packet.ToStructure<MAVLink.mavlink_command_int_t>();
+                    return command.command == reposition && ForAircraft(command.target_system);
+                case MAVLink.MAVLINK_MSG_ID.COMMAND_LONG:
+                    var longCommand = packet.ToStructure<MAVLink.mavlink_command_long_t>();
+                    return longCommand.command == reposition && ForAircraft(longCommand.target_system);
+                // The older form: a mission item with current = 2 is not in a mission, it is the guided target.
+                case MAVLink.MAVLINK_MSG_ID.MISSION_ITEM_INT:
+                    var item = packet.ToStructure<MAVLink.mavlink_mission_item_int_t>();
+                    return item.current == 2 && ForAircraft(item.target_system);
+                case MAVLink.MAVLINK_MSG_ID.MISSION_ITEM:
 #pragma warning disable CS0612 // Old stations still send this message.
-            var old = packet.ToStructure<MAVLink.mavlink_mission_item_t>();
+                    var oldItem = packet.ToStructure<MAVLink.mavlink_mission_item_t>();
 #pragma warning restore CS0612
-            return old.current == 2 && old.target_system == Target.System;
+                    return oldItem.current == 2 && ForAircraft(oldItem.target_system);
+                default: return false;
+            }
         }
 
         private void Take(string taker) { if (_taker == null) { _taker = taker; _taken.Set(); } }
@@ -265,14 +277,8 @@ namespace NOMAD.MissionPlanner
             _finished.Set();
             Log.Info(EndText);
             _onFinished?.Invoke();
-            if (_started)
-            {
-                Guard.Try("End of the guided target watch", () =>
-                {
-                    Target.Connection.OnPacketSent -= OnPacketSent;
-                    Target.Connection.OnPacketReceived -= OnPacketReceived;
-                }, Guard.LogOnly);
-            }
+            LinkPackets.Sent -= OnPacketSent;
+            LinkPackets.Received -= OnPacketReceived;
             ShowEnd(0);
         }
 

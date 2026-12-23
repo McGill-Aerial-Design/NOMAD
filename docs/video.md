@@ -865,7 +865,8 @@ The operator stop, a lost target, a video end, a fault, **Save** in Settings and
 - **Stalled link:** the hold waits. NOMAD checks the newest heartbeat again when the link is free.
   After 1 s of waiting, it shows a red alert.
 - **Fly To Here of Mission Planner, or a guided target of another station that Mission Planner hears:** it takes the
-  aircraft from NOMAD. NOMAD ends its command and sends no velocity and no hold after it.
+  aircraft from NOMAD. NOMAD ends its command and sends no velocity and no hold after it. This includes **Go to
+  location** of QGroundControl. NOMAD does not know if ArduPilot refused the target.
 - **Disconnect or lost link:** a hold is not possible. The aircraft stops after `GUID_TIMEOUT`.
 
 A red alert "Take over by radio if it flies on" shows when the aircraft can fly on: the heartbeat is old, the hold waits
@@ -881,7 +882,8 @@ Limits of the hold:
   or `NAV_SCRIPT_TIME`), and in FOLLOW, GUIDED_NOGPS and AVOID_ADSB. With an old heartbeat, NOMAD does not know that the
   pilot selected one of these modes. The hold can then disturb that flight. In LOITER, ALT_HOLD, RTL, LAND and the other
   modes, ArduCopter ignores the hold.
-- NOMAD does not see each command of another ground station. The hold then stops that flight.
+- NOMAD does not see each command of another ground station, and it ignores velocity commands of another station. The hold
+  then stops that flight.
 - On UDP, Mission Planner hides send errors. NOMAD then says that Mission Planner has the aircraft, also when its target
   was lost.
 - The check and the write are two steps. If Mission Planner sends a target between them, a NOMAD setpoint can follow it.

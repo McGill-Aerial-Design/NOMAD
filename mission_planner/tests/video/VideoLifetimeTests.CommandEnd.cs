@@ -798,7 +798,18 @@ internal static partial class VideoLifetimeTests
         { target_system = 201, target_component = 42, x = 450010000, y = 10000, z = 50, command = 16, current = current };
         var old = new MAVLink.mavlink_mission_item_t
         { target_system = 201, target_component = 42, x = 45.001f, y = .001f, z = 50, command = 16, current = 2 };
+        // As "Go to location" of QGroundControl.
+        MAVLink.mavlink_command_int_t Command(byte system, MAVLink.MAV_CMD command) => new MAVLink.mavlink_command_int_t
+        { target_system = system, target_component = 1, command = (ushort)command, param1 = -1, param2 = 1,
+            x = 450010000, y = 10000, z = 50 };
+        var longCommand = new MAVLink.mavlink_command_long_t { target_system = 201, target_component = 1,
+            command = (ushort)MAVLink.MAV_CMD.DO_REPOSITION, param1 = -1, param5 = 45.001f, param6 = .001f, param7 = 50 };
+        // ArduPilot obeys a message to system 0 too.
         foreach (var (id, command) in new[] { (MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_GLOBAL_INT, (object)Target(201)),
+            (MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_GLOBAL_INT, Target(0)),
+            (MAVLink.MAVLINK_MSG_ID.COMMAND_INT, Command(201, MAVLink.MAV_CMD.DO_REPOSITION)),
+            (MAVLink.MAVLINK_MSG_ID.COMMAND_INT, Command(0, MAVLink.MAV_CMD.DO_REPOSITION)),
+            (MAVLink.MAVLINK_MSG_ID.COMMAND_LONG, longCommand),
             (MAVLink.MAVLINK_MSG_ID.MISSION_ITEM_INT, Item(2)), (MAVLink.MAVLINK_MSG_ID.MISSION_ITEM, old) })
         {
             WithAlerts((flight, alerts) =>
@@ -806,6 +817,8 @@ internal static partial class VideoLifetimeTests
                 flight.Fly(false);
                 flight.Peer.Send(MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_GLOBAL_INT, Target(202), 199);
                 flight.Peer.Send(MAVLink.MAVLINK_MSG_ID.MISSION_ITEM_INT, Item(1), 199);
+                flight.Peer.Send(MAVLink.MAVLINK_MSG_ID.COMMAND_INT, Command(202, MAVLink.MAV_CMD.DO_REPOSITION), 199);
+                flight.Peer.Send(MAVLink.MAVLINK_MSG_ID.COMMAND_INT, Command(201, MAVLink.MAV_CMD.DO_CHANGE_SPEED), 199);
                 flight.Peer.Receive();
                 flight.Update();
                 flight.Peer.Until(() => flight.Wire.Count == 2, () => "a velocity after other commands: " + flight.Sent);
@@ -818,6 +831,81 @@ internal static partial class VideoLifetimeTests
                     id + " of another station: " + flight.Sent);
                 alerts.None(id + " of another station");
             });
+        }
+    }
+
+    // The same system number on a different link is a different aircraft, for example a simulation.
+    private static void ACommandOnAnotherLinkEndsNothing()
+    {
+        foreach (bool follow in new[] { true, false })
+        {
+            using (var other = new TrackingPeer())
+            using (var flight = new FlyingCommand(follow))  // The newest peer is the selected one.
+            {
+                LinkPackets.Watch(other.Connection);
+                flight.Fly(false);
+                other.Send(MAVLink.MAVLINK_MSG_ID.COMMAND_INT, new MAVLink.mavlink_command_int_t
+                { target_system = 201, command = (ushort)MAVLink.MAV_CMD.DO_REPOSITION, x = 450010000, y = 10000 }, 199);
+                other.Receive();
+                other.Connection.setPositionTargetGlobalInt(201, 42, true, false, false, false,
+                    MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT_INT, 45.001, .001, 50, 0, 0, 0, 0, 0);
+                flight.Update();
+                flight.Peer.Until(() => flight.Wire.Count == 2, () => "a velocity after commands on another link: " +
+                    flight.Sent);
+            }
+        }
+    }
+
+    // Mission Planner 1.3.83 sends no DO_REPOSITION, but a script or another plugin can send it on its link.
+    private static void MissionPlannerRepositionGetsNoHold() => WithAlerts((flight, alerts) =>
+    {
+        flight.Fly(false);
+        flight.Peer.Connection.sendPacket(new MAVLink.mavlink_command_int_t { target_system = 201, target_component = 1,
+            command = (ushort)MAVLink.MAV_CMD.DO_REPOSITION, param2 = 1, x = 450010000, y = 10000, z = 50 }, 201, 42);
+        flight.Update();
+        CheckMissionPlannerFlies(flight, "as a reposition command");
+        alerts.None("A reposition command");
+    });
+
+    // The packet events of Mission Planner have no lock, and Mission Planner uses them too: a change by NOMAD at the same
+    // moment can lose the handler of Mission Planner. So a command must change nothing there. And no command stays in a
+    // list after its end, also when the end comes during the start.
+    private static void CommandsLeaveThePacketEventsAlone()
+    {
+        using (var flight = new FlyingCommand(true))
+        {
+            LinkPackets.Watch(flight.Peer.Connection);
+            object Event(string name) => flight.Peer.Connection.GetType().GetField(name, System.Reflection.BindingFlags
+                .Instance | System.Reflection.BindingFlags.NonPublic).GetValue(flight.Peer.Connection);
+            Delegate Own(string name) => (Delegate)typeof(LinkPackets).GetField(name, System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic)?.GetValue(null);
+            object received = Event("_OnPacketReceived"), sent = Event("_OnPacketSent");
+            Check(received != null && sent != null, "NOMAD does not watch the packets of the link");
+            void Unchanged(string when) => Check(ReferenceEquals(received, Event("_OnPacketReceived")) &&
+                ReferenceEquals(sent, Event("_OnPacketSent")), "NOMAD changed an event of Mission Planner " + when);
+            flight.Fly(false); Unchanged("at the start of a command");
+            flight.Stop(); flight.ReadAll(); Unchanged("at the end of a command");
+            // LOITER: the end sends nothing, so that each command is short.
+            flight.Peer.Heartbeat(5); flight.Peer.Refresh();
+            var target = OutputController.CaptureTarget(flight.Peer.Config);
+            var sender = GetField<LatestSender>(flight.Follow, "_output");
+            bool done = false;
+            var end = Task.Factory.StartNew(() => { while (!Volatile.Read(ref done)) { FlightCommand.EndCurrent("test"); } },
+                TaskCreationOptions.LongRunning);
+            for (int i = 0; i < 2000; i++)
+            {
+                var command = new FlightCommand(target, "fly follow", "Follow stopped: ", .5, sender, null, null);
+                Check(command.Start() == null, "The command did not start");
+                command.End("Follow stopped: test");
+            }
+            Volatile.Write(ref done, true);
+            WaitUi(end, "the other thread");
+            Unchanged("in 2000 commands");
+            foreach (string name in new[] { "Received", "Sent" })
+            {
+                Check(Own(name)?.GetInvocationList().Any(reader => reader.Target is FlightCommand) != true,
+                    "A command that ended still reads packets: " + name);
+            }
         }
     }
 

@@ -170,6 +170,9 @@ internal static partial class VideoLifetimeTests
             Run("command end: a lost heartbeat ends with a hold and an alert", LostHeartbeatEndsWithAHold);
             Run("command end: a guided target of Mission Planner gets no hold", MissionPlannerTargetGetsNoHold);
             Run("command end: a guided target of another station gets no hold", AnotherStationGetsTheAircraft);
+            Run("command end: a command on another link ends nothing", ACommandOnAnotherLinkEndsNothing);
+            Run("command end: a reposition command of this computer gets no hold", MissionPlannerRepositionGetsNoHold);
+            Run("command end: commands leave the packet events of Mission Planner alone", CommandsLeaveThePacketEventsAlone);
             Run("command end: a new Fly To Here altitude ends nothing", MissionPlannerAltitudeEndsNothing);
             Run("command end: a target that Mission Planner could not send gives an alert",
                 FailedMissionPlannerTargetAlerts);
