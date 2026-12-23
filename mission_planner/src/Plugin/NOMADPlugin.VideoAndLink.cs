@@ -163,7 +163,6 @@ namespace NOMAD.MissionPlanner
             // The HUD must not show the old camera after the operator selected a different one.
             if (!changed) { StopHudVideo(); }
             NOMADMainScreen.RefreshVideoInputs();
-            // Last, because it can wait for the disk.
             _profiles.SaveChoice("Camera changed.");
             return true;
         }
