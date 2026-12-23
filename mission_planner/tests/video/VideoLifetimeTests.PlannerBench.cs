@@ -216,6 +216,7 @@ internal static partial class VideoLifetimeTests
     {
         internal double Every = BenchStep, Up, Down, Jitter, LateFrom = double.PositiveInfinity, LateDown;
         internal bool Clock = true;
+        internal string Name = "";
 
         internal double DownAt(double time) => time >= LateFrom ? LateDown : Down;
 
@@ -609,8 +610,11 @@ internal static partial class VideoLifetimeTests
         // Reports at 2 Hz that are 0.5 s late are 0.5 s to 0.95 s old. NOMAD holds at more than MaximumPositionAge, so
         // this flight goes on for a short time after each report only. The last link is good for 6 s, then 0.6 s late:
         // the command must end with holds.
-        BenchLink good = new BenchLink(), old = new BenchLink { Every = .5, Down = .5 };
-        var worse = new BenchLink { Every = .1, Up = .1, Down = .1, LateFrom = 6, LateDown = .6 };
+        BenchLink good = new BenchLink(), old = new BenchLink { Every = .5, Down = .5, Name = " old report" };
+        var worse = new BenchLink { Every = .1, Up = .1, Down = .1, LateFrom = 6, LateDown = .6, Name = " late link" };
+        // The 10 Hz that a command asks for, 0.2 s and 0.5 s late in all: these flights must arrive.
+        BenchLink usual = new BenchLink { Every = .1, Up = .1, Down = .1, Name = " 10 Hz 0.2 s" },
+            slowest = new BenchLink { Every = .1, Up = .25, Down = .25, Name = " 10 Hz 0.5 s" };
         var cases = new[] {
             (.3, false, MiddleAircraft, BenchHold, Slow, good), (.5, false, MiddleAircraft, BenchHold, Slow, good),
             (.3, true, MiddleAircraft, BenchHold, Slow, good), (.3, false, PathPlanner.Fast, BenchHold, Slow, good),
@@ -620,6 +624,12 @@ internal static partial class VideoLifetimeTests
             (.3, false, FasterAircraft, BenchHold, Slow, good), (.3, false, SlowerAircraft, BenchHold, Slow, good),
             (.27, false, MiddleAircraft, BenchHold, Fast, good), (.47, false, MiddleAircraft, BenchHold, Fast, good),
             (.27, true, MiddleAircraft, BenchHold, Fast, good), (.27, false, SlowerAircraft, BenchHold, Fast, good),
+            (.3, false, PathPlanner.Fast, BenchHold, Slow, usual),
+            (.3, false, MiddleAircraft, BenchHold, Slow, usual),
+            (.3, false, PathPlanner.Slow, BenchHold, Slow, usual),
+            (.3, false, PathPlanner.Fast, BenchHold, Slow, slowest),
+            (.3, false, MiddleAircraft, BenchHold, Slow, slowest),
+            (.3, false, PathPlanner.Slow, BenchHold, Slow, slowest),
             (.3, false, PathPlanner.Fast, BenchHold, Slow, old),
             (.3, false, MiddleAircraft, BenchHold, Slow, old),
             (.3, false, PathPlanner.Slow, BenchHold, Slow, old),
@@ -650,7 +660,7 @@ internal static partial class VideoLifetimeTests
                     aircraft == PathPlanner.Slow ? "slow" : aircraft == PathPlanner.Fastest ? "fastest" :
                     aircraft == PathPlanner.Slowest ? "slowest" : aircraft == FasterAircraft ? "faster" : "slower") +
                     (hold == BenchHold ? "" : " hold " + hold + " s") + (scan == BenchScan ? "" : " 30 Hz") +
-                    (link == good ? "" : link == old ? " old report" : " late link"));
+                    link.Name);
                 string failed = string.Join(", ", runs.Select((r, index) => (r, index + 1))
                     .Where(pair => !pair.r.Reached || pair.r.Collisions > 0).Select(pair => "seed " + pair.Item2));
                 row += string.Format("  breaks: seen late {0}, other {1}; commands {2:0.0}/s", runs.Sum(r => r.SeenLate),
@@ -664,7 +674,7 @@ internal static partial class VideoLifetimeTests
                 bool inside = aircraft != SlowerAircraft && aircraft != FasterAircraft;
                 // With old reports, the flight may end on the way, but it must hold and keep the same clearance.
                 Check(seeds != 10 || !inside || runs.Sum(r => r.Collisions) == 0 &&
-                    (link == good ? reached.Count >= 8 : runs.All(r => r.Held > 0)) &&
+                    (link == old || link == worse ? runs.All(r => r.Held > 0) : reached.Count >= 8) &&
                     runs.Min(r => r.Clearance) >= BenchMinimumClearance,
                     "Fly follow must cross the corridors without a collision: " + row);
             }
