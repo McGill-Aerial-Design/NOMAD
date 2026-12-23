@@ -211,7 +211,12 @@ namespace NOMAD.MissionPlanner
         private async Task Start()
         {
             // A key can start this while the folder has the focus.
-            if (_tools.Text != _toolsRead) { ReadScenarios(); return; }
+            if (_tools.Text != _toolsRead)
+            {
+                ReadScenarios();
+                _actionError = "The tools folder changed. Check the scenario, then click Start again.";
+                return;
+            }
             var scenario = _scenarios.SelectedItem as SimulationScenario;
             if (scenario == null) { throw new InvalidOperationException("Choose or load a scenario configuration."); }
             if (!int.TryParse(_minutes.Text, out int minutes) || minutes < 1 || minutes > 1440)
@@ -265,10 +270,19 @@ namespace NOMAD.MissionPlanner
             Guard.Try("The scenario folder", () =>
             {
                 string directory = Path.Combine(tools, "scenarios");
-                if (!Directory.Exists(directory)) { return; }
+                if (!Directory.Exists(directory))
+                {
+                    if (tools != "") { list.Problem = "The simulation tools folder has no folder \"scenarios\"."; }
+                    return;
+                }
                 foreach (string path in Directory.GetFiles(directory, "*.json").OrderBy(value => value)) { Add(path); }
             }, Failed);
-            if (!File.Exists(selected)) { return list; }
+            if (!File.Exists(selected))
+            {
+                if (!string.IsNullOrEmpty(selected))
+                { list.Problem = list.Problem ?? "The scenario " + Path.GetFileName(selected) + " is not there. Choose a different one."; }
+                return list;
+            }
             if (!list.Items.Any(item => IsAt(item, selected))) { Add(selected); }
             list.Selected = list.Items.FirstOrDefault(item => IsAt(item, selected));
             return list;
@@ -329,7 +343,9 @@ namespace NOMAD.MissionPlanner
             _logs.IsEnabled = !string.IsNullOrEmpty(status?.Directory);
             _status.Text = wait ?? _actionError ??
                 (status == null ? "Simulation owner unavailable." : status.Phase + " — " + status.Message);
-            foreach (string problem in new[] { _settingsProblem, _scenarioProblem }.Where(text => text != null))
+            // After a start that failed, _actionError has only the cause of the start.
+            string cleanup = _actionError != null && status?.Phase == "Cleanup failed" ? status.Phase + " — " + status.Message : null;
+            foreach (string problem in new[] { cleanup, _settingsProblem, _scenarioProblem }.Where(text => text != null))
             { _status.Text += "\n" + problem; }
             _status.Text = ErrorText.WithoutFolders(_status.Text);
             string fovWarning = status?.Active == true && status.VideoUrl != ""

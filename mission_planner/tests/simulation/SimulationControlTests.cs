@@ -133,6 +133,11 @@ internal static class SimulationControlTests
 
     private static async Task QueryEncoding()
     {
+        // A program that the query started keeps the output open for 8 s. The query must end.
+        var clock = Stopwatch.StartNew();
+        await Reject<TimeoutException>(() => SimulationSession.WslQueryAsync("/c start /b ping -n 9 127.0.0.1", "cmd.exe"),
+            "A query with an open output gave no error").ConfigureAwait(false);
+        Check(clock.ElapsedMilliseconds < 6000, "A query waited " + clock.ElapsedMilliseconds + " ms for its open output");
         var read = typeof(SimulationSession).GetMethod("ReadQueryAsync", BindingFlags.Static | BindingFlags.NonPublic);
         foreach (var encoding in new[] { Encoding.UTF8, Encoding.Unicode })
         using (var input = new MemoryStream(encoding.GetBytes("WSL test: café 日本語\r\n")))
@@ -244,6 +249,21 @@ internal static class SimulationControlTests
         options.ScenarioPath = bad;
         Case("damaged scenario", Newtonsoft.Json.JsonConvert.SerializeObject(options), (view, status) =>
             Shows(status, "Scenario bad scenario.json cannot be used"));
+        options.ScenarioPath = Path.Combine(directory, "moved scenario.json");
+        Case("missing scenario", Newtonsoft.Json.JsonConvert.SerializeObject(options), (view, status) =>
+            Shows(status, "The scenario moved scenario.json is not there"));
+        // The start and the stop after it fail. The operator must know that a simulator can still run.
+        using (var session = new SimulationSession(new NativeStub { CloseFault = new IOException("The link stays open") },
+            (a, b, c) => throw new IOException("No launch in this test")))
+        {
+            Case("failed cleanup", good, (view, status) =>
+            {
+                Hidden<System.Windows.Controls.Button>(view, "_start").RaiseEvent(
+                    new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Shows(status, "No launch in this test");
+                Shows(status, "Cleanup failed — The link stays open");
+            }, session: session);
+        }
         Case("wrong folder", good, (view, status) =>
         {
             var tools = Hidden<System.Windows.Controls.TextBox>(view, "_tools");
@@ -290,6 +310,8 @@ internal static class SimulationControlTests
                 launched = null; tools.Text = Path.Combine(directory, "no tools"); Click();
                 Pump(() => start.IsEnabled, "The missing folder left Start off");
                 Check(launched == null, "Start used the scenarios of the folder before: " + launched);
+                Check(status.Text.Contains("click Start again") && status.Text.Contains("has no folder \"scenarios\""),
+                    "A Start that only read the new folder gave no text: " + status.Text);
             }, session: session);
         }
         options = Options(directory);
@@ -333,6 +355,7 @@ internal static class SimulationControlTests
     {
         internal bool Connected, Foreign;
         internal int Opens, Closes;
+        internal Exception CloseFault;
         internal TaskCompletionSource<bool> Hold;
         internal Action Dispatched;
         public bool CanStart(out string reason) { reason = "foreign connection"; return !Foreign; }
@@ -346,7 +369,7 @@ internal static class SimulationControlTests
             Connected = true;
         }
         public void CloseTransport() { }
-        public void CloseOwned() { Connected = false; Closes++; }
+        public void CloseOwned() { Connected = false; Closes++; if (CloseFault != null) { throw CloseFault; } }
     }
 
     private static ProcessStartInfo Child(string mode, SimulationScenario scenario, string directory = null) => new ProcessStartInfo(_exe,
