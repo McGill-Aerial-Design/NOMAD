@@ -104,9 +104,14 @@ internal static partial class PluginUiTests
         Case("slow ground reconnect", SlowGroundReconnect);
         Case("limits after a stop", LimitsAfterStop);
         Case("live battery in an outage", LiveBatteryInOutage);
-        Case("critical capacity", CriticalCapacity);
-        Case("two aircraft on one link", TwoAircraftOnOneLink);
+        Case("battery of a second radio", BatteryOfSecondRadio);
+        Case("good second radio", GoodSecondRadio);
+        Case("delayed critical voice", DelayedCriticalVoice);
+        Case("guard: critical capacity", CriticalCapacity);
+        Case("unknown capacity", UnknownCapacity);
+        Case("guard: two aircraft on one link", TwoAircraftOnOneLink);
         Case("simulation not selected", SimulationNotSelected);
+        Case("guard: running simulation", RunningSimulation);
         Case("heard before the selection", HeardBeforeSelection);
         Case("new battery without the handler", NewBatteryWithoutHandler);
         Case("last voltage before a close", LastVoltageBeforeClose);

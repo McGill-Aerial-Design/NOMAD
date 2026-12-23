@@ -259,17 +259,17 @@ when a parameter download starts, one false **No Data** alert is possible.
 - NOMAD keeps the last arm state and the last battery values for each system id, also if the aircraft is not selected. A
   different selection, a different link or a new connection does not change them. The battery values end when the aircraft
   disarms. A disconnect on the ground also ends **Aircraft 1 Not Heard**.
-- If two links bring the same system id, only one of them gives the arm state and the battery values. This is the selected
-  link, or the last one until it is silent for 5 s. So a late second radio does not arm an aircraft on the ground. Give each
-  aircraft its own system id.
+- If two links bring the same system id, the selected link gives the battery value. If it has no new value, the link with the
+  newest value gives it. Only one link gives the arm state: the selected link, or the last one until it is silent for 5 s. So a
+  late second radio does not arm an aircraft on the ground. Give each aircraft its own system id.
 - NOMAD compares the last battery value with the limits that are loaded now. If they are not loaded, the last limits count.
 - If the connection of the selected aircraft closes, Mission Planner selects another open link. The loss is then told one
   time.
-- If the data stopped, the last value is the lower one of the last message and the filtered value. While the data comes, for
-  example from a second radio, the filtered value counts. A message without a voltage is not data.
+- If the data stopped on all links, the last value is the lower one of the last message and the filtered value. While the data
+  comes, for example from a second radio, the filtered value counts. A message without a voltage is not data.
 - If a voltage moves around its critical limit, a critical row of these alerts stays for 30 s.
 - If the same alert starts again in 60 s, the row and the notice follow it, but the voice does not speak. A critical last
-  value has the voice after 10 s.
+  value has the voice again after 10 s.
 - The voice says the phrases of critical alerts first. If the audio device refuses a phrase, NOMAD tries it one more time.
 - The row of a state that did not end stays first in the list: **Aircraft 1 Not Heard**, **Flight Alerts Off**, **No Data**
   and **Limits Not Loaded**. It loses this place when the state ends, a disarmed aircraft comes back, or you select a different

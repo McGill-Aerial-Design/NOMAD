@@ -9,40 +9,18 @@ using MissionPlanner;
 namespace NOMAD.MissionPlanner
 {
     // The packets of each aircraft on each link that NOMAD watches, selected or not. They give the messages of each aircraft
-    // on each link, and one record for each aircraft: its last arm state and its last batteries. No selection, link or
-    // connection writes a record, and no value of Mission Planner goes into it.
+    // on each link, and one record for each aircraft: its last arm state, and its last batteries for the time without data.
+    // No selection or connection writes a record, and no value of Mission Planner goes into it.
     internal sealed class AircraftRecords : IDisposable
     {
-        // The last values, and the last critical limits that Mission Planner had.
-        internal sealed class Battery
-        {
-            internal int Number;
-            internal AircraftMessages Source;
-            internal double Voltage; // With the filter.
-            internal double Lowest; // Of the filtered and the last value.
-            internal double UsedMah; // -1: not known.
-            internal double CriticalVoltage; // 0: none.
-            internal double CriticalUsedMah = double.MaxValue;
-            // The filter hides a fast fall for some messages. So the lowest value counts if no next message comes. While the data
-            // is live, one low value under load is not critical.
-            internal double Value => Source.IsLive(AircraftMessages.BatteryKey(Number)) ? Voltage : Lowest;
-            internal bool IsCritical => (CriticalVoltage > 0 && Value <= CriticalVoltage) ||
-                (UsedMah >= 0 && UsedMah >= CriticalUsedMah);
-            internal Battery With(double criticalVoltage, double criticalUsedMah)
-            {
-                var copy = (Battery)MemberwiseClone();
-                copy.CriticalVoltage = criticalVoltage;
-                copy.CriticalUsedMah = criticalUsedMah;
-                return copy;
-            }
-        }
-
         private sealed class Record
         {
             internal long ArmedTicks; // 0: disarmed.
             internal MAVLinkInterface Link; // The link of the last heartbeat that the record used, and its time.
             internal long LinkTicks;
-            internal readonly Dictionary<int, Battery> Batteries = new Dictionary<int, Battery>();
+            internal readonly Dictionary<int, BatteryMessage> Batteries = new Dictionary<int, BatteryMessage>();
+            // The last critical limits that Mission Planner had.
+            internal readonly Dictionary<int, (double Voltage, double UsedMah)> Limits = new Dictionary<int, (double, double)>();
         }
 
         private readonly object _gate = new object();
@@ -77,37 +55,51 @@ namespace NOMAD.MissionPlanner
                 if (!_records.TryGetValue(aircraft, out var record)) { _records[aircraft] = record = new Record(); }
                 record.ArmedTicks = !armed ? 0 : record.ArmedTicks == 0 ? _clock() : record.ArmedTicks;
                 // On the ground, the operator can change the battery.
-                if (!armed) { record.Batteries.Clear(); }
+                if (!armed) { record.Batteries.Clear(); record.Limits.Clear(); }
             }
         }
 
-        // The batteries in flight. The caller must not change them.
-        internal Dictionary<int, Battery> Batteries((byte, byte) aircraft)
+        // The batteries in flight: the filtered voltage of live data, or the lowest last voltage if no link has live data. The
+        // filter counts for live data, because one low value under load is not critical.
+        internal Dictionary<int, (double Voltage, bool Critical)> Batteries((byte, byte) aircraft)
         {
+            var batteries = new Dictionary<int, (double Voltage, bool Critical)>();
             lock (_gate)
             {
-                return _records.TryGetValue(aircraft, out var record) ? new Dictionary<int, Battery>(record.Batteries)
-                    : new Dictionary<int, Battery>();
+                if (!_records.TryGetValue(aircraft, out var record) || record.ArmedTicks == 0) { return batteries; }
+                foreach (int number in new[] { 1, 2 })
+                {
+                    var live = LiveBattery(aircraft, number);
+                    if (live == null && !record.Batteries.ContainsKey(number)) { continue; }
+                    var battery = live ?? record.Batteries[number];
+                    double voltage = live?.Voltage ?? battery.Lowest;
+                    batteries[number] = (voltage, record.Limits.TryGetValue(number, out var limits) &&
+                        (voltage <= limits.Voltage || (battery.UsedMah >= 0 && battery.UsedMah >= limits.UsedMah)));
+                }
+                return batteries;
             }
+        }
+
+        // An aircraft can have two radios. The selected link is first, and then the link with the newest message.
+        private BatteryMessage LiveBattery((byte, byte) aircraft, int number)
+        {
+            BatteryMessage On(MAVLinkInterface link) => link != null && _links.TryGetValue(link, out var all) &&
+                all.TryGetValue(aircraft, out var messages) ? messages.LiveBattery(number) : null;
+            return On(MainV2.comPort) ??
+                MainV2.Comports.ToArray().Select(On).OrderByDescending(battery => battery?.Ticks).FirstOrDefault();
         }
 
         // The limits that Mission Planner has now count also for a voltage from before. Without them, the last limits count.
         internal void SetLimits((byte, byte) aircraft, MAVState mav)
         {
-            foreach (int number in new[] { 1, 2 })
+            foreach (int number in new[] { 1, 2 }.Where(number => BatteryHealth.LimitsKnown(mav, number)))
             {
-                if (!BatteryHealth.LimitsKnown(mav, number)) { continue; }
                 double Limit(string name) => BatteryHealth.GetBattParam(mav, number, name);
                 bool monitored = Limit("MONITOR") > 0;
                 double voltage = monitored ? Limit("CRT_VOLT") : 0;
                 double usedMah = monitored && Limit("CAPACITY") > 0 && Limit("CRT_MAH") > 0
                     ? Limit("CAPACITY") - Limit("CRT_MAH") : double.MaxValue;
-                lock (_gate)
-                {
-                    if (!_records.TryGetValue(aircraft, out var record) || !record.Batteries.TryGetValue(number, out var last))
-                    { continue; }
-                    record.Batteries[number] = last.With(voltage, usedMah);
-                }
+                lock (_gate) { if (_records.TryGetValue(aircraft, out var record)) { record.Limits[number] = (voltage, usedMah); } }
             }
         }
 
@@ -133,7 +125,10 @@ namespace NOMAD.MissionPlanner
                 foreach (var item in _links.GetOrCreateValue(link).Values) { item.UseNewest(); }
                 var battery = messages.Store(message);
                 if (message.msgid == (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT) { StoreHeartbeat(link, message); }
-                if (battery != null) { StoreBattery(link, (message.sysid, message.compid), battery); }
+                var aircraft = (message.sysid, message.compid);
+                // The value that counts now is the last one if the data stops.
+                if (battery != null && _records.TryGetValue(aircraft, out var record) && record.ArmedTicks != 0)
+                { record.Batteries[battery.Number] = LiveBattery(aircraft, battery.Number) ?? battery; }
             }
         }
 
@@ -147,14 +142,7 @@ namespace NOMAD.MissionPlanner
             _records[aircraft].LinkTicks = _clock();
         }
 
-        private void StoreBattery(MAVLinkInterface link, (byte, byte) aircraft, Battery battery)
-        {
-            if (!_records.TryGetValue(aircraft, out var record) || record.ArmedTicks == 0 || !MayWrite(record, link)) { return; }
-            record.Batteries[battery.Number] = record.Batteries.TryGetValue(battery.Number, out var before)
-                ? battery.With(before.CriticalVoltage, before.CriticalUsedMah) : battery;
-        }
-
-        // An aircraft can have two radios, and one of them can be late. So only one link writes the record: the selected one,
+        // An aircraft can have two radios, and one of them can be late. So only one link writes the arm state: the selected one,
         // or the one that wrote it before, until it is silent. The selected one is first, because two aircraft on two links can
         // have the same ids.
         private bool MayWrite(Record record, MAVLinkInterface link) => ReferenceEquals(link, record.Link) ||

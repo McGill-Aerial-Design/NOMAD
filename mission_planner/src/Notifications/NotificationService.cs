@@ -111,7 +111,6 @@ namespace NOMAD.MissionPlanner
         // Why no check runs, if this is told for this selection.
         private enum Outage { None, NotHeard, AlertsOff }
         private Outage _outage;
-        private (long Arming, bool Critical) _outageTold; // The arming for which it is told.
         private DateTime _lastValidPacket;
         private long _packetTicks; // The last packet for Mission Planner.
         private int _missedChecks; // Checks for which only Mission Planner got packets.
@@ -121,9 +120,9 @@ namespace NOMAD.MissionPlanner
         private int _noSatellites;
         private long _observedTicks;
         private readonly Dictionary<int, int> _lastBatterySeverity = new Dictionary<int, int>();
-        // The alarms that cannot run, by title, with the arming for which it was told.
-        private readonly Dictionary<string, (long Arming, bool Critical)> _stoppedAlarms =
-            new Dictionary<string, (long Arming, bool Critical)>();
+        // The alarms that cannot run and the outage, by title, with the arming for which it was told. Spoken: also by the voice.
+        private readonly Dictionary<string, (long Arming, bool Critical, bool Spoken)> _stoppedAlarms =
+            new Dictionary<string, (long Arming, bool Critical, bool Spoken)>();
         // The last voice for each title. A critical phrase has its own time, so a warning before it does not delay it.
         private readonly Dictionary<((MAVLinkInterface Link, byte System, byte Component) Aircraft, string Title, bool Critical),
             long> _voiceTicks = new Dictionary<((MAVLinkInterface, byte, byte), string, bool), long>();
