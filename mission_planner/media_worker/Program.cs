@@ -47,6 +47,7 @@ namespace NOMAD.MissionPlanner
             Task.Factory.StartNew(() => { parent.WaitForExit(); Environment.Exit(71); },
                 TaskCreationOptions.LongRunning);
             Task.Factory.StartNew(Watch, TaskCreationOptions.LongRunning);
+            VisualTrackerFactory.LoadNotice = text => StartLog(() => WriteLog(text + Environment.NewLine));
             Record("Listener", () =>
             {
                 while (true)
