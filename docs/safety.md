@@ -43,7 +43,7 @@ A Safe without a confirmation ends in these cases. The payload stays locked:
 - For 8 s, the aircraft answers but does not report the relay.
 - The aircraft, the link or the settings change, or Mission Planner closes. Settings can save during a Safe.
 
-If the aircraft reports nothing, the Safe goes on. If the link takes no data, the Safe goes on when the link takes data again.
+If the aircraft reports nothing, the Safe goes on. It also goes on when the NOMAD router selects a different link. If the link takes no data, the Safe goes on when the link takes data again.
 
 ### Payload commands
 
@@ -92,7 +92,7 @@ A report counts only if the aircraft made it after it received the command. NOMA
 
 - **Relays:** `RELAY_STATUS` is in ArduPilot 4.5 and later, but not in the builds for boards with a small flash memory.
   Without it, a Safe of a hazardous relay gets no confirmation, so NOMAD does not activate this relay.
-  A nonhazardous relay works. The status tells that there is no report, and each command takes 8 s until its end.
+  A nonhazardous relay works. The status tells that there is no report.
 - **Safety switch:** while it is on, the servo outputs have no pulses. Some boards then report 0.
   Boards with an IO processor report the value that they would send. So NOMAD also reads the switch from `SYS_STATUS`.
   While the switch is on, NOMAD writes each Safe as usual, but it does not confirm a servo command.

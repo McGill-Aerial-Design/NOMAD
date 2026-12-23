@@ -186,7 +186,8 @@ namespace NOMAD.MissionPlanner
         }
         private void ObserveGeneration(long generation)
         {
-            // Only a different aircraft or connection. Settings that keep the outputs also change the other number.
+            // Only a different aircraft or connection. Settings that keep the outputs change only the other number, and a different
+            // link in the NOMAD router changes no number: Mission Planner keeps its connection to the router.
             long plan = OutputController.PlanGeneration;
             if (_planGeneration != plan) { _planGeneration = plan; foreach (var state in _states.Values) { state.Known = false; } }
             if (_generation == generation) { return; }
@@ -359,7 +360,7 @@ namespace NOMAD.MissionPlanner
                     definition.Safe, pwm, 1, 2 * definition.HoldMs / 1000f) :
                 definition.Relay ? target.Check(MAVLink.MAV_CMD.DO_SET_RELAY, true, definition.Channel, 1, 1) :
                 target.Check(MAVLink.MAV_CMD.DO_SET_SERVO, false, definition.Channel, pwm, pwm);
-            check.PulseMs = definition.TimedMs;
+            check.PulseMs = definition.TimedMs; check.Hazardous = definition.Hazardous;
             int? written = definition.Relay ? (int?)null : check.Value;
             // A Safe of this payload, new settings, the exit or a different aircraft ends the repeats of the command. A Safe raises
             // its count before its first write, and this runs in the write lock. So no activation goes out after a Safe.

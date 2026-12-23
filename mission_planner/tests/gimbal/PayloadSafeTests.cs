@@ -49,6 +49,8 @@ internal static partial class PayloadTests
         ("age of each action of one sample", EachActionIsNotLate),
         ("activation on a link that takes no data", ActivationOnStalledLink),
         ("write fault", SafeWriteFault),
+        ("route change", SafeGoesOnOverRouteChange),
+        ("different connection during a stalled write", SafeOnOtherConnection),
         ("aircraft change", () => SafeEndsOnChange("aircraft")),
         ("link change", () => SafeEndsOnChange("stream")),
         ("link closed", () => SafeEndsOnChange("close")),
@@ -594,8 +596,6 @@ internal static partial class PayloadTests
         }
         Refused("before the first Safe");
         Act(fixture.Owner, "release", "safe"); Works("after the Safe");
-        // The router selects a different link: Mission Planner keeps its connection, and the aircraft is silent for some time.
-        connection.Silent = true; Thread.Sleep(100); connection.Silent = false; Works("after a change of the route");
         var config = new NOMADConfig { ActuatorDefinitions = new JArray(release.DeepClone()) };
         OutputController.UpdateSettings(config); PayloadController.ApplyProfile(config); Works("after settings that keep the outputs");
         connection.sysidcurrent = 12; Refused("on a different aircraft");
@@ -616,7 +616,12 @@ internal static partial class PayloadTests
         // A payload that is not hazardous goes on without reports.
         fixture = Reset(Definition("pump", "RelayPulse", 1), Definition("lamp", "RelayToggle", 2)); connection = fixture.Connection;
         connection.At().Present = 1 << 3;
-        string on = Act(fixture.Owner, "lamp", "activate"), off = Act(fixture.Owner, "lamp", "toggle"), pulse = Act(fixture.Owner, "pump", "activate");
+        string on = "", pulse = "";
+        var watch = Stopwatch.StartNew();
+        // It does not wait for the 8 s limit, because it holds all payloads.
+        WithTimes(200, 8000, () => { on = Act(fixture.Owner, "lamp", "activate"); pulse = Act(fixture.Owner, "pump", "activate"); });
+        Check(watch.ElapsedMilliseconds < 6000, "Two commands without reports took " + watch.ElapsedMilliseconds + " ms");
+        string off = Act(fixture.Owner, "lamp", "toggle");
         Check(on.StartsWith("Command sent. The aircraft does not report relay 2.") && off.Contains("Safe sent. The aircraft does not report relay 2.") &&
             pulse == "Command sent. " + text && Last(connection, 2).Second == 0 && Count(connection, IsRepeat) == 1,
             "A relay that is not hazardous: " + on + " | " + off + " | " + pulse);
@@ -643,6 +648,46 @@ internal static partial class PayloadTests
             Count(connection, IsRepeat) == 1, "The pulse left its relay ON: " + result);
         connection.Send = Accept; CheckLocked(fixture.Owner, connection, "pump");
         Check(Act(fixture.Owner, "pump", "safe").Contains("Safe confirmed") && connection.At()[true, 1] == 0, "The Safe did not turn the relay OFF");
+    }
+
+    // The router selects a different link to the same aircraft. Mission Planner keeps its connection, and frames are lost until then.
+    private static void SafeGoesOnOverRouteChange()
+    {
+        var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("pump", "RelayPulse", 1)); var connection = fixture.Connection;
+        Act(fixture.Owner, "servo", "activate");
+        long generation = OutputController.Generation;
+        Cut(connection);
+        var safe = fixture.Owner.ActAsync("servo", "safe"); var pulse = fixture.Owner.ActAsync("pump", "activate");
+        WaitCount(connection, 8, 1000, "The Safe did not go out"); WaitCount(connection, 1, 1, "The pulse did not go out");
+        Restore(connection); Wait(safe); Wait(pulse);
+        Check(OutputController.Generation == generation && safe.Result.Contains("Safe confirmed") && connection.At()[false, 8] == 1000,
+            "The Safe did not go on over the route change: " + safe.Result);
+        Check(Count(connection, IsRepeat) == 1 && pulse.Result.Contains("sent, not confirmed"), "The pulse went out again: " + pulse.Result);
+    }
+
+    // The write of a Safe stalls, and the operator selects an aircraft on a different connection.
+    private static void SafeOnOtherConnection()
+    {
+        var fixture = Activated(); var old = fixture.Connection;
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        {
+            old.OnDirect = command => { entered.Set(); release.Wait(20000); };
+            var first = fixture.Owner.ActAsync("servo", "safe"); Task<string> second;
+            try
+            {
+                Check(entered.Wait(10000), "No Safe entered the stalled link");
+                MissionPlanner.MainV2.comPort = new MissionPlanner.MAVLinkInterface { sysidcurrent = 12 };
+                second = fixture.Owner.ActAsync("servo", "safe"); Wait(second);
+                Check(second.Result.Contains("Safe confirmed") && !first.IsCompleted, "The Safe waited for the stalled one: " + second.Result);
+            }
+            finally { release.Set(); }
+            Wait(first);
+            Check(first.Result.Contains(Changed) && fixture.Owner.Status("servo") == second.Result && fixture.Owner.Unconfirmed("servo") == null,
+                "The old Safe changed the result of the new one: " + first.Result + " | " + fixture.Owner.Status("servo"));
+            MissionPlanner.MainV2.comPort = old;
+            Check(fixture.Owner.Unconfirmed("servo")?.Contains("Check payload") == true, "The first aircraft lost its lock");
+        }
     }
 
     // A Safe without an answer ends with its aircraft or link, and its text is true.

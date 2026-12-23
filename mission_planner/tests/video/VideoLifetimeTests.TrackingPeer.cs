@@ -337,7 +337,7 @@ internal static partial class VideoLifetimeTests
                 Send(MAVLink.MAVLINK_MSG_ID.SERVO_OUTPUT_RAW, new MAVLink.mavlink_servo_output_raw_t
                 {
                     time_usec = (uint)(_clock.ElapsedMilliseconds * 1000), servo9_raw = (ushort)Pwm(9), servo10_raw = (ushort)Pwm(10),
-                    servo14_raw = (ushort)Pwm(14),
+                    servo14_raw = (ushort)Pwm(14), servo15_raw = (ushort)Pwm(15),
                 });
             }
         }

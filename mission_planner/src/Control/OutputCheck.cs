@@ -19,7 +19,7 @@ namespace NOMAD.MissionPlanner
         private readonly AircraftTime _time = new AircraftTime();
         internal object Stream;
         internal int System, Component, Channel, Value;
-        internal bool Relay;
+        internal bool Relay, Hazardous;
         internal MAVLink.MAV_CMD Type;
         // The parameters of the command.
         internal float P1, P2, P3, P4;

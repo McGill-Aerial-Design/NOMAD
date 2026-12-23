@@ -193,7 +193,7 @@ namespace NOMAD.MissionPlanner
                 Action<Exception> written = null)
             {
                 var clock = Stopwatch.StartNew();
-                long next = 0, ask = long.MaxValue, first = 0, last = 0;
+                long next = 0, ask = long.MaxValue, asked = long.MaxValue, first = 0, last = 0;
                 int writes = 0, most = safe ? int.MaxValue : check.Once ? 1 : SetWrites, asks = 0;
                 object time = null;
                 AddCheck(check);
@@ -208,8 +208,11 @@ namespace NOMAD.MissionPlanner
                             check.Restart(); time = null; ask = long.MaxValue; next = Math.Min(next, last + WriteMs / 10);
                         }
                         else if (check.Confirmed) { return SetResult.Confirmed; }
+                        // Nothing more can come: after a pulse the output is not at Safe, or the aircraft accepted the command and
+                        // does not report this relay. The second case is not sufficient for a hazardous payload.
                         else if ((writes != 0 && clock.ElapsedMilliseconds - first >= LimitMs &&
-                            (!safe || check.Differs || check.NotReported)) || (check.Once && check.Differs))
+                            (!safe || check.Differs || check.NotReported)) || (check.Once && check.Differs) ||
+                            (!safe && !check.Hazardous && check.NotReported && check.Accepted && clock.ElapsedMilliseconds - asked >= WriteMs))
                         {
                             if (check.Refused) { check.TakeBack?.Invoke(); }
                             return SetResult.NotConfirmed;
@@ -238,7 +241,7 @@ namespace NOMAD.MissionPlanner
                         }
                         else if (clock.ElapsedMilliseconds >= ask)
                         {
-                            ask = long.MaxValue;
+                            ask = long.MaxValue; asked = Math.Min(asked, clock.ElapsedMilliseconds);
                             // The check of the termination also uses REQUEST_MESSAGE, and a refusal does not name its message. So an
                             // aircraft that does not know RELAY_STATUS gets only 3 of them.
                             if (asks++ < 3 || !check.NotReported)
