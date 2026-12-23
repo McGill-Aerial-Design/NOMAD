@@ -98,6 +98,13 @@ namespace NOMAD.MissionPlanner
                 FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap });
             content.Children.Add(new TextBlock { Text = notification.Message ?? "", Foreground = WpfTheme.SecondaryText,
                 TextWrapping = TextWrapping.Wrap });
+            if (notification.Repeats)
+            {
+                var acknowledge = WpfUi.Action("Acknowledge", () => _notificationService.Acknowledge(notification));
+                acknowledge.HorizontalAlignment = HorizontalAlignment.Left;
+                acknowledge.Margin = new Thickness(0, 6, 0, 0);
+                content.Children.Add(acknowledge);
+            }
             row.Children.Add(content);
             row.MouseLeftButtonUp += (sender, args) => { notification.IsRead = true; UpdateUnreadCount(); };
             return row;

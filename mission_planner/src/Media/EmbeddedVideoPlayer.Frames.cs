@@ -84,7 +84,7 @@ namespace NOMAD.MissionPlanner
             long now = Stopwatch.GetTimestamp();
             if (IsTracking && _lastFrameTickTicks != 0 &&
                 (now - _lastFrameTickTicks) / (double)Stopwatch.Frequency >= .5)
-            { DisarmTracking("Video UI update gap"); }
+            { DisarmTracking(ScreenStop); }
             _lastFrameTickTicks = now;
             var frame = _session.TakeFrame();
             if (frame != null)

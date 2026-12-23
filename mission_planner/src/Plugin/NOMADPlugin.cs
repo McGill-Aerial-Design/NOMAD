@@ -307,6 +307,7 @@ namespace NOMAD.MissionPlanner
             _termination?.Dispose();
             _termination = null;
             NOMADMainScreen.SetTerminationController(null);
+            GimbalJoystickWindow.SaveLastRate();
             try { _gimbalArrowKeyFilter?.Dispose(); }
             catch (Exception error) { Log.Warn("Keyboard cleanup failed: " + error.Message); }
             _gimbalArrowKeyFilter = null;
@@ -360,6 +361,7 @@ namespace NOMAD.MissionPlanner
                 return;
             }
             if (FlightCommandBlocksSettings()) { return; }
+            GimbalJoystickWindow.SaveRate();
             _savingSettings = true;
             var previousConfig = _config;
             var previousService = _joystickService;
