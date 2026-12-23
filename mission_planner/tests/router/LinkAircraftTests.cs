@@ -283,7 +283,7 @@ internal static partial class GroundRouterTests
                 fixture.Clock.Seconds = time;
                 fixture.Poll();
                 Outbound(fixture, StationHeartbeat(sequence++));
-                int hello = Received(peer, 0, good ? 255 : 254), other = Received(standby, 0, 254);
+                int hello = Received(peer, 0, (byte)(good ? 255 : 254)), other = Received(standby, 0, 254);
                 Outbound(fixture, MakeArmCommandLong(sequence));
                 CheckEq(Received(standby, 76), 0, "a command reached the silent standby link at " + time + " s");
                 return (hello, Received(peer, 76), other);
