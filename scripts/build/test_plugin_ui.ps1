@@ -13,7 +13,7 @@ $references += Get-WpfTestReferences
 $references += '/r:' + (Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8/Facades/netstandard.dll')
 foreach ($name in @('MissionPlanner.exe', 'MissionPlanner.Controls.dll', 'MissionPlanner.Utilities.dll',
     'Newtonsoft.Json.dll', 'Interfaces.dll', 'MissionPlanner.ArduPilot.dll', 'MissionPlanner.Comms.dll', 'MAVLink.dll',
-    'System.Memory.dll')) {
+    'System.Memory.dll', 'GMap.NET.Core.dll', 'GMap.NET.Drawing.dll', 'GMap.NET.WindowsForms.dll')) {
     $references += '/r:' + (Join-Path $hostRoot $name)
 }
 $exe = Join-Path $output 'PluginUiTests.exe'
