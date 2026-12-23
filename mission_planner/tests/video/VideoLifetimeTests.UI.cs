@@ -320,11 +320,12 @@ internal static partial class VideoLifetimeTests
                 CancellationToken.None, () => throw new InvalidOperationException("Snapshot test must not start video.")))
             {
                 var source = new Bitmap(2, 2);
-                SetField(player, "_displayFrame", source);
+                SetField(player, "_displayedVideoFrame", new VideoFrame(source, null, 1, 1, System.Diagnostics.Stopwatch.GetTimestamp(),
+                    DateTime.UtcNow, ""));
                 source.SetPixel(0, 0, Color.Red);
-                string first = player.TakeSnapshot(directory);
+                string first = SaveSnapshot(player, directory);
                 source.SetPixel(0, 0, Color.Blue);
-                string second = player.TakeSnapshot(directory);
+                string second = SaveSnapshot(player, directory);
                 Check(first != null && second != null && first != second && Directory.GetFiles(directory).Length == 2,
                     "Repeated snapshots reused a filename or did not create two files");
                 using (var red = new Bitmap(first))
@@ -344,7 +345,7 @@ internal static partial class VideoLifetimeTests
                     Check(rejected && unchanged.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb(),
                         "A snapshot collision overwrote or removed an existing capture");
                 }
-                Check(player.TakeSnapshot(first) == null && GetField<Label>(player, "_lblStatus").Foreground == WpfTheme.Error &&
+                Check(SaveSnapshot(player, first) == null && GetField<Label>(player, "_lblStatus").Foreground == WpfTheme.Error &&
                     GetField<Label>(player, "_lblStatus").Text.Contains("could not be saved") &&
                     source.GetPixel(0, 0).ToArgb() == Color.Blue.ToArgb() && Directory.GetFiles(directory).Length == 2,
                     "A failed snapshot escaped, claimed success, changed files or disposed the displayed source");
@@ -352,7 +353,7 @@ internal static partial class VideoLifetimeTests
                 try
                 {
                     Environment.CurrentDirectory = directory;
-                    Check(player.TakeSnapshot("") == null && player.TakeSnapshot(".") == null &&
+                    Check(SaveSnapshot(player, "") == null && SaveSnapshot(player, ".") == null &&
                         GetField<Label>(player, "_lblStatus").Foreground == WpfTheme.Error &&
                         Directory.GetFiles(directory).Length == 2,
                         "An unavailable Desktop or relative destination wrote to the host working directory");

@@ -426,6 +426,81 @@ internal static partial class PluginUiTests
             "The critical alarm did not come back with the data, or the old row is still open.");
     }
 
+    // The button stops the voice and the notice of one event. Clear does not stop them.
+    private static void AcknowledgeAlarm(NotificationService service, string log)
+    {
+        const string Voice = "Battery 1, no data. Last value was critical. Land now.";
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        using var panel = new NotificationPanel(service);
+        var list = (System.Windows.Controls.Panel)HiddenField(panel, "_notificationListPanel");
+        System.Windows.Controls.Button Button() => WpfTree(list).OfType<System.Windows.Controls.Button>().SingleOrDefault();
+        void Click() => Button().RaiseEvent(
+            new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        string Next() { monitor.Wait(30); monitor.After(aircraft.Heartbeat); return monitor.Phrases(); }
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20)); monitor.Phrases();
+        Check(Next() == Voice && Button() != null, "The critical battery without data has no voice or no button.");
+        service.ClearAll();
+        Check(Next() == Voice && Button() != null, "Clear stopped the repeat.");
+
+        int told = 0;
+        service.NotificationAdded += (sender, args) => told++;
+        Click();
+        var row = service.Notifications.Single(item => item.Open);
+        Check(row.Title == "BATT1 No Data" && row.Message.Contains("LAND NOW Acknowledged at ") && Button() == null,
+            "The row does not show the click: " + row.Title + " " + row.Message);
+        service.ClearAll();
+        string phrases = Next() + Next();
+        Check(phrases == "" && told == 0, "After the click and Clear, there was: '" + phrases + "', notices: " + told);
+
+        // The loss of the aircraft is a new event. Its button does not stop the voice after the return.
+        monitor.Wait(5); monitor.Tick();
+        phrases = monitor.Phrases();
+        Check(phrases == LostCritical && Button() != null, "The loss after a click said: '" + phrases + "'");
+        Click();
+        monitor.Wait(60); monitor.Tick();
+        Check(monitor.Phrases() == "", "The loss repeats after the click.");
+        monitor.After(aircraft.Heartbeat);
+        phrases = Next();
+        Check(phrases == Voice, "The return did not start the voice again: '" + phrases + "'");
+
+        Click();
+        aircraft.Armed = false; monitor.After(aircraft.Heartbeat);
+        aircraft.Armed = true; monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20)); monitor.Phrases();
+        monitor.Wait(15); monitor.After(aircraft.Heartbeat);
+        phrases = monitor.Phrases();
+        Check(phrases == Voice && Button() != null, "The new arming did not start the voice again: '" + phrases + "'");
+    }
+
+    // The operator acknowledged battery 1. Battery 2 is a new event, and one battery less is not.
+    private static void AcknowledgeOneBattery(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft); SetBattery(aircraft, 2);
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20), () => aircraft.Battery(22, 2)); monitor.Phrases();
+        string Silent(double seconds, double limit)
+        {
+            aircraft.Link.MAV.param["BATT2_CRT_VOLT"].Value = limit;
+            monitor.Wait(seconds); monitor.Tick();
+            return monitor.Phrases();
+        }
+        const string Title = "Aircraft 1 Not Heard";
+        const string Both = "Aircraft not heard. Last value of Battery 1 and Battery 2 was critical. Land now.";
+        Notification Row() => service.Notifications.Single(item => item.Open && item.Title == Title);
+        Silent(5, 18); var old = Row(); service.Acknowledge(old);
+        string quiet = Silent(40, 18), both = Silent(1, 23);
+        // The button of the old row is possibly still on the screen.
+        service.Acknowledge(old);
+        string repeat = Silent(30, 23);
+        Check(quiet == "" && both == Both && repeat == Both && Row().Repeats,
+            "A second critical battery after the click said: '" + quiet + "', '" + both + "', '" + repeat + "'");
+        service.Acknowledge(Row());
+        string less = Silent(40, 18), again = Silent(1, 23);
+        Check(less == "" && again == Both, "Battery 2 was good and critical again after the click: '" + less + "', '" + again + "'");
+    }
+
     // The aircraft has a battery monitor, but its stream does not send the message (for example MAV1_EXTRA3 = 0).
     private static void BatteryNeverSent(NotificationService service, string log)
     {
