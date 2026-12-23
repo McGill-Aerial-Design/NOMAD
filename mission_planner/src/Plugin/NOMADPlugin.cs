@@ -16,6 +16,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using MissionPlanner;
 using MissionPlanner.Plugin;
@@ -242,6 +243,7 @@ namespace NOMAD.MissionPlanner
             NOMADMainScreen.SetSimulationFactory(null);
             _simulationSession?.Dispose(); _simulationSession = null;
             ShutdownVideo(true);
+            _profiles?.EndSaves();
             NOMADMainScreen.SetFenceSetupInput(null);
             _fenceSetupInput = null;
             try
@@ -346,11 +348,16 @@ namespace NOMAD.MissionPlanner
             return true;
         }
 
+        private static void TellSettingsWait() => NotificationService.Shared?.ShowFailure("Settings", "Settings did not open",
+            "NOMAD still saves the last change, because the disk is slow. Try again.");
+
         private bool _savingSettings;
         private async void ShowSettings()
         {
             var session = _videoShutdown;
-            if (!IsActiveSession(session) || _savingSettings || FlightCommandBlocksSettings()) { return; }
+            if (!IsActiveSession(session)) { return; }
+            if (_savingSettings) { TellSettingsWait(); return; }
+            if (FlightCommandBlocksSettings()) { return; }
             _savingSettings = true;
             var previousConfig = _config;
             var previousService = _joystickService;
@@ -360,10 +367,15 @@ namespace NOMAD.MissionPlanner
             {
                 PauseCustomInputs();
                 inputStopped = true;
-                await (PayloadController.Current?.WaitForPendingAsync() ?? System.Threading.Tasks.Task.CompletedTask);
+                await (PayloadController.Current?.WaitForPendingAsync() ?? Task.CompletedTask);
+                // The draft comes after each save that waits, and the disk can stop for a long time.
+                SettingsDraft draft = null;
+                bool connected = MainV2.comPort?.BaseStream?.IsOpen == true;
+                var reading = Guard.TryAsync("Settings", async () => draft = await _profiles.Draft(connected), Guard.NotifyClick);
+                if (await Task.WhenAny(reading, Task.Delay(3000)) != reading) { TellSettingsWait(); return; }
                 // A command can start during the wait.
-                if (!IsActiveSession(session) || FlightCommandBlocksSettings()) { return; }
-                using (var form = new NOMADSettingsForm(_profiles.Draft(MainV2.comPort?.BaseStream?.IsOpen == true), _config))
+                if (draft == null || !IsActiveSession(session) || FlightCommandBlocksSettings()) { return; }
+                using (var form = new NOMADSettingsForm(draft, _config))
                 {
                     bool connectionChanged = false;
                     form.FormClosing += (sender, args) =>

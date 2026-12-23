@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -22,10 +23,14 @@ namespace NOMAD.MissionPlanner
         // A click can save, so the wait is short. A load happens on the ground.
         private const int SaveWaitMilliseconds = 500, LoadWaitMilliseconds = 5000;
 
-        // All copies of the profiles in this window share it.
+        // All copies of the profiles in this window share it. Only the work in Files uses its other values, one after the
+        // other, so a save that waits for the disk never mixes with a different one. A load fills them before that.
         private Stored _stored = new Stored();
         private sealed class Stored
         {
+            internal readonly FileQueue Files = new FileQueue();
+            // The plugin stopped. A save that still runs must not show a notification in the next start.
+            internal volatile bool Ended;
             // What this window read from the file or wrote to it last. Null until then.
             internal NOMADProfiles Content;
             // The time of the backup, when this window started from it. Until a save from Settings.
@@ -34,20 +39,35 @@ namespace NOMAD.MissionPlanner
             internal bool ShowsFile;
         }
 
-        public void Save() => Save(true);
+        internal FileQueue Files => _stored.Files;
+        private NotificationService Notices => _stored.Ended ? null : NotificationService.Shared;
+
+        public void Save() => Files.Run(() => Save(true)).GetAwaiter().GetResult();
 
         // For what the operator changes in flight. The change works in this window in each case. If the file cannot have it
-        // now, it goes into the file with the next good save.
-        internal void SaveChoice(string done) => Guard.Try(UnsavedChoice, () => Save(false), (work, error) =>
-            NotificationService.Shared?.ShowFailure(work, done + " Not saved",
-                "It is used now, but not saved: " + error.GetBaseException().Message));
+        // now, it goes into the file with the next good save. The caller does not wait for the disk. The text is from this
+        // moment: a later change has its own save.
+        internal Task SaveChoice(string done)
+        {
+            string text = Text(this);
+            return Files.Run(() => Guard.Try(UnsavedChoice, () => Copy(text).Save(false), (work, error) =>
+                Notices?.ShowFailure(work, done + " Not saved",
+                    "It is used now, but not saved: " + error.GetBaseException().Message)));
+        }
+
+        // For the plugin stop. A save that needs more time goes on, and only the log gets its result.
+        internal void EndSaves()
+        {
+            if (!Files.Wait(3000)) { Log.Warn("NOMAD stopped before the disk had the aircraft profiles."); }
+            _stored.Ended = true;
+        }
 
         private void Save(bool settings)
         {
             Validate();
             NOMADProfiles file = null;
             Locked(_path, SaveWaitMilliseconds, "Nothing was saved. Try again.", () => file = Write(settings));
-            NotificationService.Shared?.RemoveFailure(UnsavedChoice);
+            Notices?.RemoveFailure(UnsavedChoice);
             Tell(file, false);
         }
 
@@ -188,7 +208,14 @@ namespace NOMAD.MissionPlanner
 
         // For Settings: the present file, with the camera and the arrow keys of this window. The other changes in flight stay
         // when no other window changed the aircraft. The aircraft gets nothing before Save.
-        internal SettingsDraft Draft(bool connected)
+        internal async Task<SettingsDraft> Draft(bool connected)
+        {
+            SettingsDraft draft = null;
+            await Files.Run(() => draft = ReadDraft(connected)).ConfigureAwait(false);
+            return draft;
+        }
+
+        private SettingsDraft ReadDraft(bool connected)
         {
             NOMADProfiles file;
             try { file = ReadPresent(_path); }
@@ -258,14 +285,14 @@ namespace NOMAD.MissionPlanner
         private void Tell(NOMADProfiles file, bool again)
         {
             string text = Compare(file);
-            if (text == "") { NotificationService.Shared?.RemoveFailure(ProfileFile); return; }
+            if (text == "") { Notices?.RemoveFailure(ProfileFile); return; }
             string action = file != null && file.Find(SelectedId) == null ? "select an aircraft." : "click Save.";
             Show("Check the aircraft settings", "\"" + Selected.Name + "\": " + text + " On the ground, open Settings and " + action, again);
         }
 
-        private static void Show(string title, string text, bool again)
+        private void Show(string title, string text, bool again)
         {
-            var service = NotificationService.Shared;
+            var service = Notices;
             if (!again && service?.Notifications.Any(row => row.FailedWork == ProfileFile && row.Message == text) == true) { return; }
             Log.Warn(text);
             service?.ShowFailure(ProfileFile, title, text);

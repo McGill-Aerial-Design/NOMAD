@@ -182,7 +182,7 @@ namespace NOMAD.MissionPlanner
                 change(input);
             }, Guard.NotifyClick)) { return false; }
             _savingSettings = true;
-            await Task.Run(() => snapshot.SaveChoice("Camera settings changed."));
+            await snapshot.SaveChoice("Camera settings changed.");
             _savingSettings = false;
             return true;
         }

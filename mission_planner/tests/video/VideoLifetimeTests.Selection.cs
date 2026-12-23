@@ -157,6 +157,7 @@ internal static partial class VideoLifetimeTests
         Check((bool)select.Invoke(plugin, new object[] { config, "Alternate" }), "Owned input selection was rejected.");
         WaitUi(() => second.ReadEntered.IsSet, "HUD replacement input");
         CheckClean(first);
+        Check(profiles.Files.Wait(10000), "The selection still waits for its file.");
         Check(config.SelectedVideoInputName == "Alternate" && File.ReadAllText(path).Contains("Alternate") &&
             second.Pipeline == VideoPipeline.Build(config.VideoInputs[1]), "Selected input was not saved/applied to HUD.");
         Check((long)generationField.GetValue(null) == generation && ReferenceEquals(GetField<NOMADConfig>(plugin, "_config"), config),

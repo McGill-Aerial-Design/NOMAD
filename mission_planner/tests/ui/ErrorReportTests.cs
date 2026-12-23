@@ -1003,12 +1003,14 @@ internal static partial class PluginUiTests
         try
         {
             Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Down"), "The saved selection was refused.");
+            Check(profiles.Files.Wait(10000), "The first camera still waits for its file.");
             Check(Shows(service, "HUD video failed", "HUD cause"), "A HUD that keeps the old camera gave no notification.");
             Check(HiddenField(plugin, "_hudVideo") == null, "The HUD video of the old camera did not stop.");
             // Windows refuses a write while this handle is open.
             using var held = File.Open(log + ".profiles.json", FileMode.Open, FileAccess.Read, FileShare.Read);
             Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Front") && config.SelectedVideoInputName == "Front",
                 "A camera did not change, because the file cannot have it.");
+            Check(profiles.Files.Wait(10000), "The camera still waits for its file.");
             Check(Shows(service, "Camera changed. Not saved", "It is used now, but not saved: Configuration was not saved. ") &&
                 !service.Notifications.Any(item => item.Message.Contains(Path.GetDirectoryName(log))),
                 "A selection that was not saved gave no cause, or gave a path.");
@@ -1079,6 +1081,7 @@ internal static partial class PluginUiTests
         {
             Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, name) && config.SelectedVideoInputName == name,
                 step + ": the camera did not change.");
+            Check(profiles.Files.Wait(10000), step + ": the camera still waits for its file.");
             Check(Shows(service, "Camera changed. Not saved") != saved, step + (saved ? ": the save failed." : ": no notice."));
         }
         try
