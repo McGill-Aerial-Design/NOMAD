@@ -59,7 +59,20 @@ internal static partial class VideoLifetimeTests
                 Run("native capture pipeline stays NULL and preserves exact UTF-8 device identity", () => CaptureNativeNull(probe));
                 return Summarize();
             }
-            if (firstUse) { Run("first use of a flight command", FirstUseOfFlightCommand); return Summarize(); }
+            if (firstUse) { Run("first text with a cold disk", ColdText); return Summarize(); }
+            // SCRATCH, not for a merge.
+            foreach (int turn in _exact.Count > 0 ? new int[0] : new[] { 1, 2, 3 })
+            {
+                foreach (string way in new[] { "code", "keys" })
+                {
+                    foreach (string setting in new[] { "", ", no undo", ", no undo, no input method", ", loaded first" })
+                    {
+                        Environment.SetEnvironmentVariable("NOMAD_COLD_TEXT", way + setting);
+                        Run("cold text " + turn + " " + way + setting, () => FirstUseInNewProgram(references));
+                    }
+                }
+            }
+            if (_exact.Count == 0) { return Summarize(); }
             Run("shared video leaves a bounded thread pool available", VideoThreadPoolAvailability);
             Run("native worker first start in a new folder needs no pool thread", MediaWorkerColdStartWithoutPool);
             Run("native worker startup and heartbeat survive an exhausted parent pool", MediaWorkerPoolStarvation);
