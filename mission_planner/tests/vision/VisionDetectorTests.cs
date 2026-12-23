@@ -48,6 +48,7 @@ internal static class VisionDetectorTests
                 Console.WriteLine("PASS: depth checks."); return 0;
             }
             VisionExtractionTests.Run();
+            VisionExtractionTests.FirstTrackingCalls();
             VisualTrackerTests.Run();
             MonocularDepthTests.Run(DepthFixture());
             AirframeSegmenterTests.Run(DepthFixture());

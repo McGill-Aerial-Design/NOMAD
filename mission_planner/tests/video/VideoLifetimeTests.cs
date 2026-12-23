@@ -75,6 +75,7 @@ internal static partial class VideoLifetimeTests
             Run("media worker replaces a damaged vision file and names one that is in use", DamagedVisionFile);
             Run("native worker start that fails after launch stops the launched child", MediaWorkerFailedStart);
             Run("media worker failures reach the operator and the logs", MediaWorkerErrors);
+            Run("a tracker loads its code before its first timed call", TrackerLoadsItsCode);
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
             Run("media worker cancels an operation that waits for the GPU", CanceledWaitForTheGpu);
