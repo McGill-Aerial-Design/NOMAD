@@ -19,12 +19,12 @@ internal static partial class VideoLifetimeTests
         var failures = new List<string>();
         void Case(string name, Action test)
         {
-            var previous = NotificationService.Shared;
+            var previous = NotificationService.Shared; var clock = System.Diagnostics.Stopwatch.StartNew();
             using (var service = NotificationService.Shared = new NotificationService())
             {
                 try { MediaWorkerHost.RequestStart(); test(); }
                 catch (Exception error) { failures.Add(name + ": " + error.Message); }
-                finally { NotificationService.Shared = previous; }
+                finally { NotificationService.Shared = previous; Console.WriteLine("  " + name + ": " + clock.ElapsedMilliseconds + " ms"); }
             }
         }
         MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
@@ -48,11 +48,10 @@ internal static partial class VideoLifetimeTests
             Case("suspended worker", () => WorkerStopNamesItsLimit(false));
             Case("stale control reply", () => WorkerStopNamesItsLimit(true));
             Case("closed job", ClosedJobGivesTheLimit);
-            Case("slow start", () => SlowWorkerStart(directory));
             Case("canceled start that does not end", () => CanceledStartThatDoesNotEnd(directory));
             Case("shutdown during a start", () => ShutdownDuringStart(directory));
             Case("start that never answers", () => StartThatNeverAnswers(directory));
-            Case("stopped video during a start", () => StoppedVideoDuringStart(directory));
+            Case("stopped video during a slow start", () => StoppedVideoDuringStart(directory));
             Check(failures.Count == 0, "Media worker errors:" + Environment.NewLine + string.Join(Environment.NewLine, failures));
         }
         finally
@@ -374,20 +373,6 @@ internal static partial class VideoLifetimeTests
         return open;
     }
 
-    private static void SlowWorkerStart(string directory) => WithSlowStart(3800, () =>
-    {
-        var open = StartingWorker(directory, out int id);
-        // A child gets the priority of its parent only below the normal one.
-        var own = Priority(System.Diagnostics.Process.GetCurrentProcess().Id);
-        var expected = own == System.Diagnostics.ProcessPriorityClass.Idle ||
-            own == System.Diagnostics.ProcessPriorityClass.BelowNormal ? own : System.Diagnostics.ProcessPriorityClass.Normal;
-        var starting = Priority(id);
-        Check(starting == expected, "The worker starts at priority " + starting + ", and this program has " + own);
-        Check(open.Wait(20000) && !open.Result && MediaWorkerHost.LastFailure == null, "A slow start failed: " + MediaWorkerHost.LastFailure);
-        var running = Priority(id);
-        Check(running == System.Diagnostics.ProcessPriorityClass.BelowNormal, "The worker runs at priority " + running);
-    });
-
     // A driver holds the process after its kill. NOMAD must keep this worker, so that no second one starts beside it.
     private static void CanceledStartThatDoesNotEnd(string directory) => WithSlowStart(60000, () =>
     {
@@ -422,23 +407,41 @@ internal static partial class VideoLifetimeTests
 
     private static void StartThatNeverAnswers(string directory) => WithSlowStart(60000, () =>
     {
-        var open = StartingWorker(directory, out _);
-        Check(open.Wait(20000) && open.Result && LiveWorkersUnder(directory).Count == 0, "A worker that never answers was not stopped");
-        CheckWorkerStop("it did not start within 10 s", "no ping yet");
+        int limit = MediaWorkerHost.StartSeconds;
+        Check(limit == 10, "The limit of a start changed: " + limit);
+        MediaWorkerHost.StartSeconds = 3; // This case does not need the full time.
+        try
+        {
+            var open = StartingWorker(directory, out _);
+            Check(open.Wait(20000) && open.Result && LiveWorkersUnder(directory).Count == 0, "A worker that never answers was not stopped");
+            CheckWorkerStop("it did not start within 3 s", "no ping yet");
+        }
+        finally { MediaWorkerHost.StartSeconds = limit; }
     });
 
-    // The operator stops one of two videos that wait for the same start.
-    private static void StoppedVideoDuringStart(string directory) => WithSlowStart(3800, () =>
+    // The operator stops one of two videos that wait for the same start. The other one needs a second start, and each start
+    // takes longer than the 2 s of a request.
+    private static void StoppedVideoDuringStart(string directory) => WithSlowStart(2500, () =>
     {
         using (var stopped = new VideoSession(MediaWorkerPipeline.Create))
         using (var other = new VideoSession(MediaWorkerPipeline.Create))
         {
-            stopped.Start("fixture"); WaitMedia(() => LiveWorkersUnder(directory).Count == 1, "the start of the first video");
+            stopped.Start("fixture");
+            List<int> live = null;
+            WaitMedia(() => (live = LiveWorkersUnder(directory)).Count == 1, "the start of the first video");
+            // A child gets the priority of its parent only below the normal one.
+            var own = Priority(System.Diagnostics.Process.GetCurrentProcess().Id);
+            var expected = own == System.Diagnostics.ProcessPriorityClass.Idle ||
+                own == System.Diagnostics.ProcessPriorityClass.BelowNormal ? own : System.Diagnostics.ProcessPriorityClass.Normal;
+            var starting = Priority(live[0]);
+            Check(starting == expected, "The worker starts at priority " + starting + ", and this program has " + own);
             other.Start("fixture"); stopped.Stop();
             WaitMedia(() => other.State == VideoState.Streaming || other.State == VideoState.Stopped, "the second video", 30000);
             Check(other.State == VideoState.Streaming && other.Error == null && other.AnalysisError == null &&
                 MediaWorkerHost.LastFailure == null && LiveWorkersUnder(directory).Count == 1,
                 "After the stop of the first video, the second one shows: " + other.State + "; " + other.Error + "; " + other.AnalysisError);
+            var running = Priority(CurrentMediaWorker().Id);
+            Check(running == System.Diagnostics.ProcessPriorityClass.BelowNormal, "The worker runs at priority " + running);
         }
     });
 

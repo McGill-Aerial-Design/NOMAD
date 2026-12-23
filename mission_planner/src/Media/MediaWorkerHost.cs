@@ -25,7 +25,7 @@ namespace NOMAD.MissionPlanner
         private const int EndSeconds = 12;
         // A new worker loads its code from the disk before it can answer. No video runs in this time, so this wait keeps
         // no old picture or target. The 2 s limits below are for a worker that has answered and then hangs.
-        private const int StartSeconds = 10;
+        internal static int StartSeconds = 10; // Only a test changes it.
         private static readonly SemaphoreSlim Launch = new SemaphoreSlim(1, 1);
         private static readonly object Lifecycle = new object();
         private static bool _startRequested;

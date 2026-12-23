@@ -18,6 +18,7 @@ internal static partial class VisualTrackerTests
         VisionRuntime.EnsureOpenCvLoaded(CancellationToken.None);
         TrackingImagePixels();
         FeatureMatchingParity();
+        LoadDrawing();
         ObjectBackgroundAndTurning();
         using (var tile = Texture())
         using (var tracker = VisualTrackerFactory.Create(CancellationToken.None))
@@ -184,6 +185,24 @@ internal static partial class VisualTrackerTests
             for (int index = 1; index <= 3; index++)
             { Check(tracker.Update(reference, CancellationToken.None).Found == (index == 3),
                 "Object center-occlusion recovery needs three new matches"); }
+        }
+    }
+
+    // The load of the trackers follows this drawing, so that a first selection reads no code. That needs each path.
+    private static void LoadDrawing()
+    {
+        using (var drawing = VisualTrackerFactory.Drawing())
+        using (var blank = new Bitmap(drawing.Width, drawing.Height))
+        foreach (var mode in new[] { VisualTrackingMode.Object, VisualTrackingMode.Area })
+        using (var tracker = VisualTrackerFactory.Create(CancellationToken.None, mode))
+        {
+            tracker.Initialize(drawing, VisualTrackerFactory.DrawnTarget, CancellationToken.None);
+            VisualTrackingResult seen = null;
+            for (int frame = 0; frame < 4; frame++) { seen = tracker.Update(drawing, CancellationToken.None); }
+            Check(seen.Found, mode + " does not follow the drawing of its load: " + seen.Status);
+            seen = tracker.Update(drawing, CancellationToken.None, new VisualFrameContext(new PointF(6, 0)));
+            Check(seen.Found, mode + " loses the drawing in a camera turn: " + seen.Status);
+            Check(!tracker.Update(blank, CancellationToken.None).Found, mode + " does not lose the drawing");
         }
     }
 

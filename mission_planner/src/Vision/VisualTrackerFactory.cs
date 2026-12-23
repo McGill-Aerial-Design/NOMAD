@@ -41,7 +41,7 @@ namespace NOMAD.MissionPlanner
 
         // Windows reads code from the disk at its first use. A tracking call has 2 s, and a disk can stop for longer
         // (3.8 s measured). So each tracker follows a drawing here, where the load has 120 s: a target, a camera
-        // turn, a lost target and a search. Both modes load together, because a load at the first
+        // turn, a lost target and a search. The vision tests check that both trackers follow the drawing and lose it. Both modes load together, because a load at the first
         // selection of the other mode takes longer than its image stays valid (0.5 s).
         private static void LoadCode(CancellationToken token)
         {
@@ -54,7 +54,7 @@ namespace NOMAD.MissionPlanner
                     foreach (var mode in new[] { VisualTrackingMode.Object, VisualTrackingMode.Area })
                     using (var tracker = CreateLoaded(mode))
                     {
-                        tracker.Initialize(drawing, new RectangleF(660, 330, 540, 420), token);
+                        tracker.Initialize(drawing, DrawnTarget, token);
                         // The third match in a row verifies the target.
                         for (int frame = 0; frame < 4; frame++) { tracker.Update(drawing, token); }
                         tracker.Update(drawing, token, new VisualFrameContext(new PointF(6, 0)));
@@ -66,19 +66,22 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // Many small rectangles: both trackers accept a target only with texture.
-        private static Bitmap Drawing()
+        internal static readonly RectangleF DrawnTarget = new RectangleF(660, 330, 540, 420);
+
+        // The Area tracker needs texture, and the Object tracker needs an object that is different from the ground.
+        internal static Bitmap Drawing()
         {
             var drawing = new Bitmap(1920, 1080);
             var random = new Random(173);
             using (var graphics = Graphics.FromImage(drawing))
             {
-                graphics.Clear(Color.Gray);
-                for (int index = 0; index < 2200; index++)
+                graphics.Clear(Color.FromArgb(40, 40, 40));
+                graphics.SetClip(DrawnTarget);
+                for (int index = 0; index < 600; index++)
                 {
                     using (var brush = new SolidBrush(Color.FromArgb(random.Next(256), random.Next(256), random.Next(256))))
                     {
-                        graphics.FillRectangle(brush, random.Next(drawing.Width), random.Next(drawing.Height),
+                        graphics.FillRectangle(brush, random.Next(640, 1200), random.Next(310, 750),
                             random.Next(9, 39), random.Next(9, 39));
                     }
                 }

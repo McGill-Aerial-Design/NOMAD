@@ -584,11 +584,17 @@ internal static partial class VideoLifetimeTests
             using (new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Object, false))
             { Console.WriteLine("  first load of a tracker: " + load.ElapsedMilliseconds + " ms"); }
             using (var texture = AreaSurfaceImage())
-            using (var image = new Bitmap(texture, 1920, 1440))
+            using (var image = new Bitmap(1920, 1440))
             using (var blank = new Bitmap(1920, 1440))
             foreach (var mode in new[] { VisualTrackingMode.Object, VisualTrackingMode.Area })
             using (var tracker = new MediaWorkerTracker(CancellationToken.None, mode, false))
             {
+                var target = new RectangleF(660, 510, 540, 420);
+                using (var graphics = Graphics.FromImage(image))
+                {
+                    graphics.Clear(Color.FromArgb(40, 40, 40));
+                    graphics.DrawImage(texture, target, new RectangleF(0, 0, 180, 140), GraphicsUnit.Pixel);
+                }
                 int worker = CurrentMediaWorker().Id;
                 long before = StallWitness.PageReads(worker);
                 VisualTrackingResult seen = null;
@@ -601,7 +607,7 @@ internal static partial class VideoLifetimeTests
                     if (now - before > 50) { late.Add(text); }
                     before = now;
                 }
-                Step("selection", () => tracker.Initialize(image, new RectangleF(660, 510, 540, 420), CancellationToken.None));
+                Step("selection", () => tracker.Initialize(image, target, CancellationToken.None));
                 Step("first frames", () => { for (int frame = 0; frame < 4; frame++) { seen = tracker.Update(image, CancellationToken.None); } });
                 Check(seen.Found, mode + " did not follow the image: " + seen.Status);
                 Step("camera turn", () => tracker.Update(image, CancellationToken.None, new VisualFrameContext(new PointF(6, 0))));
