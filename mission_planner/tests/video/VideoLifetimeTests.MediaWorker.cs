@@ -579,6 +579,10 @@ internal static partial class VideoLifetimeTests
         {
             MediaWorkerHost.RequestStart();
             var late = new List<string>();
+            using (MediaWorkerHost.Open(CancellationToken.None)) { } // The load below is without the worker start.
+            var load = Stopwatch.StartNew();
+            using (new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Object, false))
+            { Console.WriteLine("  first load of a tracker: " + load.ElapsedMilliseconds + " ms"); }
             using (var texture = AreaSurfaceImage())
             using (var image = new Bitmap(texture, 1920, 1440))
             using (var blank = new Bitmap(1920, 1440))

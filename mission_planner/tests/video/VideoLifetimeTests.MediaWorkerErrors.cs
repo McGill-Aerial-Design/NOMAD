@@ -350,8 +350,8 @@ internal static partial class VideoLifetimeTests
             Next("3800");
             using (new MediaWorkerDetector("fixture:ok", CancellationToken.None))
             {
-                var priority = CurrentMediaWorker().Process.PriorityClass;
-                Check(priority == System.Diagnostics.ProcessPriorityClass.Normal, "The worker runs at priority " + priority);
+                var priority = Priority(CurrentMediaWorker().Id);
+                Check(priority == System.Diagnostics.ProcessPriorityClass.BelowNormal, "The worker runs at priority " + priority);
                 Check(MediaWorkerHost.LastFailure == null, "A slow start failed first: " + MediaWorkerHost.LastFailure);
             }
             Next("60000");
@@ -364,13 +364,24 @@ internal static partial class VideoLifetimeTests
                 Check(canceled && clock.ElapsedMilliseconds < 5000, "Stop waited for a start: " + clock.ElapsedMilliseconds + " ms");
             }
             bool failed = false;
-            try { using (MediaWorkerHost.Open(CancellationToken.None)) { } }
-            catch (MediaWorkerException) { failed = true; }
+            var open = System.Threading.Tasks.Task.Run(() =>
+            {
+                try { using (MediaWorkerHost.Open(CancellationToken.None)) { } }
+                catch (MediaWorkerException) { failed = true; }
+            });
+            WaitMedia(() => LiveWorkersUnder(directory).Count == 1, "the process of a slow start");
+            var starting = Priority(LiveWorkersUnder(directory).Single());
+            Check(starting == System.Diagnostics.ProcessPriorityClass.Normal, "The worker starts at priority " + starting);
+            Check(open.Wait(20000), "The start that never answers did not end after its 10 s");
             Check(failed && LiveWorkersUnder(directory).Count == 0, "A worker that never starts was not stopped");
             CheckWorkerStop("it did not start within 10 s", "no ping yet");
         }
         finally { Next(null); }
     }
+
+    // From Windows: the Process of the worker keeps the value that NOMAD set.
+    private static System.Diagnostics.ProcessPriorityClass Priority(int id)
+    { using (var process = System.Diagnostics.Process.GetProcessById(id)) { return process.PriorityClass; } }
 
     private static void CheckWorkerStop(string limit, string state)
     {

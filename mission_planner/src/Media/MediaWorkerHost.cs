@@ -149,10 +149,13 @@ namespace NOMAD.MissionPlanner
                 // Fixture: a closed job makes the real attach fail after the child has started.
                 if (FixtureMode && FixtureFailAttach) { job.Dispose(); }
                 job.Attach(process);
-                // The worker keeps the normal priority. Below it, other programs that fill the CPU leave it no time: it
-                // did not open its pipe in 20 s, and a running worker missed the 2 s limits.
+                // The start has the normal priority. Below it, other programs that fill the CPU leave the worker no time:
+                // it did not open its pipe in 20 s.
                 worker = new Worker(process, job, pipe, secret, epoch);
                 worker.Control = new MediaChannel(worker, true, token);
+                // Then the aircraft link, the setpoints and the UI go before the video work.
+                Guard.Try("Priority of the media worker",
+                    () => process.PriorityClass = ProcessPriorityClass.BelowNormal, Guard.LogOnly);
                 // Native calls must not occupy the pool needed to keep their worker alive.
                 Task.Factory.StartNew(worker.Supervise, CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
