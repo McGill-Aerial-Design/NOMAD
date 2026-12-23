@@ -1569,9 +1569,14 @@ internal static partial class PluginUiTests
             ("AAAA", "DDDD", "other stream", on + " + " + two),
             ("A.....", "DDDDDD", "other stream", "Disarmed + System 1 was armed 5 s ago, " + lost),
             ("AADDDDDD", "AADDDDDD", "other stream", off),
-            // It arms, and the second link is late. It is one aircraft only if its number proves it.
-            ("DDAAA", "DDDAA", "other stream", on + " + " + two),
-            ("DDAAA", "DDDAA", "same uid", on),
+            // The second link is late. This is the picture of two aircraft only if it occurs two times. The number proves one aircraft.
+            ("DDAAA", "DDDAA", "other stream", on),
+            ("DADADAA", "DDADADA", "other stream", on + " + " + two),
+            ("DADADAA", "DDADADA", "same uid", on),
+            // The selected link is silent, and a different link has a disarmed aircraft with the same id.
+            ("DD....", "DDDDDD", "other stream, first selected", "Idle"),
+            ("AA....", "DDDDDD", "other stream, first selected", "System 1 was armed 4 s ago, End"),
+            ("DD....", "DDDDDD", "same uid, first selected", off),
             ("AAA......", "AAAADDDDD", "other stream", "Disarmed + System 1 was armed 6 s ago, " + lost),
             ("AAA......", "AAAADDDDD", "same uid", off),
             ("AA....", "......DDDD", "other stream", "Disarmed + System 1 was armed 8 s ago, " + lost),
@@ -1601,9 +1606,13 @@ internal static partial class PluginUiTests
         object a = new object(), b = new object();
         var none = new object[0]; var one = new[] { a }; var both = new[] { a, b };
         TimeSpan At(double second) => TimeSpan.FromHours(1) + TimeSpan.FromSeconds(second);
+        object stream = a;
         void View(ArmMemory memory, int selected, object[] open, double at, string words, string reason)
         {
-            var view = memory.View(selected, open.Length > 0, open, At(at));
+            // Without a connection, nothing shows that the aircraft is disarmed now.
+            if (open.Length == 0 && selected == 1 && words.StartsWith(off))
+            { words = words == off ? "None" : words.Substring(words.IndexOf(" + ") + 3).Replace(lost, "End"); }
+            var view = memory.View(selected, open.Length > 0 ? stream : null, open, At(at));
             string shown = (view.Words ?? view.State.ToString()) + (view.OtherWords == "" ? "" : " + " + view.OtherWords);
             words = words.Replace("End", open.Length > 0 ? "no signal" : "disconnected").Replace("Idle", open.Length > 0 ? "Unknown" : "None");
             Check(shown == words, $"{reason}, selected={selected}, open={open.Length}: '{shown}' in place of '{words}'");
@@ -1611,11 +1620,12 @@ internal static partial class PluginUiTests
         foreach (var row in table)
         {
             var memory = new ArmMemory();
+            stream = row.Kind == "other stream" || row.Kind == "same uid" ? b : a;
             int length = Math.Max(row.First.Length, row.Second.Length);
             for (int second = 0; second < length; second++)
             {
                 char Beat(string line) => second < line.Length ? line[second] : '.';
-                string uid = row.Kind == "same uid" ? "0123AB" : "";
+                string uid = row.Kind.StartsWith("same uid") ? "0123AB" : "";
                 if (Beat(row.First) != '.') { memory.Hear(a, 1, 1, Beat(row.First) == 'A', false, uid, At(second)); }
                 if (Beat(row.Second) != '.')
                 {
@@ -1634,6 +1644,7 @@ internal static partial class PluginUiTests
             }
         }
 
+        stream = a;
         var life = new ArmMemory(); life.Hear(a, 1, 1, true, false, "", At(0));
         View(life, 1, none, 125, "System 1 was armed 2 min ago, disconnected", "two minutes after the link closed");
         View(life, 1, none, 30 * 60 - 1, "System 1 was armed 29 min ago, disconnected", "just before the limit");
@@ -1643,7 +1654,30 @@ internal static partial class PluginUiTests
         for (int second = 0; second < 4; second++)
         { life.Hear(a, 1, 1, true, false, "0123AB", At(second)); life.Hear(a, 1, 1, false, false, "0123AB", At(second + .5)); }
         for (int second = 4; second < 20; second++) { life.Hear(b, 1, 1, false, false, "0123AB", At(second)); }
+        stream = b;
         View(life, 1, both, 20, "Disarmed + System 1 was armed 17 s ago, its signal was lost", "the uid of one of two aircraft");
+        // Aircraft X is on both streams. It arms and is silent, and then a different aircraft comes on stream a. Mission Planner still
+        // has the uid of X there, until a new answer comes.
+        foreach (bool answered in new[] { false, true })
+        {
+            object first = new object(), next = answered ? new object() : first; stream = a;
+            life = new ArmMemory();
+            for (int second = 0; second < 3; second++)
+            { life.Hear(a, 1, 1, false, false, second == 0 ? "" : "0123AB", At(second), second == 0 ? null : first); life.Hear(b, 1, 1, false, false, "0123AB", At(second)); }
+            for (int second = 3; second < 9; second++) { life.Hear(b, 1, 1, true, false, "0123AB", At(second)); }
+            for (int second = 20; second < 25; second++)
+            { life.Hear(a, 1, 1, false, false, "0123AB", At(second), second < 22 ? first : next); }
+            View(life, 1, both, 24.5, answered ? "Disarmed" : "Disarmed + System 1 was armed 16 s ago, its signal was lost",
+                "a stream after a silence, with a new answer = " + answered);
+        }
+        // The slow link delivers a heartbeat from before the arming.
+        life = new ArmMemory(); life.Hear(b, 1, 1, false, false, "0123AB", At(0)); life.Hear(a, 1, 1, true, false, "0123AB", At(1));
+        life.Hear(b, 1, 1, false, false, "0123AB", At(2));
+        View(life, 1, both, 10, "System 1 was armed 9 s ago, no signal", "a late heartbeat of the slow link");
+        // A link delivers the late heartbeats of one aircraft together: this is not two aircraft.
+        life = new ArmMemory(); int late = 0;
+        foreach (bool armed in new[] { true, false, true, true, false, false }) { life.Hear(a, 1, 1, armed, false, "", At(late++ * .01)); }
+        View(life, 1, both, 1, "Armed", "late heartbeats together");
         life = new ArmMemory(); life.Hear(b, 2, 1, true, false, "", At(0)); life.Hear(a, 1, 1, false, false, "", At(10));
         life.Hear(b, 3, 1, true, false, "", At(10));
         View(life, 1, both, 10, "Disarmed + ARMED: system 3 · System 2 was armed 10 s ago, no signal", "one other is armed and one is silent");

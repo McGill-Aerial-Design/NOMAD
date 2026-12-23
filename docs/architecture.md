@@ -159,12 +159,13 @@ state. `ArmReader` hears each heartbeat of each link, not only the last one. A h
 aircraft sent it, so these rules prefer an old warning to a wrong DISARMED:
 
 - ARMED: an armed heartbeat came in the last 3.5 seconds.
-- DISARMED: the autopilot (component 1) is disarmed, and NOMAD saw the disarm, or never heard this system armed. NOMAD saw the disarm when
+- DISARMED: the autopilot (component 1) on the selected connection is disarmed, and NOMAD saw the disarm, or never heard this system armed. NOMAD saw the disarm when
   armed and disarmed heartbeats came on the same connection without a silence of more than 3.5 seconds.
 - DISARMED and "was armed N s ago, its signal was lost": NOMAD did not see the disarm, for example because the aircraft
   landed without a link. This ends after 30 minutes, or when a different connection shows the same autopilot (the same
-  number of its board) disarmed.
-- "Two aircraft use id 1": armed, disarmed and armed heartbeats came in 1.5 seconds. One aircraft sends one heartbeat each
+  number of its board) disarmed. NOMAD forgets the number of a connection that was silent, because a different aircraft can
+  come there. Mission Planner asks for the number one time after it connects.
+- "Two aircraft use id 1": armed, disarmed and armed heartbeats came in 1.5 seconds, two times in 3 seconds. One aircraft sends one heartbeat each
   second. The header shows ARMED until 10 seconds pass without this. After this, a disarm on the same connection does not
   prove that both are disarmed, so "was armed" stays for 30 minutes. If two connections give the same number of the board,
   only the first one counts here, because the second one can be late.
