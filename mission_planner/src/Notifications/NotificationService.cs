@@ -121,8 +121,8 @@ namespace NOMAD.MissionPlanner
         private long _observedTicks;
         private readonly Dictionary<int, int> _lastBatterySeverity = new Dictionary<int, int>();
         // The alarms that cannot run and the outage, by title, with the arming for which it was told. Spoken: also by the voice.
-        private readonly Dictionary<string, (long Arming, bool Critical, bool Spoken)> _stoppedAlarms =
-            new Dictionary<string, (long Arming, bool Critical, bool Spoken)>();
+        private readonly Dictionary<string, (long Arming, int Critical, bool Spoken)> _stoppedAlarms =
+            new Dictionary<string, (long Arming, int Critical, bool Spoken)>();
         // The last voice for each title. A critical phrase has its own time, so a warning before it does not delay it.
         private readonly Dictionary<((MAVLinkInterface Link, byte System, byte Component) Aircraft, string Title, bool Critical),
             long> _voiceTicks = new Dictionary<((MAVLinkInterface, byte, byte), string, bool), long>();

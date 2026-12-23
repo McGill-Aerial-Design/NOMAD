@@ -53,9 +53,15 @@ namespace NOMAD.MissionPlanner
             lock (_gate)
             {
                 if (!_records.TryGetValue(aircraft, out var record)) { _records[aircraft] = record = new Record(); }
-                record.ArmedTicks = !armed ? 0 : record.ArmedTicks == 0 ? _clock() : record.ArmedTicks;
                 // On the ground, the operator can change the battery.
-                if (!armed) { record.Batteries.Clear(); record.Limits.Clear(); }
+                if (!armed) { record.ArmedTicks = 0; record.Batteries.Clear(); record.Limits.Clear(); }
+                else if (record.ArmedTicks == 0)
+                {
+                    record.ArmedTicks = _clock();
+                    // The last message before the arming can be the last one of the flight.
+                    foreach (int number in new[] { 1, 2 })
+                    { if (LiveBattery(aircraft, number) is BatteryMessage live) { record.Batteries[number] = live; } }
+                }
             }
         }
 
@@ -126,9 +132,10 @@ namespace NOMAD.MissionPlanner
                 var battery = messages.Store(message);
                 if (message.msgid == (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT) { StoreHeartbeat(link, message); }
                 var aircraft = (message.sysid, message.compid);
-                // The value that counts now is the last one if the data stops.
-                if (battery != null && _records.TryGetValue(aircraft, out var record) && record.ArmedTicks != 0)
-                { record.Batteries[battery.Number] = LiveBattery(aircraft, battery.Number) ?? battery; }
+                if (battery == null || !_records.TryGetValue(aircraft, out var record) || record.ArmedTicks == 0) { return; }
+                // The value that counts now is the last one if the data stops. A lower one of a different link is possibly newer.
+                var live = LiveBattery(aircraft, battery.Number);
+                record.Batteries[battery.Number] = live == null || battery.Lowest < live.Lowest ? battery : live;
             }
         }
 

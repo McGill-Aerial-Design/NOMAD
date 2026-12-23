@@ -3,6 +3,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Runtime.Remoting.Messaging;
 using System.Runtime.Remoting.Proxies;
@@ -299,8 +300,11 @@ internal static partial class PluginUiTests
             " / " + again);
 
         monitor.After(aircraft.Heartbeat);
-        Check(Rows() == "Critical Aircraft 1 Not Heard | Info Aircraft 1 Heard Again",
-            "The return is not told, or the loss is gone: " + Rows());
+        phrases = monitor.Phrases();
+        Check(Rows() == "Critical Aircraft 1 Not Heard | Info Aircraft 1 Heard Again" &&
+            phrases == "Battery 1, no data. Last value was critical. Land now." &&
+            service.Notifications.Any(item => item.Message.StartsWith("Battery 1: no data after the return.")),
+            "The return is not told, or the loss is gone, or the critical battery waits: " + Rows() + " / " + phrases);
 
         aircraft.Armed = false;
         monitor.After(aircraft.Heartbeat);
@@ -1153,12 +1157,12 @@ internal static partial class PluginUiTests
         }
     }
 
-    // The selected radio comes back without battery data. The battery changes on the second radio after that.
+    // The selected radio comes back without battery data. The battery changes on the second radio after that. A critical one is
+    // told at once. If it is good again, the critical row ends after 30 s.
     private static void BatteryOfSecondRadio(NotificationService service, string log)
     {
-        const string Stopped = "Battery 1, no data.";
-        foreach (var (before, last, after, row, expected) in new[]
-            { (22.0, 20.0, 20.0, CriticalNoData, Stopped + " Last value was critical. Land now."), (20.9, 20.9, 24.0, NoData, Stopped) })
+        foreach (var (before, last, after, seconds, row, expected) in new[]
+            { (22.0, 20.0, 20.0, 3, CriticalNoData, "Battery 1, no data. Last value was critical. Land now."), (20.9, 20.9, 24.0, 32, NoData, "") })
         {
             Aircraft first = new Aircraft { Armed = true }, second = new Aircraft { Armed = true };
             SetBattery(first);
@@ -1168,11 +1172,92 @@ internal static partial class PluginUiTests
             void Second(double volts) { second.Heartbeat(); second.Battery(volts); second.Next(); }
             for (int i = 0; i < 8; i++) { monitor.Wait(1); Second(before); monitor.Tick(); }
             Second(last); monitor.After(first.Heartbeat); monitor.Phrases(); service.ClearAll();
-            for (int i = 0; i < 16; i++) { monitor.Wait(1); monitor.After(first.Heartbeat, () => Second(after)); }
+            for (int i = 0; i < seconds; i++) { monitor.Wait(1); monitor.After(first.Heartbeat, () => Second(after)); }
             string rows = AlertRows(service, NotificationCategory.Battery), phrases = monitor.Phrases();
             Check(rows == row && phrases == expected,
                 before + " V, and then " + after + " V on the second radio, gave: " + rows + " / " + phrases);
         }
+    }
+
+    // The selected radio has a good value from before. The second one brings the fall, and then both are silent.
+    private static void SlowSelectedRadio(NotificationService service, string log)
+    {
+        Aircraft first = new Aircraft { Armed = true }, second = new Aircraft { Armed = true };
+        SetBattery(first);
+        using var monitor = new Monitor(service, first);
+        monitor.Add(second);
+        monitor.After(first.Heartbeat, () => first.Battery(22));
+        for (int i = 1; i <= 12; i++)
+        {
+            monitor.Wait(1);
+            monitor.After(first.Heartbeat, () => { if (i >= 6) { second.Heartbeat(); second.Battery(20); second.Next(); } });
+        }
+        monitor.Phrases(); monitor.Wait(5); monitor.Tick();
+        string phrases = monitor.Phrases();
+        Check(phrases == LostCritical, "The loss after 20 V on the second radio said: '" + phrases + "'");
+    }
+
+    // The critical message comes before the arming, and no message comes after it.
+    private static void ArmedAfterLastVoltage(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft();
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20));
+        aircraft.Armed = true; monitor.Wait(1); monitor.After(aircraft.Heartbeat); monitor.Phrases();
+        monitor.Wait(5); monitor.Tick();
+        string phrases = monitor.Phrases();
+        Check(phrases == LostCritical, "A loss just after the arming said: '" + phrases + "'");
+    }
+
+    // A failure while the first connection ends. The next check must start the checks of the new selection.
+    private static void FailureAtSelection(NotificationService service, string log)
+    {
+        Aircraft first = new Aircraft { Armed = true }, second = new Aircraft(2) { Armed = true };
+        SetBattery(second);
+        using var monitor = new Monitor(service, first);
+        monitor.After(first.Heartbeat);
+        bool failed = false;
+        service.NotificationAdded += (sender, args) =>
+        { if (!failed && args.Notification.Title == "Aircraft 1 Not Heard") { failed = true; throw new IOException("Fixture"); } };
+        first.Port.Open = false; monitor.Select(second);
+        monitor.After(second.Heartbeat, () => second.Battery(15));
+        Check(failed && service.Notifications.Any(item => item.Title == "BATT1 Critical"),
+            "The checks stay off after a failure at the selection. Failure: " + failed);
+    }
+
+    // Battery 2 becomes critical 3 s after the phrase about battery 1.
+    private static void SecondCriticalBattery(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft); SetBattery(aircraft, 2);
+        using var monitor = new Monitor(service, aircraft);
+        string Silent(double seconds) { monitor.Wait(seconds); monitor.Tick(); return monitor.Phrases(); }
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20), () => aircraft.Battery(22, 2)); monitor.Phrases();
+        string first = Silent(5);
+        aircraft.Link.MAV.param["BATT2_CRT_VOLT"].Value = 23;
+        string early = Silent(3), row = service.Notifications[0].Message, both = Silent(7);
+        Check(first == LostCritical && early == "" && row.Contains("Battery 2 22.0 V") &&
+            both == "Aircraft not heard. Last value of Battery 1 and Battery 2 was critical. Land now.",
+            "A second critical battery said: '" + first + "', '" + early + "', '" + both + "', row: " + row);
+    }
+
+    // With a critical battery: lost, then data without a heartbeat, then lost again.
+    private static void CriticalOutages(NotificationService service, string log)
+    {
+        var aircraft = new Aircraft { Armed = true };
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20)); monitor.Phrases();
+        monitor.Wait(5); monitor.Tick();
+        string lost = monitor.Phrases();
+        for (int i = 0; i < 16; i++) { monitor.Wait(1); monitor.After(() => aircraft.Gps(3)); }
+        string off = monitor.Phrases();
+        monitor.Wait(5); monitor.Tick();
+        string again = monitor.Phrases();
+        Check(lost == LostCritical && off == "Flight alerts are off. Last value of Battery 1 was critical. Land now." &&
+            again == LostCritical && service.Notifications.Count(item => item.Open) == 1,
+            "Lost, data without a heartbeat, and lost said: '" + lost + "', '" + off + "', '" + again + "'");
     }
 
     // The last value of the selected radio is low. The second radio has good live data.
@@ -1204,7 +1289,7 @@ internal static partial class PluginUiTests
         string Silent(double seconds) { monitor.Wait(seconds); monitor.Tick(); return monitor.Phrases(); }
         monitor.After(aircraft.Heartbeat, () => aircraft.Battery(20)); monitor.Phrases();
         string first = Silent(5);
-        monitor.Wait(1); monitor.After(aircraft.Heartbeat);
+        monitor.Wait(1); monitor.After(aircraft.Heartbeat); monitor.Phrases();
         string early = Silent(5);
         bool open = service.Notifications.Any(item => item.Title == "Aircraft 1 Not Heard" && item.Open);
         string late = Silent(4), next = Silent(29), again = Silent(1);

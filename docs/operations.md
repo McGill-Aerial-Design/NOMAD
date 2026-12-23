@@ -232,7 +232,7 @@ when a parameter download starts, one false **No Data** alert is possible.
 | **Aircraft 1 Not Heard** (critical with voice if armed, otherwise warning) | All | 5 to 7 s after the last data, or when the connection closes while the aircraft is armed. On the ground, only after a first packet. Again 5 s after each selection of this aircraft | No | **Aircraft 1 Heard Again** |
 | **Flight Alerts Off** (critical with voice if armed, otherwise warning) | All | Data for 15 s without a heartbeat after a start or a return, or packets that only Mission Planner gets. No check runs | No. A new arming tells it again | **Flight Alerts On**. After a loss: **Aircraft 1 Heard Again** |
 | **GPS No Data**, **EKF No Data**, **Heartbeat No Data** (warning with voice) | `GPS_RAW_INT`, `EKF_STATUS_REPORT`, `HEARTBEAT` | Armed, and no message for 15 s, if the message came before | No. A new arming tells it again | **GPS Data Again**, the same for the others. A loss of the aircraft replaces **Heartbeat No Data** |
-| **BATT1 No Data** (critical if the last value was critical, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Armed, and no voltage of this battery for 15 s, with tones and voice | No. A new arming tells it again | **BATT1 Data Again**, or **BATT1 Not Monitored** if the battery monitor is off now |
+| **BATT1 No Data** (critical if the last value was critical, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Armed, and no voltage of this battery for 15 s, with tones and voice. At once after a return, if the last value was critical | No. A new arming tells it again | **BATT1 Data Again**, or **BATT1 Not Monitored** if the battery monitor is off now |
 | **BATT1 Limits Not Loaded** (critical if the voltage is not above the last known critical voltage, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Mission Planner does not have the battery parameters 15 s after the start, the return or the selection, and no download runs. At once if it is critical. Voice if armed | No. A new arming tells it again | **BATT1 Limits Loaded** |
 | **EKF Position Unavailable** (critical) | `EKF_STATUS_REPORT` | At once, for each loss. Also at the first report, if the aircraft is armed | No | **EKF Position Validity Changed** says what is valid |
 | **EKF Position Validity Changed** (warning) | `EKF_STATUS_REPORT` | At once, when a part of the position is lost | No | The same title without a warning |
@@ -261,7 +261,9 @@ when a parameter download starts, one false **No Data** alert is possible.
   disarms. A disconnect on the ground also ends **Aircraft 1 Not Heard**.
 - If two links bring the same system id, the selected link gives the battery value. If it has no new value, the link with the
   newest value gives it. Only one link gives the arm state: the selected link, or the last one until it is silent for 5 s. So a
-  late second radio does not arm an aircraft on the ground. Give each aircraft its own system id.
+  late second radio does not arm an aircraft on the ground.
+- Give each aircraft its own system id. If two aircraft have the same one, NOMAD uses them as one aircraft. Then a battery
+  alarm of the selected aircraft can be missing, or it can be false because the battery is in the other aircraft.
 - NOMAD compares the last battery value with the limits that are loaded now. If they are not loaded, the last limits count.
 - If the connection of the selected aircraft closes, Mission Planner selects another open link. The loss is then told one
   time.

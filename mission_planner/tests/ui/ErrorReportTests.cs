@@ -108,7 +108,12 @@ internal static partial class PluginUiTests
         Case("good second radio", GoodSecondRadio);
         Case("delayed critical voice", DelayedCriticalVoice);
         Case("guard: critical capacity", CriticalCapacity);
-        Case("unknown capacity", UnknownCapacity);
+        Case("guard: unknown capacity", UnknownCapacity);
+        Case("slow selected radio", SlowSelectedRadio);
+        Case("armed after the last voltage", ArmedAfterLastVoltage);
+        Case("failure at the selection", FailureAtSelection);
+        Case("second critical battery", SecondCriticalBattery);
+        Case("guard: critical outages", CriticalOutages);
         Case("guard: two aircraft on one link", TwoAircraftOnOneLink);
         Case("simulation not selected", SimulationNotSelected);
         Case("guard: running simulation", RunningSimulation);
