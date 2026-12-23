@@ -13,6 +13,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace NOMAD.MissionPlanner
@@ -20,7 +21,9 @@ namespace NOMAD.MissionPlanner
     internal static class NotificationToast
     {
         private const int TOAST_WIDTH = 340;
-        private const int TOAST_HEIGHT = 78;
+        private const int TOAST_HEIGHT = 78; // The smallest height. A toast grows with its text.
+        // 11 lines together, and 5 of them at most for the title. The Dashboard has the full text of a longer one.
+        private const int MAX_TITLE_HEIGHT = 96, MAX_TEXT_HEIGHT = 208;
         private const int TOAST_MARGIN = 10;
         private const int MAX_VISIBLE = 4;
 
@@ -95,16 +98,18 @@ namespace NOMAD.MissionPlanner
             if (n.Severity == NotificationSeverity.Info) { return; }
 
             // Cap how many stack up. The order is: failed work, the oldest warning, and only for a critical alert the oldest
-            // critical one. If nothing can close, the new toast is one more.
-            while (_open.Count >= MAX_VISIBLE)
+            // critical one. If nothing can close, the new toast is one more. All of them must fit on the screen.
+            var toast = new ToastForm(n);
+            int room = Screen.FromControl(_mainForm).WorkingArea.Height - TOAST_MARGIN;
+            while (_open.Count >= MAX_VISIBLE ||
+                _open.Count > 0 && _open.Append(toast).Sum(t => t.Height + TOAST_MARGIN) > room)
             {
                 var oldest = _open.Find(t => t.GivesWay);
-                if (oldest == null && !n.GivesWay) { oldest = _open.Find(t => !t.Critical) ?? (critical ? _open[0] : null); }
+                if (oldest == null && !n.GivesWay) { oldest = _open.Find(t => !t.Critical) ?? (critical && _open.Count >= MAX_VISIBLE ? _open[0] : null); }
                 if (oldest == null) { break; }
                 oldest.Close();
             }
 
-            var toast = new ToastForm(n);
             toast.FormClosed += (s, e) =>
             {
                 _open.Remove(toast);
@@ -127,7 +132,8 @@ namespace NOMAD.MissionPlanner
                 var t = _open[i];
                 if (t.IsDisposed) continue;
                 y -= t.Height + TOAST_MARGIN;
-                t.Location = new Point(area.Right - t.Width - TOAST_MARGIN, y);
+                // More critical alerts than the screen has room for overlap at the top. None of them leaves the screen.
+                t.Location = new Point(area.Right - t.Width - TOAST_MARGIN, Math.Max(area.Top, y));
             }
         }
 
@@ -165,7 +171,6 @@ namespace NOMAD.MissionPlanner
                 FormBorderStyle = FormBorderStyle.None;
                 StartPosition = FormStartPosition.Manual;
                 ShowInTaskbar = false;
-                Size = new Size(TOAST_WIDTH, TOAST_HEIGHT);
                 var root = new System.Windows.Controls.Border
                 {
                     Background = WpfTheme.Card,
@@ -180,23 +185,34 @@ namespace NOMAD.MissionPlanner
                 content.Children.Add(mark);
                 var words = new System.Windows.Controls.StackPanel();
                 content.Children.Add(words);
-                words.Children.Add(new System.Windows.Controls.TextBlock
+                var title = new System.Windows.Controls.TextBlock
                 {
                     Text = $"{(critical ? "CRITICAL" : "WARNING")} — {n.Title}",
                     FontWeight = System.Windows.FontWeights.Bold,
                     Foreground = WpfTheme.Text,
+                    TextWrapping = System.Windows.TextWrapping.Wrap,
                     TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
-                });
-                words.Children.Add(new System.Windows.Controls.TextBlock
+                    MaxHeight = MAX_TITLE_HEIGHT,
+                };
+                var message = new System.Windows.Controls.TextBlock
                 {
                     Text = n.Message ?? "", Foreground = WpfTheme.SecondaryText,
                     TextWrapping = System.Windows.TextWrapping.Wrap,
                     TextTrimming = System.Windows.TextTrimming.CharacterEllipsis,
-                    MaxHeight = 42,
-                });
+                    MaxHeight = MAX_TEXT_HEIGHT,
+                };
+                words.Children.Add(title); words.Children.Add(message);
                 root.Child = content;
                 root.MouseLeftButtonUp += (s, e) => Close();
                 Controls.Add(WpfUi.Host(root));
+                // The host sets the font, so the measurement comes after it.
+                var room = new System.Windows.Size(TOAST_WIDTH, double.PositiveInfinity);
+                root.Measure(room);
+                message.MaxHeight = MAX_TEXT_HEIGHT - title.DesiredSize.Height;
+                // A changed child does not make its parents measure again.
+                foreach (var part in new System.Windows.UIElement[] { words, content, root }) { part.InvalidateMeasure(); }
+                root.Measure(room);
+                Size = new Size(TOAST_WIDTH, Math.Max(TOAST_HEIGHT, (int)Math.Ceiling(root.DesiredSize.Height)));
 
                 _dismissTimer = new Timer { Interval = critical ? 12000 : 7000 };
                 _dismissTimer.Tick += (s, e) => Close();

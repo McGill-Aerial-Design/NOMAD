@@ -223,18 +223,20 @@ namespace NOMAD.MissionPlanner
             _connectionManager.StatusUpdated += OnLinkStatus;
             _connectionManager.ActiveLinkChanged += (s, newLink) =>
             {
-                Log.Info($"Active link changed to {newLink}");
+                Log.Info("Active link changed to " + LinkName(newLink));
             };
             _connectionManager.StartMonitoring();
         }
 
         // The Mission Planner message list has no lock, so the router thread does not write to it.
-        private static void OnLinkFailover(object sender, FailoverEventArgs change) =>
-            Log.Info($"Link failover {change.FromLink} → {change.ToLink}: {change.Reason}");
+        private void OnLinkFailover(object sender, FailoverEventArgs change) =>
+            Log.Info($"Link failover {LinkName(change.FromLink)} → {LinkName(change.ToLink)}: {change.Reason}");
+
+        private string LinkName(string id) => id == LinkType.None ? "none" : _connectionManager?.LinkName(id) ?? id;
 
         // Runs on the router thread after each status tick.
         private void OnLinkStatus(string active, IReadOnlyCollection<string> heard) =>
-            Guard.Try("Link monitoring", () => _linkNotices.Update(active, heard), Guard.Notify);
+            Guard.Try("Link monitoring", () => _linkNotices.Update(active, heard, LinkName), Guard.Notify);
 
         /// <summary>
         /// Shows the Link Health Panel in a separate window.

@@ -436,6 +436,12 @@ The plugin owns sockets/serial handles and closes them on profile replacement/un
 When you turn the router off in Settings, an open **Link Status** window closes. Open it again for the new router.
 Aircraft-side telemetry endpoints and video/network services are commissioned separately.
 
+Give each link a different name in **Settings**, **Links**. If the active link loses the aircraft and a
+different link takes over, NOMAD shows **Link lost** with the names of both links. If no link takes over, it shows
+**Aircraft not heard on** with the name of the link. NOMAD does not always tell the loss of a standby link: look at the **Links** card.
+If two links have the same name, the notice also shows the port or
+the device. The **Links** card on the Dashboard uses the same names.
+
 ## Gimbal, payload and input
 
 The floating gimbal screen uses horizontal **Yaw** and vertical **Pitch** by default.

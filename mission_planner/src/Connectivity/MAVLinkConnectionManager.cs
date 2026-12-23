@@ -167,7 +167,27 @@ namespace NOMAD.MissionPlanner
         }
 
         public bool SwitchToLink(string target) => _router?.SetManualOverride(target) == true;
-        public string GetStatusSummary() => _router?.GetStatusSummary() ?? "Router stopped; configure physical links in this profile";
+        public string GetStatusSummary()
+        {
+            var router = _router;
+            if (router == null) { return "Router stopped; configure physical links in this profile"; }
+            string active = router.ActiveLink;
+            return "Active: " + (active == LinkType.None ? "none" : LinkName(active)) + " | " +
+                string.Join(" | ", router.Links.Select(link => LinkName(link.Type) + ": " + link.Health));
+        }
+
+        // The name for the operator. Settings gives each link an ID of 37 characters, and shows only the name. A link without a
+        // name, and links with the same name, also show where they connect.
+        internal string LinkName(string id)
+        {
+            var links = _config.Links ?? new List<LinkConfig>();
+            var link = links.FirstOrDefault(item => item?.Id == id);
+            if (link == null) { return id; }
+            string place = link.Transport == "COM" ? link.Device :
+                link.Transport == "TCP" ? link.RemoteHost + ":" + link.Port : "UDP " + link.Port;
+            if (string.IsNullOrWhiteSpace(link.Name)) { return place; }
+            return links.Count(item => item?.Name == link.Name) > 1 ? link.Name + " (" + place + ")" : link.Name;
+        }
         private void OnFailover(object sender, FailoverEventArgs args)
         {
             if (sender == _router) { FailoverOccurred?.Invoke(this, args); }
