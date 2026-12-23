@@ -580,16 +580,25 @@ internal static partial class NativeFenceParametersTests
             int packets = peer.Packets;
             var missions = peer.Connection.MAV.wps;
             var fences = peer.Connection.MAV.fencepoints;
+            var previous = NotificationService.Shared;
+            using (var service = NotificationService.Shared = new NotificationService())
             using (var drafts = (IDisposable)Create("NativePlanDrafts", planner))
             {
+                // The newest message, and the list is empty for the next step.
+                string Told()
+                { string text = service.Notifications.FirstOrDefault()?.Message ?? "nothing"; service.ClearAll(); return text; }
                 peer.Connection.giveComport = true;
                 Check(!(bool)Call(drafts, "SelectFence") &&
                     (MAVLink.MAV_MISSION_TYPE)planner.cmb_missiontype.SelectedItem == MAVLink.MAV_MISSION_TYPE.MISSION,
                     "Busy native request refuses automatic switching before editor mutation");
+                string told = Told();
+                Check(told == "nothing", "The Fence page shows its own error, so Plan gives no notification: " + told);
                 planner.cmb_missiontype.SelectedItem = MAVLink.MAV_MISSION_TYPE.FENCE;
                 Check((MAVLink.MAV_MISSION_TYPE)planner.cmb_missiontype.SelectedItem == MAVLink.MAV_MISSION_TYPE.MISSION &&
                     Convert.ToDouble(planner.Commands.Rows[0].Cells[1].Value) == 7,
                     "Busy native request refuses manual switching and preserves Mission rows");
+                told = Told();
+                Check(told.Contains("wait for the native request"), "A refused change of the Plan type tells the operator why: " + told);
                 peer.Connection.giveComport = false;
                 Check((bool)Call(drafts, "SelectFence"), "Actual native combo/handler selects Fence");
                 planner.AddCommand(MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION, 3, 0, 0, 0, 4, 3, 0);
@@ -630,6 +639,8 @@ internal static partial class NativeFenceParametersTests
                 Check(peer.Packets == packets && peer.Writes == writes && ReferenceEquals(peer.Connection.MAV.wps, missions) && missions.Count == 0 &&
                     ReferenceEquals(peer.Connection.MAV.fencepoints, fences) && fences.Count == 0,
                     "Mode switching preserves aircraft caches and emits zero parameter writes");
+                told = Told();
+                Check(told == "nothing", "A change of the Plan type that keeps all rows gives no notification: " + told);
                 planner.quickadd = true;
                 Check(!(bool)Call(drafts, "SelectFence") &&
                     (MAVLink.MAV_MISSION_TYPE)planner.cmb_missiontype.SelectedItem == MAVLink.MAV_MISSION_TYPE.RALLY,
@@ -651,7 +662,82 @@ internal static partial class NativeFenceParametersTests
                 planner.cmb_missiontype.SelectedItem = MAVLink.MAV_MISSION_TYPE.MISSION;
                 Check(planner.Commands.Rows.Cast<DataGridViewRow>().Count(row => !row.IsNewRow) == 0,
                     "Retired generation never restores a previous Mission draft");
+                planner.cmb_missiontype.SelectedItem = MAVLink.MAV_MISSION_TYPE.FENCE;
+                planner.AddCommand(MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION, 3, 0, 0, 0, 4, 3, 0);
+                Told();
+                Output.GetMethod("Initialize", Static).Invoke(null, new object[] { peer.Config });
+                planner.cmb_missiontype.SelectedItem = MAVLink.MAV_MISSION_TYPE.MISSION;
+                told = Told();
+                Check(told.Contains("connection changed") && told.Contains("discarded its Fence rows"),
+                    "A fence that the change of the connection discards is named to the operator: " + told);
+                planner.cmb_missiontype.SelectedItem = MAVLink.MAV_MISSION_TYPE.FENCE;
+                told = Told();
+                Check(told == "nothing", "The loss is told one time: " + told);
+                // A change of the connection: Mission Planner keeps the rows on screen, and NOMAD tells it at once.
+                _ = planner.Handle;
+                void Reconnect(bool otherThread = false)
+                {
+                    foreach (bool readOnly in new[] { true, false })
+                    {
+                        peer.Connection.ReadOnly = readOnly;
+                        ThreadStart notice = () => _ = Output.GetProperty("PlanGeneration", Static).GetValue(null);
+                        if (otherThread) { var thread = new Thread(notice); thread.Start(); thread.Join(); } else { notice(); }
+                        Application.DoEvents();
+                    }
+                }
+                void Clear() { planner.quickadd = true; planner.Commands.Rows.Clear(); planner.quickadd = false; }
+                int Rows() => planner.Commands.Rows.Cast<DataGridViewRow>().Count(row => !row.IsNewRow);
+                void Draw() => planner.AddCommand(MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION, 3, 0, 0, 0, 4, 3, 0);
+                void Choose(MAVLink.MAV_MISSION_TYPE type) => planner.cmb_missiontype.SelectedItem = type;
+                Clear(); Draw();
+                Choose(MAVLink.MAV_MISSION_TYPE.RALLY); planner.AddCommand(MAVLink.MAV_CMD.RALLY_POINT, 0, 0, 0, 0, 8, 7, 40); Told();
+                Reconnect();
+                int messages = service.Notifications.Count; told = Told();
+                Check(messages == 1 && told.Contains("discarded its Fence rows") && told.Contains("The Rally rows on screen") && Rows() == 1,
+                    $"A new connection tells the loss at once, one time ({messages}): " + told);
+                Choose(MAVLink.MAV_MISSION_TYPE.FENCE); told = Told();
+                Check(told.Contains("discarded its Rally rows"), "The rows from before the change are discarded: " + told);
+                Clear(); Draw(); Choose(MAVLink.MAV_MISSION_TYPE.RALLY); planner.AddCommand(MAVLink.MAV_CMD.RALLY_POINT, 0, 0, 0, 0, 8, 7, 40);
+                Reconnect(); Choose(MAVLink.MAV_MISSION_TYPE.FENCE);
+                messages = service.Notifications.Count; Told();
+                Check(messages == 2, "The second loss removed the first one from the list: " + messages);
+                Clear(); Draw(); Reconnect(); Told();
+                Clear(); Draw();
+                Choose(MAVLink.MAV_MISSION_TYPE.MISSION); Choose(MAVLink.MAV_MISSION_TYPE.FENCE); told = Told();
+                Check(told == "nothing" && Rows() == 1, $"A fence that is drawn after the change stays, also with equal values: rows={Rows()}, {told}");
+                Clear(); Draw(); Reconnect(otherThread: true); told = Told();
+                Check(told.Contains("The Fence rows on screen"), "A change that a different thread reports is told: " + told);
+                // The operator changes a part of the rows after the connection change.
+                Clear(); Draw(); Draw(); Reconnect(); Told();
+                planner.Commands.Rows.RemoveAt(0);
+                Choose(MAVLink.MAV_MISSION_TYPE.MISSION); told = Told();
+                Check(told.Contains("Fence rows are partly from before the connection change"), "Old rows in a changed fence are told: " + told);
+                Choose(MAVLink.MAV_MISSION_TYPE.FENCE); told = Told();
+                Check(told == "nothing" && Rows() == 1, $"The changed fence stays, and the warning comes one time: rows={Rows()}, {told}");
+                // The connection changes during the native switch.
+                string Titles() { string all = ""; foreach (var item in service.Notifications) { all += item.Title + "; "; } service.ClearAll(); return all; }
+                foreach (bool fails in new[] { false, true })
+                {
+                    Choose(MAVLink.MAV_MISSION_TYPE.FENCE); Clear(); Draw(); Told();
+                    bool once = true;
+                    DataGridViewRowsRemovedEventHandler onSwitch = (sender, args) =>
+                    {
+                        if (!once) { return; }
+                        once = false;
+                        Output.GetMethod("Initialize", Static).Invoke(null, new object[] { peer.Config });
+                        if (fails) { throw new InvalidOperationException("Synthetic native failure"); }
+                    };
+                    planner.Commands.RowsRemoved += onSwitch;
+                    Choose(MAVLink.MAV_MISSION_TYPE.RALLY);
+                    planner.Commands.RowsRemoved -= onSwitch;
+                    var type = (MAVLink.MAV_MISSION_TYPE)planner.cmb_missiontype.SelectedItem;
+                    string titles = Titles();
+                    Check(!once && type == (fails ? MAVLink.MAV_MISSION_TYPE.FENCE : MAVLink.MAV_MISSION_TYPE.RALLY) && Rows() == 0 &&
+                        titles.Contains("Plan discarded Fence rows") && titles.Contains("Plan type not changed") == fails,
+                        $"A connection change in the native switch keeps no old rows (fails={fails}): {type}, rows={Rows()}, {titles}");
+                }
             }
+            NotificationService.Shared = previous;
             timer.Stop();
         }
     }
