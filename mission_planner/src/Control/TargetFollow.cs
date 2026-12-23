@@ -109,7 +109,7 @@ namespace NOMAD.MissionPlanner
 
         // Stop queues one zero-velocity hold only while the aircraft is still ours to command; returns whether it did.
         // The status of a command that already ended stays: it says what went out.
-        internal bool Stop(string reason) => _command?.End(reason) == true;
+        internal bool Stop(string reason, bool fault = false) => _command?.End(reason, fault) == true;
 
         // Called with each fresh tracking result. contact is the target's ground contact pixel (bottom centre of
         // its box): the box centre sits above the ground, so its ray lands behind the target and reads too far.

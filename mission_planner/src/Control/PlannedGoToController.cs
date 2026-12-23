@@ -67,7 +67,8 @@ namespace NOMAD.MissionPlanner
         }
 
         // As TargetFollowController.Stop.
-        internal bool Stop(string reason) { Route = null; return _command?.End(reason) == true; }
+        internal bool Stop(string reason, bool fault = false)
+        { Route = null; return _command?.End(reason, fault) == true; }
 
         // Called once per UI frame while active. camera: the pose of the frame on screen and frameAge its age.
         // aircraftMinusCamera: the aircraft heading less the camera heading in that frame (the gimbal yaw offset).
@@ -80,7 +81,7 @@ namespace NOMAD.MissionPlanner
             catch (Exception error)
             {
                 // The hold goes first: nothing of the report of a fault may delay it.
-                try { Stop("GO TO stopped: fault in the go-to update (" + error.GetType().Name + "; see the log)"); }
+                try { Stop("GO TO stopped: fault in the go-to update (" + error.GetType().Name + "; see the log)", fault: true); }
                 finally { Log.Error("Fly to here stopped after a fault in its update", error); }
             }
         }

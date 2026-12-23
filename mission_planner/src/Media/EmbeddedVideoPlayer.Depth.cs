@@ -57,10 +57,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // Every retire or disarm of gimbal tracking ends fly follow; a pause only holds.
-        private void StopFlyFollow(string reason)
+        private void StopFlyFollow(string reason, bool fault = false)
         {
             if (_flightFollow?.Active != true) { return; }
-            _flightFollow.Stop("Fly follow stopped: " + reason);
+            _flightFollow.Stop("Fly follow stopped: " + reason, fault);
             lock (_visionGate) { RecordTrackingEvent("fly-follow-stopped"); }
         }
 
@@ -100,6 +100,10 @@ namespace NOMAD.MissionPlanner
         // Runs once per UI frame, after the tracking sample (or none) has been applied.
         private void UpdateDepthAndFollow(VideoTrackingSample sample)
         {
+            // While learning, the obstacle memory takes no scans, so an aircraft that can fly must end it at once:
+            // a sweep can wait 8 s for an acknowledgement before it looks.
+            if (_learner != null && NotDisarmed(OutputController.CaptureTarget(_aircraft)) == AircraftArmed)
+            { StopAirframeLearning((_learnTurnWait ? "Learning" : "Sweep") + " stopped: " + AircraftArmed); }
             if (!_showControls || _flightFollow == null) { return; }
             var depth = _session.TakeDepthSample();
             bool nearer = depth != null && ApplyDepth(depth);
@@ -148,7 +152,7 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     _flightFollow.Stop("Fly follow stopped: fault in the follow update (" + error.GetType().Name +
-                        "; see the log)");
+                        "; see the log)", fault: true);
                 }
                 finally { Log.Error("Fly follow stopped after a fault in its update", error); }
             }
