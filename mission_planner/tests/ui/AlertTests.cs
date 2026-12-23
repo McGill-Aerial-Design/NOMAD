@@ -397,7 +397,7 @@ internal static partial class PluginUiTests
         monitor.Wait(15); monitor.After(aircraft.Heartbeat);
         string phrases = monitor.Phrases();
         var row = service.Notifications[0];
-        Check(row.Severity + " " + row.Title == CriticalNoData && row.Message.Contains("LAND NOW") &&
+        Check(row.Severity + " " + row.Title == CriticalNoData && row.Message.StartsWith("LAND NOW. ") &&
             phrases == "Battery 1, no data. Last value was critical. Land now.",
             "A critical battery without data gave: " + row.Severity + " " + row.Title + " / " + phrases);
         monitor.Wait(29); monitor.After(aircraft.Heartbeat);
@@ -448,7 +448,7 @@ internal static partial class PluginUiTests
         service.NotificationAdded += (sender, args) => told++;
         Click();
         var row = service.Notifications.Single(item => item.Open);
-        Check(row.Title == "BATT1 No Data" && row.Message.Contains("LAND NOW Acknowledged at ") && Button() == null,
+        Check(row.Title == "BATT1 No Data" && row.Message.StartsWith("LAND NOW. ") && row.Message.Contains("Acknowledged at ") && Button() == null,
             "The row does not show the click: " + row.Title + " " + row.Message);
         service.ClearAll();
         string phrases = Next() + Next();
@@ -669,7 +669,7 @@ internal static partial class PluginUiTests
         monitor.Wait(5); monitor.Tick();
         string phrases = monitor.Phrases(), text = service.Notifications[0].Message;
         Check(phrases == "Aircraft not heard. Last value of Battery 1 was critical. Land now." &&
-            text.EndsWith("Last critical value: Battery 1 20.0 V - LAND NOW"), "The loss with a critical battery gave: " + phrases + " / " + text);
+            text.StartsWith("LAND NOW. ") && text.EndsWith("Last critical value: Battery 1 20.0 V."), "The loss with a critical battery gave: " + phrases + " / " + text);
     }
 
     private static void ArmedWithoutFix(NotificationService service, string log)

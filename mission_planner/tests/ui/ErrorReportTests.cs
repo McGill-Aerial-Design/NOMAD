@@ -1357,6 +1357,17 @@ internal static partial class PluginUiTests
             Check(cut.Count == 0, "Toasts with a cut text: " + string.Join(" | ", cut));
             int limit = Show(new string('x', 3000), new string('x', 3000)).Height;
             Check(limit <= 230, "A text without a limit makes a toast of " + limit + " pixels.");
+            // Long warnings never push a critical alert off the screen, also on the smallest screen.
+            var area = Screen.AllScreens.Select(screen => screen.WorkingArea).OrderBy(screen => screen.Height).First();
+            owner.Location = area.Location;
+            string text = new string('x', 3000);
+            NotificationToast.ShowToast(new Notification { Severity = NotificationSeverity.Critical, Title = "First " + text, Message = text });
+            var critical = (Form)open[0];
+            for (int i = 0; i < 4; i++)
+            { NotificationToast.ShowToast(new Notification { Severity = NotificationSeverity.Warning, Title = i + text, Message = text }); }
+            Check(open.Contains(critical) && open.Count >= 2 && open.Cast<Form>().All(toast => area.Contains(toast.Bounds)),
+                "A notification is not on the screen of " + area.Height + " pixels: " +
+                string.Join(", ", open.Cast<Form>().Select(toast => toast.Bounds)));
         }
         finally { NotificationToast.Detach(); }
     }

@@ -220,8 +220,8 @@ namespace NOMAD.MissionPlanner
             string voice = outage == Outage.NotHeard ? "Aircraft not heard." : "Flight alerts are off.";
             if (land)
             {
-                cause += " Last critical value: " +
-                    string.Join(", ", critical.Select(item => $"Battery {item.Key} {item.Value.Voltage:F1} V")) + " - LAND NOW";
+                cause = "LAND NOW. " + cause + " Last critical value: " +
+                    string.Join(", ", critical.Select(item => $"Battery {item.Key} {item.Value.Voltage:F1} V")) + ".";
                 string names = string.Join(" and ", critical.Select(item => $"Battery {item.Key}"));
                 voice += $" Last value of {names} was critical. Land now.";
             }
@@ -432,7 +432,7 @@ namespace NOMAD.MissionPlanner
             if (speak) { Say(voice + (last.Critical ? " Last value was critical. Land now." : ""), title, last.Critical); }
             string value = last.Voltage > 0 ? $" Last value {last.Voltage:F1} V." : "";
             AddNotification(last.Critical ? NotificationSeverity.Critical : NotificationSeverity.Warning, category, title,
-                $"{text}{value} {(last.Critical ? "It was critical - LAND NOW" : rest)}", atOnce: true, open: true,
+                last.Critical ? $"LAND NOW. {text}{value} It was critical." : $"{text}{value} {rest}", atOnce: true, open: true,
                 repeats: last.Critical);
         }
 

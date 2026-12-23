@@ -13,6 +13,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace NOMAD.MissionPlanner
@@ -21,7 +22,7 @@ namespace NOMAD.MissionPlanner
     {
         private const int TOAST_WIDTH = 340;
         private const int TOAST_HEIGHT = 78; // The smallest height. A toast grows with its text.
-        // A line has 16 pixels: 13 lines together, and 6 of them at most for the title. The Dashboard has the full text of a longer one.
+        // 11 lines together, and 5 of them at most for the title. The Dashboard has the full text of a longer one.
         private const int MAX_TITLE_HEIGHT = 96, MAX_TEXT_HEIGHT = 208;
         private const int TOAST_MARGIN = 10;
         private const int MAX_VISIBLE = 4;
@@ -97,16 +98,18 @@ namespace NOMAD.MissionPlanner
             if (n.Severity == NotificationSeverity.Info) { return; }
 
             // Cap how many stack up. The order is: failed work, the oldest warning, and only for a critical alert the oldest
-            // critical one. If nothing can close, the new toast is one more.
-            while (_open.Count >= MAX_VISIBLE)
+            // critical one. If nothing can close, the new toast is one more. All of them must fit on the screen.
+            var toast = new ToastForm(n);
+            int room = Screen.FromControl(_mainForm).WorkingArea.Height - TOAST_MARGIN;
+            while (_open.Count >= MAX_VISIBLE ||
+                _open.Count > 0 && _open.Append(toast).Sum(t => t.Height + TOAST_MARGIN) > room)
             {
                 var oldest = _open.Find(t => t.GivesWay);
-                if (oldest == null && !n.GivesWay) { oldest = _open.Find(t => !t.Critical) ?? (critical ? _open[0] : null); }
+                if (oldest == null && !n.GivesWay) { oldest = _open.Find(t => !t.Critical) ?? (critical && _open.Count >= MAX_VISIBLE ? _open[0] : null); }
                 if (oldest == null) { break; }
                 oldest.Close();
             }
 
-            var toast = new ToastForm(n);
             toast.FormClosed += (s, e) =>
             {
                 _open.Remove(toast);
@@ -129,7 +132,8 @@ namespace NOMAD.MissionPlanner
                 var t = _open[i];
                 if (t.IsDisposed) continue;
                 y -= t.Height + TOAST_MARGIN;
-                t.Location = new Point(area.Right - t.Width - TOAST_MARGIN, y);
+                // More critical alerts than the screen has room for overlap at the top. None of them leaves the screen.
+                t.Location = new Point(area.Right - t.Width - TOAST_MARGIN, Math.Max(area.Top, y));
             }
         }
 
