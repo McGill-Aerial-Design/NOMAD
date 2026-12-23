@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Forms;
 using MissionPlanner;
-using Newtonsoft.Json.Linq;
 
 namespace NOMAD.MissionPlanner
 {
@@ -62,7 +61,7 @@ namespace NOMAD.MissionPlanner
             var disk = NOMADProfiles.Load();
             var stored = TeamSettings.Load();
             foreach (var config in sent.Where(config => disk.Aircraft.Any(item => item.Name == config.AircraftName &&
-                JToken.DeepEquals(JObject.FromObject(item.Config), JObject.FromObject(config)))))
+                NOMADProfiles.Settings(item.Config) == NOMADProfiles.Settings(config))))
             { stored.SetSynced(config.AircraftName, _team.SyncedVersion(config.AircraftName)); }
             stored.Save();
         }

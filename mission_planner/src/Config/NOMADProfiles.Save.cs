@@ -18,7 +18,8 @@ namespace NOMAD.MissionPlanner
         private const string OtherWindow = "A different Mission Planner window changed the aircraft profiles. ";
         private const string NotSaved = "Nothing was saved. Restart this Mission Planner after landing to load that change, " +
             "then make yours again.";
-        private const string OldValues = "Aircraft profiles", UnsavedChoice = "Aircraft profile change";
+        private const string OldValues = "Aircraft profiles", UnsavedChoice = "Aircraft profile change",
+            MissingFile = "Aircraft profile file";
         // A click can save, so the wait is short. A load happens on the ground.
         private const int SaveWaitMilliseconds = 500, LoadWaitMilliseconds = 5000;
 
@@ -28,6 +29,8 @@ namespace NOMAD.MissionPlanner
         {
             // What this window read from the file or wrote to it last. Null until then.
             internal NOMADProfiles Content;
+            // The time of the backup, when this window started from it. Until a save from Settings.
+            internal DateTime? BackupTime;
             // The old aircraft of this window that the operator knows already.
             internal string Told = "";
         }
@@ -40,12 +43,16 @@ namespace NOMAD.MissionPlanner
             NotificationService.Shared?.ShowFailure(work, done + " Not saved",
                 done + " It is not saved: " + error.GetBaseException().Message));
 
-        private void Save(bool tellAgain)
+        private void Save(bool settings)
         {
             Validate();
-            Locked(_path, SaveWaitMilliseconds, "Nothing was saved. Try again.", () => Write(tellAgain));
+            NOMADProfiles before = _stored.Content, file = null;
+            Locked(_path, SaveWaitMilliseconds, "Nothing was saved. Try again.", () => file = Write(settings));
+            Tell(file, before, settings);
         }
 
+        // Lock order: this lock is the last one. Its work only reads and writes files, and takes no other lock, waits for no
+        // thread and shows nothing.
         // debt: this name is for one Windows session; revisit when two Windows users share one custom data folder; then use a
         // lock file
         private static string LockName(string path)
@@ -59,11 +66,18 @@ namespace NOMAD.MissionPlanner
 
         private static void Locked(string path, int wait, string refused, Action work)
         {
-            using (var file = new Mutex(false, LockName(path)))
+            Mutex file;
+            try { file = new Mutex(false, LockName(path)); }
+            catch (UnauthorizedAccessException)
+            {
+                throw new IOException("A Mission Planner window that runs as administrator uses the aircraft profiles. " +
+                    "Close it, then try again.");
+            }
+            using (file)
             {
                 bool taken;
                 try { taken = file.WaitOne(wait); }
-                // The other window ended during its save. The file is complete, because a save replaces it in one step.
+                // The other window ended during its save. Then the file is complete, or it is missing and there is a backup.
                 catch (AbandonedMutexException) { taken = true; }
                 if (!taken)
                 { throw new IOException("A different Mission Planner window saves the aircraft profiles now. " + refused); }
@@ -72,27 +86,36 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        private void Write(bool tellAgain)
+        // Returns what the file has now; null when there was no file before.
+        private NOMADProfiles Write(bool settings)
         {
-            NOMADProfiles before = _stored.Content, file = File.Exists(_path) ? ReadAtSave() : null, result = this;
-            if (file != null && (before == null || Text(file) != Text(before)))
-            {
-                if (before == null)
-                { throw new IOException(OtherWindow + "This window started when there was no profile file. " + NotSaved); }
-                MergeInto(file, before);
-                result = file;
-            }
-            NOMADConfig.WriteAtomically(_path, Text(result));
+            NOMADProfiles before = _stored.Content, file = File.Exists(_path) ? ReadAtSave() : null;
+            // A new file from the backup would hide at the next start that the profiles are old.
+            if (file == null && !settings && _stored.BackupTime != null)
+            { throw new IOException("The profiles are from the backup. Check each aircraft in Settings, then click Save."); }
+            if (file != null && before == null)
+            { throw new IOException(OtherWindow + "This window started when there was no profile file. " + NotSaved); }
+            if (file != null && Text(file) != Text(before)) { MergeInto(file, before); }
+            else if (file != null) { file = this; }
+            NOMADConfig.WriteAtomically(_path, Text(file ?? this));
             _stored.Content = Deserialize(Text(this));
+            return file;
+        }
+
+        private void Tell(NOMADProfiles file, NOMADProfiles before, bool settings)
+        {
             NotificationService.Shared?.RemoveFailure(UnsavedChoice);
-            if (file == null && before != null)
+            if (_stored.BackupTime != null) { NotificationService.Shared?.RemoveFailure(MissingFile); }
+            else if (file == null && before != null)
             {
                 Log.Warn("The aircraft profile file was missing. NOMAD made it again from the profiles of this window.");
-                NotificationService.Shared?.ShowFailure("Aircraft profile file", "The aircraft profile file was missing",
+                NotificationService.Shared?.ShowFailure(MissingFile, "The aircraft profile file was missing",
                     "NOMAD made it again from the profiles of this window. A later change of a different window is not in it. " +
-                    "Check the aircraft profiles after landing.");
+                    "Check the aircraft profiles after landing. The save before the last one is in " +
+                    Path.GetFileName(_path) + ".bak.");
             }
-            TellOldValues(result, tellAgain);
+            _stored.BackupTime = null;
+            TellOldValues(file ?? this, settings);
         }
 
         private NOMADProfiles ReadAtSave()
@@ -100,8 +123,10 @@ namespace NOMAD.MissionPlanner
             try { return ReadFile(_path); }
             catch (JsonException error)
             {
-                throw new IOException(error.Message +
-                    " Nothing was saved. Do not close this window. Export each aircraft in Settings first.");
+                string name = Path.GetFileName(_path);
+                throw new IOException(error.Message + " Nothing was saved. Do not close this window. First export each " +
+                    "aircraft in Settings. Then close Mission Planner, move " + name + " and " + name + ".bak to a different " +
+                    "folder, start Mission Planner and load each export in Settings.");
             }
         }
 
@@ -128,15 +153,15 @@ namespace NOMAD.MissionPlanner
             {
                 AircraftProfile was = before.Find(id), now = Find(id), other = file.Find(id);
                 string wasSettings = Settings(was?.Config), settings = Settings(now?.Config), others = Settings(other?.Config);
-                if (settings == wasSettings || settings == others) { CopyChoices(was, now, other); continue; }
-                if (wasSettings != others)
+                bool changed = settings != wasSettings && settings != others;
+                if (changed && wasSettings != others)
                 { throw new IOException(OtherWindow + "Both windows changed \"" + (now ?? was).Name + "\". " + NotSaved); }
                 // It can be a copy of an aircraft that the other window corrected.
-                if (was == null && old)
+                if (changed && was == null && old)
                 { throw new IOException(OtherWindow + "\"" + now.Name + "\" can have old values of it. " + NotSaved); }
-                int place = other == null ? file.Aircraft.Count : file.Aircraft.IndexOf(other);
-                if (other != null) { file.Aircraft.RemoveAt(place); }
-                if (now != null) { file.Aircraft.Insert(place, now); }
+                if (was != null && now != null && other != null) { other.Config = Merged(was.Config, now.Config, other.Config, changed); }
+                else if (changed && now != null) { file.Aircraft.Add(now); }
+                else if (changed) { file.Aircraft.Remove(other); }
             }
             // The next start uses the selection that was changed last, if the file has it.
             if (SelectedId != before.SelectedId && file.Find(SelectedId) != null || file.Find(file.SelectedId) == null)
@@ -145,15 +170,16 @@ namespace NOMAD.MissionPlanner
             catch (JsonException error) { throw new IOException(OtherWindow + error.Message + " " + NotSaved); }
         }
 
-        private static void CopyChoices(AircraftProfile was, AircraftProfile now, AircraftProfile other)
+        // A camera or arrow keys that this window did not change come from the file.
+        private static NOMADConfig Merged(NOMADConfig was, NOMADConfig now, NOMADConfig other, bool changed)
         {
-            if (was == null || now == null || other == null) { return; }
-            string camera = now.Config.SelectedVideoInputName;
-            if (camera != was.Config.SelectedVideoInputName && other.Config.VideoInputs.Exists(input =>
-                string.Equals(input.Name, camera, StringComparison.OrdinalIgnoreCase)))
-            { other.Config.SelectedVideoInputName = camera; }
-            if (now.Config.GimbalArrowKeysEnabled != was.Config.GimbalArrowKeysEnabled)
-            { other.Config.GimbalArrowKeysEnabled = now.Config.GimbalArrowKeysEnabled; }
+            var result = (changed ? now : other).Clone();
+            string camera = (now.SelectedVideoInputName != was.SelectedVideoInputName ? now : other).SelectedVideoInputName;
+            if (result.VideoInputs.Exists(input => string.Equals(input.Name, camera, StringComparison.OrdinalIgnoreCase)))
+            { result.SelectedVideoInputName = camera; }
+            result.GimbalArrowKeysEnabled =
+                (now.GimbalArrowKeysEnabled != was.GimbalArrowKeysEnabled ? now : other).GimbalArrowKeysEnabled;
+            return result;
         }
 
         // The aircraft uses the values of this window, for example a PWM limit, until the restart.
@@ -168,7 +194,7 @@ namespace NOMAD.MissionPlanner
             if (!tell) { return; }
             Log.Warn("The file has other values than this window: " + names);
             NotificationService.Shared?.ShowFailure(OldValues, "This window uses old aircraft settings", OtherWindow +
-                "New, changed or removed: " + names + ". Your change is saved. This window keeps its old values until you " +
+                "New, changed or removed: " + names + ". This window keeps its old values until you " +
                 "restart this Mission Planner. Do that after landing.");
         }
     }

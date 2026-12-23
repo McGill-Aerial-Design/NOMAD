@@ -240,7 +240,7 @@ function Invoke-AircraftProfileTests {
         'Test-RemovedAircraft', 'Test-RemovedTwice', 'Test-ThreeWindows', 'Test-SameName', 'Test-NoticeEnds',
         'Test-NoticeForEachSave', 'Test-UnsavedChoiceEnds', 'Test-FirstSaves', 'Test-BackupOnly', 'Test-BackupNotice',
         'Test-MissingFile', 'Test-BusyFile', 'Test-LoadDuringSave', 'Test-AbandonedSave', 'Test-DamagedFileAtSave',
-        'Test-RefusedFileCause', 'Test-TwoProcesses')) {
+        'Test-RefusedFileCause', 'Test-ChoiceOfOtherWindow', 'Test-SaveAfterBackup', 'Test-OtherRights', 'Test-TwoProcesses')) {
         [IO.File]::WriteAllText($primary, $validPrimary)
         Write-Host ('Profile case: ' + $case)
         try { & $case } catch { $failed += $case + ': ' + $_.Exception.Message }
@@ -683,15 +683,76 @@ function Test-LoadDuringSave {
     [IO.File]::Delete($primary)
     $message = ''
     try { Load-Profiles | Out-Null } catch { $message = $_.Exception.GetBaseException().Message } finally { $holder.Dispose() }
-    if (-not $message.Contains('Start Mission Planner again')) { throw ('A load during a save was not refused: ' + $message) }
+    if (-not $message.Contains('Close the other Mission Planner window')) { throw ('A load during a save was not refused: ' + $message) }
+}
+
+# One window changes a payload, the other one only its arrow keys. The file must get both, in each order.
+function Test-ChoiceOfOtherWindow {
+    foreach ($choiceFirst in @($true, $false)) {
+        [IO.File]::WriteAllText($primary, $validPrimary)
+        $choice = Load-Profiles; $payload = Load-Profiles
+        $keys = -not $choice.Selected.Config.GimbalArrowKeysEnabled
+        $choice.Selected.Config.GimbalArrowKeysEnabled = $keys; Set-Channel $payload 3
+        if ($choiceFirst) { $choice.Save(); $payload.Save() } else { $payload.Save(); $choice.Save() }
+        $file = (Load-Profiles).Selected.Config
+        if ($file.GimbalArrowKeysEnabled -ne $keys -or $file.ActuatorDefinitions[0]['channel'].ToObject([int]) -ne 3) {
+            throw 'A payload change and the arrow keys of the other window are not both in the file.'
+        }
+    }
+}
+
+# A change in flight must not make a new file from the old backup, because the next start would not warn then.
+function Test-SaveAfterBackup {
+    Invoke-WithNotifications {
+        function Get-Titles { return @($service.Notifications | ForEach-Object { $_.Title }) -join '; ' }
+        [IO.File]::Delete($primary)
+        $profiles = Load-Profiles; Invoke-Hidden $profiles 'TellBackup' $null
+        $draft = $profiles.Clone(); $draft.Selected.Config.GimbalArrowKeysEnabled = $true
+        Invoke-Hidden $draft 'SaveChoice' @('Arrow keys changed.')
+        if ([IO.File]::Exists($primary)) { throw 'A change in flight made a new file from the backup.' }
+        if ((Get-Titles) -ne 'NOMAD uses old aircraft profiles; Arrow keys changed. Not saved') { throw ('Wrong notices: ' + (Get-Titles)) }
+        # The operator checked the aircraft in Settings.
+        $draft.Save()
+        if ((Get-Titles) -ne '') { throw ('The warning stayed after the save from Settings: ' + (Get-Titles)) }
+        Invoke-Hidden (Load-Profiles) 'TellBackup' $null
+        if ((Get-Titles) -ne '') { throw 'A start with a good file gave a warning.' }
+    }
+}
+
+# Mission Planner as administrator makes the lock with rights that a normal window does not have.
+function Test-OtherRights {
+    $profiles = Load-Profiles
+    $rights = [Security.AccessControl.MutexSecurity]::new()
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $rights.AddAccessRule([Security.AccessControl.MutexAccessRule]::new($user, 'FullControl', 'Deny'))
+    $created = $false
+    $lock = [Threading.Mutex]::new($false, (Get-WriterName), [ref]$created, $rights)
+    try {
+        if (-not $created) { throw 'The fixture did not make the lock.' }
+        Assert-SaveRefused $profiles @('runs as administrator', 'try again')
+    } finally { $lock.Dispose() }
 }
 
 # One Mission Planner raises a limit again and again. This process opens windows and changes the other aircraft.
 function Test-TwoProcesses {
     $script = Join-Path $directory 'window.ps1'; $failure = Join-Path $directory 'window.txt'
+    # A slow computer can hold the file for longer than one wait, and the operator would then try again.
+    $save = @'
+function Save-Window($Window) {
+    foreach ($try in 1..20) {
+        try { $Window.Save(); return }
+        catch { if ($try -eq 20 -or -not $_.Exception.GetBaseException().Message.Contains('saves the aircraft profiles now')) { throw } }
+    }
+}
+'@
+    . ([scriptblock]::Create($save))
+    $events = 'Local\NOMAD-test-' + [guid]::NewGuid().ToString('N')
+    $half = [Threading.EventWaitHandle]::new($false, 'ManualReset', $events + 'half')
+    $go = [Threading.EventWaitHandle]::new($false, 'ManualReset', $events + 'go')
     [IO.File]::WriteAllText($script, @'
-param([string]$Tools, [string]$MissionPlanner, [string]$Plugin, [string]$Primary, [string]$Failure)
+param([string]$Tools, [string]$MissionPlanner, [string]$Plugin, [string]$Primary, [string]$Failure, [string]$Events)
 $ErrorActionPreference = 'Stop'
+__SAVE__
 try {
     . $Tools
     [AppDomain]::CurrentDomain.add_AssemblyResolve((New-HostAssemblyResolver $MissionPlanner))
@@ -702,27 +763,35 @@ try {
     $assembly.GetType('NOMAD.MissionPlanner.Log', $true).GetField('_logPath', $hidden).SetValue($null, $Failure + '.log')
     $window = $assembly.GetType('NOMAD.MissionPlanner.NOMADProfiles', $true).GetMethod('LoadFromPaths', $hidden).Invoke(
         $null, [object[]]@($Primary, ($Primary + '.bak')))
-    foreach ($limit in 61..160) { $window.Selected.Config.JoystickGimbalMaxRateDegSec = $limit; $window.Save() }
+    $half = [Threading.EventWaitHandle]::OpenExisting($Events + 'half'); $go = [Threading.EventWaitHandle]::OpenExisting($Events + 'go')
+    foreach ($limit in 61..160) {
+        $window.Selected.Config.JoystickGimbalMaxRateDegSec = $limit
+        Save-Window $window
+        # The other process now saves between two saves of this one.
+        if ($limit -eq 110) { [void]$half.Set(); if (-not $go.WaitOne(60000)) { throw 'The other process did not save.' } }
+    }
 } catch { [IO.File]::WriteAllText($Failure, $_.Exception.ToString()); exit 1 }
-'@)
+'@.Replace('__SAVE__', $save))
     $list = @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', $script, (Join-Path $PSScriptRoot 'windows_build_tools.ps1'),
-        (Join-Path ${env:ProgramFiles(x86)} 'Mission Planner'), $Plugin.Location, $primary, $failure) | ForEach-Object { '"' + $_ + '"' }
+        (Join-Path ${env:ProgramFiles(x86)} 'Mission Planner'), $Plugin.Location, $primary, $failure, $events) | ForEach-Object { '"' + $_ + '"' }
     $other = Start-Process powershell -ArgumentList $list -PassThru -WindowStyle Hidden
     [void]$other.Handle
-    $clock = [Diagnostics.Stopwatch]::StartNew(); $limits = @(); $count = 0
+    $clock = [Diagnostics.Stopwatch]::StartNew(); $last = 0; $count = 0; $between = 0
     try {
         do {
             $ended = $other.HasExited
             $window = Load-Profiles
             $limit = [int]$window.Selected.Config.JoystickGimbalMaxRateDegSec
-            if ($limits.Count -gt 0 -and $limit -lt $limits[-1] -and $limits[-1] -gt 60) { throw "The old limit $limit came back after $($limits[-1])." }
-            if ($limits -notcontains $limit) { $limits += $limit }
-            $count++; $window.Aircraft[1].Config.ReceiverType = "Change $count"; $window.Save()
+            if ($last -gt 60 -and $limit -lt $last) { throw "The old limit $limit came back after $last." }
+            $last = $limit
+            $count++; $window.Aircraft[1].Config.ReceiverType = "Change $count"; Save-Window $window
+            # The other process waits after its half. Then it goes on after 5 saves of this one.
+            if ($half.WaitOne(0)) { $between++; if ($between -eq 5) { [void]$go.Set() } }
         } while (-not $ended -and $clock.Elapsed.TotalSeconds -lt 120)
         if (-not $ended) { throw 'The other process did not end.' }
         if ($other.ExitCode -ne 0) { throw ('The other process failed: ' + [IO.File]::ReadAllText($failure)) }
-    } finally { if (-not $other.HasExited) { $other.Kill(); $other.WaitForExit() }; $other.Dispose() }
-    if ($limits.Count -lt 3) { throw 'The two processes did not save at the same time.' }
+    } finally { if (-not $other.HasExited) { $other.Kill(); $other.WaitForExit() }; $other.Dispose(); $half.Dispose(); $go.Dispose() }
+    if ($between -lt 5) { throw 'The two processes did not save between each other.' }
     $file = Load-Profiles
     if ($file.Selected.Config.JoystickGimbalMaxRateDegSec -ne 160 -or $file.Aircraft[1].Config.ReceiverType -ne "Change $count") {
         throw 'A change of one process is lost.'
@@ -732,7 +801,7 @@ try {
 function Test-DamagedFileAtSave {
     $profiles = Load-Profiles
     [IO.File]::WriteAllText($primary, '{')
-    Assert-SaveRefused $profiles @('profiles.json', 'Nothing was saved. Do not close this window. Export each aircraft')
+    Assert-SaveRefused $profiles @('profiles.json', 'Nothing was saved. Do not close this window', 'profiles.json.bak', 'load each export')
 }
 
 function Read-FixtureLog {
