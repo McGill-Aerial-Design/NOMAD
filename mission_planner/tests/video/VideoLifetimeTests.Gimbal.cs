@@ -203,6 +203,10 @@ internal static partial class VideoLifetimeTests
             {
                 ["id"] = "camera", ["name"] = "Camera pitch", ["behavior"] = "ServoPosition", ["channel"] = 14,
                 ["safe_pwm"] = 1000, ["hazardous"] = false, ["confirmation_count"] = 0,
+            }, new JObject
+            {
+                ["id"] = "turn", ["name"] = "Camera yaw", ["behavior"] = "ServoToggle", ["channel"] = 15,
+                ["safe_pwm"] = 1000, ["hazardous"] = true, ["confirmation_count"] = 2,
             });
             PayloadController.ApplyProfile(peer.Config);
             var pipeline = new FakeVideoPipeline();
@@ -217,6 +221,10 @@ internal static partial class VideoLifetimeTests
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(!player.StartTracking() && player.TrackingStatus == GimbalController.UnknownAngle,
                     "Tracking started from an angle that NOMAD did not send: " + player.TrackingStatus);
+                player.BeginAirframeMarking(); player.ToggleAirframeLearning();
+                Check(player.MarkingAirframe && player.VideoControls.AirframeHint.Text == GimbalController.UnknownAngle,
+                    "The airframe sweep did not refuse an angle that NOMAD did not send: " + player.VideoControls.AirframeHint.Text);
+                player.CancelAirframeMarking();
                 using (var ack = new ManualResetEventSlim())
                 {
                     peer.HeldServoAck = ack;
@@ -237,6 +245,9 @@ internal static partial class VideoLifetimeTests
                 peer.Until(() => peer.ServoTargets.Length >= before + 2, "pitch/yaw tracking servo commands");
                 Check(peer.ServoTargets.Any(value => value.Channel == 14) && peer.ServoTargets.Any(value => value.Channel == 15),
                     "Tracking did not use both mapped servo axes");
+                FindPayloadControl<System.Windows.Controls.Button>(panel, "turn:activate").RaiseEvent(
+                    new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Check(player.IsTracking, "A payload click that still needs its confirmation stopped tracking");
                 var slider = FindPayloadControl<System.Windows.Controls.Slider>(panel, "camera:slider");
                 slider.Value = 1700;
                 Check(!player.IsTracking, "Shared payload slider did not retire automatic gimbal tracking immediately");
