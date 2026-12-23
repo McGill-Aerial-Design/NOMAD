@@ -50,6 +50,7 @@ namespace NOMAD.MissionPlanner
         private readonly List<double>[] _pose = { new List<double>(), new List<double>() };
         private readonly List<double> _command = new List<double>(), _travel = new List<double>();
         private int _steps;
+        private bool _demand;
         private double _widestGap;
 
         // acknowledged: a gimbal on NOMAD servo outputs. It sends no report, but its commands are acknowledged.
@@ -127,7 +128,9 @@ namespace NOMAD.MissionPlanner
             double gap = Seconds(late.Ticks - early.Ticks);
             _widestGap = Math.Max(_widestGap, gap);
             if (gap > MaximumReportGapSeconds) { return null; }
-            if (late.Demand) { steps.Add(Seconds(changedTicks - late.Ticks)); return null; }
+            // A mount that reports its target jumps to it. Its report says nothing about the movement.
+            if (late.Demand || !_reports.Skip(first).Any(item => Math.Abs(item.Pitch - middle) < .4 * Math.Abs(to - from)))
+            { _demand = true; steps.Add(Seconds(changedTicks - late.Ticks)); return null; }
             double? picture = PictureHalfWay(before, after, changedTicks);
             if (picture == null) { return Moving; }
             double report = Crossing(early.Ticks, late.Ticks, middle - early.Pitch, late.Pitch - middle);
@@ -193,7 +196,7 @@ namespace NOMAD.MissionPlanner
                     VideoInputProfile.MaximumPoseDelayMs + " ms. Use a smaller jitter buffer or a faster link";
             }
             delay = new CameraDelay(pose, (int)Math.Round(Quantile(_command, .5) * 1000),
-                _acknowledged || _reports[_reports.Count - 1].Demand);
+                _acknowledged || _demand);
             return null;
         }
 

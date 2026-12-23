@@ -11,7 +11,8 @@ internal static partial class VideoLifetimeTests
     // after pictureDelay and the report after reportDelay. The true pose delay is the difference of these two.
     private static string ProbeCheck(out CameraDelay delay, double pictureDelay = .3, double reportDelay = .1,
         double reportPeriod = .05, double speed = 20, Func<double, double, float> scene = null,
-        Func<int, double> jitter = null, double? acknowledgeAfter = null, bool acknowledged = false, bool demand = false)
+        Func<int, double> jitter = null, double? acknowledgeAfter = null, bool acknowledged = false, bool demand = false,
+        bool known = true)
     {
         delay = null;
         scene = scene ?? ((angle, area) => (float)(60 * Math.Sin(area / 9 + angle / 6)));
@@ -32,7 +33,7 @@ internal static partial class VideoLifetimeTests
             while (nextReport + reportDelay <= now)
             {
                 report = acknowledged ? null : new GimbalReport(Ticks(nextReport + reportDelay),
-                    demand ? nextReport > sent + .05 ? to : from : Angle(nextReport), demand);
+                    demand ? nextReport > sent + .05 ? to : from : Angle(nextReport), demand && known);
                 nextReport += reportPeriod;
             }
             double angle = Angle(now - pictureDelay - late);
@@ -82,6 +83,11 @@ internal static partial class VideoLifetimeTests
         string mount = ProbeCheck(out var told, demand: true);
         Check(mount == null && told.LessExact && told.PoseMs >= 200 && told.PoseMs <= 320,
             "The check of a servo mount must start at the first report of the demand: " + (mount ?? told.PoseMs + " ms"));
+        // A mount that jumps to its target, and NOMAD does not know that its type does that.
+        string jumps = ProbeCheck(out var jump, demand: true, known: false);
+        Check(jumps == null && jump.LessExact && jump.PoseMs == told.PoseMs,
+            "A report that jumps to the target counts as a measured angle: " + (jumps ?? jump.PoseMs + " ms, less exact: " +
+            jump.LessExact));
     }
 
     // Each case that the check cannot measure gives a reason and no value.

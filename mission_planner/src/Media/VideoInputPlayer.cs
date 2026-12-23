@@ -206,7 +206,7 @@ namespace NOMAD.MissionPlanner
             if (input == null || _measuring || _updateInput == null) { return; }
             if (MessageBox.Show(WpfUi.OwnerForm(this),
                 "Point the camera at a still, well-lit scene with much detail and nothing moving.\n\n" +
-                "NOMAD tilts the gimbal by 10°, " + CameraDelayProbe.Steps + " times, for about 20 s. It compares " +
+                "NOMAD tilts the gimbal by 10°, " + CameraDelayProbe.Steps + " times, for about 40 s, or longer with a slow gimbal. It compares " +
                 "the movement in the picture with the angle reports of the gimbal. Then the gimbal goes back to its " +
                 "present angle.\n\nTo stop the check, open More again and click \"Stop delay check\".", "Measure camera delay",
                 System.Windows.Forms.MessageBoxButtons.OKCancel,
@@ -233,7 +233,7 @@ namespace NOMAD.MissionPlanner
         {
             string measured = VideoInputProfile.ProbablyLess(delay.PoseMs), before = input.CameraDelayText;
             if (delay.LessExact && !_confirmDelay("The camera delay is " + measured + ". Saved now: " + before + ".\n\n" +
-                "This gimbal does not report its angle. The time that it needs to move is in the value. Thus the value can " +
+                "NOMAD cannot see in the telemetry when this gimbal moves. The time of the movement is in the value. Thus the value can " +
                 "be up to 0.2 s too long.\n\nWith a value that is too long, NOMAD puts targets, obstacles and marks at a " +
                 "wrong position. For 0.1 s too long, the error is 1 m at 10 m/s, and 3° in a turn of 30°/s.\n\n" +
                 "Save this value?"))
@@ -248,6 +248,11 @@ namespace NOMAD.MissionPlanner
                 if (!IsDisposed && saved != null) { Player.ApplyCameraDelay(saved); }
             }
             else if (!IsDisposed) { Player.SetTrackingStatus("Camera delay not used; close Settings, then measure again"); }
+            else
+            {
+                NotificationService.Shared?.ShowFailure("Camera delay", "The camera delay was not saved",
+                    "The video page closed before the save. Measure the delay again.");
+            }
         }
 
         // No is the default button.
