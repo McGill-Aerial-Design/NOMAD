@@ -373,7 +373,17 @@ namespace NOMAD.MissionPlanner
                 since = _poses[index].Ticks;
             }
             GimbalController.Observe(binding, Seconds(newest - since) < SteadySeconds ? (long?)null : since, (float)pitch,
-                vertical ? (float?)null : (float)yaw);
+                vertical ? (float?)null : (float)yaw, TiltLimit(_poses[_poses.Count - 1]));
+        }
+
+        // -1 or 1 when the tilt servo is at its lower or upper limit: each command beyond that angle gives the same report.
+        private int TiltLimit(PoseSample pose)
+        {
+            if (!pose.BodyTilt) { return 0; }
+            string name = "MNT" + PrimaryMount() + "_PITCH_";
+            bool At(string end, int side) => _mav.param.ContainsKey(name + end) &&
+                side * (pose.Pitch - _mav.param[name + end].Value) > -.5;
+            return At("MIN", -1) ? -1 : At("MAX", 1) ? 1 : 0;
         }
         // A mount that turns faster than 0.5 deg/s does not stand still: a slow motor must not end its own command.
         private const double SteadySeconds = 2, SteadyDegrees = 1, ReportGapSeconds = .5;

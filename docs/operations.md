@@ -455,7 +455,7 @@ reconnect interval, an NMS overlap or a gimbal angle with the wrong decimal sepa
 names the correct one. Physical HID controls retain their explicit bindings
 and existing pitch/roll convention.
 
-The gimbal window shows the target of NOMAD, not a measured angle or mode. The line below the angles shows the result
+The gimbal window shows the target of NOMAD. This is not a measured angle or mode, except as described below. The line below the angles shows the result
 of the last click or movement, or why NOMAD did not send it. A command without an answer counts as sent. A command that
 the aircraft refuses does not count. NOMAD also shows a notification for each click or key without a good result, and one
 notification for each held stick.
@@ -472,13 +472,15 @@ notification for each held stick.
   angles from the report of the mount**. This occurs at the earliest 3 s after a command.
   If the mount did not move after the command, it occurs after 5 s. Thus you do not need **Center**
   after a connection, and a movement starts from the angle that the pilot set with the transmitter.
-  - While the report is more than 5° from the last command and NOMAD does not use it, **Start tracking** is refused.
+  - While the report is more than 5° from the last command and NOMAD does not use it, **Start tracking** is refused. An
+    arrow key or the pad still starts from the last command. After the transmitter moved the mount, wait 2 s.
   - If two commands follow each other fast on a link with more than 1 s of delay, or if the delay is more than 5 s, the
     window can show an earlier angle for a moment.
   - More than 80° up or down, NOMAD does not use the reported yaw. It keeps the last one.
   - A mount that turns slower than 0.5°/s counts as a mount that stands still.
-  - For a servo mount (`MNT1_TYPE` 1), the report is the demand of the autopilot, not a measured angle. NOMAD takes
-    the lean of the aircraft out of it, as ArduPilot 4.6 and later put it in.
+  - A mount of `MNT1_TYPE` 1 (servo), 2 (Solo), 4 (SToRM32 with MAVLink), 7 (brushless PWM) or 13 (CADDX) reports its
+    target, not a measured angle. For a servo mount, NOMAD takes the lean of the aircraft out of the report, as
+    ArduPilot 4.6 and later put it in. With an earlier version, the angle is wrong by the lean.
   - Without video, or without a report, NOMAD keeps the last command. A NOMAD servo gimbal has no report.
 - A click or movement during a gimbal command waits for the end of that command. Only the newest one waits.
 - A movement does not replace a click that has not ended. The pad and the stick also do not replace an arrow key. They

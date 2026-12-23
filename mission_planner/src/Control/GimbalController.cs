@@ -135,11 +135,13 @@ namespace NOMAD.MissionPlanner
         // time, or this time is null. The RC transmitter, a mission or a different station can move the mount, so a mount
         // that stands away from the last command gives the angles for the next movement. Without a yaw (straight down), only
         // the pitch counts, and the last yaw stays. A known roll stays: a mount without a roll axis reports the roll of the aircraft.
-        internal static void Observe(long binding, long? since, float pitch, float? yaw)
+        // limit: -1 or 1 when the mount is at its lower or upper pitch limit. A command beyond it has its effect then.
+        internal static void Observe(long binding, long? since, float pitch, float? yaw, int limit = 0)
         {
             lock (StateGate)
             {
                 if (binding != _bindingRevision) { return; }
+                if (limit != 0 && limit * (_written.Pitch - pitch) > 0) { pitch = _written.Pitch; }
                 _seen = (pitch, yaw);
                 if (_before.HasValue && !Near(_before.Value, pitch, yaw)) { _before = null; }
                 if (_running != null || _waiting != null || _written.Mode != MountMode.MavlinkTargeting) { return; }
