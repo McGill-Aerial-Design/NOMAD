@@ -205,6 +205,8 @@ namespace NOMAD.MissionPlanner
                 var room = new System.Windows.Size(TOAST_WIDTH, double.PositiveInfinity);
                 root.Measure(room);
                 message.MaxHeight = MAX_TEXT_HEIGHT - title.DesiredSize.Height;
+                // A changed child does not make its parents measure again.
+                foreach (var part in new System.Windows.UIElement[] { words, content, root }) { part.InvalidateMeasure(); }
                 root.Measure(room);
                 Size = new Size(TOAST_WIDTH, Math.Max(TOAST_HEIGHT, (int)Math.Ceiling(root.DesiredSize.Height)));
 
