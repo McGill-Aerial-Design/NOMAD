@@ -55,9 +55,10 @@ namespace NOMAD.MissionPlanner
                     var stream = new NamedPipeServerStream(_pipe, PipeDirection.InOut, 64, PipeTransmissionMode.Byte,
                         PipeOptions.Asynchronous, 65536, 65536, security);
                     stream.WaitForConnection();
-                    if (!GetNamedPipeClientProcessId(stream.SafePipeHandle, out uint client) || client != _parent ||
-                        Resources.Count >= 60)
-                    { stream.Dispose(); continue; }
+                    if (!GetNamedPipeClientProcessId(stream.SafePipeHandle, out uint client) || client != _parent)
+                    { Refuse("it is not from the Mission Planner of this worker."); stream.Dispose(); continue; }
+                    if (Resources.Count >= 60)
+                    { Refuse("60 resources are open."); stream.Dispose(); continue; }
                     Task.Factory.StartNew(() => Serve(stream), TaskCreationOptions.LongRunning);
                 }
             });
@@ -118,7 +119,7 @@ namespace NOMAD.MissionPlanner
             return thread;
         }
 
-        // For a connection that is not from this Mission Planner or not for this worker. The secret is not in the text.
+        // For a connection that this worker does not serve. The secret is not in the text.
         private static void Refuse(string reason) =>
             StartLog(() => WriteLog("Connection refused: " + reason + Environment.NewLine));
 
@@ -246,7 +247,8 @@ namespace NOMAD.MissionPlanner
             // The parent closed the pipe: the usual end.
             catch (IOException) { return; }
             // The cause is only here, and the parent stops this worker 200 ms after the end of the pipe. So the pipe stays
-            // open until the log has the cause, but not longer than 1 s: a disk can be slow.
+            // open until the log has the cause, but not longer than 1 s. If the disk is slower, the cause can be lost. If
+            // two connections fail on a slow disk, normally only the first cause is in the log.
             catch (Exception error) { StartLog(() => LogError("Connection", error)).Join(1000); }
             finally
             {

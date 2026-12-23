@@ -40,6 +40,7 @@ internal static partial class VideoLifetimeTests
             Case("video recovery", () => VideoRecoveryAfterFailedCleanup(null));
             Case("video recovery with a tracker",
                 () => VideoRecoveryAfterFailedCleanup((token, mode) => VisualTrackerFactory.Create(token, mode)));
+            Case("worker that does not end", WorkerThatDoesNotEnd);
             Case("second failure", SecondWorkerFailure);
             Case("failed video", FailedVideoAfterWorker);
             Case("late exit", LateWorkerExit);
@@ -73,18 +74,23 @@ internal static partial class VideoLifetimeTests
             MediaWire.Write(pipe, new MediaMessage { Operation = "hello", Secret = "fixture-secret", Text = "resource" });
             WaitMedia(() => Text().Contains("Connection refused: a wrong first message, secret or epoch."), "the refused connection");
         }
-        string refused = null;
-        try { using (new MediaWorkerDetector("fixture:private-error", CancellationToken.None)) { } }
-        catch (InvalidOperationException error) { refused = error.Message; }
-        Check(refused == MediaWire.OperationUnavailable,
-            "The operator got a different text for an unknown error: " + refused);
+        // A program that is not the parent of the worker.
+        var other = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("powershell",
+            "-NoProfile -Command \"(New-Object IO.Pipes.NamedPipeClientStream('.', '" + CurrentMediaWorker().Pipe +
+            "', 'InOut')).Connect(10000)\"") { UseShellExecute = false, CreateNoWindow = true });
+        using (other)
+        {
+            WaitMedia(() => Text().Contains("Connection refused: it is not from the Mission Planner of this worker."),
+                "the refused program", 30000);
+            Check(other.WaitForExit(30000), "The other program did not end");
+        }
         // The normal end gives no line. The failed cleanup after it shows that a late line had its time.
         using (new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
         using (new MediaWorkerDetector("fixture:fail-dispose", CancellationToken.None)) { }
         WaitMedia(() => Count("Cleanup failed: ") == 2, "the second failed cleanup in the worker log");
-        Check(!Text().Contains("private path") && !Text().Contains("fixture-secret") && !Text().Contains("credentials"),
+        Check(!Text().Contains("private path") && !Text().Contains("fixture-secret"),
             "The worker log has the message of an error or a secret");
-        Check(Count("Connection ") == 2, "The worker log has a normal end as a failure: " + Text());
+        Check(Count("Connection ") == 3, "The worker log has a normal end as a failure: " + Text());
     }
 
     // The worker of a second Mission Planner has the file open. Then the file is full, and one old file stays.
@@ -120,39 +126,39 @@ internal static partial class VideoLifetimeTests
     }
 
     // The connection of a model breaks and its cleanup takes 1 s. The parent stops the worker 200 ms after the end of the
-    // pipe, so the log must not wait for the cleanup, and the pipe must wait for the log. Here each write takes 500 ms.
-    // Windows can stop the disk for longer than the limit of 1 s, so there are three tries.
+    // pipe, so the log must not wait for the cleanup, and the pipe must wait for the log. Here each write takes 400 ms.
     private static void FailedWorkerConnection(string path)
     {
         MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the failed connection");
-        Environment.SetEnvironmentVariable("NOMAD_FIXTURE_LOG_MS", "500");
+        Environment.SetEnvironmentVariable("NOMAD_FIXTURE_LOG_MS", "400");
         try { BreakWorkerConnection(path); }
         finally { Environment.SetEnvironmentVariable("NOMAD_FIXTURE_LOG_MS", null); }
     }
 
     private static void BreakWorkerConnection(string path)
     {
-        for (int attempt = 1; ; attempt++)
+        File.Delete(path);
+        MediaWorkerHost.RequestStart();
+        int start = ReadHostLog().Length;
+        using (var detector = new MediaWorkerDetector("fixture:slow-dispose", CancellationToken.None))
         {
-            File.Delete(path);
-            MediaWorkerHost.RequestStart();
-            using (var detector = new MediaWorkerDetector("fixture:slow-dispose", CancellationToken.None))
+            var worker = CurrentMediaWorker();
+            var channel = GetField<MediaChannel>(detector, "_channel");
+            var writer = new BinaryWriter(GetField<NamedPipeClientStream>(channel, "_pipe"));
+            writer.Write(5); writer.Write(Encoding.UTF8.GetBytes("wrong")); writer.Flush();
+            bool failed = false;
+            using (var image = new System.Drawing.Bitmap(64, 48))
             {
-                var worker = CurrentMediaWorker();
-                var channel = GetField<MediaChannel>(detector, "_channel");
-                var writer = new BinaryWriter(GetField<NamedPipeClientStream>(channel, "_pipe"));
-                writer.Write(5); writer.Write(Encoding.UTF8.GetBytes("wrong")); writer.Flush();
-                bool failed = false;
-                using (var image = new System.Drawing.Bitmap(64, 48))
-                {
-                    try { detector.Detect(image, CancellationToken.None); }
-                    catch (IOException) { failed = true; }
-                }
-                Check(failed && worker.WaitForExit(10000), "The parent did not stop a worker with a broken connection");
+                try { detector.Detect(image, CancellationToken.None); }
+                catch (IOException) { failed = true; }
             }
-            if (ReadShared(path).Contains("Connection failed: System.IO.InvalidDataException")) { return; }
-            Check(attempt < 3, "The cause of a broken connection is lost: " + ReadShared(path));
+            Check(failed && worker.WaitForExit(10000), "The parent did not stop a worker with a broken connection");
         }
+        Check(ReadShared(path).Contains("Connection failed: System.IO.InvalidDataException"),
+            "The cause of a broken connection is lost: " + ReadShared(path));
+        string host = ReadHostLog().Substring(start);
+        Check(host.Contains("The connection to the media worker failed"),
+            "nomad.log does not have the broken connection: " + host);
     }
 
     // A slow disk must not end the worker, because the worker has all videos.
@@ -206,6 +212,29 @@ internal static partial class VideoLifetimeTests
         MediaWorkerHost.RequestStart();
     }
 
+    // A driver can hold the process after its kill. The video must stop with a text, not connect without an end.
+    private static void WorkerThatDoesNotEnd()
+    {
+        using (var session = new VideoSession(MediaWorkerPipeline.Create))
+        {
+            session.Start("fixture");
+            WaitMedia(() => session.State == VideoState.Streaming, "the video before the failure", 30000);
+            MediaWorkerHost.FixtureStallExit = true;
+            try
+            {
+                MediaWorkerHost.CrashFixture();
+                WaitMedia(() => session.State == VideoState.Stopped, "the end of the video", 15000);
+                Check(session.Error == "The stopped media worker did not end. Restart Mission Planner.",
+                    "The operator gets a different text: " + session.Error);
+            }
+            finally { MediaWorkerHost.FixtureStallExit = false; }
+            Wait(session.Completion, "the end of the video work");
+            Check(session.Start("fixture"), "The video did not accept a new start");
+            WaitMedia(() => session.State == VideoState.Streaming, "the video after the worker ended", 30000);
+        }
+        MediaWorkerHost.RequestStart();
+    }
+
     // The second failure stops the video. The HUD shows only this text.
     private static void SecondWorkerFailure()
     {
@@ -254,12 +283,14 @@ internal static partial class VideoLifetimeTests
     private static void LateWorkerExit()
     {
         using (new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
+        int start = ReadHostLog().Length;
         MediaWorkerHost.FixtureStallExit = true;
         MediaWorkerHost.Shutdown();
         var late = MediaWorkerHost.ShutdownCompletion;
         Check(SpinWait.SpinUntil(() => late.IsCompleted, 10000) && late.IsFaulted, "The late exit fixture did not fail: " + late.Status);
         MediaWorkerHost.FixtureStallExit = false;
-        WaitMedia(() => ReadHostLog().Contains("Owned media worker did not exit."), "the cause of the failed cleanup in the log");
+        WaitMedia(() => ReadHostLog().Substring(start).Contains("Owned media worker did not exit."),
+            "the cause of the failed cleanup in the log");
         MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "the second cleanup");
     }
 

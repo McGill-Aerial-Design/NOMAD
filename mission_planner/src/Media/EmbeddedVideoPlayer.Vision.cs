@@ -373,6 +373,8 @@ namespace NOMAD.MissionPlanner
                 {
                     if (FreshTrackingVideo()) { PauseTracking("Tracking delayed; waiting for verified image"); }
                     else { DisarmTracking("Video receipt gap"); }
+                    // The end of the tracker or of the media worker can retire the target here.
+                    if (!_selectedRegion.HasValue) { return; }
                 }
                 _selectionInitialized = true;
                 _latestTrackingSample = sample;

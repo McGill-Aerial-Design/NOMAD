@@ -84,7 +84,8 @@ namespace NOMAD.MissionPlanner
                     {
                         if (current != null)
                         {
-                            if (!current.WaitForExit(2000)) { throw new MediaWorkerException(); }
+                            // Not a MediaWorkerException: the video would try again without an end and without a text.
+                            if (!current.WaitForExit(2000)) { throw new IOException(MediaWire.WorkerDidNotEnd); }
                             current.Dispose();
                         }
                         _current = current = StartWorker();
@@ -198,7 +199,7 @@ namespace NOMAD.MissionPlanner
                         var current = _current;
                         if (current == null) { return; }
                         current.Stop();
-                        bool exited = !(FixtureMode && FixtureStallExit) && current.WaitForExit(2000);
+                        bool exited = current.WaitForExit(2000);
                         // Dispose does not wait: it closes the process handle when the child exits, also after a
                         // timeout. Until then _current keeps Open from starting a second worker beside this one.
                         current.Dispose();
@@ -249,7 +250,8 @@ namespace NOMAD.MissionPlanner
                 _exited = Task.Factory.StartNew(MonitorExit, CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
             }
-            internal bool WaitForExit(int milliseconds) => _exited.Wait(milliseconds);
+            internal bool WaitForExit(int milliseconds) =>
+                !(FixtureMode && FixtureStallExit) && _exited.Wait(milliseconds);
 
             internal int ExitWaitMs = 200;
 
@@ -306,10 +308,11 @@ namespace NOMAD.MissionPlanner
                         Thread.Sleep(250);
                     }
                 }
-                catch { if (Volatile.Read(ref _shutdown) == 0) { Fail(); } }
+                catch (Exception error) { if (Volatile.Read(ref _shutdown) == 0) { Fail(error); } }
             }
 
-            internal void Fail()
+            // The error is what the caller saw, or null for a time limit. Only the first one is a cause.
+            internal void Fail(Exception error = null)
             {
                 if (Interlocked.CompareExchange(ref _failed, 1, 0) != 0)
                 {
@@ -322,6 +325,9 @@ namespace NOMAD.MissionPlanner
                     if (Volatile.Read(ref _shutdown) == 0 && Volatile.Read(ref _failed) == 1)
                     { Interlocked.Increment(ref _failures); handlers = Failed; }
                 }
+                // Also without a video: a model can use the worker alone.
+                if (error != null && Volatile.Read(ref _shutdown) == 0)
+                { Log.Error("The connection to the media worker failed", error); }
                 if (handlers != null) {
                     LastFailure = StopReason();
                     Log.Error("Media worker stopped: " + LastFailure + ". Last state: " + _lastPing);
@@ -522,10 +528,10 @@ namespace NOMAD.MissionPlanner
                           throw new InvalidOperationException(MediaWire.OperatorError(reply.Error)); }
                         return reply;
                     }
-                    catch (IOException)
+                    catch (IOException error)
                     {
                         token.ThrowIfCancellationRequested();
-                        if (Volatile.Read(ref _disposed) == 0) { _owner.Fail(); }
+                        if (Volatile.Read(ref _disposed) == 0) { _owner.Fail(error); }
                         throw new MediaWorkerException();
                     }
                     catch (ObjectDisposedException)
@@ -562,8 +568,12 @@ namespace NOMAD.MissionPlanner
                 Buffer(message, image.Width, image.Height); MediaPixels.Write(image, message, Prefix);
                 return Call(message, token);
             }
-            catch (IOException)
-            { token.ThrowIfCancellationRequested(); if (!_owner.IsFailed) { _owner.Fail(); } throw new MediaWorkerException(); }
+            catch (IOException error)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!_owner.IsFailed) { _owner.Fail(error); }
+                throw new MediaWorkerException();
+            }
         }
 
         internal System.Drawing.Bitmap ReadFrame(CancellationToken token, out long ticks, out DateTime utc)
@@ -596,7 +606,8 @@ namespace NOMAD.MissionPlanner
         internal void StopAndWait()
         {
             Dispose();
-            if (MediaWorkerHost.FixtureFailCleanup) { throw new IOException("Media cleanup did not complete."); }
+            if (MediaWorkerHost.FixtureMode && MediaWorkerHost.FixtureFailCleanup)
+            { throw new IOException("Media cleanup did not complete."); }
             if (_resource == 0) { return; }
             var deadline = Stopwatch.StartNew();
             while (!_owner.IsFailed && deadline.ElapsedMilliseconds < 2500)

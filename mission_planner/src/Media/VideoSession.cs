@@ -165,7 +165,7 @@ namespace NOMAD.MissionPlanner
                     {
                         _error = !IsWorkerFailure(error) ? error.Message :
                             "Media worker stopped (" + MediaWorkerHost.LastFailure + "). Start the video again.";
-                        _targetFault = _targetFault ?? "Tracking stopped: the video failed: " + _error;
+                        EndTarget(_error);
                     }
                 }
             });
@@ -177,6 +177,13 @@ namespace NOMAD.MissionPlanner
                     _cancellation?.Dispose(); _cancellation = null;
                 }
             }
+        }
+
+        // The end of the media worker can have ended the target before this, and then its text stays.
+        private void EndTarget(string cause)
+        {
+            lock (_gate)
+            { RetireRegion(); _targetFault = _targetFault ?? "Tracking stopped: the video failed: " + cause; }
         }
 
         private static bool IsWorkerFailure(Exception error) => error is MediaWorkerException ||
@@ -284,6 +291,9 @@ namespace NOMAD.MissionPlanner
                         finally { frame?.Dispose(); MediaPixels.Dispose(image); }
                     }
                 }
+                // Now, because the end of the lanes and of the camera can take seconds. The view would say "Video stale".
+                catch (Exception error) when (!token.IsCancellationRequested && !IsWorkerFailure(error))
+                { EndTarget(error.Message); throw; }
                 finally
                 {
                     source.Cancel(); detector.Stop(); tracker.Stop(); depth.Stop(); display.Stop();

@@ -481,22 +481,28 @@ internal static partial class VideoLifetimeTests
     // The display lane refuses a detection that is larger than its image.
     private sealed class OversizeDetector : IVideoDetector
     {
+        internal readonly ManualResetEventSlim Release = new ManualResetEventSlim();
         public string Identity => "oversize detector";
         public IReadOnlyList<VideoDetection> Detect(Bitmap frame, CancellationToken token) =>
             new[] { new VideoDetection(2, "car", .8f, new RectangleF(0, 0, frame.Width + 10, frame.Height)) };
-        public void Dispose() { }
+        public void Dispose() => Wait(Release, "the release of the detector");
     }
 
-    // An error of the display lane ends the stream with its cause, not with a picture that stands still.
+    // An error of the display lane ends the stream with its cause, not with a picture that stands still. Fly follow gets the
+    // cause at once: here the detector holds the end of the stream.
     private static void DisplayFailure()
     {
-        var pipeline = new FakeVideoPipeline();
-        using (var session = new VideoSession(() => pipeline, (path, token) => new OversizeDetector()))
+        var pipeline = new FakeVideoPipeline(); var detector = new OversizeDetector();
+        using (var session = new VideoSession(() => pipeline, (path, token) => detector))
         {
             session.ConfigureDetection(true, ""); session.Start("fake");
             var clock = Stopwatch.StartNew();
-            while (session.State != VideoState.Stopped && clock.ElapsedMilliseconds < 30000)
+            while (session.State != VideoState.Stopped && session.TargetFault == null && clock.ElapsedMilliseconds < 30000)
             { pipeline.Frames.Add(SolidVideoImage(Color.Red)); Thread.Sleep(50); }
+            var state = session.State;
+            detector.Release.Set();
+            Check(state == VideoState.Streaming, "Fly follow got the cause only after the end of the stream: " + state);
+            Wait(session.Completion, "the end of the stream");
             Check(session.State == VideoState.Stopped && session.Error == "Detection exceeds its image." &&
                 session.TargetFault == "Tracking stopped: the video failed: Detection exceeds its image.",
                 "A failed picture left the stream " + session.State + " with: " + session.Error + " / " + session.TargetFault);
