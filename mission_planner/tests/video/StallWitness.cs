@@ -9,20 +9,23 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 // Shows what stopped while the video cases ran. It changes no check. Each kind of gap has its own witness:
 //   machine  a second process of high priority: only the computer itself can stop it
 //   disk(C:) the second process writes 4 kB through to the disk four times each second; one kind for each drive
+//   thread   the second process looks which thread waits for a page of a file, in a system call or for a processor
 //   program  a thread of highest priority in this process: a stop of the process or of all its .NET threads
 //   UI       the UI thread runs no message; its CPU time, wait reason and stack tell why
 // This file uses no type of the plugin, so that the second process stays small.
 internal sealed class StallWitness
 {
     internal const string MachineArgument = "--stall-witness";
-    private const string EndMark = " .";
+    private const string EndMark = " .", ThreadKind = "threads";
     // The second process writes who used the disk in each second with this many page reads or MB.
     private const int BusyFaults = 200, BusyMegabytes = 5, MostPrograms = 5;
+    private const int ThreadLookMs = 40, MostFiles = 8, StackRegister = 4, CodeRegister = 16;
     private const int GapMs = 100, LongUiMs = 300, FirstLookMs = 250, NextLookMs = 500, MostLooks = 6, MostLines = 25;
 
     // The counters at one time. Differences of two samples tell what the computer did between them.
@@ -59,6 +62,9 @@ internal sealed class StallWitness
     private readonly Thread _programWatch, _uiWatch;
     private readonly List<Gap> _gaps = new List<Gap>();
     private readonly List<(long Start, long End, DiskUse Use)> _uses = new List<(long, long, DiskUse)>();
+    // The threads of this program that waited for a page or in a system call. A collection waits for a managed thread
+    // in a page fault, and all other managed threads wait for the collection: the program stops with the disk.
+    private readonly List<(long Start, long End, string Place)> _waits = new List<(long, long, string)>();
     private readonly List<(long Start, string Name)> _cases = new List<(long, string)>();
     private readonly Sample _first;
     private Sample _caseStart, _uiLast;
@@ -224,7 +230,7 @@ internal sealed class StallWitness
     internal string Report()
     {
         Answer();
-        Thread.Sleep(100); // The second process can still be on its way with the last gap.
+        Thread.Sleep(200); // The second process can still be on its way with the last gap or wait.
         var text = new StringBuilder();
         using (var program = Process.GetCurrentProcess())
         {
@@ -256,6 +262,14 @@ internal sealed class StallWitness
         if (gap.Kind == "UI" || gap.Kind == "program") { text += "; " + Load(gap.Before, gap.After); }
         if (gap.Kind == "UI") { text += "; UI thread ran " + ((gap.After.Ui - gap.Before.Ui) / 10000) + " ms"; }
         if (gap.Kind == "UI" || gap.Kind == "program") { text += "; disk use " + Uses(gap.Start, gap.End); }
+        // Many threads wait in a system call all the time: only one that began near the gap can be its cause.
+        foreach (var wait in _waits.Where(item => item.End > gap.Start && item.Start < gap.End &&
+            (!item.Place.Contains("system call") || ToMs(gap.Start - item.Start) < 2 * GapMs))
+            .OrderBy(item => item.Place.Contains("system call")).ThenBy(item => item.Start).Take(MostPrograms))
+        {
+            text += Environment.NewLine + "      wait of " + ToMs(wait.End - wait.Start).ToString("F0") + " ms, " +
+                wait.Place;
+        }
         return text + string.Concat(gap.Looks.Select(look => Environment.NewLine + "      UI after " + look));
     }
 
@@ -300,7 +314,9 @@ internal sealed class StallWitness
                 new[] { "machine" }.Concat(Disks.Keys).Concat(new[] { "program" })
                 .Where(kind => !_noMachine || kind == "program").Select(kind =>
                 _unknown.Contains(kind) ? kind + " unknown" :
-                    Count(kind + " over " + GapMs + " ms", _gaps.Where(gap => gap.Kind == kind)))) + "; " +
+                    Count(kind + " over " + GapMs + " ms", _gaps.Where(gap => gap.Kind == kind)))) +
+                "; page faults over " + GapMs + " ms " + (_noMachine || _unknown.Contains(ThreadKind) ? "unknown" :
+                    _waits.Count(wait => wait.Place.Contains("page fault")).ToString()) + "; " +
                 Count("UI with an aircraft over " + LongUiMs + " ms", ui) + "; " + Load(_first, _uiLast) +
                 "; lowest free memory " + Megabytes(_fewestPages) + " MB; disk use " + Uses(0, long.MaxValue) +
                 string.Concat(ui.Take(MostLines).Select(gap => Environment.NewLine + "  " + Case(gap) + ": " +
@@ -347,6 +363,13 @@ internal sealed class StallWitness
                 continue;
             }
             if (parts[0] == "unknown") { lock (_gate) { _unknown.Add(parts[1]); } continue; }
+            if (parts[0] == "thread")
+            {
+                string place = (int.Parse(parts[3]) == _uiId ? "UI thread, " : "thread " + parts[3] + ", ") +
+                    string.Join(" ", parts.Skip(4).Take(parts.Length - 5));
+                lock (_gate) { _waits.Add((long.Parse(parts[1]), long.Parse(parts[2]), place)); }
+                continue;
+            }
             var gap = new Gap { Kind = parts[0], Start = long.Parse(parts[1]), End = long.Parse(parts[2]) };
             lock (_gate) { _gaps.Add(gap); }
         }
@@ -371,6 +394,13 @@ internal sealed class StallWitness
         new Thread(WatchPrograms) { IsBackground = true }.Start();
         using (var program = Process.GetProcessById(int.Parse(programId)))
         {
+            IntPtr handle = program.Handle;
+            new Thread(() =>
+            {
+                try { WatchThreads(handle); }
+                // This looks into a different program, which a Windows version can refuse. The other witnesses go on.
+                catch (Exception) { Console.WriteLine("unknown " + ThreadKind + EndMark); }
+            }) { IsBackground = true }.Start();
             long last = Stopwatch.GetTimestamp();
             while (!program.WaitForExit(5)) { last = WriteGap("machine", last); }
         }
@@ -397,6 +427,143 @@ internal sealed class StallWitness
             }
             last = now;
         }
+    }
+
+    // One wait of one thread. Ready: it has all that it needs, but no processor.
+    private sealed class ThreadWait
+    {
+        internal long Start, Last, Code;
+        internal bool Ready, Missed, Early;
+        internal Task<long> Question;
+        internal Task<string> Place;
+    }
+
+    // Which threads of the program wait for a page, in a system call or for a processor, and for how long. A collection
+    // suspends and resumes the thread that it waits for, many times. So the context switches do not tell the end of a
+    // wait: the wait goes on while the thread stays at the same code address, and one look can miss it.
+    private static void WatchThreads(IntPtr program)
+    {
+        var open = new Dictionary<int, ThreadWait>();
+        while (true)
+        {
+            Thread.Sleep(ThreadLookMs);
+            long now = Stopwatch.GetTimestamp();
+            var waits = ThreadWaits(program);
+            foreach (var item in open.ToList())
+            {
+                var wait = item.Value;
+                bool seen = waits.TryGetValue(item.Key, out bool ready) && ready == wait.Ready, moved = false;
+                if (wait.Question?.IsCompleted == true)
+                {
+                    moved = wait.Code != 0 && wait.Question.Result != wait.Code;
+                    wait.Code = wait.Question.Result; wait.Question = null;
+                }
+                if (!moved && (seen || !wait.Missed))
+                {
+                    wait.Missed = !seen;
+                    if (seen) { wait.Last = now; wait.Early = wait.Place?.IsCompleted == true; }
+                    if (wait.Place == null && ToMs(wait.Last - wait.Start) > GapMs)
+                    { wait.Place = Task.Run(() => Place(program, item.Key, wait.Ready)); }
+                    if (wait.Question == null) { wait.Question = Task.Run(() => CodeAddress(item.Key)); }
+                    continue;
+                }
+                open.Remove(item.Key);
+                if (wait.Place == null) { continue; }
+                Console.WriteLine("thread " + wait.Start + " " + wait.Last + " " + item.Key + " " +
+                    (wait.Place.Wait(GapMs) ? wait.Place.Result : "place unknown") +
+                    (wait.Early ? "" : ", place read at the end of the wait") + EndMark);
+            }
+            foreach (var wait in waits.Where(wait => !open.ContainsKey(wait.Key)))
+            { open.Add(wait.Key, new ThreadWait { Start = now, Last = now, Ready = wait.Value }); }
+        }
+    }
+
+    private static long CodeAddress(int id)
+    {
+        long code = 0;
+        ReadRegisters(id, (thread, registers) => code = registers[CodeRegister].ToInt64());
+        return code;
+    }
+
+    // The general registers and the code address of a thread. The thread is not stopped.
+    private static bool ReadRegisters(int id, Action<IntPtr, IntPtr[]> read)
+    {
+        const int ContextBytes = 1232, Flags = 0x30, FirstRegister = 0x78;
+        IntPtr thread = OpenThread(0x0048, false, id); // THREAD_QUERY_INFORMATION and THREAD_GET_CONTEXT
+        IntPtr memory = Marshal.AllocHGlobal(ContextBytes + 16);
+        try
+        {
+            var context = new IntPtr((memory.ToInt64() + 15) & ~15L);
+            Marshal.WriteInt32(context, Flags, 0x00100003); // CONTEXT_CONTROL and CONTEXT_INTEGER of x64
+            if (!GetThreadContext(thread, context)) { return false; }
+            read(thread, Enumerable.Range(0, CodeRegister + 1)
+                .Select(index => Marshal.ReadIntPtr(context, FirstRegister + index * 8)).ToArray());
+            return true;
+        }
+        finally { Marshal.FreeHGlobal(memory); CloseHandle(thread); }
+    }
+
+    // The threads of the program that wait; the value tells if the thread is ready. The reasons are Executive, FreePage, PageIn
+    // and PoolAllocation in their two forms: Windows gives Executive for a page of a file. Waits for a lock, an event,
+    // a time or a message have other reasons. A query for all programs takes 15 ms, this one looks only at one.
+    private static Dictionary<int, bool> ThreadWaits(IntPtr program)
+    {
+        const int Ready = 1, Waiting = 5, Bytes = 80, SystemThreadInformation = 40;
+        var reasons = new[] { 0, 1, 2, 3, 7, 8, 9, 10 };
+        var waits = new Dictionary<int, bool>();
+        bool answered = false;
+        IntPtr data = Marshal.AllocHGlobal(Bytes), thread = IntPtr.Zero;
+        while (NtGetNextThread(program, thread, 0x0040, 0, 0, out IntPtr next) == 0) // THREAD_QUERY_INFORMATION
+        {
+            if (thread != IntPtr.Zero) { CloseHandle(thread); }
+            thread = next;
+            if (NtQueryInformationThread(thread, SystemThreadInformation, data, Bytes, out _) != 0) { continue; }
+            answered = true;
+            int state = Marshal.ReadInt32(data, 68);
+            if (state == Ready || (state == Waiting && reasons.Contains(Marshal.ReadInt32(data, 72))))
+            { waits[(int)Marshal.ReadInt64(data, 48)] = state == Ready; }
+        }
+        if (thread != IntPtr.Zero) { CloseHandle(thread); }
+        Marshal.FreeHGlobal(data);
+        // No answer must not look like a program without waits.
+        if (!answered) { throw new NotSupportedException("Windows gave the state of no thread."); }
+        return waits;
+    }
+
+    // The code that the thread runs, the files that its registers point into, and the DLLs of its callers. Code that
+    // .NET compiled in the test has no file. The answer can come only when the thread has its page. No thread stops.
+    private static string Place(IntPtr program, int id, bool ready)
+    {
+        const int StackBytes = 4096;
+        string place = "ended";
+        ReadRegisters(id, (thread, registers) =>
+        {
+            IntPtr code = registers[CodeRegister];
+            // A thread in a system call stops directly after the bytes 0F 05 of its syscall instruction.
+            var before = new byte[2]; var stack = new byte[StackBytes];
+            ReadProcessMemory(program, code - 2, before, (IntPtr)2, out _);
+            bool call = before[0] == 0x0F && before[1] == 0x05;
+            ReadProcessMemory(program, registers[StackRegister], stack, (IntPtr)StackBytes, out IntPtr read);
+            // DLLs are above this address. One question for each 64 kB keeps the cost of a look small.
+            var callers = Enumerable.Range(0, (int)read / 8).Select(index => BitConverter.ToInt64(stack, index * 8))
+                .Where(address => address >= 0x7FF000000000 && address < 0x7FFFFFFF0000)
+                .Select(address => address & ~0xFFFFL).Distinct().Select(address => new IntPtr(address));
+            place = (ready ? "no processor" : call ? "system call" : "page fault") + ", code in " + (FileAt(program, code) ?? "no file") +
+                " at " + code.ToInt64().ToString("X") + ", registers in " +
+                Files(program, registers.Take(CodeRegister)) + ", stack in " + Files(program, callers);
+        });
+        return place;
+    }
+
+    private static string Files(IntPtr program, IEnumerable<IntPtr> addresses) => string.Join(", ", addresses
+        .Select(address => FileAt(program, address)).Where(name => name != null).Distinct().Take(MostFiles)
+        .DefaultIfEmpty("no file"));
+
+    private static string FileAt(IntPtr program, IntPtr address)
+    {
+        var name = new StringBuilder(520);
+        return GetMappedFileNameW(program, address, name, name.Capacity) == 0 ? null :
+            Path.GetFileName(name.ToString());
     }
 
     // SystemProcessInformation, in the layout of 64-bit Windows; Process and its counters do not give the page reads.
@@ -471,6 +638,16 @@ internal sealed class StallWitness
     [DllImport("kernel32.dll")] private static extern int GetCurrentThreadId();
     [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll")] private static extern IntPtr OpenThread(int access, bool inherit, int id);
+    [DllImport("kernel32.dll")] private static extern bool GetThreadContext(IntPtr thread, IntPtr context);
+    [DllImport("kernel32.dll")] private static extern bool ReadProcessMemory(IntPtr process, IntPtr address,
+        byte[] data, IntPtr bytes, out IntPtr read);
+    [DllImport("ntdll.dll")] private static extern int NtGetNextThread(IntPtr process, IntPtr thread, uint access,
+        uint attributes, uint flags, out IntPtr next);
+    [DllImport("ntdll.dll")] private static extern int NtQueryInformationThread(IntPtr thread, int kind, IntPtr data,
+        int bytes, out int needed);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("psapi.dll", CharSet = CharSet.Unicode)] private static extern int GetMappedFileNameW(IntPtr process,
+        IntPtr address, StringBuilder name, int size);
     [DllImport("kernel32.dll")] private static extern bool GetSystemTimes(out long idle, out long kernel,
         out long user);
     [DllImport("kernel32.dll")] private static extern bool GetProcessTimes(IntPtr process, out long created,
