@@ -79,9 +79,9 @@ namespace NOMAD.MissionPlanner
             try { Advance(camera, frameAge, aircraftMinusCamera, calibration); }
             catch (Exception error)
             {
-                // The hold goes first: the text of a fault reads symbols from the disk.
+                // The hold goes first: nothing of the report of a fault may delay it.
                 try { Stop("GO TO stopped: fault in the go-to update (" + error.GetType().Name + "; see the log)"); }
-                finally { Log.Error("Fly to here stopped after a fault in its update: " + error); }
+                finally { Log.Error("Fly to here stopped after a fault in its update", error); }
             }
         }
 
