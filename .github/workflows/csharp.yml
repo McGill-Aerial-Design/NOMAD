@@ -14,72 +14,23 @@ defaults:
   run:
     shell: pwsh
 jobs:
-  build:
-    name: Build
+  # Proof only, never merge: each job applies one deliberate break and passes when the expected cases catch it.
+  breaks:
+    name: Break ${{ matrix.break }}
     runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: microsoft/setup-msbuild@v3
-      - uses: ./.github/actions/stage-mission-planner
-      # prepare_vision.ps1 checks the SHA-256 of each cached file before it uses the file. It packs a file again if the
-      # input, the packer or the packed file does not match the key of this file. Without a cache, it packs all files.
-      - uses: actions/cache@v5
-        with:
-          path: |
-            build/vision/*.zip
-            build/vision/*.onnx
-            build/vision/*.txt
-            build/vision/packed
-            build/vision/packed-keys
-          key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1', 'scripts/build/VisionPacker.cs') }}
-      - name: Build product DLL (never install)
-        run: powershell -NoProfile -File scripts/build/build_plugin_windows.ps1
-      - name: Build offline Windows setup (never install)
-        run: powershell -NoProfile -File scripts/build/build_plugin_installer.ps1
-      # The gates test these files. The last job publishes the same files when all gates pass. A failed run keeps this
-      # artifact for one day.
-      - uses: actions/upload-artifact@v6
-        with:
-          name: unchecked-build
-          path: |
-            mission_planner/src/bin/Release/NOMADPlugin.dll
-            mission_planner/media_worker/bin/Release/NOMADMediaWorker.exe
-            build/release/plugin-build.json
-            build/installer/NOMAD-*-Setup.exe
-            build/installer/installer-manifest.json
-            build/installer/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 1  # The models are compressed already: level 6 needs more time for the same size.
-      - name: Dead-code lint (builds again)
-        run: powershell -NoProfile -File scripts/build/lint_plugin_deadcode.ps1
-
-  gates:
-    name: Gates (${{ matrix.group }})
-    needs: build
-    runs-on: windows-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
-        # Each group needs about the same time. More groups do not help: the video cases need their own five minutes.
-        include:
-          # Only the video cases: some of them measure real time. path_planner is the video case that only calculates.
-          - group: video
-            checks: video
-          - group: controls, pages and path planner
-            checks: >-
-              build_isolation core gimbal payload config_validation team geometry native_preflight simulation audio
-              version gimbal_ui ui router_ui storage ground_router path_planner
-          # The simulation host gate uses the vision files that the vision gate prepares.
-          - group: termination, fence, setup and vision
-            checks: termination fence installer vision simulation_host
+        break: [none, round, same, long, limit, exitcount, limitreport, late, refused, exit, link, closed, during, zero,
+          row, flew, unseen]
     steps:
       - uses: actions/checkout@v5
       - uses: microsoft/setup-msbuild@v3
       - uses: ./.github/actions/quiet-runner
       - uses: ./.github/actions/stage-mission-planner
       - uses: actions/cache/restore@v5
-        if: contains(matrix.checks, 'vision')
         with:
           path: |
             build/vision/*.zip
@@ -88,64 +39,5 @@ jobs:
             build/vision/packed
             build/vision/packed-keys
           key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1', 'scripts/build/VisionPacker.cs') }}
-      - uses: actions/download-artifact@v6
-        with:
-          name: unchecked-build
-      - name: Run retained product gates
-        run: |
-          # The runner uses UTC. The clock checks need a local time that is different.
-          tzutil /s 'Eastern Standard Time'
-          if ($LASTEXITCODE -ne 0) { throw 'The time zone was not set.' }
-          $benchmark = 'path planner forest benchmark'
-          foreach ($name in '${{ matrix.checks }}' -split '\s+') {
-            $check = switch ($name) {
-              'build_isolation' { , 'test_build_plugin_windows' }
-              'video' { 'test_plugin_video', '-Except', $benchmark }
-              'path_planner' { 'test_plugin_video', '-Exact', $benchmark }
-              { $_ -in 'simulation_host', 'ground_router' } { , "test_$name" }
-              default { , "test_plugin_$name" }
-            }
-            $script, $arguments = $check
-            $watch = [Diagnostics.Stopwatch]::StartNew()
-            & powershell -NoProfile -File "scripts/build/$script.ps1" @arguments
-            if ($LASTEXITCODE -ne 0) { throw "$name failed with exit $LASTEXITCODE" }
-            "$name`: $([int]$watch.Elapsed.TotalSeconds) s" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
-          }
-
-  # The main branch requires this name. It fails unless the build and each gate passed.
-  plugin:
-    name: Mission Planner plugin build and tests (Windows)
-    needs: [build, gates]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require the build and all gates
-        env:
-          BUILD: ${{ needs.build.result }}
-          GATES: ${{ needs.gates.result }}
-        run: if ($env:BUILD -ne 'success' -or $env:GATES -ne 'success') { throw "build $env:BUILD, gates $env:GATES" }
-
-  # Not in the required job: a pull request does not wait for these copies.
-  publish:
-    name: Publish the checked build
-    needs: plugin
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v6
-        with:
-          name: unchecked-build
-      - name: Upload product DLL only
-        uses: actions/upload-artifact@v6
-        with:
-          name: NOMADPlugin
-          path: mission_planner/src/bin/Release/NOMADPlugin.dll
-          if-no-files-found: error
-      - name: Upload Windows setup and identity
-        uses: actions/upload-artifact@v6
-        with:
-          name: NOMADInstaller
-          path: |
-            build/installer/NOMAD-*-Setup.exe
-            build/installer/installer-manifest.json
-            build/installer/SHA256SUMS
-          if-no-files-found: error
+      - name: Build with the break and run the cases that must catch it
+        run: scripts/build/prove_hold_breaks.ps1 -Break ${{ matrix.break }}
