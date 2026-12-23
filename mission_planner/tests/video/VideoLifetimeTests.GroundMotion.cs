@@ -383,6 +383,38 @@ internal static partial class VideoLifetimeTests
         internal double CaptureMilliseconds;
     }
 
+    // A servo mount of a leaning aircraft: the angle that comes back is the command. ArduPilot takes the lean, turned to the pan
+    // servo, from the pitch, and sends the yaw to the pan servo as it is.
+    private static void ServoMountGivesItsCommand()
+    {
+        foreach (var (roll, pitch, yaw) in new[] { (10.0, 0.0, 0.0), (0.0, -10.0, 90.0), (-15.0, 8.0, -40.0) })
+        {
+            double turn = yaw * Math.PI / 180, tilt = -60 - (pitch * Math.Cos(turn) - roll * Math.Sin(turn));
+            double command = VideoMotionHistory.ServoCommandPitch(new BodyAttitude(roll, pitch, 0), tilt, yaw, true);
+            Check(Math.Abs(command + 60) < .001, "A command of -60 came back as " + command);
+        }
+        Check(Math.Abs(VideoMotionHistory.ServoCommandPitch(new BodyAttitude(10, 5, 0), -65, 90, false) + 60) < .001,
+            "Without a pan servo, the lean was turned");
+        using (var peer = new TrackingPeer())
+        using (var history = new VideoMotionHistory(peer.Config))
+        {
+            foreach (var (name, value) in new[] { ("MNT1_TYPE", 1), ("SERVO9_FUNCTION", 6) })
+            { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.INT16, null); }
+            GimbalController.ApplyProfile(peer.Config);
+            peer.StreamAttitude = false; // Only the attitudes of this test, with the roll.
+            var clock = Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 3500)
+            {
+                peer.Attitude(0, rollDegrees: 10); peer.MotionMount(1, pitchDegrees: -60); peer.Receive(30);
+                history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
+            }
+            // The report of the test peer has a yaw of 30 deg.
+            Check(Math.Abs(GimbalController.TargetPitchDeg + 65) < .1 && Math.Abs(GimbalController.TargetYawDeg - 30) < .1,
+                "A servo mount at 10 deg of roll gave " + GimbalController.TargetPitchDeg + " / " + GimbalController.TargetYawDeg +
+                ", not -65 / 30");
+        }
+    }
+
     // The heading of the aircraft is 0, so the yaw to its nose is the reported yaw.
     private static void MountReportGivesTheGimbalAngles()
     {
@@ -404,7 +436,10 @@ internal static partial class VideoLifetimeTests
             Reports(2000, seconds => -10 - 10 * seconds);
             Check(float.IsNaN(GimbalController.TargetPitchDeg), "A mount that moves gave the gimbal pitch " +
                 GimbalController.TargetPitchDeg);
-            Reports(2000, seconds => -45);
+            Reports(3500, seconds => -20 - 1.5 * seconds);
+            Check(float.IsNaN(GimbalController.TargetPitchDeg), "A mount with a slow motor gave the gimbal pitch " +
+                GimbalController.TargetPitchDeg);
+            Reports(3500, seconds => -45);
             Check(Math.Abs(GimbalController.TargetPitchDeg + 45) < .1 && Math.Abs(GimbalController.TargetYawDeg - 30) < .1,
                 "The report of a mount that stands still did not give the gimbal angles: " + GimbalController.TargetPitchDeg +
                 " / " + GimbalController.TargetYawDeg);

@@ -1332,15 +1332,19 @@ internal static class NativeOutputTests
             clock.Advance(1100); Report(-11, 23);
             Require(GimbalController.TargetPitchDeg == -8 && GimbalController.TargetYawDeg == 20, "A small error of the mount changed " +
                 "the command to " + GimbalController.TargetPitchDeg + " / " + GimbalController.TargetYawDeg);
-            // Straight down, the report has no exact yaw.
+            // Straight down, the report has no exact yaw. The last one stays, so the arrow keys still work.
             Report(-90, null);
-            Require(GimbalController.TargetPitchDeg == -90 && StartRefusal() == GimbalController.UnknownAngle,
-                "Straight down, NOMAD knows a yaw that nobody reported: " + GimbalController.TargetYawDeg);
+            Require(GimbalController.TargetPitchDeg == -90 && GimbalController.TargetYawDeg == 20 && StartRefusal() == null,
+                "Straight down, NOMAD forgot the yaw: " + GimbalController.TargetYawDeg + ", " + StartRefusal());
         }
         using (var clock = new TestClock())
         {
             Reset(); long old = GimbalController.BindingRevision;
             Reset(); clock.Advance(1100);
+            Report(-90, null);
+            Require(GimbalController.TargetPitchDeg == -90 && StartRefusal() == GimbalController.UnknownAngle,
+                "Straight down, NOMAD knows a yaw that nobody reported: " + GimbalController.TargetYawDeg);
+            Reset(); old = GimbalController.BindingRevision; Reset(); clock.Advance(1100);
             GimbalController.Observe(old, GimbalController.Ticks(), -60, 0);
             Require(float.IsNaN(GimbalController.TargetPitchDeg), "The mount of the aircraft before gave the angles");
             Require(Complete(GimbalController.SetModeAsync(MountMode.RcTargeting)).Submitted, "The fixture mode was refused");

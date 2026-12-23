@@ -134,7 +134,7 @@ namespace NOMAD.MissionPlanner
         // A fresh attitude report of an autopilot mount, in the frames of DO_MOUNT_CONTROL. It did not change since the given
         // time, or this time is null. The RC transmitter, a mission or a different station can move the mount, so a mount
         // that stands away from the last command gives the angles for the next movement. Without a yaw (straight down), only
-        // the pitch counts. A known roll stays: a mount without a roll axis reports the roll of the aircraft.
+        // the pitch counts, and the last yaw stays. A known roll stays: a mount without a roll axis reports the roll of the aircraft.
         internal static void Observe(long binding, long? since, float pitch, float? yaw)
         {
             lock (StateGate)
@@ -149,7 +149,7 @@ namespace NOMAD.MissionPlanner
                     (_before.HasValue && Ticks() < _changed + 5 * Stopwatch.Frequency))
                 { _awayUntil = near ? 0 : Ticks() + Stopwatch.Frequency / 2; return; }
                 _awayUntil = 0;
-                _report = new GimbalDispatch(null, pitch, float.IsNaN(_written.Roll) ? 0 : _written.Roll, yaw ?? double.NaN);
+                _report = new GimbalDispatch(null, pitch, float.IsNaN(_written.Roll) ? 0 : _written.Roll, yaw ?? _written.Yaw);
                 _written = _written.With(_report);
             }
             RaiseTargetChanged();

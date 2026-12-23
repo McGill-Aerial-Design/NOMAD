@@ -366,7 +366,7 @@ namespace NOMAD.MissionPlanner
             long newest = _poses[_poses.Count - 1].Ticks, since = newest;
             for (int index = _poses.Count - 2; index >= 0 && Seconds(newest - since) < SteadySeconds; index--)
             {
-                if (Seconds(since - _poses[index].Ticks) > SteadySeconds ||
+                if (Seconds(since - _poses[index].Ticks) > ReportGapSeconds ||
                     !TryCommandAngles(_poses[index], out double before, out double yawBefore) ||
                     Math.Abs(before - pitch) > SteadyDegrees ||
                     (!vertical && Math.Abs(GeoMath.Wrap(yawBefore - yaw)) > SteadyDegrees)) { break; }
@@ -375,16 +375,46 @@ namespace NOMAD.MissionPlanner
             GimbalController.Observe(binding, Seconds(newest - since) < SteadySeconds ? (long?)null : since, (float)pitch,
                 vertical ? (float?)null : (float)yaw);
         }
-        private const double SteadySeconds = .5, SteadyDegrees = 1;
+        // A mount that turns faster than 0.5 deg/s does not stand still: a slow motor must not end its own command.
+        private const double SteadySeconds = 2, SteadyDegrees = 1, ReportGapSeconds = .5;
 
         // The frames of DO_MOUNT_CONTROL: the pitch is to the horizon, the yaw is to the nose of the aircraft.
         private bool TryCommandAngles(PoseSample pose, out double pitch, out double yaw)
         {
             pitch = yaw = 0;
+            if (pose.BodyTilt)
+            {
+                var body = TryHeading(pose.Ticks, out double nose) ? BodyAt(pose.Ticks, nose) : null;
+                if (body == null) { return false; }
+                pitch = ServoCommandPitch(body, pose.Pitch, pose.Yaw, HasPanServo());
+                yaw = GeoMath.Wrap(pose.Yaw);
+                return true;
+            }
             if (!TryHeading(pose.Ticks, out double aircraft) ||
                 !TryCameraAngles(pose.Ticks, pose, aircraft, out pitch, out _, out double heading)) { return false; }
             yaw = GeoMath.Wrap(heading - aircraft);
             return true;
+        }
+
+        // The pitch command that gave this tilt servo angle. ArduPilot sends the yaw to the pan servo as it is, and takes the lean of
+        // the aircraft from the pitch, turned to the pan servo if there is one (AP_Mount_Servo::update_angle_outputs). The
+        // camera direction (Compose) is different: a mount without a roll servo leans with the aircraft.
+        internal static double ServoCommandPitch(BodyAttitude body, double tilt, double pan, bool hasPan)
+        {
+            double turn = hasPan ? pan * Math.PI / 180 : 0;
+            return tilt + body.PitchDegrees * Math.Cos(turn) - body.RollDegrees * Math.Sin(turn);
+        }
+
+        private bool HasPanServo()
+        {
+            // SERVOn_FUNCTION: 6 is the yaw of mount 1, 12 the yaw of mount 2.
+            int function = PrimaryMount() == 2 ? 12 : 6;
+            for (int output = 1; output <= 32; output++)
+            {
+                string name = "SERVO" + output + "_FUNCTION";
+                if (_mav.param.ContainsKey(name) && _mav.param[name].Value == function) { return true; }
+            }
+            return false;
         }
 
         private byte PrimaryMount()
