@@ -32,6 +32,9 @@ namespace NOMAD.MissionPlanner
             Background = Media.Brushes.Black;
             _surface = new VideoSurface(this);
             AttachSelectionMouse(_surface);
+            // The Dashboard video has no Play button.
+            if (!_showControls)
+            { _surface.MouseLeftButtonUp += (sender, args) => { if (!_playbackRequested) { StartStream(); } }; }
             // The views always exist so status and tracking code can write to them; only a player with controls
             // shows them.
             _statusView = new VideoStatusView();
@@ -63,11 +66,30 @@ namespace NOMAD.MissionPlanner
             var frame = _displayFrame;
             if (frame == null || _frameBitmap == null)
             {
+                if (!_showControls) { PaintStatus(surface, graphics); }
                 return;
             }
 
             graphics.DrawImage(_frameBitmap, ToRect(VideoGeometry.ImageRectangle(frame.Size, surface.Viewport)));
             PaintOverlays(surface, graphics);
+            if (!_showControls && _displayedVideoFrame?.Fresh == false) { PaintStatus(surface, graphics); }
+        }
+
+        // The Dashboard video has no status line, so the picture tells why it is black or stands still.
+        private void PaintStatus(VideoSurface surface, Media.DrawingContext graphics)
+        {
+            string text = _lblStatus.Text + (_playbackRequested ? "" : "\nClick to play again.");
+            var status = new Media.FormattedText(text, CultureInfo.CurrentUICulture, System.Windows.FlowDirection.LeftToRight,
+                new Media.Typeface(WpfTheme.Font.Source), 13, _lblStatus.Foreground,
+                Media.VisualTreeHelper.GetDpi(surface).PixelsPerDip)
+            {
+                MaxTextWidth = Math.Max(1, surface.ActualWidth - 24), MaxTextHeight = Math.Max(1, surface.ActualHeight - 24),
+                TextAlignment = System.Windows.TextAlignment.Center,
+            };
+            double top = Math.Max(12, (surface.ActualHeight - status.Height) / 2);
+            graphics.DrawRoundedRectangle(LabelPlate, null, new System.Windows.Rect(
+                (surface.ActualWidth - status.Width) / 2 - 6, top - 4, status.Width + 12, status.Height + 8), 3, 3);
+            graphics.DrawText(status, new WpfPoint(12, top));
         }
 
         private void PaintOverlays(VideoSurface surface, Media.DrawingContext graphics)
@@ -312,7 +334,8 @@ namespace NOMAD.MissionPlanner
             _session.ConfigureTracking(_input);
             SetTrackingMode(_input.TrackingMode == "Area" ? VisualTrackingMode.Area : VisualTrackingMode.Object);
             _session.ConfigureDetection(_session.DetectionEnabled, _input.DetectorModelProfilePath);
-            if (wasPlaying) { StartStream(); }
+            // The Dashboard video has no Play button: it plays each input that the operator selects, also after an error.
+            if (wasPlaying || (!_showControls && _host != null)) { StartStream(); }
         }
 
         public void UpdateStreamUrl(string newUrl)

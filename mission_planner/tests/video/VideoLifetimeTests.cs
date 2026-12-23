@@ -271,6 +271,18 @@ internal static partial class VideoLifetimeTests
             Run("pending video restart uses the latest input and Stop retires it", PendingPlaybackRestart);
             Run("active input save ownership, rollback and HUD replacement", ActiveVideoInputSave);
             Run("definition editing preserves active selection", VideoDefinitionSelection);
+            Run("video restart: a selection plays after an error on the Dashboard", DashboardSelectionAfterError);
+            Run("video restart: the Dashboard shows an error, and a click plays again", DashboardShowsErrorAndClickPlays);
+            Run("video restart: a click plays again after a failure of the view", ClickPlaysAfterAViewFailure);
+            Run("video restart: the Dashboard shows that the picture stands still", DashboardShowsAFrozenCamera);
+            Run("video restart: new receiver settings wait for the old window", NewSettingsWaitForTheOldWindow);
+            Run("video restart: new receiver settings wait for a slow close", NewSettingsWaitForASlowClose);
+            Run("video restart: new receiver settings are refused while a window stays", NewSettingsAreRefusedWhileAWindowStays);
+            Run("video restart: a hidden NOMAD screen follows a selection and a Save", HiddenScreenFollowsVideoInput);
+            Run("video restart: a closed pop-out window releases its video", ClosedPopOutReleasesVideo);
+            Run("video restart: a closed window shows how its command ended", ClosedWindowShowsTheCommandEnd);
+            Run("video restart: the close of a window does not wait for the disk", ClosedWindowDoesNotWaitForTheDisk);
+            Run("video restart: a Save in Settings keeps the HUD video on", SettingsSaveKeepsHudVideo);
             Run("vision envelope, detector toggles and inference cancellation", VisionWorkerLifetime);
             Run("detector failure preserves plain video", VisionFailureKeepsVideo);
             Run("model construction hot swap, plain playback and explicit recovery", DetectionModelSwap);

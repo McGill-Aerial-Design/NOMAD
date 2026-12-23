@@ -303,6 +303,7 @@ internal static partial class VideoLifetimeTests
     {
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-Geo-" + Guid.NewGuid().ToString("N"));
         string lastFolder = null;
+        EmbeddedVideoPlayer closed = null;
         try
         {
             using (var peer = new TrackingPeer())
@@ -559,8 +560,10 @@ internal static partial class VideoLifetimeTests
                     PlayerVisionFrame(player, pipeline, Color.Black);
                     Check(player.FreezeGeoSnapshot() == null, "The freeze after the restart failed");
                     lastFolder = player.GeoFolder;
+                    closed = player;
                 }
-                Check(File.Exists(Path.Combine(lastFolder, "snapshot_1.json")), "Shutdown did not save the snapshot");
+                WaitUi(closed.GeoWrites, "the save after the close");
+                Check(File.Exists(Path.Combine(lastFolder, "snapshot_1.json")), "The close did not save the snapshot");
             }
         }
         finally { if (Directory.Exists(directory)) { Directory.Delete(directory, true); } }

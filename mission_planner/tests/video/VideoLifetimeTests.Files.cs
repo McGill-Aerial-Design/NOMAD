@@ -91,6 +91,7 @@ internal static partial class VideoLifetimeTests
         try
         {
             var pipeline = new FakeVideoPipeline();
+            System.Threading.Tasks.Task<string> saved, failed;
             using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Slow disk", Url = "udp://@:5600" }, true,
                 CancellationToken.None, () => pipeline))
             {
@@ -98,8 +99,8 @@ internal static partial class VideoLifetimeTests
                 PlayerVisionFrame(player, pipeline, Color.Red);
                 var files = GetField<FileQueue>(player, "_files");
                 _ = files.Run(disk.Wait);
-                var saved = player.SaveSnapshotAsync(directory);
-                var failed = player.SaveSnapshotAsync(Path.Combine(directory, "none"));
+                saved = player.SaveSnapshotAsync(directory);
+                failed = player.SaveSnapshotAsync(Path.Combine(directory, "none"));
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 using (var viewer = new MapViewer(new ObstacleMemory(), new GroundGrid(), () => null, files))
                 {
@@ -121,7 +122,16 @@ internal static partial class VideoLifetimeTests
                     "A snapshot without a folder gave no error");
                 using (var picture = new Bitmap(path))
                 { Check(picture.GetPixel(0, 0).R > 200 && picture.GetPixel(0, 0).B < 50, "The snapshot has a later picture: " + picture.GetPixel(0, 0)); }
+                // The window closes while the disk is slow. It does not wait, and a failure still arrives.
+                service.ClearAll(); disk.Reset(); _ = files.Run(disk.Wait);
+                saved = player.SaveSnapshotAsync(directory);
+                failed = player.SaveSnapshotAsync(Path.Combine(directory, "none"));
             }
+            Check(!saved.IsCompleted && !failed.IsCompleted, "The close of a window waited for the disk");
+            disk.Set();
+            Check(File.Exists(WaitUi(saved, "the snapshot of a closed window")), "The close of a window lost a snapshot");
+            Check(WaitUi(failed, "the failed snapshot of a closed window") == null &&
+                service.Notifications.Any(note => note.Title == "Snapshot failed"), "A closed window hid the failure of its snapshot");
         }
         finally { disk.Set(); NotificationService.Shared = shared; Directory.Delete(directory, true); }
     }

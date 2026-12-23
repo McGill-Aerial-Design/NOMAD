@@ -125,6 +125,25 @@ namespace NOMAD.MissionPlanner
         {
             _staticConfig = config;
             _staticConnectionManager = connectionManager;
+            // Also a screen that is not visible: its video would keep the old receiver, and that blocks the new one.
+            foreach (var screen in Screens.ToArray())
+            { Guard.Try("NOMAD screen update", screen.RefreshConfiguration, Guard.Notify); }
+        }
+
+        // The main screen and the pop-out window. UI thread only.
+        private static readonly List<NOMADMainScreen> Screens = new List<NOMADMainScreen>();
+
+        // The operator selected another video input: each window changes now, not at its next update.
+        internal static void RefreshVideoInputs()
+        {
+            foreach (var screen in Screens.ToArray())
+            { Guard.Try("Video input change", screen.RefreshVideoInput, Guard.Notify); }
+        }
+
+        private void RefreshVideoInput()
+        {
+            _dashboardView?.RefreshVideoInput();
+            _videoView?.UpdateData();
         }
 
         // ============================================================
@@ -152,6 +171,7 @@ namespace NOMAD.MissionPlanner
             InitializeUI();
             _headerTimer.Tick += (sender, args) => ShowPageHeader();
 
+            Screens.Add(this);
             // Don't start timer yet - wait for Activate()
         }
 
@@ -343,14 +363,15 @@ namespace NOMAD.MissionPlanner
         {
             if (disposing)
             {
+                Screens.Remove(this);
                 _updateTimer?.Stop();
                 _updateTimer?.Dispose();
                 _headerTimer.Dispose();
 
+                _videoView?.Dispose();  // First: it ends the flight command, also when a different view fails.
                 _dashboardView?.Dispose();
                 _controlsView?.Dispose();
                 _boundaryView?.Dispose();
-                _videoView?.Dispose();
                 _linksView?.Dispose();
                 _simulationView?.Dispose();
             }
