@@ -10,6 +10,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Media = System.Windows.Media;
 using WpfPoint = System.Windows.Point;
@@ -275,36 +276,58 @@ namespace NOMAD.MissionPlanner
             { args.Handled = true; ToggleFullscreen(); }
         }
 
-        public void TakeSnapshot() => TakeSnapshot(Environment.GetFolderPath(Environment.SpecialFolder.Desktop));
+        public void TakeSnapshot() => UiAsync.Run(null, () => SaveSnapshotAsync(null), "Snapshot");
 
-        internal string TakeSnapshot(string directory)
+        // Each one keeps its frame until the disk has it, and the frames of the video use the same memory.
+        private const int WaitingSnapshots = 3;
+        private int _snapshots;
+
+        // Without a folder: the Desktop. Returns the path, or null. The Desktop can be a folder of OneDrive, so the pool does
+        // all work with the disk.
+        internal async Task<string> SaveSnapshotAsync(string directory)
         {
             ValidateUiThread();
-            var source = _displayFrame;
-            if (source == null)
+            if (_displayedVideoFrame == null)
             {
                 _lblStatus.Text = "No frame available";
                 return null;
             }
 
-            string saved = null;
-            Guard.Try("Snapshot", () =>
+            const string Saving = "Saving the snapshot…";
+            string path = null, file = $"NOMAD_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png";
+            ShowSaved(Saving, WpfTheme.SecondaryText);
+            _snapshots++;
+            bool saved = await Guard.TryAsync("Snapshot", () =>
             {
-                if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathRooted(directory))
-                { throw new ArgumentException("An absolute snapshot folder is required."); }
-                string path = Path.Combine(directory, $"NOMAD_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png");
-                WriteSnapshot(source, path);
-                _lblStatus.Text = $"Saved: {Path.GetFileName(path)}";
-                _lblStatus.Foreground = WpfTheme.Success;
-                saved = path;
-            }, (name, error) =>
+                if (_snapshots > WaitingSnapshots)
+                { throw new InvalidOperationException("The last snapshots are not saved yet. Wait, then try again."); }
+                var frame = _displayedVideoFrame.Retain();
+                return _pictures.Run(() =>
+                {
+                    try
+                    {
+                        string folder = directory ?? Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+                        if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathRooted(folder))
+                        { throw new ArgumentException("An absolute snapshot folder is required."); }
+                        path = Path.Combine(folder, file);
+                        WriteSnapshot(frame.Image, path);
+                    }
+                    finally { frame.Dispose(); }
+                });
+            }, NewFile.Notify);
+            _snapshots--;
+            // The video can stop during the write. Then its text stays: no later frame would bring it back.
+            if (!IsDisposed && (_session.IsActive || _lblStatus.Text == Saving))
             {
-                _lblStatus.Text = "Snapshot could not be saved";
-                _lblStatus.Foreground = WpfTheme.Error;
-                NewFile.Notify(name, error);
-            });
+                ShowSaved(saved ? "Saved: " + file : "Snapshot could not be saved", saved ? WpfTheme.Success : WpfTheme.Error);
+            }
+            return saved ? path : null;
+        }
+
+        private void ShowSaved(string text, Media.Brush color)
+        {
+            _lblStatus.Text = text; _lblStatus.Foreground = color;
             _savedStatusUntil = System.Diagnostics.Stopwatch.GetTimestamp() + 3 * System.Diagnostics.Stopwatch.Frequency;
-            return saved;
         }
 
         internal static void WriteSnapshot(Bitmap source, string path)

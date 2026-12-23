@@ -72,7 +72,7 @@ namespace NOMAD.MissionPlanner
                 case "nomad:geo": return FreezeGeo();
                 case "nomad:snapshot":
                     // A failed snapshot gives its own notification.
-                    bool picture = _displayFrame != null;
+                    bool picture = _displayedVideoFrame != null;
                     TakeSnapshot();
                     return picture ? null : _lblStatus.Text;
                 case "nomad:play": return Press(VideoControls.PlayButton, _playbackRequested, on);
