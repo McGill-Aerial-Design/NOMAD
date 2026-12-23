@@ -1016,8 +1016,10 @@ internal static class NativeTerminationTests
         using (var peer = new Peer(initial => { initial.QuadPlane = true; initial.Others["AHRS_OPTIONS"] = 0; initial.Silent.Add("AFS_RC"); }))
         using (var widget = Card(peer))
         {
-            Require(CardText(widget) == "Refused in vertical flight · AHRS_OPTIONS is 0, without bit 1 · AFS_RC not read. Both Shifts to review",
-                "The vertical refusal hid a setting that did not come: " + CardText(widget));
+            string card = CardText(widget), detail = (string)((System.Windows.FrameworkElement)widget).ToolTip;
+            Require(card == "Refused in vertical flight by AHRS_OPTIONS · 1 not read. Both Shifts to review" &&
+                detail.Contains("AHRS_OPTIONS is 0, without bit 1") && detail.Contains("AFS_RC not read"),
+                "The vertical refusal hid a setting that did not come: " + card + "; " + detail);
         }
         // The aircraft starts again while the check waits for a setting.
         using (var peer = new Peer(initial => initial.HoldRate = true, waitForDiscovery: false))

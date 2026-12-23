@@ -166,10 +166,10 @@ namespace NOMAD.MissionPlanner
                             _reading ? "The aircraft has not answered the termination check yet." :
                             "The aircraft did not answer the termination check. NOMAD tries again.";
                     }
-                    string problem = CurrentProblem, unread = Unread;
+                    string problem = CurrentProblem, unread = string.Join(", ", UnreadNames);
                     if (problem != null) { return "The aircraft refuses TERMINATE: " + problem + "."; }
                     return ((_armed ? _outcome : null) ?? (_armed ? "TERMINATE supported." : "TERMINATE supported; aircraft is not armed.")) +
-                        (unread == null ? "" : " " + unread + ". NOMAD asks for it again.");
+                        (unread == "" ? "" : " " + unread + " not read. NOMAD asks again.");
                 }
             }
         }
