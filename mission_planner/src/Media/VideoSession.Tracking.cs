@@ -39,7 +39,7 @@ namespace NOMAD.MissionPlanner
                 _pendingSelection = new RegionSelection
                 { Frame = retained, Bounds = bounds, Sequence = source.Sequence,
                     Generation = source.Generation, ReceivedTicks = source.ReceivedTicks, Mode = mode };
-                _selectionActive = true; _targetFault = null;
+                _selectionActive = true; _targetFault = null; ClearWorkerError();
                 // The operator read the end of the last target. The error of a load stays until the next load.
                 if (_trackerReady) { _trackerError = null; }
                 ClearPendingFrame();
@@ -128,6 +128,8 @@ namespace NOMAD.MissionPlanner
                         lock (_owner._gate)
                         {
                             _owner._trackerReady = false;
+                            // The end of the media worker has its cause on the screen already.
+                            if (IsWorkerFailure(error) && _owner._workerError != null) { return; }
                             _owner.SetTrackerError(error.Message + VideoContinues(_token)); _owner._targetFault = error.Message;
                         }
                     });

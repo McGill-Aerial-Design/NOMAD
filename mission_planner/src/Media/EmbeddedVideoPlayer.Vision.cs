@@ -505,13 +505,13 @@ namespace NOMAD.MissionPlanner
                 {
                     if (_session.HasRegion(_regionRevision))
                     { PauseTracking("Target unverified; searching original reference"); }
-                    else { RetireTracking("Target lost; select again"); }
+                    else if (!RetireFailedTarget()) { RetireTracking("Target lost; select again"); }
                 }
             }
-            if (_selectionInitialized && SelectedRegion.HasValue && !_session.HasRegion(_regionRevision))
+            if (_selectionInitialized && SelectedRegion.HasValue && !_session.HasRegion(_regionRevision) && !RetireFailedTarget())
             { RetireTracking("Selected reference retired; select again"); }
             if (SelectedRegion.HasValue && !IsTracking && !WaitingForRegionInitialization &&
-                !_selectionInitialized)
+                !_selectionInitialized && !RetireFailedTarget())
             { RetireTracking("Selection expired; select the current image again"); }
             if (SelectedRegion.HasValue && RegionReady && _latestTrackingSample?.Fresh != true)
             { DisarmTracking("Video stale"); }

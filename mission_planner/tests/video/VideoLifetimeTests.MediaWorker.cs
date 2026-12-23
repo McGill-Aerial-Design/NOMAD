@@ -462,11 +462,13 @@ internal static partial class VideoLifetimeTests
                 session.MarkAirframe = true; // The fixture worker refuses this estimate.
                 session.ConfigureDepth(true); session.Start("fixture");
                 Until(() => !session.DepthEnabled, "the depth failure");
-                Check(session.DepthStatus == "Depth off: " + MediaWire.OperationUnavailable && session.AnalysisError == null &&
-                    session.State == VideoState.Streaming, "A depth failure shows: " + session.DepthStatus + "; " + session.AnalysisError);
+                const string depth = "Depth off: " + MediaWire.OperationUnavailable;
+                Check(session.DepthStatus == depth && session.AnalysisError == depth && session.State == VideoState.Streaming,
+                    "A depth failure shows: " + session.DepthStatus + "; " + session.AnalysisError);
+                typeof(VideoSession).GetMethod("SetTrackerError", Private).Invoke(session, new object[] { old });
+                Check(session.AnalysisError == old + " " + depth, "A later error is not first: " + session.AnalysisError);
                 session.MarkAirframe = false; session.ConfigureDepth(true);
                 Until(() => session.TakeDepthSample() != null, "depth after its failure");
-                SetField(session, "_trackerError", old);
                 session.ConfigureDetection(true, "");
                 Until(() => session.VisionError != null, "the detection failure");
                 Check(session.AnalysisError == "Selected model unavailable. Video continues. Review the model or press Detect to " +
@@ -478,6 +480,8 @@ internal static partial class VideoLifetimeTests
                 Check(session.AnalysisError.StartsWith("Media worker stopped (it exited with code 74)", StringComparison.Ordinal) &&
                     !session.AnalysisError.Contains(old) && session.TargetFault.Contains("it exited with code 74"),
                     "After the end of the media worker: " + session.AnalysisError + " / " + session.TargetFault);
+                session.Stop(); Wait(session.Completion, "stop after the end of the media worker");
+                Check(session.Start("fixture") && session.AnalysisError == null, "The next start shows: " + session.AnalysisError);
             }
             Check(Log.Flush(30000), "The log did not finish.");
             string text = File.ReadAllText(log);
@@ -489,6 +493,70 @@ internal static partial class VideoLifetimeTests
         {
             Log.Flush(5000); path.SetValue(null, previous);
             try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "analysis failure worker exit"); }
+            finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
+    // The real worker process dies while fly follow flies. Then the video recovers, and a new target clears the old text.
+    private static void WorkerDeathDuringFlyFollow()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-death-" + Guid.NewGuid().ToString("N"));
+        MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the worker death");
+        try
+        {
+            Directory.CreateDirectory(directory);
+            MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory; MediaWorkerHost.RequestStart();
+            var profile = new VideoInputProfile { Name = "Worker death", Url = "udp://@:5600", TrackingCalibrated = true };
+            int holds = 0, moves = 0;
+            using (var peer = new TrackingPeer())
+            using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+                Location = new Point(-2000, -2000), Size = new Size(800, 600) })
+            using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, MediaWorkerPipeline.Create, peer.Config))
+            {
+                foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .5) })
+                { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32, null); }
+                peer.Observer = (packet, ticks) =>
+                {
+                    if (packet.msgid != (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_LOCAL_NED) { return; }
+                    var sent = packet.ToStructure<MAVLink.mavlink_set_position_target_local_ned_t>();
+                    if (sent.vx == 0 && sent.vy == 0 && sent.vz == 0) { Interlocked.Increment(ref holds); }
+                    else { Interlocked.Increment(ref moves); }
+                };
+                var session = GetField<VideoSession>(player, "_session");
+                var follow = GetField<TargetFollowController>(player, "_flightFollow");
+                void Select(string name)
+                {
+                    var clock = Stopwatch.StartNew();
+                    while (!player.RegionReady)
+                    {
+                        Check(clock.ElapsedMilliseconds < 60000, "No target " + name + ": " + player.TrackingStatus + "; " +
+                            session.State + "; " + session.AnalysisError);
+                        if (!player.SelectedRegion.HasValue) { player.SelectRegion(new RectangleF(20, 8, 16, 16)); }
+                        peer.Pump(5); Tick(player);
+                    }
+                }
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
+                Select("before the worker death");
+                Check(follow.Start() == null, "Fly follow did not start: " + follow.Status);
+                SetField(player, "_flyFollowRevision", GetField<long>(player, "_regionRevision"));
+                MediaWorkerHost.CrashFixture();
+                Tick(player);
+                peer.Until(() => Volatile.Read(ref holds) > 0 && FlightCommand.ActiveName == null, "the hold: " + follow.Status);
+                peer.Until(() => follow.Status == "Fly follow stopped: the media worker stopped (it exited with code 74)" +
+                    FlightCommand.HoldWritten + ".", "the cause of the end: " + follow.Status);
+                Check(!follow.Active && Volatile.Read(ref moves) == 0, "The aircraft got " + moves + " velocities");
+                Check(session.AnalysisError?.StartsWith("Media worker stopped (it exited with code 74)") == true,
+                    "The operator reads: " + session.AnalysisError);
+                Select("after the recovery");
+                Check(session.AnalysisError == null, "The new target kept the old error: " + session.AnalysisError);
+                player.StopStream();
+            }
+        }
+        finally
+        {
+            try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker death fixture exit"); }
             finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
             MediaWorkerHost.RequestStart();
             DeleteFixtureDirectory(directory);

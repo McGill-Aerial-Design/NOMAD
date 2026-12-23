@@ -30,7 +30,7 @@ namespace NOMAD.MissionPlanner
     internal sealed partial class VideoSession
     {
         private bool _depthEnabled;
-        private string _depthStatus;
+        private string _depthStatus, _depthError;
         private long _depthRevision;
         private VideoDepthSample _pendingDepth;
         // Depth frames offered per second. Measured 2026-12-11 (video case "native tracking latency under depth load",
@@ -55,6 +55,7 @@ namespace NOMAD.MissionPlanner
             {
                 ++_depthRevision; _pendingDepth = null;
                 _depthEnabled = enabled && _isolated;
+                _depthError = null;
                 _depthStatus = !enabled ? null : _isolated ? "Depth loading" : "Depth needs the media worker.";
             }
         }
@@ -101,7 +102,7 @@ namespace NOMAD.MissionPlanner
                 {
                     if (_revision != _owner._depthRevision) { return; }
                     _owner._depthEnabled = false;
-                    _owner._depthStatus = "Depth off: " + MediaWire.OperatorError(error.GetBaseException().Message);
+                    _owner.SetDepthError("Depth off: " + MediaWire.OperatorError(error.GetBaseException().Message));
                 }
             }
 

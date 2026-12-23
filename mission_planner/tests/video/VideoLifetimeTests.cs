@@ -256,6 +256,8 @@ internal static partial class VideoLifetimeTests
             Run("tracker and result failures reach the operator", TrackerFailures);
             Run("the status bar and fly follow name a tracker failure", TrackerFailureInPlayer);
             Run("a depth or detection failure turns off only itself", AnalysisFailures);
+            Run("a failed picture ends the stream with its cause", DisplayFailure);
+            Run("a media worker that dies ends fly follow with its cause", WorkerDeathDuringFlyFollow);
             Run("pending tracker initialization waits for a fresh result without control admission", PendingRegionInitialization);
             Run("tracking samples stay independent of newer plain display frames", TrackingSampleDisplayIndependence);
             Run("selection keeps the target until a valid release", SelectionKeepsTargetUntilRelease);

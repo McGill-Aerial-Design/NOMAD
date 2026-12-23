@@ -457,7 +457,50 @@ internal static partial class VideoLifetimeTests
             }
             finally { NotificationService.Shared = previous; }
         }
+        // The worker ends during the load of a tracker: the generic error of the call does not replace the real cause.
+        foreach (bool handled in new[] { true, false })
+        {
+            var pipeline = new FakeVideoPipeline(); VideoSession session = null;
+            using (session = new VideoSession(() => pipeline, createTracker: (token, mode) =>
+            {
+                if (handled) { typeof(VideoSession).GetMethod("OnMediaWorkerFailed", Private).Invoke(session, null); }
+                throw new MediaWorkerException();
+            }))
+            {
+                session.Start("fake");
+                SpinWait.SpinUntil(() => session.AnalysisError != null && !session.TrackerLoading, 30000);
+                string text = session.AnalysisError + " / " + session.TargetFault;
+                if (!text.StartsWith(handled ? "Media worker stopped (" : "NOMAD media worker stopped;") ||
+                    (handled && text.Contains("tracking was retired")))
+                { wrong.Add("After the end of the worker in a load: " + text); }
+            }
+        }
         Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
+    // The display lane refuses a detection that is larger than its image.
+    private sealed class OversizeDetector : IVideoDetector
+    {
+        public string Identity => "oversize detector";
+        public IReadOnlyList<VideoDetection> Detect(Bitmap frame, CancellationToken token) =>
+            new[] { new VideoDetection(2, "car", .8f, new RectangleF(0, 0, frame.Width + 10, frame.Height)) };
+        public void Dispose() { }
+    }
+
+    // An error of the display lane ends the stream with its cause, not with a picture that stands still.
+    private static void DisplayFailure()
+    {
+        var pipeline = new FakeVideoPipeline();
+        using (var session = new VideoSession(() => pipeline, (path, token) => new OversizeDetector()))
+        {
+            session.ConfigureDetection(true, ""); session.Start("fake");
+            var clock = Stopwatch.StartNew();
+            while (session.State != VideoState.Stopped && clock.ElapsedMilliseconds < 30000)
+            { pipeline.Frames.Add(SolidVideoImage(Color.Red)); Thread.Sleep(50); }
+            Check(session.State == VideoState.Stopped && session.Error == "Detection exceeds its image.",
+                "A failed picture left the stream " + session.State + " with the error: " + session.Error);
+        }
+        CheckClean(pipeline);
     }
 
     // What the operator reads in the status bar, and why fly follow stopped.
@@ -471,34 +514,53 @@ internal static partial class VideoLifetimeTests
         {
             foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .5) })
             { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32, null); }
-            void Player(Action<EmbeddedVideoPlayer, FakeVideoPipeline, List<FakeVisualTracker>, Func<string>> test)
+            // "prepare" gets each new tracker: a slow computer can need more than one selection.
+            void Player(Action<FakeVisualTracker> prepare,
+                Action<EmbeddedVideoPlayer, FakeVideoPipeline, List<FakeVisualTracker>, Func<string>> test)
             {
                 var pipeline = new FakeVideoPipeline(); var trackers = new List<FakeVisualTracker>();
                 var profile = new VideoInputProfile { Name = "Tracker failure", Url = "udp://@:5600", TrackingCalibrated = true };
                 using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline, peer.Config,
-                    createTracker: (token, mode) => { var tracker = new FakeVisualTracker(); trackers.Add(tracker); return tracker; }))
+                    createTracker: (token, mode) =>
+                    { var tracker = new FakeVisualTracker(); prepare?.Invoke(tracker); trackers.Add(tracker); return tracker; }))
                 {
                     form.Controls.Clear(); form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
                     Wait(pipeline.ReadEntered, "tracker failure source");
-                    PlayerVisionFrame(player, pipeline, Color.Blue);
                     test(player, pipeline, trackers, () => GetField<System.Windows.Controls.TextBlock>(player, "_lblVisionStatus").Text);
                     player.StopStream();
                 }
             }
-            foreach (var (fault, expected) in new[] { ((Exception)new InvalidOperationException("GPU"), TrackerFault),
-                (new SelectionRefusedException(Refusal), "Selection failed: " + Refusal) })
+            // A selection and its frame are valid for 0.5 s. The limit only ends a test that hangs.
+            void Select(EmbeddedVideoPlayer player, FakeVideoPipeline pipeline, Func<bool> done)
             {
-                Player((player, pipeline, trackers, bar) =>
+                var clock = Stopwatch.StartNew();
+                while (clock.ElapsedMilliseconds < 30000)
                 {
-                    trackers[0].InitializeFault = fault;
-                    Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "The fixture refused a selection");
                     PlayerVisionFrame(player, pipeline, Color.Blue);
+                    if (!player.SelectRegion(new RectangleF(40, 30, 20, 20))) { continue; }
+                    PlayerVisionFrame(player, pipeline, Color.Blue);
+                    if (done()) { return; }
+                }
+                Check(false, "The fixture got no selection: " + player.TrackingStatus);
+            }
+            const string depthOff = "Depth off: test cause.";
+            foreach (var (fault, depth, expected) in new[] { ((Exception)new InvalidOperationException("GPU"), false, TrackerFault),
+                (new SelectionRefusedException(Refusal), false, "Selection failed: " + Refusal),
+                (new SelectionRefusedException(Refusal), true, "Selection failed: " + Refusal + " " + depthOff) })
+            {
+                bool healthy = false;
+                Player(tracker => { if (!healthy) { tracker.InitializeFault = fault; } }, (player, pipeline, trackers, bar) =>
+                {
+                    var session = GetField<VideoSession>(player, "_session");
+                    if (depth) { typeof(VideoSession).GetMethod("SetDepthError", Private).Invoke(session, new object[] { depthOff }); }
+                    Select(player, pipeline, () => session.TrackerError != null);
                     WaitUi(() => { Tick(player); return !player.SelectedRegion.HasValue; }, "failed selection");
                     if (bar() != expected) { wrong.Add("After " + fault.GetType().Name + ", the bar shows: " + bar()); }
-                    PlayerVisionFrame(player, pipeline, Color.Blue);
-                    Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "The fixture refused the next selection");
-                    PlayerVisionFrame(player, pipeline, Color.Blue);
-                    Check(player.RegionReady && bar().StartsWith("Target selected"), "The next target kept the old error: " + bar());
+                    if (depth) { return; }
+                    healthy = true;
+                    // The tracker that is loaded now can be an unhealthy one.
+                    Select(player, pipeline, () => player.RegionReady);
+                    Check(bar().StartsWith("Target selected"), "The next target kept the old error: " + bar());
                 });
             }
             peer.Observer = (packet, ticks) =>
@@ -508,10 +570,9 @@ internal static partial class VideoLifetimeTests
             };
             TargetFollowController Fly(EmbeddedVideoPlayer player, FakeVideoPipeline pipeline)
             {
-                Check(player.SelectRegion(new RectangleF(40, 30, 20, 20)), "The fixture refused a selection");
-                PlayerVisionFrame(player, pipeline, Color.Blue);
+                Select(player, pipeline, () => player.RegionReady);
                 var follow = GetField<TargetFollowController>(player, "_flightFollow");
-                Check(player.RegionReady && follow.Start() == null, "Fly follow did not start: " + follow.Status);
+                Check(follow.Start() == null, "Fly follow did not start: " + follow.Status);
                 SetField(player, "_flyFollowRevision", GetField<long>(player, "_regionRevision"));
                 return follow;
             }
@@ -525,16 +586,17 @@ internal static partial class VideoLifetimeTests
                     { wrong.Add("After " + way + ", a setpoint moves the aircraft: " + sent.vx + ", " + sent.vy); }
                 }
             }
-            Player((player, pipeline, trackers, bar) =>
+            Player(null, (player, pipeline, trackers, bar) =>
             {
                 var follow = Fly(player, pipeline);
+                var tracker = trackers[trackers.Count - 1];
                 using (var gate = new ManualResetEventSlim())
                 {
-                    trackers[0].DisposeGate = gate; trackers[0].UpdateFault = new InvalidOperationException("GPU");
+                    tracker.DisposeGate = gate; tracker.UpdateFault = new InvalidOperationException("GPU");
                     try
                     {
                         pipeline.Frames.Add(SolidVideoImage(Color.Blue));
-                        Wait(trackers[0].Disposing, "release of the failed tracker");
+                        Wait(tracker.Disposing, "release of the failed tracker");
                         Tick(player); // The view runs while the tracker is not released.
                         if (follow.Active || !follow.Status.StartsWith("Fly follow stopped: the tracker failed"))
                         { wrong.Add("Fly follow says: " + follow.Status); }
@@ -548,23 +610,6 @@ internal static partial class VideoLifetimeTests
                 if (player.TrackingStatus != TrackerFault) { wrong.Add("The tracking status is: " + player.TrackingStatus); }
                 Held(follow, "a failed tracker");
             });
-            // A tracker that hangs: the media worker ends, and this handler runs in the session.
-            string cause = MediaWorkerHost.LastFailure;
-            try
-            {
-                Player((player, pipeline, trackers, bar) =>
-                {
-                    var follow = Fly(player, pipeline);
-                    MediaWorkerHost.LastFailure = "a test cause";
-                    typeof(VideoSession).GetMethod("OnMediaWorkerFailed", Private)
-                        .Invoke(GetField<VideoSession>(player, "_session"), null);
-                    Tick(player);
-                    if (follow.Active || !follow.Status.StartsWith("Fly follow stopped: the media worker stopped (a test cause)"))
-                    { wrong.Add("After the end of the media worker, fly follow says: " + follow.Status); }
-                    Held(follow, "the end of the media worker");
-                });
-            }
-            finally { MediaWorkerHost.LastFailure = cause; }
         }
         Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
     }
