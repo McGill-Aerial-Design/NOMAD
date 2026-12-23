@@ -60,9 +60,14 @@ namespace NOMAD.MissionPlanner
 
         public NOMADProfiles Clone()
         {
-            var clone = Deserialize(Text(this));
-            clone._path = _path; clone._stored = _stored;
-            return clone;
+            return Copy(Text(this));
+        }
+
+        private NOMADProfiles Copy(string text)
+        {
+            var copy = Deserialize(text);
+            copy._path = _path; copy._stored = _stored;
+            return copy;
         }
 
         public AircraftProfile Add(NOMADConfig config)
@@ -189,7 +194,9 @@ namespace NOMAD.MissionPlanner
                 !Selected.Config.HasSameRouterSettings(active.Selected.Config);
             if (connectionChanged && connectionOpen)
             {
-                bool file = _stored.Content?.Find(active.SelectedId)?.Config.HasSameRouterSettings(active.Selected.Config) == false;
+                bool file = false;
+                _stored.Files.Run(() => file = _stored.Content?.Find(active.SelectedId)?.Config
+                    .HasSameRouterSettings(active.Selected.Config) == false).GetAwaiter().GetResult();
                 throw new InvalidOperationException("Disconnect Mission Planner before changing aircraft or physical links." +
                     (file ? " The profile file has other links than this window uses." : ""));
             }

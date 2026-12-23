@@ -7,6 +7,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -19,14 +20,21 @@ namespace NOMAD.MissionPlanner
     {
         private const string OtherWindow = "A different Mission Planner window changed the aircraft profiles. ";
         private const string ProfileFile = "Aircraft profiles", UnsavedChoice = "Aircraft profile change";
+        private const string SlowSave = "Slow aircraft profile change";
         private const string Busy = "A different Mission Planner window saves the aircraft profiles now. ";
         // A click can save, so the wait is short. A load happens on the ground.
         private const int SaveWaitMilliseconds = 500, LoadWaitMilliseconds = 5000;
 
-        // All copies of the profiles in this window share it.
+        // All copies of the profiles in this window share it. Only the work in Files uses its other values, one after the
+        // other, so a save that waits for the disk never mixes with a different one. A load fills them before that.
         private Stored _stored = new Stored();
         private sealed class Stored
         {
+            internal readonly FileQueue Files = new FileQueue();
+            // The plugin stopped. The next start reads the file, so a save that still waits must not write it or show a
+            // notification.
+            internal volatile bool Ended;
+            internal volatile Task LastChoice = Task.CompletedTask;
             // What this window read from the file or wrote to it last. Null until then.
             internal NOMADProfiles Content;
             // The time of the backup, when this window started from it. Until a save from Settings.
@@ -35,13 +43,46 @@ namespace NOMAD.MissionPlanner
             internal bool ShowsFile;
         }
 
-        public void Save() => Save(true);
+        internal FileQueue Files => _stored.Files;
+        private NotificationService Notices => _stored.Ended ? null : NotificationService.Shared;
+
+        // The UI thread waits here, and the save shows notifications. So a receiver of a notification must not wait for the UI
+        // thread: it uses BeginInvoke.
+        public void Save() => Files.Run(() => Save(true)).GetAwaiter().GetResult();
 
         // For what the operator changes in flight. The change works in this window in each case. If the file cannot have it
-        // now, it goes into the file with the next good save.
-        internal void SaveChoice(string done) => Guard.Try(UnsavedChoice, () => Save(false), (work, error) =>
-            NotificationService.Shared?.ShowFailure(work, done + " Not saved",
-                "It is used now, but not saved: " + error.GetBaseException().Message));
+        // now, it goes into the file with the next good save. The caller does not wait for the disk. The text is from this
+        // moment: a later change has its own save.
+        internal Task SaveChoice(string done)
+        {
+            string text = Text(this);
+            var saved = Files.Run(() => Guard.Try(UnsavedChoice, () => Copy(text).Save(false), (work, error) =>
+                Notices?.ShowFailure(work, done + " Not saved",
+                    "It is used now, but not saved: " + error.GetBaseException().Message)));
+            _stored.LastChoice = saved;
+            _ = WatchSave(saved, done);
+            return saved;
+        }
+
+        // A disk that hangs gives no error. One notification for all choices that wait, until the last one is saved.
+        private async Task WatchSave(Task saved, string done)
+        {
+            bool late = await Task.WhenAny(saved, Task.Delay(5000)).ConfigureAwait(false) != saved;
+            if (late && Notices?.Notifications.Any(row => row.FailedWork == SlowSave) == false)
+            {
+                Notices?.ShowFailure(SlowSave, done + " Not saved yet",
+                    "It is used now, but not saved yet: the disk does not answer.");
+            }
+            await saved.ConfigureAwait(false);
+            if (_stored.LastChoice.IsCompleted) { Notices?.RemoveFailure(SlowSave); }
+        }
+
+        // For the plugin stop. A save that did not start to write by then is lost, and the log says so.
+        internal void EndSaves()
+        {
+            if (!Files.Wait(3000)) { Log.Warn("NOMAD stopped before the disk had the aircraft profiles."); }
+            _stored.Ended = true;
+        }
 
         private void Save(bool settings)
         {
@@ -50,7 +91,7 @@ namespace NOMAD.MissionPlanner
             Exception noCopy = null;
             Locked(_path, SaveWaitMilliseconds, "Nothing was saved. Try again.", () => file = Write(settings, out noCopy));
             Guard.Try("Copy of the old aircraft profiles", () => { if (noCopy != null) { throw noCopy; } }, Guard.Notify);
-            NotificationService.Shared?.RemoveFailure(UnsavedChoice);
+            Notices?.RemoveFailure(UnsavedChoice);
             Tell(file, false);
         }
 
@@ -135,6 +176,8 @@ namespace NOMAD.MissionPlanner
             else { file = this; }
             noCopy = KeepOldFile(old);
             SavedBy = file.SavedBy = NomadRelease.Version;
+            // Directly before the write, because the work above can wait for the disk.
+            if (_stored.Ended) { throw new IOException("NOMAD stopped before the disk could take the change."); }
             NOMADConfig.WriteAtomically(_path, Text(file));
             _stored.Content = Deserialize(Text(this));
             if (settings) { _stored.BackupTime = null; }
@@ -229,7 +272,14 @@ namespace NOMAD.MissionPlanner
 
         // For Settings: the present file, with the camera and the arrow keys of this window. The other changes in flight stay
         // when no other window changed the aircraft. The aircraft gets nothing before Save.
-        internal SettingsDraft Draft(bool connected)
+        internal async Task<SettingsDraft> Draft()
+        {
+            SettingsDraft draft = null;
+            await Files.Run(() => draft = ReadDraft()).ConfigureAwait(false);
+            return draft;
+        }
+
+        private SettingsDraft ReadDraft()
         {
             NOMADProfiles file;
             try { file = ReadPresent(_path); }
@@ -249,13 +299,13 @@ namespace NOMAD.MissionPlanner
             bool same = Settings(_stored.Content?.Find(SelectedId)?.Config) == Settings(other.Config);
             other.Config = Merged(other.Config, Selected.Config, other.Config, same);
             string notice = Compare(file);
-            if (notice != "") { notice += " Save takes the values of the file." + Keep; }
-            if (notice != "" && connected)
+            if (notice == "") { return new SettingsDraft { Profiles = file }; }
+            return new SettingsDraft
             {
-                notice = "Save changes the outputs of the connected aircraft \"" + Selected.Name +
-                    "\" at once. Check its PWM limits and Safe positions first. " + notice;
-            }
-            return new SettingsDraft { Profiles = file, Notice = notice };
+                Profiles = file, Notice = notice + " Save takes the values of the file." + Keep,
+                Connected = "Save changes the outputs of the connected aircraft \"" + Selected.Name +
+                    "\" at once. Check its PWM limits and Safe positions first. ",
+            };
         }
 
         // Each warning comes from this one comparison: what this window uses now for its aircraft, and what "file" has.
@@ -289,35 +339,43 @@ namespace NOMAD.MissionPlanner
         }
 
         // At the start, at a connect and after Cancel in Settings. False when NOMAD could not read the file. "current" says that
-        // the plugin uses these profiles also after the read.
-        internal bool CheckFile(Func<bool> current) => Guard.Try(ProfileFile, () =>
+        // the plugin uses these profiles also after the read. The text is from this moment: the file does not have a later
+        // change yet, and that is no difference.
+        internal async Task<bool> CheckFile(Func<bool> current)
         {
-            var file = ReadPresent(_path);
-            if (current()) { Tell(file, true); }
-        }, (work, error) => Show("Aircraft settings not checked", error.GetBaseException().Message, false));
+            bool read = false;
+            string text = Text(this);
+            await Files.Run(() => read = Guard.Try(ProfileFile, () =>
+            {
+                var file = ReadPresent(_path);
+                if (current()) { Copy(text).Tell(file, true); }
+            }, (work, error) =>
+            { if (current()) { Show("Aircraft settings not checked", error.GetBaseException().Message, false); } })).ConfigureAwait(false);
+            return read;
+        }
 
         private void Tell(NOMADProfiles file, bool again)
         {
             string text = Compare(file);
-            if (text == "") { NotificationService.Shared?.RemoveFailure(ProfileFile); return; }
+            if (text == "") { Notices?.RemoveFailure(ProfileFile); return; }
             string action = file != null && file.Find(SelectedId) == null ? "select an aircraft." : "click Save.";
             Show("Check the aircraft settings", "\"" + Selected.Name + "\": " + text + " On the ground, open Settings and " + action, again);
         }
 
-        private static void Show(string title, string text, bool again)
+        private void Show(string title, string text, bool again)
         {
-            var service = NotificationService.Shared;
+            var service = Notices;
             if (!again && service?.Notifications.Any(row => row.FailedWork == ProfileFile && row.Message == text) == true) { return; }
             Log.Warn(text);
             service?.ShowFailure(ProfileFile, title, text);
         }
     }
 
-    // What Settings shows. Notice: the warning at its top.
+    // What Settings shows. Notice: the warning at its top. Connected: comes before it when the aircraft is connected.
     internal sealed class SettingsDraft
     {
         internal NOMADProfiles Profiles;
-        internal string Notice = "";
+        internal string Notice = "", Connected = "";
         internal bool CanSave = true, HasAircraft = true;
     }
 }

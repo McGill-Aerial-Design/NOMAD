@@ -1013,18 +1013,20 @@ internal static partial class PluginUiTests
         try
         {
             Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Down"), "The saved selection was refused.");
+            Check(profiles.Files.Wait(10000), "The first camera still waits for its file.");
             Check(Shows(service, "HUD video failed", "HUD cause"), "A HUD that keeps the old camera gave no notification.");
             Check(HiddenField(plugin, "_hudVideo") == null, "The HUD video of the old camera did not stop.");
             // Windows refuses a write while this handle is open.
             using var held = File.Open(log + ".profiles.json", FileMode.Open, FileAccess.Read, FileShare.Read);
             Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Front") && config.SelectedVideoInputName == "Front",
                 "A camera did not change, because the file cannot have it.");
+            Check(profiles.Files.Wait(10000), "The camera still waits for its file.");
             Check(Shows(service, "Camera changed. Not saved", "It is used now, but not saved: Configuration was not saved. ") &&
                 !service.Notifications.Any(item => item.Message.Contains(Path.GetDirectoryName(log))),
                 "A selection that was not saved gave no cause, or gave a path.");
             var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
                 (Action<VideoInputProfile>)(input => input.CameraDelayEstimateMs = 50));
-            Pump(() => change.IsCompleted);
+            Check(profiles.Files.Wait(10000), "The delay still waits for its file.");
             Check(change.IsCompleted && change.Result && config.SelectedVideoInput.CameraDelayEstimateMs == 50 &&
                 Shows(service, "Camera settings changed. Not saved", "Configuration was not saved. "),
                 "A measured delay did not work without the file, or gave no cause.");
@@ -1034,6 +1036,13 @@ internal static partial class PluginUiTests
             {
                 var mask = new AirframeMask(); mask.Paint(0, 0, true, 0);
                 SetHidden(player.Player, "_airframeDraft", mask);
+                // NOMAD waits for the file of Settings: the painted mask stays.
+                SetHidden(plugin, "_savingSettings", true);
+                CallHidden(player, "SaveAirframeAsync");
+                Check(ReferenceEquals(HiddenField(player.Player, "_airframeDraft"), mask) && config.SelectedVideoInput.AirframeMask == "" &&
+                    player.Player.TrackingStatus == "Mask not used: NOMAD opens or shows Settings. Close it, then save again.",
+                    "A mask that was refused is lost, or its status is wrong: " + player.Player.TrackingStatus);
+                SetHidden(plugin, "_savingSettings", false);
                 // Mission Planner's message loop keeps this context. Here, Windows Forms removes it after each DoEvents,
                 // and the rest of the work would then run on a different thread.
                 var context = SynchronizationContext.Current;
@@ -1053,7 +1062,7 @@ internal static partial class PluginUiTests
                 }
                 Check(saved.IsCompleted, "The mask is not at the camera after 3 s.");
                 saved.GetAwaiter().GetResult();
-                Check(config.SelectedVideoInput.AirframeMask == mask.Encode() && !mask.IsEmpty &&
+                Check(config.SelectedVideoInput.AirframeMask == mask.Encode() && !mask.IsEmpty && !player.Player.MarkingAirframe &&
                     player.Player.TrackingStatus == "Airframe mask used for this camera",
                     "The mask did not work without the file, or its status is wrong: " + player.Player.TrackingStatus);
             }
@@ -1089,6 +1098,7 @@ internal static partial class PluginUiTests
         {
             Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, name) && config.SelectedVideoInputName == name,
                 step + ": the camera did not change.");
+            Check(profiles.Files.Wait(10000), step + ": the camera still waits for its file.");
             Check(Shows(service, "Camera changed. Not saved") != saved, step + (saved ? ": the save failed." : ": no notice."));
         }
         try
@@ -1126,7 +1136,7 @@ internal static partial class PluginUiTests
             SetHidden(plugin, "_videoShutdown", session); SetHidden(plugin, "_profiles", profiles); SetHidden(plugin, "_config", config);
             var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
                 (Action<VideoInputProfile>)(input => input.DetectorModelProfilePath = Path.Combine(folder, model)));
-            Pump(() => change.IsCompleted);
+            Check(profiles.Files.Wait(10000), "The model still waits for its file.");
             Check(change.IsCompleted && change.Result && config.SelectedVideoInput.DetectorModelProfilePath.EndsWith(model),
                 "The model did not change: " + model);
             return config;

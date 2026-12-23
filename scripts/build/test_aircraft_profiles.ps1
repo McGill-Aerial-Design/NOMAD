@@ -214,8 +214,15 @@ function Invoke-AircraftProfileTests {
     } finally { [IO.File]::WriteAllText($primary, $validPrimary) }
     $filterType = $Plugin.GetType('NOMAD.MissionPlanner.GimbalArrowKeyFilter', $true)
     $filter = $filterType.GetConstructor([type[]]@($profilesType)).Invoke([object[]]@($selectedAlpha))
+    # The save of a change in flight runs in a queue.
+    $queue = $profilesType.GetProperty('Files', [Reflection.BindingFlags]'Instance,NonPublic').GetValue($selectedAlpha, $null)
+    $wait = $queue.GetType().GetMethod('Wait', [Reflection.BindingFlags]'Instance,NonPublic')
+    function Wait-Save {
+        if (-not $wait.Invoke($queue, [object[]]@(10000))) { throw 'The save of the arrow keys did not end in 10 s.' }
+    }
     try {
         $filterType.GetMethod('SetEnabled').Invoke($null, [object[]]@($true)) | Out-Null
+        Wait-Save
         $afterToggle = Load-Profiles
         if (-not $afterToggle.Selected.Config.GimbalArrowKeysEnabled -or
             $afterToggle.Aircraft[1].Config.GimbalArrowKeysEnabled) {
@@ -223,7 +230,7 @@ function Invoke-AircraftProfileTests {
         }
         $heldPrimary = [IO.File]::Open($primary, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
         $rejected = $false
-        try { $filterType.GetMethod('SetEnabled').Invoke($null, [object[]]@($false)) | Out-Null }
+        try { $filterType.GetMethod('SetEnabled').Invoke($null, [object[]]@($false)) | Out-Null; Wait-Save }
         catch { $rejected = $true }
         finally { $heldPrimary.Dispose() }
         if ($rejected -or $filterType.GetProperty('Enabled').GetValue($null, $null) -or
@@ -610,14 +617,22 @@ function Test-NoticeEnds {
     }
 }
 
+# The work with the file runs in a queue on a different thread. Returns its result.
+function Wait-File($Task) {
+    if (-not $Task.Wait(15000)) { throw 'The work with the profile file did not end in 15 s.' }
+    return $Task.Result
+}
+
 # As the plugin at a start, a connect and after Cancel.
 function Invoke-CheckFile($Profiles, [bool]$Current = $true) {
     $check = $profilesType.GetMethod('CheckFile', [Reflection.BindingFlags]'Instance,NonPublic')
-    $check.Invoke($Profiles, [object[]]@([Func[bool]]{ $Current }.GetNewClosure())) | Out-Null
+    # Not a script block, because the queue has no PowerShell.
+    $isCurrent = [Linq.Expressions.Expression]::Lambda([Func[bool]], [Linq.Expressions.Expression]::Constant($Current)).Compile()
+    Wait-File $check.Invoke($Profiles, [object[]]@($isCurrent)) | Out-Null
 }
 
 function Invoke-Hidden($Profiles, [string]$Name, [object[]]$Values) {
-    $profilesType.GetMethod($Name, [Reflection.BindingFlags]'Instance,NonPublic').Invoke($Profiles, $Values) | Out-Null
+    $profilesType.GetMethod($Name, [Reflection.BindingFlags]'Instance,NonPublic').Invoke($Profiles, $Values) | ForEach-Object { if ($_ -is [Threading.Tasks.Task]) { Wait-File $_ } } | Out-Null
 }
 
 # At a connect, NOMAD compares this window with the file. A window that never saved must know it too.
@@ -755,15 +770,14 @@ public sealed class NomadWriterHolder : IDisposable
         if (!_taken.WaitOne(30000)) { throw new TimeoutException("The fixture did not take the file."); }
     }
     public void Dispose() { _done.Set(); _thread.Join(); }
-    // Releases the item when Windows refuses the first try on this thread, and signals that.
+    // Releases the item when Windows refuses the first try, and signals that. The save has its own thread.
     public static ManualResetEvent DisposeAtRefusal(IDisposable item)
     {
         var refused = new ManualResetEvent(false);
-        int thread = Thread.CurrentThread.ManagedThreadId;
         EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> first = null;
         first = (sender, args) =>
         {
-            if (!(args.Exception is UnauthorizedAccessException) || Thread.CurrentThread.ManagedThreadId != thread) { return; }
+            if (!(args.Exception is UnauthorizedAccessException)) { return; }
             AppDomain.CurrentDomain.FirstChanceException -= first;
             item.Dispose(); refused.Set();
         };
@@ -819,9 +833,10 @@ function Test-LoadDuringSave {
 # What Settings shows. "Notice" is the warning at its top.
 function Get-Draft($Profiles, [bool]$Connected = $false) {
     $hidden = [Reflection.BindingFlags]'Instance,NonPublic'
-    $draft = $profilesType.GetMethod('Draft', $hidden).Invoke($Profiles, [object[]]@($Connected))
+    $draft = Wait-File $profilesType.GetMethod('Draft', $hidden).Invoke($Profiles, @())
     $values = @{}
     foreach ($field in $draft.GetType().GetFields($hidden)) { $values[$field.Name] = $field.GetValue($draft) }
+    if ($Connected) { $values.Notice = $values.Connected + $values.Notice }
     return [pscustomobject]$values
 }
 

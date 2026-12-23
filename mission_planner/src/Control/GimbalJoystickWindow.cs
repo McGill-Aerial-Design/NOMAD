@@ -177,6 +177,12 @@ namespace NOMAD.MissionPlanner
             if (s_rateUnsaved && GimbalArrowKeyFilter.TrySave("Gimbal rate changed.")) { s_rateUnsaved = false; }
         }
 
+        // For Settings: its draft can be older than the last change here, and Save would put the old rate back.
+        internal static void CopyUnsavedRate(NOMADConfig from, NOMADConfig to)
+        {
+            if (s_rateUnsaved && to != null) { to.JoystickGimbalMaxRateDegSec = from.JoystickGimbalMaxRateDegSec; }
+        }
+
         // The end of the plugin: there is no later try.
         internal static void SaveLastRate()
         {
