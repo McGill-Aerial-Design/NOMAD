@@ -169,6 +169,34 @@ internal static partial class VideoLifetimeTests
             Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);
             Run("command end: a disconnect or a failed write says that no hold went out", CommandEndWithoutHold);
             Run("command end: the hold is checked again when it is written", CommandEndChecksAtTheWrite);
+            Run("command end: an old heartbeat keeps the hold", OldHeartbeatKeepsTheHold);
+            Run("command end: a lost heartbeat ends with a hold and an alert", LostHeartbeatEndsWithAHold);
+            Run("command end: a guided target of Mission Planner gets no hold", MissionPlannerTargetGetsNoHold);
+            Run("command end: a target that stalls after the stop gets no hold", () => AStalledTargetGetsNoHold(false));
+            Run("command end: a target to the same point that stalls gets no hold", () => AStalledTargetGetsNoHold(true));
+            Run("command end: a target on another link cancels the hold that waits", ATargetOnAnotherLinkCancelsTheHold);
+            Run("command end: a target during the write of the hold alerts", ATargetDuringTheWriteOfTheHoldAlerts);
+            Run("command end: a target on a closed link cancels nothing", ATargetOnAClosedLinkCancelsNothing);
+            Run("command end: one other write gives no long wait", ABusyLinkGivesNoLongWait);
+            Run("command end: many small writes delay the hold shortly", () => ManySmallWritesDelayTheHoldShortly(false));
+            Run("command end: many small writes delay the exit shortly", () => ManySmallWritesDelayTheHoldShortly(true));
+            Run("command end: a late report of a target alerts", ALateReportAlerts);
+            Run("command end: the limit of the waits leaves time for one report", TheLimitLeavesTimeForOneReport);
+            Run("command end: a refused velocity gives no alert", ARefusedVelocityGivesNoAlert);
+            Run("command end: the exit has time for the hold", TheExitHasTimeForTheHold);
+            Run("command end: each aircraft has its own alert", EachAircraftHasItsOwnAlert);
+            Run("command end: no alert before the first velocity", NoAlertBeforeTheFirstVelocity);
+            Run("command end: a guided target of another station gets no hold", AnotherStationGetsTheAircraft);
+            Run("command end: a command on another link ends nothing", ACommandOnAnotherLinkEndsNothing);
+            Run("command end: a reposition command of this computer gets no hold", MissionPlannerRepositionGetsNoHold);
+            Run("command end: commands leave the packet events of Mission Planner alone", CommandsLeaveThePacketEventsAlone);
+            Run("command end: a new Fly To Here altitude ends nothing", MissionPlannerAltitudeEndsNothing);
+            Run("command end: a target that Mission Planner could not send gives an alert",
+                FailedMissionPlannerTargetAlerts);
+            Run("command end: a target of Mission Planner after the hold comes last", ALateMissionPlannerTargetComesLast);
+            Run("command end: a hold that waits 1 s gives an alert until the end is known", AWaitingHoldAlerts);
+            Run("command end: alerts show and speak only when the aircraft can fly on", AlertsOnlyWhenTheAircraftCanFlyOn);
+            Run("command end: the pilot comes before a closed link", ThePilotComesBeforeAClosedLink);
             Run("command end: another window sends no obstacle points during fly follow",
                 () => CommandWithholdsPointsOfAnotherPlayer(true));
             Run("command end: another window sends no obstacle points during fly to here",
@@ -177,6 +205,7 @@ internal static partial class VideoLifetimeTests
             Run("command end: Settings opens only after the stop", SettingsWaitForTheCommandEnd);
             Run("fly to here preflight: shared items, go-to items, avoidance division", PlannedGoToPreflight);
             Run("fly to here in a live player: map menu host, refusal, button and badge", PlannedGoToInPlayer);
+            Run("fly to here is blocked in the map menu when its warnings fail", FailedGoToWarnings);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
             Run("obstacle columns fade with the age of their cell", ObstacleColumnsFadeByAge);
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);
