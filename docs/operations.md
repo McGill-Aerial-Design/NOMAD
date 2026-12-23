@@ -375,6 +375,7 @@ and preferred link ID in the Links settings, using the reviewed ELRS primary
 and LTE secondary topology. An empty link list opens no physical connection.
 Connect Mission Planner with UDPCl to `127.0.0.1` and the profile's local router port.
 The plugin owns sockets/serial handles and closes them on profile replacement/unload.
+When you turn the router off in Settings, an open **Link Status** window closes. Open it again for the new router.
 Aircraft-side telemetry endpoints and video/network services are commissioned separately.
 
 ## Gimbal, payload and input
@@ -388,7 +389,9 @@ roll and yaw; **Center** requests zero on all three axes. Payload, gimbal and in
 saved while connected. Opening Settings pauses custom HID and keyboard inputs; Save retires old
 control requests and activates the reviewed mappings. Finish pending payload commands/repeats or
 send Safe before saving. Changing aircraft or physical links still requires disconnecting.
-Failed saves keep the draft open for correction. Physical HID controls retain their explicit bindings
+Failed saves keep the draft open for correction. A decimal number in Settings, a
+reconnect interval, an NMS overlap or a gimbal angle with the wrong decimal separator is refused, and the message
+names the correct one. Physical HID controls retain their explicit bindings
 and existing pitch/roll convention.
 
 Select explicit HID devices; missing or ambiguously named devices are never substituted.

@@ -152,6 +152,8 @@ internal static partial class PluginUiTests
         Case("failed link status", FailedLinkStatus);
         Case("busy clipboard", BusyClipboard);
         Case("router port in use", RouterPortInUse);
+        Case("link status of an old router", OldLinkStatus);
+        Case("decimal separators", DecimalSeparators);
         Case("HUD video failure", HudVideoFailure);
         Case("no HUD video input", NoHudVideoInput);
         Case("video selection failure", VideoSelectionFailure);
@@ -885,6 +887,71 @@ internal static partial class PluginUiTests
             Check(!text.Contains("router started") && !text.Contains("router restarted"), "The log says that the router runs.");
         }
         finally { plugin.ConnectionManager?.Dispose(); NOMADMainScreen.SetStaticConfig(null); }
+    }
+
+    // The operator leaves the Link Status window open and turns the router off and on in Settings.
+    private static void OldLinkStatus(NotificationService service, string log)
+    {
+        var plugin = new NOMADPlugin();
+        var config = new NOMADConfig { RouterClientEnabled = true };
+        SetHidden(plugin, "_config", config);
+        using var window = new NOMADForm { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        try
+        {
+            CallHidden(plugin, "UpdateConnectionManager");
+            var first = plugin.ConnectionManager;
+            window.Controls.Add(new LinkHealthPanel(first, config)); window.Show(); Application.DoEvents();
+            CallHidden(plugin, "UpdateConnectionManager");
+            Check(ReferenceEquals(plugin.ConnectionManager, first) && !window.IsDisposed, "A Save with the router on closed the window.");
+            config.RouterClientEnabled = false; CallHidden(plugin, "UpdateConnectionManager");
+            config.RouterClientEnabled = true; CallHidden(plugin, "UpdateConnectionManager");
+            Check(!ReferenceEquals(plugin.ConnectionManager, first), "The fixture has no new router.");
+            Check(window.IsDisposed, "The Link Status window of the old router is still open.");
+        }
+        finally { plugin.ConnectionManager?.Dispose(); }
+    }
+
+    private static void DecimalSeparators(NotificationService service, string log)
+    {
+        var culture = Thread.CurrentThread.CurrentCulture;
+        var wrong = new List<string>();
+        try
+        {
+            foreach (var (name, text, expected) in new (string, string, decimal?)[] { ("en-CA", "2,5", null), ("en-CA", "2.5", 2.5m),
+                ("de-DE", "2.5", null), ("de-DE", "2,5", 2.5m), ("en-CA", "12,5", null), ("en-CA", "1,000", null), ("en-CA", " -4.5 ", -4.5m), ("fr-CA", "4,5", 4.5m) })
+            {
+                Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(name);
+                var box = new WpfNumberBox { Minimum = -200, Maximum = 2000, DecimalPlaces = 1, Text = text };
+                decimal? value = null; string refusal = "";
+                try { value = box.Value; } catch (FormatException error) { refusal = error.Message; }
+                if (value != expected || (expected == null && !refusal.Contains("for decimals")))
+                { wrong.Add(name + " \"" + text + "\" = " + (value?.ToString() ?? "refused: " + refusal)); }
+            }
+            Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+            void Refused(string name, string separator, Action build)
+            {
+                try { build(); wrong.Add(name + " accepted a wrong separator"); }
+                catch (Exception error) when (error is FormatException || error is ArgumentException)
+                { if (!error.Message.Contains("Use \"" + separator + "\" for decimals")) { wrong.Add(name + ": " + error.Message); } }
+            }
+            using var link = new RouterLinkEditorForm(new NOMADConfig(), -1, "synthetic");
+            ((System.Windows.Controls.TextBox)HiddenField(link, "_reconnect")).Text = "2,5";
+            Refused("Reconnect interval", ".", () => link.BuildCandidate());
+            using var gimbal = new ServoGimbalEditorForm(new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 9 } });
+            var axis = ((System.Collections.IEnumerable)HiddenField(gimbal, "_rows")).Cast<object>()
+                .First(row => ((System.Windows.Controls.CheckBox)HiddenField(row, "Use")).IsChecked == true);
+            ((System.Windows.Controls.TextBox)HiddenField(axis, "MinimumAngle")).Text = "-4.5";
+            Refused("Gimbal angle", ",", () => gimbal.BuildCandidate());
+            var number = typeof(VisionModelEditorForm).GetMethod("Number", HiddenStatic);
+            Refused("NMS overlap", ",", () =>
+            {
+                try { number.Invoke(null, new object[] { new System.Windows.Controls.TextBox { Text = "0.5" }, "NMS overlap", .001f, .999f }); }
+                catch (TargetInvocationException error) { throw error.InnerException; }
+            });
+        }
+        finally { Thread.CurrentThread.CurrentCulture = culture; }
+        Check(wrong.Count == 0, "Wrong numbers: " + string.Join("; ", wrong));
     }
 
     private static void NoHudVideoInput(NotificationService service, string log)
