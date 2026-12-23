@@ -26,7 +26,7 @@ namespace NOMAD.MissionPlanner
 
         // The clock of the request whose first write did not end yet.
         private static Stopwatch _firstFrame;
-        // From OK to the end of the first write, or to the end of a request without one. A payload write can wait for it. Its
+        // From OK to the end of the first write, or to the end of a request without one. An obstacle batch stops for it. Its
         // reader can hold Mission Planner's write lock or OutputController.Gate, so this takes no lock. The time limit does not
         // need a thread that can hang.
         internal static bool FirstFrameWaits => Volatile.Read(ref _firstFrame)?.ElapsedMilliseconds < RepeatSeconds * 1000;
@@ -225,6 +225,8 @@ namespace NOMAD.MissionPlanner
                     request.Waiting = null;
                     request.Writing = false;
                     if (sent) { request.Sent++; }
+                    // From the end, so that Mission Planner has time to read what came during the write.
+                    else if (started) { request.LastWrite = request.SinceOk.ElapsedMilliseconds; }
                 }
             }
             return started;
@@ -241,6 +243,9 @@ namespace NOMAD.MissionPlanner
             // with the old mode, and no data after it that NOMAD does not know.
             if (request.Started > 0)
             {
+                // Each write failed, so the aircraft probably got nothing. As for the first command, a lost downlink cannot hold
+                // the termination for ever.
+                if (request.Sent == 0 && now - request.LastWrite >= StateMs) { return true; }
                 return empty && now - request.LastWrite >= GapMs && _newHeartbeats != request.Heartbeats && Age(_newHeartbeat) <= OldMs;
             }
             // The operator confirmed this one. An old state holds it back one time, and a lost downlink cannot hold it for ever.
@@ -273,7 +278,7 @@ namespace NOMAD.MissionPlanner
             else if (request.SinceOk.ElapsedMilliseconds >= RepeatSeconds * 1000)
             {
                 request.End = (request.Started > 0 ? "no confirmation" : "the link was not free for a write") + " in " + RepeatSeconds + " s" +
-                    (Fresh ? "" : ", last heartbeat " + HeartbeatAge + " s ago");
+                    (Old ? ", last heartbeat " + HeartbeatAge + " s ago" : "");
             }
             else if (!_armed) { request.End = "the aircraft disarmed"; }
             // A pilot, a failsafe or a mission can change the mode. NOMAD cannot know which, so each change ends the request.
@@ -326,7 +331,7 @@ namespace NOMAD.MissionPlanner
                 $"link {request.Locked:0.0}, first write {request.Checked:0.0}, state read again at {request.StateWait}.");
         }
 
-        private string OldHeartbeat => Fresh ? "" : " Last heartbeat " + HeartbeatAge + " s ago.";
+        private string OldHeartbeat => Old ? " Last heartbeat " + HeartbeatAge + " s ago." : "";
 
         private static string Written(Request request) => request.Sent == 0 ? "TERMINATE possibly sent, not confirmed." :
             "TERMINATE sent (" + request.Sent + (request.Sent == 1 ? " time" : " times") + "), not confirmed.";
@@ -334,13 +339,13 @@ namespace NOMAD.MissionPlanner
         // The card shows this text, and it has space for 10 short lines.
         private string RunText(Request request)
         {
-            string old = Fresh ? "" : " Heartbeat " + HeartbeatAge + " s old", link =
+            string old = Old ? " Heartbeat " + HeartbeatAge + " s old" : "", link =
                 request.SinceOk.ElapsedMilliseconds - request.Waiting > QuietMs ? " The link does not take data." :
                 request.StateWait.HasValue && request.Started == 0 ? " NOMAD reads the state again." : null;
-            if (request.Started == 0 || (request.Started == 1 && request.Writing))
+            if (request.Started == 0)
             { return "TERMINATE not sent yet." + link + (old == "" ? "" : old + "."); }
             return Written(request) + (request.Refused ? " A command was refused." : "") +
-                (link ?? (old == "" ? " NOMAD repeats it." : old + ", NOMAD waits."));
+                (link ?? (old == "" ? " NOMAD repeats it." : old + (request.Sent == 0 ? ". NOMAD tries again." : ", NOMAD waits.")));
         }
 
         private static string EndText(Request request, string mode)

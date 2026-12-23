@@ -198,6 +198,7 @@ internal static partial class VideoLifetimeTests
             Run("command end: a hold that waits 1 s gives an alert until the end is known", AWaitingHoldAlerts);
             Run("command end: alerts show and speak only when the aircraft can fly on", AlertsOnlyWhenTheAircraftCanFlyOn);
             Run("command end: the pilot comes before a closed link", ThePilotComesBeforeAClosedLink);
+            Run("obstacle points give way to a confirmed termination", PointsGiveWayToTermination);
             Run("command end: another window sends no obstacle points during fly follow",
                 () => CommandWithholdsPointsOfAnotherPlayer(true));
             Run("command end: another window sends no obstacle points during fly to here",

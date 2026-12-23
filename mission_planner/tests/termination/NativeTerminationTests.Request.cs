@@ -540,15 +540,54 @@ internal static partial class NativeTerminationTests
             var captured = peer.Capture();
             peer.Pump(4600);
             var request = peer.BeginRequest(captured);
-            peer.Pump(2300);
+            peer.Pump(1000);
             Require(peer.Serial.Faults == 0 && peer.ModeCommands == 0 && !FirstFrameWaits && Regex.IsMatch(peer.Status,
-                "^TERMINATE possibly sent, not confirmed[.] Heartbeat [0-9]+ s old, NOMAD waits[.]$"), "A failed write was repeated without a heartbeat: " + peer.Status);
+                "^TERMINATE possibly sent, not confirmed[.] Heartbeat [0-9]+ s old[.] NOMAD tries again[.]$"), "A failed write was repeated without a heartbeat: " + peer.Status);
             peer.Serial.Flows.Reset();
             Fly(peer, () => peer.Serial.Stalled.IsSet, 5000, "The second write did not start");
             Fly(peer, 200);
             Require(peer.Status.StartsWith("TERMINATE possibly sent, not confirmed. The link does not take data."), "A failed first write was forgotten: " + peer.Status);
             peer.Serial.Flows.Set();
             Require(Fly(peer, request) == Seen && peer.ModeCommands == 1, "Wrong end after a failed write: " + request.Result);
+        }
+        // The first two writes fail, and the downlink is lost. No command was complete, so NOMAD tries again.
+        {
+            using var peer = new Peer(initial => initial.Serial.Faults = 2);
+            var captured = peer.Capture();
+            peer.Pump(4600);
+            var clock = Stopwatch.StartNew();
+            var request = peer.BeginRequest(captured);
+            Require(peer.ModeSeen.Wait(8000) && clock.ElapsedMilliseconds >= 2900 && clock.ElapsedMilliseconds < 5000,
+                "Two writes failed without a heartbeat, and the next one came after " + clock.ElapsedMilliseconds + " ms: " + peer.Status);
+            peer.Pump(2000);
+            Require(peer.ModeCommands == 1, "A complete command was repeated without a heartbeat: " + peer.ModeCommands);
+            Require(Fly(peer, request) == Seen && peer.ModeCommands == 1, "Wrong end after two failed writes: " + request.Result);
+        }
+        // The last heartbeat is not known after a new binding, and a first frame has a time limit.
+        {
+            using var peer = new Peer(initial => initial.LoseModes = 1000);
+            var request = peer.BeginRequest(peer.Capture());
+            Require(peer.ModeSeen.Wait(5000), "The first frame did not go out: " + peer.Status);
+            var heartbeat = Controller.GetField("_heartbeat", HiddenInstance);
+            string text;
+            lock (Controller.GetField("_gate", HiddenInstance).GetValue(peer.ControllerInstance))
+            {
+                object before = heartbeat.GetValue(peer.ControllerInstance);
+                heartbeat.SetValue(peer.ControllerInstance, 0L);
+                text = peer.Status;
+                heartbeat.SetValue(peer.ControllerInstance, before);
+            }
+            Require(!text.Contains("s old") && !text.Contains(" s ago"), "An unknown heartbeat has an age: " + text);
+            peer.SendHeartbeat(9);
+            peer.Complete(request);
+            // A request that nobody ended: the other writers wait 10 s, and not for ever.
+            var clock = new Stopwatch();
+            typeof(Stopwatch).GetField("elapsed", HiddenInstance).SetValue(clock, 10 * Stopwatch.Frequency);
+            var first = Controller.GetField("_firstFrame", HiddenStatic);
+            first.SetValue(null, clock);
+            bool waits = FirstFrameWaits;
+            first.SetValue(null, null);
+            Require(!waits, "A first frame holds the other writers for ever");
         }
         Console.WriteLine("PASS the text says what happened to the first and to a later write");
     }
@@ -690,7 +729,7 @@ internal static partial class NativeTerminationTests
             var request = peer.BeginRequest(peer.Capture());
             Require(peer.Serial.Stalled.Wait(1000), "The write did not start");
             peer.Pump(200);
-            Require(peer.Status == Stalled, "A write that did not end was shown as sent: " + peer.Status);
+            Require(peer.Status == "TERMINATE possibly sent, not confirmed. The link does not take data.", "Wrong text for a write that did not end: " + peer.Status);
             peer.Connection.sysidcurrent = 202;
             string outcome = peer.Complete(request);
             Require(outcome == "TERMINATE possibly sent, not confirmed. Stopped: " + Changed + ". " +

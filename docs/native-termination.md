@@ -194,18 +194,22 @@ NOMAD does these checks directly before each write, and at each heartbeat. If on
 
 The first command does not need a fresh heartbeat. A busy link or a lost downlink makes the heartbeat old, although the aircraft
 is there. NOMAD then uses the last known state. The card, the review and the texts show how old the last heartbeat is.
-A write that failed counts as the first command, because the aircraft possibly got it.
+After a write that failed, the next command waits for a new heartbeat, because the aircraft possibly got the first one. If no
+heartbeat comes and no write was complete, NOMAD tries again 1.5 s after the fault.
+While a confirmed termination waits for the link, NOMAD sends no obstacle points.
 NOMAD accepts no second gesture while a request runs. After the end, a new gesture is possible.
 If you change the page during a request, the request goes on. The card shows it when you come back, and the result comes as a notification.
 
 | Text | Meaning |
 |---|---|
 | TERMINATE not sent yet. The link does not take data. | A different write holds the link. Use the radio path. |
+| TERMINATE possibly sent, not confirmed. | The first write did not end yet, or it failed. |
 | TERMINATE sent (2 times), not confirmed. | NOMAD wrote the commands to the link. The link can still lose them, and UDP shows no error. The aircraft does not show `TERMINATE`. |
 | The link does not take data. | The next command waits for a write that stalls. |
 | NOMAD reads the state again. | Data waited in the buffer. NOMAD waits for a new heartbeat, 1.5 s at most. |
 | A command was refused. | A refusal came. It can belong to a mode command from a different source. |
 | Heartbeat 5 s old, NOMAD waits. | No more commands go out until a heartbeat comes. |
+| Heartbeat 5 s old. NOMAD tries again. | No write was complete. The next one comes 1.5 s after the last fault. |
 | TERMINATE observed. Reboot required. | A heartbeat of the aircraft shows `TERMINATE`. |
 | No TERMINATE sent: ... | The request ended, and no write started. The text gives the reason. |
 | TERMINATE sent (2 times), not confirmed. Stopped: ... | The request ended. The aircraft possibly did not terminate. Look at the aircraft. |

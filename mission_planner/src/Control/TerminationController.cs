@@ -55,6 +55,8 @@ namespace NOMAD.MissionPlanner
             Action<MAVLinkInterface, MAVLink.MAVLinkMessage> reader = (link, packet) =>
             {
                 if (!ReferenceEquals(link, target.Connection)) { return; }
+                // Before the look at the buffer: Observe can wait for a lock, and more data can come in that time.
+                long looked = Stopwatch.GetTimestamp();
                 bool waited = Age(Volatile.Read(ref _lastEmpty)) > OldMs, empty = WaitingBytes(link) <= UnreadBytes;
                 if (waited && !empty) { _behind = true; }
                 if (packet.sysid == target.System &&
@@ -64,7 +66,7 @@ namespace NOMAD.MissionPlanner
                     packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_ACK ||
                     packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SYSTEM_TIME)) { Observe(target, mav, packet, waited); }
                 // After Observe: an empty buffer means that NOMAD knows what was in it.
-                if (empty) { Volatile.Write(ref _lastEmpty, Stopwatch.GetTimestamp()); }
+                if (empty) { Volatile.Write(ref _lastEmpty, looked); }
             };
             lock (_gate)
             {
@@ -178,9 +180,11 @@ namespace NOMAD.MissionPlanner
 
         private bool Fresh => _heartbeat != 0 &&
             (Stopwatch.GetTimestamp() - _heartbeat) / (double)Stopwatch.Frequency <= 3.5;
+        // Not fresh, and its age is known: a new binding or a reboot forgets the last heartbeat.
+        private bool Old => !Fresh && _heartbeat != 0;
         private long HeartbeatAge => (Stopwatch.GetTimestamp() - _heartbeat) / Stopwatch.Frequency;
         // Seconds since the last heartbeat, or null while it is fresh or if there was none.
-        internal long? OldHeartbeatAge { get { lock (_gate) { return Fresh || _heartbeat == 0 ? (long?)null : HeartbeatAge; } } }
+        internal long? OldHeartbeatAge { get { lock (_gate) { return Old ? HeartbeatAge : (long?)null; } } }
         private bool ObservedNow => Fresh && !_ambiguous && _mode.HasValue && _observedMode == _mode;
         internal bool Observed { get { lock (_gate) { return ObservedNow; } } }
         internal bool Supported { get { lock (_gate) { return Fresh && _mode.HasValue && CurrentProblem == null; } } }
@@ -266,7 +270,7 @@ namespace NOMAD.MissionPlanner
         {
             get { lock (_gate) { return _target == null ? "unavailable aircraft" :
                 $"{_config.AircraftName} (system {_target.System}, component {_target.Component}" +
-                (Fresh || _heartbeat == 0 ? ")" : $", last heartbeat {HeartbeatAge} s ago)"); } }
+                (Old ? $", last heartbeat {HeartbeatAge} s ago)" : ")"); } }
         }
 
         private void Invalidate()
