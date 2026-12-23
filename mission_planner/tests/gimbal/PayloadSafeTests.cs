@@ -307,16 +307,18 @@ internal static partial class PayloadTests
     {
         var fixture = ServoGimbal(); var connection = fixture.Connection;
         var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        connection.Send = command => command.First == 14 ? held.Task : Task.FromResult(true);
+        connection.Send = command => command.First == 14 ? held.Task : command.First == 8 ? MissionPlanner.MAVLinkInterface.Lost :
+            Task.FromResult(true);
         var gimbal = GimbalController.RequestScreenTargetAsync(5, 0, 5);
         WaitCommands(connection, 2, "First gimbal axis");
         var safe = fixture.Owner.ActAsync("servo", "safe");
         WaitCount(connection, 8, 1000, "A gimbal axis that waits for its ACK held the Safe");
+        held.SetResult(true); Wait(gimbal);
+        Check(gimbal.Result.Outcome == GimbalRequestOutcome.Unknown && Count(connection, command => command.First == 15) == 0,
+            "The next gimbal axis went before the Safe: " + gimbal.Result.Message);
         Check(!SpinWait.SpinUntil(() => safe.IsCompleted, 300), "The ACK of a gimbal axis can count for a Safe");
-        held.SetResult(true); Wait(gimbal); Wait(safe);
-        // Two frames and two equal ACKs: now each frame has its ACK.
-        Check(gimbal.Result.Outcome == GimbalRequestOutcome.Unknown && Count(connection, command => command.First == 15) == 0 &&
-            safe.Result.Contains("Safe accepted"), "The next gimbal axis went before the Safe: " + gimbal.Result.Message);
+        connection.Send = Accept; Wait(safe);
+        Check(safe.Result.Contains("Safe accepted"), "The Safe did not end after the gimbal axis: " + safe.Result);
     }
 
     // The Safe ends the repeats of its activation, and nobody sends the activation after it.
@@ -705,7 +707,7 @@ internal static partial class PayloadTests
         Check(silence < 3000, "One Safe did not go out for " + silence + " ms");
     }
 
-    // The aircraft rejects one Safe. NOMAD must not give this answer to the other one.
+    // The aircraft rejects one Safe. NOMAD must not give this answer to the other one, also when the answers are slow.
     private static void RejectedAndAcceptedSafe()
     {
         foreach (int rejected in new[] { 8, 9 })
@@ -713,7 +715,7 @@ internal static partial class PayloadTests
             var fixture = Activated(); var connection = fixture.Connection;
             Act(fixture.Owner, "other", "activate");
             Task<string>[] both = null;
-            long silence = LongestSilence(connection, 100, command => command.First != rejected, () => Task.WhenAll(
+            long silence = LongestSilence(connection, 2500, command => command.First != rejected, () => Task.WhenAll(
                 both = new[] { fixture.Owner.ActAsync("servo", "safe"), fixture.Owner.ActAsync("other", "safe") }));
             Check(both[0].Result.Contains(rejected == 8 ? "rejected Safe" : "Safe accepted") &&
                 both[1].Result.Contains(rejected == 9 ? "rejected Safe" : "Safe accepted"),
