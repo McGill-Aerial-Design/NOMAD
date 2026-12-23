@@ -273,6 +273,9 @@ internal static partial class NativeTerminationTests
             Require(peer.ModeSeen.Wait(5000), "The first frame did not go out before the stall: " + peer.Status);
             return request;
         }
+        // Milliseconds since NOMAD saw the buffer of the link empty.
+        double Age(Peer peer) => (Stopwatch.GetTimestamp() - (long)Controller.GetField("_lastEmpty", HiddenInstance)
+            .GetValue(peer.ControllerInstance)) * 1000.0 / Stopwatch.Frequency;
         // The stall begins before OK and ends just after it. Four times, because a wrong frame needs an unlucky moment.
         for (int round = 0; round < 4; round++)
         {
@@ -362,6 +365,40 @@ internal static partial class NativeTerminationTests
                 Require(Fly(peer, request) == Seen, "Stalls again and again held the termination back: " + request.Result);
             }
             Console.WriteLine("Stalls of " + stall + " ms again and again: observed after " + clock.ElapsedMilliseconds + " ms");
+        }
+        // A repeat needs a new heartbeat, and no data after it that nobody read. All of it in the lock, so no thread comes between.
+        {
+            using var peer = new Peer(initial => initial.LoseModes = 1000);
+            var request = Lost(peer);
+            object owner = peer.ControllerInstance, current = Controller.GetField("_request", HiddenInstance).GetValue(owner);
+            bool May(int unread) => (bool)Controller.GetMethod("MayWrite", HiddenInstance).Invoke(owner, new object[] { current, (int?)unread });
+            bool read, unread;
+            lock (Controller.GetField("_gate", HiddenInstance).GetValue(owner))
+            {
+                var last = current.GetType().GetField("LastWrite", HiddenInstance);
+                object before = last.GetValue(current);
+                last.SetValue(current, -5000L);
+                Controller.GetField("_newHeartbeats", HiddenInstance).SetValue(owner, 1000L);
+                Controller.GetField("_newHeartbeat", HiddenInstance).SetValue(owner, Stopwatch.GetTimestamp());
+                unread = May(100); read = May(0);
+                last.SetValue(current, before);
+            }
+            Require(read && !unread, "A repeat with data that nobody read: " + unread + "; without it: " + read);
+            peer.SendHeartbeat(9);
+            Require(peer.Complete(request).Contains(land), "The request did not end: " + request.Result);
+        }
+        // OK comes just after the stall: the buffer is empty, but it had only old heartbeats.
+        {
+            using var peer = new Peer();
+            var captured = peer.Capture();
+            using (new Held(peer.Connection.writelock)) { Stall(peer); }
+            var clock = Stopwatch.StartNew();
+            while (!(peer.Connection.BaseStream.BytesToRead == 0 && Age(peer) < 100) && clock.ElapsedMilliseconds < 3000) { Thread.Sleep(1); }
+            var request = peer.BeginRequest(captured);
+            peer.Pump(700);
+            Require(peer.ModeCommands == 0, "A request after old heartbeats used them as the state: " + peer.ModeCommands + " frames; " + peer.Status);
+            peer.SendHeartbeat(9);
+            Ends(peer, request, 0, land, "A frame went out after old heartbeats");
         }
         Console.WriteLine("PASS a change that Mission Planner did not read stops each frame; a confirmed first frame always has an end of its wait");
     }
