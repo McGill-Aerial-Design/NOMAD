@@ -230,7 +230,7 @@ internal static partial class VideoLifetimeTests
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
-            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Feedback", Url = "udp://@:5600",
+            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Feedback", Url = OwnAddress(),
                 TrackingCalibrated = true }, true, CancellationToken.None, () => pipeline,
                 createTracker: (token, mode) => new FakeVisualTracker()))
             {
@@ -254,7 +254,7 @@ internal static partial class VideoLifetimeTests
     private static void StaleVideoDisplay()
     {
         var fake = new FakeVideoPipeline();
-        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Stall", Url = "udp://@:5600" },
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Stall", Url = OwnAddress() },
             true, CancellationToken.None, () => fake, createTracker: (token, mode) => new FakeVisualTracker()))
         {
             player.StartStream(); Wait(fake.ReadEntered, "stalled player startup");
@@ -570,7 +570,7 @@ internal static partial class VideoLifetimeTests
     {
         var fake = new FakeVideoPipeline();
         // A real tracker starts the media worker, and Stop then waits for that start. This case does not track.
-        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Pixels", Url = "udp://@:5600" },
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Pixels", Url = OwnAddress() },
             true, CancellationToken.None, () => fake, createTracker: (token, mode) => new FakeVisualTracker()))
         {
             player.StartStream(); Wait(fake.ReadEntered, "pixel video");

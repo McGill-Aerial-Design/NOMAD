@@ -307,7 +307,7 @@ internal static partial class VideoLifetimeTests
         var pipeline = new FakeVideoPipeline();
         string modelA = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "owned-model-A.json");
         string modelB = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "owned-model-B.json");
-        var input = new VideoInputProfile { Name = "Provenance", Url = "udp://@:5600", DetectorModelProfilePath = modelA };
+        var input = new VideoInputProfile { Name = "Provenance", Url = OwnAddress(), DetectorModelProfilePath = modelA };
         try
         {
             using (var player = new EmbeddedVideoPlayer(input, true, CancellationToken.None, () => pipeline,
@@ -422,7 +422,7 @@ internal static partial class VideoLifetimeTests
     private static void ModelSwitchKeepsRegionAndSource()
     {
         var pipeline = new FakeVideoPipeline();
-        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Owned", Url = "udp://@:5600" },
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Owned", Url = OwnAddress() },
             true, CancellationToken.None, () => pipeline, createTracker: (token, mode) => new FakeVisualTracker()))
         {
             player.StartStream(); Wait(pipeline.ReadEntered, "model-only source");

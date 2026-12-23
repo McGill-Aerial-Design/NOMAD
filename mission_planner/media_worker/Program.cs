@@ -342,6 +342,7 @@ namespace NOMAD.MissionPlanner
 
             private void WaitForFixtureLoad(CancellationToken token)
             {
+                LastOperation = "loading"; // For the test: only now this operation has the GPU.
                 using (var loaded = EventWaitHandle.OpenExisting(_fixtureLoad))
                 { WaitHandle.WaitAny(new[] { loaded, token.WaitHandle }); }
                 token.ThrowIfCancellationRequested();
