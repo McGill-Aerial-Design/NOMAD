@@ -86,9 +86,15 @@ namespace NOMAD.MissionPlanner
         }
 
         // Hiding the video ends the selection and tracking.
-        private void OnHostVisibleChanged(object sender, EventArgs args)
+        private void OnHostVisibleChanged(object sender, EventArgs args) => LookAtHost();
+
+        // WinForms gives no VisibleChanged event to a control when a parent hides, so each frame also looks.
+        private bool _hostShown;
+        private void LookAtHost()
         {
-            if (((Control)sender).Visible) { return; }
+            bool left = _hostShown && _host?.Visible == false;
+            _hostShown = _host?.Visible == true;
+            if (!left) { return; }
             Interlocked.Increment(ref _pageLeft);
             if (!_showControls) { return; }
             lock (_visionGate) { _trackingVisible = false; }
