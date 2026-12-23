@@ -99,7 +99,8 @@ namespace NOMAD.MissionPlanner
         private static double Angle(string value)
         {
             if (!double.TryParse(value, NumberStyles.Float, CultureInfo.CurrentCulture, out double result))
-                throw new FormatException("Enter both gimbal angle limits in degrees.");
+                throw new FormatException("Enter both gimbal angle limits in degrees. " +
+                    WpfNumberBox.DecimalHint(CultureInfo.CurrentCulture));
             return result;
         }
     }

@@ -91,7 +91,10 @@ namespace NOMAD.MissionPlanner
             if (!Active) { return; }
             var target = _command.Target;
             if (!target.IsCurrent) { Stop("GO TO stopped: aircraft connection changed"); return; }
-            string refusal = TargetFollowController.Refusal(target);
+            // As in TargetFollowController.Update: a target of someone else, no news, and then a change by the pilot.
+            if (_command.NewGuidedTarget) { Stop("GO TO stopped: a new guided target"); return; }
+            string refusal = TargetFollowController.Refusal(target, out double heartbeatAge);
+            if (heartbeatAge > TargetFollowController.HeartbeatSeconds) { Stop("GO TO stopped: heartbeat lost"); return; }
             // The pilot changed mode or disarmed: the aircraft is no longer ours; send nothing.
             if (refusal != null) { _command.EndSilent("GO TO stopped: " + refusal + " No command sent."); return; }
             long now = Stopwatch.GetTimestamp();

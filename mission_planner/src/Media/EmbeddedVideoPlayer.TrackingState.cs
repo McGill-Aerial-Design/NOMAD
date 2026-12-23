@@ -18,6 +18,8 @@ namespace NOMAD.MissionPlanner
 
         private void DisarmTracking(string reason)
         {
+            // The end of the tracker or of the media worker is the first cause of all other reasons.
+            if (RetireFailedTarget()) { return; }
             StopFlyFollow(reason);
             if (!SelectedRegion.HasValue)
             { RetireTracking(reason + "; select again"); return; }
