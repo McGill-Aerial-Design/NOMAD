@@ -104,7 +104,8 @@ internal static class NativeOutputTests
         internal TestClock() { GimbalController.Pause = Wait; }
         private Task Wait(int milliseconds)
         {
-            var end = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            // The work after the pause runs in End, so that a deadline is complete, with its notification, when End returns.
+            var end = new TaskCompletionSource<bool>();
             lock (_pauses) { _pauses.Add((milliseconds, end)); }
             return end.Task;
         }
@@ -121,6 +122,17 @@ internal static class NativeOutputTests
                 _pauses.RemoveAll(pause => pause.Milliseconds == milliseconds);
             }
             ends.ForEach(end => end.SetResult(true));
+        }
+        internal void EndOldest(int milliseconds)
+        {
+            TaskCompletionSource<bool> end;
+            lock (_pauses)
+            {
+                int index = _pauses.FindIndex(pause => pause.Milliseconds == milliseconds);
+                Require(index >= 0, "The test clock has no pause of " + milliseconds + " ms");
+                end = _pauses[index].End; _pauses.RemoveAt(index);
+            }
+            end.SetResult(true);
         }
         public void Dispose() { GimbalController.Pause = _before; End(3000); End(50); }
     }
@@ -147,6 +159,10 @@ internal static class NativeOutputTests
             System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
         Require(SpinWait.SpinUntil(() => (int)inflight.GetValue(null) == 0, 2000),
             "Fire-and-forget gimbal request did not finish within two seconds");
+        // The notification comes after the result.
+        var run = (Task)typeof(GimbalController).GetField("_run",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
+        Require(run.Wait(2000), "The notification of a gimbal request did not end within two seconds");
     }
     private static void BlockingNativeHelpers()
     {
@@ -450,7 +466,15 @@ internal static class NativeOutputTests
                 Require(GimbalController.LastInputStatus.StartsWith("Waiting"),
                     "The line does not show that the newest click waits: " + GimbalController.LastInputStatus);
                 // The answer to a click must not need the end of the command before it.
-                if (late) { clock.End(3000); Complete(last); }
+                if (late)
+                {
+                    // The deadlines of the click that runs and of the replaced click are not that of the newest click.
+                    clock.EndOldest(3000); clock.EndOldest(3000);
+                    Require(!last.IsCompleted && GimbalController.LastInputStatus.StartsWith("Waiting"),
+                        "The newest click ended at the deadline of an older one: " + GimbalController.LastInputStatus);
+                    clock.EndOldest(3000);
+                    Require(last.IsCompleted, "The newest click did not end at its own deadline");
+                }
                 held.SetResult(true);
                 Complete(first);
                 if (!late)

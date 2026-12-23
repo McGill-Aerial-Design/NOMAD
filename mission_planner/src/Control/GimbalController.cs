@@ -518,7 +518,7 @@ namespace NOMAD.MissionPlanner
                 }
                 _inflight = 1; _running = request;
             }
-            _ = RunAsync(request);
+            _run = RunAsync(request);
             return request.Result.Task;
         }
         // In StateGate.
@@ -559,6 +559,8 @@ namespace NOMAD.MissionPlanner
             return start;
         }
         private const string Sending = "Sending the gimbal command.";
+        // The request that runs, up to its last notification. A test waits for it.
+        private static Task _run = Task.CompletedTask;
         private static void Begin(Request request, Request replaced, bool start)
         {
             replaced?.Result.TrySetResult(new GimbalRequestResult(GimbalRequestOutcome.NotSent,
@@ -566,7 +568,7 @@ namespace NOMAD.MissionPlanner
             try { ManualInput?.Invoke(); }
             finally
             {
-                if (start) { _ = RunAsync(request); }
+                if (start) { _run = RunAsync(request); }
                 else if (request != null) { _ = ExpireAsync(request); }
             }
             if (request != null) { RaiseTargetChanged(); }
