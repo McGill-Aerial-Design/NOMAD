@@ -992,6 +992,8 @@ internal static class NativeOutputTests
     private static void OldAircraftGetsAndGivesNothing()
     {
         var connection = ResetServo(out _);
+        // The fake reports a command before NOMAD records its angle, so the old angles must be there from the start.
+        Known();
         OutputController.ConnectionChanged += GimbalController.InvalidateInput;
         try
         {
@@ -1050,7 +1052,7 @@ internal static class NativeOutputTests
             }
             var result = Complete(retract);
             // The stick is still held after the click.
-            for (int index = 0; index < 15; index++) { sample(); DrainGimbal(); }
+            for (int index = 0; index < 15; index++) { sample(); clock.Drain(); }
             Require(result.Submitted && connection.Mounts.Last() == (int)MountMode.Retract,
                 scenario + " was lost: " + result.Message + " Mount commands: " + string.Join(" ", connection.Mounts));
             Require(GimbalController.SelectedMode == MountMode.Retract, scenario + " is not the mode on the screen");
@@ -1293,6 +1295,8 @@ internal static class NativeOutputTests
     private static void SameAircraftAgainStartsNew()
     {
         var connection = ResetServo(out _);
+        // The fake reports a command before NOMAD records its angle, so the old angles must be there from the start.
+        Known();
         OutputController.ConnectionChanged += GimbalController.InvalidateInput;
         try
         {
