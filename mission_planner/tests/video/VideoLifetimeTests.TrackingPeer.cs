@@ -68,6 +68,13 @@ internal static partial class VideoLifetimeTests
         private readonly List<(int Message, int Microseconds)> _intervals = new List<(int, int)>();
         internal (int Message, int Microseconds)[] IntervalRequests { get { lock (_gate) { return _intervals.ToArray(); } } }
         internal volatile bool StreamAttitude = true;
+        // The boot clock of the autopilot, and how it answers TIMESYNC: the delay of the request and of the answer.
+        private long _bootTicks = Stopwatch.GetTimestamp();
+        internal uint BootMs => 1 + (uint)((Stopwatch.GetTimestamp() - Interlocked.Read(ref _bootTicks)) * 1000 /
+            Stopwatch.Frequency);
+        internal volatile bool AnswerClock = true;
+        internal volatile int ClockUpMs, ClockDownMs;
+        internal void Reboot() => Interlocked.Exchange(ref _bootTicks, Stopwatch.GetTimestamp());
         // Optional: sees each packet NOMAD sent, with the Stopwatch time the peer decoded it (on the peer thread).
         internal volatile Action<MAVLink.MAVLinkMessage, long> Observer;
         internal int ServoAckLimit = int.MaxValue, ServoAckDelayMs;
@@ -95,6 +102,9 @@ internal static partial class VideoLifetimeTests
             _previousConnection = OutputController.CurrentConnection;
             // A new aircraft got no obstacle points of an earlier case, so a command has no quiet start.
             typeof(TargetFollowController).GetField("_obstacleWrittenTicks", System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic).SetValue(null, 0L);
+            // NOMAD asked an earlier aircraft for its clock: the next request must not wait for that.
+            typeof(AutopilotClock).GetField("_asked", System.Reflection.BindingFlags.Static |
                 System.Reflection.BindingFlags.NonPublic).SetValue(null, 0L);
             _listener.Start();
             _serial.client = new TcpClient("127.0.0.1", ((IPEndPoint)_listener.LocalEndpoint).Port);
@@ -220,16 +230,28 @@ internal static partial class VideoLifetimeTests
         internal MAVLink.MAVLinkMessage Latest(MAVLink.MAVLINK_MSG_ID id) => Connection.MAV.getPacketLast((uint)id);
 
         internal void MotionPosition(double latitude, double longitude, double altitude, double homeAltitude,
-            byte fix = 3, uint boot = 1, bool sendHome = true, double northSpeed = 0)
+            byte fix = 3, uint? boot = null, bool sendHome = true, double northSpeed = 0)
         {
             if (sendHome) { Send(MAVLink.MAVLINK_MSG_ID.HOME_POSITION, new MAVLink.mavlink_home_position_t
             { latitude = 450000000, longitude = 0, altitude = (int)(homeAltitude * 1000) }); }
             Send(MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT, new MAVLink.mavlink_gps_raw_int_t { fix_type = fix });
             Send(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, new MAVLink.mavlink_global_position_int_t
             { lat = (int)(latitude * 1e7), lon = (int)(longitude * 1e7), alt = (int)(altitude * 1000),
-                relative_alt = (int)((altitude - homeAltitude) * 1000), time_boot_ms = boot,
+                relative_alt = (int)((altitude - homeAltitude) * 1000), time_boot_ms = boot ?? BootMs,
                 vx = (short)(northSpeed * 100) });
         }
+
+        // What a NOMAD flight command needs from the aircraft: a fresh position and the answer of its clock.
+        internal void ReadyToFly()
+        {
+            var target = OutputController.CaptureTarget(Config);
+            Until(() => { AutopilotClock.Ask(target); return AutopilotClock.TryAge(target, BootMs, out _); },
+                "the answer to TIMESYNC");
+            MotionPosition(45, 0, 150, 100); Receive(100);
+        }
+
+        internal void Clock(long tc1, long ts1) =>
+            Send(MAVLink.MAVLINK_MSG_ID.TIMESYNC, new MAVLink.mavlink_timesync_t { tc1 = tc1, ts1 = ts1 });
 
         internal void MotionMount(byte device, byte system = 201, double yawDegrees = 30, double pitchDegrees = -45)
         {
@@ -268,7 +290,16 @@ internal static partial class VideoLifetimeTests
                     if (packet == null) { continue; }
                     _workerState = "handling message " + packet.msgid;
                     Observer?.Invoke(packet, Stopwatch.GetTimestamp());
-                    if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.MOUNT_CONTROL)
+                    if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.TIMESYNC)
+                    {
+                        var request = packet.ToStructure<MAVLink.mavlink_timesync_t>();
+                        if (request.tc1 != 0 || !AnswerClock) { continue; }
+                        if (ClockUpMs > 0) { Thread.Sleep(ClockUpMs); }
+                        long clock = BootMs * 1000000L;
+                        if (ClockDownMs > 0) { Thread.Sleep(ClockDownMs); }
+                        Clock(clock, request.ts1);
+                    }
+                    else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.MOUNT_CONTROL)
                     { Interlocked.Increment(ref _mountTargets); }
                     else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG)
                     {

@@ -112,9 +112,10 @@ internal static partial class VideoLifetimeTests
         double now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
         for (int scan = 0; scene != null && scan < 3; scan++)
         { map.Integrate(FollowCamera(epoch, Stopwatch.GetTimestamp()), PointScan(scene), now - 1 + scan * .3); }
-        follow = new TargetFollowController(peer.Config) { Map = map, ObstacleTicks = Stopwatch.GetTimestamp() };
+        follow = new TargetFollowController(peer.Config) { Map = map };
         var goTo = new PlannedGoToController(peer.Config, follow);
-        peer.MotionPosition(45, 0, 150, 100); peer.Receive(100);
+        peer.ReadyToFly();
+        follow.ObstacleTicks = Stopwatch.GetTimestamp();
         var goal = GoToGoal(goalNorth, goalEast);
         string refusal = goTo.Start(goal.Latitude, goal.Longitude, FollowCamera(epoch, Stopwatch.GetTimestamp()), false,
             true, .1);
@@ -193,16 +194,16 @@ internal static partial class VideoLifetimeTests
     }
 
     // The aircraft reports 50 m up at (0, 0) and 5 m/s north, as commanded for 1.2 s. The pose of the frame is older:
-    // 2.5 m south, or 2 m higher before a descent. In the last pass the report is 0.6 s old: the aircraft is 3 m north
-    // of it and the frame 0.5 m north. A pole stands 12 m north, its top 2 m below the aircraft. The command leads to
-    // 10.5 m north. The stop rule refuses 5 m/s from the true place, but not 14.5 m from the pole or without it.
+    // 2.5 m south, or 2 m higher before a descent. In the last pass the report is 0.3 s old: the aircraft is 1.5 m
+    // north of it and the frame 1 m south. A pole stands 12 m north, its top 2 m below the aircraft. The command leads
+    // to 10.5 m north. The stop rule refuses 5 m/s from the true place, but not 14.5 m from the pole or without it.
     private static void PlansFromThePositionReport()
     {
         using (var peer = new TrackingPeer())
         {
             var pole = new List<double[]> { new[] { 12.0, 0, 2 } };
             var faults = new List<string>();
-            foreach (var (south, higher, age) in new[] { (2.5, 0.0, 0.0), (0.0, 2.0, 0.0), (-.5, 0.0, .6) })
+            foreach (var (south, higher, age) in new[] { (2.5, 0.0, 0.0), (0.0, 2.0, 0.0), (1.0, 0.0, .3) })
             {
                 var epoch = new object();
                 GroundCameraEstimate Frame() => new GroundCameraEstimate(epoch, GoToGoal(-south, 0).Latitude, 0,
@@ -342,6 +343,7 @@ internal static partial class VideoLifetimeTests
                 "GO TO stopped: fault in the go-to update (NullReferenceException; see the log); " +
                 "zero-velocity setpoint written to the link.",
                 "A fault must stop only the go-to with one hold: " + goTo.Status);
+            peer.ReadyToFly();
             Check(!follow.Active && follow.Start() == null, "After a go-to fault fly follow must still start");
             follow.Stop("test end");
 

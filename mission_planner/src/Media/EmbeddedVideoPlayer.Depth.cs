@@ -153,6 +153,8 @@ namespace NOMAD.MissionPlanner
         private bool ApplyDepth(VideoDepthSample depth)
         {
             _lastDepth = depth;
+            // Both flight commands need Depth on. Thus the clock is known before the operator starts one.
+            AutopilotClock.Ask(OutputController.CaptureTarget(_aircraft));
             long captured = CaptureTicks(depth.ReceivedTicks);
             MeasureScanInterval(captured);
             // A depth frame carries the pose of its own capture time, so a late (CPU) frame still places its points

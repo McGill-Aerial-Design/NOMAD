@@ -24,6 +24,9 @@ namespace NOMAD.MissionPlanner
     internal static class PathPlanner
     {
         internal const double CellMeters = .5, RadiusMeters = 30, ClearanceMeters = 1, ComfortMeters = 3;
+        // The oldest position report that a plan uses, link delay included (docs/video.md). An older one gives a hold
+        // until the next report.
+        internal const double MaximumPositionAge = .65;
         internal const double SmoothMeters = 1.5, GoalToleranceMeters = 2;
         internal const double LookaheadSeconds = 1, MinimumLookaheadMeters = 2;
         // Lateral acceleration for a turn ahead: speed <= sqrt(TurnAcceleration * turn radius).

@@ -464,9 +464,9 @@ internal static partial class VideoLifetimeTests
             Check(history.TryEstimate(ticks, 0, out _) && !ReferenceEquals(epoch, history.Epoch),
                 "Changed valid HOME did not replace the ground reference");
             peer.StreamAttitude = false;
-            peer.Attitude(0, boot: 100); peer.MotionPosition(45, 0, 200, 101, boot: 100); peer.Receive();
+            peer.Attitude(0, boot: 100); peer.MotionPosition(45, 0, 200, 101); peer.Receive();
             history.Capture(Stopwatch.GetTimestamp(), MotionProfile); epoch = history.Epoch;
-            peer.Attitude(0, boot: 1); peer.MotionPosition(45, 0, 200, 101, sendHome: false); peer.Receive();
+            peer.Attitude(0, boot: 1); peer.MotionPosition(45, 0, 200, 101, boot: 1, sendHome: false); peer.Receive();
             ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
             Check(!history.TryEstimate(ticks, 0, out _) && !ReferenceEquals(epoch, history.Epoch),
                 "Reboot reused old HOME and pre-reboot pose");

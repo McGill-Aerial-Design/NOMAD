@@ -33,7 +33,7 @@ namespace NOMAD.MissionPlanner
         // A short miss coasts: ArduPilot keeps the last velocity, so one late frame does not brake the aircraft.
         // A hidden moving target is followed at its predicted position (TargetFollowLaw.Predict), then held.
         private const double SendPeriod = .1, LostSeconds = 3, MaximumSampleAge = .5;
-        private const double MaximumPositionAge = 1, MaximumObstacleAge = 1, ViewMarginDegrees = 5;
+        private const double MaximumObstacleAge = 1, ViewMarginDegrees = 5;
         private const ushort SetpointMask = 1 | 2 | 4 | 64 | 128 | 256 | 2048; // velocity + yaw only
         // A running deer reaches about 14 m/s, and fly follow flies at 15 m/s at most (TargetFollowLaw.TryVelocity).
         // A new anchor farther from the predicted position than this speed allows, plus the larger of 3 m and 20% of
@@ -86,6 +86,8 @@ namespace NOMAD.MissionPlanner
             if (target == null || !target.IsCurrent) { return "Follow needs a writable aircraft connection."; }
             string refusal = FollowPreflight.Refusal(Preflight(target));
             if (refusal != null) { return refusal; }
+            if (!TryAircraft(target, out _, out _, out _, out _, out _, out _, out _))
+            { return "Fly follow needs a fresh position: " + PositionGap(target) + "."; }
             refusal = Begin(target, "fly follow", "Fly follow stopped: ", out var command, out _guidedTimeout);
             if (refusal != null) { return refusal; }
             _command = command; _velocity.Reset(); _holding = false; _yaw = null; _seenTicks = 0;
@@ -122,6 +124,7 @@ namespace NOMAD.MissionPlanner
             if (!Active) { return; }
             var target = _command.Target;
             if (!target.IsCurrent) { Stop("Follow stopped: aircraft connection changed"); return; }
+            AutopilotClock.Ask(target);
             string refusal = Refusal(target);
             // The pilot changed mode or disarmed: the aircraft is no longer ours; send nothing.
             if (refusal != null) { _command.EndSilent("Follow stopped: " + refusal + " No command sent."); return; }
@@ -214,7 +217,11 @@ namespace NOMAD.MissionPlanner
             if (!TryAircraft(target, out double aircraftLatitude, out double aircraftLongitude,
                 out double aircraftAltitude, out double velocityNorth, out double velocityEast,
                 out uint velocityMilliseconds, out double positionAge))
-            { Send(_command, 0, 0, null); _holding = true; Status = "Follow holding: no fresh aircraft position."; return; }
+            {
+                Send(_command, 0, 0, null); _holding = true;
+                Status = "Follow holding: " + PositionGap(target) + ".";
+                return;
+            }
             double groundRange = TargetFollowLaw.Range(aircraftLatitude, aircraftLongitude, latitude, longitude);
             double targetLatitude = latitude, targetLongitude = longitude, range = groundRange;
             // The depth range starts where the depth frame was taken. The nearer of the two places the target.
@@ -396,7 +403,7 @@ namespace NOMAD.MissionPlanner
         // position report, and all after it.
         private void Sent(long ticks, double north, double east)
         {
-            double delay = PathPlanner.Slowest.DelaySeconds + MaximumPositionAge;
+            double delay = PathPlanner.Slowest.DelaySeconds + PathPlanner.MaximumPositionAge;
             lock (_sentGate)
             {
                 _sent.Add((ticks, north, east));
@@ -460,20 +467,33 @@ namespace NOMAD.MissionPlanner
             type == (byte)MAVLink.MAV_TYPE.COAXIAL || type == (byte)MAVLink.MAV_TYPE.HELICOPTER ||
             type == (byte)MAVLink.MAV_TYPE.DODECAROTOR;
 
+        // Why TryAircraft gives no position.
+        internal static string PositionGap(OutputController.NativeTarget target)
+        {
+            var packet = Fresh(target, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, double.MaxValue);
+            if (packet == null) { return "no position report from the aircraft"; }
+            if (!AutopilotClock.TryAge(target, packet.ToStructure<MAVLink.mavlink_global_position_int_t>().time_boot_ms,
+                out double age)) { return "NOMAD cannot measure the delay of this link (no answer to TIMESYNC)"; }
+            return age <= PathPlanner.MaximumPositionAge ? "the position report is not valid" :
+                string.Format(CultureInfo.InvariantCulture, "the newest aircraft position is {0:0.00} s old, and the " +
+                "limit is {1} s. Check the telemetry link and the position rate", age, PathPlanner.MaximumPositionAge);
+        }
+
         // From the latest fresh GLOBAL_POSITION_INT: where the aircraft is now (the report plus its velocity for its
-        // age), the reported ground velocity (north, east m/s), its boot time and its age. PathPlanner needs the age:
-        // its stop rule starts at the report.
+        // age), the reported ground velocity (north, east m/s), its boot time and its age with the link delay.
+        // PathPlanner needs the age: its stop rule starts at the report.
         internal static bool TryAircraft(OutputController.NativeTarget target, out double latitude, out double longitude,
             out double altitudeMslMeters, out double velocityNorth, out double velocityEast, out uint milliseconds,
             out double ageSeconds)
         {
             latitude = longitude = altitudeMslMeters = velocityNorth = velocityEast = ageSeconds = 0; milliseconds = 0;
-            var packet = Fresh(target, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, MaximumPositionAge);
+            var packet = Fresh(target, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, PathPlanner.MaximumPositionAge);
             if (packet == null) { return false; }
             var position = packet.ToStructure<MAVLink.mavlink_global_position_int_t>();
-            ageSeconds = Math.Max(0, (DateTime.UtcNow - packet.rxtime).TotalSeconds);
-            if ((position.lat == 0 && position.lon == 0) || !VideoMotionHistory.TryPredictPosition(position, ageSeconds,
-                out latitude, out longitude, out altitudeMslMeters)) { return false; }
+            if (!AutopilotClock.TryAge(target, position.time_boot_ms, out ageSeconds) ||
+                ageSeconds > PathPlanner.MaximumPositionAge || (position.lat == 0 && position.lon == 0) ||
+                !VideoMotionHistory.TryPredictPosition(position, ageSeconds, out latitude, out longitude,
+                out altitudeMslMeters)) { return false; }
             velocityNorth = position.vx / 100.0; velocityEast = position.vy / 100.0;
             milliseconds = position.time_boot_ms;
             return true;
@@ -487,7 +507,7 @@ namespace NOMAD.MissionPlanner
             return packet.ToStructure<MAVLink.mavlink_attitude_t>().yaw * 180 / Math.PI;
         }
 
-        private static MAVLink.MAVLinkMessage Fresh(OutputController.NativeTarget target, MAVLink.MAVLINK_MSG_ID id,
+        internal static MAVLink.MAVLinkMessage Fresh(OutputController.NativeTarget target, MAVLink.MAVLINK_MSG_ID id,
             double maximumAge)
         {
             // The captured aircraft, not the selected one: the hold at the end can go to an aircraft no longer selected.

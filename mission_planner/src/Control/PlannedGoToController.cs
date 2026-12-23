@@ -54,7 +54,7 @@ namespace NOMAD.MissionPlanner
             if (camera == null) { return "Fly to here needs a current camera pose."; }
             if (!TargetFollowController.TryAircraft(target, out double aircraftLatitude, out double aircraftLongitude,
                 out double aircraftAltitude, out _, out _, out _, out _))
-            { return "Fly to here needs a fresh aircraft position."; }
+            { return "Fly to here needs a fresh position: " + TargetFollowController.PositionGap(target) + "."; }
             if (!PlannedGoToLaw.TryGoal(aircraftLatitude, aircraftLongitude, latitude, longitude, out double north,
                 out double east)) { return "Fly to here refused: the goal position is not valid."; }
             refusal = PlannedGoToLaw.Refusal(north, east, DepthObstacles.ForPlan(_output.Map, camera, aircraftLatitude,
@@ -93,6 +93,7 @@ namespace NOMAD.MissionPlanner
             if (!Active) { return; }
             var target = _command.Target;
             if (!target.IsCurrent) { Stop("GO TO stopped: aircraft connection changed"); return; }
+            AutopilotClock.Ask(target);
             string refusal = TargetFollowController.Refusal(target);
             // The pilot changed mode or disarmed: the aircraft is no longer ours; send nothing.
             if (refusal != null) { _command.EndSilent("GO TO stopped: " + refusal + " No command sent."); return; }
@@ -114,7 +115,7 @@ namespace NOMAD.MissionPlanner
             if (!TargetFollowController.TryAircraft(target, out double latitude, out double longitude,
                 out double altitude, out double velocityNorth, out double velocityEast, out uint milliseconds,
                 out double positionAge))
-            { Hold(now, "no fresh aircraft position"); return; }
+            { Hold(now, TargetFollowController.PositionGap(target)); return; }
             if (!PlannedGoToLaw.TryGoal(latitude, longitude, _goalLatitude, _goalLongitude, out double goalNorth,
                 out double goalEast)) { Stop("GO TO stopped: the goal position is not valid"); return; }
             var near = DepthObstacles.ForPlan(_output.Map, camera, latitude, longitude, altitude, Seconds(now),
