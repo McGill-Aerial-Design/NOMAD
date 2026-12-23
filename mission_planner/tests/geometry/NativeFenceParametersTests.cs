@@ -315,11 +315,13 @@ internal static partial class NativeFenceParametersTests
                 Check(status.Contains("2–3 m/s"), "A setting that Mission Planner did not list yet counted as not read: " + status);
             }
         }
-        // The firmware takes each AFS_ENABLE that is not 0 as enabled. So the rules for an enabled termination apply.
+        // The firmware takes each value of AFS_ENABLE and of the triggers that is not 0 as enabled. So the rules for an enabled
+        // termination apply with AFS_ENABLE 2.
+        foreach (int trigger in new[] { 0, 1, 2 })
         using (var peer = new Peer())
         {
             peer.AddTermination(false);
-            peer.Values["AFS_ENABLE"] = 2; peer.Values["AFS_TERM_ACTION"] = 44; peer.Values["AFS_RC"] = 0;
+            peer.Values["AFS_ENABLE"] = 2; peer.Values["AFS_TERM_ACTION"] = 44; peer.Values["AFS_RC"] = trigger;
             using (var shared = (IDisposable)Create("TerminationController", peer.Config))
             {
                 peer.Heartbeat(false); peer.Pump(30);
@@ -328,7 +330,8 @@ internal static partial class NativeFenceParametersTests
                 peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
                 peer.Heartbeat(false); peer.Pump(30);
                 string applied = peer.Apply(new Dictionary<string, float> { ["AFS_TERM_RATE"] = 2.5f });
-                Check(peer.Writes == 0 && applied.Contains("invalid"), "AFS_ENABLE 2 counted as disabled: " + applied);
+                Check(trigger == 0 ? peer.Writes == 0 && applied.Contains("invalid") : peer.Writes == 1 && applied.StartsWith("Verified 1"),
+                    "Wrong result with AFS_ENABLE 2 and AFS_RC " + trigger + ": " + applied);
             }
         }
         // The firmware uses the descent limit without its sign.

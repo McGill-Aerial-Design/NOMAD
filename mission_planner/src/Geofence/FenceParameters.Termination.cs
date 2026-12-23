@@ -101,13 +101,13 @@ namespace NOMAD.MissionPlanner
                 Parameters.Where(p => p.Name == name).Select(p => (float?)p.Value).FirstOrDefault();
             float? action = Candidate("AFS_TERM_ACTION"), rate = Candidate("AFS_TERM_RATE");
             if (action != 44 || !rate.HasValue || !Finite(rate.Value) || rate < 2) { return false; }
-            // The firmware takes each value that is not 0 as enabled.
+            // The firmware takes each value that is not 0 as enabled, also for the two triggers.
             if (Candidate("AFS_ENABLE") is float enabled && enabled != 0)
             {
                 foreach (string name in new[] { "AFS_RC", "AFS_GEOFENCE" })
                 {
                     float? value = Candidate(name);
-                    if (value != 1) { return false; }
+                    if (!value.HasValue || value == 0) { return false; }
                 }
                 float? timeout = Candidate("AFS_RC_FAIL_TIME");
                 if (!timeout.HasValue || !Finite(timeout.Value) || timeout <= 0 || timeout > 4.5) { return false; }

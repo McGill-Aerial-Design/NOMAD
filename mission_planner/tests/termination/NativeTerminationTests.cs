@@ -909,6 +909,20 @@ internal static class NativeTerminationTests
             WaitReady(peer);
             Require(peer.CanRequest, "The check did not find the correction of " + cause + ": " + peer.Status);
         }));
+        // The same, and a different setting changes again and again. This must not start the pause again.
+        With("FirstPauseMs", 60000, () => With("ShortPauseMs", 3000, () =>
+        {
+            using var peer = new Peer(initial => initial.Silent.Add("AFS_GEOFENCE"));
+            peer.SendParameter("AFS_RC", 0); peer.Pump(100);
+            Require(!peer.CanRequest, "The aircraft refused, but termination stayed available: " + peer.Status);
+            var clock = Stopwatch.StartNew();
+            long next = 0; float timeout = 4;
+            peer.WaitFor(() =>
+            {
+                if (clock.ElapsedMilliseconds >= next) { next += 1000; timeout = 7 - timeout; peer.SendParameter("AFS_RC_FAIL_TIME", timeout); }
+                return peer.CanRequest;
+            }, 20000, "A setting that changes held the check of a different one back: ");
+        }));
         // The aircraft refuses, and the message about the correction does not arrive. The check asks again, also when armed,
         // and only for what refuses.
         foreach (string cause in new[] { "AFS_RC", "mode" })
@@ -1204,6 +1218,7 @@ internal static class NativeTerminationTests
         private readonly MAVLink.MavlinkParse _encoder = new MAVLink.MavlinkParse();
         private TcpSerial _serial = new TcpSerial { autoReconnect = false };
         private volatile bool _stopping;
+        private long _sent, _received;
         private Exception _failure;
         private object _controller;
         internal bool Announce = true, Selectable = true, AfterAck, Accept = true, DiscoveryAccepted = true;
@@ -1255,6 +1270,7 @@ internal static class NativeTerminationTests
             _serial.client = new TcpClient("127.0.0.1", ((IPEndPoint)_listener.LocalEndpoint).Port);
             _server = _listener.AcceptTcpClient();
             Connection.BaseStream = _serial;
+            Connection.OnPacketReceived += (sender, packet) => Interlocked.Increment(ref _received);
             Connection.sysidcurrent = System;
             // Avoid MP's unrelated camera/gimbal auto-discovery for component 1 in this focused synthetic peer.
             Connection.compidcurrent = 42;
@@ -1284,6 +1300,8 @@ internal static class NativeTerminationTests
             _server = _listener.AcceptTcpClient();
             _server.ReceiveTimeout = 100;
             Connection.BaseStream = replacement;
+            // The packets that the old stream still had do not come.
+            Interlocked.Exchange(ref _received, Interlocked.Read(ref _sent));
             _serial = replacement;
             _stopping = false;
             _worker = new Thread(Respond) { IsBackground = true };
@@ -1349,10 +1367,13 @@ internal static class NativeTerminationTests
             return seen.IsSet;
         }
 
+        // Runs for this time, and until Mission Planner has each packet that the aircraft sent before the call. On a slow PC,
+        // this can take longer than the time, and the test then looked at the state from before a change.
         internal void Pump(int milliseconds)
         {
-            var clock = Stopwatch.StartNew();
-            while (clock.ElapsedMilliseconds < milliseconds)
+            var clock = Stopwatch.StartNew(); long sent = Interlocked.Read(ref _sent);
+            bool Waiting() => !Connection.giveComport && Interlocked.Read(ref _received) < sent && clock.ElapsedMilliseconds < milliseconds + 5000;
+            while (clock.ElapsedMilliseconds < milliseconds || Waiting())
             {
                 if ((AlwaysReads || !Connection.giveComport) && _serial.BytesToRead > 0) { Connection.readPacket(); }
                 else { Thread.Sleep(1); }
@@ -1496,6 +1517,7 @@ internal static class NativeTerminationTests
             {
                 byte[] bytes = _encoder.GenerateMAVLinkPacket20(id, payload, false, system == 0 ? System : system, 42, -1);
                 _server.GetStream().Write(bytes, 0, bytes.Length);
+                Interlocked.Increment(ref _sent);
             }
         }
 

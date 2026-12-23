@@ -70,7 +70,7 @@ written before enabling AFS, and each value is independently read back. Enabling
 requires controlled action/rate, both RC/fence trigger parameters present and enabled,
 and a present valid RC timeout. A failed or uncertain write stops subsequent changes
 and requires another Read, preserving
-earlier writes. Applying settings schedules another background support check before activation is available.
+earlier writes. Applying settings starts a new support check. A confirmation from before the change is not valid after it.
 
 | Native setting | Action-44 commissioning requirement |
 |---|---|
@@ -140,7 +140,7 @@ You can use the gesture while a check runs.
 Settings reads in Fence Setup require a fresh heartbeat of the selected aircraft and wait at most 30 seconds for the check.
 Fence Setup names each termination setting that it could not read, and writes no termination setting before it has all of them.
 A valid disabled extension can be configured while disarmed in Fence Setup;
-activation still requires a selectable mode and the configured AFS readbacks. Hover over the
+activation requires a selectable mode, and no setting with which the aircraft refuses. Hover over the
 widget with the NOMAD window in the foreground, release both Shift keys, then
 press left and right Shift within 750 ms of one another. Both must be down together.
 The gesture uses the verified connection result without starting discovery. Keep the pointer over it and the window focused, then

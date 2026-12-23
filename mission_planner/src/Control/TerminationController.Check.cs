@@ -315,7 +315,7 @@ namespace NOMAD.MissionPlanner
         {
             string name = Encoding.ASCII.GetString(value.param_id).TrimEnd('\0');
             if (!AllSettings.Contains(name)) { return; }
-            bool known = _settings.TryGetValue(name, out float old), changed = known && !old.Equals(value.param_value);
+            bool refused = Refusing().Count > 0, changed = _settings.TryGetValue(name, out float old) && !old.Equals(value.param_value);
             _settings[name] = value.param_value;
             _read.Add(name);
             // Copter makes its record from these two settings: with a wrong one, TERMINATE is not selectable.
@@ -324,8 +324,9 @@ namespace NOMAD.MissionPlanner
                 Forget(_terminations.Keys.Cast<object>().ToList());
                 Wake();
             }
-            // The pause for a lost answer can be 60 s. A new refusal must not wait for its end.
-            else if ((!known || changed) && !_reading && Refusing().Count > 0) { Wake(); }
+            // The pause for a lost answer can be 60 s. The first refusal must not wait for its end. A later one must not start
+            // the short pause again.
+            else if (!refused && !_reading && Refusing().Count > 0) { Wake(); }
             Signal(ref _changed);
         }
 
