@@ -332,6 +332,9 @@ when a parameter download starts, one false **No Data** alert is possible.
   lose the aircraft, you see the two notices.
 - A warning or a critical alert opens a notice for 7 s or 12 s. A maximum of four notices is normal. A new notice closes a
   failed NOMAD action first, then the oldest warning. A warning never closes a critical alert.
+- If the aircraft is silent for 5 s, or its connection is closed, the **Flight Mode**, **GPS** and **Battery** cards on the
+  Dashboard are grey and show the last values. **Flight Mode** also shows the time of the last data. A card is also grey if only its own message
+  is old. The limit is the same as for the **No Data** alert.
 - The **Notifications** card on the Dashboard shows the newest 50 rows. NOMAD keeps 100 rows until you close Mission Planner
   or click **Clear**. If the same change comes again in 30 s, its row moves to the top and has the new time.
 
@@ -461,6 +464,8 @@ notification for each held stick.
 - A click or movement during a gimbal command waits for the end of that command. Only the newest one waits.
 - A movement does not replace a click that has not ended. The pad and the stick also do not replace an arrow key. They
   move the gimbal again after the click or key.
+- An arrow key moves the gimbal 2° each time you press it. A held key moves it one time, and no other control gets the key.
+- NOMAD keeps **Max Rate** when you change the camera or save the settings. It saves the new rate after 0.5 s.
 - While Mission Planner is busy, a click or an arrow key waits. The pad and the stick do not wait.
 - When a command takes more than 0.2 s, a held pad or stick does not move the target. The movement goes on after the
   command. The gimbal is thus slower on a slow link.

@@ -161,6 +161,11 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        // True if this message of the aircraft came and is not old. After a change of the selected aircraft, the messages are
+        // those of the old one until the next check.
+        internal bool IsNew(MAVLinkInterface link, MAVState mav, uint message) =>
+            _messages is AircraftMessages messages && messages.Aircraft.Equals((link, mav.sysid, mav.compid)) && messages.IsNew(message);
+
         public bool IsMonitoring { get; private set; }
 
         public NotificationService() { _records = new AircraftRecords(() => Clock()); }

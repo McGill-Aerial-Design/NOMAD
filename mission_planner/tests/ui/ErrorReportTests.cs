@@ -155,6 +155,7 @@ internal static partial class PluginUiTests
         Case("failed start", FailedStart);
         Case("failed pages", FailedPages);
         Case("half a menu", HalfMenu);
+        Case("stale cards", StaleCards);
         Case("failed link status", FailedLinkStatus);
         Case("busy clipboard", BusyClipboard);
         Case("router port in use", RouterPortInUse);
