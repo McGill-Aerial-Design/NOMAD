@@ -332,6 +332,9 @@ internal static partial class VideoLifetimeTests
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void ConfigureVideoTestStorage()
     {
+        // Not on the speakers of this computer. Without a sound device, the failure of a phrase is a notification, and it can
+        // come in a later case. The case for the spoken alert turns the voice on without a device.
+        AudioAlerts.Enabled = false;
         var directory = Path.Combine(Path.GetTempPath(), "NOMAD-Video-" + Guid.NewGuid().ToString("N"));
         _videoUserData = directory;
         Directory.CreateDirectory(directory);
