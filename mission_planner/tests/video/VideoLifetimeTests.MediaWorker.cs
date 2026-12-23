@@ -780,12 +780,13 @@ internal static partial class VideoLifetimeTests
             var tasks = new Dictionary<string, Task<bool>>();
             tasks["load"] = Task.Factory.StartNew(() => loading.Estimate(first, false, Token("load"), out _).Length > 0,
                 TaskCreationOptions.LongRunning);
-            WaitMedia(() => ActiveOperations("estimate") == 1, "the load that holds the GPU");
+            // "estimate" starts before it has the GPU. A tracker that gets the GPU first is done at once and never waits.
+            WaitMedia(() => ActiveOperations("loading") == 1, "the load that holds the GPU");
             tasks["track"] = Task.Factory.StartNew(() => tracker.Update(second, Token("track")).Found,
                 TaskCreationOptions.LongRunning);
             tasks["estimate"] = Task.Factory.StartNew(() =>
                 depth.Estimate(third, false, Token("estimate"), out _).Length > 0, TaskCreationOptions.LongRunning);
-            WaitMedia(() => ActiveOperations("track") == 1 && ActiveOperations("estimate") == 2,
+            WaitMedia(() => ActiveOperations("track") == 1 && ActiveOperations("estimate") == 1,
                 "two operations that wait for the GPU");
             // NOMAD writes this text to its log when the worker stops.
             WaitMedia(() => Regex.IsMatch(GetField<string>(worker, "_lastPing"), @"\btrack:[1-9]"),
