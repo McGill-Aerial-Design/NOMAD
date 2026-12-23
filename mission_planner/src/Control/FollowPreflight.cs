@@ -45,6 +45,11 @@ namespace NOMAD.MissionPlanner
         // Its warning names AVOID_MARGIN.
         internal string OtherProximity { get; set; }
         internal double? AvoidMargin { get; set; }
+        // The camera delay of the video profile (null: no video profile), its text, and why the operator must measure it
+        // (null: it is good).
+        internal int? CameraDelayMs { get; set; }
+        internal string CameraDelayText { get; set; }
+        internal string CameraDelayProblem { get; set; }
     }
 
     // The fly follow or fly to here start checks, in refusal order. Items only fly to here has end in GoToMark; the
@@ -58,6 +63,8 @@ namespace NOMAD.MissionPlanner
         // The slowest depth that the planner bench passes for in-envelope aircraft (docs/video.md). CPU depth (one
         // frame every 0.6-0.7 s) fails this; the GPU modes scan every 0.03-0.2 s.
         internal const double MaximumDepthScanSeconds = .25;
+        // Fly follow and fly to here accept no older picture (MaximumSampleAge, MaximumFrameAge).
+        internal const int MaximumPictureAgeMs = 500;
         internal const string GoToMark = " (fly to here)";
         internal const string Division = "During fly follow and fly to here, NOMAD's planner is the only obstacle " +
             "avoidance. ArduPilot avoidance acts when NOMAD does not command.";
@@ -114,6 +121,7 @@ namespace NOMAD.MissionPlanner
                 "NOMAD or the link stops. Set 0.5 in the Mission Planner parameter page.", unknown));
             items.Add(new PreflightItem("Obstacle avoidance", "NOMAD planner only", "no other avoidance on NOMAD's " +
                 "commands", PreflightState.Warn, Division));
+            if (input.CameraDelayMs.HasValue) { items.Add(CameraDelay(input)); }
             items.Add(Advice("PRX1_TYPE", input.ProximityType, value => value == 2, "2: MAVLink proximity data from NOMAD",
                 "ArduPilot brakes for NOMAD's obstacle points when you fly manually only with PRX1_TYPE = 2 (proximity " +
                 "from MAVLink). Set it in the Mission Planner parameter page."));
@@ -143,6 +151,22 @@ namespace NOMAD.MissionPlanner
             null, "SPORT", "FLIP", "AUTOTUNE", "POSHOLD", "BRAKE", "THROW", "AVOID_ADSB", "GUIDED_NOGPS", "SMART_RTL",
             "FLOWHOLD", "FOLLOW", "ZIGZAG", "SYSTEMID", "AUTOROTATE", "AUTO_RTL", "TURTLE",
         };
+
+        internal const string CameraDelayName = "Camera delay";
+
+        // From the limit on, each picture is older than fly follow and fly to here accept, so they could only hold.
+        private static PreflightItem CameraDelay(FollowPreflightInput input)
+        {
+            bool late = input.CameraDelayMs >= MaximumPictureAgeMs;
+            return new PreflightItem(CameraDelayName, input.CameraDelayText,
+                "measured, below " + MaximumPictureAgeMs + " ms", late ? PreflightState.Fail :
+                input.CameraDelayProblem == null ? PreflightState.Pass : PreflightState.Warn,
+                late ? "The camera delay is " + input.CameraDelayMs + " ms, and NOMAD does not fly with pictures of " +
+                    MaximumPictureAgeMs + " ms or older. Use a smaller jitter buffer or a faster video link. Then " +
+                    "click More → Measure delay." :
+                input.CameraDelayProblem + " With a wrong camera delay, obstacles and the target are in a wrong place " +
+                    "while the aircraft moves. Click More → Measure delay.");
+        }
 
         // A parameter that protects flight NOMAD does not command: a warning, never a refusal.
         private static PreflightItem Advice(string name, double? value, System.Func<double, bool> pass, string required,
