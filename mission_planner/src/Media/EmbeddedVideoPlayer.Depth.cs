@@ -133,9 +133,10 @@ namespace NOMAD.MissionPlanner
         }
 
         // Capture time of a frame: its receipt less the profile's camera delay, as well as NOMAD knows it. The depth,
-        // map and follow gates measure ages from it. Gimbal tracking keeps receipt times.
+        // map and follow gates measure ages from it. Gimbal tracking keeps receipt times. When the telemetry comes later
+        // than the picture (a negative delay), the receipt is the best known capture time.
         private long CaptureTicks(long receivedTicks) =>
-            receivedTicks - (long)(_input.CameraDelayEstimateMs / 1000.0 * Stopwatch.Frequency);
+            receivedTicks - (long)(Math.Max(0, _input.PictureDelayMs) / 1000.0 * Stopwatch.Frequency);
 
         private double CaptureAge(long receivedTicks) =>
             (Stopwatch.GetTimestamp() - CaptureTicks(receivedTicks)) / (double)Stopwatch.Frequency;

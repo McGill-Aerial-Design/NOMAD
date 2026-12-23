@@ -347,9 +347,9 @@ namespace NOMAD.MissionPlanner
             return WslQueryAsync(prefix + "--exec " + string.Join(" ", arguments.Select(SimulationPreferences.Argument)));
         }
 
-        internal static async Task<string> WslQueryAsync(string arguments)
+        internal static async Task<string> WslQueryAsync(string arguments, string program = "wsl.exe")
         {
-            var start = new ProcessStartInfo("wsl.exe", arguments)
+            var start = new ProcessStartInfo(program, arguments)
             { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
             using (var process = Process.Start(start))
             {
@@ -357,6 +357,13 @@ namespace NOMAD.MissionPlanner
                 var errors = ReadQueryAsync(process.StandardError.BaseStream);
                 if (!await Task.Run(() => process.WaitForExit(10000)).ConfigureAwait(false))
                 { process.Kill(); throw new TimeoutException("WSL path lookup timed out."); }
+                // A program that wsl.exe started can keep these streams open.
+                var both = Task.WhenAll(output, errors);
+                if (await Task.WhenAny(both, Task.Delay(2000)).ConfigureAwait(false) != both)
+                {
+                    _ = both.ContinueWith(read => read.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                    throw new TimeoutException("WSL ended, but its output stayed open.");
+                }
                 string stdout = await output.ConfigureAwait(false), stderr = await errors.ConfigureAwait(false);
                 if (process.ExitCode != 0)
                 { throw new IOException("WSL exited " + process.ExitCode + ": " + (stderr + " " + stdout).Trim()); }
