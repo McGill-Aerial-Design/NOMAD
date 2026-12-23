@@ -112,7 +112,13 @@ namespace NOMAD.MissionPlanner
             ResetBaselines();
         }
 
-        private static bool IsOpen(MAVLinkInterface link) => link.BaseStream?.IsOpen == true;
+        // A port that fails is closed.
+        internal static bool IsOpen(MAVLinkInterface link)
+        {
+            bool open = false;
+            Guard.Try("Link state", () => open = link.BaseStream?.IsOpen == true, Guard.LogOnly);
+            return open;
+        }
 
         private static string LinkName(MAVLinkInterface link)
         {
@@ -218,10 +224,10 @@ namespace NOMAD.MissionPlanner
                 string names = string.Join(" and ", critical.Select(item => $"Battery {item.Key}"));
                 voice += $" Last value of {names} was critical. Land now.";
             }
+            if (speak) { Say(voice, "aircraft", critical: true); } // First: a reader of the alert can fail.
             if (outage == Outage.AlertsOff && !told) { Log.Warn("Flight alerts are off. " + cause); }
             AddNotification(Armed ? NotificationSeverity.Critical : NotificationSeverity.Warning, NotificationCategory.Link,
                 title, cause, atOnce: true, open: true);
-            if (speak) { Say(voice, "aircraft", critical: true); }
         }
 
         private void CloseOutage()
@@ -251,8 +257,9 @@ namespace NOMAD.MissionPlanner
             speak = arming != 0 && silent >= (critical != 0 ? BatterySpeechInterval.TotalSeconds : VOICE_SECONDS);
             bool told = _stoppedAlarms.TryGetValue(title, out var before) && (arming == 0 || (before.Arming == arming &&
                 (before.Critical == critical || (hold && (critical & ~before.Critical) == 0))));
-            if (told && (critical == 0 || !speak || (before.Spoken && hold))) { return false; }
-            _stoppedAlarms[title] = (arming, critical | (hold && before.Arming == arming ? before.Critical : 0), speak);
+            if (told && (critical == 0 || !speak || (hold && (critical & ~before.Spoken) == 0))) { return false; }
+            if (!hold || before.Arming != arming) { before = default; }
+            _stoppedAlarms[title] = (arming, critical | before.Critical, before.Spoken | (speak ? critical : 0));
             if (!speak) { return true; }
             _voiceTicks[(aircraft, title, false)] = Clock(); // A critical phrase also says the warning.
             if (critical != 0) { _voiceTicks[(aircraft, title, true)] = Clock(); }
@@ -371,10 +378,10 @@ namespace NOMAD.MissionPlanner
                 }
                 // The aircraft came back during this check. The next check knows it.
                 if (_messages.HeardTicks != _heardTicks) { return; }
-                bool waiting = !_messages.Came(key) &&
-                    Clock() - Math.Max(_heardTicks, ArmedTicks) < _messages.OldSeconds * Stopwatch.Frequency;
+                double seconds = (Clock() - Math.Max(_heardTicks, ArmedTicks)) / (double)Stopwatch.Frequency;
+                bool waiting = !_messages.Came(key) && seconds < _messages.OldSeconds;
                 _records.Batteries(RecordKey).TryGetValue(battery, out var last);
-                if (!Armed || (waiting && !last.Critical)) { return; }
+                if (!Armed || (waiting && (!last.Critical || seconds < RETURN_SECONDS))) { return; }
                 if (!mustSend())
                 {
                     TellAlarmWorks(title, label + " Not Monitored", name + ": the aircraft does not have to send its data now.",
@@ -413,13 +420,12 @@ namespace NOMAD.MissionPlanner
             string text, string rest, string voice)
         {
             if (!MustTell(title, last.Critical ? 1 : 0, out bool speak)) { return; }
+            if (speak && category == NotificationCategory.Battery)
+            { AudioAlerts.Play(last.Critical ? AlertKind.BatteryCritical : AlertKind.BatteryWarning); }
+            if (speak) { Say(voice + (last.Critical ? " Last value was critical. Land now." : ""), title, last.Critical); }
             string value = last.Voltage > 0 ? $" Last value {last.Voltage:F1} V." : "";
             AddNotification(last.Critical ? NotificationSeverity.Critical : NotificationSeverity.Warning, category, title,
                 $"{text}{value} {(last.Critical ? "It was critical - LAND NOW" : rest)}", atOnce: true, open: true);
-            if (!speak) { return; }
-            if (category == NotificationCategory.Battery)
-            { AudioAlerts.Play(last.Critical ? AlertKind.BatteryCritical : AlertKind.BatteryWarning); }
-            Say(voice + (last.Critical ? " Last value was critical. Land now." : ""), title, last.Critical);
         }
 
         private void TellAlarmWorks(string title, string endTitle, string text, NotificationCategory category)

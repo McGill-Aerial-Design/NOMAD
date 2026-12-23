@@ -77,7 +77,14 @@ namespace NOMAD.MissionPlanner
     {
         public sealed class Profile { public NOMADConfig Config = new NOMADConfig(); }
         public Profile Selected = new Profile();
-        public void Save() { }
+        // Like the real one: a failed write does not throw. It gives a report.
+        public Action Write = () => { };
+        public string Report = "";
+        public void SaveChoice(string done)
+        {
+            try { Write(); Report = ""; }
+            catch (System.IO.IOException error) { Report = done + " " + error.Message; }
+        }
     }
     public static class Log { public static void Warn(string message) { } }
 }
@@ -1561,6 +1568,32 @@ internal static class NativeOutputTests
             "New aircraft identity reused the previous servo stream's confirmation");
     }
 
+    // The operator needs the arrow keys also when the file cannot have the choice.
+    private static void ArrowKeysWithFailedSave()
+    {
+        var profiles = new NOMADProfiles();
+        int writes = 0, changes = 0;
+        void Changed(bool enabled) => changes++;
+        profiles.Write = () => { writes++; throw new System.IO.IOException("Disk is full"); };
+        using (new GimbalArrowKeyFilter(profiles))
+        {
+            GimbalArrowKeyFilter.EnabledChanged += Changed;
+            try
+            {
+                GimbalArrowKeyFilter.SetEnabled(true);
+                Require(GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled && changes == 1,
+                    "A failed save refused the arrow keys");
+                Require(writes == 1 && profiles.Report == "Arrow keys changed. Disk is full",
+                    "A failed save of the arrow keys gave no report: " + profiles.Report);
+                profiles.Write = () => writes++;
+                GimbalArrowKeyFilter.SetEnabled(false);
+                Require(!GimbalArrowKeyFilter.Enabled && writes == 2 && changes == 2 && profiles.Report == "",
+                    "The next save of the arrow keys did not end the report");
+            }
+            finally { GimbalArrowKeyFilter.EnabledChanged -= Changed; }
+        }
+    }
+
     // Independent cases: one failure does not hide the others.
     private static void OperatorInputCases()
     {
@@ -1596,6 +1629,7 @@ internal static class NativeOutputTests
         TrackingAngles();
         ScreenAxisTargets();
         MalformedTargets();
+        ArrowKeysWithFailedSave();
         TrackingRetirement();
         BlockingNativeHelpers();
         OperatorInputCases();
