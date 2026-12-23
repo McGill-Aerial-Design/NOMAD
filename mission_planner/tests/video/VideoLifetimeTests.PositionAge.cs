@@ -42,12 +42,10 @@ internal static partial class VideoLifetimeTests
             peer.MotionPosition(45, 0, 150, 100); peer.Receive(50);
             Refuses(NoClock, "The answer to the request of another station must not count");
 
-            peer.AnswerClock = true;
+            peer.AnswerClock = peer.OtherStation = true;
             foreach (var (up, down) in new[] { (0, 0), (300, 50), (50, 300) })
             {
-                // No answer of the pass before.
-                typeof(AutopilotClock).GetField("_target", BindingFlags.Static | BindingFlags.NonPublic)
-                    .SetValue(null, null);
+                ForgetClock();  // No answer of the pass before.
                 peer.ClockUpMs = up; peer.ClockDownMs = down;
                 peer.Until(() =>
                 {
@@ -64,6 +62,13 @@ internal static partial class VideoLifetimeTests
             }
 
             peer.ClockUpMs = peer.ClockDownMs = 0;
+            peer.OtherStation = false;
+            // A late task with the aircraft of before must not take the clock of the selected one.
+            var stale = new OutputController.NativeTarget { Connection = target.Connection, Stream = target.Stream,
+                System = 202, Component = target.Component, Generation = target.Generation - 1, Profile = target.Profile };
+            AutopilotClock.Ask(stale);
+            Check(!AutopilotClock.TryAge(stale, peer.BootMs, out _) && AutopilotClock.TryAge(target, peer.BootMs, out _),
+                "An old target took the clock of the selected aircraft");
             // Mission Planner uses the same answers: the offset of the autopilot's clock from the local time of the PC.
             peer.ReadyToFly();
             double offset = peer.Connection.MAV.time_offset_ns / 1e9, expected =
@@ -73,13 +78,27 @@ internal static partial class VideoLifetimeTests
             peer.MotionPosition(45, 0, 150, 100); peer.Receive(850);
             Refuses(" s old, and the limit is 0.65 s. Check the telemetry link",
                 "An old position must refuse the start");
-            // After a reboot the clock starts again. A new answer replaces the ones from before it.
-            peer.Reboot(); peer.MotionPosition(45, 0, 150, 100); peer.Receive(50);
-            peer.Until(() =>
+            // After a reboot the clock starts again. A new answer replaces the ones from before it, also when it is slower
+            // and when its boot time is already later than theirs.
+            uint before = peer.BootMs;
+            void Restarted(string which) => peer.Until(() =>
             {
                 AutopilotClock.Ask(target);
                 return AutopilotClock.TryAge(target, peer.BootMs, out double age) && age < .3;
-            }, "the clock after a reboot");
+            }, "the clock after " + which);
+            peer.Reboot();
+            Restarted("the first restart");
+            Check(!AutopilotClock.TryAge(target, before, out double strange), "A report from before the restart has the age " +
+                strange);
+            peer.Until(() => peer.BootMs > 1500, "an autopilot that runs for 1.5 s");
+            ForgetClock();
+            Restarted("1.5 s");
+            peer.Reboot(); peer.ClockUpMs = 30;
+            peer.Until(() => peer.BootMs > 3000, "an autopilot that runs longer than the one before");
+            Restarted("the second restart");
+            peer.ClockUpMs = 0;
+            peer.Reboot(); peer.MotionPosition(45, 0, 150, 100); peer.Receive(50);
+            Restarted("the third restart");
             peer.ReadyToFly();
             string started = follow.Start();
             Check(started == null, "Fly follow did not start after the reboot: " + started);
@@ -107,6 +126,9 @@ internal static partial class VideoLifetimeTests
             Refuses(NoClock, "An answer from before a long stall must not count");
         }
     }
+
+    private static void ForgetClock() =>
+        typeof(AutopilotClock).GetField("_target", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, null);
 
     // An aircraft flies north at 15 m/s, and its reports come 0.2 s late. With Depth on, the pose of a frame places the
     // trunk that the camera sees. The map must have it at its place, not 3 m before it. Without the clock of the

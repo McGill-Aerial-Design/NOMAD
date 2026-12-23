@@ -240,6 +240,7 @@ internal static partial class VideoLifetimeTests
             peer.Until(() => command.IsCompleted, "submitted motion estimate");
             Check(command.Result.Submitted && GimbalController.LastSubmittedPose != null,
                 "Successful target did not publish submission metadata");
+            peer.Pump(20);  // The command needs half of the round trip to the aircraft.
             long firstTicks = Stopwatch.GetTimestamp(); history.Capture(firstTicks, MotionProfile);
             Check(history.Heading != null && Math.Abs(history.Heading.RelativeDegrees + 90) < .01,
                 "Camera-right target did not place aircraft marker left");
@@ -261,6 +262,7 @@ internal static partial class VideoLifetimeTests
             command = GimbalController.RequestTrackingTargetAsync(-30, -90, OutputController.Generation,
                 GimbalController.ManualRevision, () => true);
             peer.Until(() => command.IsCompleted, "changed pose step");
+            peer.Pump(20);
             long after = Stopwatch.GetTimestamp(); history.Capture(after, MotionProfile);
             Check(history.Heading != null && Math.Abs(history.Heading.RelativeDegrees - 90) < .01 &&
                 !history.TryEstimate(after, 0, out _), "A submitted pose step was blended or called settled");
@@ -281,6 +283,42 @@ internal static partial class VideoLifetimeTests
             Check(GimbalController.LastSubmittedPose == null, "Input invalidation retained submitted metadata");
             OutputController.Initialize(new NOMADConfig { AircraftName = "Changed motion binding" });
             Check(!previousSnapshot.IsCurrent, "A different output profile retained an old heading snapshot");
+        }
+    }
+
+    // Tracking moves a servo gimbal without an acknowledgement. On a link with 0.3 s each way, the gimbal gets the
+    // command 0.3 s after NOMAD sent it. A frame from before that time has the old pose.
+    private static void UnansweredGimbalStepWaitsForTheLink()
+    {
+        using (var peer = new TrackingPeer { ClockUpMs = 300, ClockDownMs = 300 })
+        using (var history = new VideoMotionHistory(peer.Config))
+        {
+            peer.ReadClock();
+            UseServoGimbal(peer, new VideoInputProfile { Name = "Servo camera", Url = "udp://@:5600",
+                TrackingCalibrated = true });
+            SentAngles(-45);
+            peer.MotionPosition(45, 0, 200, 100); peer.Receive(30);
+            long Step(float yaw)
+            {
+                var command = GimbalController.RequestTrackingTargetAsync(-45, yaw, OutputController.Generation,
+                    GimbalController.ManualRevision, () => true);
+                peer.Until(() => command.IsCompleted, "a gimbal step");
+                Check(command.Result.Submitted && command.Result.AcknowledgedTicks == null, "The step to " + yaw +
+                    " degrees: " + command.Result.Message);
+                long sent = Stopwatch.GetTimestamp();
+                for (int frame = 0; frame < 12; frame++)
+                { history.Capture(Stopwatch.GetTimestamp(), MotionProfile); peer.Pump(50); }
+                return sent;
+            }
+            Step(0);
+            long second = Step(90);
+            double? At(double seconds) =>
+                history.Snapshot(second + (long)(seconds * Stopwatch.Frequency), 0).Heading?.RelativeDegrees;
+            double? early = At(.2), late = At(.4);
+            Check(early.HasValue && Math.Abs(early.Value) < .01, "0.2 s after the step the frame has the marker at " +
+                (early?.ToString("0.0") ?? "none") + " degrees, not 0");
+            Check(late.HasValue && Math.Abs(late.Value + 90) < .01, "0.4 s after the step the frame has the marker at " +
+                (late?.ToString("0.0") ?? "none") + " degrees, not -90");
         }
     }
 

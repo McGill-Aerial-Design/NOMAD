@@ -1128,7 +1128,9 @@ The age of a position report includes the delay of the telemetry link:
 - NOMAD asks the autopilot for its clock with `TIMESYNC`, one time each second while a video plays.
 - The age is an upper limit. It is the true age plus the time that a message needs from NOMAD to the aircraft.
 - Fly to here and fly follow do not start when the newest position is more than 0.65 s old. The text shows the cause.
-- During a command, an older position gives a hold. The aircraft goes on with the next report that is new enough.
+- With an older position the aircraft flies slower: at most 5 m/s at 0.35 s, 3.5 m/s at 0.5 s and 2 m/s at 0.65 s.
+  Below 0.35 s, it flies at most 1.75 m in the age of the position (17.5 m/s at 0.1 s).
+- During a command, a position more than 0.65 s old gives a hold. The aircraft goes on with the next report that is new enough.
   Fly to here stops after 3 s of holds.
 - Without an answer from the clock for 10 s, NOMAD cannot measure the delay. Then the commands hold or do not start.
 

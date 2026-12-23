@@ -174,10 +174,12 @@ namespace NOMAD.MissionPlanner
             internal float Yaw { get; }
             internal long SubmittedTicks { get; }
             internal long Revision { get; }
-            internal SubmittedPose(long generation, float pitch, float roll, float yaw, long ticks, long revision)
+            // The time is that of the acknowledgement. Without it, the time of the write: a stream of servo positions waits for none.
+            internal bool Acknowledged { get; }
+            internal SubmittedPose(long generation, float pitch, float roll, float yaw, long ticks, long revision, bool acknowledged)
             {
                 Generation = generation; Pitch = pitch; Roll = roll; Yaw = yaw;
-                SubmittedTicks = ticks; Revision = revision;
+                SubmittedTicks = ticks; Revision = revision; Acknowledged = acknowledged;
             }
         }
         private static SubmittedPose _lastSubmittedPose;
@@ -685,7 +687,7 @@ namespace NOMAD.MissionPlanner
             {
                 Interlocked.Exchange(ref _lastSubmittedPose, request.Accepted && request.Pitch.HasValue
                     ? new SubmittedPose(request.Generation, request.Pitch.Value, request.Roll.Value, request.Yaw,
-                        Stopwatch.GetTimestamp(), request.Revision) : null);
+                        Stopwatch.GetTimestamp(), request.Revision, result.AcknowledgedTicks.HasValue) : null);
             }
             // Nothing went out, so the pose before it is still true.
             else if (request.PoseBefore != null)

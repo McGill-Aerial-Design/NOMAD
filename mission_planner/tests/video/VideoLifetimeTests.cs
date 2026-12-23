@@ -235,6 +235,7 @@ internal static partial class VideoLifetimeTests
             Run("servo mount pose stays continuous through nadir", ServoPoseThroughNadir);
             Run("gimbal demand holds only after the gimbal can reach it", DemandFollowerTiming);
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);
+            Run("native motion history: a step without an answer needs the time of the link", UnansweredGimbalStepWaitsForTheLink);
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);
             Run("delayed tracking stays centered through aircraft yaw and reversal", DelayedTrackingResponse);
             Run("lock order: a lost target during a gimbal request ends fly follow", LostTargetDuringGimbalRequest);

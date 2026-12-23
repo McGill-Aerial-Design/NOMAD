@@ -27,6 +27,10 @@ namespace NOMAD.MissionPlanner
         // The oldest position report that a plan uses, link delay included (docs/video.md). An older one gives a hold
         // until the next report.
         internal const double MaximumPositionAge = .65;
+        // The later the reports, the later the aircraft turns away from a trunk that comes into view. At 5 m/s with
+        // reports 0.4 s to 0.6 s old, the benchmark hit trunks. With this limit it hit none (docs/video.md).
+        internal static double SpeedLimit(double ageSeconds) => ageSeconds <= .35 ? 1.75 / Math.Max(ageSeconds, .01) :
+            Math.Max(2, 5 - 10 * (ageSeconds - .35));
         internal const double SmoothMeters = 1.5, GoalToleranceMeters = 2;
         internal const double LookaheadSeconds = 1, MinimumLookaheadMeters = 2;
         // Lateral acceleration for a turn ahead: speed <= sqrt(TurnAcceleration * turn radius).
@@ -75,9 +79,10 @@ namespace NOMAD.MissionPlanner
                 motion.Sent == null || motion.Sent.Any(sent => sent == null || sent.Length < 3 ||
                 !Finite(sent[0], sent[1], sent[2])) || near != null && near.Any(point => point == null ||
                 point.Length < 2 || !Finite(point[0], point[1]))) { return false; }
+            double speed = Math.Sqrt(north * north + east * east), limit = SpeedLimit(motion.SampleAgeSeconds);
+            if (speed > limit) { north *= limit / speed; east *= limit / speed; speed = limit; }
             plannedNorth = north; plannedEast = east;
             path = new List<double[]> { new[] { 0.0, 0.0 }, new[] { goalNorth, goalEast } };
-            double speed = Math.Sqrt(north * north + east * east);
             if (speed < .05) { return true; }
             if (Away(near, out double awayNorth, out double awayEast))
             {

@@ -80,6 +80,8 @@ internal static partial class VideoLifetimeTests
         internal long Ticks(uint bootMs) => Interlocked.Read(ref _bootTicks) + (bootMs - 1L) * Stopwatch.Frequency / 1000;
         internal volatile bool AnswerClock = true, AnswerIntervals = true;
         internal volatile int ClockUpMs, ClockDownMs;
+        // Another station uses TIMESYNC too: its answer comes directly after the one for NOMAD.
+        internal volatile bool OtherStation;
         internal void Reboot() => Interlocked.Exchange(ref _bootTicks, Stopwatch.GetTimestamp());
         // Optional: sees each packet NOMAD sent, with the Stopwatch time the peer decoded it (on the peer thread).
         internal volatile Action<MAVLink.MAVLinkMessage, long> Observer;
@@ -316,6 +318,7 @@ internal static partial class VideoLifetimeTests
                         long clock = BootMs * 1000000L;
                         if (ClockDownMs > 0) { Thread.Sleep(ClockDownMs); }
                         Clock(clock, request.ts1);
+                        if (OtherStation) { Clock(clock, request.ts1 + 12345); }
                     }
                     else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.MOUNT_CONTROL)
                     { Interlocked.Increment(ref _mountTargets); }

@@ -648,6 +648,25 @@ internal static partial class VideoLifetimeTests
         var old = new AircraftMotion(3, 0, 0, 0, new List<double[]> { new[] { 1.0, 3.0, 0 }, new[] { .1, 3.0, 0 } },
             PathPlanner.CommandSeconds, .5);
         Check(Room(old) >= steadyRoom + 1.3, "A 0.5 s old report must need 1.5 m more room at 3 m/s");
+        // The plan starts where the aircraft is now, the stop rule at the report. 0.5 s after it at 3 m/s, a pole at
+        // this distance is 1.5 m farther from the report, so both together must agree with the room above.
+        double Planned(double meters)
+        {
+            PathPlanner.Plan(3, 0, 1, 0, old, new List<double[]> { new[] { meters, 0.0 } }, 0, 40, out double planned,
+                out _, out _);
+            return planned;
+        }
+        Check(Planned(Room(old) - 1.5 + .1) == 3 && Planned(Room(old) - 1.5 - .2) < 3, "With a 0.5 s old report, the " +
+            "plan slows for a pole at a wrong place: " + Planned(Room(old) - 1.4) + " and " + Planned(Room(old) - 1.7));
+        // A late report limits the speed, also without an obstacle: 5 m/s to 0.35 s, 2 m/s at the oldest one.
+        foreach (var (age, speed, expected) in new[] { (0.0, 15.0, 15.0), (.1, 15, 15), (.35, 15, 5), (.35, 5, 5),
+            (.5, 5, 3.5), (.5, 3, 3), (.65, 5, 2), (.65, 1, 1) })
+        {
+            var late = new AircraftMotion(3, 0, 0, 0, new List<double[]>(), PathPlanner.CommandSeconds, age);
+            Check(PathPlanner.Plan(speed * .6, speed * .8, 60, 80, late, new List<double[]>(), 0, 180, out n, out e, out _) &&
+                Math.Abs(n - expected * .6) < 1e-6 && Math.Abs(e - expected * .8) < 1e-6, speed + " m/s with a report " +
+                age + " s old gave " + n + ", " + e + ", not " + expected + " m/s");
+        }
         TargetFollowLaw.AtRange(45, 0, 45 + 100 / 6378137.0 * 180 / Math.PI, 0, 25, out double latitude, out double longitude);
         Check(Math.Abs(TargetFollowLaw.Range(45, 0, latitude, longitude) - 25) < 1e-6 && longitude == 0,
             "The depth range must move the target along the line of sight");

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
+using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
 {
@@ -19,53 +20,67 @@ namespace NOMAD.MissionPlanner
         // becomes slower, the answers show it after this time at the latest.
         internal const double SampleSeconds = 10;
         private const double AskSeconds = 1;
+        // More than the drift of the clocks in SampleSeconds and the steps of the boot time.
+        private const double ClockErrorSeconds = .05;
         private static readonly object Gate = new object();
         private static OutputController.NativeTarget _target;
         private static long _asked;
-        private static bool _sending;
+        // The stream with a request that is not written yet. A blocked link must not stop the requests on a new one.
+        private static object _sending;
         // NOMAD's own requests with no answer yet, and the answers. Ts1 names a request on the link. Sent is its
         // Stopwatch time: a change of the PC clock does not change an age.
         private static readonly List<(long Ts1, long Sent)> Open = new List<(long, long)>();
         private static readonly List<(long Sent, double RoundTrip, double BootMs)> Answers =
             new List<(long, double, double)>();
 
-        // At most one request each second for all aircraft, off the caller's thread: a write can block on a slow link.
+        static AutopilotClock() { LinkPackets.Received += Receive; }
+
+        // At most one request each second for all aircraft, off the caller's thread: a write can block on a slow link. Only this
+        // call selects the aircraft of the clock.
         internal static void Ask(OutputController.NativeTarget target)
         {
             if (target?.IsCurrent != true) { return; }
+            LinkPackets.Watch(target.Connection);
             lock (Gate)
             {
-                Read(target);
+                if (!IsOwn(target)) { _target = target; Open.Clear(); Answers.Clear(); }
+                RemoveOld();
                 long now = Stopwatch.GetTimestamp();
-                if (_sending || (_asked != 0 && Seconds(now - _asked) < AskSeconds)) { return; }
-                _asked = now; _sending = true;
+                if (ReferenceEquals(_sending, target.Stream) || (_asked != 0 && Seconds(now - _asked) < AskSeconds)) { return; }
+                _asked = now; _sending = target.Stream;
             }
             Task.Run(() =>
             {
+                if (!target.IsCurrent) { Written(target); return; }
                 // Mission Planner also takes each answer, for its time_offset_ns. It expects its own form of ts1:
                 // nanoseconds from 1970 to the local time of the PC, not to UTC.
                 long ts1 = (DateTime.Now - new DateTime(1970, 1, 1)).Ticks * 100, sent = Stopwatch.GetTimestamp();
-                lock (Gate) { Open.Add((ts1, sent)); }
+                lock (Gate) { if (IsOwn(target)) { Open.Add((ts1, sent)); } }
                 try
                 {
                     target.Connection.sendPacket(new MAVLink.mavlink_timesync_t { tc1 = 0, ts1 = ts1 }, target.System,
                         target.Component);
                 }
                 catch (Exception error) { Log.Warn("TIMESYNC request failed: " + error.GetType().Name); }
-                finally { lock (Gate) { _sending = false; } }
+                finally { Written(target); }
             });
         }
 
-        // The largest age that the report with this boot time can have; false without an answer in SampleSeconds.
+        private static void Written(OutputController.NativeTarget target)
+        { lock (Gate) { if (ReferenceEquals(_sending, target.Stream)) { _sending = null; } } }
+
+        // The largest age that the report with this boot time can have; false without an answer in SampleSeconds, and for a
+        // report from before a restart of the autopilot: its boot time is later than now.
         internal static bool TryAge(OutputController.NativeTarget target, uint bootMs, out double ageSeconds)
         {
             lock (Gate)
             {
-                Read(target);
                 ageSeconds = double.NaN;
-                if (Answers.Count == 0) { return false; }
+                if (!Knows(target)) { return false; }
                 var best = Best();
-                ageSeconds = Math.Max(0, Seconds(Stopwatch.GetTimestamp() - best.Sent) - (bootMs - best.BootMs) / 1000);
+                double age = Seconds(Stopwatch.GetTimestamp() - best.Sent) - (bootMs - best.BootMs) / 1000;
+                if (age < -ClockErrorSeconds) { return false; }
+                ageSeconds = Math.Max(0, age);
                 return true;
             }
         }
@@ -76,9 +91,8 @@ namespace NOMAD.MissionPlanner
         {
             lock (Gate)
             {
-                Read(target);
                 ticks = 0;
-                if (Answers.Count == 0) { return false; }
+                if (!Knows(target)) { return false; }
                 var best = Best();
                 ticks = best.Sent + (long)((best.RoundTrip / 2 + (bootMs - best.BootMs) / 1000) * Stopwatch.Frequency);
                 return true;
@@ -90,38 +104,61 @@ namespace NOMAD.MissionPlanner
         {
             lock (Gate)
             {
-                Read(target);
                 ticks = 0;
-                if (Answers.Count == 0) { return false; }
+                if (!Knows(target)) { return false; }
                 ticks = arrivedTicks - (long)(Best().RoundTrip / 2 * Stopwatch.Frequency);
                 return true;
             }
         }
 
+        // When what NOMAD sent at this time reached the autopilot, for example a command without an acknowledgement.
+        internal static bool TryReached(OutputController.NativeTarget target, long sentTicks, out long ticks)
+        {
+            if (!TryLeft(target, sentTicks, out ticks)) { return false; }
+            ticks = sentTicks + (sentTicks - ticks);
+            return true;
+        }
+
         private static (long Sent, double RoundTrip, double BootMs) Best() =>
             Answers.OrderBy(answer => answer.RoundTrip).First();
 
-        // Takes the newest TIMESYNC packet when it answers a request of NOMAD (ts1). Others also use this message. Runs
-        // in Gate, 10 times a second or more; a lost answer is not a problem.
-        private static void Read(OutputController.NativeTarget target)
+        // In Gate, as all methods below.
+        private static bool IsOwn(OutputController.NativeTarget target) => _target != null &&
+            _target.Connection == target.Connection && _target.Stream == target.Stream &&
+            _target.System == target.System && _target.Component == target.Component;
+
+        private static bool Knows(OutputController.NativeTarget target)
+        { RemoveOld(); return IsOwn(target) && Answers.Count > 0; }
+
+        private static void RemoveOld()
         {
-            if (_target == null || _target.Connection != target.Connection || _target.Stream != target.Stream ||
-                _target.System != target.System || _target.Component != target.Component)
-            { _target = target; Open.Clear(); Answers.Clear(); }
             long now = Stopwatch.GetTimestamp();
             Open.RemoveAll(request => Seconds(now - request.Sent) > SampleSeconds);
             Answers.RemoveAll(answer => Seconds(now - answer.Sent) > SampleSeconds);
-            var packet = TargetFollowController.Fresh(target, MAVLink.MAVLINK_MSG_ID.TIMESYNC, SampleSeconds);
-            if (packet == null) { return; }
-            var value = packet.ToStructure<MAVLink.mavlink_timesync_t>();
-            int own = Open.FindIndex(request => request.Ts1 == value.ts1);
-            if (value.tc1 == 0 || own < 0) { return; }
-            long asked = Open[own].Sent;
-            Open.RemoveAt(own);
-            double boot = value.tc1 / 1e6;
-            // The clock went back: the autopilot started again.
-            Answers.RemoveAll(answer => answer.Sent < asked && answer.BootMs > boot);
-            Answers.Add((asked, Seconds(now - asked) - (DateTime.UtcNow - packet.rxtime).TotalSeconds, boot));
+        }
+
+        // On the reader thread of the link, so that the time is that of the arrival, and a TIMESYNC of a different station
+        // cannot replace an answer. Only an answer to a request of NOMAD counts (ts1).
+        private static void Receive(MAVLinkInterface link, MAVLink.MAVLinkMessage message)
+        {
+            if (message.msgid != (uint)MAVLink.MAVLINK_MSG_ID.TIMESYNC) { return; }
+            long now = Stopwatch.GetTimestamp();
+            var value = message.ToStructure<MAVLink.mavlink_timesync_t>();
+            lock (Gate)
+            {
+                if (value.tc1 == 0 || _target?.Connection != link || _target.System != message.sysid ||
+                    _target.Component != message.compid) { return; }
+                int own = Open.FindIndex(request => request.Ts1 == value.ts1);
+                if (own < 0) { return; }
+                long asked = Open[own].Sent;
+                Open.RemoveAt(own);
+                double boot = value.tc1 / 1e6;
+                // Less boot time went by than real time: the autopilot started again. It read its clock at the earliest at
+                // this request, and for the older answer at the latest when that one arrived.
+                Answers.RemoveAll(answer => (boot - answer.BootMs) / 1000 <
+                    Seconds(asked - answer.Sent) - answer.RoundTrip - ClockErrorSeconds);
+                Answers.Add((asked, Seconds(now - asked), boot));
+            }
         }
 
         private static double Seconds(long ticks) => ticks / (double)Stopwatch.Frequency;

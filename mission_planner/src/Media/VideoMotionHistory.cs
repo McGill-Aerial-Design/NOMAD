@@ -403,8 +403,9 @@ namespace NOMAD.MissionPlanner
             if (submitted == null || submitted.Generation != _target.Generation ||
                 submitted.SubmittedTicks < _minimumTicks || submitted.SubmittedTicks > _now)
             { _submittedPoses.Clear(); _lastSubmission = null; _submittedDemand.Reset(); return; }
-            if (!ReferenceEquals(submitted, _lastSubmission) &&
-                AutopilotClock.TryLeft(_target, submitted.SubmittedTicks, out long ticks))
+            if (!ReferenceEquals(submitted, _lastSubmission) && (submitted.Acknowledged ?
+                AutopilotClock.TryLeft(_target, submitted.SubmittedTicks, out long ticks) :
+                AutopilotClock.TryReached(_target, submitted.SubmittedTicks, out ticks)))
             {
                 // A shorter round trip gives an earlier time. The newest command stays the last one.
                 if (_submittedPoses.Count > 0) { ticks = Math.Max(ticks, _submittedPoses[_submittedPoses.Count - 1].Ticks + 1); }
