@@ -22,7 +22,8 @@ internal static partial class NativeTerminationTests
     private const int RepeatMs = 10000;
 
     // The confirmation was for the state at OK, so each of these changes ends the request.
-    private static readonly (string Name, string Reason, Action<Peer> Change)[] Changes =
+    // Not a field: a field of this class starts before Main can find the files of Mission Planner.
+    private static (string Name, string Reason, Action<Peer> Change)[] Changes => new (string, string, Action<Peer>)[]
     {
         ("aircraft", Changed, peer => peer.Connection.sysidcurrent = 202),
         ("link", Changed, peer => peer.ReplaceStream()),
