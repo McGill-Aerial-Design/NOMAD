@@ -371,13 +371,13 @@ internal static partial class VideoLifetimeTests
             (_exact.Count > 0 && !_exact.Contains(name))) { return; }
         if (_list) { Console.WriteLine(name); return; }
         if (_failed.Count > 0 && !_keepGoing) { _skipped++; return; }
-        _stalls.Begin(name);
+        string role = _failed.Count == 0 ? "primary" : "after primary failure";
+        _stalls.Begin(name, role);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try { test(); }
         catch (Exception error)
         {
             long failedAfter = clock.ElapsedMilliseconds;
-            string role = _failed.Count == 0 ? "primary" : "after primary failure";
             _failed.Add(name);
             Console.Out.Flush();
             Console.Error.WriteLine("FAIL: " + name + " (" + role + ", after " + failedAfter + " ms)");
@@ -398,6 +398,8 @@ internal static partial class VideoLifetimeTests
         if (_except != null && !_excepted)
         { Console.Error.WriteLine("FAIL: no video case has the name of --except: " + _except); return 1; }
         if (_list) { return 0; }
+        // The cleanup after the cases can wait for ever too.
+        _stalls.Begin("the cleanup after the last case", _failed.Count == 0 ? "primary" : "after primary failure");
         Console.WriteLine(_stalls.Summary());
         if (_except != null) { Console.WriteLine("Not in this run: " + _except); }
         Console.WriteLine("Video cases: passed " + _passed + ", failed " + _failed.Count + ", skipped " + _skipped +
