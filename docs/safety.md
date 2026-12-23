@@ -90,7 +90,9 @@ Until then, the Safe continues to go out. A confirmation can thus come later tha
 After lost frames, one Safe needs up to 5 s more. Two or more Safes can need 10 s to 20 s. The status stays "not confirmed" until then.
 
 If an ACK can be the answer to an activation or to a different command, the status is "Command sent, not confirmed".
-This can occur when a Safe goes to a different payload at the same time.
+This can occur when a Safe goes to a different payload at the same time, or in the 5 s after a lost ACK.
+Most commands then go out again. A pulse, a repeat command and a servo position without confirmations do not:
+an ACK also ends the retries of Mission Planner, and a second pulse could move the payload again.
 
 - A hazardous payload, or a payload that is not a servo position, then needs a Safe before its next action.
 - A nonhazardous servo position without confirmations continues. Each new position replaces the one before it.

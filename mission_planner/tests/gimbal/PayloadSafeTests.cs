@@ -77,6 +77,8 @@ internal static partial class PayloadTests
         ("lost position during the gimbal stream", LostPositionLocks),
         ("position in doubt", () => PositionInDoubt(false)),
         ("hazardous position in doubt", () => PositionInDoubt(true)),
+        ("pulse with an ACK in doubt", PulseInDoubt),
+        ("positions after a lost ACK", PositionsAfterLostAck),
         ("held axis after a Safe", SafeRetiresAxis),
         ("switch from activate to Safe", () => SwitchToSafe("AxisSwitch3", true)),
         ("button pair from activate to Safe", () => SwitchToSafe("ButtonPair", true)),
@@ -823,9 +825,10 @@ internal static partial class PayloadTests
         int before = connection.Commands.Count;
         for (int click = 0; click < (hazardous ? 2 : 1); click++) { Act(fixture.Owner, "position", "position", .6); }
         Check(connection.Commands.Count == (hazardous ? before : before + 1),
-            hazardous ? "A hazardous payload moved again before an accepted Safe" : "A position in doubt locked a payload that is not hazardous");
+            hazardous ? "A hazardous payload moved again before an accepted Safe" : "The next position after a position in doubt did not go out one time");
         if (hazardous) { return; }
-        CheckTarget(fixture.Owner, 1600, "the next position");
+        // Its ACK can also be that of the Safe before, so it stays in doubt and the next position does not wait for it.
+        CheckTarget(fixture.Owner, null, "the next position"); CheckSent(fixture.Owner, 1600, "the next position");
         InDoubt(fixture, "position", "position", .5);
         connection.sysidcurrent = 12;
         CheckSent(fixture.Owner, null, "a change of the aircraft");
@@ -836,6 +839,46 @@ internal static partial class PayloadTests
         CheckSent(fixture.Owner, 1500, "a position on the channel of the gimbal");
         Wait(GimbalController.RequestScreenTargetAsync(1, 0, 0));
         CheckSent(fixture.Owner, null, "a gimbal command on the same channel");
+    }
+
+    // Mission Planner stops at each ACK. A pulse that goes out again after an ACK in doubt could occur two times.
+    private static void PulseInDoubt()
+    {
+        var fixture = Reset(Definition("pump", "RelayPulse", 1)); var connection = fixture.Connection;
+        int Pulses() => Count(connection, command => command.Kind == MAVLink.MAV_CMD.DO_REPEAT_RELAY);
+        // The first frame of the first pulse has no ACK. So after the pulse, NOMAD does not know which of its two frames has one.
+        connection.Send = command => command.Kind == MAVLink.MAV_CMD.DO_REPEAT_RELAY && Pulses() == 1 ?
+            MissionPlanner.MAVLinkInterface.Lost : Task.FromResult(true);
+        Check(Act(fixture.Owner, "pump", "activate").Contains("Command accepted") && Pulses() == 2, "The first pulse was not sent again");
+        WaitNoWork();
+        string result = Act(fixture.Owner, "pump", "activate");
+        Check(result.Contains("sent, not confirmed") && result.Contains("use Safe"), "The status of a pulse in doubt: " + result);
+        Check(!SpinWait.SpinUntil(() => Pulses() != 3, 2300), "A pulse in doubt went out again");
+        CheckLocked(fixture.Owner, connection, "pump");
+        Check(Act(fixture.Owner, "pump", "safe").Contains("Safe accepted"), "A Safe did not unlock the pulse");
+    }
+
+    // One lost ACK must not make each next position of a slider wait 2 s.
+    private static void PositionsAfterLostAck()
+    {
+        var fixture = Reset(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
+        connection.Send = command => connection.Commands.Count == 1 ? MissionPlanner.MAVLinkInterface.Lost : Task.FromResult(true);
+        Check(Act(fixture.Owner, "position", "position", .5).Contains("Command accepted") && connection.Commands.Count == 2,
+            "The first position was not sent again");
+        foreach (double value in new[] { .6, .7, .8 })
+        {
+            int before = connection.Commands.Count;
+            string result = Act(fixture.Owner, "position", "position", value);
+            Check(connection.Commands.Count == before + 1 && !result.Contains("use Safe"),
+                "A position after a lost ACK went out " + (connection.Commands.Count - before) + " times: " + result);
+            CheckSent(fixture.Owner, 1000 + (int)(value * 1000), "a position after a lost ACK");
+        }
+        // The list also has the writes of the cases before, on their own links.
+        var writes = (System.Collections.IEnumerable)typeof(OutputController).GetField("SentWrites",
+            BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        int kept = writes.Cast<object>().Count(write => ((OutputController.OutputCommand)write.GetType().GetField("Command",
+            BindingFlags.Instance | BindingFlags.NonPublic).GetValue(write)).Stream == (object)connection.BaseStream);
+        Check(kept <= 3, "The list of the writes keeps old writes: " + kept);
     }
 
     private static void TargetDuringSafe()

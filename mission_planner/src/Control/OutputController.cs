@@ -89,8 +89,11 @@ namespace NOMAD.MissionPlanner
             }
             // An ACK came, but it can also be that of a different command.
             internal bool InDoubt;
-            internal bool SameAck(OutputCommand other) => Stream == other.Stream && System == other.System &&
-                Component == other.Component && Type == other.Type;
+            // The first ACK after the last write that is not certain. 0: none.
+            internal long DoubtTime;
+            internal bool SameAircraft(OutputCommand other) => Stream == other.Stream && System == other.System &&
+                Component == other.Component;
+            internal bool SameAck(OutputCommand other) => SameAircraft(other) && Type == other.Type;
         }
         // One written frame whose ACK can still come.
         private sealed class SentWrite
@@ -127,7 +130,7 @@ namespace NOMAD.MissionPlanner
             RemoveOldWrites();
             var write = new SentWrite { Command = command };
             SentWrites.Add(write);
-            command.WriteTime = Stopwatch.GetTimestamp();
+            command.WriteTime = Stopwatch.GetTimestamp(); command.DoubtTime = 0;
             if (command.Safe) { _safeWrites++; }
             return write;
         }
@@ -152,9 +155,10 @@ namespace NOMAD.MissionPlanner
                     // The write of a different command that still runs can go out after this one. A repeat command of the
                     // payload of a Safe has a different type.
                     bool runs = SentWrites.Any(write => write.End == long.MaxValue && write.Command != command &&
-                        (write.Command.SameAck(command) || (command.Safe && write.Command.Stream == command.Stream)));
+                        (command.Safe ? write.Command.SameAircraft(command) : write.Command.SameAck(command)));
                     if (!runs && (waiting.All(write => write.Command == command) ||
                         answers > writes.Count(write => write.Command != command))) { command.Accepted = accepted; }
+                    else if (command.DoubtTime == 0) { command.DoubtTime = Stopwatch.GetTimestamp(); }
                 }
                 var oldest = waiting[0].Command;
                 if (writes.All(write => write.Command != oldest || write.Answer.HasValue)) { oldest.InDoubt = true; }

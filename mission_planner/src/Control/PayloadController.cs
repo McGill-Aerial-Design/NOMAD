@@ -313,7 +313,7 @@ namespace NOMAD.MissionPlanner
             bool Stopped() => _retired || safes != Volatile.Read(ref state.Safes) || !target.IsCurrent;
             bool StillCurrent() => !Stopped() && current?.Invoke() != false;
             Task<bool?> Send(MAVLink.MAV_CMD command, float p1, float p2, float p3 = 0, float p4 = 0) =>
-                target.SendPayloadAsync(command, p1, p2, p3, p4, StillCurrent, Stopped);
+                target.SendPayloadAsync(command, p1, p2, p3, p4, StillCurrent, Stopped, definition.Continuous);
             Task<string> Show(string message)
             {
                 // A Safe of this payload tells the status.

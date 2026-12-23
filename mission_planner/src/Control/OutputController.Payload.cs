@@ -114,7 +114,7 @@ namespace NOMAD.MissionPlanner
             internal OutputCommand Open(MAVLink.MAV_CMD type, bool safe)
             {
                 var command = new OutputCommand { Stream = Stream, System = System, Component = Component, Type = type, Safe = safe };
-                lock (Gate) { OpenCommands.Add(command); }
+                lock (Gate) { RemoveOldWrites(); OpenCommands.Add(command); }
                 return command;
             }
             internal static void Close(OutputCommand command) { lock (Gate) { OpenCommands.Remove(command); } }
@@ -143,9 +143,12 @@ namespace NOMAD.MissionPlanner
 
             // One activation: refused on a busy link, then written as doCommandAsync does it, 4 times at most, 2 s apart.
             // Null: the ACK can be that of a different command. stopped ends the repeats: nobody sends the command after that.
+            // doCommandAsync stops at each ACK. A second repeat command can move the payload again, and a new position replaces
+            // the one before. So these two stop 0.5 s after an ACK that is not certain. The others go out again.
             internal async Task<bool?> SendPayloadAsync(MAVLink.MAV_CMD type, float p1, float p2, float p3, float p4,
-                Func<bool> current, Func<bool> stopped)
+                Func<bool> current, Func<bool> stopped, bool continuous)
             {
+                bool once = continuous || type == MAVLink.MAV_CMD.DO_REPEAT_SERVO || type == MAVLink.MAV_CMD.DO_REPEAT_RELAY;
                 bool Free() => NativeRequestBusy ? throw new NativeRequestBusyException() : true;
                 lock (Gate) { if (!IsCurrent || !current()) { throw new CommandNotSentException(); } Free(); }
                 var command = Open(type, false);
@@ -159,7 +162,11 @@ namespace NOMAD.MissionPlanner
                         if (!written && repeat == 0) { throw new CommandNotSentException(); }
                         while (written && Stopwatch.GetTimestamp() - command.WriteTime < AckWait)
                         {
-                            lock (Gate) { if (command.Accepted.HasValue || command.InDoubt) { return command.Accepted; } }
+                            lock (Gate)
+                            {
+                                if (command.Accepted.HasValue || command.InDoubt || (once && command.DoubtTime != 0 &&
+                                    Stopwatch.GetTimestamp() - command.DoubtTime >= AckWait / 4)) { return command.Accepted; }
+                            }
                             if (stopped() || !IsCurrent) { written = false; break; }
                             await Task.Delay(AnswerPollMs).ConfigureAwait(false);
                         }
