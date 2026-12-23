@@ -12,12 +12,20 @@ using NOMAD.MissionPlanner;
 // Video that must play again: after an error, after a selection, after a closed window and after a Save.
 internal static partial class VideoLifetimeTests
 {
+    // Two inputs that no other case plays.
+    private static NOMADConfig OwnInputs()
+    {
+        var config = TwoInputs();
+        foreach (var input in config.VideoInputs) { input.Url = OwnAddress(); }
+        return config;
+    }
+
     // The Dashboard video: the first camera refuses the start.
     private static void FailedDashboard(Action<VideoInputPlayer, FakeVideoPipeline> test)
     {
         var next = new FakeVideoPipeline();
         var sources = new Queue<FakeVideoPipeline>(new[] { new FakeVideoPipeline { FailStartup = true }, next });
-        using (var preview = new VideoInputPlayer(TwoInputs(), false, CancellationToken.None, () => sources.Dequeue(),
+        using (var preview = new VideoInputPlayer(OwnInputs(), false, CancellationToken.None, () => sources.Dequeue(),
             (owner, name) => { owner.SelectedVideoInputName = name; return true; }))
         using (var host = WpfUi.Host(preview))
         {
@@ -34,7 +42,9 @@ internal static partial class VideoLifetimeTests
     {
         GetField<System.Windows.Controls.ComboBox>(preview, "_selector").SelectedItem = "Alternate";
         WaitUi(() => next.ReadEntered.IsSet, "the selected camera after an error");
-        Check(next.Pipeline.Contains("alternate.invalid"), "The Dashboard plays a different camera: " + next.Pipeline);
+        var input = GetField<VideoInputProfile>(preview.Player, "_input");
+        Check(input.Name == "Alternate" && next.Pipeline == VideoPipeline.Build(input),
+            "The Dashboard plays a different camera: " + next.Pipeline);
     });
 
     private static void DashboardShowsErrorAndClickPlays() => FailedDashboard((preview, next) =>
@@ -71,7 +81,7 @@ internal static partial class VideoLifetimeTests
         var first = new FakeVideoPipeline();
         var next = new FakeVideoPipeline();
         var sources = new Queue<FakeVideoPipeline>(new[] { first, next });
-        using (var player = new EmbeddedVideoPlayer(TwoInputs().SelectedVideoInput, false, CancellationToken.None,
+        using (var player = new EmbeddedVideoPlayer(OwnInputs().SelectedVideoInput, false, CancellationToken.None,
             () => sources.Dequeue()))
         using (var host = WpfUi.Host(player))
         {
@@ -191,7 +201,7 @@ internal static partial class VideoLifetimeTests
     // A screen that is not visible has no running timer, but its video must follow a selection and a Save at once.
     private static void HiddenScreenFollowsVideoInput()
     {
-        var profiles = new NOMADProfiles(TwoInputs());
+        var profiles = new NOMADProfiles(OwnInputs());
         var config = profiles.Selected.Config;
         string file = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
             "restart-" + Guid.NewGuid().ToString("N") + ".json");
@@ -212,7 +222,7 @@ internal static partial class VideoLifetimeTests
                 .Invoke(plugin, new object[] { config, "Alternate" }), "The selection was refused.");
             Check(GetField<VideoInputProfile>(player, "_input").Name == "Alternate",
                 "A hidden NOMAD screen keeps the old camera after a selection.");
-            NOMADMainScreen.SetStaticConfig(TwoInputs());
+            NOMADMainScreen.SetStaticConfig(OwnInputs());
             Check(dashboard.IsDisposed && player.IsDisposed, "A hidden NOMAD screen keeps the old video after a Save.");
         }
         finally { NOMADMainScreen.SetStaticConfig(null); System.IO.File.Delete(file); }
@@ -223,9 +233,8 @@ internal static partial class VideoLifetimeTests
         using var shutdown = new CancellationTokenSource();
         var plugin = new NOMADPlugin();
         SetField(plugin, "_videoShutdown", shutdown);
-        var config = TwoInputs();
+        var config = OwnInputs();
         var input = config.SelectedVideoInput;
-        input.Url = "rtsp://pop-out.invalid/live";
         SetField(plugin, "_config", config);
         // This window plays the same source, so the pop-out window joins its receiver and opens no real one.
         string key = VideoPipeline.ShareKey(input);
@@ -299,7 +308,7 @@ internal static partial class VideoLifetimeTests
         var queue = typeof(EmbeddedVideoPlayer).GetMethod("QueueGeoWrite", Private);
         using var disk = new ManualResetEventSlim();
         Action slow = () => { Wait(disk, "the slow disk"); throw new System.IO.IOException("Injected full disk"); };
-        var closed = new EmbeddedVideoPlayer(TwoInputs().SelectedVideoInput, true, CancellationToken.None,
+        var closed = new EmbeddedVideoPlayer(OwnInputs().SelectedVideoInput, true, CancellationToken.None,
             () => new FakeVideoPipeline());
         queue.Invoke(closed, new object[] { slow, null });
         var clock = Stopwatch.StartNew();
@@ -312,7 +321,7 @@ internal static partial class VideoLifetimeTests
         using var shutdown = new CancellationTokenSource();
         bool written = false;
         Action write = () => { Thread.Sleep(300); written = true; };
-        var stopped = new EmbeddedVideoPlayer(TwoInputs().SelectedVideoInput, true, shutdown.Token,
+        var stopped = new EmbeddedVideoPlayer(OwnInputs().SelectedVideoInput, true, shutdown.Token,
             () => new FakeVideoPipeline());
         queue.Invoke(stopped, new object[] { write, null });
         shutdown.Cancel();
@@ -331,6 +340,8 @@ internal static partial class VideoLifetimeTests
             hudField.SetValue(null, screen);
             var config = GetField<NOMADProfiles>(flight.Plugin, "_profiles").Selected.Config;
             config.VideoInputs = TwoInputs().VideoInputs;
+            // After the Save, a real receiver starts, so the address has no host and opens no port.
+            foreach (var input in config.VideoInputs) { input.Url = "rtsp://save-" + playing + ".invalid/" + input.Name; }
             config.SelectedVideoInputName = "Synthetic";
             var fake = new FakeVideoPipeline();
             using var hud = new PictureBox();
