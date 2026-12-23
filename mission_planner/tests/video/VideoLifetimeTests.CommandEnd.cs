@@ -525,22 +525,6 @@ internal static partial class VideoLifetimeTests
         return found;
     }
 
-    // Mission Planner's message loop keeps this context, so an await goes on on the UI thread. In a test, Windows Forms
-    // removes it after each DoEvents.
-    private static void InMessageLoop(Action test)
-    {
-        var context = SynchronizationContext.Current;
-        bool install = WindowsFormsSynchronizationContext.AutoInstall;
-        WindowsFormsSynchronizationContext.AutoInstall = false;
-        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
-        try { test(); }
-        finally
-        {
-            SynchronizationContext.SetSynchronizationContext(context);
-            WindowsFormsSynchronizationContext.AutoInstall = install;
-        }
-    }
-
     // Runs action in each open Settings window. Returns how many opened.
     private static int OpenSettings(FlyingCommand flight, Action<Form> action)
     {
@@ -562,11 +546,8 @@ internal static partial class VideoLifetimeTests
                 catch (Exception error) { failure = error; form.DialogResult = DialogResult.Cancel; }
             };
             timer.Start();
-            InMessageLoop(() =>
-            {
-                typeof(NOMADPlugin).GetMethod("ShowSettings", Private).Invoke(flight.Plugin, null);
-                WaitUi(() => !GetField<bool>(flight.Plugin, "_savingSettings"), "Settings to close");
-            });
+            typeof(NOMADPlugin).GetMethod("ShowSettings", Private).Invoke(flight.Plugin, null);
+            WaitUi(() => !GetField<bool>(flight.Plugin, "_savingSettings"), "Settings to close");
         }
         if (failure != null) { throw new InvalidOperationException("In Settings: " + failure.Message, failure); }
         return opened;
