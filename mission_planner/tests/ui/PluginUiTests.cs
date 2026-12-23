@@ -1637,6 +1637,8 @@ internal static partial class PluginUiTests
             string extra = row.Own.Contains(" + ") ? row.Own.Substring(row.Own.IndexOf(" + ") + 3) : "";
             string other = row.Own.StartsWith(on) ? (extra == "" ? "" : extra + " · ") + "ARMED: system 1" :
                 row.Own.StartsWith("System") ? row.Own : extra;
+            // For a system that is not selected, a disarmed one on each stream counts.
+            if (row.Kind == "other stream, first selected") { other = other.Replace("End", lost); }
             foreach (var open in new[] { both, none })
             {
                 View(memory, 1, open, length - .1, row.Own, $"'{row.First}' and '{row.Second}' {row.Kind}");
