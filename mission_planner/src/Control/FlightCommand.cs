@@ -213,9 +213,11 @@ namespace NOMAD.MissionPlanner
             try
             {
                 WaitForLink();
-                // Mission Planner sets its target before the write. The write can still wait beside this one.
-                if (NewGuidedTarget) { _taken.Wait(TargetWaitMilliseconds); }
-                outcome = HoldRefusal(out double heartbeatAge) ?? (NewGuidedTarget ? TargetNotSeen : null);
+                // Mission Planner sets its target before the write. The write can still wait beside this one. If NOMAD does
+                // not see it, the hold goes out: a target that comes after the hold still wins.
+                bool target = NewGuidedTarget;
+                if (target) { _taken.Wait(TargetWaitMilliseconds); }
+                outcome = HoldRefusal(out double heartbeatAge);
                 if (outcome == null)
                 {
                     Target.Connection.sendPacket(TargetFollowController.Setpoint(Target, 0, 0, null), Target.System,
@@ -223,7 +225,8 @@ namespace NOMAD.MissionPlanner
                     // Mission Planner hides the error of a closed or failed TCP stream; the stream then reads closed.
                     written = LinkOpen;
                     outcome = !written ? NothingSent("the link closed during the write") : HoldWritten +
-                        (heartbeatAge > TargetFollowController.HeartbeatSeconds ? OldHeartbeat(heartbeatAge) : ".");
+                        (heartbeatAge > TargetFollowController.HeartbeatSeconds ? OldHeartbeat(heartbeatAge) : ".") +
+                        (target ? TargetNotSeen : "");
                     Interlocked.Exchange(ref _holdTicks, Stopwatch.GetTimestamp());
                 }
             }
@@ -285,8 +288,8 @@ namespace NOMAD.MissionPlanner
         // The hold normally takes some milliseconds.
         private const double HoldSeconds = 1;
         private const int TargetWaitMilliseconds = 500;
-        private const string TargetNotSeen = "; no hold sent: Mission Planner shows a new guided target, and NOMAD does " +
-            "not know if the aircraft got it. Take over by radio if it flies on.";
+        private const string TargetNotSeen = " NOMAD did not see the new target of Mission Planner go out. Send it again " +
+            "if the aircraft does not fly to it.";
 
         // Shows the state after this time, on the pool: End can run in the output lock, and a toast opens a window.
         private void ShowEnd(double seconds)

@@ -867,10 +867,12 @@ The operator stop, a lost target, a video end, a fault, **Save** in Settings and
 - **Fly To Here of Mission Planner, or a guided target of another station that Mission Planner hears:** it takes the
   aircraft from NOMAD. NOMAD ends its command and sends no velocity and no hold after it. This includes **Go to
   location** of QGroundControl. NOMAD does not know if ArduPilot refused the target.
+  If NOMAD does not see the target of Mission Planner go out in 0.5 s, it sends the hold. A later target still wins.
 - **Disconnect or lost link:** a hold is not possible. The aircraft stops after `GUID_TIMEOUT`.
 
 A red alert "Take over by radio if it flies on" shows when the aircraft can fly on: the heartbeat is old, the hold waits
-for more than 1 s, or no hold went out. It is a toast, a row in the Dashboard and, with audio alerts on, speech.
+for more than 1 s, no hold went out, or NOMAD did not see a new target of Mission Planner go out.
+It is a toast, a row in the Dashboard and, with audio alerts on, speech.
 There is no alert when the pilot, Mission Planner or another station has the aircraft. If the hold goes out after the
 alert, or one of them takes the aircraft, the toast closes and the row shows the final status.
 When Mission Planner exits, you normally do not see or hear this alert, because NOMAD closes at the same time.
@@ -898,7 +900,7 @@ The status shows the result:
 | "zero-velocity setpoint written to the link; the last heartbeat is N s old" | As above, but NOMAD does not know the present mode. Take over by radio if the aircraft does not stop |
 | "no command sent" and the reason | The aircraft was disarmed, in a different mode or not an ArduCopter, or Mission Planner (**Fly To Here**) or another station has it |
 | "no hold sent", the cause and the `GUID_TIMEOUT` value | The link was closed, or the write or its preparation failed |
-| "no hold sent: Mission Planner shows a new guided target" | Mission Planner possibly could not send its target. The aircraft can fly on for `GUID_TIMEOUT`. Take over by radio if it flies on |
+| "NOMAD did not see the new target of Mission Planner go out" | Mission Planner possibly could not send its target. NOMAD sent the hold. Send the target again if the aircraft does not fly to it |
 
 Distance that the aircraft flew after NOMAD stopped sending setpoints, straight and level (SITL, measured):
 

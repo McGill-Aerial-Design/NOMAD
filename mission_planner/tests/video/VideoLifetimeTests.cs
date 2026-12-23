@@ -176,6 +176,7 @@ internal static partial class VideoLifetimeTests
             Run("command end: a new Fly To Here altitude ends nothing", MissionPlannerAltitudeEndsNothing);
             Run("command end: a target that Mission Planner could not send gives an alert",
                 FailedMissionPlannerTargetAlerts);
+            Run("command end: a target of Mission Planner after the hold comes last", ALateMissionPlannerTargetComesLast);
             Run("command end: a hold that waits 1 s gives an alert until the end is known", AWaitingHoldAlerts);
             Run("command end: alerts show and speak only when the aircraft can fly on", AlertsOnlyWhenTheAircraftCanFlyOn);
             Run("command end: the pilot comes before a closed link", ThePilotComesBeforeAClosedLink);

@@ -920,7 +920,10 @@ internal static partial class VideoLifetimeTests
         flight.CheckHold(2, "A stop after the altitude");
     });
 
-    // The write of the target failed, and Mission Planner only logged that: NOMAD cannot know what the aircraft does.
+    private const string NotSeen = "; zero-velocity setpoint written to the link. NOMAD did not see the new target of " +
+        "Mission Planner go out. Send it again if the aircraft does not fly to it.";
+
+    // The write of the target failed, and Mission Planner only logged that. The aircraft stops, and the operator knows why.
     private static void FailedMissionPlannerTargetAlerts() => WithAlerts((flight, alerts) =>
     {
         flight.Fly(false); flight.ReadAll();
@@ -932,11 +935,36 @@ internal static partial class VideoLifetimeTests
         flight.Stop();
         flight.Peer.Until(() => !FlightCommand.Commanding, "the end of the command");
         flight.ReadAll();
-        Check(flight.Wire.Count == 1 && flight.Status.EndsWith("; no hold sent: Mission Planner shows a new guided target, " +
-            "and NOMAD does not know if the aircraft got it. Take over by radio if it flies on.", StringComparison.Ordinal),
-            "A target that Mission Planner could not send: " + flight.Sent);
+        Check(flight.Wire.Count == 2 && flight.Wire.Last().vx == 0 && flight.Status.EndsWith(NotSeen,
+            StringComparison.Ordinal), "A target that Mission Planner could not send: " + flight.Sent);
         alerts.Red();
         alerts.NotAgain();
+    });
+
+    // Mission Planner has set its target, but its thread writes it only after the hold. The aircraft obeys the last message,
+    // so it flies to the target. NOMAD sends nothing after it.
+    private static void ALateMissionPlannerTargetComesLast() => WithAlerts((flight, alerts) =>
+    {
+        var order = new ConcurrentQueue<string>();
+        var observer = flight.Peer.Observer;
+        flight.Peer.Observer = (packet, ticks) =>
+        {
+            if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_LOCAL_NED)
+            { order.Enqueue(packet.ToStructure<Setpoint>().vx == 0 ? "hold" : "velocity"); }
+            if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_GLOBAL_INT) { order.Enqueue("target"); }
+            observer(packet, ticks);
+        };
+        flight.Fly(false);
+        var record = flight.Peer.Connection.MAV.GuidedMode;
+        record.x = 450010000; record.y = 10000; record.z = 50;
+        flight.Peer.Connection.MAV.GuidedMode = record;
+        flight.Update();
+        flight.Peer.Until(() => !FlightCommand.Commanding, "the end of the command");
+        WaitUi(flight.FlyToHere(), "the late target");
+        flight.ReadAll();
+        Check(string.Join(" ", order) == "velocity hold target" && flight.Status.EndsWith(NotSeen, StringComparison.Ordinal),
+            "The aircraft got: " + string.Join(" ", order) + " (" + flight.Status + ")");
+        alerts.Red();
     });
 
     // The link stalls at the stop, and the heartbeat is still new: the operator must know after 1 s that the hold waits.
