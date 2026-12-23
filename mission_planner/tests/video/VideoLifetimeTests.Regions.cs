@@ -16,7 +16,7 @@ internal static partial class VideoLifetimeTests
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Independent samples", Url = "udp://@:5600",
+            var profile = new VideoInputProfile { Name = "Independent samples", Url = OwnAddress(),
                 TrackingCalibrated = true };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
@@ -92,7 +92,7 @@ internal static partial class VideoLifetimeTests
             foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .5) })
             { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32, null); }
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Selection flow", Url = "udp://@:5600", TrackingCalibrated = true };
+            var profile = new VideoInputProfile { Name = "Selection flow", Url = OwnAddress(), TrackingCalibrated = true };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
             {
@@ -165,7 +165,7 @@ internal static partial class VideoLifetimeTests
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Box frame", Url = "udp://@:5600", TrackingCalibrated = true };
+            var profile = new VideoInputProfile { Name = "Box frame", Url = OwnAddress(), TrackingCalibrated = true };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
             {
@@ -216,7 +216,7 @@ internal static partial class VideoLifetimeTests
             Location = new Point(-2000, -2000), Size = new Size(800, 600) })
         {
             var pipeline = new FakeVideoPipeline();
-            var profile = new VideoInputProfile { Name = "Depth tint", Url = "udp://@:5600", TrackingCalibrated = true };
+            var profile = new VideoInputProfile { Name = "Depth tint", Url = OwnAddress(), TrackingCalibrated = true };
             using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                 peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
             {
@@ -550,7 +550,7 @@ internal static partial class VideoLifetimeTests
                 Action<EmbeddedVideoPlayer, FakeVideoPipeline, List<FakeVisualTracker>, Func<string>> test)
             {
                 var pipeline = new FakeVideoPipeline(); var trackers = new List<FakeVisualTracker>();
-                var profile = new VideoInputProfile { Name = "Tracker failure", Url = "udp://@:5600", TrackingCalibrated = true };
+                var profile = new VideoInputProfile { Name = "Tracker failure", Url = OwnAddress(), TrackingCalibrated = true };
                 using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline, peer.Config,
                     createTracker: (token, mode) =>
                     { var tracker = new FakeVisualTracker(); prepare?.Invoke(tracker); trackers.Add(tracker); return tracker; }))
@@ -861,7 +861,7 @@ internal static partial class VideoLifetimeTests
             StartPosition = FormStartPosition.Manual, Size = new Size(800, 600) };
         var pipeline = new FakeVideoPipeline();
         FakeVisualTracker tracker = null;
-        using var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Slow selection", Url = "udp://@:5600" },
+        using var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Slow selection", Url = OwnAddress() },
             true, CancellationToken.None, () => pipeline,
             createTracker: (token, mode) => tracker = new FakeVisualTracker { HoldUpdates = true });
         form.Controls.Add(WpfUi.Host(player)); form.Show();

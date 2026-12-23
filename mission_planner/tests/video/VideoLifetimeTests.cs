@@ -416,6 +416,12 @@ internal static partial class VideoLifetimeTests
         Check(ready(), "Timed out waiting for " + name);
     }
 
+    private static int _lastPort = 20000;
+
+    // Each player that plays gets its own address. The stop of a player ends on a worker. A player with the same address
+    // that starts before that end joins the open receiver, as Dashboard, Video and HUD do, and its own pipeline stays closed.
+    private static string OwnAddress() => "udp://@:" + Interlocked.Increment(ref _lastPort);
+
     private static void CheckClean(FakeVideoPipeline fake)
     {
         Check(SpinWait.SpinUntil(() => fake.Resources == 0 && fake.Disposals == 1, TimeSpan.FromSeconds(10)),

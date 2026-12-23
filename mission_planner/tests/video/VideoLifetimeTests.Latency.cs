@@ -117,7 +117,7 @@ internal static partial class VideoLifetimeTests
     {
         var clock = Stopwatch.StartNew();
         var size = new Size(LatencyWidth, LatencyHeight);
-        var profile = new VideoInputProfile { Name = "Latency camera", Url = "udp://@:5600", TrackingCalibrated = true,
+        var profile = new VideoInputProfile { Name = "Latency camera", Url = OwnAddress(), TrackingCalibrated = true,
             HorizontalFovDeg = 90, TrackingMaxRateDegSec = 60, DropOldFrames = true, QueueMaxBuffers = 1 };
         var flat = Enumerable.Repeat(.1f, DepthColumns * DepthRows).ToArray();
         var camera = new SyntheticCamera(LatencyPixels(flat, out _));
