@@ -305,7 +305,8 @@ order. Open Plan and Stage select native Fence automatically; unsaved Mission, F
 and Rally editor rows are preserved across mode changes while the connection stays the same.
 Rows for one aircraft must not go to a different one. So a connect, a reconnect, a different aircraft, or Save in
 Settings with a changed aircraft or link discards the rows of the Plan types that are not on screen. The rows on screen
-stay until you change the Plan type. A notification names the rows. Rows that you draw after the change stay.
+stay until you change the Plan type. A notification names the rows. Rows that you draw after the change stay. If you
+change only a part of the old rows, all of them stay, and a notification tells you to review them before any Write.
 Connect before you draw a fence, or save the rows to a file.
 If Mission Planner refuses a change of the Plan type, a notification tells you why.
 Stage asks before replacing the Fence draft. Review it in native Plan, use native Write,

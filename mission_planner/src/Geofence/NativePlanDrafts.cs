@@ -76,7 +76,8 @@ namespace NOMAD.MissionPlanner
         private void OnConnectionChanged() => Guard.Try("Plan connection change", () =>
         {
             if (_disposed || !_planner.IsHandleCreated) { return; }
-            _planner.BeginInvoke(new Action(() => UiAsync.RunSync(_planner, NewConnection, "Plan connection change")));
+            try { _planner.BeginInvoke(new Action(() => UiAsync.RunSync(_planner, NewConnection, "Plan connection change"))); }
+            catch (InvalidOperationException) when (!_planner.IsHandleCreated) { } // Plan closed, and its rows with it.
         }, Guard.LogOnly);
 
         // Rows of one aircraft must never go to a different one. Mission Planner keeps the rows on screen when the
@@ -89,7 +90,7 @@ namespace NOMAD.MissionPlanner
             var shown = Shown;
             // One connect gives more than one event.
             bool warn = shown.Length > 0 && !FromBefore(shown);
-            _before = shown; _beforeValues = Values(shown);
+            MarkShown();
             if (hidden.Length == 0 && !warn) { return; }
             Warn(hidden.Length > 0 ? "Plan discarded " + hidden + " rows" : "Plan rows from before the connection change",
                 "The connection changed." + (hidden.Length > 0 ? " Plan discarded its " + hidden + " rows." : "") +
@@ -97,9 +98,12 @@ namespace NOMAD.MissionPlanner
                     "discards them, so save them to a file first if you need them." : "") + " Review Plan before any Write.");
         }
 
+        private void MarkShown() { _before = Shown; _beforeValues = Values(_before); }
+
         // A new Stage or Read with equal values makes new rows, and those are for the new connection.
         private bool FromBefore(DataGridViewRow[] shown) => _before != null && shown.SequenceEqual(_before) &&
             Values(shown) == _beforeValues;
+        private bool PartlyFromBefore(DataGridViewRow[] shown) => _before != null && shown.Intersect(_before).Any();
 
         // Forgets the stored rows and uses the new connection. Returns the types that had rows.
         private MAVLink.MAV_MISSION_TYPE[] TakeHidden()
@@ -123,11 +127,22 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        // The connection changed during the native switch, so the stored rows are for the old one. The rows that Mission
+        // Planner loaded during the change can be for the old one too.
+        private void DiscardStored()
+        {
+            bool stored = _rows.TryGetValue(_mode, out var left) && left.Length > 0;
+            var lost = TakeHidden();
+            WarnDiscarded(stored ? lost.Append(_mode) : lost);
+            MarkShown();
+        }
+
         private void Switch(object sender, EventArgs args)
         {
             if (_changing || _disposed) { return; }
             var requested = (MAVLink.MAV_MISSION_TYPE)_planner.cmb_missiontype.SelectedItem;
             var grid = _planner.Commands;
+            string problem = "Plan type not changed";
             _changing = true;
             try
             {
@@ -146,15 +161,24 @@ namespace NOMAD.MissionPlanner
                     _rows.Remove(_mode);
                     WarnDiscarded(shown.Length > 0 ? lost.Append(_mode) : lost);
                 }
-                else { _rows[_mode] = shown.Select(NativeFenceDraft.CopyRow).ToArray(); }
+                else
+                {
+                    _rows[_mode] = shown.Select(NativeFenceDraft.CopyRow).ToArray();
+                    // The operator changed only a part of the rows. A fence without some of its points is worse than old
+                    // points, and NOMAD cannot know which rows the operator wants.
+                    if (PartlyFromBefore(shown))
+                    {
+                        Warn("Old and new " + Name(_mode) + " rows in Plan", "The " + Name(_mode) +
+                            " rows are partly from before the connection change. Review them before any Write.");
+                    }
+                }
                 _before = null;
                 _planner.Cmb_missiontype_SelectedIndexChanged(sender, args);
                 if (!SameContext)
                 {
-                    bool stored = _rows.TryGetValue(_mode, out var left) && left.Length > 0;
-                    lost = TakeHidden();
-                    WarnDiscarded(stored ? lost.Append(_mode) : lost);
+                    DiscardStored();
                     _mode = requested;
+                    problem = "Connection changed during the Plan switch";
                     Error = "Aircraft context changed during the native switch. Review Plan and try again.";
                     return;
                 }
@@ -168,7 +192,8 @@ namespace NOMAD.MissionPlanner
                 {
                     _planner.cmb_missiontype.SelectedItem = _mode;
                     _planner.Cmb_missiontype_SelectedIndexChanged(sender, args);
-                    if (_rows.TryGetValue(_mode, out var saved)) { Restore(saved); }
+                    if (!SameContext) { DiscardStored(); }
+                    else if (_rows.TryGetValue(_mode, out var saved)) { Restore(saved); }
                 }
                 catch { Error += " Review the native editor before any Write."; }
             }
@@ -176,7 +201,7 @@ namespace NOMAD.MissionPlanner
             {
                 _changing = false;
                 // SelectFence gives its error to the Fence page. A change in Plan has only the notification.
-                if (Error != null && !_selecting) { Warn("Plan type not changed", Error); }
+                if (Error != null && !_selecting) { Warn(problem, Error); }
             }
         }
 

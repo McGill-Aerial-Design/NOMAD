@@ -529,10 +529,15 @@ internal static partial class NativeFenceParametersTests
                 Check(told == "nothing", "The loss is told one time: " + told);
                 // A change of the connection: Mission Planner keeps the rows on screen, and NOMAD tells it at once.
                 _ = planner.Handle;
-                void Reconnect()
+                void Reconnect(bool otherThread = false)
                 {
                     foreach (bool readOnly in new[] { true, false })
-                    { peer.Connection.ReadOnly = readOnly; _ = Output.GetProperty("PlanGeneration", Static).GetValue(null); Application.DoEvents(); }
+                    {
+                        peer.Connection.ReadOnly = readOnly;
+                        ThreadStart notice = () => _ = Output.GetProperty("PlanGeneration", Static).GetValue(null);
+                        if (otherThread) { var thread = new Thread(notice); thread.Start(); thread.Join(); } else { notice(); }
+                        Application.DoEvents();
+                    }
                 }
                 void Clear() { planner.quickadd = true; planner.Commands.Rows.Clear(); planner.quickadd = false; }
                 int Rows() => planner.Commands.Rows.Cast<DataGridViewRow>().Count(row => !row.IsNewRow);
@@ -554,6 +559,37 @@ internal static partial class NativeFenceParametersTests
                 Clear(); Draw();
                 Choose(MAVLink.MAV_MISSION_TYPE.MISSION); Choose(MAVLink.MAV_MISSION_TYPE.FENCE); told = Told();
                 Check(told == "nothing" && Rows() == 1, $"A fence that is drawn after the change stays, also with equal values: rows={Rows()}, {told}");
+                Clear(); Draw(); Reconnect(otherThread: true); told = Told();
+                Check(told.Contains("The Fence rows on screen"), "A change that a different thread reports is told: " + told);
+                // The operator changes a part of the rows after the connection change.
+                Clear(); Draw(); Draw(); Reconnect(); Told();
+                planner.Commands.Rows.RemoveAt(0);
+                Choose(MAVLink.MAV_MISSION_TYPE.MISSION); told = Told();
+                Check(told.Contains("Fence rows are partly from before the connection change"), "Old rows in a changed fence are told: " + told);
+                Choose(MAVLink.MAV_MISSION_TYPE.FENCE); told = Told();
+                Check(told == "nothing" && Rows() == 1, $"The changed fence stays, and the warning comes one time: rows={Rows()}, {told}");
+                // The connection changes during the native switch.
+                string Titles() { string all = ""; foreach (var item in service.Notifications) { all += item.Title + "; "; } service.ClearAll(); return all; }
+                foreach (bool fails in new[] { false, true })
+                {
+                    Choose(MAVLink.MAV_MISSION_TYPE.FENCE); Clear(); Draw(); Told();
+                    bool once = true;
+                    DataGridViewRowsRemovedEventHandler onSwitch = (sender, args) =>
+                    {
+                        if (!once) { return; }
+                        once = false;
+                        Output.GetMethod("Initialize", Static).Invoke(null, new object[] { peer.Config });
+                        if (fails) { throw new InvalidOperationException("Synthetic native failure"); }
+                    };
+                    planner.Commands.RowsRemoved += onSwitch;
+                    Choose(MAVLink.MAV_MISSION_TYPE.RALLY);
+                    planner.Commands.RowsRemoved -= onSwitch;
+                    var type = (MAVLink.MAV_MISSION_TYPE)planner.cmb_missiontype.SelectedItem;
+                    string titles = Titles();
+                    Check(!once && type == (fails ? MAVLink.MAV_MISSION_TYPE.FENCE : MAVLink.MAV_MISSION_TYPE.RALLY) && Rows() == 0 &&
+                        titles.Contains("Plan discarded Fence rows") && titles.Contains("Plan type not changed") == fails,
+                        $"A connection change in the native switch keeps no old rows (fails={fails}): {type}, rows={Rows()}, {titles}");
+                }
             }
             NotificationService.Shared = previous;
             timer.Stop();
