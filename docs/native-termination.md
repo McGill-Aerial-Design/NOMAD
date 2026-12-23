@@ -138,7 +138,8 @@ transmitter mixing and wiring remain separate aircraft integration work.
 
 ### Request during a different request
 
-A termination request goes before each other NOMAD request that waits for the link, also a [payload Safe](safety.md#payload-safe).
+A termination request goes before each other NOMAD request that waits for the link.
+A [payload command](safety.md#payload-commands) does not hold the link, also without an answer. So the termination does not wait for it.
 If a NOMAD request uses the link at that moment, the termination waits for it, 2 s at most. A normal ACK comes in that time.
 During the wait, the card shows "Termination waits for a NOMAD request, 2 s at most. Nothing sent yet."
 
@@ -148,13 +149,10 @@ During the wait, the card shows "Termination waits for a NOMAD request, 2 s at m
   no termination sent. Use the radio path if the aircraft must stop now."
 - If a request of Mission Planner itself uses the link, NOMAD refuses the termination at once with the same text.
 
-A Safe or a payload command that gets no ACK keeps the link for approximately 8 s. NOMAD refuses each termination that
-starts in the first 6 s. The last refusal can thus come 8 s after the start of that command.
-A Safe of a different payload can start this time again. Use the radio path, or make the gesture again.
-
-A Safe that got no ACK [continues](safety.md#payload-safe). Each new normal Safe can keep the link for 8 s again.
-For 10 s after a termination request, NOMAD writes such a Safe only directly. These writes do not keep the link.
-If NOMAD refuses a request, make the gesture again after 8 s at most: NOMAD then finds the link free.
+These NOMAD requests hold the link: a parameter read or write, a mode or report request, and a servo gimbal command with ACK.
+Without an answer, a request with ACK holds it for approximately 8 s. NOMAD refuses each termination that starts in the first 6 s.
+Use the radio path, or make the gesture again.
+If the link takes no data, a write of a different command can hold the termination until the link takes data again.
 
 ## Build and reproduce
 

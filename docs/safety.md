@@ -20,39 +20,69 @@ Native repeat period is twice the active interval; repeats share one controller
 slot. NOMAD retains the reservation across retirement and uncertain outcomes.
 External MP/mission actions can change that slot or output state.
 
-Mission Planner owns retries. An already-dispatched helper may finish after Stop,
-profile change or unload. Unknown outcomes block activation replay until
+Mission Planner owns the retries of its helpers. An already-dispatched helper may finish after Stop,
+profile change or unload. NOMAD writes [payload commands](#payload-commands) itself.
+Unknown outcomes block activation replay until
 explicit accepted Safe. Before disconnect/close, Safe/Stop and observe the result.
 Onboard repeats retain native return behavior. An ACK is software acceptance.
 
 ### Payload Safe
 
-A payload Safe goes first. Until it ends, NOMAD refuses its own gimbal, activation, parameter
-and report requests as busy. Mission Planner's own requests continue.
-Only a [termination](native-termination.md#request-during-a-different-request) request goes before a Safe.
+NOMAD writes a payload Safe at once, also on a busy link, and again until the aircraft answers.
+A Safe does not hold the link: a [termination](native-termination.md#request-during-a-different-request),
+a parameter read or a request of Mission Planner does not wait for it.
 
-1. If the link is busy, NOMAD writes the Safe directly at once. It writes it again each second until the link is free.
-   After its first normal Safe, a payload does not write directly while the Safe of a different payload uses the link.
-2. When the link is free, NOMAD sends the normal Safe with ACK and native retries.
-   This last Safe is always necessary, because Mission Planner can send a pending activation again.
-3. Only the ACK of the normal Safe gives "Safe accepted" and unlocks the payload.
-4. If that ACK can be the answer to a different command, NOMAD does not count it. NOMAD waits until
-   2 s pass with no such command, then it sends the Safe again. The payload stays locked until then.
-5. If no ACK comes, NOMAD does not stop. It writes the Safe directly each second.
-   It sends the normal Safe again after the next heartbeat of the aircraft, or after 10 s if no heartbeat comes.
+1. The Safe first stops the activation of its payload. After that, NOMAD does not send the activation again.
+2. NOMAD writes the Safe directly. Each payload gets its first Safe at once, without a wait for a different payload.
+3. If no answer comes, NOMAD writes the Safe again each second. Several Safes take turns, with 4 frames each second at most.
+4. An ACK counts for a Safe only if it cannot be the answer to a different command (see [ACK](#ack-of-a-payload-command)).
+   Then the status is "Safe accepted" and the payload is unlocked.
 
 A Safe ends only when the aircraft accepts or rejects it, when the aircraft or link changes, or at exit.
-Until then, NOMAD refuses its other requests as busy, and Settings cannot save.
-If the link takes no data, a direct write does not return. The Safe goes on when the link takes data again.
+Until then, these actions wait:
 
-An ACK is in doubt if NOMAD wrote a different command of the same type in the 2 s before the Safe, or during it.
-Examples are the Safe of a different payload, the servo gimbal stream, and a command that got no ACK in its first 2 s.
-The ACK of the same Safe counts, if NOMAD wrote that Safe after the end of the last activation.
-Mission Planner also waits 2 s for an ACK before it sends a command again.
-On a quiet link or a new connection, the first ACK counts.
+- NOMAD refuses an activation of the same payload.
+- The servo gimbal sends nothing while a servo payload command has no answer. The gimbal window shows "Waits for a payload command".
+  The gimbal target does not move during the wait. Then tracking continues by itself from the last position that it sent.
+  If the aircraft does not answer a Safe, this wait lasts as long as the Safe. A mount gimbal does not wait.
+- The slider and the joystick axes of the other payloads wait. NOMAD sends their single activations.
+- Settings cannot save. To end a Safe that gets no answer, disconnect Mission Planner. The payload stays locked.
 
-The same rule applies to an activation. If its ACK is in doubt, the status is "Command sent, not confirmed".
-This occurs each time that servo gimbal tracking is active. It also occurs in the 2 s after a Safe on a busy link.
+If the link takes no data, a write does not return. The Safe goes on when the link takes data again.
+
+### Payload commands
+
+NOMAD writes each payload command directly and reads its ACK from the packets that Mission Planner receives.
+This is an exception to the rule that Mission Planner sends the commands and owns the ACK and the retries. The reasons are:
+
+- The helper of Mission Planner holds the link until the answer, or for 8 s without an answer.
+  In that time, no Safe and no termination can use the helper.
+- Nobody can stop its retries. It can send an activation again after the Safe.
+
+An activation has the retries of Mission Planner: 4 writes at most, 2 s apart. NOMAD refuses an activation on a busy link.
+A Safe of the payload, a change of the aircraft or link, and the exit stop these retries.
+
+If only the ACK was lost, the aircraft gets the same command again:
+
+| Command | Effect of the second frame |
+|---|---|
+| `DO_SET_SERVO`, `DO_SET_RELAY`, each Safe | None. The output is already at this value. |
+| `DO_REPEAT_SERVO` (bidirectional servo) | The servo can move a second time. |
+| `DO_REPEAT_RELAY` (relay pulse) | The pulse can occur a second time. |
+
+A servo gimbal command with ACK still uses the helper of Mission Planner. Without an answer, it can hold the link for 8 s,
+and a termination waits for it. This wait stays until the termination has its own write.
+A Safe that goes out during such a gimbal command can get its confirmation 2 s later.
+
+### ACK of a payload command
+
+An ACK names only the type of the command, not its output. NOMAD keeps a list of the servo and relay commands that it wrote.
+A command leaves the list with an ACK, or after 2 s.
+An ACK is certain only if all commands of its type in the list are the same command.
+Thus NOMAD can write a Safe again up to 2 s later, although the aircraft already did it.
+
+If an ACK can be the answer to an activation or to a different command, the status is "Command sent, not confirmed".
+This can occur when a Safe goes to a different payload at the same time.
 
 - A hazardous payload, or a payload that is not a servo position, then needs a Safe before its next action.
 - A nonhazardous servo position without confirmations continues. Each new position replaces the one before it.
@@ -60,6 +90,19 @@ This occurs each time that servo gimbal tracking is active. It also occurs in th
 - The Payloads panel then shows the PWM that NOMAD sent, for example "Target 1500 µs, sent, not confirmed".
   A newer command, a gimbal command on the same channel, a Safe or a change of the aircraft or link ends this text.
   NOMAD does not see the commands of Mission Planner, RC or a mission, so these can move the payload while the text stays.
+
+NOMAD ignores an ACK to a different ground station, if the aircraft names the station.
+A servo or relay command from Mission Planner itself is not in the list of NOMAD.
+Its ACK, or an ACK that is more than 2 s late, can thus end a Safe or an activation as "accepted". Look at the payload.
+
+### Lock of a payload
+
+After a Safe request or a command in doubt, the output of that payload is locked.
+Only an accepted Safe for the same output (servo or relay, and channel) of the same aircraft (system and component) unlocks it.
+A different aircraft, a new connection or new settings do not unlock it.
+The Payloads panel shows the lock again when the operator selects that aircraft.
+
+### Safe from an input control
 
 If NOMAD loses the device of a control, it sends Safe to each payload of that control.
 It does the same when Settings opens and when the input software has an error. The rule has these conditions:
@@ -83,24 +126,16 @@ A Safe on the servo of a gimbal axis also stops the gimbal stick. Move the stick
 A Safe also stops the slider of its payload, until you release the slider and move it again.
 
 Each payload in the Payloads panel shows its own result until its Safe is accepted. The line below the payloads
-shows only the last action. A payload with no accepted Safe also stays locked after a change in Settings.
+shows only the last action. The panel shows a target only after NOMAD sent it. Before that, a slider shows "Selected".
 
 | Status | Meaning |
 |---|---|
 | Safe requested. Nothing sent yet. | The link did not take a Safe. |
-| Safe sent, not confirmed: the link is busy. | NOMAD wrote the Safe directly. It has no ACK. The payload can move again until Safe is accepted. |
-| Safe sent, not confirmed: the ACK can be that of a different command. | NOMAD sends the Safe again after 2 s. |
-| Safe not confirmed: the last write failed. | NOMAD tries again each second. |
-| Sending Safe. Not confirmed yet. | The normal Safe waits for its ACK. |
+| Safe sent, not confirmed. NOMAD sends it again until the aircraft answers. | No certain ACK came. The payload stays locked. |
+| Safe not confirmed: the last write failed. | NOMAD tries again. |
 | Safe accepted. | The payload is unlocked. This does not show physical motion. |
 | The aircraft rejected Safe. | The payload stays locked. Check it, then send Safe again. |
-| Safe not confirmed. NOMAD sends it again until the aircraft answers. | No ACK came. The payload stays locked. The Safe goes on. |
-| No accepted Safe before the settings changed. | The payload stays locked. Check it, then send Safe. |
-| Aircraft or link changed. | The Safe ended with no ACK. The text says if it was not sent. |
-
-Mission Planner matches an ACK by command only, not by output. NOMAD knows only its own commands.
-An ACK for a servo or relay command from Mission Planner, or an ACK that is more than 2 s late,
-can thus still end a Safe or an activation as "accepted". Look at the payload.
+| Aircraft or link changed. | The Safe ended with no ACK. The text says if it was not sent. The payload of that aircraft stays locked. |
 
 At exit, a payload that a joystick control holds goes to Safe. A latched payload does not move.
 The exit waits 500 ms at most, so it cannot guarantee delivery or de-energization.
