@@ -854,6 +854,23 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // The operator forgets the second sweep and takes off: the obstacle memory must take scans again.
+    private static void ArmingDuringTheTurnEndsLearning()
+    {
+        using (var scene = new DelayScene(100))
+        {
+            SetField(scene.Player, "_airframeDraft", new AirframeMask());
+            var sweep = StartSweep(scene);
+            scene.Run(() => sweep.IsCompleted, "the end of the first sweep");
+            scene.RunFor(200);
+            Check(GetField<bool>(scene.Player, "_learnTurnWait"), "NOMAD does not wait for the turn of a disarmed aircraft");
+            scene.Peer.Heartbeat(4); scene.Peer.Refresh();
+            scene.Run(() => GetField<AirframeLearner>(scene.Player, "_learner") == null, "the end of the learning after the arming");
+            string hint = scene.Player.VideoControls.AirframeHint.Text;
+            Check(hint.StartsWith("Learning stopped: the aircraft is armed", StringComparison.Ordinal), "The hint does not say why learning stopped: " + hint);
+        }
+    }
+
     // A change from outside during the pause between two steps of the airframe sweep, in the middle of a movement. The
     // sweep sends no more steps and no return.
     private static void AirframeSweepStopsFor(string change, string reason)

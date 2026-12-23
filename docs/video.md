@@ -678,7 +678,8 @@ A sweep also stops when a gimbal command is refused or gets no answer, when the 
 **Depth** or the video goes off. After a refused command, the gimbal stays where it is, and a notification tells you.
 In the other cases, the gimbal goes back. A notification tells you if NOMAD could not send it back.
 The two sweeps must be for the same aircraft. If you change the aircraft, connect again or save the settings before
-**Continue**, learning ends. Start it again.
+**Continue**, learning ends. Start it again. It also ends when the aircraft arms, because the obstacle memory takes no
+scans while NOMAD learns.
 Between the two sweeps, you can go to another page.
 
 The model was trained on procedural multirotors in Gazebo and on real photos with no aircraft. On 57 unseen random

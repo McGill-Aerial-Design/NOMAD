@@ -376,6 +376,7 @@ internal static partial class VideoLifetimeTests
             Run("airframe sweep: another page stops it", () => AirframeSweepStopsFor("page", "the Video page is hidden"));
             Run("airframe sweep: refused when armed, hidden or during a flight command", AirframeSweepIsRefused);
             Run("airframe sweep: another aircraft during the turn ends learning", LearningEndsForAnotherAircraft);
+            Run("airframe sweep: arming during the turn ends learning", ArmingDuringTheTurnEndsLearning);
             Run("ground height comes from rangefinder, terrain or HOME", GroundHeightFromTelemetry);
             Run("clicked and automatic detections follow with the gimbal until Stop", DetectionFollowsGimbal);
             Run("bounded gimbal tracking angles", BoundedTrackingAngles);
