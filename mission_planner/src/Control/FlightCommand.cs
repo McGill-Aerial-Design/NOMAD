@@ -44,7 +44,7 @@ namespace NOMAD.MissionPlanner
         private volatile string _taker;
         // After the end, Mission Planner sent a target to the same system number on another link.
         private volatile bool _otherLink;
-        // A velocity of this command was written, or its write began.
+        // A velocity of this command possibly went to the link.
         private volatile bool _flew;
         private readonly ManualResetEventSlim _taken = new ManualResetEventSlim();
         // The text of the alert that the operator sees or saw; null without one. Lock _alertGate.
@@ -111,9 +111,9 @@ namespace NOMAD.MissionPlanner
             if (!TakesAircraft(packet)) { return; }
             if (link == Target.Connection)
             { if (LinkOpen) { Take("Mission Planner has the aircraft (its own guided target)."); } }
-            // The hold can wait on a link that hangs while the operator uses another link of the aircraft. Before the end, a
-            // different aircraft with the same number must not stop this command.
-            else if (_ended) { _otherLink = true; _taken.Set(); }
+            // The hold can wait on a link that hangs while the operator uses another link of the aircraft. Before the end,
+            // a different aircraft with the same number must not stop this command.
+            else if (_ended && link.BaseStream?.IsOpen == true) { _otherLink = true; _taken.Set(); }
         }
 
         // A command of another station, for example QGroundControl or a companion computer. What the autopilot sends itself
@@ -177,9 +177,9 @@ namespace NOMAD.MissionPlanner
         private bool Write(object setpoint)
         {
             WaitForLink();
+            _flew = true;  // Before the check: an end after the check must know that this velocity goes out.
             if (_ended || !Target.IsCurrent) { return false; }
             if (NewGuidedTarget) { End(_stopped + "a new guided target"); return false; }
-            _flew = true;
             Target.Connection.sendPacket(setpoint, Target.System, Target.Component);
             return true;
         }
@@ -239,7 +239,8 @@ namespace NOMAD.MissionPlanner
                     written = LinkOpen;
                     outcome = !written ? NothingSent("the link closed during the write") : HoldWritten +
                         (heartbeatAge > TargetFollowController.HeartbeatSeconds ? OldHeartbeat(heartbeatAge) : ".") +
-                        (target ? TargetNotSeen : "");
+                        // The write can also stall, and then a target can go out or come in before the hold.
+                        (_taker != null || _otherLink ? TargetDuringHold : target ? TargetNotSeen : "");
                     Interlocked.Exchange(ref _holdTicks, Stopwatch.GetTimestamp());
                 }
             }
@@ -261,17 +262,23 @@ namespace NOMAD.MissionPlanner
             return !free;
         }
 
-        // Sender thread, before the hold. Mission Planner reports its target only after it freed the link. So there is a short
-        // wait for that report when somebody held the link, and when Mission Planner has a target that is not written yet. The
-        // write can begin during that wait and hold the link: that time does not count, and the short wait comes again. A busy
-        // link must not delay the hold for ever, so there is a last round.
+        // Sender thread, before the hold. Mission Planner reports its target only after it freed the link, so there is a
+        // short wait for that report when somebody held the link. The wait is long only when Mission Planner has a target
+        // that is not written yet. The link can be held again after a wait, possibly by that target: then the short wait
+        // comes again. One limit for all waits keeps the hold fast on a busy link. The time in WaitForLink does not count.
         private void WaitForTargets()
         {
-            for (int round = 0; round < 3; round++)
+            var waited = new Stopwatch();
+            bool held = WaitForLink(), longWait = false;
+            while ((held || (NewGuidedTarget && !longWait)) && waited.ElapsedMilliseconds < _waitLimitMilliseconds)
             {
-                bool held = WaitForLink();
-                if (!held && (round > 0 || !NewGuidedTarget)) { return; }
-                if (_taken.Wait(_targetWaitMilliseconds)) { return; }
+                longWait = NewGuidedTarget;
+                long left = _waitLimitMilliseconds - waited.ElapsedMilliseconds;
+                waited.Start();
+                bool seen = _taken.Wait((int)Math.Min(left, longWait ? _targetWaitMilliseconds : _reportWaitMilliseconds));
+                waited.Stop();
+                if (seen) { return; }
+                held = WaitForLink();
             }
         }
 
@@ -322,10 +329,13 @@ namespace NOMAD.MissionPlanner
 
         // Fields, so that a test does not depend on the speed of the computer. The hold normally takes some milliseconds.
         private static double _holdSeconds = 1;
-        // From a free link to the report of the write. The exit of the plugin (FlightHoldMilliseconds) must have time for it.
-        private static int _targetWaitMilliseconds = 200;
+        // See WaitForTargets: from a free link to the report of the write, the same for a target that Mission Planner did
+        // not write yet, and the limit. The exit of the plugin (FlightHoldMilliseconds) must have time for the limit.
+        private static int _reportWaitMilliseconds = 20, _targetWaitMilliseconds = 200, _waitLimitMilliseconds = 250;
         private const string OtherLink = "; no hold sent: Mission Planner sent a guided target to the same system number on " +
             "another link. Take over by radio if the aircraft flies on.";
+        private const string TargetDuringHold = " A guided target went out during the write of this hold. Send it again " +
+            "if the aircraft does not fly to it.";
         private const string TargetNotSeen = " NOMAD did not see the new target of Mission Planner go out. Send it again " +
             "if the aircraft does not fly to it.";
 

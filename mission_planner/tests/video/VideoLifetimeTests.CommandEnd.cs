@@ -34,12 +34,11 @@ internal static partial class VideoLifetimeTests
 
         internal FaultLink(ICommsSerial link) : base(typeof(ICommsSerial)) { _link = link; }
 
-        // The write that waits goes on, and the next one waits.
-        internal void StallNext()
+        // The write that waits goes on, and the next one will wait.
+        internal void ReleaseOne()
         {
             var waiting = Release;
             Entered.Reset(); Release = new ManualResetEventSlim(); waiting.Set();
-            Check(Entered.Wait(5000), "The next write did not reach the link");
         }
 
         public override IMessage Invoke(IMessage message)
@@ -83,6 +82,7 @@ internal static partial class VideoLifetimeTests
         private readonly bool _follows;
         private readonly object _epoch = new object();
         private int _markers;
+        private volatile Thread _sender;
         private long _holdTicks, _firstTicks;
         // Stopwatch times when the aircraft read each obstacle message.
         internal readonly ConcurrentQueue<long> Points = new ConcurrentQueue<long>();
@@ -129,6 +129,8 @@ internal static partial class VideoLifetimeTests
             SetField(Plugin, "_profiles", new NOMADProfiles(Peer.Config));
             Follow = GetField<TargetFollowController>(Player, "_flightFollow");
             _goTo = GetField<PlannedGoToController>(Player, "_goTo");
+            SetField(GetField<LatestSender>(Follow, "_output"), "_start",
+                (Action<Thread>)(thread => { _sender = thread; thread.Start(); }));
             Check(Follow.Map.Integrate(FollowCamera(_epoch, Stopwatch.GetTimestamp()), PointScan(new List<double[]>()), 1),
                 "The map did not take its first scan");
             SetField(Player, "_goToLast", !follow);  // As StartGoTo and StartFlyFollow: whose status shows.
@@ -189,6 +191,21 @@ internal static partial class VideoLifetimeTests
                 latitude, .001, 50, 0, 0, 0, 0, 0), TaskCreationOptions.LongRunning);
 
         internal FlightCommand Command => GetField<FlightCommand>(_follows ? (object)Follow : _goTo, "_command");
+
+        // The sender thread took the hold, and it waits for the link that somebody holds.
+        internal bool HoldWaitsForLink => GetField<bool>(GetField<LatestSender>(Follow, "_output"), "_writing") &&
+            (_sender.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0;
+
+        // The link was free, and the hold waits for the report of a target.
+        internal bool HoldWaitsForReport
+        {
+            get
+            {
+                var taken = GetField<ManualResetEventSlim>(Command, "_taken");
+                return (int)typeof(ManualResetEventSlim).GetProperty("Waiters", System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic).GetValue(taken) > 0;
+            }
+        }
 
         // A different part of Mission Planner stays in its write until EndStall.
         internal Task StallOtherWrite()
@@ -666,20 +683,20 @@ internal static partial class VideoLifetimeTests
             Service.Notifications[0].Title == "Take over by radio if it flies on" &&
             Service.Notifications[0].Message == Flight.Status, "The alert");
 
-        // The end of the command is known, and the time of the hold is over now.
-        private void EndHoldTime()
+        // The end of the command is known. Now its alert comes, as at the end of the time of the hold, or it never comes.
+        private void ShowEnd()
         {
             Until(() => !FlightCommand.Commanding, "The end");
-            var command = Flight.Command;
-            if (command != null) { GetField<System.Threading.Timer>(command, "_holdTimer")?.Change(0, Timeout.Infinite); }
-            for (var clock = Stopwatch.StartNew(); clock.ElapsedMilliseconds < 300; Thread.Sleep(5)) { Application.DoEvents(); }
+            typeof(FlightCommand).GetMethod("ShowEnd", System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic, null, Type.EmptyTypes, null).Invoke(Flight.Command, null);
+            Application.DoEvents();
         }
 
         // The operator read the alert: the same one must not come again when the time of the hold is over.
         internal void NotAgain()
         {
             var row = Service.Notifications.Single();
-            EndHoldTime();
+            ShowEnd();
             Check(ReferenceEquals(Service.Notifications.Single(), row), "The same alert came again: " + Rows);
         }
 
@@ -690,7 +707,7 @@ internal static partial class VideoLifetimeTests
 
         internal void None(string end)
         {
-            EndHoldTime();
+            ShowEnd();
             Check(Service.Notifications.Count == 0 && Toasts == 0, end + " gave an alert: " + Rows);
         }
     }
@@ -766,7 +783,8 @@ internal static partial class VideoLifetimeTests
     }
 
     // Mission Planner sends its own guided target: NOMAD must not stop that flight, and no velocity of NOMAD may follow it.
-    private static void MissionPlannerTargetGetsNoHold() => WithTime("_targetWaitMilliseconds", 5000, () =>
+    private static void MissionPlannerTargetGetsNoHold() => WithTime("_waitLimitMilliseconds", 5000, () =>
+        WithTime("_targetWaitMilliseconds", 5000, () =>
     {
         // The target waits behind a stalled write. NOMAD ends before or after it, with or without a velocity that waits.
         foreach (string when in new[] { "after the stop", "after the stop, with a velocity that waits", "before the stop",
@@ -816,25 +834,88 @@ internal static partial class VideoLifetimeTests
             flight.Stop();
             CheckMissionPlannerFlies(flight, "to the same point");
         });
-    });
+    }));
 
-    // The link stalls, NOMAD ends, and the operator clicks Fly To Here. The link frees, and then the write of the target
-    // stalls for longer than the short wait of NOMAD. The hold must not follow the target. samePoint: Mission Planner's
-    // record does not change, so only the packet shows the target.
-    private static void AStalledTargetGetsNoHold(bool samePoint) => WithTime("_targetWaitMilliseconds", 1000, () =>
-        ForBoth(flight =>
+    // The link stalls and NOMAD ends. The link frees, and NOMAD waits for a report. Then the operator clicks Fly To Here,
+    // and the write of the target stalls for longer than that wait. The hold must not follow the target. samePoint:
+    // Mission Planner's record does not change, so only the packet shows the target.
+    private static void AStalledTargetGetsNoHold(bool samePoint) => WithTime("_waitLimitMilliseconds", 60000, () =>
+        WithTime("_targetWaitMilliseconds", 2000, () => WithTime("_reportWaitMilliseconds", 2000, () => ForBoth(flight =>
     {
         if (samePoint) { WaitUi(flight.FlyToHere(), "the first target"); }
         flight.Fly(false); flight.ReadAll();
         var other = flight.StallOtherWrite();
         flight.Stop();
+        WaitUi(() => flight.HoldWaitsForLink, "the hold at the link");
+        flight.Link.ReleaseOne();
+        WaitUi(() => flight.HoldWaitsForReport, "the short wait of the hold");
         var target = flight.FlyToHere();
-        Thread.Sleep(200);  // Both wait for the link now. On a slow computer the case is easier for NOMAD.
-        flight.Link.StallNext();
-        Thread.Sleep(1300);
+        Check(flight.Link.Entered.Wait(1500) && flight.HoldWaitsForReport, "The target did not reach the link in that wait");
+        WaitUi(() => !flight.HoldWaitsForReport && flight.HoldWaitsForLink, "the end of the short wait");
         flight.EndStall();
         WaitUi(Task.WhenAll(other, target), "the writes of Mission Planner");
         CheckMissionPlannerFlies(flight, "in a second stall");
+    }))));
+
+    // Somebody writes just before the hold, but Mission Planner has no new target: the long wait is not for this case.
+    private static void ABusyLinkGivesNoLongWait() => WithTime("_waitLimitMilliseconds", 600000, () =>
+        WithTime("_targetWaitMilliseconds", 600000, () => ForBoth(flight =>
+    {
+        flight.Fly(false); flight.ReadAll();
+        var other = flight.StallOtherWrite();
+        flight.Stop();
+        WaitUi(() => flight.HoldWaitsForLink, "the hold at the link");
+        flight.EndStall();
+        WaitUi(other, "the write that stalled");
+        flight.Peer.Until(() => flight.Wire.Count == 2, () => "the hold after one other write: " + flight.Sent);
+        flight.ReadAll();
+        flight.CheckHold(1, "A stop during one other write");
+    })));
+
+    // Many small writes: each time that NOMAD waits for a report, somebody takes the link, so NOMAD finds it held after
+    // each wait. All waits together have one limit, and then the hold goes out. exit: Mission Planner closes.
+    private static void ManySmallWritesDelayTheHoldShortly(bool exit) => WithTime("_waitLimitMilliseconds", 1000, () =>
+        ForBoth(flight =>
+    {
+        flight.Fly(false); flight.ReadAll();
+        var other = flight.StallOtherWrite();
+        var waited = new Stopwatch();
+        int rounds = 0;
+        bool done = false;
+        var end = Task.CompletedTask;
+        if (exit)
+        {
+            end = Task.Factory.StartNew(() => FlightCommand.Close(flight.Peer.Config, 60000), TaskCreationOptions.LongRunning);
+        }
+        else { flight.Stop(); }
+        WaitUi(() => flight.HoldWaitsForLink, "the hold at the link");
+        var writes = Task.Factory.StartNew(() =>
+        {
+            while (!Volatile.Read(ref done))
+            {
+                if (!flight.HoldWaitsForReport) { Thread.Yield(); continue; }
+                waited.Start();
+                lock (flight.Peer.Connection.writelock)
+                {
+                    while (flight.HoldWaitsForReport && !Volatile.Read(ref done)) { Thread.Yield(); }
+                    waited.Stop(); rounds++;
+                    SpinWait.SpinUntil(() => flight.HoldWaitsForLink, 5000);  // NOMAD looked, and the link was held.
+                }
+            }
+        }, TaskCreationOptions.LongRunning);
+        try
+        {
+            flight.EndStall();
+            WaitUi(other, "the write that stalled");
+            flight.Peer.Until(() => flight.Wire.Count == 2, () => "the hold on a busy link after " + rounds + " waits: " +
+                flight.Sent);
+            WaitUi(end, "the exit");
+        }
+        finally { Volatile.Write(ref done, true); WaitUi(writes, "the small writes"); }
+        flight.ReadAll();
+        flight.CheckHold(1, "An end on a busy link");
+        Check(rounds > 1 && waited.ElapsedMilliseconds < 1500, "The hold waited " + waited.ElapsedMilliseconds + " ms in " +
+            rounds + " waits; the limit is 1000 ms");
     }));
 
     // The link of the command hangs. The operator flies the aircraft on its second link: the hold must not stop that flight
@@ -867,13 +948,81 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    // The exit waits for the hold with a limit. It must include the wait for a target and the time after the hold.
+    // The write of the hold stalls. Before it goes out, the operator uses the second link of the aircraft, or another
+    // station commands the aircraft. The hold stops that flight, so the operator must know that.
+    private static void ATargetDuringTheWriteOfTheHoldAlerts()
+    {
+        foreach (bool secondLink in new[] { true, false })
+        {
+            using (var other = new TrackingPeer())
+            {
+                global::MissionPlanner.MainV2.Comports.Add(other.Connection);
+                try
+                {
+                    WithAlerts((flight, alerts) =>
+                    {
+                        flight.Fly(false); flight.ReadAll();
+                        flight.Link.Entered.Reset(); flight.Link.Stall = true;
+                        flight.Stop();
+                        Check(flight.Link.Entered.Wait(5000), "The hold did not reach the link");
+                        if (secondLink)
+                        {
+                            other.Connection.setPositionTargetGlobalInt(201, 42, true, false, false, false,
+                                MAVLink.MAV_FRAME.GLOBAL_RELATIVE_ALT_INT, 45.001, .001, 50, 0, 0, 0, 0, 0);
+                        }
+                        else
+                        {
+                            flight.Peer.Send(MAVLink.MAVLINK_MSG_ID.COMMAND_INT, new MAVLink.mavlink_command_int_t
+                            { target_system = 201, command = (ushort)MAVLink.MAV_CMD.DO_REPOSITION, x = 450010000, y = 10000 }, 199);
+                            flight.Peer.Receive();
+                        }
+                        flight.EndStall();
+                        flight.Peer.Until(() => !FlightCommand.Commanding, "the end of the command");
+                        flight.ReadAll();
+                        Check(flight.Wire.Count == 2 && flight.Status.EndsWith("; zero-velocity setpoint written to the link. " +
+                            "A guided target went out during the write of this hold. Send it again if the aircraft does not " +
+                            "fly to it.", StringComparison.Ordinal), "A target during the write of the hold: " + flight.Sent);
+                        alerts.Red();
+                    });
+                }
+                finally { global::MissionPlanner.MainV2.Comports.Remove(other.Connection); }
+            }
+        }
+    }
+
+    // Mission Planner also reports a packet as sent when the link closed before the write. That target went nowhere.
+    private static void ATargetOnAClosedLinkCancelsNothing()
+    {
+        using (var other = new TrackingPeer())
+        {
+            LinkPackets.Watch(other.Connection);
+            ForBoth(flight =>
+            {
+                flight.Fly(false); flight.ReadAll();
+                var write = flight.StallOtherWrite();
+                flight.Stop();
+                if (other.Connection.BaseStream.IsOpen) { other.Connection.Close(); }
+                other.Connection.DoOnPacketSent(PositionTarget());
+                flight.EndStall();
+                WaitUi(write, "the write that stalled");
+                flight.ReadAll();
+                flight.CheckHold(1, "A stop after a target on a closed link");
+            });
+        }
+    }
+
+    private static MAVLink.MAVLinkMessage PositionTarget() => new MAVLink.MAVLinkMessage(new MAVLink.MavlinkParse()
+        .GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_GLOBAL_INT,
+            new MAVLink.mavlink_set_position_target_global_int_t { target_system = 201, target_component = 42,
+                lat_int = 450010000, lon_int = 10000, alt = 50, type_mask = 3576 }));
+
+    // The exit waits for the hold with a limit. It must include all waits for a target and the time after the hold.
     private static void TheExitHasTimeForTheHold()
     {
         const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Static |
             System.Reflection.BindingFlags.NonPublic;
         int Time(Type type, string name) => Convert.ToInt32(type.GetField(name, fields)?.GetValue(null) ?? 1000000);
-        int target = Time(typeof(FlightCommand), "_targetWaitMilliseconds");
+        int target = Time(typeof(FlightCommand), "_waitLimitMilliseconds");
         int settle = Time(typeof(FlightCommand), "SettleMilliseconds");
         int exit = Time(typeof(NOMADPlugin), "FlightHoldMilliseconds");
         Check(target + settle < exit, "The exit has " + exit + " ms, and the hold needs " + (target + settle) + " ms");
@@ -1052,6 +1201,7 @@ internal static partial class VideoLifetimeTests
         flight.Peer.Connection.MAV.GuidedMode.z = 0;
         flight.Update();
         flight.Peer.Until(() => flight.Wire.Count == 4, () => "a velocity after the altitude 0: " + flight.Sent);
+        Check(flight.Active && flight.Wire.Last().vx > .5, "The altitude 0 ended the command: " + flight.Sent);
     });
 
     private const string NotSeen = "; zero-velocity setpoint written to the link. NOMAD did not see the new target of " +

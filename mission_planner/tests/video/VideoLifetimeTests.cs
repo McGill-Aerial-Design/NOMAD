@@ -172,6 +172,11 @@ internal static partial class VideoLifetimeTests
             Run("command end: a target that stalls after the stop gets no hold", () => AStalledTargetGetsNoHold(false));
             Run("command end: a target to the same point that stalls gets no hold", () => AStalledTargetGetsNoHold(true));
             Run("command end: a target on another link cancels the hold that waits", ATargetOnAnotherLinkCancelsTheHold);
+            Run("command end: a target during the write of the hold alerts", ATargetDuringTheWriteOfTheHoldAlerts);
+            Run("command end: a target on a closed link cancels nothing", ATargetOnAClosedLinkCancelsNothing);
+            Run("command end: one other write gives no long wait", ABusyLinkGivesNoLongWait);
+            Run("command end: many small writes delay the hold shortly", () => ManySmallWritesDelayTheHoldShortly(false));
+            Run("command end: many small writes delay the exit shortly", () => ManySmallWritesDelayTheHoldShortly(true));
             Run("command end: the exit has time for the hold", TheExitHasTimeForTheHold);
             Run("command end: each aircraft has its own alert", EachAircraftHasItsOwnAlert);
             Run("command end: no alert before the first velocity", NoAlertBeforeTheFirstVelocity);
