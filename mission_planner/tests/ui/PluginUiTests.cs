@@ -732,7 +732,7 @@ internal static partial class PluginUiTests
         try
         {
             var checkbox = (System.Windows.Controls.CheckBox)typeof(GimbalJoystickWindow).GetField("_chkArrowKeys", Hidden).GetValue(window);
-            checkbox.IsChecked = true;
+            checkbox.IsChecked = true; Check(profiles.Files.Wait(10000), "The arrow keys still wait for their file.");
             Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
                 service.Notifications.Count == 1 && service.Notifications[0].Severity == NotificationSeverity.Warning &&
                 service.Notifications[0].Message.StartsWith("It is used now, but not saved: "),
@@ -748,7 +748,7 @@ internal static partial class PluginUiTests
             Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
                 !File.Exists(validPath), "A concurrent save admitted a keyboard preference or changed its UI state.");
             saving = false;
-            checkbox.IsChecked = false;
+            checkbox.IsChecked = false; Check(profiles.Files.Wait(10000), "The arrow keys still wait for their file.");
             Check(checkbox.IsChecked == false && !GimbalArrowKeyFilter.Enabled &&
                 !NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.GimbalArrowKeysEnabled,
                 "Keyboard preference could not be retried after the other save completed.");
@@ -775,7 +775,7 @@ internal static partial class PluginUiTests
             void Stop() => typeof(NOMADPlugin).GetMethod("StopCustomControls", Hidden).Invoke(new NOMADPlugin(), null);
             rate.Value = 34;
             Stop();
-            Check(Saved() == 34, "The end of the plugin lost the gimbal rate: " + Saved());
+            Check(PumpUntil(() => Saved() == 34, 5000), "The end of the plugin lost the gimbal rate: " + Saved());
             saving = true; rate.Value = 35;
             Stop();
             saving = false;
@@ -1164,7 +1164,8 @@ internal static partial class PluginUiTests
                 "\"behavior\":\"RelayToggle\",\"channel\":0,\"safe_pwm\":1000}]");
         }
         other.Save();
-        var draft = window.Draft(true);
+        var draft = window.Draft().Result;
+        draft.Notice = draft.Connected + draft.Notice; // As for a connected aircraft: the longest warning.
         using (var settings = new NOMADSettingsForm(draft, window.Selected.Config))
         {
             Capture(settings, directory, "settings-warning.png", new Size(1180, 760));
@@ -1184,7 +1185,7 @@ internal static partial class PluginUiTests
         }
         // The file cannot be read: only an export is possible, also after a different selection.
         File.WriteAllText(path, "{");
-        using (var settings = new NOMADSettingsForm(window.Draft(false), window.Selected.Config))
+        using (var settings = new NOMADSettingsForm(window.Draft().Result, window.Selected.Config))
         {
             object Part(string name) => typeof(NOMADSettingsForm).GetField(name, Hidden).GetValue(settings);
             ((System.Windows.Controls.ComboBox)Part("_cmbAircraft")).SelectedIndex = 1;

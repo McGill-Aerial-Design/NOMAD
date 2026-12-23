@@ -69,8 +69,7 @@ namespace NOMAD.MissionPlanner
 
             _connectionManager.UpdateConfig(BuildLinkConfig());
             // The old router stopped, so its last notice is not true for the new links.
-            _linkNotices = new LinkNotices();
-            NotificationService.Shared?.RemoveFailure(LinkNotices.Work);
+            ForgetLinkNotice(false);
             _connectionManager.StartMonitoring();
             Log.Info("Plugin router restarted");
         }
@@ -163,18 +162,18 @@ namespace NOMAD.MissionPlanner
             // The HUD must not show the old camera after the operator selected a different one.
             if (!changed) { StopHudVideo(); }
             NOMADMainScreen.RefreshVideoInputs();
-            // Last, because it can wait for the disk.
             _profiles.SaveChoice("Camera changed.");
             return true;
         }
 
         // Changes the active camera (model choice, measured delay, airframe mask), then tries to save it. True when it changed.
-        private async Task<bool> UpdateActiveVideoInput(NOMADConfig config, string inputName,
+        private Task<bool> UpdateActiveVideoInput(NOMADConfig config, string inputName,
             Action<VideoInputProfile> change)
         {
             var input = config?.SelectedVideoInput;
             if (!IsActiveSession(_videoShutdown) || _savingSettings || !ReferenceEquals(config, _config) ||
-                input == null || !string.Equals(input.Name, inputName, StringComparison.OrdinalIgnoreCase)) { return false; }
+                input == null || !string.Equals(input.Name, inputName, StringComparison.OrdinalIgnoreCase))
+            { return Task.FromResult(false); }
             NOMADProfiles snapshot = null;
             if (!Guard.Try("Video input change", () =>
             {
@@ -182,11 +181,9 @@ namespace NOMAD.MissionPlanner
                 change(snapshot.Selected.Config.SelectedVideoInput);
                 snapshot.Selected.Config.SelectedVideoInput.Validate();
                 change(input);
-            }, Guard.NotifyClick)) { return false; }
-            _savingSettings = true;
-            await Task.Run(() => snapshot.SaveChoice("Camera settings changed."));
-            _savingSettings = false;
-            return true;
+            }, Guard.NotifyClick)) { return Task.FromResult(false); }
+            snapshot.SaveChoice("Camera settings changed.");
+            return Task.FromResult(true);
         }
 
         private static string BuildHudVideoPipeline(VideoInputProfile input)
@@ -213,6 +210,12 @@ namespace NOMAD.MissionPlanner
 
         private LinkNotices _linkNotices;
 
+        private void ForgetLinkNotice(bool expected)
+        {
+            _linkNotices = new LinkNotices(expected);
+            NotificationService.Shared?.RemoveFailure(LinkNotices.Work);
+        }
+
         // For the plugin start: NOMAD continues without the router.
         private void InitializeConnectionManager() =>
             Guard.Try("Link router", StartConnectionManager, Guard.Notify);
@@ -223,6 +226,9 @@ namespace NOMAD.MissionPlanner
             _connectionManager.FailoverOccurred += OnLinkFailover;
             _linkNotices = new LinkNotices();
             _connectionManager.StatusUpdated += OnLinkStatus;
+            _connectionManager.SelectedAircraft = () => OutputController.CurrentConnection()?.sysidcurrent ?? 0;
+            // The last notice is about the aircraft that was selected before.
+            _connectionManager.AircraftChanged += () => ForgetLinkNotice(true);
             _connectionManager.ActiveLinkChanged += (s, newLink) =>
             {
                 Log.Info("Active link changed to " + LinkName(newLink));

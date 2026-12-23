@@ -180,6 +180,9 @@ internal static partial class VideoLifetimeTests
             Run("command end: a full thread pool does not delay the hold", CommandEndWithFullThreadPool);
             Run("command end: Settings Save writes one hold", CommandEndsAtSettingsSave);
             Run("settings: a save uses the present file, not the old values of this window", SettingsUseThePresentFile);
+            Run("camera, arrow keys and Settings on a disk that does not answer", ProfileSavesOnSlowDisk);
+            Run("a flight command during the payload wait of Settings gives the inputs back", FlightCommandDuringPayloadWait);
+            Run("a gimbal rate that changes while Settings opens stays after Save", GimbalRateWhileSettingsOpens);
             Run("command end: another aircraft on the link; the hold goes to the old one", CommandEndsAtAircraftChange);
             Run("command end: another link; the hold goes to the old aircraft", CommandEndsAtLinkChange);
             Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);
@@ -238,6 +241,8 @@ internal static partial class VideoLifetimeTests
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);
             Run("native motion history: a step without an answer needs the time of the link", UnansweredGimbalStepWaitsForTheLink);
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);
+            Run("the report of an autopilot mount gives the gimbal angles", MountReportGivesTheGimbalAngles);
+            Run("the report of a servo mount on a leaning aircraft gives its command", ServoMountGivesItsCommand);
             Run("delayed tracking stays centered through aircraft yaw and reversal", DelayedTrackingResponse);
             Run("lock order: a lost target during a gimbal request ends fly follow", LostTargetDuringGimbalRequest);
             Run("lock order: a failed tracker during a gimbal request ends fly follow", FailedTrackerDuringGimbalRequest);

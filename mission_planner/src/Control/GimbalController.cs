@@ -57,6 +57,7 @@ namespace NOMAD.MissionPlanner
                 return new Written(_preset, sent.Mode.HasValue ? sent : _mode, all || sent.Pitch.HasValue ? sent : _pitch,
                     all || sent.Roll.HasValue ? sent : _roll, all || sent.Yaw.HasValue ? sent : _yaw);
             }
+            internal bool Has(GimbalDispatch sent) => sent != null && (_pitch == sent || _yaw == sent);
             // Takes back a refused command, but not an axis that a different command wrote after it.
             internal Written Without(GimbalDispatch sent, Written before) => new Written(_preset,
                 _mode == sent ? before._mode : _mode, _pitch == sent ? before._pitch : _pitch,
@@ -111,9 +112,49 @@ namespace NOMAD.MissionPlanner
                 pitch = _written.Pitch; roll = _written.Roll; yaw = _written.Yaw;
                 bool input = _waiting != null || (_running != null && !_running.Automatic);
                 refusal = input ? "Wait for the end of the gimbal command, then try again." :
-                    float.IsNaN(pitch + roll + yaw) ? UnknownAngle : null;
+                    float.IsNaN(pitch + roll + yaw) ? UnknownAngle :
+                    Ticks() < _awayUntil ? AwayFromCommand : null;
                 return refusal == null;
             }
+        }
+        // More than the error of a mount that holds its command. A smaller limit would let that error change the command.
+        internal const float AwayDegrees = 5;
+        // The last change of the written angles, and the end of the time in which a report shows the mount away from them.
+        private static long _changed, _awayUntil;
+        private static GimbalDispatch _report;
+        private const string AwayFromCommand =
+            "The gimbal is not at its last command. Wait some seconds, or click Center.";
+        // The newest report, and the one at the last command. The aircraft does not acknowledge a mount command, so nothing
+        // tells how late the reports are. A mount that still stands where it was at the command did not get it yet. After
+        // 5 s, which is longer than the delay of a usable link, the command was lost or the mount cannot go there.
+        private static (float Pitch, float? Yaw)? _seen, _before;
+        private static bool Near((float Pitch, float? Yaw) at, float pitch, float? yaw) =>
+            Math.Abs(at.Pitch - pitch) <= AwayDegrees && (at.Yaw == null || yaw == null || Math.Abs(GeoMath.Wrap(at.Yaw.Value - yaw.Value)) <= AwayDegrees);
+        internal static bool FromReport { get { lock (StateGate) { return _written.Has(_report); } } }
+        // A fresh attitude report of an autopilot mount, in the frames of DO_MOUNT_CONTROL. It did not change since the given
+        // time, or this time is null. The RC transmitter, a mission or a different station can move the mount, so a mount
+        // that stands away from the last command gives the angles for the next movement. Without a yaw (straight down), only
+        // the pitch counts, and the last yaw stays. A known roll stays: a mount without a roll axis reports the roll of the aircraft.
+        // limit: -1 or 1 when the mount is at its lower or upper pitch limit. A command beyond it has its effect then.
+        internal static void Observe(long binding, long? since, float pitch, float? yaw, int limit = 0)
+        {
+            lock (StateGate)
+            {
+                if (binding != _bindingRevision) { return; }
+                if (limit != 0 && limit * (_written.Pitch - pitch) > 0) { pitch = _written.Pitch; }
+                _seen = (pitch, yaw);
+                if (_before.HasValue && !Near(_before.Value, pitch, yaw)) { _before = null; }
+                if (_running != null || _waiting != null || _written.Mode != MountMode.MavlinkTargeting) { return; }
+                bool near = Near((_written.Pitch, _written.Yaw), pitch, yaw);
+                // The mount can also end an earlier travel first.
+                if (near || since == null || since < _changed + Stopwatch.Frequency ||
+                    (_before.HasValue && Ticks() < _changed + 5 * Stopwatch.Frequency))
+                { _awayUntil = near ? 0 : Ticks() + Stopwatch.Frequency / 2; return; }
+                _awayUntil = 0;
+                _report = new GimbalDispatch(null, pitch, float.IsNaN(_written.Roll) ? 0 : _written.Roll, yaw ?? _written.Yaw);
+                _written = _written.With(_report);
+            }
+            RaiseTargetChanged();
         }
         private static bool LiveInput(Request request) => request != null && !request.Automatic &&
             request.Revision == _modeRevision;
@@ -244,7 +285,7 @@ namespace NOMAD.MissionPlanner
                 Interlocked.Increment(ref _takenRevision);
                 Interlocked.Exchange(ref _lastSubmittedPose, null);
                 Interlocked.Increment(ref _modeRevision);
-                _written = _start;
+                _written = _start; _changed = Ticks(); _awayUntil = 0; _seen = _before = null;
                 retired = _waiting; _waiting = null;
                 SetInputStatus("Idle");
             }
@@ -711,7 +752,7 @@ namespace NOMAD.MissionPlanner
                     before = before ?? _written;
                     var changed = next(_written);
                     modeChanged = changed.Mode != _written.Mode;
-                    _written = changed;
+                    _written = changed; _changed = Ticks(); _awayUntil = 0; _before = _seen;
                 }
                 if (modeChanged) { RaiseModeChanged(); }
             }

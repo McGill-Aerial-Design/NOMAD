@@ -138,10 +138,33 @@ namespace NOMAD.MissionPlanner
         public bool IsHeartbeat => Msgid == 0; // MAVLINK_MSG_ID_HEARTBEAT
         // A ground station, a companion computer and a gimbal send heartbeats too, but they are not the aircraft.
         // Component 1 is MAV_COMP_ID_AUTOPILOT1, type 6 is MAV_TYPE_GCS, autopilot 8 is MAV_AUTOPILOT_INVALID.
-        public bool IsAircraftHeartbeat => IsHeartbeat && (Compid == 1 || (PayloadByte(4) != 6 && PayloadByte(5) != 8));
+        public bool IsAircraftHeartbeat => IsHeartbeat && PayloadByte(4) != 6 && (Compid == 1 || PayloadByte(5) != 8);
         public bool IsRadioStatus => Msgid == 109; // RADIO_STATUS
         public bool IsParamRequest => Msgid == 20 || Msgid == 21; // PARAM_REQUEST_READ / PARAM_REQUEST_LIST
         public bool IsParamValue => Msgid == 22; // PARAM_VALUE
+
+        // This heartbeat of a station with a different system ID and without a signature. ArduPilot counts only the heartbeats
+        // of its own station for the ground station failsafe, so this one cannot stop or repeat that failsafe.
+        public byte[] AsOtherStation()
+        {
+            int end = PayloadOffset + PayloadLength;
+            var bytes = new byte[end + 2];
+            Buffer.BlockCopy(Raw, 0, bytes, 0, end);
+            if (IsV2) { bytes[2] = 0; }
+            bytes[IsV2 ? 5 : 3] = (byte)(Sysid == OtherStation ? OtherStation - 1 : OtherStation);
+            ushort crc = 0xFFFF;
+            void Add(byte value)
+            {
+                byte part = (byte)(value ^ (byte)crc);
+                part ^= (byte)(part << 4);
+                crc = (ushort)((crc >> 8) ^ (part << 8) ^ (part << 3) ^ (part >> 4));
+            }
+            for (int index = 1; index < end; index++) { Add(bytes[index]); }
+            Add(50); // CRC_EXTRA of HEARTBEAT
+            bytes[end] = (byte)crc; bytes[end + 1] = (byte)(crc >> 8);
+            return bytes;
+        }
+        private const byte OtherStation = 254;
 
         // MAVLink 2 cuts the zero bytes at the end of a payload.
         private byte PayloadByte(int index) => index < PayloadLength ? Raw[PayloadOffset + index] : (byte)0;

@@ -516,7 +516,13 @@ internal static partial class GroundRouterTests
                 var received = new List<byte[]>();
                 Check(await WaitUntil(() => { received.AddRange(aircraft.Drain()); return received.Count == 1; },
                     2000), "configured UDP peer receives initial GCS announcement before telemetry");
-                CheckEq(standby.Drain().Count, 0, "initial announcement is not broadcast");
+                var other = new List<byte[]>();
+                Check(await WaitUntil(() => { other.AddRange(standby.Drain()); return other.Count == 1; }, 2000),
+                    "a standby peer that waits for a first packet also receives the announcement");
+                mp.Send(MakeArmCommandLong(2));
+                await Task.Delay(150);
+                Check(aircraft.Drain().Count == 0 && standby.Drain().Count == 0,
+                    "a command does not go to a link that was never heard");
             }
         }
     }

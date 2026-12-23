@@ -35,6 +35,7 @@ $sources += Join-Path $repoRoot 'mission_planner/tests/router/MultiLinkTests.cs'
 $sources += Join-Path $repoRoot 'mission_planner/tests/router/RouterReviewTests.cs'
 $sources += Join-Path $repoRoot 'mission_planner/tests/router/PluginRouterOwnerTests.cs'
 $sources += Join-Path $repoRoot 'mission_planner/tests/router/RouterTimingTests.cs'
+$sources += Join-Path $repoRoot 'mission_planner/tests/router/LinkAircraftTests.cs'
 $sources += Join-Path $repoRoot 'mission_planner/src/Panels/LinkStatusDisplay.cs'
 $outDir = Join-Path $repoRoot 'mission_planner\tests\router\bin'
 New-Item -ItemType Directory -Force $outDir | Out-Null
