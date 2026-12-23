@@ -180,7 +180,7 @@ namespace NOMAD.MissionPlanner
                 }
 
                 // Register NOMAD as a top-level screen (no quick tab - use pop-out instead)
-                RegisterNomadScreen();
+                Guard.Try("NOMAD page registration", RegisterNomadScreen, Guard.Notify);
                 AttachFlightDataPins();
 
                 // Auto-start HUD video if configured

@@ -94,7 +94,15 @@ internal static partial class VideoLifetimeTests
         Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", depthMs > 0 ? depthMs.ToString() : null);
         try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(fault, depthMs); }
         // The cleanup below can fail too, and its error would replace this one.
-        catch (Exception error) { Console.Error.WriteLine("Before the cleanup: " + error); throw; }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("Before the cleanup: " + error);
+            string log = Path.Combine(directory, "plugins", "NOMAD", "media-worker.log");
+            // A log that cannot be read must not replace the real error.
+            try { if (File.Exists(log)) { Console.Error.WriteLine("media-worker.log: " + ReadShared(log)); } }
+            catch (IOException failure) { Console.Error.WriteLine("media-worker.log cannot be read: " + failure.Message); }
+            throw;
+        }
         finally
         {
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
@@ -109,7 +117,7 @@ internal static partial class VideoLifetimeTests
     {
         var clock = Stopwatch.StartNew();
         var size = new Size(LatencyWidth, LatencyHeight);
-        var profile = new VideoInputProfile { Name = "Latency camera", Url = "udp://@:5600", TrackingCalibrated = true,
+        var profile = new VideoInputProfile { Name = "Latency camera", Url = OwnAddress(), TrackingCalibrated = true,
             HorizontalFovDeg = 90, TrackingMaxRateDegSec = 60, DropOldFrames = true, QueueMaxBuffers = 1 };
         var flat = Enumerable.Repeat(.1f, DepthColumns * DepthRows).ToArray();
         var camera = new SyntheticCamera(LatencyPixels(flat, out _));

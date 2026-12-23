@@ -285,10 +285,16 @@ internal static partial class VideoLifetimeTests
                 if (!fault) { flight.ReadAll(); flight.CheckHold(1, "The close of the window"); }
                 else { Check(flight.Status.Contains("; no hold sent: the write failed"), "A failed hold: " + flight.Status); }
                 Notification notice = null;
-                WaitUi(() => (notice = service.Notifications.FirstOrDefault(item => item.Message == flight.Status)) != null,
+                WaitUi(() => (notice = service.Notifications.FirstOrDefault(item => item.Title == "NOMAD command ended" &&
+                    item.Message == flight.Status)) != null,
                     "the notification of the end of " + flight.Name + ": " + flight.Status);
-                Check(notice.Severity == (fault ? NotificationSeverity.Critical : NotificationSeverity.Info),
+                Check(notice.Severity == NotificationSeverity.Info,
                     "The end of " + flight.Name + " has the severity " + notice.Severity + ": " + notice.Message);
+                // The aircraft can fly on: the flight command itself alerts, also without its window.
+                if (!fault) { return; }
+                WaitUi(() => service.Notifications.Any(item => item.Severity == NotificationSeverity.Critical &&
+                    item.Title == "Take over by radio if it flies on" && item.Message == flight.Status),
+                    "the red alert of " + flight.Name + ": " + flight.Status);
             });
         }
     });

@@ -70,7 +70,7 @@ written before enabling AFS, and each value is independently read back. Enabling
 requires controlled action/rate, both RC/fence trigger parameters present and enabled,
 and a present valid RC timeout. A failed or uncertain write stops subsequent changes
 and requires another Read, preserving
-earlier writes. Applying settings schedules another background support check before activation is available.
+earlier writes. Applying settings starts a new support check. A confirmation from before the change is not valid after it.
 
 | Native setting | Action-44 commissioning requirement |
 |---|---|
@@ -96,25 +96,52 @@ show private values numerically; use Full Parameter List and explicit write/read
 
 ## Ground operation
 
-NOMAD automatically discovers termination support when the selected aircraft connects,
-after Mission Planner's native connection is ready. It enumerates native mode records
-by index, verifies a coherent selectable `TERMINATE` advertisement, then reads
-`AFS_ENABLE`, `AFS_TERM_ACTION` and `AFS_TERM_RATE`. A new connection, selected aircraft
-or detected controller reboot retires that result and starts discovery again.
-The Dashboard shows the **Terminate** card only after the aircraft advertises `TERMINATE`.
-With stock firmware, or before discovery finishes, the card is hidden. NOMAD asks up to three
-times for a mode record that does not arrive. The card then stays for that connection, also
-after a failed check or a lost link. After a reboot of the aircraft or a save in Settings, the
-card is hidden until NOMAD reads the list again. If the list is not complete, for example on a
-weak link, NOMAD reads it again after 5 seconds, and then at intervals of up to 60 seconds.
-It does this only while the aircraft is disarmed. If the aircraft refuses the request, NOMAD
-does not ask again.
-The **Check** button on the card retries discovery.
-Explicit Check and settings reads require a fresh selected-aircraft heartbeat and
-wait at most 30 seconds for background discovery. An unavailable result leaves
-background startup discovery running; retry after the connection is ready.
+NOMAD reads the termination support when the selected aircraft connects. It reads the mode list, record by record, and the
+settings that the firmware tests before the entry: `AFS_ENABLE`, `AFS_TERM_ACTION`, `AFS_TERM_RATE`, `AFS_RC`,
+`AFS_GEOFENCE`, `AFS_RC_FAIL_TIME` and `WP_SPD_DN`. For a QuadPlane, it reads `Q_WP_SPD_DN` and `AHRS_OPTIONS` instead of
+`WP_SPD_DN`. Only an answer of the aircraft on this connection counts, not a value that Mission Planner already has.
+
+These rules apply:
+
+- Termination is available as soon as the aircraft gave a selectable `TERMINATE` mode.
+- Only something that the aircraft said can refuse it: a wrong setting, a mode that is not selectable, or two different
+  `TERMINATE` modes. NOMAD follows each later change, so a corrected setting makes termination available again.
+- While something refuses, NOMAD asks for that item again. The pause before that is 10 s at most, also while the aircraft is armed.
+- A setting that did not come is a warning with its name. It does not refuse the termination.
+- An aircraft has no termination if two complete mode lists say so. If the aircraft only refuses to give its list, NOMAD
+  tests it again each 60 s.
+
+NOMAD cannot see the state of the aircraft estimates, so an aircraft that is ready can still refuse.
+
+The requests of this check do not take the link from other requests of Mission Planner or NOMAD. If Mission Planner uses the
+link at the connection, the check waits for it, 5 s at most. The check asks only for the answers that are missing, also while
+the aircraft is armed. After three rounds without a new answer it makes a pause of 5 s. The pause becomes longer, up to 60 s,
+or up to 10 s while termination is not available.
+A new connection, a different aircraft, a reboot of the aircraft or a save in Settings starts a new check.
+
+The Dashboard shows the state on the **Terminate** card:
+
+| Card | Meaning |
+|---|---|
+| Checking support… | The check runs. |
+| Not ready · NOMAD tries again | The aircraft did not give its mode list. The tooltip gives the reason. |
+| Hover · press/release both Shifts to review | Termination is available. |
+| AFS_RC not read · press/release both Shifts to review | Termination is available. The aircraft did not give this setting, so it can refuse. |
+| Refused in vertical flight · Q_WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2 | The QuadPlane accepts `TERMINATE` in forward flight only. |
+| Refused in vertical flight by Q_WP_SPD_DN · 1 not read | The same, and one setting did not come. The tooltip gives the value and the name. |
+| Unavailable · AFS_RC is 0 | The aircraft refuses `TERMINATE` with this setting. |
+| Unavailable · no heartbeat | There was no heartbeat for 3.5 s. |
+| Not connected | The aircraft had termination, and its connection closed. |
+| Supported · disarmed | Termination is available after arming. |
+
+If the aircraft has no termination, the card disappears after the check. If the aircraft has it, the card stays until you
+select a different aircraft, also without a connection.
+The **Check** button continues a check that is not complete, or reads everything again.
+You can use the gesture while a check runs.
+Settings reads in Fence Setup require a fresh heartbeat of the selected aircraft and wait at most 30 seconds for the check.
+Fence Setup names each termination setting that it could not read, and writes no termination setting before it has all of them.
 A valid disabled extension can be configured while disarmed in Fence Setup;
-activation still requires a selectable mode and the configured AFS readbacks. Hover over the
+activation requires a selectable mode, and no setting with which the aircraft refuses. Hover over the
 widget with the NOMAD window in the foreground, release both Shift keys, then
 press left and right Shift within 750 ms of one another. Both must be down together.
 The gesture uses the verified connection result without starting discovery. Keep the pointer over it and the window focused, then

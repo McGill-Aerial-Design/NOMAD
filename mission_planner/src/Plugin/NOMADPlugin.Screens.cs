@@ -8,7 +8,6 @@
 // either as a top-level page or in a pop-out window.
 // ============================================================
 
-using System;
 using System.Drawing;
 using System.Linq;
 using MissionPlanner.Controls;
@@ -49,13 +48,11 @@ namespace NOMAD.MissionPlanner
             }
 
             if (IsMainScreenCurrent()) { return; }
-            try
+            Guard.Try("NOMAD page", () =>
             {
                 RegisterNomadScreen();
                 MainV2.View?.ShowScreen("NOMAD");
-            }
-            catch (Exception ex)
-            { Log.Error($"Could not show NOMAD screen — {ex.Message}"); }
+            }, Guard.NotifyClick);
         }
 
         // The place of the last pop-out window.
@@ -73,7 +70,7 @@ namespace NOMAD.MissionPlanner
                 return;
             }
 
-            try
+            Guard.Try("NOMAD pop-out window", () =>
             {
                 // Create or show the pop-out window
                 if (_popOutForm == null || _popOutForm.IsDisposed)
@@ -121,12 +118,7 @@ namespace NOMAD.MissionPlanner
                     _popOutForm.BringToFront();
                     _popOutForm.Activate();
                 }
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"Failed to show pop-out window — {ex.Message}");
-                MessageBox.Show(Host.MainForm, $"Failed to open pop-out window: {ex.Message}", "Error");
-            }
+            }, Guard.NotifyClick);
         }
     }
 }

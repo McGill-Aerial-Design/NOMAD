@@ -13,6 +13,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Media;
 using System.Speech.Synthesis;
 using System.Threading;
@@ -55,6 +56,8 @@ namespace NOMAD.MissionPlanner
             public string Text;
             public string Component; // null => no dedup
             public long Revision;
+            public bool Critical; // Goes before the phrases that are not critical.
+            public bool Failed;
         }
         private static readonly LinkedList<SpeechItem> _speechQueue = new LinkedList<SpeechItem>();
         private static readonly object _queueLock = new object();
@@ -83,9 +86,15 @@ namespace NOMAD.MissionPlanner
             ApplyPreferences(cfg.AudioAlerts, cfg.AltitudeCallouts);
         }
 
-        public static void Shutdown() => ApplyPreferences(false, false);
+        public static void Shutdown()
+        {
+            if (!ApplyPreferences(false, false).Wait(1000))
+            { Log.Error("Audio keep-warm stop failed", new TimeoutException("The audio device did not answer in 1 s.")); }
+        }
 
-        private static void ApplyPreferences(bool enabled, bool altitudeCallouts)
+        // Settings and Shutdown run on the UI thread, and a sleeping audio device can need seconds. So the loop starts and stops
+        // on another thread.
+        private static Task ApplyPreferences(bool enabled, bool altitudeCallouts)
         {
             lock (_queueLock)
             {
@@ -108,7 +117,8 @@ namespace NOMAD.MissionPlanner
                 }
             }
             _queueSignal.Set();
-            if (Enabled) StartKeepWarm(); else StopKeepWarm();
+            // An older call can come last, so the work reads the newest preference.
+            return Task.Run(() => { if (Enabled) { StartKeepWarm(); } else { StopKeepWarm(); } });
         }
 
         /// <summary>
@@ -160,10 +170,10 @@ namespace NOMAD.MissionPlanner
         private static void PlayPattern(AlertKind kind, long revision)
         {
             if (!AudioCurrent(revision)) { return; }
-            // Wake the audio device with 300 ms of silence first — output
-            // devices (especially Bluetooth/USB) power up with latency, which
-            // clipped the start of beep sequences.
-            PlaySine(0, 300);
+            // Windows plays one WAV for each process, so another sound can have stopped the silent loop. Start it again, and give
+            // the device time to wake up. Without this time, the start of the beeps can be cut. A beep does not stop the loop.
+            StartKeepWarm();
+            Thread.Sleep(300);
 
             switch (kind)
             {
@@ -179,21 +189,6 @@ namespace NOMAD.MissionPlanner
         private static void Beep(int hz, int ms, long revision)
         {
             if (AudioCurrent(revision)) { Console.Beep(hz, ms); }
-        }
-
-        /// <summary>
-        /// Synthesize and play a sine wave at the given frequency / duration. Uses an
-        /// in-memory PCM WAV so it works at any audible frequency (Console.Beep
-        /// degrades to clicks below ~100 Hz on modern Windows). Blocks the caller
-        /// until playback finishes so sequences can be chained without overlap.
-        /// </summary>
-        private static void PlaySine(int hz, int ms)
-        {
-            using (var stream = BuildWav(hz, ms))
-            using (var player = new SoundPlayer(stream))
-            {
-                player.PlaySync();
-            }
         }
 
         /// <summary>
@@ -255,12 +250,17 @@ namespace NOMAD.MissionPlanner
         private static SoundPlayer _keepWarm;
         private static readonly object _keepWarmLock = new object();
 
-        /// <summary>Start the silent keep-warm loop on the default device. Idempotent.</summary>
+        /// <summary>Start the silent keep-warm loop on the default device, or start it again.</summary>
         public static void StartKeepWarm()
         {
             lock (_keepWarmLock)
             {
-                if (!Enabled || _keepWarm != null) return;
+                if (!Enabled) return;
+                if (_keepWarm != null)
+                {
+                    Guard.Try("Audio keep-warm", _keepWarm.PlayLooping, Guard.LogOnly);
+                    return;
+                }
                 // 0.5 s silent buffer, looped seamlessly by the OS (SND_LOOP).
                 var stream = BuildWav(0, 500);
                 var player = new SoundPlayer(stream);
@@ -279,6 +279,7 @@ namespace NOMAD.MissionPlanner
         {
             lock (_keepWarmLock)
             {
+                if (Enabled) { return; }
                 var player = _keepWarm;
                 _keepWarm = null;
                 if (player == null) { return; }
@@ -319,8 +320,10 @@ namespace NOMAD.MissionPlanner
         ///
         /// <paramref name="ignoreRateLimit"/> skips the identical-phrase rate limit
         /// (SpeechMinIntervalSec); it does NOT bypass the queue.
+        ///
+        /// <paramref name="critical"/> puts the phrase before all phrases that are not critical.
         /// </summary>
-        public static void Speak(string text, string component = null, bool ignoreRateLimit = false)
+        public static void Speak(string text, string component = null, bool ignoreRateLimit = false, bool critical = false)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             long revision;
@@ -342,7 +345,7 @@ namespace NOMAD.MissionPlanner
                 _lastSpoken[text] = now;
             }
 
-            EnqueueSpeech(new SpeechItem { Text = text, Component = component, Revision = revision });
+            EnqueueSpeech(new SpeechItem { Text = text, Component = component, Revision = revision, Critical = critical });
         }
 
         /// <summary>Convenience: play the beep pattern and speak a description.</summary>
@@ -361,20 +364,30 @@ namespace NOMAD.MissionPlanner
                 if (!string.IsNullOrEmpty(item.Component))
                 {
                     // Drop any still-queued phrases from the same component — the new
-                    // one supersedes them. The currently-playing phrase (already
+                    // one supersedes them, but only a critical one supersedes a critical
+                    // one. The currently-playing phrase (already
                     // popped from the queue) is left alone.
                     var node = _speechQueue.First;
                     while (node != null)
                     {
                         var next = node.Next;
-                        if (node.Value.Component == item.Component) _speechQueue.Remove(node);
+                        if (node.Value.Component == item.Component && (item.Critical || !node.Value.Critical))
+                            _speechQueue.Remove(node);
                         node = next;
                     }
                 }
-                _speechQueue.AddLast(item);
+                Insert(item);
                 EnsureSpeechWorker();
             }
             _queueSignal.Set();
+        }
+
+        // Call this with _queueLock. A critical phrase goes before each phrase that is not critical.
+        private static void Insert(SpeechItem item)
+        {
+            var next = item.Critical ? _speechQueue.First : null;
+            while (next?.Value.Critical == true) { next = next.Next; }
+            if (next != null) { _speechQueue.AddBefore(next, item); } else { _speechQueue.AddLast(item); }
         }
 
         private static void EnsureSpeechWorker()
@@ -412,7 +425,7 @@ namespace NOMAD.MissionPlanner
                     }
 
                     // After a failure, for example a lost audio device, the next phrase gets a new synthesizer.
-                    if (!Guard.Try("Voice alerts", () => SpeakNow(item), Guard.Notify)) { RetireSynth(); }
+                    if (!Guard.Try("Voice alerts", () => SpeakNow(item), Guard.Notify)) { RetireSynth(); TryAgain(item); }
                 }
             }
             finally
@@ -423,6 +436,19 @@ namespace NOMAD.MissionPlanner
                     _speechWorker = null;
                     if (Enabled && SpeechEnabled && _speechQueue.Count > 0) { EnsureSpeechWorker(); }
                 }
+            }
+        }
+
+        // One more try for a phrase that the audio device did not take. A newer phrase of the same component replaces it.
+        private static void TryAgain(SpeechItem item)
+        {
+            lock (_queueLock)
+            {
+                bool replaced = item.Component != null && _speechQueue.Any(waiting =>
+                    waiting.Component == item.Component && (waiting.Critical || !item.Critical));
+                if (item.Failed || replaced || item.Revision != _speechRevision) { return; }
+                item.Failed = true;
+                Insert(item);
             }
         }
 

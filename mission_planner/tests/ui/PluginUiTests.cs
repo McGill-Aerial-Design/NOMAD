@@ -104,6 +104,7 @@ internal static partial class PluginUiTests
         GimbalSelectedModeAtOpen();
         TerminationInstructionFits();
         InputEditorInterpretation(directory);
+        InputEditorFault(directory);
         using (var form = new InactiveRenderForm { ClientSize = new Size(300, 120), StartPosition = FormStartPosition.Manual,
             Location = new Point(-2000, -2000), ShowInTaskbar = false })
         using (var controller = new TerminationController(new NOMADConfig()))
@@ -399,6 +400,45 @@ internal static partial class PluginUiTests
             $"owned disposed={disposed}, host disposed={hostItem.IsDisposed}.");
     }
 
+    // The timer of the editor runs 20 times in a second, so an error must end Listen and give its cause one time.
+    private static void InputEditorFault(string directory)
+    {
+        using var editor = new InputBindingEditorForm(new NOMADConfig(), -1);
+        FieldInfo Field(string name) => typeof(InputBindingEditorForm).GetField(name, Hidden);
+        var pending = new InputListenState(System.Diagnostics.Stopwatch.GetTimestamp());
+        Field("_listen").SetValue(editor, pending);
+        object button = Field("_listenButton").GetValue(editor);
+        Field("_listenButton").SetValue(editor, null);
+        string cause = null;
+        try { typeof(InputBindingEditorForm).GetMethod("PollListen", Hidden).Invoke(editor, new object[] { editor, EventArgs.Empty }); }
+        catch (TargetInvocationException error) { cause = error.InnerException.Message; }
+        finally { Field("_listenButton").SetValue(editor, button); }
+        string status = ((System.Windows.Controls.TextBlock)Field("_status").GetValue(editor)).Text;
+        Check(cause == null && !pending.Active && Field("_listen").GetValue(editor) == null &&
+            status.StartsWith("Listening failed: ", StringComparison.Ordinal),
+            "An error of Listen left the editor: " + cause + " / " + status);
+
+        // A value that the operator typed wrong is not an error of NOMAD: only the editor shows it.
+        var logPath = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.Log", true)
+            .GetField("_logPath", BindingFlags.Static | BindingFlags.NonPublic);
+        object previous = logPath.GetValue(null);
+        string log = Path.Combine(directory, "input-editor.log");
+        File.WriteAllText(log, ""); Log.Flush(5000); logPath.SetValue(null, log);
+        try
+        {
+            typeof(InputBindingEditorForm).GetMethod("SetSource", Hidden).Invoke(editor, new object[] { "Axis" });
+            ((System.Windows.Controls.TextBox)Field("_deadzone").GetValue(editor)).Text = "wide";
+            var parts = WpfTree(editor.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child).ToList();
+            parts.OfType<System.Windows.Controls.Button>().Single(item => Equals(item.Content, "Use control"))
+                .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check(Log.Flush(30000), "The log of the editor did not finish.");
+            string logged = File.ReadAllText(log);
+            Check(parts.OfType<System.Windows.Controls.TextBlock>().Any(item => item.Text == "Enter a deadzone from 0 to 0.5.") &&
+                !logged.Contains("ERROR"), "A wrong deadzone is not in the editor, or it is an error in the log: " + logged);
+        }
+        finally { Log.Flush(5000); logPath.SetValue(null, previous); }
+    }
+
     private static void InputEditorInterpretation(string directory)
     {
         foreach (string source in InputBinding.Sources)
@@ -606,7 +646,11 @@ internal static partial class PluginUiTests
             timer.Stop();
             var status = (System.Windows.Controls.TextBlock)typeof(TerminationWidget).GetField("_status", Hidden).GetValue(widget);
             foreach (string words in new[] { instruction, "Release both Shift keys to review.", "Checking support…", "Request pending",
-                "Observed · reboot required", "Supported · disarmed", "Unavailable · check support" })
+                "Observed · reboot required", "Supported · disarmed", "Unavailable · check support", "Not ready · NOMAD tries again",
+                "AFS_RC_FAIL_TIME and 5 more not read · press/release both Shifts to review",
+                "Refused in vertical flight · Q_WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2. Both Shifts to review",
+                "Refused in vertical flight by Q_WP_SPD_DN · 6 not read. Both Shifts to review",
+                "Unavailable · the aircraft gives more than one TERMINATE mode, or an invalid one" })
             foreach (int scale in new[] { 100, 125, 150, 200 })
             {
                 host.ClientSize = new Size(900 * 100 / scale, 600 * 100 / scale);

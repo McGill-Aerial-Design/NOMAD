@@ -12,6 +12,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using MissionPlanner;
@@ -47,6 +48,9 @@ namespace NOMAD.MissionPlanner
             {
                 if (_connectionManager != null)
                 {
+                    // An open Link Status window shows only this router, so it would show "stopped" for the next one.
+                    foreach (var window in Application.OpenForms.Cast<Form>()
+                        .Where(form => form.Controls.OfType<LinkHealthPanel>().Any()).ToList()) { window.Close(); }
                     _connectionManager.StopMonitoring();
                     _connectionManager.Dispose();
                     _connectionManager = null;

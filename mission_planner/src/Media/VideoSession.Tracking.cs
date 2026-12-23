@@ -32,7 +32,8 @@ namespace NOMAD.MissionPlanner
             lock (_gate)
             {
                 if (_createTracker == null || _trackerLoading || (!_trackerReady && mode == _trackerMode) ||
-                    _state != VideoState.Streaming || source.Generation != _generation || !source.Fresh)
+                    _state != VideoState.Streaming || _streamFault != null || source.Generation != _generation ||
+                    !source.Fresh)
                 { return 0; }
                 var retained = source.Retain();
                 RetireRegion();

@@ -215,7 +215,7 @@ internal static partial class VideoLifetimeTests
                 GoToStep(peer, goTo, follow, epoch);
                 peer.Until(() => setpoints.Count > 0, "a setpoint before the video ends");
                 var pipeline = new FakeVideoPipeline();
-                using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "End", Url = "udp://@:5600" }, true,
+                using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "End", Url = OwnAddress() }, true,
                     System.Threading.CancellationToken.None, () => pipeline, peer.Config,
                     createTracker: (token, mode) => new FakeVisualTracker()))
                 {
@@ -242,7 +242,7 @@ internal static partial class VideoLifetimeTests
             GoToStep(peer, goTo, follow, epoch);
             peer.Pump(150);
             Check(!goTo.Active && setpoints.Count == 0 &&
-                goTo.Status == "GO TO stopped: select GUIDED in Mission Planner first. No command sent.",
+                goTo.Status == "GO TO stopped: the mode is LOITER, not GUIDED. No command sent.",
                 "A pilot mode change must end the go-to without a command: " + goTo.Status + "; " + Show(setpoints));
             Check(!goTo.Stop("GO TO stopped: operator stop") && goTo.Status.EndsWith(" No command sent.",
                 StringComparison.Ordinal), "Stop after a mode change must not claim a hold: " + goTo.Status);
@@ -299,7 +299,7 @@ internal static partial class VideoLifetimeTests
             EmbeddedVideoPlayer Player(TargetFollowController follow, PlannedGoToController goTo)
             {
                 var pipeline = new FakeVideoPipeline();
-                var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Fault", Url = "udp://@:5600" }, true,
+                var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Fault", Url = OwnAddress() }, true,
                     System.Threading.CancellationToken.None, () => pipeline, peer.Config,
                     createTracker: (token, mode) => new FakeVisualTracker());
                 player.StartStream(); Wait(pipeline.ReadEntered, "the source of the view fault");
