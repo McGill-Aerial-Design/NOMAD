@@ -22,12 +22,19 @@ internal static partial class VideoLifetimeTests
         internal readonly VideoSession Session;
         internal volatile FakeVideoPipeline Pipeline;
         internal volatile FakeVisualTracker Tracker;
-        internal volatile bool Refuse;
+        // The session makes a tracker before the first selection, so this also changes the present one.
+        private volatile bool _refuse;
+        private static Exception Refusal => new SelectionRefusedException("no texture");
+        internal void Refuse(bool refuse)
+        {
+            _refuse = refuse; var tracker = Tracker;
+            if (tracker != null) { tracker.InitializeFault = refuse ? Refusal : null; }
+        }
 
         internal FollowRig()
         {
             Player = NewPlayer(() => Pipeline = new FakeVideoPipeline(), () => Tracker = new FakeVisualTracker
-                { InitializeFault = Refuse ? new SelectionRefusedException("no texture") : null });
+                { InitializeFault = _refuse ? Refusal : null });
             Session = GetField<VideoSession>(Player, "_session");
             Form.Controls.Add(WpfUi.Host(Player)); Form.Show();
             Play();
@@ -207,11 +214,11 @@ internal static partial class VideoLifetimeTests
         // A detection that the tracker cannot use is not the end of Auto follow.
         using (var rig = new FollowRig())
         {
-            rig.ShowDetection(); rig.Refuse = true; rig.Player.SetAutoFollow(true);
+            rig.ShowDetection(); rig.Refuse(true); rig.Player.SetAutoFollow(true);
             rig.Until(() => rig.Player.TrackingStatus.Contains("no texture"), "a refused detection");
             rig.Frames(3);
             Check(rig.Player.AutoFollow, "A refused detection ends Auto follow");
-            rig.Refuse = false; rig.Until(() => rig.Player.IsTracking, "a target after a refused one");
+            rig.Refuse(false); rig.Until(() => rig.Player.IsTracking, "a target after a refused one");
         }
     }
 
