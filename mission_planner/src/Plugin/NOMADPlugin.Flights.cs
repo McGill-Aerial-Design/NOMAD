@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Concurrent;
 using System.Windows.Forms;
 
 namespace NOMAD.MissionPlanner
@@ -8,27 +9,38 @@ namespace NOMAD.MissionPlanner
     {
         // Null while no flight log repository is set. The plugin loop reads it, and the UI thread changes it.
         private volatile FlightLogs _flights;
+        // Replaced services. The plugin loop closes them, because the disk can be slow and must not hold the UI thread.
+        private readonly ConcurrentQueue<FlightLogs> _oldFlights = new ConcurrentQueue<FlightLogs>();
         private string _flightsProblem;
+
+        // Plugin loop and exit. The new service must not see the record of the old one, so the old one closes first.
+        private FlightLogs CurrentFlights()
+        {
+            var flights = _flights;
+            while (_oldFlights.TryDequeue(out var old)) { old.Dispose(); }
+            return flights;
+        }
 
         private void ApplyFlightLogSettings()
         {
-            try
+            // This optional function must not stop the plugin.
+            Guard.Try("Flight logs", () =>
             {
                 _flightsProblem = null;
                 string address = TeamSettings.Load().FlightLogRepository;
                 if (address == (_flights?.Address ?? "")) { return; }
                 var previous = _flights;
+                if (previous != null) { _oldFlights.Enqueue(previous); }
                 _flights = null;
-                previous?.Dispose();
                 if (address != "") { _flights = new FlightLogs(address); }
-            }
-            // This optional function must not stop the plugin.
-            catch (Exception error)
+            }, (name, error) =>
             {
-                _flightsProblem = "NOMAD does not record flights. " + error.Message;
-                Log.Error(_flightsProblem);
-                NotificationService.Shared?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System, "Flights", _flightsProblem);
-            }
+                _flightsProblem = (_flights == null ? "NOMAD does not record flights. " :
+                    "NOMAD did not read the team settings. It continues to use the earlier flight log repository. ") +
+                    ErrorText.WithoutFolders(error.Message);
+                NotificationService.Shared?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System,
+                    "Flights", _flightsProblem);
+            });
         }
 
         private void ShowFlights()

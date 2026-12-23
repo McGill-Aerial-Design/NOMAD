@@ -38,15 +38,17 @@ namespace NOMAD.MissionPlanner
             try { pass(); }
             catch (Exception error)
             {
-                // The holds go first: the text of a fault reads symbols from the disk. A step that throws skips no
+                // The holds go first: nothing of the report of a fault may delay them. A step that throws skips no
                 // other step, so a fault in the go-to stop does not keep the fly follow hold back.
                 const string retired = "Video view failed; restart video before selecting again";
+                string fault = "the video view failed (" + error.GetType().Name + "; see the log)";
                 var failed = new List<Exception>();
                 foreach (var step in new Action[]
                 {
-                    () => StopFrameUpdates("the video view failed"), () => StopFlyFollow(retired),
+                    () => StopFrameUpdates(fault, true), () => StopFlyFollow(fault, true),
                     () => RetireTracking(retired), () => ClearGeo("Geo snapshots cleared: the video failed."),
                     () => _session.Stop(), ClearVideoDisplayAndDisposeBuffers,
+                    () => { _playbackRequested = false; ShowPlaybackButton(); },
                     () =>
                     {
                         _lblStatus.Text = "Video unavailable; restart video";
@@ -57,16 +59,16 @@ namespace NOMAD.MissionPlanner
                     try { step(); }
                     catch (Exception cleanup) { failed.Add(cleanup); }
                 }
-                Log.Error("Video view disabled after a callback failure: " + error);
-                foreach (var cleanup in failed) { Log.Error("Video view cleanup failed: " + cleanup); }
+                Log.Error("Video view disabled after a callback failure", error);
+                foreach (var cleanup in failed) { Log.Error("Video view cleanup failed", cleanup); }
             }
         }
 
         // Fly to here is updated once per frame. Without frames it must stop with a hold, not keep its last setpoint.
-        private void StopFrameUpdates(string reason)
+        private void StopFrameUpdates(string reason, bool fault = false)
         {
             _frameTimer.Stop();
-            StopGoTo(reason);
+            StopGoTo(reason, fault);
         }
 
         private void RefreshFrame()
@@ -83,7 +85,7 @@ namespace NOMAD.MissionPlanner
             long now = Stopwatch.GetTimestamp();
             if (IsTracking && _lastFrameTickTicks != 0 &&
                 (now - _lastFrameTickTicks) / (double)Stopwatch.Frequency >= .5)
-            { DisarmTracking("Video UI update gap"); }
+            { DisarmTracking(ScreenStop); }
             _lastFrameTickTicks = now;
             var frame = _session.TakeFrame();
             if (frame != null)

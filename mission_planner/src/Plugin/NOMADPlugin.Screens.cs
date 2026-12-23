@@ -8,7 +8,6 @@
 // either as a top-level page or in a pop-out window.
 // ============================================================
 
-using System;
 using System.Drawing;
 using System.Linq;
 using MissionPlanner.Controls;
@@ -49,14 +48,15 @@ namespace NOMAD.MissionPlanner
             }
 
             if (IsMainScreenCurrent()) { return; }
-            try
+            Guard.Try("NOMAD page", () =>
             {
                 RegisterNomadScreen();
                 MainV2.View?.ShowScreen("NOMAD");
-            }
-            catch (Exception ex)
-            { Log.Error($"Could not show NOMAD screen — {ex.Message}"); }
+            }, Guard.NotifyClick);
         }
+
+        // The place of the last pop-out window.
+        private Rectangle? _popOutBounds;
 
         /// <summary>
         /// Shows the NOMAD screen in a pop-out window for multi-monitor setups.
@@ -70,21 +70,24 @@ namespace NOMAD.MissionPlanner
                 return;
             }
 
-            try
+            Guard.Try("NOMAD pop-out window", () =>
             {
                 // Create or show the pop-out window
                 if (_popOutForm == null || _popOutForm.IsDisposed)
                 {
                     // Set static configuration for the screen
                     NOMADMainScreen.SetStaticConfig(_config, _connectionManager);
+                    // Not on a monitor that is not there now.
+                    if (_popOutBounds.HasValue && !Screen.AllScreens.Any(screen =>
+                        screen.WorkingArea.IntersectsWith(_popOutBounds.Value))) { _popOutBounds = null; }
 
                     var nomadScreen = new NOMADMainScreen(_config, _connectionManager);
 
                     _popOutForm = new NOMADForm
                     {
                         Text = "NOMAD Control - Pop Out",
-                        StartPosition = FormStartPosition.CenterScreen,
-                        Size = new Size(1200, 800),
+                        StartPosition = _popOutBounds.HasValue ? FormStartPosition.Manual : FormStartPosition.CenterScreen,
+                        Bounds = _popOutBounds ?? new Rectangle(0, 0, 1200, 800),
                         MinimumSize = new Size(900, 600),
                         Icon = Host?.MainForm?.Icon,
                     };
@@ -99,15 +102,11 @@ namespace NOMAD.MissionPlanner
                         else { nomadScreen.Deactivate(); }
                     };
 
-                    // Deactivate when hidden
-                    _popOutForm.FormClosing += (s, e) =>
-                    {
-                        if (e.CloseReason == CloseReason.UserClosing)
-                        {
-                            e.Cancel = true;
-                            _popOutForm.Hide();
-                        }
-                    };
+                    // The close disposes the window with its video, so no hidden window keeps the camera. The next one
+                    // opens at the same place.
+                    var form = _popOutForm;
+                    form.FormClosing += (s, e) =>
+                    { _popOutBounds = form.WindowState == FormWindowState.Normal ? form.Bounds : form.RestoreBounds; };
                 }
 
                 if (!_popOutForm.Visible)
@@ -119,12 +118,7 @@ namespace NOMAD.MissionPlanner
                     _popOutForm.BringToFront();
                     _popOutForm.Activate();
                 }
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"Failed to show pop-out window — {ex.Message}");
-                MessageBox.Show(Host.MainForm, $"Failed to open pop-out window: {ex.Message}", "Error");
-            }
+            }, Guard.NotifyClick);
         }
     }
 }

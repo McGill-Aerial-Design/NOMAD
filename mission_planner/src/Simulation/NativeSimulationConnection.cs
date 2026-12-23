@@ -35,6 +35,11 @@ namespace NOMAD.MissionPlanner
         private readonly Action<MAVLinkInterface> _select;
         private readonly Func<Action, Task> _ui;
         private Owned _owned;
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MAVLinkInterface, object> OwnLinks =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<MAVLinkInterface, object>();
+
+        // True also after the simulation closed the link.
+        internal static bool IsOwn(MAVLinkInterface link) => OwnLinks.TryGetValue(link, out _);
 
         internal NativeSimulationConnection() : this(() => MainV2.comPort, () => MainV2.Comports,
             link => { MainV2.comPort = link; MainV2._connectionControl?.UpdateSysIDS(); }, OnUi) { }
@@ -73,6 +78,8 @@ namespace NOMAD.MissionPlanner
             var original = _selected();
             var originalStream = original.BaseStream;
             var owner = new Owned();
+            OwnLinks.Add(owner.Link, new object());
+            LinkPackets.Watch(owner.Link);
             Volatile.Write(ref _owned, owner);
             try
             {
@@ -154,8 +161,14 @@ namespace NOMAD.MissionPlanner
             { throw new InvalidOperationException("Mission Planner is closing."); }
             if (!form.InvokeRequired) { action(); return; }
             var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            form.BeginInvoke((Action)(() => { if (done.Task.IsCompleted) { return; } try { action(); done.TrySetResult(true); }
-                catch (Exception error) { done.TrySetException(error); } }));
+            form.BeginInvoke((Action)(() =>
+            {
+                if (done.Task.IsCompleted) { return; }
+                try { action(); done.TrySetResult(true); }
+                // The waiting task gets each error. After its timeout nobody waits, so the log gets it.
+                catch (Exception error)
+                { if (!done.TrySetException(error)) { Log.Error("Late simulator connection step failed", error); } }
+            }));
             if (await Task.WhenAny(done.Task, Task.Delay(5000)).ConfigureAwait(false) != done.Task)
             { done.TrySetException(new TimeoutException("Mission Planner's UI did not accept the simulation connection operation.")); }
             await done.Task.ConfigureAwait(false);

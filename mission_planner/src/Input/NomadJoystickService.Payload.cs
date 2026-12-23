@@ -16,7 +16,7 @@ namespace NOMAD.MissionPlanner
         private readonly HashSet<(string Id, string Input)> _touched = new HashSet<(string, string)>();
         private readonly HashSet<string> _conflicting = new HashSet<string>();
         private long _generation = -1, _inputRevision;
-        private readonly GimbalInputState _gimbalInput = new GimbalInputState();
+        private readonly GimbalInputState _gimbalInput = new GimbalInputState(GimbalController.EndStick);
         internal void TranslateInputs(IDictionary<string, IMyJoystickState> samples, float dt = 0.05f)
         {
             if (!OutputController.IsCurrentProfile(_config)) { ResetInputs(false); return; }
@@ -89,7 +89,7 @@ namespace NOMAD.MissionPlanner
             if (!OutputController.IsCurrentProfile(_config) || _generation != OutputController.Generation)
             { _gimbalInput.Reset(); return; }
             long gimbalBinding = GimbalController.BindingRevision;
-            if (hasGimbal && _gimbalInput.CanMove(gimbalValid, roll, pitch, _generation, gimbalBinding))
+            if (hasGimbal && _gimbalInput.CanMove(gimbalValid, roll, pitch, _generation, GimbalController.TakenRevision))
             { GimbalController.ApplyStick(roll, pitch, GimbalController.MaxRateDegSec, dt, true, _generation, gimbalBinding); }
         }
         private static void AddDigitalEvents(InputBinding binding, InputControlState state, int previous, bool ready,

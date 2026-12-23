@@ -106,17 +106,22 @@ namespace NOMAD.MissionPlanner
             { return; }
             if (_selectInput?.Invoke(_config, name) != true)
             {
-                const string error = "Video input was not changed or saved. Review the active profile and try again.";
+                const string error = "The camera was not changed. Close Settings or wait for the save to end, then try again.";
                 _selector.ToolTip = error;
-                _selectionError.Text = error;
-                _selectionError.Visibility = System.Windows.Visibility.Visible;
+                ShowSelectionError(error);
             }
             else
             {
                 _selector.ToolTip = "Active input for HUD, Dashboard and Video. Configure inputs in Settings → Video.";
-                _selectionError.Text = ""; _selectionError.Visibility = System.Windows.Visibility.Collapsed;
+                ShowSelectionError("");
             }
             RefreshInput();
+        }
+
+        private void ShowSelectionError(string text)
+        {
+            _selectionError.Text = text;
+            _selectionError.Visibility = text == "" ? Visibility.Collapsed : Visibility.Visible;
         }
 
         internal void RefreshInput()
@@ -126,8 +131,7 @@ namespace NOMAD.MissionPlanner
             string fovWarning = SimulationSession.CameraFovWarning(SimulationSession.RunningCameraFov, input);
             if (_selectionError.Text == "" || _selectionError.Text == _fovWarning)
             {
-                _selectionError.Text = fovWarning ?? "";
-                _selectionError.Visibility = fovWarning != null ? Visibility.Visible : Visibility.Collapsed;
+                ShowSelectionError(fovWarning ?? "");
                 _fovWarning = fovWarning;
             }
             _loading = true;
@@ -172,29 +176,23 @@ namespace NOMAD.MissionPlanner
                 var input = _config.SelectedVideoInput;
                 if (input == null || VisionModelCatalog.SamePath(input.DetectorModelProfilePath, selected.Path)) { return; }
                 _savingModel = true; _models.IsEnabled = false;
-                try
+                string problem = "";
+                await Guard.TryAsync("Detection model selection", async () =>
                 {
                     if (_updateInput == null || !await _updateInput(_config, input.Name,
                         value => value.DetectorModelProfilePath = selected.Path))
-                    {
-                        if (!IsDisposed) { _models.ToolTip =
-                            "Model selection was not saved. Review the active aircraft and try again."; }
-                    }
-                }
-                catch (Exception error) { Log.Error("Detection model selection failed: " + error); }
-                finally
-                {
-                    _savingModel = false;
-                    if (!IsDisposed)
-                    {
-                        _models.IsEnabled = _updateInput != null && !_shutdown.IsCancellationRequested;
-                        RefreshModel(_config.SelectedVideoInput);
-                    }
-                }
+                    { problem = "The model was not changed. Close Settings or wait for the save to end, then try again."; }
+                }, (name, error) => problem = "The model was not changed: " + error.GetBaseException().Message);
+                _savingModel = false;
+                if (IsDisposed) { return; }
+                _models.IsEnabled = _updateInput != null && !_shutdown.IsCancellationRequested;
+                // The list goes back to the old model, so the reason must be on the page.
+                ShowSelectionError(problem);
+                RefreshModel(_config.SelectedVideoInput);
             };
         }
 
-        // Physical gimbal motion: the operator confirms, then the measured delay is saved to this camera.
+        // Physical gimbal motion: the operator confirms, then this camera uses the measured delay.
         private async Task MeasureCameraDelayAsync()
         {
             var input = _config.SelectedVideoInput;
@@ -205,6 +203,12 @@ namespace NOMAD.MissionPlanner
                 "return the gimbal to its current angle.", "Measure camera delay",
                 System.Windows.Forms.MessageBoxButtons.OKCancel,
                 System.Windows.Forms.MessageBoxIcon.Information) != System.Windows.Forms.DialogResult.OK) { return; }
+            await SaveMeasuredDelayAsync(input);
+        }
+
+        // Only a complete check changes the saved delay.
+        private async Task SaveMeasuredDelayAsync(VideoInputProfile input)
+        {
             var button = Player.VideoControls.MeasureDelayButton;
             button.IsEnabled = false;
             try
@@ -213,12 +217,12 @@ namespace NOMAD.MissionPlanner
                 if (!delay.HasValue || IsDisposed) { return; }
                 if (await _updateInput(_config, input.Name, value => value.CameraDelayEstimateMs = delay.Value))
                 { Player.ApplyCameraDelay(delay.Value); }
-                else { Player.SetTrackingStatus("Camera delay measured but not saved; try again"); }
+                else { Player.SetTrackingStatus("Camera delay not used; close Settings, then measure again"); }
             }
             finally { if (!IsDisposed) { button.IsEnabled = true; } }
         }
 
-        // The painted airframe is saved to this camera profile, then applied to depth.
+        // The painted airframe goes to this camera profile and to depth.
         private async Task SaveAirframeAsync()
         {
             var input = _config.SelectedVideoInput;
@@ -226,7 +230,7 @@ namespace NOMAD.MissionPlanner
             if (input == null || text == null || IsDisposed) { return; }
             if (_updateInput != null && await _updateInput(_config, input.Name, value => value.AirframeMask = text))
             { Player.ApplyAirframe(text); }
-            else { Player.SetTrackingStatus("Airframe mask not saved; mark it again"); }
+            else { Player.SetTrackingStatus("Airframe mask not used; close Settings, then mark it again"); }
         }
 
         private void RefreshModel(VideoInputProfile input)
@@ -252,16 +256,12 @@ namespace NOMAD.MissionPlanner
         {
             List<VisionModelChoice> choices = null;
             string error = null;
-            try
-            {
-                await Task.Run(() => choices = new VisionModelCatalog().SelectionChoices(path, out error));
-            }
-            catch (Exception failure)
-            {
-                Log.Error("Detection model catalog failed: " + failure);
-                error = "Model catalog unavailable; current model selection is preserved.";
-                choices = new List<VisionModelChoice> { new VisionModelChoice(path, "Current model (catalog unavailable)") };
-            }
+            await Guard.TryAsync("Detection model catalog",
+                () => Task.Run(() => choices = new VisionModelCatalog().SelectionChoices(path, out error)), (name, failure) =>
+                {
+                    error = "Model catalog unavailable; current model selection is preserved.";
+                    choices = new List<VisionModelChoice> { new VisionModelChoice(path, "Current model (catalog unavailable)") };
+                });
             if (IsDisposed || _shutdown.IsCancellationRequested || revision != _modelRevision ||
                 !VisionModelCatalog.SamePath(_config.SelectedVideoInput?.DetectorModelProfilePath, path)) { return; }
             _loading = true;

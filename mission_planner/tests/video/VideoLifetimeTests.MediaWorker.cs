@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -390,6 +391,180 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // The operator gets the text of a refused region, and the log gets the cause of a tracker error.
+    private static void CheckWorkerFailures(string directory)
+    {
+        var path = typeof(Log).GetField("_logPath", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        var previous = path.GetValue(null); string log = Path.Combine(directory, "worker-failures.log");
+        var wrong = new List<string>();
+        Log.Flush(5000); path.SetValue(null, log);
+        try
+        {
+            using (var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Object, false))
+            using (var image = new Bitmap(64, 48))
+            using (var canceled = new CancellationTokenSource())
+            {
+                Exception Initialize(float x, CancellationToken token)
+                {
+                    try { tracker.Initialize(image, new RectangleF(x, 8, 16, 16), token); return null; }
+                    catch (Exception error) { return error; }
+                }
+                var refused = Initialize(15, CancellationToken.None); var broken = Initialize(16, CancellationToken.None);
+                if (!(refused is SelectionRefusedException) || refused.Message != "Drag a tighter outline.")
+                { wrong.Add("The worker did not give the text of a refused region: " + refused); }
+                Check(broken is InvalidOperationException && broken.Message == MediaWire.OperationUnavailable,
+                    "The worker showed its own error to the operator: " + broken);
+                Initialize(16, CancellationToken.None); Initialize(16, CancellationToken.None);
+                tracker.Dispose(); canceled.Cancel();
+                var late = Initialize(8, canceled.Token);
+                if (!(late is OperationCanceledException)) { wrong.Add("Canceled work on a closed channel is a fault: " + late); }
+            }
+            try { new MediaWorkerDetector("fixture:private-error", CancellationToken.None).Dispose(); }
+            catch (InvalidOperationException error) { Log.Info("Fixture: " + error.Message); }
+            Check(Log.Flush(30000), "The log did not finish.");
+            string text = File.ReadAllText(log);
+            if (!text.Contains("initialize failed: InvalidOperationException") || !text.Contains("Tracker fixture cause") ||
+                !text.Contains("detector failed: IOException"))
+            { wrong.Add("The log does not have the cause of a worker error: " + text); }
+            int entries = text.Split(new[] { "initialize failed" }, StringSplitOptions.None).Length - 1;
+            if (entries != 1) { wrong.Add("Three equal failures have " + entries + " entries in the log, not 1."); }
+            string[] stack = text.Split('\n').Where(line => line.StartsWith("   at ")).ToArray();
+            // The method that failed, and the method that called it: the full stack.
+            if (!stack.Any(line => line.Contains("MediaServer+Resource.Execute")) ||
+                !stack.Any(line => line.Contains("MediaServer.Serve")))
+            { wrong.Add("The log does not have the stack of a worker error: " + text); }
+            Check(!stack.Any(line => line.Contains(":") || line.Contains("\\")), "The stack in the log has a path: " + text);
+            Check(!text.Contains("private model path"), "The log has a private text of the worker.");
+            Check(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+        }
+        finally { Log.Flush(5000); path.SetValue(null, previous); }
+    }
+
+    // A failed depth estimate and a failed detection: each turns off only itself, and the log has the cause. The newest error
+    // comes first, and the end of the media worker replaces the text of an old target.
+    private static void AnalysisFailures()
+    {
+        const string old = "Old tracker text.";
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-analysis-" + Guid.NewGuid().ToString("N"));
+        string log = Path.Combine(directory, "analysis.log");
+        var path = typeof(Log).GetField("_logPath", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the analysis failures");
+        Log.Flush(5000); var previous = path.GetValue(null);
+        try
+        {
+            Directory.CreateDirectory(directory); path.SetValue(null, log);
+            MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+            using (var session = new VideoSession(MediaWorkerPipeline.Create, (model, token) => new FakeDetector
+                { Fail = true, Cause = "Analysis cause" }))
+            {
+                void Until(Func<bool> ready, string name) => Check(SpinWait.SpinUntil(ready, 30000), "Timed out waiting for " + name +
+                    ": " + session.State + "; " + session.DepthStatus + "; " + session.AnalysisError);
+                session.MarkAirframe = true; // The fixture worker refuses this estimate.
+                session.ConfigureDepth(true); session.Start("fixture");
+                Until(() => !session.DepthEnabled, "the depth failure");
+                const string depth = "Depth off: " + MediaWire.OperationUnavailable;
+                Check(session.DepthStatus == depth && session.AnalysisError == depth && session.State == VideoState.Streaming,
+                    "A depth failure shows: " + session.DepthStatus + "; " + session.AnalysisError);
+                typeof(VideoSession).GetMethod("SetTrackerError", Private).Invoke(session, new object[] { old });
+                Check(session.AnalysisError == old + " " + depth, "A later error is not first: " + session.AnalysisError);
+                session.MarkAirframe = false; session.ConfigureDepth(true);
+                Until(() => session.TakeDepthSample() != null, "depth after its failure");
+                session.ConfigureDetection(true, "");
+                Until(() => session.VisionError != null, "the detection failure");
+                Check(session.AnalysisError == "Selected model unavailable. Video continues. Review the model or press Detect to " +
+                    "retry. " + old && !session.DetectionEnabled, "The newest error is not first: " + session.AnalysisError);
+                session.TakeDepthSample();
+                Until(() => session.TakeDepthSample() != null, "depth after a detection failure");
+                MediaWorkerHost.CrashFixture();
+                Until(() => session.TargetFault != null, "the end of the media worker");
+                Check(session.AnalysisError.StartsWith("Media worker stopped (it exited with code 74)", StringComparison.Ordinal) &&
+                    !session.AnalysisError.Contains(old) && session.TargetFault.Contains("it exited with code 74") &&
+                    session.DepthStatus == "Depth off: the media worker stopped (it exited with code 74).",
+                    "After the end of the media worker: " + session.AnalysisError + " / " + session.TargetFault + " / " +
+                    session.DepthStatus);
+                session.Stop(); Wait(session.Completion, "stop after the end of the media worker");
+                Check(session.Start("fixture") && session.AnalysisError == null, "The next start shows: " + session.AnalysisError);
+            }
+            Check(Log.Flush(30000), "The log did not finish.");
+            string text = File.ReadAllText(log);
+            Check(text.Contains("Depth failed") && text.Contains("Detection failed") && text.Contains("Analysis cause") &&
+                text.Contains("estimate-airframe failed: InvalidDataException 0x80131501" + Environment.NewLine),
+                "The log does not have the causes, or it has the message of a model load: " + text);
+        }
+        finally
+        {
+            Log.Flush(5000); path.SetValue(null, previous);
+            try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "analysis failure worker exit"); }
+            finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
+    // The real worker process dies while fly follow flies. Then the video recovers, and a new target clears the old text.
+    private static void WorkerDeathDuringFlyFollow()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-death-" + Guid.NewGuid().ToString("N"));
+        MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the worker death");
+        try
+        {
+            Directory.CreateDirectory(directory);
+            MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory; MediaWorkerHost.RequestStart();
+            var profile = new VideoInputProfile { Name = "Worker death", Url = OwnAddress(), TrackingCalibrated = true };
+            int holds = 0, moves = 0;
+            using (var peer = new TrackingPeer())
+            using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+                Location = new Point(-2000, -2000), Size = new Size(800, 600) })
+            using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, MediaWorkerPipeline.Create, peer.Config))
+            {
+                foreach (var (name, value) in new[] { ("PRX1_TYPE", 2.0), ("AVOID_ENABLE", 2.0), ("GUID_TIMEOUT", .5) })
+                { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32, null); }
+                peer.Observer = (packet, ticks) =>
+                {
+                    if (packet.msgid != (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_LOCAL_NED) { return; }
+                    var sent = packet.ToStructure<MAVLink.mavlink_set_position_target_local_ned_t>();
+                    if (sent.vx == 0 && sent.vy == 0 && sent.vz == 0) { Interlocked.Increment(ref holds); }
+                    else { Interlocked.Increment(ref moves); }
+                };
+                var session = GetField<VideoSession>(player, "_session");
+                var follow = GetField<TargetFollowController>(player, "_flightFollow");
+                void Select(string name)
+                {
+                    var clock = Stopwatch.StartNew();
+                    while (!player.RegionReady)
+                    {
+                        Check(clock.ElapsedMilliseconds < 60000, "No target " + name + ": " + player.TrackingStatus + "; " +
+                            session.State + "; " + session.AnalysisError);
+                        if (!player.SelectedRegion.HasValue) { player.SelectRegion(new RectangleF(20, 8, 16, 16)); }
+                        peer.Pump(5); Tick(player);
+                    }
+                }
+                form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
+                Select("before the worker death");
+                Check(follow.Start() == null, "Fly follow did not start: " + follow.Status);
+                SetField(player, "_flyFollowRevision", GetField<long>(player, "_regionRevision"));
+                MediaWorkerHost.CrashFixture();
+                Tick(player);
+                peer.Until(() => Volatile.Read(ref holds) > 0 && FlightCommand.ActiveName == null, "the hold: " + follow.Status);
+                peer.Until(() => follow.Status == "Fly follow stopped: the media worker stopped (it exited with code 74)" +
+                    FlightCommand.HoldWritten + ".", "the cause of the end: " + follow.Status);
+                Check(!follow.Active && Volatile.Read(ref moves) == 0, "The aircraft got " + moves + " velocities");
+                Check(session.AnalysisError?.StartsWith("Media worker stopped (it exited with code 74)") == true,
+                    "The operator reads: " + session.AnalysisError);
+                Select("after the recovery");
+                Check(session.AnalysisError == null, "The new target kept the old error: " + session.AnalysisError);
+                player.StopStream();
+            }
+        }
+        finally
+        {
+            try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker death fixture exit"); }
+            finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
     private static void MediaWorkerIsolation()
     {
         VideoTrackingSample lastTracking = null;
@@ -405,6 +580,8 @@ internal static partial class VideoLifetimeTests
             Check(ThreadPool.SetMinThreads(2, minimumIo) && ThreadPool.SetMaxThreads(2, maximumIo),
                 "Could not establish the two-worker native media fixture");
             MediaWorkerHost.RequestStart();
+            // First: an equal cause that the log has already gets no second entry in 30 s.
+            CheckWorkerFailures(directory);
             foreach (var prerequisite in new[]
             {
                 ("fixture:no-nvidia", MediaWire.NvidiaUnavailable),
@@ -541,6 +718,100 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+
+    // The first estimate with the airframe model loads this model, and all other work on the GPU waits for it. The
+    // operator can stop each of these operations during the load. Then the worker must not stop, because it has all
+    // video, and the other operations must complete.
+    private static void CanceledWaitForTheGpu()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-gpu-" + Guid.NewGuid().ToString("N"));
+        string load = "NOMAD-fixture-load-" + Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+        Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD", load);
+        try
+        {
+            using (var loaded = new EventWaitHandle(false, EventResetMode.ManualReset, load))
+            {
+                foreach (string canceled in new[] { "track", "estimate", "load" }) { CancelOneOfThree(canceled, loaded); }
+            }
+            // A load can be long, but an estimate has 2 s. The worker reads its environment when it starts.
+            MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the slow estimate");
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD", null);
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", "10000");
+            MediaWorkerHost.RequestStart();
+            using (var image = new Bitmap(64, 48))
+            using (var depth = new MediaWorkerDepth(image.Size, CancellationToken.None))
+            {
+                Exception failure = null;
+                try { depth.Estimate(image, false, CancellationToken.None, out _); }
+                catch (Exception error) { failure = error; }
+                Check(failure is MediaWorkerException && MediaWorkerHost.LastFailure ==
+                    "a video, depth, detection or tracking call took longer than its time budget",
+                    "The worker did not stop a slow estimate: " + failure + "; " + MediaWorkerHost.LastFailure);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_LOAD", null);
+            Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
+            MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "GPU gate worker exit");
+            MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null;
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
+    // One estimate loads a model and holds the GPU. A tracker and a second estimate wait. One of the three is canceled.
+    // The load of the fixture sees its cancel, so "load" checks only that the lock is free after it. The real load of a
+    // model does not see a cancel while it builds its session.
+    private static void CancelOneOfThree(string canceled, EventWaitHandle loaded)
+    {
+        loaded.Reset();
+        using (Bitmap first = new Bitmap(64, 48), second = new Bitmap(64, 48), third = new Bitmap(64, 48))
+        using (var loading = new MediaWorkerDepth(first.Size, CancellationToken.None))
+        using (var tracker = new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Area, true))
+        using (var depth = new MediaWorkerDepth(third.Size, CancellationToken.None))
+        using (var cancel = new CancellationTokenSource())
+        {
+            var worker = CurrentMediaWorker();
+            CancellationToken Token(string operation) => operation == canceled ? cancel.Token : CancellationToken.None;
+            var tasks = new Dictionary<string, Task<bool>>();
+            tasks["load"] = Task.Factory.StartNew(() => loading.Estimate(first, false, Token("load"), out _).Length > 0,
+                TaskCreationOptions.LongRunning);
+            // "estimate" starts before it has the GPU. A tracker that gets the GPU first is done at once and never waits.
+            WaitMedia(() => ActiveOperations("loading") == 1, "the load that holds the GPU");
+            tasks["track"] = Task.Factory.StartNew(() => tracker.Update(second, Token("track")).Found,
+                TaskCreationOptions.LongRunning);
+            tasks["estimate"] = Task.Factory.StartNew(() =>
+                depth.Estimate(third, false, Token("estimate"), out _).Length > 0, TaskCreationOptions.LongRunning);
+            WaitMedia(() => ActiveOperations("track") == 1 && ActiveOperations("estimate") == 1,
+                "two operations that wait for the GPU");
+            // NOMAD writes this text to its log when the worker stops.
+            WaitMedia(() => Regex.IsMatch(GetField<string>(worker, "_lastPing"), @"\btrack:[1-9]"),
+                "the time of the waiting tracker in the last state");
+            cancel.Cancel();
+            // Waits until the worker closed the operation, or stops the worker.
+            (canceled == "load" ? loading : canceled == "track" ? (IDisposable)tracker : depth).Dispose();
+            Exception failure = null;
+            try { tasks[canceled].Wait(); } catch (AggregateException error) { failure = error.GetBaseException(); }
+            Check(!worker.IsFailed && failure is OperationCanceledException, "The cancel of " + canceled +
+                " did not end it, or stopped the worker: " + failure + "; " + MediaWorkerHost.LastFailure);
+            tasks.Remove(canceled);
+            Check(canceled == "load" || tasks.Values.All(task => !task.IsCompleted),
+                "Work on the GPU did not wait for the load after the cancel of " + canceled);
+            loaded.Set();
+            foreach (var task in tasks)
+            {
+                Check(task.Value.Wait(20000) && task.Value.Result,
+                    task.Key + " gave no result after the cancel of " + canceled);
+            }
+            Check(CurrentMediaWorker() == worker && !worker.IsFailed, "The worker stopped after the cancel of " + canceled);
+        }
+    }
+
+    private static int ActiveOperations(string name) =>
+        (MediaWorkerHost.FixtureStats().Text ?? "").Split(',').Count(operation => operation == name);
 
     private static void MediaWorkerHeldOperations()
     {

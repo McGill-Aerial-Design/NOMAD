@@ -50,10 +50,10 @@ namespace NOMAD.MissionPlanner
         private void ForgetFollowTarget() { _followWhenReady = false; _followLabel = null; }
 
         // The tracker does not know which object is the target: NOMAD must not select one of them.
-        private void LoseTarget(string reason)
+        private void LoseTarget(string reason, string ended)
         {
             if (_session.IdentityLost(_regionRevision)) { CancelFollow(); }
-            RetireTarget(reason);
+            RetireTarget(reason, ended);
         }
 
         private bool FollowClicked(VideoFrame frame, VideoDetection detection)
@@ -95,6 +95,8 @@ namespace NOMAD.MissionPlanner
                 return;
             }
             _followWhenReady = false;
+            // The session refuses a new target, and the refusal would replace the cause on the screen.
+            if (_session.StreamFault != null) { return; }
             var frame = _displayedVideoFrame;
             if (frame?.Fresh != true || frame.Generation != _session.Generation || !CurrentDetections(frame)) { return; }
             float minimum = DetectionTargeting.MinimumSize(frame.Image.Size);

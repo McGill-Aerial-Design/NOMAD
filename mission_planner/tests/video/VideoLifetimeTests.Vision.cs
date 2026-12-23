@@ -17,7 +17,7 @@ internal static partial class VideoLifetimeTests
         internal readonly ManualResetEventSlim Entered = new ManualResetEventSlim();
         internal bool Fail, Hold, NativeCancellationError;
         internal int Disposals;
-        internal string DetectorName = "owned fake detector";
+        internal string DetectorName = "owned fake detector", Cause = "private-model-path must not reach the status";
         public string Identity => DetectorName;
         public IReadOnlyList<VideoDetection> Detect(Bitmap frame, CancellationToken token)
         {
@@ -28,7 +28,7 @@ internal static partial class VideoLifetimeTests
                 if (NativeCancellationError) { throw new InvalidOperationException("native cancellation fault"); }
                 token.ThrowIfCancellationRequested();
             }
-            if (Fail) { throw new InvalidOperationException("private-model-path must not reach the status"); }
+            if (Fail) { throw new InvalidOperationException(Cause); }
             return new[] { new VideoDetection(2, "car", .8f, new RectangleF(0, 0, frame.Width, frame.Height)) };
         }
         public void Dispose() { Disposals++; }
@@ -197,7 +197,7 @@ internal static partial class VideoLifetimeTests
             Check(player.RegionReady && player.DisplayedVideoFrame.Region.Found && player.SubmittedTrackingCommands == 0,
                 "Visual selection failed to lock or moved before explicit Track");
             Check(!player.StartTracking() && !player.IsTracking, "Uncalibrated UI started tracking");
-            GimbalController.SetTargetAngles(0, 0);
+            GimbalController.ApplyStick(1, 0, .05f, false);  // An operator input.
             Check(player.SelectedRegion.HasValue && !player.IsTracking && player.TrackingStatus.Contains("Manual"),
                 "Manual input lost identity or retained automatic steering");
             Check(player.SelectRegion(new RectangleF(20, 20, 20, 15)), "Fresh explicit ROI was rejected");

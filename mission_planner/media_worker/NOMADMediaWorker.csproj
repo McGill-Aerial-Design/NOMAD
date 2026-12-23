@@ -24,39 +24,40 @@
     <Reference Include="OpenCvSharp"><HintPath>..\..\build\vision\runtime\OpenCvSharp.dll</HintPath><Private>False</Private></Reference>
     <Compile Include="*.cs" />
     <Compile Include="..\src\Vision\*.cs" Exclude="..\src\Vision\VisionModelCatalog.cs;..\src\Vision\GroundProjection.cs;..\src\Vision\DepthObstacles.cs" />
+    <Compile Include="..\src\UI\FailureLimit.cs" />
     <Compile Include="..\src\Media\MediaWorkerProtocol.cs;..\src\Media\MediaWorkerFolders.Hold.cs;..\src\Media\MediaPixels.cs;..\src\Media\VideoBufferMap.cs;..\src\Media\GStreamerVideoPipeline.cs;..\src\Media\FisheyeLens.cs" />
     <Compile Include="..\..\build\release\ReleaseIdentity.cs" />
   </ItemGroup>
-  <!-- prepare_vision.ps1 writes these gzip files. VisionRuntime unpacks each one and checks its SHA-256. -->
+  <!-- prepare_vision.ps1 writes these packed files. VisionRuntime unpacks each one and checks its SHA-256. -->
   <ItemGroup>
-    <EmbeddedResource Include="..\..\build\vision\packed\Microsoft.ML.OnnxRuntime.dll.gz;
-      ..\..\build\vision\packed\onnxruntime.dll.gz;
-      ..\..\build\vision\packed\onnxruntime_providers_shared.dll.gz;
-      ..\..\build\vision\packed\DirectML.dll.gz;
-      ..\..\build\vision\packed\DirectML-LICENSE.txt.gz;
-      ..\..\build\vision\packed\DirectML-NOTICES.txt.gz;
-      ..\..\build\vision\packed\yolox_nano.onnx.gz;
-      ..\..\build\vision\packed\vittrack.onnx.gz;
-      ..\..\build\vision\packed\ViTTrack-LICENSE.txt.gz;
-      ..\..\build\vision\packed\depth_anything_v2_small_fp16.onnx.gz;
-      ..\..\build\vision\packed\DepthAnythingV2-LICENSE.txt.gz;
-      ..\..\build\vision\packed\airframe_segmenter.onnx.gz;
-      ..\..\build\vision\packed\AirframeSegmenter-NOTICES.txt.gz;
-      ..\..\build\vision\packed\ONNX-RUNTIME-LICENSE.txt.gz;
-      ..\..\build\vision\packed\ONNX-RUNTIME-NOTICES.txt.gz;
-      ..\..\build\vision\packed\YOLOX-LICENSE.txt.gz;
-      ..\..\build\vision\packed\OpenCvSharp.dll.gz;
-      ..\..\build\vision\packed\OpenCvSharpExtern.dll.gz;
-      ..\..\build\vision\packed\OpenCvSharp-NOTICES.txt.gz;
-      ..\..\build\vision\packed\OPENCV-IPP-EULA.rtf.gz;
-      ..\..\build\vision\packed\encoder.onnx.gz;
-      ..\..\build\vision\packed\memory_attention.onnx.gz;
-      ..\..\build\vision\packed\decoder.onnx.gz;
-      ..\..\build\vision\packed\memory_encoder.onnx.gz;
-      ..\..\build\vision\packed\constants.bin.gz;
-      ..\..\build\vision\packed\EfficientTAM-LICENSE.txt.gz">
+    <EmbeddedResource Include="..\..\build\vision\packed\Microsoft.ML.OnnxRuntime.dll.lzms;
+      ..\..\build\vision\packed\onnxruntime.dll.lzms;
+      ..\..\build\vision\packed\onnxruntime_providers_shared.dll.lzms;
+      ..\..\build\vision\packed\DirectML.dll.lzms;
+      ..\..\build\vision\packed\DirectML-LICENSE.txt.lzms;
+      ..\..\build\vision\packed\DirectML-NOTICES.txt.lzms;
+      ..\..\build\vision\packed\yolox_nano.onnx.lzms;
+      ..\..\build\vision\packed\vittrack.onnx.lzms;
+      ..\..\build\vision\packed\ViTTrack-LICENSE.txt.lzms;
+      ..\..\build\vision\packed\depth_anything_v2_small_fp16.onnx.lzms;
+      ..\..\build\vision\packed\DepthAnythingV2-LICENSE.txt.lzms;
+      ..\..\build\vision\packed\airframe_segmenter.onnx.lzms;
+      ..\..\build\vision\packed\AirframeSegmenter-NOTICES.txt.lzms;
+      ..\..\build\vision\packed\ONNX-RUNTIME-LICENSE.txt.lzms;
+      ..\..\build\vision\packed\ONNX-RUNTIME-NOTICES.txt.lzms;
+      ..\..\build\vision\packed\YOLOX-LICENSE.txt.lzms;
+      ..\..\build\vision\packed\OpenCvSharp.dll.lzms;
+      ..\..\build\vision\packed\OpenCvSharpExtern.dll.lzms;
+      ..\..\build\vision\packed\OpenCvSharp-NOTICES.txt.lzms;
+      ..\..\build\vision\packed\OPENCV-IPP-EULA.rtf.lzms;
+      ..\..\build\vision\packed\encoder.onnx.lzms;
+      ..\..\build\vision\packed\memory_attention.onnx.lzms;
+      ..\..\build\vision\packed\decoder.onnx.lzms;
+      ..\..\build\vision\packed\memory_encoder.onnx.lzms;
+      ..\..\build\vision\packed\constants.bin.lzms;
+      ..\..\build\vision\packed\EfficientTAM-LICENSE.txt.lzms">
       <LogicalName>NOMAD.Vision.%(Filename)</LogicalName>
-      <!-- Without this, MSBuild reads .bin in constants.bin.gz as a language and moves the file to another DLL. -->
+      <!-- Without this, MSBuild reads .bin in constants.bin.lzms as a language and moves the file to another DLL. -->
       <WithCulture>false</WithCulture>
     </EmbeddedResource>
   </ItemGroup>

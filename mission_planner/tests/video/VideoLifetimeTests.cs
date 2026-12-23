@@ -74,8 +74,10 @@ internal static partial class VideoLifetimeTests
             Run("media worker holds the vision folders that it uses", HeldVisionFolders);
             Run("media worker replaces a damaged vision file and names one that is in use", DamagedVisionFile);
             Run("native worker start that fails after launch stops the launched child", MediaWorkerFailedStart);
+            Run("media worker failures reach the operator and the logs", MediaWorkerErrors);
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
+            Run("media worker cancels an operation that waits for the GPU", CanceledWaitForTheGpu);
             Run("fisheye lens change fences frames of the old map", LensChangeFencesOldFrames);
             Run("a flight command finds its fonts and drawings loaded", () => FirstUseInNewProgram(references));
             // Uses the fixture worker; later cases start the production worker again.
@@ -101,6 +103,7 @@ internal static partial class VideoLifetimeTests
             Run("camera EOF, unplug and failed startup reach every viewer and permit explicit restart", SharedCameraEndAndFailure);
             Run("camera close joins before reopen, source generations fence late pixels and networks stay separate",
                 SharedCameraClosingAndSourceChange);
+            Run("shared camera error reaches fly follow before the camera is closed", SharedCameraErrorBeforeClose);
             Run("playback controls attached", PlaybackControlsAttached);
             Run("video options open in an overlay sheet", VideoOptionsSheet);
             Run("WPF video actions preserve native playback, host DPI and fullscreen keyboard input", WpfVideoActions);
@@ -108,6 +111,9 @@ internal static partial class VideoLifetimeTests
             Run("tracking refusal stays visible after fresh video", TrackingFailureFeedback);
             Run("silent video shows stale status and releases HUD pixels until fresh recovery", StaleVideoDisplay);
             Run("snapshot files preserve captures and handle write failure", SnapshotFilesAndFailure);
+            Run("a failed snapshot or observation gives its cause and leaves no file", FailedPictureFiles);
+            Run("a slow disk does not stop the UI thread, and the file or its error comes later", SlowDisk);
+            Run("the detector finds its saved model in the load, not in the click", DetectionReadsItsModelLater);
             Run("video toggles fit enabled labels at enlarged fonts", VideoToggleButtonSizing);
             Run("disabled buttons remain readable and inactive in the dark theme", DisabledButtonsKeepContrast);
             Run("tracking ray geometry and calibrated image directions", TrackingRayGeometry);
@@ -163,11 +169,40 @@ internal static partial class VideoLifetimeTests
             Run("command end: a failed thread start refuses the command and loses no hold", CommandWithoutThreadStart);
             Run("command end: a full thread pool does not delay the hold", CommandEndWithFullThreadPool);
             Run("command end: Settings Save writes one hold", CommandEndsAtSettingsSave);
+            Run("settings: a save uses the present file, not the old values of this window", SettingsUseThePresentFile);
             Run("command end: another aircraft on the link; the hold goes to the old one", CommandEndsAtAircraftChange);
             Run("command end: another link; the hold goes to the old aircraft", CommandEndsAtLinkChange);
             Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);
             Run("command end: a disconnect or a failed write says that no hold went out", CommandEndWithoutHold);
             Run("command end: the hold is checked again when it is written", CommandEndChecksAtTheWrite);
+            Run("command end: an old heartbeat keeps the hold", OldHeartbeatKeepsTheHold);
+            Run("command end: a lost heartbeat ends with a hold and an alert", LostHeartbeatEndsWithAHold);
+            Run("command end: a guided target of Mission Planner gets no hold", MissionPlannerTargetGetsNoHold);
+            Run("command end: a target that stalls after the stop gets no hold", () => AStalledTargetGetsNoHold(false));
+            Run("command end: a target to the same point that stalls gets no hold", () => AStalledTargetGetsNoHold(true));
+            Run("command end: a target on another link cancels the hold that waits", ATargetOnAnotherLinkCancelsTheHold);
+            Run("command end: a target during the write of the hold alerts", ATargetDuringTheWriteOfTheHoldAlerts);
+            Run("command end: a target on a closed link cancels nothing", ATargetOnAClosedLinkCancelsNothing);
+            Run("command end: one other write gives no long wait", ABusyLinkGivesNoLongWait);
+            Run("command end: many small writes delay the hold shortly", () => ManySmallWritesDelayTheHoldShortly(false));
+            Run("command end: many small writes delay the exit shortly", () => ManySmallWritesDelayTheHoldShortly(true));
+            Run("command end: a late report of a target alerts", ALateReportAlerts);
+            Run("command end: the limit of the waits leaves time for one report", TheLimitLeavesTimeForOneReport);
+            Run("command end: a refused velocity gives no alert", ARefusedVelocityGivesNoAlert);
+            Run("command end: the exit has time for the hold", TheExitHasTimeForTheHold);
+            Run("command end: each aircraft has its own alert", EachAircraftHasItsOwnAlert);
+            Run("command end: no alert before the first velocity", NoAlertBeforeTheFirstVelocity);
+            Run("command end: a guided target of another station gets no hold", AnotherStationGetsTheAircraft);
+            Run("command end: a command on another link ends nothing", ACommandOnAnotherLinkEndsNothing);
+            Run("command end: a reposition command of this computer gets no hold", MissionPlannerRepositionGetsNoHold);
+            Run("command end: commands leave the packet events of Mission Planner alone", CommandsLeaveThePacketEventsAlone);
+            Run("command end: a new Fly To Here altitude ends nothing", MissionPlannerAltitudeEndsNothing);
+            Run("command end: a target that Mission Planner could not send gives an alert",
+                FailedMissionPlannerTargetAlerts);
+            Run("command end: a target of Mission Planner after the hold comes last", ALateMissionPlannerTargetComesLast);
+            Run("command end: a hold that waits 1 s gives an alert until the end is known", AWaitingHoldAlerts);
+            Run("command end: alerts show and speak only when the aircraft can fly on", AlertsOnlyWhenTheAircraftCanFlyOn);
+            Run("command end: the pilot comes before a closed link", ThePilotComesBeforeAClosedLink);
             Run("command end: another window sends no obstacle points during fly follow",
                 () => CommandWithholdsPointsOfAnotherPlayer(true));
             Run("command end: another window sends no obstacle points during fly to here",
@@ -176,6 +211,9 @@ internal static partial class VideoLifetimeTests
             Run("command end: Settings opens only after the stop", SettingsWaitForTheCommandEnd);
             Run("fly to here preflight: shared items, go-to items, avoidance division", PlannedGoToPreflight);
             Run("fly to here in a live player: map menu host, refusal, button and badge", PlannedGoToInPlayer);
+            Run("fly to here is blocked in the map menu when its warnings fail", FailedGoToWarnings);
+            Run("fly to here after an error at its start: the text follows the state", GoToStartErrors);
+            Run("an error in the update of a command gives a notification with its end", CommandUpdateErrors);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
             Run("obstacle columns fade with the age of their cell", ObstacleColumnsFadeByAge);
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);
@@ -189,6 +227,9 @@ internal static partial class VideoLifetimeTests
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);
             Run("delayed tracking stays centered through aircraft yaw and reversal", DelayedTrackingResponse);
             Run("lock order: a lost target during a gimbal request ends fly follow", LostTargetDuringGimbalRequest);
+            Run("lock order: a failed tracker during a gimbal request ends fly follow", FailedTrackerDuringGimbalRequest);
+            Run("a gimbal request that ends after its target keeps the first cause", GimbalRequestEndsAfterItsTarget);
+            Run("the end of the media worker during a status update keeps the first cause", FaultDuringStatusUpdate);
             Run("lock order: the end of a flight command does not wait for the output lock", CommandEndNeedsNoOutputLock);
             Run("busy native requests retain elapsed visual steering time", TrackingBusyVisualTime);
             Run("fresh 30 Hz tracking samples reach bounded native requests", TrackingRequestCadence);
@@ -235,6 +276,18 @@ internal static partial class VideoLifetimeTests
             Run("pending video restart uses the latest input and Stop retires it", PendingPlaybackRestart);
             Run("active input save ownership, rollback and HUD replacement", ActiveVideoInputSave);
             Run("definition editing preserves active selection", VideoDefinitionSelection);
+            Run("video restart: a selection plays after an error on the Dashboard", DashboardSelectionAfterError);
+            Run("video restart: the Dashboard shows an error, and a click plays again", DashboardShowsErrorAndClickPlays);
+            Run("video restart: a click plays again after a failure of the view", ClickPlaysAfterAViewFailure);
+            Run("video restart: the Dashboard shows that the picture stands still", DashboardShowsAFrozenCamera);
+            Run("video restart: new receiver settings wait for the old window", NewSettingsWaitForTheOldWindow);
+            Run("video restart: new receiver settings wait for a slow close", NewSettingsWaitForASlowClose);
+            Run("video restart: new receiver settings are refused while a window stays", NewSettingsAreRefusedWhileAWindowStays);
+            Run("video restart: a hidden NOMAD screen follows a selection and a Save", HiddenScreenFollowsVideoInput);
+            Run("video restart: a closed pop-out window releases its video", ClosedPopOutReleasesVideo);
+            Run("video restart: a closed window shows how its command ended", ClosedWindowShowsTheCommandEnd);
+            Run("video restart: the close of a window does not wait for the disk", ClosedWindowDoesNotWaitForTheDisk);
+            Run("video restart: a Save in Settings keeps the HUD video on", SettingsSaveKeepsHudVideo);
             Run("vision envelope, detector toggles and inference cancellation", VisionWorkerLifetime);
             Run("detector failure preserves plain video", VisionFailureKeepsVideo);
             Run("model construction hot swap, plain playback and explicit recovery", DetectionModelSwap);
@@ -244,10 +297,95 @@ internal static partial class VideoLifetimeTests
             Run("observation retains selection-time model provenance after a swap", ObservationSelectionModelProvenance);
             Run("model-only selection preserves source and generic region ownership", ModelSwitchKeepsRegionAndSource);
             Run("model catalog publication follows a shared path across cameras", ModelCatalogSharedPath);
+            Run("a model selection that was not saved shows its cause", ModelSelectionFailure);
             Run("model construction cancellation joins and disposes during shutdown", ModelLoadShutdown);
             Run("detection targeting picks, confirms, re-acquires and auto-chooses boxes", DetectionTargetingRules);
             Run("built-in model classes persist for the built-in choice", BuiltinClassSelection);
             Run("camera delay probe samples, thresholds, estimates and steps", CameraDelayProbeRules);
+            Run("camera delay check: another aircraft gets no gimbal command",
+                () => CameraDelayCheckStopsFor("aircraft", "the aircraft, its connection or the saved settings changed"));
+            Run("camera delay check: another aircraft gets no servo command",
+                () => CameraDelayCheckStopsFor("aircraft", "the aircraft, its connection or the saved settings changed", servo: true));
+            Run("camera delay check: another gimbal profile stops it",
+                () => CameraDelayCheckStopsFor("gimbal profile", "the gimbal profile changed"));
+            Run("camera delay check: the joystick wins", () => CameraDelayCheckStopsFor("stick", "manual gimbal input"));
+            Run("camera delay check: a mouse command wins", () => CameraDelayCheckStopsFor("mouse", "manual gimbal input"));
+            Run("camera delay check: Look Down wins", () => CameraDelayCheckStopsFor("look down", "manual gimbal input"));
+            Run("camera delay check: Neutral wins, and the next check is refused",
+                () => CameraDelayCheckStopsFor("Neutral", "manual gimbal input"));
+            Run("camera delay check: Retract wins, and the next check is refused",
+                () => CameraDelayCheckStopsFor("Retract", "manual gimbal input"));
+            Run("camera delay check: a mouse command wins on a servo gimbal",
+                () => CameraDelayCheckStopsFor("mouse", "manual gimbal input", servo: true));
+            Run("camera delay check: gimbal tracking elsewhere stops it",
+                () => CameraDelayCheckStopsFor("tracking", "gimbal tracking started"));
+            Run("camera delay check: a flight command stops it",
+                () => CameraDelayCheckStopsFor("flight", "a NOMAD flight command is active"));
+            Run("camera delay check: another page of the NOMAD screen stops it",
+                () => CameraDelayCheckStopsFor("page", "the Video page is hidden"));
+            Run("camera delay check: a hidden window stops it",
+                () => CameraDelayCheckStopsFor("window", "the Video page is hidden"));
+            Run("camera delay check: a flight command that ended during the acknowledgement counts",
+                () => CameraDelayCheckRemembers("flight", "a NOMAD flight command is active"));
+            Run("camera delay check: a page switch and back during the acknowledgement counts",
+                () => CameraDelayCheckRemembers("page", "the Video page is hidden"));
+            Run("camera delay check: a complete check", CompleteCameraDelayCheck);
+            Run("camera delay check: the picture of an earlier movement does not count", EarlierMovementDoesNotCount);
+            Run("camera delay check: a slow movement is not a still picture", SlowMovementIsNotStill);
+            Run("camera delay check: a slow gimbal ends each movement before the next one", SlowGimbalEndsEachMovement);
+            Run("camera delay check: a start during tracking is complete", CameraDelayCheckStartsDuringTracking);
+            Run("camera delay check: each stop gives a notice", EachStoppedCheckGivesANotice);
+            Run("camera delay check: a short busy link delays the return", ShortBusyLinkDelaysTheReturn);
+            Run("camera delay check: Look Down during the return wins", OperatorWinsDuringTheReturn);
+            Run("camera delay check: a lost acknowledgement and a stop, nobody knows the angle",
+                CameraDelayCheckDoesNotGuessThePose);
+            Run("camera delay check: the newest of two windows wins", NewestCameraDelayCheckWins);
+            Run("camera delay check: a payload on the gimbal servo wins",
+                () => CameraDelayCheckStopsFor("payload", "manual gimbal input", servo: true));
+            Run("camera delay check: tracking in another window stops it", TrackingInAnotherWindowStopsTheCheck);
+            Run("camera delay check: full screen does not stop it", FullscreenKeepsTheCheck);
+            Run("camera delay check and airframe sweep, one after the other", GimbalChecksFollowEachOther);
+            Run("airframe sweep: a fault ends learning", SweepFaultEndsLearning);
+            Run("airframe sweep: a start during tracking goes on", AirframeSweepStartsDuringTracking);
+            Run("airframe sweep: the page closes in a pause", () => SweepStopsInItsPause("page closes"));
+            Run("airframe sweep: no new start before the end, and no step after a stop",
+                () => SweepStopsInItsPause("Stop learning"));
+            Run("airframe sweep: no step after Depth goes off", () => SweepStopsInItsPause("Depth off"));
+            Run("airframe sweep: a hidden page is told before the first step", SweepStopsBeforeItsFirstStep);
+            Run("airframe sweep: a lost acknowledgement sends the gimbal back", () => SweepStepWithoutAnAnswer(false));
+            Run("airframe sweep: a lost acknowledgement and a stop, nobody knows the angle",
+                () => SweepStepWithoutAnAnswer(true));
+            Run("airframe sweep: a refused step is told", SweepTellsOfARefusedStep);
+            Run("airframe sweep: a busy link delays the first step", () => SweepWaitsForTheLink(false));
+            Run("airframe sweep: a stop during a busy link sends nothing", () => SweepWaitsForTheLink(true));
+            Run("airframe sweep: the gimbal goes back after a busy link", () => SweepStopsOnABusyLink(true));
+            Run("airframe sweep: a link that stays busy is told", () => SweepStopsOnABusyLink(false));
+            Run("airframe sweep: another aircraft during the start", SweepStartsForOneAircraftOnly);
+            Run("camera delay check: only a complete check changes the saved delay", OnlyACompleteCheckChangesTheDelay);
+            Run("camera delay check: the page closes during a trial", CameraDelayCheckEndsWithItsPage);
+            Run("camera delay check does not start during a flight command", CameraDelayCheckWaitsForTheFlight);
+            Run("camera delay check sends the gimbal back after a lost acknowledgement",
+                CameraDelayCheckReturnsAfterALostAcknowledgement);
+            Run("camera delay check tells of a return that was not sent", CameraDelayCheckTellsOfAnUnsentReturn);
+            Run("camera delay check: a fault in the return is told and the check can start again",
+                CameraDelayCheckTellsOfAFailedReturn);
+            Run("camera delay check: a fault in the check puts the gimbal back", CameraDelayCheckEndsAfterAFault);
+            Run("camera delay check: the page closes during the return", CameraDelayCheckSurvivesAClosedPage);
+            Run("camera delay check names lost video", CameraDelayCheckNamesLostVideo);
+            Run("airframe sweep: a mouse command wins", () => AirframeSweepStopsFor("mouse", "manual gimbal input"));
+            Run("airframe sweep: another aircraft gets no gimbal command",
+                () => AirframeSweepStopsFor("aircraft", "the aircraft, its connection or the saved settings changed"));
+            Run("airframe sweep: Retract wins in a movement", () => AirframeSweepStopsFor("Retract", "manual gimbal input"));
+            Run("airframe sweep: arming stops it in a movement", () => AirframeSweepStopsFor("arm", "the aircraft is armed"));
+            Run("airframe sweep: an old heartbeat stops it in a movement", () => AirframeSweepStopsFor("silence",
+                "NOMAD does not know if the aircraft is disarmed"));
+            Run("airframe sweep: arming during a step without an answer ends learning at once", ArmingDuringAStepEndsLearning);
+            Run("airframe sweep: a flight command stops it",
+                () => AirframeSweepStopsFor("flight", "a NOMAD flight command is active"));
+            Run("airframe sweep: another page stops it", () => AirframeSweepStopsFor("page", "the Video page is hidden"));
+            Run("airframe sweep: refused when armed, hidden or during a flight command", AirframeSweepIsRefused);
+            Run("airframe sweep: another aircraft during the turn ends learning", LearningEndsForAnotherAircraft);
+            Run("airframe sweep: arming during the turn ends learning", ArmingDuringTheTurnEndsLearning);
             Run("ground height comes from rangefinder, terrain or HOME", GroundHeightFromTelemetry);
             Run("clicked and automatic detections follow with the gimbal until Stop", DetectionFollowsGimbal);
             Run("follow requests: each end stays an end until the operator asks again", FollowRequestsEnd);
@@ -255,6 +393,12 @@ internal static partial class VideoLifetimeTests
             Run("airframe sweep stops when the aircraft changes", AirframeSweepEndsWithTheAircraft);
             Run("bounded gimbal tracking angles", BoundedTrackingAngles);
             Run("generic visual worker selection, replacement, loss and retirement", GenericVisualWorker);
+            Run("tracker and result failures reach the operator", TrackerFailures);
+            Run("the status bar and fly follow name a tracker failure", TrackerFailureInPlayer);
+            Run("a depth or detection failure turns off only itself", AnalysisFailures);
+            Run("a failed picture ends the stream with its cause", DisplayFailure);
+            Run("depth without a media worker gives the reason", DepthWithoutWorker);
+            Run("a media worker that dies ends fly follow with its cause", WorkerDeathDuringFlyFollow);
             Run("pending tracker initialization waits for a fresh result without control admission", PendingRegionInitialization);
             Run("tracking samples stay independent of newer plain display frames", TrackingSampleDisplayIndependence);
             Run("selection keeps the target until a valid release", SelectionKeepsTargetUntilRelease);
@@ -295,6 +439,9 @@ internal static partial class VideoLifetimeTests
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void ConfigureVideoTestStorage()
     {
+        // Not on the speakers of this computer. Without a sound device, the failure of a phrase is a notification, and it can
+        // come in a later case. The case for the spoken alert turns the voice on without a device.
+        AudioAlerts.Enabled = false;
         var directory = Path.Combine(Path.GetTempPath(), "NOMAD-Video-" + Guid.NewGuid().ToString("N"));
         _videoUserData = directory;
         Directory.CreateDirectory(directory);
@@ -333,17 +480,24 @@ internal static partial class VideoLifetimeTests
             (_exact.Count > 0 && !_exact.Contains(name))) { return; }
         if (_list) { Console.WriteLine(name); return; }
         if (_failed.Count > 0 && !_keepGoing) { _skipped++; return; }
-        _stalls.Begin(name);
+        string role = _failed.Count == 0 ? "primary" : "after primary failure";
+        _stalls.Begin(name, role);
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        try { test(); }
+        try
+        {
+            test();
+            string open = DelayScene.OpenReceiver();
+            Check(open == null, "The case ended, but its video receiver is open: " + open);
+        }
         catch (Exception error)
         {
             long failedAfter = clock.ElapsedMilliseconds;
-            string role = _failed.Count == 0 ? "primary" : "after primary failure";
             _failed.Add(name);
             Console.Out.Flush();
             Console.Error.WriteLine("FAIL: " + name + " (" + role + ", after " + failedAfter + " ms)");
             Console.Error.WriteLine(error);
+            string open = DelayScene.OpenReceiver();
+            if (open != null) { Console.Error.WriteLine("  This case left its video receiver open: " + open); }
             Console.Error.Flush();
             // Last: a fault of the witness must not hide the failure.
             Console.Error.WriteLine(_stalls.Report());
@@ -360,6 +514,8 @@ internal static partial class VideoLifetimeTests
         if (_except != null && !_excepted)
         { Console.Error.WriteLine("FAIL: no video case has the name of --except: " + _except); return 1; }
         if (_list) { return 0; }
+        // The cleanup after the cases can wait for ever too.
+        _stalls.Begin("the cleanup after the last case", _failed.Count == 0 ? "primary" : "after primary failure");
         Console.WriteLine(_stalls.Summary());
         if (_except != null) { Console.WriteLine("Not in this run: " + _except); }
         Console.WriteLine("Video cases: passed " + _passed + ", failed " + _failed.Count + ", skipped " + _skipped +
@@ -407,6 +563,12 @@ internal static partial class VideoLifetimeTests
         { Application.DoEvents(); Thread.Sleep(1); }
         Check(ready(), "Timed out waiting for " + name);
     }
+
+    private static int _lastPort = 20000;
+
+    // Each player that plays gets its own address. The stop of a player ends on a worker. A player with the same address
+    // that starts before that end joins the open receiver, as Dashboard, Video and HUD do, and its own pipeline stays closed.
+    private static string OwnAddress() => "udp://@:" + Interlocked.Increment(ref _lastPort);
 
     private static void CheckClean(FakeVideoPipeline fake)
     {

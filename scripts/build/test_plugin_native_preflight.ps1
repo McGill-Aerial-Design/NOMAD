@@ -13,13 +13,8 @@ $guard = $ast.Find({ param($node)
 if (!$guard) { throw 'Native runner prelaunch guard missing.' }
 . ([scriptblock]::Create($guard.Extent.Text))
 $hostRoot = Join-Path ${env:ProgramFiles(x86)} 'Mission Planner'
-$resolver = [ResolveEventHandler] {
-    param($sender, $eventArgs)
-    $name = ([Reflection.AssemblyName]$eventArgs.Name).Name
-    $file = Join-Path $hostRoot ($name + '.dll')
-    if (!(Test-Path -LiteralPath $file)) { return $null }
-    return [Reflection.Assembly]::LoadFrom($file)
-}
+. (Join-Path $PSScriptRoot 'windows_build_tools.ps1')
+$resolver = New-HostAssemblyResolver $hostRoot
 [AppDomain]::CurrentDomain.add_AssemblyResolve($resolver)
 try {
     $assembly = [Reflection.Assembly]::LoadFile((Join-Path $root 'mission_planner/src/bin/Release/NOMADPlugin.dll'))
@@ -76,7 +71,7 @@ try {
         Remove-Item -LiteralPath $paths[$index]
     }
     Write-Host 'Native preflight passed: disabled settings, every startup owner, named input bindings and two profile candidates.'
-    Write-Host 'No plugin Init/Start, child process or operator file writes were performed.'
+    Write-Host 'No plugin Init/Start, simulator, Mission Planner process or operator file writes were performed.'
 } finally {
     [AppDomain]::CurrentDomain.remove_AssemblyResolve($resolver)
 }

@@ -15,6 +15,9 @@ namespace NOMAD.MissionPlanner
         private bool _trackerReady, _selectionFound, _selectionActive, _trackerLoading;
         private VisualTrackingMode _trackerMode;
         private string _trackerError;
+        // Why the tracker or the media worker ended the current target. Null: it did not. The next selection clears it.
+        private string _targetFault;
+        internal string TargetFault { get { lock (_gate) { return _targetFault; } } }
         internal bool TrackerLoading { get { lock (_gate) { return _trackerLoading; } } }
         internal bool TrackerReady { get { lock (_gate) { return _trackerReady; } } }
         internal string TrackerError { get { lock (_gate) { return _trackerError; } } }
@@ -32,14 +35,17 @@ namespace NOMAD.MissionPlanner
             lock (_gate)
             {
                 if (_createTracker == null || _trackerLoading || (!_trackerReady && mode == _trackerMode) ||
-                    _state != VideoState.Streaming || source.Generation != _generation || !source.Fresh)
+                    _state != VideoState.Streaming || _streamFault != null || source.Generation != _generation ||
+                    !source.Fresh)
                 { return 0; }
                 var retained = source.Retain();
                 RetireRegion();
                 _pendingSelection = new RegionSelection
                 { Frame = retained, Bounds = bounds, Sequence = source.Sequence,
                     Generation = source.Generation, ReceivedTicks = source.ReceivedTicks, Mode = mode };
-                _selectionActive = true;
+                _selectionActive = true; _targetFault = null; ClearWorkerError();
+                // The operator read the end of the last target. The error of a load stays until the next load.
+                if (_trackerReady) { _trackerError = null; }
                 ClearPendingFrame();
                 return _selectionRevision;
             }
@@ -109,24 +115,34 @@ namespace NOMAD.MissionPlanner
                 { lock (_owner._gate) { _owner._trackerReady = true; } return; }
                 lock (_owner._gate)
                 {
-                    _owner._trackerLoading = true;
-                    _owner._trackerMode = _owner._trackingProfile.TrackingMode == "Area"
+                    _mode = _owner._trackingProfile.TrackingMode == "Area"
                         ? VisualTrackingMode.Area : VisualTrackingMode.Object;
                 }
-                try
+                TryLoadTracker();
+            }
+
+            // Returns false after a load that was canceled or that failed. Video continues without a tracker.
+            private bool TryLoadTracker()
+            {
+                lock (_owner._gate)
+                { _owner._trackerLoading = true; _owner._trackerMode = _mode; _owner._trackerError = null; }
+                RunWork("Tracker load", () => _token.IsCancellationRequested,
+                    () => _tracker = _owner._createTracker(_token, _mode), (name, error) =>
+                    {
+                        lock (_owner._gate)
+                        {
+                            _owner._trackerReady = false;
+                            // The end of the media worker has its cause on the screen already.
+                            if (IsWorkerFailure(error) && _owner._workerError != null) { return; }
+                            _owner.SetTrackerError(error.Message + VideoContinues(_token)); _owner._targetFault = error.Message;
+                        }
+                    });
+                lock (_owner._gate)
                 {
-                    _mode = _owner._trackerMode;
-                    _tracker = _owner._createTracker(_token, _mode);
-                    lock (_owner._gate) { _owner._trackerReady = true; _owner._trackerError = null; }
+                    if (_tracker != null) { _owner._trackerReady = true; }
+                    _owner._trackerLoading = false;
                 }
-                catch (OperationCanceledException) { }
-                catch (Exception error)
-                {
-                    lock (_owner._gate)
-                    { _owner._trackerReady = false; _owner._trackerError = error.Message + " Video continues."; }
-                    Log.Error("Tracker load unavailable: " + error.GetType().Name);
-                }
-                finally { lock (_owner._gate) { _owner._trackerLoading = false; } }
+                return _tracker != null;
             }
 
             internal VideoRegionResult Update(Bitmap image, long received, long sequence, VideoMotionSnapshot motion)
@@ -153,21 +169,11 @@ namespace NOMAD.MissionPlanner
                         _referenceSelection = selection.Bounds;
                         if (_tracker == null)
                         {
-                            lock (_owner._gate)
-                            { _owner._trackerLoading = true; _owner._trackerMode = _mode; _owner._trackerError = null; }
-                            try
+                            if (!TryLoadTracker())
                             {
-                                _tracker = _owner._createTracker(_token, _mode);
-                                lock (_owner._gate) { _owner._trackerReady = true; _owner._trackerError = null; }
-                            }
-                            catch (OperationCanceledException) { throw; }
-                            catch (Exception error)
-                            {
-                                lock (_owner._gate)
-                                { _owner._trackerReady = false; _owner._trackerError = error.Message + " Video continues."; }
+                                _token.ThrowIfCancellationRequested();
                                 return Lost("Tracker unavailable; choose another mode or restart video");
                             }
-                            finally { lock (_owner._gate) { _owner._trackerLoading = false; } }
                             if (!selection.Frame.Fresh)
                             { return Lost("Tracker ready; select the current image again", keepWarm: true); }
                         }
@@ -177,7 +183,8 @@ namespace NOMAD.MissionPlanner
                             if (revision != _owner._selectionRevision) { CancelLater(_cancellation); }
                             _owner._selectionCancellation = _cancellation;
                         }
-                        _tracker.Initialize(selection.Image, selection.Bounds, _cancellation.Token);
+                        try { _tracker.Initialize(selection.Image, selection.Bounds, _cancellation.Token); }
+                        catch (SelectionRefusedException error) { return End("Selection failed: " + error.Message); }
                         _shiftPose = selection.Frame.Motion?.IsCurrent == true ? selection.Frame.Motion.Orientation : null;
                         _shiftPoint = new PointF(selection.Bounds.X + selection.Bounds.Width / 2,
                             selection.Bounds.Y + selection.Bounds.Height / 2);
@@ -217,8 +224,17 @@ namespace NOMAD.MissionPlanner
                         motion.Camera, motion.Camera.GroundHeightAboveHomeMeters, out _groundAnchor); }
                     return _lastResult = new VideoRegionResult(_revision, _mode, result, hint);
                 }
-                catch (OperationCanceledException) { Clear(); _token.ThrowIfCancellationRequested(); return null; }
-                catch (Exception) { return Lost("Selection failed; choose a larger textured region"); }
+                catch (OperationCanceledException) when ((_cancellation?.Token ?? _token).IsCancellationRequested)
+                { Clear(); _token.ThrowIfCancellationRequested(); return null; }
+            }
+
+            // Ends the selection with a text that the status bar shows until the next load of a tracker. The text comes
+            // first: the release of the tracker can take seconds, and the view retires the target in that time.
+            internal VideoRegionResult End(string text)
+            {
+                lock (_owner._gate)
+                { if (_revision == _owner._selectionRevision) { _owner.SetTrackerError(text); _owner._targetFault = text; } }
+                return Lost(text);
             }
 
             private VideoRegionResult Lost(string status, bool keepWarm = false,
@@ -269,8 +285,22 @@ namespace NOMAD.MissionPlanner
                 _lastReceivedTicks = 0; _shiftPose = null;
                 lock (_owner._gate)
                 { if (ReferenceEquals(_owner._selectionCancellation, source)) { _owner._selectionCancellation = null; } }
-                try { if (!keepTracker) { _tracker?.Dispose(); } }
-                finally { if (!keepTracker) { _tracker = null; } source?.Dispose(); }
+                if (!keepTracker) { ReleaseTracker(); }
+                source?.Dispose();
+            }
+
+            // The next selection loads a new tracker, and that clears the error.
+            private void ReleaseTracker()
+            {
+                var tracker = _tracker; _tracker = null;
+                Guard.Try("Tracker release", () => tracker?.Dispose(), (name, error) =>
+                {
+                    lock (_owner._gate)
+                    {
+                        if (_owner._trackerError != null) { return; }
+                        _owner.SetTrackerError("Tracking stopped: " + error.GetBaseException().Message + VideoContinues(_token));
+                    }
+                });
             }
 
             public void Dispose()

@@ -130,7 +130,6 @@ namespace NOMAD.MissionPlanner
                 {
                     int pwm = definition.ServoPwm(operation, value); SetPwm(row, pwm);
                     if (row.Slider != null) { SetSlider(row, pwm); }
-                    GimbalController.NotifyServoInput(_config, definition.Channel, pwm);
                 }
                 await SendAsync(definition.Id, operation, value, () => revision == Interlocked.Read(ref row.Revision));
             }, "Payload " + operation);

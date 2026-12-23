@@ -51,7 +51,12 @@ namespace NOMAD.MissionPlanner
         private static bool Finite(PointF point) => VideoDetection.Finite(point.X) && VideoDetection.Finite(point.Y);
     }
 
-    // One frame worker owns the tracker. Each call borrows its bitmap only until the call returns.
+    // The tracker works, but it cannot use the selected region. The text is for the operator: it says what to select.
+    internal sealed class SelectionRefusedException : ArgumentException
+    { internal SelectionRefusedException(string message) : base(message) { } }
+
+    // One frame worker owns the tracker. Each call borrows its bitmap only until the call returns. After an error, the
+    // owner disposes the tracker or initializes it again.
     internal interface IVisualTracker : IDisposable
     {
         void Initialize(Bitmap frame, RectangleF bounds, CancellationToken cancellationToken,

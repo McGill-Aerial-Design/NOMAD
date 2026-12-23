@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -303,16 +304,17 @@ internal static partial class VideoLifetimeTests
     {
         string directory = Path.Combine(Path.GetTempPath(), "NOMAD-Geo-" + Guid.NewGuid().ToString("N"));
         string lastFolder = null;
+        EmbeddedVideoPlayer closed = null;
         try
         {
             using (var peer = new TrackingPeer())
             using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
                 Location = new Point(-2000, -2000), Size = new Size(800, 600) })
             {
-                var profile = new VideoInputProfile { Name = "Geo", Url = "udp://@:5600", TrackingCalibrated = true,
+                var profile = new VideoInputProfile { Name = "Geo", Url = OwnAddress(), TrackingCalibrated = true,
                     TrackingMaxRateDegSec = 60 };
                 UseServoGimbal(peer, profile);
-                GimbalController.SetTargetAngles(-45, 0);
+                SentAngles(-45);
                 var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
                     GimbalController.ManualRevision, () => true);
                 peer.Until(() => command.IsCompleted, "geo frame pose"); Check(command.Result.Submitted, "No pose");
@@ -321,6 +323,19 @@ internal static partial class VideoLifetimeTests
                 using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
                     peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
                 {
+                    // NOMAD refuses a frame that is over 0.5 s old. When the computer stops for that long, the step gets a
+                    // new frame. A step that fails without a stop is not tried again.
+                    void OnNewFrame(Func<bool> step, double altitude = 200, double home = 100)
+                    {
+                        var total = Stopwatch.StartNew();
+                        var turn = new Stopwatch();
+                        do
+                        {
+                            turn.Restart();
+                            peer.Position(45, 0, altitude, home); PlayerVisionFrame(player, pipeline, Color.Black);
+                        }
+                        while (!step() && turn.ElapsedMilliseconds > 500 && total.ElapsedMilliseconds < 30000);
+                    }
                     player.GeoDirectory = directory;
                     form.Controls.Add(WpfUi.Host(player)); form.Show();
                     player.StartStream(); Wait(pipeline.ReadEntered, "geo source");
@@ -329,23 +344,23 @@ internal static partial class VideoLifetimeTests
                         "Geo snapshots did not open its bar");
                     Check(player.FreezeGeoSnapshot() == "Play live video before you freeze a frame.",
                         "A freeze without a frame was not refused");
-                    peer.Position(45, 0, 200, 100);
-                    PlayerVisionFrame(player, pipeline, Color.Black);
+                    const string badHeight = "Enter a target height from -5 to 50 m.";
+                    string refusal = null;
+                    bool Freeze() => (refusal = player.FreezeGeoSnapshot()) == null;
                     player.VideoControls.GeoTargetHeight.Text = "high";
-                    Check(player.FreezeGeoSnapshot() == "Enter a target height from -5 to 50 m.", "A bad height was used");
+                    OnNewFrame(() => !Freeze() && refusal == badHeight);
+                    Check(refusal == badHeight, "A bad height was not refused: " + refusal);
                     // 40 m above HOME level ground: a 45 m target height is above the camera.
-                    peer.Position(45, 0, 140, 100);
-                    PlayerVisionFrame(player, pipeline, Color.Black);
+                    const string tooLow = "The camera must be at least 1 m above the target height.";
                     player.VideoControls.GeoTargetHeight.Text = "45";
-                    string low = player.FreezeGeoSnapshot();
-                    Check(low == "The camera must be at least 1 m above the target height." &&
-                        player.GeoSnapshots.Snapshots.Count == 0, "A target height above the camera was used: " + low +
+                    OnNewFrame(() => !Freeze() && refusal == tooLow, 140);
+                    Check(refusal == tooLow &&
+                        player.GeoSnapshots.Snapshots.Count == 0, "A target height above the camera was used: " + refusal +
                         " Camera altitude " + player.DisplayedVideoFrame.Motion?.Camera?.AltitudeMslMeters + " m");
-                    peer.Position(45, 0, 200, 100);
-                    PlayerVisionFrame(player, pipeline, Color.Black);
                     player.VideoControls.GeoTargetHeight.Text = "0";
-                    Check(player.FreezeGeoSnapshot() == null && player.GeoShown?.Number == 1 &&
-                        player.GeoShown.Camera.PitchDegrees < -40, "The first freeze failed: " +
+                    OnNewFrame(Freeze);
+                    Check(refusal == null && player.GeoShown?.Number == 1 &&
+                        player.GeoShown.Camera.PitchDegrees < -40, "The first freeze failed: " + refusal + " " +
                         player.DisplayedVideoFrame.Motion?.CameraGap);
                     Check(player.AddGeoMark(new PointF(30, 40)) == null && player.AddGeoMark(new PointF(70, 40)) == null,
                         "Marks on the frozen frame were refused");
@@ -380,12 +395,15 @@ internal static partial class VideoLifetimeTests
                     int circles = player.GeoReport.Connected.Count(group => group.RadiusMeters > 0);
                     Check(player.GeoPins.Count == 2 + circles, "The map pins do not follow the marks");
                     // Space freezes the next live frame; the first snapshot keeps its marks.
-                    peer.Position(45, 0, 200, 100);
-                    PlayerVisionFrame(player, pipeline, Color.Black);
                     var source = System.Windows.PresentationSource.FromVisual(player.VideoControls);
-                    player.VideoControls.RaiseEvent(new System.Windows.Input.KeyEventArgs(
-                        System.Windows.Input.Keyboard.PrimaryDevice, source, Environment.TickCount,
-                        System.Windows.Input.Key.Space) { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
+                    OnNewFrame(() =>
+                    {
+                        player.VideoControls.RaiseEvent(new System.Windows.Input.KeyEventArgs(
+                            System.Windows.Input.Keyboard.PrimaryDevice, source, Environment.TickCount,
+                            System.Windows.Input.Key.Space)
+                        { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
+                        return player.GeoSnapshots.Snapshots.Count == 2;
+                    });
                     Check(player.GeoSnapshots.Snapshots.Count == 2 && player.GeoShown.Number == 2 &&
                         player.GeoSnapshots.Snapshots[0].Marks.Count == 2, "Space did not freeze a second frame");
                     Check(player.ExportGeo() == null && player.VideoControls.GeoHint.Text.StartsWith("Saving in "),
@@ -418,9 +436,8 @@ internal static partial class VideoLifetimeTests
                     player.ShowGeoLive();
                     Check(player.AddGeoMark(new PointF(50, 50)) == "Freeze a frame first.", "A live frame took a mark");
                     // Marks on the live video: the pose is that of the frozen frames, so each marker is on its mark.
-                    peer.Position(45, 0, 200, 100);
-                    PlayerVisionFrame(player, pipeline, Color.Black);
                     var objects = player.GeoSnapshots.Entities();
+                    OnNewFrame(() => player.GeoLiveGap == null && player.GeoLiveMarkers.Count == objects.Count);
                     Check(player.GeoLiveGap == null && player.GeoLiveMarkers.Count == objects.Count,
                         "The live video does not show every object: " + player.GeoLiveGap);
                     var one = objects[0];
@@ -431,11 +448,18 @@ internal static partial class VideoLifetimeTests
                     player.UpdateLayout();
                     area = VideoGeometry.ImageRectangle(player.DisplayedVideoFrame.Image.Size, surface.Viewport);
                     // A click outside the markers arms a pending target click; a click on a marker drops it.
-                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(2, 2), 1);
-                    player.SelectionUp(surface, System.Windows.Input.MouseButton.Left, View(2, 2));
-                    Check(clickTimer()?.IsEnabled == true, "A click outside the markers did not wait as a target click");
-                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left,
-                        View(one.Mark.Pixel.X, one.Mark.Pixel.Y), 1);
+                    bool waited = false;
+                    OnNewFrame(() =>
+                    {
+                        clickTimer()?.Stop();
+                        player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(2, 2), 1);
+                        player.SelectionUp(surface, System.Windows.Input.MouseButton.Left, View(2, 2));
+                        waited = clickTimer()?.IsEnabled == true;
+                        player.SelectionDown(surface, System.Windows.Input.MouseButton.Left,
+                            View(one.Mark.Pixel.X, one.Mark.Pixel.Y), 1);
+                        return waited && player.GeoSelected == one.Number;
+                    });
+                    Check(waited, "A click outside the markers did not wait as a target click");
                     Check(player.GeoSelected == one.Number && GetField<VideoSurface>(player, "_dragSurface") == null &&
                         !clickTimer().IsEnabled &&
                         player.VideoControls.GeoObjectEditor.Visibility == System.Windows.Visibility.Visible,
@@ -444,10 +468,15 @@ internal static partial class VideoLifetimeTests
                     // The editor row made the video shorter: map image points to the new view.
                     player.UpdateLayout();
                     area = VideoGeometry.ImageRectangle(player.DisplayedVideoFrame.Image.Size, surface.Viewport);
-                    player.VideoControls.GeoLabel.Focus();
-                    bool typing = player.VideoControls.GeoLabel.IsKeyboardFocused;
-                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left,
-                        View(one.Mark.Pixel.X, one.Mark.Pixel.Y), 1);
+                    bool typing = false;
+                    OnNewFrame(() =>
+                    {
+                        player.VideoControls.GeoLabel.Focus();
+                        typing = player.VideoControls.GeoLabel.IsKeyboardFocused;
+                        player.SelectionDown(surface, System.Windows.Input.MouseButton.Left,
+                            View(one.Mark.Pixel.X, one.Mark.Pixel.Y), 1);
+                        return typing && surface.IsKeyboardFocused;
+                    });
                     Check(typing && surface.IsKeyboardFocused, "A click on a marker left the keys in the label box: " +
                         "label " + typing + ", video " + surface.IsKeyboardFocused);
                     // A double click is fullscreen, and airframe marking paints: neither selects a marker.
@@ -457,11 +486,13 @@ internal static partial class VideoLifetimeTests
                     player.ToggleFullscreen();
                     player.UpdateLayout();
                     area = VideoGeometry.ImageRectangle(player.DisplayedVideoFrame.Image.Size, surface.Viewport);
-                    // Marking needs a live frame under 0.5 s old, and the fullscreen window can take longer than that.
-                    peer.Position(45, 0, 200, 100);
-                    PlayerVisionFrame(player, pipeline, Color.Black);
-                    Check(player.GeoLiveGap == null, "The live markers did not return: " + player.GeoLiveGap);
-                    player.BeginAirframeMarking();
+                    string gap = null;
+                    OnNewFrame(() =>
+                    {
+                        gap = player.GeoLiveGap; player.BeginAirframeMarking();
+                        return gap == null && player.MarkingAirframe;
+                    });
+                    Check(gap == null, "The live markers did not return: " + gap);
                     Check(player.MarkingAirframe, "Airframe marking did not start: " + player.TrackingStatus);
                     player.SelectionDown(surface, System.Windows.Input.MouseButton.Left,
                         View(other.Mark.Pixel.X, other.Mark.Pixel.Y), 1);
@@ -478,7 +509,13 @@ internal static partial class VideoLifetimeTests
                         "The label editor did not set the label and Done, or took a long label");
                     player.VideoControls.GeoLabel.Text = "doe";
                     // Outside every marker ring, a click starts target selection as before.
-                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(2, 2), 1);
+                    bool Drag()
+                    {
+                        player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(2, 2), 1);
+                        return GetField<VideoSurface>(player, "_dragSurface") != null;
+                    }
+                    // The markers must be there, so that only the old frame hides them.
+                    OnNewFrame(() => Drag() && player.GeoLiveGap == null);
                     Check(GetField<VideoSurface>(player, "_dragSurface") != null,
                         "A click outside the markers did not start target selection");
                     player.SelectionUp(surface, System.Windows.Input.MouseButton.Left, View(2, 2));
@@ -488,13 +525,17 @@ internal static partial class VideoLifetimeTests
                     Check(player.GeoLiveGap == "the video frame is stale", "Stale markers: " + player.GeoLiveGap);
                     player.BeginAirframeMarking();
                     Check(!player.MarkingAirframe, "Airframe marking started on a stale frame");
-                    peer.Position(45, 0, 200, 100);
-                    PlayerVisionFrame(player, pipeline, Color.Black);
                     // A click on the live video, then a freeze before the click selects: nothing is selected.
-                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(50, 40), 1);
-                    player.SelectionUp(surface, System.Windows.Input.MouseButton.Left, View(50, 40));
-                    Check(player.FreezeGeoSnapshot() == null && !clickTimer().IsEnabled,
-                        "The third freeze failed or kept the pending target click");
+                    OnNewFrame(() =>
+                    {
+                        clickTimer().Stop();
+                        player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(50, 40), 1);
+                        player.SelectionUp(surface, System.Windows.Input.MouseButton.Left, View(50, 40));
+                        waited = clickTimer().IsEnabled;
+                        return Freeze() && waited;
+                    });
+                    Check(waited && refusal == null && !clickTimer().IsEnabled,
+                        "The third freeze failed or kept the pending target click: " + refusal);
                     typeof(EmbeddedVideoPlayer).GetMethod("SelectPendingClick", System.Reflection.BindingFlags.Instance |
                         System.Reflection.BindingFlags.NonPublic).Invoke(player, null);
                     Check(!player.SelectedRegion.HasValue && player.SubmittedTrackingCommands == 0,
@@ -520,22 +561,21 @@ internal static partial class VideoLifetimeTests
                         GimbalController.ManualRevision, () => true);
                     peer.Until(() => command.IsCompleted, "geo frame pose again");
                     Check(command.Result.Submitted, "No pose after the profile change");
-                    peer.Pump(3100); peer.Position(45, 0, 200, 100);
-                    PlayerVisionFrame(player, pipeline, Color.Black);
+                    peer.Pump(3100);
                     // A drag started on the live video ends at the freeze.
-                    player.SelectionDown(surface, System.Windows.Input.MouseButton.Left, View(2, 2), 1);
-                    Check(GetField<VideoSurface>(player, "_dragSurface") != null, "No drag started");
-                    string before = player.FreezeGeoSnapshot();
-                    Check(before == null && GetField<VideoSurface>(player, "_dragSurface") == null &&
+                    bool dragged = false;
+                    OnNewFrame(() => { dragged = Drag(); return Freeze() && dragged; });
+                    Check(dragged, "No drag started");
+                    Check(refusal == null && GetField<VideoSurface>(player, "_dragSurface") == null &&
                         !surface.IsMouseCaptured, "The freeze before the HOME change failed or kept the drag: " +
-                        before);
+                        refusal);
                     // The next frame after a HOME change clears the set on the UI timer, before any freeze.
-                    peer.Position(45, 0, 200, 101);
-                    PlayerVisionFrame(player, pipeline, Color.Black);
+                    OnNewFrame(() => player.GeoSnapshots.Snapshots.Count == 0, home: 101);
                     Check(player.GeoSnapshots.Snapshots.Count == 0 && player.TrackingStatus.Contains("HOME"),
                         "A HOME change did not clear the set: " + player.TrackingStatus);
-                    Check(player.FreezeGeoSnapshot() == null && player.GeoSnapshots.Snapshots.Count == 1,
-                        "The freeze after the HOME change failed: " + player.DisplayedVideoFrame.Motion?.CameraGap);
+                    OnNewFrame(Freeze, home: 101);
+                    Check(refusal == null && player.GeoSnapshots.Snapshots.Count == 1,
+                        "The freeze after the HOME change failed: " + refusal);
                     WaitUi(player.GeoWrites, "the save of the cleared set");
                     WaitUi(() => { Application.DoEvents(); return true; }, "UI messages");
                     Check(player.VideoControls.GeoHint.Text.StartsWith("Frozen frame 1 of 1"),
@@ -555,12 +595,13 @@ internal static partial class VideoLifetimeTests
                     // After a restart, a snapshot open when the player closes is saved before it goes.
                     pipeline = new FakeVideoPipeline();
                     player.StartStream(); Wait(pipeline.ReadEntered, "geo source after the restart");
-                    peer.Position(45, 0, 200, 101);
-                    PlayerVisionFrame(player, pipeline, Color.Black);
-                    Check(player.FreezeGeoSnapshot() == null, "The freeze after the restart failed");
+                    OnNewFrame(Freeze, home: 101);
+                    Check(refusal == null, "The freeze after the restart failed: " + refusal);
                     lastFolder = player.GeoFolder;
+                    closed = player;
                 }
-                Check(File.Exists(Path.Combine(lastFolder, "snapshot_1.json")), "Shutdown did not save the snapshot");
+                WaitUi(closed.GeoWrites, "the save after the close");
+                Check(File.Exists(Path.Combine(lastFolder, "snapshot_1.json")), "The close did not save the snapshot");
             }
         }
         finally { if (Directory.Exists(directory)) { Directory.Delete(directory, true); } }
