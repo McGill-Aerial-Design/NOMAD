@@ -273,7 +273,11 @@ namespace NOMAD.MissionPlanner
         // Obstacle points and setpoints go to ArduPilot through one LatestSender.
         // Posts queued or running there, for the latency report.
         internal int PendingSends => _output.Pending;
+        internal LatestSender Sender => _output;
         private readonly LatestSender _output = new LatestSender();
+
+        // The player closed and ended its command. The hold of that command still goes out.
+        internal void Close() { _output.Close(); }
 
         // One obstacle message. False when the target is no longer current and nothing was written.
         private static bool Write(OutputController.NativeTarget target, object message)
@@ -505,9 +509,8 @@ namespace NOMAD.MissionPlanner
         private Action<long> _setpointSent;
         private readonly Queue<(Func<bool> Send, Action<long> Sent)> _holds = new Queue<(Func<bool>, Action<long>)>();
         private Func<bool>[] _batch;
-        // _running: the thread lives. _writing: it has a message. _commands: how many flight commands keep it.
-        private bool _running, _writing;
-        private int _commands;
+        // _running: the thread lives. _writing: it has a message. _closed: it ends when no post waits.
+        private bool _running, _writing, _closed;
         // A field, so that a test can make a start fail.
         private Action<System.Threading.Thread> _start = thread => thread.Start();
 
@@ -521,10 +524,12 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // A flight command keeps the thread from its start until its hold is finished. Throws when no thread starts.
-        internal void Keep() { lock (_gate) { Drain(); _commands++; } }
+        // One thread serves all posts from the first one, or from the start of a flight command, until Close. Thread.Start
+        // waits while a DLL load holds the Windows loader lock, so a start for each obstacle batch can stop the UI thread.
+        // Throws when no thread starts.
+        internal void Start() { lock (_gate) { Drain(); } }
 
-        internal void Release() { lock (_gate) { _commands--; System.Threading.Monitor.Pulse(_gate); } }
+        internal void Close() { lock (_gate) { _closed = true; System.Threading.Monitor.Pulse(_gate); } }
 
         // sent gets the Stopwatch time after the write; it never runs for a setpoint that was replaced or not written.
         internal void Setpoint(Func<bool> send, Action<long> sent)
@@ -565,7 +570,7 @@ namespace NOMAD.MissionPlanner
                         if (batch == null || batch.Length == 0)
                         {
                             _writing = false;
-                            if (_commands <= 0) { _running = false; return; }
+                            if (_closed) { _running = false; return; }
                             System.Threading.Monitor.Wait(_gate);
                             continue;
                         }

@@ -118,6 +118,7 @@ namespace NOMAD.MissionPlanner
 
         public void UpdateData() { _videoHost?.RefreshInput(); }
         internal void StopTracking() => _videoHost?.Player?.StopTracking();
+        internal void StopVideo() => _videoHost?.Player?.StopStream();
 
         protected override void Dispose(bool disposing)
         {

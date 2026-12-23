@@ -162,6 +162,8 @@ internal static partial class VideoLifetimeTests
             Run("command end: a blocked link does not block the exit, and the status waits", CommandEndOnBlockedLink);
             Run("command end: a restart does not replace the hold", CommandRestartKeepsTheHold);
             Run("command end: a failed thread start refuses the command and loses no hold", CommandWithoutThreadStart);
+            Run("command end: one sender thread lives until the player closes", () => OneSenderThreadUntilThePlayerCloses(false));
+            Run("command end: a closed player still writes the hold that waits", () => OneSenderThreadUntilThePlayerCloses(true));
             Run("command end: a full thread pool does not delay the hold", CommandEndWithFullThreadPool);
             Run("command end: Settings Save writes one hold", CommandEndsAtSettingsSave);
             Run("command end: another aircraft on the link; the hold goes to the old one", CommandEndsAtAircraftChange);
@@ -175,6 +177,20 @@ internal static partial class VideoLifetimeTests
                 () => CommandWithholdsPointsOfAnotherPlayer(false));
             Run("command end: exit with no command sends nothing", ExitWithoutCommandSendsNothing);
             Run("command end: Settings opens only after the stop", SettingsWaitForTheCommandEnd);
+            Run("obstacle owner: one of two windows sends the points", OneWindowSendsThePoints);
+            Run("obstacle owner: another window takes over after Depth off",
+                () => AnotherWindowTakesOver("Depth off", window => window.DepthOff()));
+            Run("obstacle owner: another window takes over after the video stops",
+                () => AnotherWindowTakesOver("the video stop", window => window.Player.StopStream()));
+            Run("obstacle owner: another window takes over from a closed window",
+                () => AnotherWindowTakesOver("the close", window => window.Dispose()));
+            Run("obstacle owner: another window takes over from stale depth",
+                () => AnotherWindowTakesOver("stale depth", window => window.DepthAge(2.1)));
+            Run("obstacle owner: the owner keeps the points", TheOwnerKeepsThePoints);
+            Run("obstacle owner: a window with a clear way keeps the points", AClearWindowKeepsThePoints);
+            Run("obstacle owner: a window without scans gives way", AWindowWithoutScansGivesWay);
+            Run("obstacle owner: a switch sends whole batches", ASwitchSendsWholeBatches);
+            Run("obstacle owner: a closed pop-out stops its video", AClosedPopOutStopsItsVideo);
             Run("fly to here preflight: shared items, go-to items, avoidance division", PlannedGoToPreflight);
             Run("fly to here in a live player: map menu host, refusal, button and badge", PlannedGoToInPlayer);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);

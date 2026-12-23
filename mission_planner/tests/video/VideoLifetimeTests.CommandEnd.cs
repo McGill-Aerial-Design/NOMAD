@@ -353,6 +353,37 @@ internal static partial class VideoLifetimeTests
         Check(!FlightCommand.Commanding, "Obstacle points stay withheld after a fault");
     });
 
+    // Thread.Start waits for the Windows loader lock, which a DLL load holds while it reads the disk. Mission Planner's
+    // UI thread sends the obstacle points and starts the command, so one start must serve all of them.
+    private static void OneSenderThreadUntilThePlayerCloses(bool stalled) => ForBoth(flight =>
+    {
+        object sender = GetField<object>(flight.Follow, "_output");
+        var start = GetField<Action<Thread>>(sender, "_start");
+        var started = new List<Thread>();
+        SetField(sender, "_start", (Action<Thread>)(thread => { started.Add(thread); start(thread); }));
+        for (int batch = 1; batch <= 5; batch++)
+        {
+            flight.Follow.SendObstacles(OutputController.CaptureTarget(flight.Peer.Config), new List<float[]>(), null);
+            flight.Peer.Until(() => flight.Points.Count == batch, "obstacle batch " + batch);
+            flight.ReadAll();
+        }
+        // No quiet start: this case is not about it.
+        typeof(TargetFollowController).GetField("_obstacleWrittenTicks", System.Reflection.BindingFlags.Static |
+            System.Reflection.BindingFlags.NonPublic).SetValue(null, 0L);
+        flight.Fly(stalled);
+        Check(started.Count == 1, "Five batches and " + flight.Name + " started " + started.Count + " sender threads");
+        flight.Player.Dispose();
+        if (stalled)
+        {
+            Check(started[0].IsAlive, "The sender thread ended before the hold was written");
+            flight.EndStall();
+        }
+        flight.Peer.Until(() => !started[0].IsAlive, "the end of the sender thread after the player closed");
+        flight.ReadAll();
+        flight.CheckHold(stalled ? 2 : 1, "The close of the player");
+        Check(started.Count == 1, "The close of the player started a sender thread");
+    });
+
     // Each thread of the pool is busy until Release.
     private sealed class FullThreadPool
     {

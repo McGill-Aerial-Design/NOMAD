@@ -543,6 +543,36 @@ While fly follow or fly to here runs, NOMAD sends no batch. See
 A batch can be 72 messages of 40 bytes, up to 10 times each second (up to 29 kB/s).
 Use a network link to the aircraft, not a 57600 baud telemetry radio.
 The **Depth** tooltip shows the nearest confirmed obstacle and its bearing from the nose.
+
+#### Two video windows
+
+Only one video window sends obstacle points at a time, also when **Depth** is on in two windows.
+The first window that has depth frames sends them. The **Depth** tooltip of that window shows
+"This window sends its obstacles to ArduPilot." The status line and the tooltip of the other window show
+"ArduPilot does not get this window's obstacles: another NOMAD window sends its own".
+The other window takes over on its next video frame when the first one cannot send: **Depth** off, video stopped,
+window closed or no depth frame for 2 s. The last batch of the first window goes out complete before that.
+It also takes over when it can place its depth frames and the first one could not for 2 s: no pose or no ground in view.
+A first window that sees a clear way keeps the points.
+
+ArduPilot does not get the obstacles that only the other window sees.
+Turn on **Depth** first in the window whose camera looks in the flight direction.
+
+The reason: ArduPilot keeps one distance for each 45° sector, and each batch replaces the distances of the batch
+before it. In ArduCopter 4.7.3 SITL (2026-12-22), LOITER with the stick forward flew to a 1 m pole at 25 m. A second
+window saw a pole 8 m behind it, in the same sector:
+
+| Points | Result |
+|---|---|
+| One window (3 runs) | Stopped 3.1 m before the pole |
+| Two windows in turn, the same pole (1 run) | Stopped 3.8 m before the pole |
+| Two windows in turn, the second one sends the empty batch (1 run) | Stopped 3.5 m before the pole |
+| Two windows in turn, the second one sends the farther pole (3 runs) | **Flew into the pole in each run** |
+
+`planner_authority_sitl.py windows` repeats the last row.
+
+#### Pose of the camera
+
 The scale fit needs fresh aircraft position, HOME, attitude, a gimbal pose and visible level ground.
 The gimbal pose of an autopilot mount (`MNT1_TYPE` or `MNT2_TYPE` set) is its reported attitude
 (`GIMBAL_DEVICE_ATTITUDE_STATUS`), also in NEUTRAL mode. NOMAD asks the autopilot for this report at 20 Hz.
@@ -787,7 +817,7 @@ The same SITL compared other ArduPilot-owned ways to follow a target moving at 5
 
 During fly follow and fly to here, NOMAD's planner is the only obstacle avoidance on NOMAD's setpoints.
 NOMAD sends ArduPilot no `OBSTACLE_DISTANCE_3D` then. A hold inside these commands counts too.
-This applies to all video windows, also to a closed pop-out window that still has **Depth** on.
+This applies to all video windows.
 NOMAD sends a zero-velocity setpoint for the hold. ArduCopter keeps it, and after `GUID_TIMEOUT` it stops and holds.
 Some holds end the command after 3 s (no target, no fresh obstacle scan). Others last until the cause clears or the
 operator stops: inside the standoff, no path in the camera view, or no clear turn.
@@ -854,6 +884,8 @@ arming is as before: turn on **Depth** before you arm.
 When fly follow or fly to here ends, NOMAD sends no more velocities and writes one zero-velocity setpoint (the hold).
 It does this only while the aircraft is still an armed ArduCopter in GUIDED with a fresh heartbeat.
 The operator stop, a lost target, a video end, a fault, **Save** in Settings and the exit of Mission Planner all do this.
+A pop-out window that you close stops its video, so it also ends a NOMAD command of that window.
+Click **Play** when you open the window again.
 
 - **Exit:** Mission Planner closes the link after NOMAD exits. NOMAD waits up to 500 ms for the hold.
   In this time, it keeps the link open for 100 ms after the write, because a link that closes at once can lose the hold.

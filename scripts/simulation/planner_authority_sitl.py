@@ -15,6 +15,8 @@ Every case records each STATUSTEXT, flight mode change and SYS_STATUS proximity 
              LOITER with the pitch stick forward: furthest north and the time to proximity health
   pilot      as resume, but the pilot selects LOITER with no hold and NOMAD resumes the points 1 s later (heartbeat)
   loiter     the LOITER stick case with points all the way (the reference)
+  windows    as loiter, but a second source sends a pole 8 m behind the first one in turn with it, as two video
+             windows would: ArduPilot keeps only the last batch of a sector, so the nearer pole is hidden
   stall      fly north silent at --speed, then stop all setpoints: distance flown from the last setpoint to rest
   end        as stall, but send NOMAD's stop hold first: one zero-velocity setpoint without a yaw (FlightCommand.cs)
 Usage: python scripts/simulation/planner_authority_sitl.py --sitl <arducopter> silence [--hold 0.5] [--speed 3]
@@ -120,8 +122,19 @@ def empty(link) -> None:
     )
 
 
-def stream(rec, seconds, setpoint=None, points=False, pole=(POLE, 0.0), until=None, origin=(0.0, 0.0), stick=None):
-    """10 Hz: optional setpoint (north, east), points every 0.2 s, optional LOITER pitch stick. Returns samples."""
+def stream(
+    rec,
+    seconds,
+    setpoint=None,
+    points=False,
+    pole=(POLE, 0.0),
+    until=None,
+    origin=(0.0, 0.0),
+    stick=None,
+    second=None,
+):
+    """10 Hz: optional setpoint (north, east), points every 0.2 s, optional LOITER pitch stick. Returns samples.
+    second: a pole whose points go out between the batches of the first one."""
     link, samples, end, tick, last_points = rec.link, [], time.monotonic() + seconds, 0, -1.0
     while time.monotonic() < end:
         p = rec.pump(0.1)
@@ -141,6 +154,8 @@ def stream(rec, seconds, setpoint=None, points=False, pole=(POLE, 0.0), until=No
         if points and rec.now() - last_points >= 0.19:
             pole_points(link, north, east, pole)
             last_points = rec.now()
+        elif second:
+            pole_points(link, north, east, second)
         tick += 1
         if until and until(north, east, p.vx, p.vy):
             break
@@ -230,15 +245,15 @@ def case_start(rec, args) -> dict:
     }
 
 
-def case_resume(rec, args, hold: bool, delay: float, silent: bool = True) -> dict:
-    approach = stream(rec, 30, (3, 0), points=not silent, until=lambda n, e, vn, ve: n >= POLE - 12)
+def case_resume(rec, args, hold: bool, delay: float, silent: bool = True, second=None) -> dict:
+    approach = stream(rec, 30, (3, 0), points=not silent, until=lambda n, e, vn, ve: n >= POLE - 12, second=second)
     stop, rec_stop = approach[-1], rec.now()
     if hold:
         h.velocity(rec.link, 0, 0)
     rec.link.set_mode("LOITER")
     late = stream(rec, delay, stick=1300) if delay else []
     resumed = rec.now()
-    after = stream(rec, 20, points=True, stick=1300)
+    after = stream(rec, 20, points=True, stick=1300, second=second)
     samples = late + after
     return {
         "speed_at_stop": stop[3],
@@ -279,7 +294,7 @@ def case_stall(rec, args, hold: bool = False) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sitl", type=Path, required=True)
-    parser.add_argument("case", choices=["silence", "start", "resume", "pilot", "loiter", "stall", "end"])
+    parser.add_argument("case", choices=["silence", "start", "resume", "pilot", "loiter", "windows", "stall", "end"])
     parser.add_argument("--hold", type=float, default=0.5, help="GUID_TIMEOUT in seconds")
     parser.add_argument("--speed", type=float, default=3.0)
     parser.add_argument("--instance", type=int, default=40)
@@ -305,6 +320,7 @@ def main() -> int:
             "resume": lambda: case_resume(rec, args, True, 0.0),
             "pilot": lambda: case_resume(rec, args, False, 1.0),
             "loiter": lambda: case_resume(rec, args, False, 0.0, silent=False),
+            "windows": lambda: case_resume(rec, args, False, 0.0, silent=False, second=(POLE + 8.0, 0.0)),
             "stall": lambda: case_stall(rec, args),
             "end": lambda: case_stall(rec, args, hold=True),
         }[args.case]()
