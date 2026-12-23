@@ -71,6 +71,9 @@ internal static partial class PluginUiTests
         Case("no satellites", NoSatellites);
         Case("failed toast", FailedToast);
         Case("failed card", FailedCard);
+        Case("failed start", FailedStart);
+        Case("failed pages", FailedPages);
+        Case("failed preflight", FailedPreflight);
         Case("failed link status", FailedLinkStatus);
         Case("busy clipboard", BusyClipboard);
         Case("router port in use", RouterPortInUse);
@@ -1211,6 +1214,64 @@ internal static partial class PluginUiTests
         }
         Check(Shows(service, "HUD video failed", "Camera is off"), "A camera that is off gave no notification.");
         Check(shown == 1, "A camera that fails three times in a short time gave " + shown + " notifications, not 1.");
+    }
+
+    // Without these parts NOMAD looks as if it is not installed, so the operator must get the cause.
+    private static void FailedStart(NotificationService service, string log)
+    {
+        var plugin = new NOMADPlugin();
+        // A host without its windows: each part below fails in the host.
+        var host = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(
+            typeof(MissionPlanner.Plugin.PluginHost));
+        typeof(MissionPlanner.Plugin.Plugin).GetProperty("Host").GetSetMethod(true).Invoke(plugin, new[] { host });
+        var missing = new List<string>();
+        foreach (var part in new[] { ("AddMainMenuItems", "NOMAD menu failed"),
+            ("AddFlightDataMenuItems", "NOMAD items of the map menu failed"),
+            ("AttachFlightDataPins", "Geo snapshot pins on the map failed") })
+        {
+            try { CallHidden(plugin, part.Item1); }
+            catch (Exception error) { missing.Add(part.Item1 + " stops the start: " + error.GetBaseException().Message); continue; }
+            if (!Shows(service, part.Item2)) { missing.Add(part.Item1 + " gave no notification"); }
+        }
+        Check(missing.Count == 0, string.Join("; ", missing));
+        Check(ReadLog(log).Contains("BuildMainMenu"), "The log does not have the full error of the menu.");
+    }
+
+    private sealed class BrokenPage : UserControl { public BrokenPage() { throw new InvalidOperationException("Page cause"); } }
+
+    private static void FailedPages(NotificationService service, string log)
+    {
+        var previous = global::MissionPlanner.MainV2.View;
+        using var root = new UserControl();
+        using var session = new CancellationTokenSource();
+        var switcher = new MissionPlanner.Controls.MainSwitcher(root);
+        switcher.screens.Add(new MissionPlanner.Controls.MainSwitcher.Screen("NOMAD", typeof(BrokenPage), false));
+        global::MissionPlanner.MainV2.View = switcher;
+        try
+        {
+            var plugin = new NOMADPlugin();
+            SetHidden(plugin, "_videoShutdown", session);
+            CallHidden(plugin, "ShowMainScreen");
+            Check(Shows(service, "NOMAD page failed", "Page cause"), "A NOMAD page that did not open gave no notification.");
+        }
+        finally { global::MissionPlanner.MainV2.View = previous; NOMADMainScreen.SetStaticConfig(null); }
+    }
+
+    // An error of the preflight must disable the command. The menu must open.
+    private static void FailedPreflight(NotificationService service, string log)
+    {
+        var plugin = new NOMADPlugin();
+        using var item = new ToolStripMenuItem("Fly to here");
+        SetHidden(plugin, "_goToItem", item);
+        var hosts = (System.Collections.IList)typeof(EmbeddedVideoPlayer).GetField("Hosts", HiddenStatic).GetValue(null);
+        // A video page without its thread and its session.
+        object player = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(EmbeddedVideoPlayer));
+        GC.SuppressFinalize(player);
+        hosts.Add(player);
+        try { CallHidden(plugin, "UpdateGoToItem", null, new System.ComponentModel.CancelEventArgs()); }
+        finally { hosts.Remove(player); }
+        Check(!item.Enabled && item.Text.Contains("blocked: preflight failed"), "A failed preflight leaves the command: " + item.Text);
+        Check(ReadLog(log).Contains("Fly to here preflight failed"), "The log does not have the failed preflight.");
     }
 
     private static void FailedLinkWindow(NotificationService service, string log)

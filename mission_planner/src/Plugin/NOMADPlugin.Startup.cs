@@ -41,54 +41,43 @@ namespace NOMAD.MissionPlanner
         /// <summary>Log a warning when running on an untested Mission Planner version.</summary>
         private static void WarnIfUntestedMissionPlannerVersion()
         {
-            try
+            Guard.Try("Mission Planner version check", () =>
             {
                 string executable = System.Reflection.Assembly.GetEntryAssembly()?.Location;
                 string fileVersion = string.IsNullOrEmpty(executable) ? null :
                     System.Diagnostics.FileVersionInfo.GetVersionInfo(executable).FileVersion;
                 System.Version.TryParse(fileVersion, out var mpVersion);
                 string warning = MissionPlannerVersion.GetWarning(mpVersion, NomadRelease.MissionPlannerTarget);
-                if (warning != null)
-                {
-                    Log.Warn(warning);
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warn($"Could not determine Mission Planner version — {ex.Message}");
-            }
+                if (warning != null) { Log.Warn(warning); }
+            }, Guard.LogOnly);
         }
 
         /// <summary>Add NOMAD entries to the FlightData right-click map menu (if available).</summary>
-        private void AddFlightDataMenuItems()
+        private void AddFlightDataMenuItems() =>
+            Guard.Try("NOMAD items of the map menu", BuildFlightDataMenu, Guard.Notify);
+
+        private void BuildFlightDataMenu()
         {
             RemoveFlightDataMenuItems();
-            try
-            {
-                if (Host?.FDMenuMap?.Items == null)
-                    return;
+            if (Host?.FDMenuMap?.Items == null)
+                return;
 
-                var openMainItem = new ToolStripMenuItem("NOMAD Full Control");
-                openMainItem.Click += (s, e) => ShowMainScreen();
+            var openMainItem = new ToolStripMenuItem("NOMAD Full Control");
+            openMainItem.Click += (s, e) => ShowMainScreen();
 
-                var openPopOutItem = new ToolStripMenuItem("NOMAD Pop Out Window");
-                openPopOutItem.Click += (s, e) => ShowPopOutWindow();
+            var openPopOutItem = new ToolStripMenuItem("NOMAD Pop Out Window");
+            openPopOutItem.Click += (s, e) => ShowPopOutWindow();
 
-                var settingsItem = new ToolStripMenuItem("NOMAD Settings");
-                settingsItem.Click += (s, e) => ShowSettings();
+            var settingsItem = new ToolStripMenuItem("NOMAD Settings");
+            settingsItem.Click += (s, e) => ShowSettings();
 
-                var linkStatusItem = new ToolStripMenuItem("NOMAD Link Status");
-                linkStatusItem.Click += (s, e) => ShowLinkHealthPanel();
-                _goToItem = new ToolStripMenuItem(GoToText);
-                _goToItem.Click += (s, e) => ConfirmGoTo();
-                _flightDataMenuItems = new[] { openMainItem, openPopOutItem, settingsItem, linkStatusItem, _goToItem };
-                Host.FDMenuMap.Items.AddRange(_flightDataMenuItems);
-                Host.FDMenuMap.Opening += UpdateGoToItem;
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"Could not add FlightData menu — {ex.Message}");
-            }
+            var linkStatusItem = new ToolStripMenuItem("NOMAD Link Status");
+            linkStatusItem.Click += (s, e) => ShowLinkHealthPanel();
+            _goToItem = new ToolStripMenuItem(GoToText);
+            _goToItem.Click += (s, e) => ConfirmGoTo();
+            _flightDataMenuItems = new[] { openMainItem, openPopOutItem, settingsItem, linkStatusItem, _goToItem };
+            Host.FDMenuMap.Items.AddRange(_flightDataMenuItems);
+            Host.FDMenuMap.Opening += UpdateGoToItem;
         }
 
         // NOMAD fly to here: a separate NOMAD command beside Mission Planner's own "Fly To Here", which it does not
@@ -100,21 +89,18 @@ namespace NOMAD.MissionPlanner
         {
             if (_goToItem == null) { return; }
             var player = EmbeddedVideoPlayer.GoToHost;
-            string refusal;
-            try
+            string refusal = "open the NOMAD Video page first.", warnings = "";
+            if (player != null)
             {
-                refusal = player == null ? "open the NOMAD Video page first." :
-                    player.Dispatcher.Invoke(() => player.GoToRefusal());
-            }
-            catch (Exception ex)
-            {
-                Log.Error("Fly to here preflight failed", ex);
-                refusal = "preflight failed (" + ex.GetType().Name + "; see the log).";
+                Guard.Try("Fly to here preflight", () => player.Dispatcher.Invoke(() =>
+                {
+                    refusal = player.GoToRefusal();
+                    if (refusal == null) { warnings = player.GoToWarnings(); }
+                }), (name, error) => refusal = "preflight failed (" + error.GetType().Name + "; see the log).");
             }
             _goToItem.Enabled = refusal == null;
             _goToItem.Text = refusal == null ? GoToText : GoToText + " (blocked: " +
                 (refusal.Length > 60 ? refusal.Substring(0, 57) + "..." : refusal) + ")";
-            string warnings = refusal == null && player != null ? player.Dispatcher.Invoke(() => player.GoToWarnings()) : "";
             _goToItem.ToolTipText = refusal ?? "NOMAD flies the aircraft here around mapped obstacles, after a " +
                 "confirmation." + (warnings.Length > 0 ? "\n" + warnings : "");
         }
@@ -156,72 +142,64 @@ namespace NOMAD.MissionPlanner
         }
 
         // Read-only geo snapshot pins on the Flight Data map (FlightDataPins); the map exists once FlightData loads.
-        private void AttachFlightDataPins()
-        {
-            try { FlightDataPins.Attach(Host?.FDGMapControl); }
-            catch (Exception ex) { Log.Error($"Could not add the Flight Data map pins — {ex.Message}"); }
-        }
+        private void AttachFlightDataPins() =>
+            Guard.Try("Geo snapshot pins on the map", () => FlightDataPins.Attach(Host?.FDGMapControl), Guard.Notify);
 
         /// <summary>Add the NOMAD top-level menu to the Mission Planner menu bar.</summary>
-        private void AddMainMenuItems()
+        private void AddMainMenuItems() => Guard.Try("NOMAD menu", BuildMainMenu, Guard.Notify);
+
+        private void BuildMainMenu()
         {
-            try
-            {
-                var menuStrip = Host.MainForm.MainMenuStrip;
-                if (menuStrip == null)
-                    return;
+            var menuStrip = Host.MainForm.MainMenuStrip;
+            if (menuStrip == null)
+                return;
 
-                RemoveMainMenu();
-                var nomadMenu = new NOMADMenuItem(menuStrip, IsMainScreenCurrent, ShowMainScreen);
-                _nomadMenu = nomadMenu;
-                menuStrip.Items.Insert(Math.Max(0, menuStrip.Items.Count - 1), nomadMenu);
+            RemoveMainMenu();
+            var nomadMenu = new NOMADMenuItem(menuStrip, IsMainScreenCurrent, ShowMainScreen);
+            _nomadMenu = nomadMenu;
+            menuStrip.Items.Insert(Math.Max(0, menuStrip.Items.Count - 1), nomadMenu);
 
-                var openItem = new ToolStripMenuItem("Open NOMAD");
-                openItem.Click += (s, e) => ShowMainScreen();
-                nomadMenu.DropDownItems.Add(openItem);
+            var openItem = new ToolStripMenuItem("Open NOMAD");
+            openItem.Click += (s, e) => ShowMainScreen();
+            nomadMenu.DropDownItems.Add(openItem);
 
-                // Pop-out window option (for multi-monitor setups)
-                var popOutItem = new ToolStripMenuItem("Pop Out to Window");
-                popOutItem.Click += (s, e) => ShowPopOutWindow();
-                nomadMenu.DropDownItems.Add(popOutItem);
+            // Pop-out window option (for multi-monitor setups)
+            var popOutItem = new ToolStripMenuItem("Pop Out to Window");
+            popOutItem.Click += (s, e) => ShowPopOutWindow();
+            nomadMenu.DropDownItems.Add(popOutItem);
 
-                nomadMenu.DropDownItems.Add(new ToolStripSeparator());
+            nomadMenu.DropDownItems.Add(new ToolStripSeparator());
 
-                var tools = new ToolStripMenuItem("Tools");
-                nomadMenu.DropDownItems.Add(tools);
-                // Link Status (Multi-Link Failover)
-                var linkStatusItem = new ToolStripMenuItem("Link Status (Failover)");
-                linkStatusItem.ForeColor = _config.RouterClientEnabled ? Color.LimeGreen : Color.Gray;
-                linkStatusItem.Click += (s, e) => ShowLinkHealthPanel();
-                tools.DropDownItems.Add(linkStatusItem);
+            var tools = new ToolStripMenuItem("Tools");
+            nomadMenu.DropDownItems.Add(tools);
+            // Link Status (Multi-Link Failover)
+            var linkStatusItem = new ToolStripMenuItem("Link Status (Failover)");
+            linkStatusItem.ForeColor = _config.RouterClientEnabled ? Color.LimeGreen : Color.Gray;
+            linkStatusItem.Click += (s, e) => ShowLinkHealthPanel();
+            tools.DropDownItems.Add(linkStatusItem);
 
-                var flightsItem = new ToolStripMenuItem("Flights…");
-                flightsItem.Click += (s, e) => ShowFlights();
-                tools.DropDownItems.Add(flightsItem);
+            var flightsItem = new ToolStripMenuItem("Flights…");
+            flightsItem.Click += (s, e) => ShowFlights();
+            tools.DropDownItems.Add(flightsItem);
 
-                // HUD Video controls
-                AddHudVideoItem(tools);
+            // HUD Video controls
+            AddHudVideoItem(tools);
 
-                nomadMenu.DropDownItems.Add(new ToolStripSeparator());
+            nomadMenu.DropDownItems.Add(new ToolStripSeparator());
 
-                var settingsItem2 = new ToolStripMenuItem("Settings...");
-                settingsItem2.Click += (s, e) => ShowSettings();
-                nomadMenu.DropDownItems.Add(settingsItem2);
+            var settingsItem2 = new ToolStripMenuItem("Settings...");
+            settingsItem2.Click += (s, e) => ShowSettings();
+            nomadMenu.DropDownItems.Add(settingsItem2);
 
-                var aboutItem = new ToolStripMenuItem("About NOMAD");
-                aboutItem.Click += (s, e) => MessageBox.Show(Host.MainForm,
-                    $"NOMAD Plugin v{Version}\n" +
-                    $"McGill Aerial Design\n\n" +
-                    $"Video: {_config.SelectedVideoInput?.Name ?? "Unconfigured"}\n" +
-                    $"Router: {(_config.RouterClientEnabled ? "Enabled" : "Disabled")}",
-                    "About NOMAD"
-                );
-                nomadMenu.DropDownItems.Add(aboutItem);
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"Could not add main menu — {ex.Message}");
-            }
+            var aboutItem = new ToolStripMenuItem("About NOMAD");
+            aboutItem.Click += (s, e) => MessageBox.Show(Host.MainForm,
+                $"NOMAD Plugin v{Version}\n" +
+                $"McGill Aerial Design\n\n" +
+                $"Video: {_config.SelectedVideoInput?.Name ?? "Unconfigured"}\n" +
+                $"Router: {(_config.RouterClientEnabled ? "Enabled" : "Disabled")}",
+                "About NOMAD"
+            );
+            nomadMenu.DropDownItems.Add(aboutItem);
         }
     }
 }
