@@ -97,7 +97,7 @@ internal static partial class VideoLifetimeTests
             {
                 player.StartStream(); Wait(pipeline.ReadEntered, "slow disk source");
                 PlayerVisionFrame(player, pipeline, Color.Red);
-                var files = GetField<FileQueue>(player, "_files");
+                var files = GetField<FileQueue>(player, "_pictures");
                 _ = files.Run(disk.Wait);
                 saved = player.SaveSnapshotAsync(directory);
                 failed = player.SaveSnapshotAsync(Path.Combine(directory, "none"));
@@ -107,12 +107,16 @@ internal static partial class VideoLifetimeTests
                     string map = Path.Combine(directory, "map.ply"), held = Path.Combine(directory, "held.ply");
                     using (File.Create(held))
                     {
+                        var status = GetField<Label>(viewer, "_saveStatus");
                         var written = viewer.SaveObstacles(map);
-                        UiAsync.Run(null, () => viewer.SaveObstacles(held), "Save of the obstacles");
+                        Check(status.Text == "Saving…", "The map does not say that it saves: " + status.Text);
+                        var refused = viewer.SaveObstacles(held);
                         Check(!saved.IsCompleted && !failed.IsCompleted && !written.IsCompleted && Directory.GetFiles(directory).Length == 1,
                             "A write did not wait for the disk");
                         disk.Set();
                         WaitUi(() => service.Notifications.Any(note => note.Title == "Save of the obstacles failed"), "the error of a held file");
+                        WaitUi(refused, "the end of the save of a held file");
+                        Check(status.Text.StartsWith("Not saved: "), "The map does not say that the save failed: " + status.Text);
                         Check(written.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && File.ReadAllText(map).EndsWith("end_header\n"),
                             "The obstacles are not in the file");
                     }
@@ -122,10 +126,27 @@ internal static partial class VideoLifetimeTests
                     "A snapshot without a folder gave no error");
                 using (var picture = new Bitmap(path))
                 { Check(picture.GetPixel(0, 0).R > 200 && picture.GetPixel(0, 0).B < 50, "The snapshot has a later picture: " + picture.GetPixel(0, 0)); }
+                // Many clicks on a slow disk must not take the memory of the video. The geo files do not wait for this disk.
+                service.ClearAll(); disk.Reset(); _ = files.Run(disk.Wait);
+                var waiting = Enumerable.Range(0, 3).Select(index => player.SaveSnapshotAsync(directory)).ToList();
+                Check(WaitUi(player.SaveSnapshotAsync(directory), "the fourth snapshot") == null && service.Notifications.Any(note =>
+                    note.Title == "Snapshot failed" && note.Message.Contains("The last snapshots are not saved yet")), "A fourth snapshot waits too");
+                bool geo = false;
+                WaitUi(GetField<FileQueue>(player, "_files").Run(() => geo = true), "a geo file during a slow snapshot");
+                Check(geo && waiting.All(task => !task.IsCompleted), "A geo file waited for the folder of the snapshots");
+                // The video fails during the write: its text stays.
+                var label = GetField<Label>(player, "_lblStatus");
+                pipeline.Frames.CompleteAdding(); // The next read fails.
+                WaitUi(() => { Tick(player); return label.Text.StartsWith("Error: "); }, "the error of the stream");
+                string stopped = label.Text;
+                disk.Set();
+                foreach (var task in waiting) { Check(File.Exists(WaitUi(task, "a waiting snapshot")), "A waiting snapshot has no file"); }
+                Check(label.Text == stopped, "The snapshot replaced \"" + stopped + "\" with: " + label.Text);
+                pipeline = new FakeVideoPipeline(); player.StartStream(); Wait(pipeline.ReadEntered, "the second start"); PlayerVisionFrame(player, pipeline, Color.Red);
                 // The window closes while the disk is slow. It does not wait, and a failure still arrives.
                 service.ClearAll(); disk.Reset(); _ = files.Run(disk.Wait);
                 saved = player.SaveSnapshotAsync(directory);
-                failed = player.SaveSnapshotAsync(Path.Combine(directory, "none"));
+                failed = player.SaveSnapshotAsync("");
             }
             Check(!saved.IsCompleted && !failed.IsCompleted, "The close of a window waited for the disk");
             disk.Set();

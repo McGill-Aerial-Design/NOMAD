@@ -57,8 +57,9 @@ namespace NOMAD.MissionPlanner
         internal IReadOnlyList<GeoGhost> GeoLiveMarkers => _geoLive;
         internal string GeoLiveGap => _geoLiveGap;
         internal int GeoSelected => _geoSelected;
-        // Geo snapshots, snapshots and the obstacles of the map. Tests wait for them.
-        private readonly FileQueue _files = new FileQueue();
+        // The files of the geo snapshots; tests wait for them. The snapshots and the obstacles of the map have their own
+        // queue, because the operator selects their folder, and it can be on a disk that does not answer.
+        private readonly FileQueue _files = new FileQueue(), _pictures = new FileQueue();
         internal Task GeoWrites => _files.Last;
 
         private void InitializeGeo()
@@ -377,7 +378,10 @@ namespace NOMAD.MissionPlanner
         private void FlushFiles()
         {
             ClearGeo(null);
-            if (_pluginStopped && !_files.Wait(3000)) { Log.Warn("NOMAD stopped before the disk had all pictures."); }
+            if (!_pluginStopped) { return; }
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            bool geo = _files.Wait(3000), pictures = _pictures.Wait(Math.Max(0, 3000 - (int)clock.ElapsedMilliseconds));
+            if (!geo || !pictures) { Log.Warn("NOMAD stopped before the disk had all pictures."); }
         }
 
         private object GeoMetadata(GeoSnapshot snapshot)
