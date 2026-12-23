@@ -591,6 +591,7 @@ internal static partial class VideoLifetimeTests
             {
                 int worker = CurrentMediaWorker().Id;
                 long before = StallWitness.PageReads(worker);
+                VisualTrackingResult seen = null;
                 void Step(string name, Action call)
                 {
                     var clock = Stopwatch.StartNew(); call();
@@ -601,9 +602,11 @@ internal static partial class VideoLifetimeTests
                     before = now;
                 }
                 Step("selection", () => tracker.Initialize(image, new RectangleF(660, 510, 540, 420), CancellationToken.None));
-                Step("first frames", () => { for (int frame = 0; frame < 4; frame++) { tracker.Update(image, CancellationToken.None); } });
+                Step("first frames", () => { for (int frame = 0; frame < 4; frame++) { seen = tracker.Update(image, CancellationToken.None); } });
+                Check(seen.Found, mode + " did not follow the image: " + seen.Status);
                 Step("camera turn", () => tracker.Update(image, CancellationToken.None, new VisualFrameContext(new PointF(6, 0))));
-                Step("lost target", () => tracker.Update(blank, CancellationToken.None));
+                Step("lost target", () => seen = tracker.Update(blank, CancellationToken.None));
+                Check(!seen.Found, mode + " found its target in an empty image");
                 Step("search after a gap", () => tracker.Update(image, CancellationToken.None, new VisualFrameContext(null, true)));
             }
             Check(late.Count == 0, "Timed calls still load code from the disk: " + string.Join("; ", late));

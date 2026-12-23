@@ -178,7 +178,9 @@ namespace NOMAD.MissionPlanner
                     worker.Stop();
                     bool exited = worker.WaitForExit(2000);
                     worker.Dispose();
-                    if (!exited) { throw new IOException("Media worker startup cleanup did not complete.", error); }
+                    // Open waits for this worker, so that no second one runs beside it.
+                    if (!exited)
+                    { _current = worker; throw new IOException("Media worker startup cleanup did not complete.", error); }
                 }
                 throw;
             }
@@ -278,7 +280,9 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     // A broken pipe can arrive just before the exit: give the process a moment to report its code.
-                    if (!Process.WaitForExit(ExitWaitMs)) { return limit + ", so NOMAD stopped it"; }
+                    // A process that ends with its job has the exit code 0.
+                    if (!Process.WaitForExit(ExitWaitMs) || Volatile.Read(ref _jobClosed) != 0)
+                    { return limit + ", so NOMAD stopped it"; }
                     switch (Process.ExitCode)
                     {
                         case 71: return "it lost its Mission Planner process";

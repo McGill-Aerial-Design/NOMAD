@@ -45,7 +45,7 @@ namespace NOMAD.MissionPlanner
         // selection of the other mode takes longer than its image stays valid (0.5 s).
         private static void LoadCode(CancellationToken token)
         {
-            lock (CodeGate)
+            using (WorkerGate.Enter(CodeGate, token))
             {
                 if (_codeLoaded) { return; }
                 using (var drawing = Drawing())
