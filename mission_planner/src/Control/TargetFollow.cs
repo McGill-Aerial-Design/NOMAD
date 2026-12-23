@@ -180,9 +180,11 @@ namespace NOMAD.MissionPlanner
                 }
                 if (missing > LostSeconds)
                 {
-                    // The tracker has the target, but nobody knows where the aircraft is.
-                    Stop("Follow stopped: " + (verified && contact.HasValue && !TryAircraft(target, out _, out _, out _,
-                        out _, out _, out _, out _) ? PositionGap(target) : "target lost for " + missing.ToString("0") + " s"));
+                    // The tracker can have the target when nobody knows where the aircraft or its camera is.
+                    bool seen = verified && contact.HasValue;
+                    Stop("Follow stopped: " + (seen && !TryAircraft(target, out _, out _, out _, out _, out _, out _, out _) ?
+                        PositionGap(target) : seen && camera == null ? "no current camera pose" :
+                        "target lost for " + missing.ToString("0") + " s"));
                     return;
                 }
                 // Hold at once: PathPlanner's stop rule assumes a new setpoint within CommandSeconds, and ArduCopter

@@ -92,7 +92,7 @@ namespace NOMAD.MissionPlanner
                 var measured = Measured;
                 return measured == null ? null :
                     FollowPreflight.PositionProblem(measured.Value.Seconds, measured.Value.Late, Rate.Low) ??
-                    FollowPreflight.AttitudeProblem(measured.Value.Late, Attitude.Low);
+                    FollowPreflight.AttitudeProblem(measured.Value.Late, Attitude.Low ? Attitude.IntervalSeconds : 0);
             }
         }
 

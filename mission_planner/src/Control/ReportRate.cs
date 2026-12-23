@@ -20,7 +20,8 @@ namespace NOMAD.MissionPlanner
         private long _started, _arrived;
         private int _requests, _seen;
         // The aircraft has a request of NOMAD.
-        private bool _asked;
+        private bool _asked, _gap;
+        private Task _writes = Task.CompletedTask;
 
         // onlyIfSlow: count the reports for 1 s before the first request, so that a faster rate stays.
         internal ReportRate(MAVLink.MAVLINK_MSG_ID report, int intervalMicroseconds, bool onlyIfSlow = false)
@@ -28,10 +29,12 @@ namespace NOMAD.MissionPlanner
 
         // The requests did not give the rate.
         internal bool Low { get; private set; }
+        // The mean time between the reports of the last count.
+        internal double IntervalSeconds { get; private set; }
 
         // A new link, another aircraft or a restart of the autopilot.
         internal void Restart()
-        { lock (_gate) { _requests = _seen = 0; _started = _arrived = 0; Low = _asked = false; } }
+        { lock (_gate) { _requests = _seen = 0; _started = _arrived = 0; Low = _asked = _gap = false; } }
 
         // Call this often. newest: the newest report, or null. Asks now, then after each 2 s in which less than two
         // thirds of the reports came, 3 times in total until Restart or until the reports come again after a gap: the
@@ -43,8 +46,10 @@ namespace NOMAD.MissionPlanner
                 long now = Stopwatch.GetTimestamp();
                 if (newest != null && !ReferenceEquals(newest, _newest))
                 {
-                    if (_arrived != 0 && (now - _arrived) / (double)Stopwatch.Frequency > WindowSeconds)
-                    { _requests = _seen = 0; _started = 0; }
+                    bool gap = _arrived != 0 && (now - _arrived) / (double)Stopwatch.Frequency > WindowSeconds;
+                    // Two reports after the gap: a link with a report each 3 s has no end of an outage.
+                    if (_gap && !gap) { _requests = _seen = 0; _started = 0; }
+                    _gap = gap;
                     _newest = newest; _arrived = now; _seen++;
                 }
                 if (_onlyIfSlow && _started == 0) { _started = now; _seen = 0; return; }
@@ -52,6 +57,8 @@ namespace NOMAD.MissionPlanner
                 if (_onlyIfSlow && _requests == 0)
                 {
                     if (seconds < FirstSeconds) { return; }
+                    // Nobody called for some time: count again.
+                    if (seconds > 2 * FirstSeconds) { _started = now; _seen = 0; return; }
                     if (_seen * (double)_intervalMicroseconds >= seconds * 1e6 * 2 / 3)
                     { _started = now; _seen = 0; Low = false; return; }
                 }
@@ -59,6 +66,7 @@ namespace NOMAD.MissionPlanner
                 {
                     if (seconds < WindowSeconds) { return; }
                     bool low = _seen * (double)_intervalMicroseconds < seconds * 1e6 * 2 / 3;
+                    IntervalSeconds = seconds / _seen;
                     _started = now; _seen = 0;
                     // Nobody called for some time, so the reports of that time were not counted.
                     if (seconds > 2 * WindowSeconds) { return; }
@@ -77,7 +85,13 @@ namespace NOMAD.MissionPlanner
         }
 
         // The aircraft of the request, on its own link: it can be no longer the selected one.
-        private void Write(OutputController.NativeTarget target, int microseconds) => Task.Run(() =>
+        private void Write(OutputController.NativeTarget target, int microseconds)
+        {
+            // In order: a request that waits for the link must not go out after the end of its rate.
+            lock (_gate) { _writes = _writes.ContinueWith(_ => Send(target, microseconds), TaskScheduler.Default); }
+        }
+
+        private void Send(OutputController.NativeTarget target, int microseconds)
         {
             try
             {
@@ -91,6 +105,6 @@ namespace NOMAD.MissionPlanner
                 }, target.System, target.Component);
             }
             catch (Exception error) { Log.Warn(_report + " rate request failed: " + error.GetType().Name); }
-        });
+        }
     }
 }

@@ -221,8 +221,9 @@ internal static partial class VideoLifetimeTests
         internal double DownAt(double time) => time >= LateFrom ? LateDown : Down;
 
         // How old the pose of a frame is at the capture. With the clock, NOMAD takes the reports by the time at which they
-        // were made. The clock is wrong by half of the difference of the two ways. Without it, the arrival counts.
-        internal double PoseLateAt(double time) => Clock ? Math.Abs(DownAt(time) - Up) / 2 : DownAt(time);
+        // were made. AutopilotClock.TryMade is wrong by half of the difference of the two ways: with a longer way up, the
+        // pose is that of a later moment (negative), and the obstacles are farther away. Without it, the arrival counts.
+        internal double PoseLateAt(double time) => Clock ? (DownAt(time) - Up) / 2 : DownAt(time);
 
         // The step at which the report made at step made arrives.
         private int Arrival(int made) => made + (int)Math.Round((DownAt(made * BenchStep) +
@@ -265,14 +266,15 @@ internal static partial class VideoLifetimeTests
         var map = new ObstacleMemory();
         var epoch = new object();
         var error = depthError ? new Random(trees.Count) : null;
-        var pending = new Queue<(double Due, double Captured, GroundCameraEstimate Camera, DepthObstacleScan Scan)>();
+        var pending = new Queue<(double Due, double Captured, double PoseStep, DepthObstacleScan Scan)>();
         BenchLatLon(BenchTargetNorth, 0, out double targetLatitude, out double targetLongitude);
         double north = 0, east = 0, vn = 0, ve = 0, cn = 0, ce = 0, nextCommand = 0, nextScan = 0, time = 0;
         double halfView = BenchView / 2 - 5;
         bool inside = false;
         // The state at each step: north, east, north and east velocity, camera heading. Before the start, the first one.
         var states = new List<double[]>();
-        double[] Before(double seconds) => states[Math.Max(0, states.Count - 1 - (int)Math.Round(seconds / BenchStep))];
+        double[] At(double step) => states[Math.Max(0, Math.Min(states.Count - 1, (int)Math.Round(step)))];
+        double[] Before(double seconds) => At(states.Count - 1 - Math.Round(seconds / BenchStep));
         int seenReport = -1;
         double an = 0, ae = 0, held = 0;
         // Setpoints on their way up.
@@ -285,17 +287,18 @@ internal static partial class VideoLifetimeTests
             while (time >= nextScan)
             {
                 nextScan += scan;
-                double[] told = Before(link.PoseLateAt(time));
-                BenchLatLon(told[0], told[1], out double toldLatitude, out double toldLongitude);
-                var camera = new GroundCameraEstimate(epoch, toldLatitude, toldLongitude, 110, 100, -10, 0, heading, 1,
-                    "bench", 0, MapHomeLatitude, MapHomeLongitude);
-                pending.Enqueue((time + latency, time, camera, BenchScanFrom(trees, north, east, heading, error)));
+                pending.Enqueue((time + latency, time, states.Count - 1 - link.PoseLateAt(time) / BenchStep,
+                    BenchScanFrom(trees, north, east, heading, error)));
             }
             while (pending.Count > 0 && pending.Peek().Due <= time)
             {
                 var due = pending.Dequeue();
+                double[] told = At(due.PoseStep);
+                BenchLatLon(told[0], told[1], out double toldLatitude, out double toldLongitude);
+                var camera = new GroundCameraEstimate(epoch, toldLatitude, toldLongitude, 110, 100, -10, 0, told[4], 1,
+                    "bench", 0, MapHomeLatitude, MapHomeLongitude);
                 // As the plugin: the map takes the capture time.
-                map.Integrate(due.Camera, due.Scan, due.Captured);
+                map.Integrate(camera, due.Scan, due.Captured);
             }
             double[] setpoint = null;
             if (time >= stallSeconds)
@@ -617,7 +620,8 @@ internal static partial class VideoLifetimeTests
         var worse = new BenchLink { Every = .1, Up = .1, Down = .1, LateFrom = 6, LateDown = .6, Name = " late link" };
         // The 10 Hz that a command asks for, 0.2 s and 0.5 s late in all: these flights must arrive.
         BenchLink usual = new BenchLink { Every = .1, Up = .1, Down = .1, Name = " 10 Hz 0.2 s" },
-            slowest = new BenchLink { Every = .1, Up = .25, Down = .25, Name = " 10 Hz 0.5 s" };
+            slowest = new BenchLink { Every = .1, Up = .25, Down = .25, Name = " 10 Hz 0.5 s" },
+            slowUp = new BenchLink { Every = .1, Up = .4, Down = .1, Name = " 10 Hz up 0.4 s" };
         var cases = new[] {
             (.3, false, MiddleAircraft, BenchHold, Slow, good), (.5, false, MiddleAircraft, BenchHold, Slow, good),
             (.3, true, MiddleAircraft, BenchHold, Slow, good), (.3, false, PathPlanner.Fast, BenchHold, Slow, good),
@@ -630,6 +634,9 @@ internal static partial class VideoLifetimeTests
             (.3, false, PathPlanner.Fast, BenchHold, Slow, usual),
             (.3, false, MiddleAircraft, BenchHold, Slow, usual),
             (.3, false, PathPlanner.Slow, BenchHold, Slow, usual),
+            (.3, false, PathPlanner.Fast, BenchHold, Slow, slowUp),
+            (.3, false, MiddleAircraft, BenchHold, Slow, slowUp),
+            (.3, false, PathPlanner.Slow, BenchHold, Slow, slowUp),
             (.3, false, PathPlanner.Fast, BenchHold, Slow, slowest),
             (.3, false, MiddleAircraft, BenchHold, Slow, slowest),
             (.3, false, PathPlanner.Slow, BenchHold, Slow, slowest),

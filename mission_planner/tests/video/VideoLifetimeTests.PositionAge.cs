@@ -211,11 +211,11 @@ internal static partial class VideoLifetimeTests
             string problem = FollowPreflight.PositionProblem(seconds, late, low);
             Check(problem == expected, seconds + " s, " + late + " s late, low " + low + ": " + problem);
         }
-        foreach (var (late, low, warns) in new[] { (.2, true, false), (.3, true, true), (.4, false, false) })
+        foreach (var (late, seconds, warns) in new[] { (.2, .25, false), (.3, .25, true), (.1, .5, true), (.4, 0, false) })
         {
-            string problem = FollowPreflight.AttitudeProblem(late, low);
-            Check(problem?.StartsWith("Attitude comes less than 7 times each second, 0.3 s late") == true == warns,
-                late + " s late, low " + low + ": " + problem);
+            string problem = FollowPreflight.AttitudeProblem(late, seconds);
+            Check(problem?.StartsWith("Attitude comes " + (seconds == .25 ? 4 : 2) + " times each second") == true == warns,
+                late + " s late, " + seconds + " s between two reports: " + problem);
         }
         const string Cause = " s late: NOMAD will stop often. Increase the Position rate in Mission Planner";
         const int Position = (int)MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT;
