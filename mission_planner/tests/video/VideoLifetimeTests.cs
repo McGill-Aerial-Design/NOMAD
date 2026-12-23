@@ -177,6 +177,9 @@ internal static partial class VideoLifetimeTests
             Run("command end: one other write gives no long wait", ABusyLinkGivesNoLongWait);
             Run("command end: many small writes delay the hold shortly", () => ManySmallWritesDelayTheHoldShortly(false));
             Run("command end: many small writes delay the exit shortly", () => ManySmallWritesDelayTheHoldShortly(true));
+            Run("command end: a late report of a target alerts", ALateReportAlerts);
+            Run("command end: the limit of the waits leaves time for one report", TheLimitLeavesTimeForOneReport);
+            Run("command end: a refused velocity gives no alert", ARefusedVelocityGivesNoAlert);
             Run("command end: the exit has time for the hold", TheExitHasTimeForTheHold);
             Run("command end: each aircraft has its own alert", EachAircraftHasItsOwnAlert);
             Run("command end: no alert before the first velocity", NoAlertBeforeTheFirstVelocity);

@@ -875,8 +875,8 @@ The operator stop, a lost target, a video end, a fault, **Save** in Settings and
 - **Disconnect or lost link:** a hold is not possible. The aircraft stops after `GUID_TIMEOUT`.
 
 A red alert "Take over by radio if it flies on" shows when the aircraft can fly on: the heartbeat is old, the hold waits
-for more than 1 s, no hold went out, NOMAD did not see a new target of Mission Planner go out, or a target went out
-during the write of the hold.
+for more than 1 s, no hold went out, or NOMAD did not see a new target of Mission Planner go out.
+If a guided target came at about the same time as the hold, the alert is a warning: "Check the new target".
 It is a toast, a row in the Dashboard and, with audio alerts on, speech.
 There is no alert when the pilot, Mission Planner or another station has the aircraft, or before the first velocity.
 If the hold goes out after the alert, or one of them takes the aircraft, the toast closes and the row shows the final
@@ -897,6 +897,8 @@ Limits of the hold:
 - If a different write holds the link at the end of the command, NOMAD waits 20 ms for the report of a target. It waits
   again while it finds the link held. All these waits together are at most 0.25 s, plus the time that the link is held.
   For example, during a parameter download the hold can go out that much later.
+- At the exit, the time that the link is held counts in the 0.25 s. The exit still waits 500 ms at most. If the link is
+  held for longer than that, the hold can be lost.
 - On UDP, Mission Planner hides send errors. NOMAD then says that Mission Planner has the aircraft, also when its target
   was lost.
 - The check and the write are two steps. If Mission Planner sends a target between them, a NOMAD setpoint can follow it.
@@ -912,7 +914,7 @@ The status shows the result:
 | "no command sent" and the reason | The aircraft was disarmed, in a different mode or not an ArduCopter, or Mission Planner (**Fly To Here**) or another station has it |
 | "no hold sent", the cause and the `GUID_TIMEOUT` value | The link was closed, or the write or its preparation failed |
 | "no hold sent: Mission Planner sent a guided target to the same system number on another link" | See above. Take over by radio if the aircraft flies on |
-| "A guided target went out during the write of this hold" | The target came from Mission Planner or another station. The hold possibly stopped that flight. Send the target again if the aircraft does not fly to it |
+| "A guided target came at about the same time as this hold" | The target came from Mission Planner or another station. The hold possibly stopped that flight. Send the target again if the aircraft does not fly to it |
 | "NOMAD did not see the new target of Mission Planner go out" | Mission Planner possibly could not send its target. NOMAD sent the hold. Send the target again if the aircraft does not fly to it |
 
 Distance that the aircraft flew after NOMAD stopped sending setpoints, straight and level (SITL, measured):

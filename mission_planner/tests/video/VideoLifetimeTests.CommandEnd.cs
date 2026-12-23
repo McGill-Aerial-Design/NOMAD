@@ -192,7 +192,7 @@ internal static partial class VideoLifetimeTests
 
         internal FlightCommand Command => GetField<FlightCommand>(_follows ? (object)Follow : _goTo, "_command");
 
-        // The sender thread took the hold, and it waits for the link that somebody holds.
+        // The sender thread took the hold (or a velocity), and it waits for the link that somebody holds.
         internal bool HoldWaitsForLink => GetField<bool>(GetField<LatestSender>(Follow, "_output"), "_writing") &&
             (_sender.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0;
 
@@ -215,6 +215,15 @@ internal static partial class VideoLifetimeTests
                 TaskCreationOptions.LongRunning);
             Check(Link.Entered.Wait(5000), "The other write did not reach the link");
             return write;
+        }
+
+        // The target of Fly To Here stays in its write until EndStall.
+        internal Task StallFlyToHere()
+        {
+            Link.Entered.Reset(); Link.Stall = true;
+            var target = FlyToHere();
+            Check(Link.Entered.Wait(5000), "The target did not reach the link");
+            return target;
         }
 
         // Flies until one velocity is on the link. queued: a second one is in a stalled write and a third one waits.
@@ -692,6 +701,12 @@ internal static partial class VideoLifetimeTests
             Application.DoEvents();
         }
 
+        // Somebody has given a new target at the time of the hold: a warning, without "take over by radio".
+        internal void CheckTarget() => Until(() => Service.Notifications.Count == 1 && Toasts == 1 &&
+            Service.Notifications[0].Severity == NotificationSeverity.Warning &&
+            Service.Notifications[0].Title == "Check the new target" &&
+            Service.Notifications[0].Message == Flight.Status && !Flight.Status.Contains("radio"), "The warning");
+
         // The operator read the alert: the same one must not come again when the time of the hold is over.
         internal void NotAgain()
         {
@@ -872,16 +887,19 @@ internal static partial class VideoLifetimeTests
         flight.CheckHold(1, "A stop during one other write");
     })));
 
-    // Many small writes: each time that NOMAD waits for a report, somebody takes the link, so NOMAD finds it held after
-    // each wait. All waits together have one limit, and then the hold goes out. exit: Mission Planner closes.
+    // Many small writes: each time that NOMAD waits for a report, somebody takes the link, and NOMAD finds it held after
+    // that wait. So only the limit can end the waits, and then the hold goes out. exit: Mission Planner closes, and the
+    // time that the link is held counts too.
     private static void ManySmallWritesDelayTheHoldShortly(bool exit) => WithTime("_waitLimitMilliseconds", 1000, () =>
-        ForBoth(flight =>
+        WithTime("_reportWaitMilliseconds", 200, () => ForBoth(flight =>
     {
         flight.Fly(false); flight.ReadAll();
         var other = flight.StallOtherWrite();
-        var waited = new Stopwatch();
+        var written = typeof(FlightCommand).GetField("_holdTicks", System.Reflection.BindingFlags.Static |
+            System.Reflection.BindingFlags.NonPublic);
+        long before = (long)written.GetValue(null);
         int rounds = 0;
-        bool done = false;
+        bool done = false, alwaysHeld = true;
         var end = Task.CompletedTask;
         if (exit)
         {
@@ -893,13 +911,15 @@ internal static partial class VideoLifetimeTests
         {
             while (!Volatile.Read(ref done))
             {
-                if (!flight.HoldWaitsForReport) { Thread.Yield(); continue; }
-                waited.Start();
+                // After the hold, NOMAD waits one more time and does not look at the link.
+                if (!flight.HoldWaitsForReport || (long)written.GetValue(null) != before) { Thread.Yield(); continue; }
                 lock (flight.Peer.Connection.writelock)
                 {
+                    alwaysHeld &= flight.HoldWaitsForReport;
                     while (flight.HoldWaitsForReport && !Volatile.Read(ref done)) { Thread.Yield(); }
-                    waited.Stop(); rounds++;
-                    SpinWait.SpinUntil(() => flight.HoldWaitsForLink, 5000);  // NOMAD looked, and the link was held.
+                    alwaysHeld &= SpinWait.SpinUntil(() => flight.HoldWaitsForLink, 5000);
+                    rounds++;
+                    Thread.Sleep(300);
                 }
             }
         }, TaskCreationOptions.LongRunning);
@@ -914,9 +934,78 @@ internal static partial class VideoLifetimeTests
         finally { Volatile.Write(ref done, true); WaitUi(writes, "the small writes"); }
         flight.ReadAll();
         flight.CheckHold(1, "An end on a busy link");
-        Check(rounds > 1 && waited.ElapsedMilliseconds < 1500, "The hold waited " + waited.ElapsedMilliseconds + " ms in " +
-            rounds + " waits; the limit is 1000 ms");
+        // 200 ms for each wait, and one more after the limit. With 300 ms for each write, the exit has time for 2 or 3.
+        Check(alwaysHeld && rounds > 1 && rounds <= (exit ? 4 : 7), "The hold waited " + rounds +
+            " times; the link was held after each wait: " + alwaysHeld);
+    })));
+
+    // Mission Planner wrote its target, but its thread is slow: the report waits for the gate.
+    private static void WithLateReport(Action<ManualResetEventSlim> test)
+    {
+        var gate = new ManualResetEventSlim();
+        Action<global::MissionPlanner.MAVLinkInterface, MAVLink.MAVLinkMessage> wait = (link, packet) =>
+        { if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SET_POSITION_TARGET_GLOBAL_INT) { gate.Wait(10000); } };
+        LinkPackets.Sent += wait;  // Before the start of the command, so it runs before the reader of the command.
+        try { test(gate); }
+        finally { gate.Set(); LinkPackets.Sent -= wait; }
+    }
+
+    // A target to the same point as before goes out just before the hold, and its report comes after the hold. The hold
+    // possibly stopped that flight, so the operator must know.
+    private static void ALateReportAlerts() => WithTime("_lateReportMilliseconds", 10000, () =>
+        WithAlerts((flight, alerts) =>
+    {
+        WaitUi(flight.FlyToHere(), "the first target");
+        WithLateReport(gate =>
+        {
+            flight.Fly(false); flight.ReadAll();
+            var target = flight.StallFlyToHere();
+            flight.Stop();
+            WaitUi(() => flight.HoldWaitsForLink, "the hold at the link");
+            flight.EndStall();
+            flight.Peer.Until(() => flight.Wire.Count == 2, () => "the hold before the report: " + flight.Sent);
+            gate.Set();
+            WaitUi(target, "the write of the target");
+            flight.ReadAll();
+            Check(flight.Wire.Count == 2 && flight.Status.EndsWith(TargetWithHold, StringComparison.Ordinal),
+                "A report after the hold: " + flight.Sent);
+            alerts.CheckTarget();
+        });
     }));
+
+    // The waits are at their limit, and the last look found the link held: the report of that write can still come.
+    private static void TheLimitLeavesTimeForOneReport() => WithTime("_waitLimitMilliseconds", 0, () =>
+        WithTime("_reportWaitMilliseconds", 5000, () => ForBoth(flight => WithLateReport(gate =>
+    {
+        flight.Fly(false); flight.ReadAll();
+        var target = flight.StallFlyToHere();
+        flight.Stop();
+        WaitUi(() => flight.HoldWaitsForLink, "the hold at the link");
+        flight.EndStall();
+        WaitUi(() => flight.HoldWaitsForReport, "the wait for the report");
+        gate.Set();
+        WaitUi(target, "the write of the target");
+        CheckMissionPlannerFlies(flight, "at the limit of the waits");
+    }))));
+
+    // The command ends while its first velocity waits for the link, and then the link closes. Nothing went out.
+    private static void ARefusedVelocityGivesNoAlert() => WithAlerts((flight, alerts) =>
+    {
+        flight.Start();
+        var other = flight.StallOtherWrite();
+        flight.Update();
+        WaitUi(() => flight.HoldWaitsForLink, "the first velocity at the link");
+        flight.Stop();
+        flight.Link.CloseInWrite = true;
+        flight.EndStall();
+        WaitUi(other, "the write that stalled");
+        flight.Peer.Until(() => !FlightCommand.Commanding, "the end of the command");
+        Check(flight.Wire.Count == 0 && flight.Status.Contains("; no hold sent: "), "A refused velocity: " + flight.Sent);
+        alerts.None("A refused velocity");
+    });
+
+    private const string TargetWithHold = "; zero-velocity setpoint written to the link. A guided target came at about the " +
+        "same time as this hold. Send it again if the aircraft does not fly to it.";
 
     // The link of the command hangs. The operator flies the aircraft on its second link: the hold must not stop that flight
     // when the first link frees. It can also be a different aircraft with the same number, so the alert stays red.
@@ -979,10 +1068,9 @@ internal static partial class VideoLifetimeTests
                         flight.EndStall();
                         flight.Peer.Until(() => !FlightCommand.Commanding, "the end of the command");
                         flight.ReadAll();
-                        Check(flight.Wire.Count == 2 && flight.Status.EndsWith("; zero-velocity setpoint written to the link. " +
-                            "A guided target went out during the write of this hold. Send it again if the aircraft does not " +
-                            "fly to it.", StringComparison.Ordinal), "A target during the write of the hold: " + flight.Sent);
-                        alerts.Red();
+                        Check(flight.Wire.Count == 2 && flight.Status.EndsWith(TargetWithHold, StringComparison.Ordinal),
+                            "A target during the write of the hold: " + flight.Sent);
+                        alerts.CheckTarget();
                     });
                 }
                 finally { global::MissionPlanner.MainV2.Comports.Remove(other.Connection); }
@@ -1022,10 +1110,13 @@ internal static partial class VideoLifetimeTests
         const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Static |
             System.Reflection.BindingFlags.NonPublic;
         int Time(Type type, string name) => Convert.ToInt32(type.GetField(name, fields)?.GetValue(null) ?? 1000000);
-        int target = Time(typeof(FlightCommand), "_waitLimitMilliseconds");
-        int settle = Time(typeof(FlightCommand), "SettleMilliseconds");
+        int waits = Time(typeof(FlightCommand), "_waitLimitMilliseconds") +
+            Time(typeof(FlightCommand), "_reportWaitMilliseconds");
+        // The time of the link after the hold runs at the same time as the wait for a late report.
+        int after = Math.Max(Time(typeof(FlightCommand), "_lateReportMilliseconds"),
+            Time(typeof(FlightCommand), "SettleMilliseconds"));
         int exit = Time(typeof(NOMADPlugin), "FlightHoldMilliseconds");
-        Check(target + settle < exit, "The exit has " + exit + " ms, and the hold needs " + (target + settle) + " ms");
+        Check(waits + after < exit, "The exit has " + exit + " ms, and the hold needs " + (waits + after) + " ms");
     }
 
     // A command that ends on one aircraft must not replace the red row of another aircraft.

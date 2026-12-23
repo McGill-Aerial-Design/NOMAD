@@ -177,9 +177,10 @@ namespace NOMAD.MissionPlanner
         private bool Write(object setpoint)
         {
             WaitForLink();
+            bool flew = _flew;
             _flew = true;  // Before the check: an end after the check must know that this velocity goes out.
-            if (_ended || !Target.IsCurrent) { return false; }
-            if (NewGuidedTarget) { End(_stopped + "a new guided target"); return false; }
+            if (_ended || !Target.IsCurrent) { _flew = flew; return false; }
+            if (NewGuidedTarget) { _flew = flew; End(_stopped + "a new guided target"); return false; }
             Target.Connection.sendPacket(setpoint, Target.System, Target.Component);
             return true;
         }
@@ -227,7 +228,7 @@ namespace NOMAD.MissionPlanner
             bool written = false;
             try
             {
-                WaitForTargets();
+                bool held = WaitForTargets();
                 outcome = HoldRefusal(out double heartbeatAge);
                 if (outcome == null)
                 {
@@ -237,11 +238,13 @@ namespace NOMAD.MissionPlanner
                         Target.Component);
                     // Mission Planner hides the error of a closed or failed TCP stream; the stream then reads closed.
                     written = LinkOpen;
+                    Interlocked.Exchange(ref _holdTicks, Stopwatch.GetTimestamp());
+                    // The write can also stall, and then a target can go out or come in before the hold. After a held link,
+                    // the report of a target that went out just before the hold can still come. The hold is out already.
+                    if (held && written) { _taken.Wait(_lateReportMilliseconds); }
                     outcome = !written ? NothingSent("the link closed during the write") : HoldWritten +
                         (heartbeatAge > TargetFollowController.HeartbeatSeconds ? OldHeartbeat(heartbeatAge) : ".") +
-                        // The write can also stall, and then a target can go out or come in before the hold.
-                        (_taker != null || _otherLink ? TargetDuringHold : target ? TargetNotSeen : "");
-                    Interlocked.Exchange(ref _holdTicks, Stopwatch.GetTimestamp());
+                        (_taker != null || _otherLink ? TargetWithHold : target ? TargetNotSeen : "");
                 }
             }
             catch (Exception error)
@@ -265,21 +268,27 @@ namespace NOMAD.MissionPlanner
         // Sender thread, before the hold. Mission Planner reports its target only after it freed the link, so there is a
         // short wait for that report when somebody held the link. The wait is long only when Mission Planner has a target
         // that is not written yet. The link can be held again after a wait, possibly by that target: then the short wait
-        // comes again. One limit for all waits keeps the hold fast on a busy link. The time in WaitForLink does not count.
-        private void WaitForTargets()
+        // comes again. One limit for all waits keeps the hold fast on a busy link. The time in WaitForLink does not count,
+        // but it does at the exit, which has a limit of its own. Returns whether somebody held the link.
+        private bool WaitForTargets()
         {
-            var waited = new Stopwatch();
-            bool held = WaitForLink(), longWait = false;
-            while ((held || (NewGuidedTarget && !longWait)) && waited.ElapsedMilliseconds < _waitLimitMilliseconds)
+            Stopwatch waited = new Stopwatch(), all = Stopwatch.StartNew();
+            bool held = WaitForLink(), anyHeld = held, longWait = false;
+            while (held || (NewGuidedTarget && !longWait))
             {
+                bool exit = _closed != null && Target.Profile == _closed;
+                long left = _waitLimitMilliseconds - (exit ? all : waited).ElapsedMilliseconds;
+                if (left <= 0) { break; }
                 longWait = NewGuidedTarget;
-                long left = _waitLimitMilliseconds - waited.ElapsedMilliseconds;
                 waited.Start();
                 bool seen = _taken.Wait((int)Math.Min(left, longWait ? _targetWaitMilliseconds : _reportWaitMilliseconds));
                 waited.Stop();
-                if (seen) { return; }
+                if (seen) { return true; }
                 held = WaitForLink();
+                anyHeld |= held;
             }
+            if (held) { _taken.Wait(_reportWaitMilliseconds); }  // The limit ended the loop just after a held link.
+            return anyHeld;
         }
 
         // The hold goes to the captured aircraft on its own link, so it does not need the current selection or profile.
@@ -330,11 +339,13 @@ namespace NOMAD.MissionPlanner
         // Fields, so that a test does not depend on the speed of the computer. The hold normally takes some milliseconds.
         private static double _holdSeconds = 1;
         // See WaitForTargets: from a free link to the report of the write, the same for a target that Mission Planner did
-        // not write yet, and the limit. The exit of the plugin (FlightHoldMilliseconds) must have time for the limit.
+        // not write yet, and the limit. Then the wait after the hold. The exit of the plugin (FlightHoldMilliseconds) must
+        // have time for the limit, one report and the wait after the hold.
         private static int _reportWaitMilliseconds = 20, _targetWaitMilliseconds = 200, _waitLimitMilliseconds = 250;
+        private static int _lateReportMilliseconds = 100;
         private const string OtherLink = "; no hold sent: Mission Planner sent a guided target to the same system number on " +
             "another link. Take over by radio if the aircraft flies on.";
-        private const string TargetDuringHold = " A guided target went out during the write of this hold. Send it again " +
+        private const string TargetWithHold = " A guided target came at about the same time as this hold. Send it again " +
             "if the aircraft does not fly to it.";
         private const string TargetNotSeen = " NOMAD did not see the new target of Mission Planner go out. Send it again " +
             "if the aircraft does not fly to it.";
@@ -359,17 +370,20 @@ namespace NOMAD.MissionPlanner
                 string outcome = _outcome;
                 bool settled = !_flew || outcome.Length == 0 || outcome == HoldWritten + "." ||
                     outcome.StartsWith(NotOurs, StringComparison.Ordinal);
+                // Somebody has given a new target, but the hold possibly stopped that flight.
+                bool withTarget = outcome == HoldWritten + "." + TargetWithHold;
                 string text = _reason + outcome;
                 if (_alert == text || (settled && _alert == null)) { return; }
                 _alert = text;
                 string row = "Flight command end " + Target.System + "." + Target.Component + " " +
                     RuntimeHelpers.GetHashCode(Target.Connection);
                 NotificationService.Shared?.ShowFailure(row, settled ? "NOMAD command ended" :
-                    "Take over by radio if it flies on", text, settled ? NotificationSeverity.Info :
+                    withTarget ? "Check the new target" : "Take over by radio if it flies on", text,
+                    settled ? NotificationSeverity.Info : withTarget ? NotificationSeverity.Warning :
                     NotificationSeverity.Critical, NotificationCategory.Link);
                 if (settled) { return; }
-                AudioAlerts.Speak("NOMAD stopped " + _name + ". Take over by radio if the aircraft flies on.",
-                    "flight command");
+                AudioAlerts.Speak("NOMAD stopped " + _name + (withTarget ? ". Check the new target." :
+                    ". Take over by radio if the aircraft flies on."), "flight command");
             }
         }
 
