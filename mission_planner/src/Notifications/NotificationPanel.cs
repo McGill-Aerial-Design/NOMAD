@@ -31,7 +31,7 @@ namespace NOMAD.MissionPlanner
             _lblUnreadCount.Margin = new Thickness(8, 0, 0, 0);
             _lblUnreadCount.Padding = new Thickness(5, 1, 5, 1);
             _lblUnreadCount.Foreground = WpfTheme.Text;
-            _lblUnreadCount.Background = WpfTheme.Accent;
+            _lblUnreadCount.Background = WpfTheme.Hover;
             title.Children.Add(_lblUnreadCount);
             header.Children.Add(title);
             root.Children.Add(header);
@@ -89,10 +89,10 @@ namespace NOMAD.MissionPlanner
             meta.Children.Add(new TextBlock { Text = notification.Category.ToString(), Foreground = WpfTheme.Text,
                 FontWeight = FontWeights.Bold, TextTrimming = TextTrimming.CharacterEllipsis });
             meta.Children.Add(new TextBlock { Text = notification.TimestampFormatted, Foreground = WpfTheme.SecondaryText,
-                FontSize = 10 });
+                FontSize = NOMADTheme.TEXT_META });
             row.Children.Add(meta);
             var content = new StackPanel { Margin = new Thickness(0, 6, 8, 6) };
-            content.Children.Add(new TextBlock { Text = notification.Title ?? "", Foreground = severity,
+            content.Children.Add(new TextBlock { Text = notification.Title ?? "", Foreground = WpfTheme.Text,
                 FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap });
             content.Children.Add(new TextBlock { Text = notification.Message ?? "", Foreground = WpfTheme.SecondaryText,
                 TextWrapping = TextWrapping.Wrap });

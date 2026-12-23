@@ -181,7 +181,7 @@ namespace NOMAD.MissionPlanner
                             "Model selection was not saved. Review the active aircraft and try again."; }
                     }
                 }
-                catch (Exception error) { Log.Error("Detection model selection failed: " + error); }
+                catch (Exception error) { Log.Error("Detection model selection failed", error); }
                 finally
                 {
                     _savingModel = false;
@@ -258,7 +258,7 @@ namespace NOMAD.MissionPlanner
             }
             catch (Exception failure)
             {
-                Log.Error("Detection model catalog failed: " + failure);
+                Log.Error("Detection model catalog failed", failure);
                 error = "Model catalog unavailable; current model selection is preserved.";
                 choices = new List<VisionModelChoice> { new VisionModelChoice(path, "Current model (catalog unavailable)") };
             }

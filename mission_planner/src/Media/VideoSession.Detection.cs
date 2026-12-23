@@ -97,7 +97,7 @@ namespace NOMAD.MissionPlanner
                         ? "Selected model unavailable; video continues. Review the model or press Detect to retry."
                         : message + " Video continues.";
                 }
-                Log.Error("Detection model failed: " + error);
+                Log.Error("Detection model failed", error);
             }
 
             private void ClearSource()
