@@ -79,14 +79,18 @@ namespace NOMAD.MissionPlanner
                 {
                     return await Task.Run(async () =>
                     {
+                        long binding;
                         lock (Gate)
                         {
                             if (!IsCurrent || current?.Invoke() == false)
                             { throw new InvalidOperationException("Aircraft or input changed; no new command was sent."); }
                             if (Connection.giveComport) { throw new NativeRequestBusyException(); }
+                            binding = GimbalController.BindingRevision;
                         }
-                        return await Connection.doCommandAsync(System, Component, command,
-                            p1, p2, p3, p4, 0, 0, 0, true).ConfigureAwait(false);
+                        // A payload can share an output with the gimbal.
+                        return await RecordAsync(Connection.doCommandAsync(System, Component, command,
+                            p1, p2, p3, p4, 0, 0, 0, true), () => command == MAVLink.MAV_CMD.DO_SET_SERVO
+                            ? GimbalController.RecordServoWrite(Profile, binding, (int)p1, (int)p2) : null).ConfigureAwait(false);
                     }).ConfigureAwait(false);
                 }
                 finally { lock (Gate) { _payloadBusy = false; } }

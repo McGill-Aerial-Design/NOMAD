@@ -239,6 +239,7 @@ internal static partial class VideoLifetimeTests
                 PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(player.SelectRegion(new RectangleF(20, 20, 20, 20)), "Feedback target selection failed");
                 PlayerVisionFrame(player, pipeline, Color.Blue);
+                SentAngles(0);
                 Check(!player.StartTracking(), "Tracking started without aircraft telemetry");
                 var status = GetField<Label>(player, "_lblVisionStatus");
                 Check(status.Text.Contains("fresh aircraft attitude and heartbeat"),

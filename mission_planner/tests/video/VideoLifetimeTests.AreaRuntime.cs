@@ -216,7 +216,7 @@ internal static partial class VideoLifetimeTests
                     "An explicit Stop automatically regained steering");
                 peer.Heartbeat(4); peer.Receive();
                 Check(player.StartTracking(), "Explicit re-arm failed");
-                GimbalController.SetTargetAngles(0, 0);
+                GimbalController.ApplyStick(1, 0, .05f, false); SentAngles(0);
                 visual.State = VisualTrackingState.Searching; PlayerVisionFrame(player, pipeline, Color.Blue);
                 visual.State = VisualTrackingState.Verified; PlayerVisionFrame(player, pipeline, Color.Blue);
                 Check(!player.IsTracking && player.SelectedRegion.HasValue && player.SubmittedTrackingCommands == commands,
@@ -293,7 +293,7 @@ internal static partial class VideoLifetimeTests
             var profile = new VideoInputProfile { Name = "Camera turn", Url = OwnAddress(), TrackingMode = "Object",
                 TrackingCalibrated = true, TrackingMaxRateDegSec = 60 };
             UseServoGimbal(peer, profile);
-            GimbalController.SetTargetAngles(-45, 0);
+            SentAngles(-45);
             var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
                 GimbalController.ManualRevision, () => true);
             peer.Until(() => command.IsCompleted, "turn pose"); Check(command.Result.Submitted, "No turn pose");
@@ -343,7 +343,7 @@ internal static partial class VideoLifetimeTests
             var profile = new VideoInputProfile { Name = "Ground estimate", Url = OwnAddress(), TrackingMode = "Area",
                 TrackingCalibrated = true, GroundPredictionEnabled = true, TrackingMaxRateDegSec = 60 };
             UseServoGimbal(peer, profile);
-            GimbalController.SetTargetAngles(-45, 0);
+            SentAngles(-45);
             var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
                 GimbalController.ManualRevision, () => true);
             peer.Until(() => command.IsCompleted, "ground frame pose"); Check(command.Result.Submitted, "No ground pose");

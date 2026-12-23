@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
 namespace NOMAD.MissionPlanner
@@ -23,7 +24,8 @@ namespace NOMAD.MissionPlanner
 
         private void ApplyFlightLogSettings()
         {
-            try
+            // This optional function must not stop the plugin.
+            Guard.Try("Flight logs", () =>
             {
                 _flightsProblem = null;
                 string address = TeamSettings.Load().FlightLogRepository;
@@ -32,14 +34,15 @@ namespace NOMAD.MissionPlanner
                 if (previous != null) { _oldFlights.Enqueue(previous); }
                 _flights = null;
                 if (address != "") { _flights = new FlightLogs(address); }
-            }
-            // This optional function must not stop the plugin.
-            catch (Exception error)
+            }, (name, error) =>
             {
-                _flightsProblem = "NOMAD does not record flights. " + error.Message;
-                Log.Error(_flightsProblem);
-                NotificationService.Shared?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System, "Flights", _flightsProblem);
-            }
+                // Without the folders, which contain the name of the user. The log has the full error.
+                string cause = Regex.Replace(error.Message, @"(?:[A-Za-z]:|\\)\\(?:[^\\'""\r\n]+\\)*", "");
+                _flightsProblem = (_flights == null ? "NOMAD does not record flights. " :
+                    "NOMAD did not read the team settings. It continues to use the earlier flight log repository. ") + cause;
+                NotificationService.Shared?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System,
+                    "Flights", _flightsProblem);
+            });
         }
 
         private void ShowFlights()
