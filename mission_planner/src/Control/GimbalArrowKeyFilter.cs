@@ -50,6 +50,15 @@ namespace NOMAD.MissionPlanner
             EnabledChanged?.Invoke(enabled);
         }
 
+        // False during another save of the profiles: try again later.
+        internal static bool TrySave(string done)
+        {
+            var current = s_current;
+            if (current == null || current.CanSave?.Invoke() == false) { return false; }
+            current._profiles.SaveChoice(done);
+            return true;
+        }
+
         public bool PreFilterMessage(ref Message m)
         {
             if (_disposed || !_enabled || !OutputController.IsCurrentProfile(_config) ||

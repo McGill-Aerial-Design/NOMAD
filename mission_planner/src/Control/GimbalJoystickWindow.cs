@@ -78,6 +78,11 @@ namespace NOMAD.MissionPlanner
         private System.Windows.Controls.Button _btnRetract, _btnNeutral, _btnRcTgt, _btnMavTgt, _btnCenter, _btnLevel;
         private System.Windows.Controls.CheckBox _chkTopMost, _chkArrowKeys;
         private Timer _streamTimer;
+        // The profile has the new rate, but the file does not. A movement of the slider gives many values, so the save comes
+        // 0.5 s after the last one. The window can close before.
+        private const int RATE_SAVE_MS = 500;
+        private static bool s_rateUnsaved;
+        private static Timer s_rateSave;
 
         private GimbalJoystickWindow(NOMADConfig config)
         {
@@ -156,6 +161,22 @@ namespace NOMAD.MissionPlanner
             }, "Gimbal angle display");
         }
 
+        private static void SaveRateLater()
+        {
+            s_rateUnsaved = true;
+            if (s_rateSave == null)
+            {
+                s_rateSave = new Timer { Interval = RATE_SAVE_MS };
+                s_rateSave.Tick += (sender, args) => { SaveRate(); if (!s_rateUnsaved) { s_rateSave.Stop(); } };
+            }
+            s_rateSave.Stop(); s_rateSave.Start();
+        }
+
+        internal static void SaveRate()
+        {
+            if (s_rateUnsaved && GimbalArrowKeyFilter.TrySave("Gimbal rate changed.")) { s_rateUnsaved = false; }
+        }
+
         private void OnExternalMaxRateChanged(float rate)
         {
             if (IsDisposed) return;
@@ -227,9 +248,12 @@ namespace NOMAD.MissionPlanner
             _lblRate.Text = $"{_trkRate.Value}";
             _trkRate.ValueChanged += (sender, args) =>
             {
+                _lblRate.Text = $"{_trkRate.Value}";
+                // The slider only shows a rate that came from the profile.
+                if (Math.Round(GimbalController.MaxRateDegSec) == _trkRate.Value) { return; }
                 // Also in the profile, because a change of camera and Settings read the rate there.
                 GimbalController.MaxRateDegSec = config.JoystickGimbalMaxRateDegSec = (float)_trkRate.Value;
-                _lblRate.Text = $"{_trkRate.Value}";
+                SaveRateLater();
             };
             rate.Children.Add(_trkRate); bottom.Children.Add(rate);
             var buttons = new System.Windows.Controls.WrapPanel();

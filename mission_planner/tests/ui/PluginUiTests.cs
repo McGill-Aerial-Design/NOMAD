@@ -626,7 +626,21 @@ internal static partial class PluginUiTests
     }
 
     [DllImport("user32.dll")]
-    private static extern bool PostMessage(IntPtr window, int message, IntPtr word, IntPtr value);
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr word, IntPtr value);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetKeyboardState(byte[] keys);
+
+    private static bool PumpUntil(Func<bool> done, int milliseconds)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!done())
+        {
+            if (clock.ElapsedMilliseconds >= milliseconds) { return false; }
+            Application.DoEvents(); System.Threading.Thread.Sleep(20);
+        }
+        return true;
+    }
 
     // While the arrow keys move the gimbal, the control with the focus must not get them, also when a key is held.
     private static void HeldArrowKeyMovesNoControl()
@@ -676,7 +690,14 @@ internal static partial class PluginUiTests
                 // An extended key that is held: bits 24 and 30.
                 void Repeat()
                 {
-                    PostMessage(item.Focus(), 0x0100, (IntPtr)item.Key, (IntPtr)(1L | 1L << 24 | 1L << 30));
+                    IntPtr target = item.Focus();
+                    Application.DoEvents();
+                    // Shift, Ctrl or Alt of the real keyboard would change the key. The next message pump reads them again, so
+                    // the message goes to the filters and the control without a pump.
+                    var keyboard = new byte[256];
+                    SetKeyboardState(keyboard);
+                    var message = Message.Create(target, 0x0100, (IntPtr)item.Key, (IntPtr)(1L | 1L << 24 | 1L << 30));
+                    if (!Application.FilterMessage(ref message)) { SendMessage(target, message.Msg, message.WParam, message.LParam); }
                     Application.DoEvents();
                 }
                 double before = item.Value();
@@ -734,6 +755,19 @@ internal static partial class PluginUiTests
             Check(!service.Notifications.Any(item => item.Title.StartsWith("Arrow keys changed.")),
                 "The warning stayed after the save.");
             Capture(window, directory, "gimbal-save-recovered.png", window.Size);
+            // The rate goes into the file by itself, also when the window closes before the save.
+            float Saved() => NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.JoystickGimbalMaxRateDegSec;
+            var rate = (System.Windows.Controls.Slider)typeof(GimbalJoystickWindow).GetField("_trkRate", Hidden).GetValue(window);
+            float first = Saved();
+            GimbalController.MaxRateDegSec = first;
+            saving = true;
+            rate.Value = 31; rate.Value = 32;
+            window.Close();
+            PumpUntil(() => false, 1200);
+            Check(Saved() == first, "The rate was saved during another save.");
+            saving = false;
+            Check(PumpUntil(() => Saved() == 32, 5000), "The file has the gimbal rate " + Saved() + " deg/s, not 32.");
+            Check(!service.Notifications.Any(item => item.Title.StartsWith("Gimbal rate")), "The save of the rate gave a notification.");
         }
         finally { window.Close(); OutputController.Shutdown(); NotificationService.Shared = previous; }
     }
