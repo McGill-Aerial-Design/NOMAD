@@ -22,6 +22,7 @@ namespace NOMAD.MissionPlanner
         private static FlightCommand _current;
         // Started commands whose end is not known: the active one, and one before it whose hold waits. Written in Gate.
         private static volatile int _unfinished;
+        private static long _starts;
         // Stopwatch time after the write of the last hold; 0 before the first one.
         private static long _holdTicks;
         // The profile of a plugin session that ended: no command starts with it.
@@ -68,6 +69,8 @@ namespace NOMAD.MissionPlanner
         // sender threads read it, so it takes no lock. The quiet start covers a message that passed this check just
         // before a command started.
         internal static bool Commanding => _unfinished > 0;
+        // How many commands started. A change shows a command that started and ended between two looks at Commanding.
+        internal static long Starts => Interlocked.Read(ref _starts);
 
         // name: for "Stop ... first". stopped: starts the status when the player did not end the command.
         // guidedTimeout: GUID_TIMEOUT in seconds. holdWritten: gets the Stopwatch time of the hold on the link.
@@ -98,7 +101,7 @@ namespace NOMAD.MissionPlanner
                 try { _output.Keep(); }
                 catch (Exception error)
                 { return "NOMAD could not start its setpoint sender (" + error.GetType().Name + "). Try again."; }
-                _current = this; _started = true; _unfinished++;
+                _current = this; _started = true; _unfinished++; Interlocked.Increment(ref _starts);
                 // In the lock: an end finds this command only after it, so Finish always leaves after the join.
                 LinkPackets.Sent += OnPacketSent;
                 LinkPackets.Received += OnPacketReceived;
