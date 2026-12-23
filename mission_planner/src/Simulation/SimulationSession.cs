@@ -293,9 +293,13 @@ namespace NOMAD.MissionPlanner
                 Guard.Try("Close of the simulator job", run.Job.Dispose, Keep);
                 Guard.Try("Close of the simulator process", () => run.Process?.Dispose(), Keep);
                 if (run.Errors == null) { return; }
-                await Guard.TryAsync("Save of the simulator log", async () => File.WriteAllText(
-                    Path.Combine(run.Directory, "launcher-errors.log"), await run.Errors.ConfigureAwait(false)), Keep)
-                    .ConfigureAwait(false);
+                await Guard.TryAsync("Save of the simulator log", async () =>
+                {
+                    // A program that the launcher started can keep this stream open.
+                    if (await Task.WhenAny(run.Errors, Task.Delay(2000)).ConfigureAwait(false) != run.Errors)
+                    { Log.Warn("A program still has the error output of the simulator. NOMAD did not write launcher-errors.log."); return; }
+                    File.WriteAllText(Path.Combine(run.Directory, "launcher-errors.log"), await run.Errors.ConfigureAwait(false));
+                }, Keep).ConfigureAwait(false);
             }).ConfigureAwait(false);
             lock (_gate)
             {

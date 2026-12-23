@@ -403,6 +403,15 @@ internal static class SimulationControlTests
         }
         using (var session = new SimulationSession(new NativeStub(), (a, b, c) => Task.FromResult(Child("wait", b, c))))
         {
+            // A program outside the job keeps the error output of the launcher open.
+            await session.StartAsync(options, scenario).ConfigureAwait(false);
+            object run = typeof(SimulationSession).GetField("_run", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(session);
+            run.GetType().GetField("Errors", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(run, new TaskCompletionSource<string>().Task);
+            var stopping = session.StopAsync();
+            await Task.WhenAny(stopping, Task.Delay(15000)).ConfigureAwait(false);
+            Check(stopping.IsCompleted && session.Status.Phase == "Stopped",
+                "The stop waits for an error output that does not end: " + session.Status.Phase);
             await session.StartAsync(options, scenario).ConfigureAwait(false);
             session.Dispose();
             await Until(() => !session.Status.Active, "Plugin unload did not clean its owned session").ConfigureAwait(false);
