@@ -57,14 +57,15 @@ namespace NOMAD.MissionPlanner
             message = "Plan or aircraft context changed; staging cancelled. Review and try again.";
             if (!IsCurrent()) { return false; }
             bool wasQuickAdd = _planner.quickadd;
-            string cause = null;
+            string cause = null, second = null;
             try
             {
                 if (!Guard.Try("Fence staging", ReplaceRows, (name, error) => cause = error.Message))
                 {
-                    message = Guard.Try("Restore of the Plan rows", RestoreRows, Guard.LogOnly) ?
+                    message = Guard.Try("Restore of the Plan rows", RestoreRows, (name, error) => second = error.Message) ?
                         "Could not stage the fence (" + cause + "). The previous Plan rows were restored." :
-                        "Staging and restoration failed. Review the native Plan draft before any Write.";
+                        "Review the native Plan draft before any Write. The fence was not staged (" + cause +
+                        "), and the previous Plan rows were not restored (" + second + ").";
                     return false;
                 }
             }

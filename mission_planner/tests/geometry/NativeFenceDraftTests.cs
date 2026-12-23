@@ -206,11 +206,13 @@ internal static class NativeFenceDraftTests
         using (var planner = Planner())
         {
             var draft = new NativeFenceDraft(planner, points);
-            planner.Commands.RowsAdded += (sender, args) => throw new Exception("lasting row fault");
+            int faults = 0;
+            planner.Commands.RowsAdded += (sender, args) => throw new Exception("row fault " + ++faults);
             Check(!draft.TryStage(out string refusal) && !planner.quickadd &&
-                refusal == "Staging and restoration failed. Review the native Plan draft before any Write." &&
-                Log.Errors.Contains("Fence staging failed: lasting row fault") &&
-                Log.Errors.Contains("Restore of the Plan rows failed: lasting row fault"),
+                refusal == "Review the native Plan draft before any Write. The fence was not staged (row fault 1), " +
+                    "and the previous Plan rows were not restored (row fault 2)." &&
+                Log.Errors.Contains("Fence staging failed: row fault 1") &&
+                Log.Errors.Contains("Restore of the Plan rows failed: row fault 2"),
                 "failed restore: " + refusal + " / " + string.Join("; ", Log.Errors));
         }
         using (var planner = Planner())
