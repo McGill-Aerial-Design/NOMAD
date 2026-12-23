@@ -19,6 +19,7 @@ $references += '/r:' + (Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies
 & $csc /nologo /nowarn:0436 /target:exe /langversion:latest "/out:$exe" @references `
     (Join-Path $repoRoot 'mission_planner/src/Geofence/FenceCoordinates.cs') `
     (Join-Path $repoRoot 'mission_planner/src/Geofence/NativeFenceDraft.cs') `
+    (Join-Path $repoRoot 'mission_planner/src/UI/Guard.cs') (Join-Path $repoRoot 'mission_planner/src/UI/FailureLimit.cs') `
     (Join-Path $repoRoot 'mission_planner/src/Mapping/FlightDataPins.cs') `
     (Join-Path $repoRoot 'mission_planner/tests/geometry/NativeFenceDraftTests.cs') `
     (Join-Path $repoRoot 'mission_planner/tests/geometry/FlightDataPinsTests.cs')

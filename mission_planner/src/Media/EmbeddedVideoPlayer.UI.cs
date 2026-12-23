@@ -10,7 +10,6 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Media = System.Windows.Media;
 using WpfPoint = System.Windows.Point;
@@ -266,42 +265,29 @@ namespace NOMAD.MissionPlanner
                 return null;
             }
 
-            try
+            string saved = null;
+            Guard.Try("Snapshot", () =>
             {
                 if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathRooted(directory))
                 { throw new ArgumentException("An absolute snapshot folder is required."); }
                 string path = Path.Combine(directory, $"NOMAD_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png");
                 WriteSnapshot(source, path);
                 _lblStatus.Text = $"Saved: {Path.GetFileName(path)}";
-                _savedStatusUntil = System.Diagnostics.Stopwatch.GetTimestamp() + 3 * System.Diagnostics.Stopwatch.Frequency;
                 _lblStatus.Foreground = WpfTheme.Success;
-                return path;
-            }
-            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
-                error is ExternalException || error is ArgumentException || error is NotSupportedException)
+                saved = path;
+            }, (name, error) =>
             {
-                _lblStatus.Text = "Snapshot could not be saved; check the output folder";
+                _lblStatus.Text = "Snapshot could not be saved";
                 _lblStatus.Foreground = WpfTheme.Error;
-                return null;
-            }
+                NewFile.Notify(name, error);
+            });
+            _savedStatusUntil = System.Diagnostics.Stopwatch.GetTimestamp() + 3 * System.Diagnostics.Stopwatch.Frequency;
+            return saved;
         }
 
         internal static void WriteSnapshot(Bitmap source, string path)
         {
-            bool created = false;
-            try
-            {
-                using (var snapshot = (Bitmap)source.Clone())
-                using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                { created = true; snapshot.Save(output, System.Drawing.Imaging.ImageFormat.Png); }
-            }
-            catch
-            {
-                try { if (created) { File.Delete(path); } }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-                throw;
-            }
+            using (var snapshot = (Bitmap)source.Clone()) { NewFile.WritePng(path, snapshot); }
         }
 
         internal void UpdateInput(VideoInputProfile input)

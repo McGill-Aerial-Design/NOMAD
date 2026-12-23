@@ -87,7 +87,7 @@ internal static partial class VideoLifetimeTests
         internal string Sent => string.Join("; ", Wire.Select(value => value.vx.ToString("0.0") + " N to " +
             value.target_system)) + " (" + Status + ")";
 
-        internal FlyingCommand(bool follow)
+        internal FlyingCommand(bool follow, Func<IVideoPipeline> camera = null)
         {
             _follows = follow; Name = follow ? "fly follow" : "fly to here";
             Link = new FaultLink(Peer.Connection.BaseStream);
@@ -113,8 +113,9 @@ internal static partial class VideoLifetimeTests
             NOMADPlugin.WatchConnection();  // As NOMADPlugin.Init, before the player.
             var shutdown = new CancellationTokenSource();
             // Not started: no frame timer runs, so each update is one that the test asks for.
-            Player = new EmbeddedVideoPlayer(FollowLens, true, shutdown.Token, () => new FakeVideoPipeline(), Peer.Config,
-                createTracker: (token, mode) => new FakeVisualTracker());
+            var lens = FollowLens.Copy(); lens.Name = "Flight"; lens.Url = "udp://@:5604";
+            Player = new EmbeddedVideoPlayer(lens, true, shutdown.Token, camera ?? (() => new FakeVideoPipeline()),
+                Peer.Config, createTracker: (token, mode) => new FakeVisualTracker());
             SetField(Plugin, "_videoShutdown", shutdown);
             SetField(Plugin, "_config", Peer.Config);
             SetField(Plugin, "_profiles", new NOMADProfiles(Peer.Config));

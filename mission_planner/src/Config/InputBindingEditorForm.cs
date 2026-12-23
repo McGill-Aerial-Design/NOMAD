@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 using MissionPlanner;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using JoystickBase = MissionPlanner.Joystick.JoystickBase;
 using Wpf = System.Windows.Controls;
@@ -88,7 +89,9 @@ namespace NOMAD.MissionPlanner
             {
                 StopListen("");
                 try { Inputs = BuildCandidate(); DialogResult = DialogResult.OK; }
-                catch (Exception exception) { error.Text = exception.Message; }
+                // An input that is not valid. The button reports each other error.
+                catch (Exception exception) when (exception is ArgumentException || exception is JsonException)
+                { error.Text = exception.Message; }
             });
             var cancel = WpfUi.Action("Cancel", () => { DialogResult = DialogResult.Cancel; Close(); });
             use.IsDefault = true; cancel.IsCancel = true;
@@ -201,7 +204,9 @@ namespace NOMAD.MissionPlanner
             if (_listen == null && (Connected || _status.Text == "Disconnect the aircraft before listening."))
             { _status.Text = ReadyStatus(); }
         }
-        private void PollListen(object sender, EventArgs args)
+        private void PollListen(object sender, EventArgs args) =>
+            Guard.Try("Listen for input", SampleListen, (name, error) => StopListen("Listening failed: " + error.Message));
+        private void SampleListen()
         {
             UpdateListenAvailability(); if (_listen == null) { return; }
             _listen.Sample(Connected ? null : NomadJoystickService.SafeGetState(_capture), Connected,
