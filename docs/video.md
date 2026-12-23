@@ -10,7 +10,8 @@ input and Save. A Save starts the Dashboard video again, and the HUD video if it
 video on the Video page. Click **Play** there. Choose the active
 input in Dashboard or Video; that selection is saved for the aircraft and updates
 HUD and both views. A stopped HUD or Video page stays stopped. The Dashboard always plays the selected input.
-After an error it shows the text; click the picture to play again. Removing the final input leaves
+After an error it shows the text; click the picture to play again. When the camera sends no frames, the Dashboard
+shows "Video stale; waiting for frames" on the last picture. Removing the final input leaves
 video unconfigured. Profiles use `VideoInputs` and `SelectedVideoInputName`.
 
 For local capture, click **Refresh** and choose the Windows device. Refresh reads
@@ -105,8 +106,8 @@ that folds back (is not monotonic) inside the output view.
 The calibration scales with the frame width. The aspect ratio of the frame must be in 1% of the calibration aspect
 ratio. If not, video stops with an error, for example a 4:3 HDMI mode with a 16:9 calibration. A lens change starts
 the video again with the new lens. No frame from the earlier lens gets to a view or a tracker after the change.
-Two inputs with one source and different settings cannot play at the same time. After a change, a window waits up to 5 s
-until the other windows left the old settings. Then it stops with an error.
+Two inputs with one source and different settings cannot play at the same time. After a change, a window waits until
+the old receiver closed. If another window still uses the old settings after 5 s, the window stops with an error.
 
 For Walksnail goggles with HDMI out:
 
@@ -402,7 +403,8 @@ measured survey.
 The snapshots belong to one video stream, aircraft, connection and profile. When one of them changes, NOMAD saves
 the unsaved snapshots and then removes them. Video stop, video failure, camera input changes and a HOME or
 autopilot restart do the same. When Mission Planner closes, NOMAD saves unsaved snapshots and waits up to 3 s for
-the files.
+the files. When you close only the pop-out window, NOMAD saves them after the close. A notification tells you if that
+write fails.
 
 The Mission Planner Flight Data map shows each object as a pin and each group as a circle. The pins are read
 only. NOMAD removes them when you close the snapshots or Mission Planner.
@@ -791,6 +793,8 @@ The same SITL compared other ArduPilot-owned ways to follow a target moving at 5
 During fly follow and fly to here, NOMAD's planner is the only obstacle avoidance on NOMAD's setpoints.
 NOMAD sends ArduPilot no `OBSTACLE_DISTANCE_3D` then. A hold inside these commands counts too.
 This applies to all video windows. A close of the pop-out window ends its video, **Depth**, fly follow and fly to here.
+The NOMAD notifications then show how the command ended. If no hold went out, a red alert tells you to take over by
+radio if the aircraft flies on.
 NOMAD sends a zero-velocity setpoint for the hold. ArduCopter keeps it, and after `GUID_TIMEOUT` it stops and holds.
 Some holds end the command after 3 s (no target, no fresh obstacle scan). Others last until the cause clears or the
 operator stops: inside the standoff, no path in the camera view, or no clear turn.

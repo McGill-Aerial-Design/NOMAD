@@ -101,8 +101,8 @@ namespace NOMAD.MissionPlanner
             internal Viewer(string key, Func<IVideoPipeline> factory) { _key = key; _factory = factory; }
 
             // All windows change to other receiver settings at the same time, but the old receiver needs a moment to
-            // close. After this time, a window still plays with the old settings.
-            private const int OldReceiverMilliseconds = 5000;
+            // close. After this time, a window still plays with the old settings. A field, for the tests.
+            private static int _oldReceiverMilliseconds = 5000;
 
             public void Start(string pipeline, CancellationToken token)
             {
@@ -111,7 +111,7 @@ namespace NOMAD.MissionPlanner
                 {
                     token.ThrowIfCancellationRequested();
                     Task closing = null;
-                    bool old = false;
+                    int wait = Timeout.Infinite;
                     lock (Gate)
                     {
                         if (_capture != null || _disposed) { throw new InvalidOperationException("Video viewer was retired."); }
@@ -126,17 +126,20 @@ namespace NOMAD.MissionPlanner
                                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
                             }
                             else if (!string.Equals(capture.Pipeline, pipeline, StringComparison.OrdinalIgnoreCase))
-                            { closing = capture.Worker; old = true; }
-                            if (!old) { _capture = capture; capture.Viewers.Add(this); }
+                            {
+                                // Not for a receiver that closes already: that one only needs its time.
+                                wait = _oldReceiverMilliseconds - (int)clock.ElapsedMilliseconds;
+                                if (wait <= 0)
+                                {
+                                    throw new InvalidOperationException(
+                                        "Another video window still plays this source with different receiver settings.");
+                                }
+                                closing = capture.Worker;
+                            }
+                            if (closing == null) { _capture = capture; capture.Viewers.Add(this); }
                         }
                     }
-                    if (closing != null)
-                    {
-                        long left = old ? Math.Max(0, OldReceiverMilliseconds - clock.ElapsedMilliseconds) : Timeout.Infinite;
-                        if (closing.Wait((int)left, token)) { continue; }
-                        throw new InvalidOperationException(
-                            "Another video window still plays this source with different receiver settings.");
-                    }
+                    if (closing != null) { closing.Wait(wait, token); continue; }
                     _capture.Ready.Task.Wait(token);
                     token.ThrowIfCancellationRequested();
                     if (_capture.StartError != null)

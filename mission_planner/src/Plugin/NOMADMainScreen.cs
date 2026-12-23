@@ -368,10 +368,10 @@ namespace NOMAD.MissionPlanner
                 _updateTimer?.Dispose();
                 _headerTimer.Dispose();
 
+                _videoView?.Dispose();  // First: it ends the flight command, also when a different view fails.
                 _dashboardView?.Dispose();
                 _controlsView?.Dispose();
                 _boundaryView?.Dispose();
-                _videoView?.Dispose();
                 _linksView?.Dispose();
                 _simulationView?.Dispose();
             }

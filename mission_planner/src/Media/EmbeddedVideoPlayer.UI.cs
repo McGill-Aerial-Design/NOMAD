@@ -72,9 +72,10 @@ namespace NOMAD.MissionPlanner
 
             graphics.DrawImage(_frameBitmap, ToRect(VideoGeometry.ImageRectangle(frame.Size, surface.Viewport)));
             PaintOverlays(surface, graphics);
+            if (!_showControls && _displayedVideoFrame?.Fresh == false) { PaintStatus(surface, graphics); }
         }
 
-        // The Dashboard video has no status line, so the picture tells why it is black.
+        // The Dashboard video has no status line, so the picture tells why it is black or stands still.
         private void PaintStatus(VideoSurface surface, Media.DrawingContext graphics)
         {
             string text = _lblStatus.Text + (_playbackRequested ? "" : "\nClick to play again.");
@@ -85,7 +86,10 @@ namespace NOMAD.MissionPlanner
                 MaxTextWidth = Math.Max(1, surface.ActualWidth - 24), MaxTextHeight = Math.Max(1, surface.ActualHeight - 24),
                 TextAlignment = System.Windows.TextAlignment.Center,
             };
-            graphics.DrawText(status, new WpfPoint(12, Math.Max(12, (surface.ActualHeight - status.Height) / 2)));
+            double top = Math.Max(12, (surface.ActualHeight - status.Height) / 2);
+            graphics.DrawRoundedRectangle(LabelPlate, null, new System.Windows.Rect(
+                (surface.ActualWidth - status.Width) / 2 - 6, top - 4, status.Width + 12, status.Height + 8), 3, 3);
+            graphics.DrawText(status, new WpfPoint(12, top));
         }
 
         private void PaintOverlays(VideoSurface surface, Media.DrawingContext graphics)
