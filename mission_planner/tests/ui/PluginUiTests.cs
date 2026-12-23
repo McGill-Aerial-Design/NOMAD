@@ -684,8 +684,47 @@ internal static partial class PluginUiTests
             widget.SampleState(false, false, false, 50);
             Application.DoEvents(); widget.UpdateLayout();
             Check(widget.ActualHeight < hovered, "The card kept its height after the cursor left.");
+            DashboardCardsFit(host, view, widget);
         }
         finally { NOMADMainScreen.SetTerminationController(null); NotificationService.Shared = previous; }
+    }
+
+    // The cards that lose a line of text in a window of 1180 x 760. The page does not scroll, so the operator cannot see that line.
+    // The Dashboard has no space for the cards in "expected": a new layout must make these lists empty.
+    private static void DashboardCardsFit(Form host, object view, TerminationWidget widget)
+    {
+        const string expected = "short 100: none; short 125: none; " +
+            "short 150: none; short 200: video, notifications; " +
+            "long 100: none; long 125: none; " +
+            "long 150: video, notifications; long 200: links, video, notifications";
+        // The link texts of the render states "warning" and "long".
+        string Links(string end) => $"Active: lte | {Name("Telemetry radio", end)}: Poor | {Name("LTE modem", end)}: Fair | " +
+            $"{Name("Wi-Fi bridge", end)}: Disconnected";
+        string Name(string name, string end) => end == "" ? name : (name + ": " + end).Substring(0, 78);
+        object Part(string name) => typeof(NOMADDashboardView).GetField(name, Hidden).GetValue(view);
+        System.Windows.Controls.TextBlock Label(string name) => (System.Windows.Controls.TextBlock)Part(name);
+        var cards = new (string Name, System.Windows.FrameworkElement Part)[] { ("termination", widget),
+            ("flight mode", Label("_lblFlightMode")), ("GPS", Label("_lblGpsFix")), ("battery", Label("_lblBattery")),
+            ("links", Label("_lblLinks")), ("gimbal", Label("_lblGimbalCommand")),
+            ("video", (System.Windows.FrameworkElement)Part("_videoHost")),
+            ("notifications", (System.Windows.FrameworkElement)Part("_notificationPanel")) };
+        var results = new List<string>();
+        foreach (var (text, end) in new[] { ("short", ""), ("long", "Long-range survey quadplane with a dual stabilised payload bay, field kit B") })
+        foreach (int scale in new[] { 100, 125, 150, 200 })
+        {
+            host.ClientSize = new Size(1180 * 100 / scale, 760 * 100 / scale);
+            host.PerformLayout(); Application.DoEvents();
+            // The longest texts of the render states. The update of the page must not replace them before the check.
+            Label("_lblFlightMode").Text = "AVOID_ADSB · ARMED"; Label("_lblGpsFix").Text = "RTK Fixed (21 sats)";
+            Label("_lblBattery").Text = "24.4V · 12000 mAh"; Label("_lblLinks").Text = Links(end);
+            widget.UpdateLayout(); Label("_lblLinks").UpdateLayout();
+            var root = (System.Windows.Media.Visual)System.Windows.PresentationSource.FromVisual(widget).RootVisual;
+            var cut = cards.Where(card => Texts(card.Part).Any(line => line.ActualHeight - VisibleBounds(line, root).Height >= 1))
+                .Select(card => card.Name).ToList();
+            results.Add($"{text} {scale}: " + (cut.Count == 0 ? "none" : string.Join(", ", cut)));
+        }
+        string shown = string.Join("; ", results);
+        Check(shown == expected, "The cards that do not fit in the Dashboard changed: " + shown);
     }
 
     // The part of an element that the layout clips of its ancestors leave visible.
