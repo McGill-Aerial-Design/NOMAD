@@ -262,7 +262,8 @@ namespace NOMAD.MissionPlanner
         {
             lock (_visionGate)
             {
-                if (_tracking && revision == _trackingRevision) { RetireTracking(reason); }
+                // A failed tracker is the first cause, also when its request ends later.
+                if (_tracking && revision == _trackingRevision && !RetireFailedTarget()) { RetireTracking(reason); }
             }
         }
 
@@ -340,11 +341,23 @@ namespace NOMAD.MissionPlanner
             _displayedVideoFrame.Generation == _session.Generation && _session.State == VideoState.Streaming &&
             _session.HasRegion(_regionRevision);
 
+        // The tracker or the media worker ended the target with an error. Its text is the reason for fly follow and for the operator, not one
+        // of the results of the error: "Video stale" or "Target lost". It can run in the tracking lock, as RetireTracking
+        // can: it takes only the locks of the session and of the flight command, never the output lock.
+        private bool RetireFailedTarget()
+        {
+            string error = _session.TargetFault;
+            if (error == null || !SelectedRegion.HasValue || _session.HasRegion(_regionRevision)) { return false; }
+            StopFlyFollow(error.Replace("Tracking stopped: ", "").TrimEnd('.'));
+            RetireTracking(error);
+            return true;
+        }
+
         private void UpdateVisionSample(VideoTrackingSample sample)
         {
             lock (_visionGate)
             {
-                if (!_selectedRegion.HasValue) { return; }
+                if (!_selectedRegion.HasValue || RetireFailedTarget()) { return; }
                 if (sample.Generation != _session.Generation || sample.Region?.Revision != _regionRevision ||
                     sample.Sequence <= _latestSequence) { return; }
                 // Initialization may outlive the displayed frame; only a fresh later update can establish readiness.
@@ -360,6 +373,8 @@ namespace NOMAD.MissionPlanner
                 {
                     if (FreshTrackingVideo()) { PauseTracking("Tracking delayed; waiting for verified image"); }
                     else { DisarmTracking("Video receipt gap"); }
+                    // The end of the tracker or of the media worker can retire the target here.
+                    if (!_selectedRegion.HasValue) { return; }
                 }
                 _selectionInitialized = true;
                 _latestTrackingSample = sample;
@@ -461,13 +476,18 @@ namespace NOMAD.MissionPlanner
                 else if (result.Outcome != GimbalRequestOutcome.Busy)
                 { RetireTrackingRequest(revision, "Gimbal request not confirmed; select again before retrying"); }
             }
-            catch (Exception) { RetireTrackingRequest(revision, "Gimbal request failed; check before selecting again"); }
+            catch (Exception error)
+            {
+                RetireTrackingRequest(revision, "Gimbal request failed; check before selecting again");
+                Log.Error("Gimbal tracking request failed", error);
+            }
             finally { Interlocked.Exchange(ref _trackingInFlight, 0); }
         }
 
         private void UpdateVisionStatus()
         {
             if (!_showControls || _lblVisionStatus == null) { return; }
+            RetireFailedTarget();
             if (SelectedRegion.HasValue && _selectionTarget != null && (!_selectionTarget.IsCurrent ||
                 !ReferenceEquals(_selectionTarget.Connection.MAV, _selectionMav)))
             { RetireTracking("Aircraft or connection changed; select again"); }
@@ -487,17 +507,17 @@ namespace NOMAD.MissionPlanner
                 {
                     if (_session.HasRegion(_regionRevision))
                     { PauseTracking("Target unverified; searching original reference"); }
-                    else { RetireTracking("Target lost; select again"); }
+                    else if (!RetireFailedTarget()) { RetireTracking("Target lost; select again"); }
                 }
             }
-            if (_selectionInitialized && SelectedRegion.HasValue && !_session.HasRegion(_regionRevision))
+            if (_selectionInitialized && SelectedRegion.HasValue && !_session.HasRegion(_regionRevision) && !RetireFailedTarget())
             { RetireTracking("Selected reference retired; select again"); }
             if (SelectedRegion.HasValue && !IsTracking && !WaitingForRegionInitialization &&
-                !_selectionInitialized)
+                !_selectionInitialized && !RetireFailedTarget())
             { RetireTracking("Selection expired; select the current image again"); }
             if (SelectedRegion.HasValue && RegionReady && _latestTrackingSample?.Fresh != true)
             { DisarmTracking("Video stale"); }
-            string error = _session.TrackerError ?? _session.VisionError;
+            string error = _session.AnalysisError;
             // The fly follow selection hint shows for 3 s at most, and never after fly follow stops.
             if (_trackingFeedback == FlyFollowSelectionHint && (_flightFollow?.Active != true ||
                 Stopwatch.GetTimestamp() > _flyFollowHintUntil)) { _trackingFeedback = null; }
@@ -516,7 +536,9 @@ namespace NOMAD.MissionPlanner
             { _lblVisionStatus.Foreground = WpfTheme.Warning; }
             else { _lblVisionStatus.ClearValue(System.Windows.Controls.TextBlock.ForegroundProperty); }
             _lblStatus.ToolTip = _lblStatus.Text + "\n" + detail;
-            _lblVisionStatus.ToolTip = _lblVisionStatus.Text + "\n" + detail.Replace(" | ", "\n");
+            // The bar can show a line of the detail, so each line comes one time.
+            _lblVisionStatus.ToolTip = string.Join("\n",
+                (_lblVisionStatus.Text + "\n" + detail.Replace(" | ", "\n")).Split('\n').Distinct());
             _detectButton.Content = _session.DetectionLoading ? "Loading…" : _session.DetectionEnabled ? "Detect on" : "Detect";
             VideoControls.AutoFollowCaption.Text = _autoFollow ? "Auto follow on" : "Auto follow";
             AutomationProperties.SetName(VideoControls.AutoFollowButton, VideoControls.AutoFollowCaption.Text);

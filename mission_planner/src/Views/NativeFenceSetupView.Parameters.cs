@@ -165,8 +165,9 @@ namespace NOMAD.MissionPlanner
                 bool verified = result.StartsWith("Verified", StringComparison.Ordinal);
                 if (!verified || !Active || FindForm() == null || !Visible)
                 {
+                    // The title names the aircraft, because a new result replaces the row with the same title.
                     NotificationService.Shared?.AddNotification(verified ? NotificationSeverity.Info : NotificationSeverity.Warning,
-                        NotificationCategory.System, "Fence", session.TargetDescription + ": " + result, cooldownSeconds: 0);
+                        NotificationCategory.System, "Fence: " + session.TargetDescription, result, atOnce: true);
                 }
                 if (Active) { _parameterStatus.Text = result; }
             }

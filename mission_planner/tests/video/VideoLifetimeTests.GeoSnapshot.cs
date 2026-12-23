@@ -309,7 +309,7 @@ internal static partial class VideoLifetimeTests
             using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
                 Location = new Point(-2000, -2000), Size = new Size(800, 600) })
             {
-                var profile = new VideoInputProfile { Name = "Geo", Url = "udp://@:5600", TrackingCalibrated = true,
+                var profile = new VideoInputProfile { Name = "Geo", Url = OwnAddress(), TrackingCalibrated = true,
                     TrackingMaxRateDegSec = 60 };
                 UseServoGimbal(peer, profile);
                 GimbalController.SetTargetAngles(-45, 0);

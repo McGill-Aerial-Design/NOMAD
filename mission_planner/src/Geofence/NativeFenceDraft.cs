@@ -57,30 +57,17 @@ namespace NOMAD.MissionPlanner
             message = "Plan or aircraft context changed; staging cancelled. Review and try again.";
             if (!IsCurrent()) { return false; }
             bool wasQuickAdd = _planner.quickadd;
+            string cause = null, second = null;
             try
             {
-                _planner.quickadd = true;
-                _grid.CurrentCell = null;
-                _grid.Rows.Clear();
-                foreach (var point in _points)
+                if (!Guard.Try("Fence staging", ReplaceRows, (name, error) => cause = error.Message))
                 {
-                    _planner.AddCommand(MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION,
-                        _points.Count, 0, 0, 0, point.Lng, point.Lat, 0);
+                    message = Guard.Try("Restore of the Plan rows", RestoreRows, (name, error) => second = error.Message) ?
+                        "Could not stage the fence (" + cause + "). The previous Plan rows were restored." :
+                        "Review the native Plan draft before any Write. The fence was not staged (" + cause +
+                        "), and the previous Plan rows were not restored (" + second + ").";
+                    return false;
                 }
-            }
-            catch (Exception)
-            {
-                try
-                {
-                    _grid.Rows.Clear();
-                    foreach (var row in _savedRows) { _grid.Rows.Add(CopyRow(row)); }
-                    message = "Could not stage the fence; the previous Plan rows were restored.";
-                }
-                catch (Exception)
-                {
-                    message = "Staging and restoration failed. Review the native Plan draft before any Write.";
-                }
-                return false;
             }
             finally
             {
@@ -88,6 +75,24 @@ namespace NOMAD.MissionPlanner
             }
             message = "Draft staged in MP Plan. Review it, then use native Write and Read to verify the aircraft fence.";
             return true;
+        }
+
+        private void ReplaceRows()
+        {
+            _planner.quickadd = true;
+            _grid.CurrentCell = null;
+            _grid.Rows.Clear();
+            foreach (var point in _points)
+            {
+                _planner.AddCommand(MAVLink.MAV_CMD.FENCE_POLYGON_VERTEX_INCLUSION,
+                    _points.Count, 0, 0, 0, point.Lng, point.Lat, 0);
+            }
+        }
+
+        private void RestoreRows()
+        {
+            _grid.Rows.Clear();
+            foreach (var row in _savedRows) { _grid.Rows.Add(CopyRow(row)); }
         }
 
         private bool IsCurrent()

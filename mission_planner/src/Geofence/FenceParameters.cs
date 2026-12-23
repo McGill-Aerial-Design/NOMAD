@@ -86,6 +86,7 @@ namespace NOMAD.MissionPlanner
                 bool termination = changes.Keys.Any(name => name.StartsWith("AFS_", StringComparison.Ordinal));
                 if (termination)
                 {
+                    if (_unread != null) { return _unread + " No parameters were sent."; }
                     if (!await CheckTerminationChangesAsync(changes, true).ConfigureAwait(false))
                     { return "Controlled termination settings or native capability are invalid; no parameters were sent."; }
                     _termination.RetireConfiguredSupport();

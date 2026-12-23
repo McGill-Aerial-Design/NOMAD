@@ -59,7 +59,7 @@ namespace NOMAD.MissionPlanner
             if (frame == null) { throw new ArgumentNullException(nameof(frame)); }
             if (frame.Width < 1 || frame.Height < 1 || frame.Width > 16384 || frame.Height > 16384 ||
                 (long)frame.Width * frame.Height > 64 * 1024 * 1024)
-            { throw new ArgumentException("Video frame exceeds visual tracking limits."); }
+            { throw new SelectionRefusedException("Video frame exceeds visual tracking limits."); }
         }
 
         internal static void ValidateSelection(Bitmap frame, RectangleF bounds)
@@ -68,7 +68,7 @@ namespace NOMAD.MissionPlanner
                 !VideoDetection.Finite(bounds.Width) || !VideoDetection.Finite(bounds.Height) ||
                 bounds.X < 0 || bounds.Y < 0 || bounds.Right > frame.Width || bounds.Bottom > frame.Height ||
                 bounds.Width < 1 || bounds.Height < 1)
-            { throw new ArgumentException("Select a region fully inside the current image."); }
+            { throw new SelectionRefusedException("Select a region fully inside the current image."); }
         }
     }
     // Accepts a camera-turn shift only when the background motion measured between the same two frames agrees.
