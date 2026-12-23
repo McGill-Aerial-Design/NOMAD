@@ -49,7 +49,7 @@ namespace NOMAD.MissionPlanner
 
         private async System.Threading.Tasks.Task ReadSettings(NOMADConfig config)
         {
-            if (!Active || !_read.IsEnabled) { return; }
+            if (!Active || !_read.IsEnabled || OtherApplyRuns()) { return; }
             SetParameterBusy(true);
             _parameters?.Dispose();
             _parameters = null;

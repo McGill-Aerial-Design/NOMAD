@@ -63,7 +63,7 @@ internal static partial class NativeFenceParametersTests
         {
             File.WriteAllText(Path.Combine(metadata, vehicle + ".apm.pdef.xml"),
                 "<paramfile><vehicles><parameters name=\"" + vehicle + "\">" +
-                "<param name=\"" + vehicle + ":FENCE_ENABLE\" humanName=\"Fence enabled\"><values><value code=\"0\">Disabled</value><value code=\"1\">Enabled</value></values></param>" +
+                "<param name=\"" + vehicle + ":FENCE_ENABLE\" humanName=\"Fence enabled\"><values><value code=\"0\">Disabled</value><value code=\"1\">Enabled</value><value code=\"2\">Enabled later</value></values></param>" +
                 "<param name=\"" + vehicle + ":FENCE_MARGIN\" humanName=\"Fence margin\"><field name=\"Range\">0 100</field><field name=\"Units\">m</field></param>" +
                 "<param name=\"" + vehicle + ":FENCE_TYPE\" humanName=\"Fence types\"><field name=\"Bitmask\">0:Altitude,2:Polygon</field></param>" +
                 "<param name=\"" + vehicle + ":FLTMODE1\"><values><value code=\"11\">RTL</value><value code=\"17\">QSTABILIZE</value></values></param>" +
@@ -81,7 +81,7 @@ internal static partial class NativeFenceParametersTests
                 var parameters = Field<IList>(controller, "Parameters");
                 Check(parameters.Count == 3, "Only aircraft-supported fence parameters are exposed");
                 object enabled = parameters.Cast<object>().Single(p => Field<string>(p, "Name") == "FENCE_ENABLE");
-                Check(Field<IList>(enabled, "Options").Count == 2 && Field<string>(enabled, "DisplayName") == "Fence enabled",
+                Check(Field<IList>(enabled, "Options").Count == 3 && Field<string>(enabled, "DisplayName") == "Fence enabled",
                     "Native firmware metadata drives enum values and friendly labels");
                 object types = parameters.Cast<object>().Single(p => Field<string>(p, "Name") == "FENCE_TYPE");
                 Check((bool)Call(types, "Allows", 5f) && !(bool)Call(types, "Allows", 2f), "Metadata bit positions validate masks");
@@ -149,17 +149,24 @@ internal static partial class NativeFenceParametersTests
         {
             using (var service = NotificationService.Shared = new NotificationService())
             {
-                string text = ApplyOnPage(service, arms: false, close: true, out var values);
+                string text = ApplyOnPage(service, "", close: true, out var values);
                 Check(text.StartsWith("Info Fence: Synthetic Fence peer (system 201, component 42): Verified 2") && values["FENCE_MARGIN"] == 4 &&
                     values["FENCE_ENABLE"] == 1, "The confirmed changes end after the page closed, with one result: FENCE_ENABLE=" +
                     values["FENCE_ENABLE"] + ", " + text);
                 // Two equal results in a short time are two notifications.
                 foreach (bool close in new[] { true, true, false })
                 {
-                    text = ApplyOnPage(service, arms: true, close, out values);
+                    text = ApplyOnPage(service, "arm", close, out values);
                     Check(text.StartsWith("Warning Fence: Synthetic Fence peer (system 201, component 42): Stopped at FENCE_MARGIN") &&
                         text.Contains("The fence can be off") && !text.Contains(" | ") && values["FENCE_ENABLE"] == 0,
                         "An aircraft that arms stops the writes, with one warning (page closed: " + close + "): " + text);
+                }
+                foreach (bool close in new[] { false, true })
+                {
+                    text = ApplyOnPage(service, "shutdown", close, out values);
+                    Check(text.StartsWith("Warning Fence: Synthetic Fence peer (system 201, component 42): Stopped at FENCE_MARGIN; 0 setting(s)") &&
+                        !text.Contains(" | ") && values["FENCE_ENABLE"] == 0,
+                        "The end of Mission Planner stops the writes (page closed: " + close + "): " + text);
                 }
             }
         }
@@ -168,29 +175,45 @@ internal static partial class NativeFenceParametersTests
             NotificationService.Shared = previous;
             SynchronizationContext.SetSynchronizationContext(context); WindowsFormsSynchronizationContext.AutoInstall = install;
         }
+        // Writes that are not verified. "Can be off" is only for a fence that this Apply turns off or had to turn on.
+        foreach (var (before, name, value, off) in new[] { (1, "FENCE_ENABLE", 0, true), (1, "FENCE_ENABLE", 2, false),
+            (0, "FENCE_ENABLE", 1, true), (0, "FENCE_MARGIN", 5, false) })
+        {
+            string text = Unverified(before, name, value, null);
+            Check(text.Contains("Stopped at " + name) && text.Contains(name + " may have changed") && text.Contains("The fence can be off") == off,
+                $"FENCE_ENABLE={before} on the aircraft and a write of {name}={value} that is not verified: " + text);
+        }
+        string other = Unverified(1, "FENCE_ENABLE", 2, 0);
+        Check(other.Contains("changed from 1 to 0") && !other.Contains("may have changed"), "A different ground station turned the fence off: " + other);
+    }
+
+    // now: the value of FENCE_ENABLE that the aircraft gets from a different ground station after the read.
+    private static string Unverified(int before, string name, int value, int? now)
+    {
         using (var peer = new Peer())
         {
-            peer.Values["FENCE_ENABLE"] = 1; peer.Load(new Dictionary<string, float>());
+            peer.Values["FENCE_ENABLE"] = before; peer.Load(new Dictionary<string, float>());
             peer.Controller = (IDisposable)Create("FenceParameters", peer.Config);
             peer.Finish((Task)Call(peer.Controller, "ReadAsync", (object)null));
             peer.Heartbeat(false); peer.Pump(40);
             peer.IgnoreValue = true;
-            string off = peer.Apply(new Dictionary<string, float> { ["FENCE_ENABLE"] = 0 });
-            Check(off.Contains("Stopped at FENCE_ENABLE") && off.Contains("The fence can be off"),
-                "A write that turns the fence off and is not verified: " + off);
+            if (now.HasValue) { peer.Values["FENCE_ENABLE"] = now.Value; }
+            return peer.Apply(new Dictionary<string, float> { [name] = value });
         }
     }
 
-    // Returns the new Fence notifications.
-    private static string ApplyOnPage(NotificationService service, bool arms, bool close, out Dictionary<string, float> values)
+    // Applies two settings on a page. After the first write goes out, "arm" arms the aircraft and "shutdown" ends Mission
+    // Planner. Then a second page reads and writes with the same input. Returns the new Fence notifications.
+    private static string ApplyOnPage(NotificationService service, string step, bool close, out Dictionary<string, float> values)
     {
         object input = Create("FenceSetupInput");
         using (var answer = new ManualResetEventSlim())
+        using (var end = new CancellationTokenSource())
         using (var peer = new Peer())
         using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
             Location = new System.Drawing.Point(-20000, -20000), ClientSize = new System.Drawing.Size(900, 700) })
-        using (var view = (UserControl)Create("NativeFenceSetupView", CancellationToken.None, input, peer.Config))
-        using (var second = (UserControl)Create("NativeFenceSetupView", CancellationToken.None, input, peer.Config))
+        using (var view = (UserControl)Create("NativeFenceSetupView", end.Token, input, peer.Config))
+        using (var second = (UserControl)Create("NativeFenceSetupView", end.Token, input, peer.Config))
         {
             void Wait(Func<bool> done, string step)
             {
@@ -200,10 +223,14 @@ internal static partial class NativeFenceParametersTests
             }
             view.Dock = second.Dock = DockStyle.Fill; form.Controls.Add(view); form.Controls.Add(second); form.Show();
             int questions = 0;
-            foreach (var page in new[] { second, view })
+            void Read(UserControl page)
             {
                 peer.Heartbeat(false); peer.Pump(40);
                 var read = (Task)Call(page, "ReadSettings", peer.Config); Wait(() => read.IsCompleted, "read"); read.GetAwaiter().GetResult();
+            }
+            foreach (var page in new[] { second, view })
+            {
+                Read(page);
                 Editor<Wpf.TextBox>(page, "FENCE_MARGIN").Text = page == view ? "4" : "9";
                 page.GetType().GetProperty("Confirm", Hidden).SetValue(page, new Func<string, bool>(text => { questions++; return true; }));
             }
@@ -220,7 +247,7 @@ internal static partial class NativeFenceParametersTests
             {
                 if (Interlocked.Increment(ref writes) > 1) { return; }
                 answer.Wait(10000);
-                if (arms) { peer.Heartbeat(true); }
+                if (step == "arm") { peer.Heartbeat(true); }
             };
             peer.Heartbeat(false); peer.Pump(40);
             var apply = (Task)Call(view, "ApplySettings");
@@ -228,12 +255,29 @@ internal static partial class NativeFenceParametersTests
             var other = (Task)Call(second, "ApplySettings");
             Check(other.IsCompleted && questions == 1 && Field<Wpf.TextBlock>(second, "_parameterStatus").Text.StartsWith("NOMAD still writes"),
                 "A second page starts to write during the writes of the first page.");
+            Field<Wpf.TextBlock>(second, "_parameterStatus").Text = "";
+            var reread = (Task)Call(second, "ReadSettings", peer.Config);
+            Check(reread.IsCompleted && Field<IDictionary>(second, "_editors").Count == 3 &&
+                Field<Wpf.TextBlock>(second, "_parameterStatus").Text.StartsWith("NOMAD still writes"),
+                "A second page starts to read during the writes of the first page.");
+            Wait(() => reread.IsCompleted, "end the second read");
             if (close) { view.Dispose(); } else { view.BringToFront(); }
+            if (step == "shutdown") { end.Cancel(); }
             answer.Set();
             Wait(() => apply.IsCompleted, "end the writes"); apply.GetAwaiter().GetResult();
             Check(peer.Values["FENCE_MARGIN"] == 4, "The second page wrote its value.");
             values = new Dictionary<string, float>(peer.Values);
             service.NotificationAdded -= onAdded;
+            if (step != "shutdown")
+            {
+                Check(close || Field<Wpf.Button>(view, "_read").IsEnabled && Field<Wpf.Button>(view, "_apply").IsEnabled,
+                    "The open page stays locked after its result.");
+                peer.OnWrite = null; Read(second);
+                Editor<Wpf.TextBox>(second, "FENCE_MARGIN").Text = "9";
+                other = (Task)Call(second, "ApplySettings"); Wait(() => other.IsCompleted, "end the next writes"); other.GetAwaiter().GetResult();
+                Check(peer.Values["FENCE_MARGIN"] == 9 && Field<object>(input, "Applying") == null,
+                    "The next Read and Apply with the same input do not work: " + Field<Wpf.TextBlock>(second, "_parameterStatus").Text);
+            }
             return string.Join(" | ", told);
         }
     }

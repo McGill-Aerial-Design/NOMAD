@@ -124,8 +124,9 @@ namespace NOMAD.MissionPlanner
             {
                 lock (_gate) { _requiresRead = true; }
                 bool uncertain = writing && !(error is OutputController.ParameterNotSentException);
-                // The last verified value of FENCE_ENABLE is 0, or a write that can have reached the aircraft did not end.
-                bool canBeOff = changes.ContainsKey("FENCE_ENABLE") && ((uncertain && pending == "FENCE_ENABLE") ||
+                // The operator changes FENCE_ENABLE, and its last known value is 0 or a write of 0 can have reached the aircraft.
+                bool canBeOff = changes.TryGetValue("FENCE_ENABLE", out float enable) &&
+                    ((uncertain && pending == "FENCE_ENABLE" && enable == 0) ||
                     Parameters.Any(p => p.Name == "FENCE_ENABLE" && p.Value == 0));
                 return $"Stopped at {pending}; {verified} setting(s) verified. " + error.Message.TrimEnd('.') + "." +
                     (uncertain ? $" {pending} may have changed." : "") + (canBeOff ? " The fence can be off." : "") +
