@@ -233,7 +233,7 @@ when a parameter download starts, one false **No Data** alert is possible.
 | **Flight Alerts Off** (critical with voice if armed, otherwise warning) | All | Data for 15 s without a heartbeat after a start or a return, or packets that only Mission Planner gets. No check runs | No. A new arming tells it again | **Flight Alerts On**. After a loss: **Aircraft 1 Heard Again** |
 | **GPS No Data**, **EKF No Data**, **Heartbeat No Data** (warning with voice) | `GPS_RAW_INT`, `EKF_STATUS_REPORT`, `HEARTBEAT` | Armed, and no message for 15 s, if the message came before | No. A new arming tells it again | **GPS Data Again**, the same for the others. A loss of the aircraft replaces **Heartbeat No Data** |
 | **BATT1 No Data** (critical if the last value was critical, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Armed, and no voltage of this battery for 15 s, with tones and voice | No. A new arming tells it again | **BATT1 Data Again**, or **BATT1 Not Monitored** if the battery monitor is off now |
-| **BATT1 Limits Not Loaded** (critical if the voltage is not above the last known critical voltage, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Mission Planner does not have the battery parameters 15 s after the start or the return, and no download runs. At once if it is critical. Voice if armed | No. A new arming tells it again | **BATT1 Limits Loaded** |
+| **BATT1 Limits Not Loaded** (critical if the voltage is not above the last known critical voltage, otherwise warning), the same for BATT2 | `BATTERY_STATUS` | Mission Planner does not have the battery parameters 15 s after the start, the return or the selection, and no download runs. At once if it is critical. Voice if armed | No. A new arming tells it again | **BATT1 Limits Loaded** |
 | **EKF Position Unavailable** (critical) | `EKF_STATUS_REPORT` | At once, for each loss. Also at the first report, if the aircraft is armed | No | **EKF Position Validity Changed** says what is valid |
 | **EKF Position Validity Changed** (warning) | `EKF_STATUS_REPORT` | At once, when a part of the position is lost | No | The same title without a warning |
 | **GPS Fix Degraded** (warning) | `GPS_RAW_INT` | At once when the 3D fix is lost. Also at the first report without a 3D fix, if the aircraft is armed. Other changes: at most one each 30 s | No | **GPS Fix Improved** |
@@ -265,9 +265,11 @@ when a parameter download starts, one false **No Data** alert is possible.
 - NOMAD compares the last battery value with the limits that are loaded now. If they are not loaded, the last limits count.
 - If the connection of the selected aircraft closes, Mission Planner selects another open link. The loss is then told one
   time.
-- The last value is the lower one of the last message and the filtered value. A message without a voltage is not data.
+- If the data stopped, the last value is the lower one of the last message and the filtered value. While the data comes, for
+  example from a second radio, the filtered value counts. A message without a voltage is not data.
+- If a voltage moves around its critical limit, a critical row of these alerts stays for 30 s.
 - If the same alert starts again in 60 s, the row and the notice follow it, but the voice does not speak. A critical last
-  value always has the voice.
+  value has the voice after 10 s.
 - The voice says the phrases of critical alerts first. If the audio device refuses a phrase, NOMAD tries it one more time.
 - The row of a state that did not end stays first in the list: **Aircraft 1 Not Heard**, **Flight Alerts Off**, **No Data**
   and **Limits Not Loaded**. It loses this place when the state ends, a disarmed aircraft comes back, or you select a different

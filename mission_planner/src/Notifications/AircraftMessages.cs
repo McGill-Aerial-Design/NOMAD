@@ -25,7 +25,6 @@ namespace NOMAD.MissionPlanner
         private readonly HashSet<uint> _old = new HashSet<uint>();
         private (uint Key, long Ticks)? _newest;
         private readonly Dictionary<uint, double> _voltage = new Dictionary<uint, double>();
-        private readonly Dictionary<uint, double> _rawVoltage = new Dictionary<uint, double>();
         private long _lastTicks, _startTicks, _heardTicks;
         private object _state;
         private long? _transferTicks;
@@ -72,12 +71,9 @@ namespace NOMAD.MissionPlanner
             lock (_gate) { return IsNew(key) && _voltage.TryGetValue(key, out double value) ? value : (double?)null; }
         }
 
-        // With the filter, and the lower one of this value and the last message.
-        internal (double Filtered, double Lowest) LastVoltage(int battery)
-        {
-            uint key = BatteryKey(battery);
-            lock (_gate) { return (_voltage[key], Math.Min(_voltage[key], _rawVoltage[key])); }
-        }
+        // The aircraft is not silent on this link, and this message did not stop.
+        internal bool IsLive(uint key)
+        { lock (_gate) { return _clock() - _lastTicks < SILENT_SECONDS * Stopwatch.Frequency && IsNew(key); } }
 
         // The worst position validity since the last call, so a short loss between two checks is told.
         internal int TakeEkfFlags()
@@ -104,7 +100,7 @@ namespace NOMAD.MissionPlanner
 
         private void End()
         {
-            _ticks.Clear(); _old.Clear(); _voltage.Clear(); _rawVoltage.Clear();
+            _ticks.Clear(); _old.Clear(); _voltage.Clear();
             _newest = null; _worstEkfFlags = null; _transferTicks = null;
             _startTicks = _heardTicks = 0;
         }
@@ -125,8 +121,8 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // Returns a battery message with a voltage.
-        internal MAVLink.mavlink_battery_status_t? Store(MAVLink.MAVLinkMessage message)
+        // Returns the values of a battery message with a voltage.
+        internal AircraftRecords.Battery Store(MAVLink.MAVLinkMessage message)
         {
             lock (_gate)
             {
@@ -137,9 +133,9 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        private MAVLink.mavlink_battery_status_t? StoreMessage(MAVLink.MAVLinkMessage message)
+        private AircraftRecords.Battery StoreMessage(MAVLink.MAVLinkMessage message)
         {
-            MAVLink.mavlink_battery_status_t? result = null;
+            AircraftRecords.Battery result = null;
             uint key = message.msgid;
             switch ((MAVLink.MAVLINK_MSG_ID)message.msgid)
             {
@@ -160,8 +156,8 @@ namespace NOMAD.MissionPlanner
                 case MAVLink.MAVLINK_MSG_ID.BATTERY_STATUS:
                     var battery = message.ToStructure<MAVLink.mavlink_battery_status_t>();
                     key = BatteryKey(battery.id + 1);
-                    if (!StoreVoltage(key, battery)) { return null; }
-                    result = battery;
+                    result = StoreBattery(key, battery);
+                    if (result == null) { return null; }
                     break;
             }
             _newest = (key, _lastTicks);
@@ -169,15 +165,16 @@ namespace NOMAD.MissionPlanner
         }
 
         // A message without a voltage is not data of the battery.
-        private bool StoreVoltage(uint key, MAVLink.mavlink_battery_status_t battery)
+        private AircraftRecords.Battery StoreBattery(uint key, MAVLink.mavlink_battery_status_t battery)
         {
             double volts = battery.voltages.Concat(battery.voltages_ext).Where(cell => cell != ushort.MaxValue)
                 .Sum(cell => cell / 1000.0);
-            if (volts <= 0) { _voltage.Remove(key); _rawVoltage.Remove(key); return false; }
-            _rawVoltage[key] = volts;
+            if (volts <= 0) { _voltage.Remove(key); return null; }
             // The filter of Mission Planner. Its own value starts from the voltage of the battery before a battery change.
-            _voltage[key] = IsNew(key) && _voltage.TryGetValue(key, out double old) ? volts * 0.4 + old * 0.6 : volts;
-            return true;
+            double filtered = IsNew(key) && _voltage.TryGetValue(key, out double old) ? volts * 0.4 + old * 0.6 : volts;
+            _voltage[key] = filtered;
+            return new AircraftRecords.Battery { Number = battery.id + 1, Source = this, Voltage = filtered,
+                Lowest = Math.Min(filtered, volts), UsedMah = battery.current_consumed };
         }
     }
 }
