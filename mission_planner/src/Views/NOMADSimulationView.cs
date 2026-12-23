@@ -264,6 +264,7 @@ namespace NOMAD.MissionPlanner
         private static ScenarioList FindScenarios(string tools, string selected)
         {
             var list = new ScenarioList();
+            string missing = null;
             void Failed(string name, Exception error) => list.Problem = list.Problem ?? name + " cannot be used: " + error.Message;
             void Add(string path) => Guard.Try("Scenario " + Path.GetFileName(path),
                 () => list.Items.Add(SimulationScenario.Load(path)), Failed);
@@ -272,19 +273,20 @@ namespace NOMAD.MissionPlanner
                 string directory = Path.Combine(tools, "scenarios");
                 if (!Directory.Exists(directory))
                 {
-                    if (tools != "") { list.Problem = "The simulation tools folder has no folder \"scenarios\"."; }
+                    if (tools != "") { missing = "The simulation tools folder has no folder \"scenarios\"."; }
                     return;
                 }
                 foreach (string path in Directory.GetFiles(directory, "*.json").OrderBy(value => value)) { Add(path); }
             }, Failed);
-            if (!File.Exists(selected))
+            if (File.Exists(selected))
             {
-                if (!string.IsNullOrEmpty(selected))
-                { list.Problem = list.Problem ?? "The scenario " + Path.GetFileName(selected) + " is not there. Choose a different one."; }
-                return list;
+                if (!list.Items.Any(item => IsAt(item, selected))) { Add(selected); }
+                list.Selected = list.Items.FirstOrDefault(item => IsAt(item, selected));
             }
-            if (!list.Items.Any(item => IsAt(item, selected))) { Add(selected); }
-            list.Selected = list.Items.FirstOrDefault(item => IsAt(item, selected));
+            else if (!string.IsNullOrEmpty(selected))
+            { list.Problem = list.Problem ?? "The scenario " + Path.GetFileName(selected) + " is not there. Choose a different one."; }
+            // The two causes are different: the scenario of the operator, and the folder of the others.
+            if (missing != null) { list.Problem = list.Problem == null ? missing : list.Problem + " " + missing; }
             return list;
         }
         private static bool IsAt(SimulationScenario scenario, string path) =>
