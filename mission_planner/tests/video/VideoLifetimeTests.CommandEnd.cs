@@ -615,6 +615,7 @@ internal static partial class VideoLifetimeTests
                 MissionPlanner.MainV2.comPort = flight.Peer.Connection;
 
                 ExportInUse("with other values in the file");
+                service.RemoveFailure("Aircraft profiles");  // Only Cancel can give the next notice.
                 string shown = "";
                 Check(OpenSettings(flight, form =>
                 {
