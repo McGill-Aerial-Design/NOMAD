@@ -17,18 +17,22 @@ jobs:
   build:
     name: Build
     runs-on: windows-latest
+    timeout-minutes: 20  # The slowest of 48 good runs needed 4.
     steps:
       - uses: actions/checkout@v5
       - uses: microsoft/setup-msbuild@v3
       - uses: ./.github/actions/stage-mission-planner
-      # prepare_vision.ps1 checks the SHA-256 of each cached file before it uses the file.
+      # prepare_vision.ps1 checks the SHA-256 of each cached file before it uses the file. It packs a file again if the
+      # input, the packer or the packed file does not match the key of this file. Without a cache, it packs all files.
       - uses: actions/cache@v5
         with:
           path: |
             build/vision/*.zip
             build/vision/*.onnx
             build/vision/*.txt
-          key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1') }}
+            build/vision/packed
+            build/vision/packed-keys
+          key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1', 'scripts/build/VisionPacker.cs') }}
       - name: Build product DLL (never install)
         run: powershell -NoProfile -File scripts/build/build_plugin_windows.ps1
       - name: Build offline Windows setup (never install)
@@ -55,6 +59,9 @@ jobs:
     name: Gates (${{ matrix.group }})
     needs: build
     runs-on: windows-latest
+    # The slowest of 89 good runs needed 10. A video case that never ends stops itself after 10 more and says where. This
+    # limit is for all other programs, which do not.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -82,7 +89,9 @@ jobs:
             build/vision/*.zip
             build/vision/*.onnx
             build/vision/*.txt
-          key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1') }}
+            build/vision/packed
+            build/vision/packed-keys
+          key: vision-${{ hashFiles('scripts/build/prepare_vision.ps1', 'scripts/build/VisionPacker.cs') }}
       - uses: actions/download-artifact@v6
         with:
           name: unchecked-build
@@ -113,6 +122,7 @@ jobs:
     needs: [build, gates]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5  # It needs seconds.
     steps:
       - name: Require the build and all gates
         env:
@@ -125,6 +135,7 @@ jobs:
     name: Publish the checked build
     needs: plugin
     runs-on: ubuntu-latest
+    timeout-minutes: 15  # The slowest of 16 good runs needed 2.
     steps:
       - uses: actions/download-artifact@v6
         with:

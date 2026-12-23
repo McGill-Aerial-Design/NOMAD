@@ -8,7 +8,7 @@
              FontFamily="Segoe UI" FontSize="12" UseLayoutRounding="True" VerticalAlignment="Top">
     <UserControl.Resources>
         <ResourceDictionary>
-            <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="WpfTheme.xaml" /></ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary.MergedDictionaries><local:SharedTheme /></ResourceDictionary.MergedDictionaries>
             <!-- Toolbar buttons are tighter than dialog buttons so the primary row fits one line. -->
             <Style x:Key="ToolbarButton" TargetType="Button" BasedOn="{StaticResource NomadButton}">
                 <Setter Property="Padding" Value="9,5" />

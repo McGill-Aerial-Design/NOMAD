@@ -24,29 +24,25 @@ namespace NOMAD.MissionPlanner
             if ((now - _startedTicks) / (double)Stopwatch.Frequency >= 15)
             { Stop("Listen timed out. Try again."); return; }
             if (sample == null) { Stop("Input device is unavailable."); return; }
-            try
+            var buttons = sample.GetButtons();
+            if (buttons == null || (_previous != null && buttons.Length != _previous.Length))
+            { Stop("Input device changed or is unavailable."); return; }
+            if (_previous != null)
             {
-                var buttons = sample.GetButtons();
-                if (buttons == null || (_previous != null && buttons.Length != _previous.Length))
-                { Stop("Input device changed or is unavailable."); return; }
-                if (_previous != null)
+                for (int index = 0; index < Math.Min(128, buttons.Length); index++)
                 {
-                    for (int index = 0; index < Math.Min(128, buttons.Length); index++)
-                    {
-                        if (buttons[index] && !_previous[index])
-                        { Button = index; Stop("Detected " + ButtonLabel(index) + "."); return; }
-                    }
+                    if (buttons[index] && !_previous[index])
+                    { Button = index; Stop("Detected " + ButtonLabel(index) + "."); return; }
                 }
-                foreach (string axis in InputBinding.Axes)
-                {
-                    if (!NomadJoystickService.TryReadAxisNorm(sample, axis, false, 0, out float value)) { continue; }
-                    if (_previous == null) { _baseline[axis] = value; }
-                    else if (_baseline.TryGetValue(axis, out float baseline) && Math.Abs(value - baseline) >= 0.35f)
-                    { Axis = axis; Stop("Detected axis " + axis + ". Choose continuous or a 2/3-position switch."); return; }
-                }
-                _previous = (bool[])buttons.Clone();
             }
-            catch { Stop("Input device is unavailable."); }
+            foreach (string axis in InputBinding.Axes)
+            {
+                if (!NomadJoystickService.TryReadAxisNorm(sample, axis, false, 0, out float value)) { continue; }
+                if (_previous == null) { _baseline[axis] = value; }
+                else if (_baseline.TryGetValue(axis, out float baseline) && Math.Abs(value - baseline) >= 0.35f)
+                { Axis = axis; Stop("Detected axis " + axis + ". Choose continuous or a 2/3-position switch."); return; }
+            }
+            _previous = (bool[])buttons.Clone();
         }
         internal static string ButtonLabel(int index) => "Button " + (index + 1);
     }

@@ -43,13 +43,14 @@ namespace NOMAD.MissionPlanner
             }
             catch (Exception error)
             {
-                Log.Error("Video could not start: " + error);
+                Log.Error("Video could not start", error);
                 if (!IsDisposed && revision == Volatile.Read(ref _playbackRevision))
                 {
                     _playbackRequested = false; ShowPlaybackButton();
                     _lblStatus.Text = error is FormatException || error is Newtonsoft.Json.JsonSerializationException
                         ? error.Message : "Video could not start; review the input and try again";
                     _lblStatus.Foreground = WpfTheme.Error;
+                    _surface.InvalidateVisual();
                 }
             }
         }
@@ -91,7 +92,7 @@ namespace NOMAD.MissionPlanner
         private async Task UpdateStoppedStatusAsync(long revision)
         {
             try { await _session.Completion; }
-            catch (Exception error) { Log.Error("Video cleanup failed: " + error); }
+            catch (Exception error) { Log.Error("Video cleanup failed", error); }
             if (!IsDisposed && !_playbackRequested && revision == Volatile.Read(ref _playbackRevision))
             { _lblStatus.Text = _session.Error == null ? "Stopped" : $"Error: {_session.Error}"; }
         }

@@ -9,6 +9,9 @@ namespace NOMAD.MissionPlanner
     {
         private string _loadedText;
         internal WpfNumberBox() { SetResourceReference(StyleProperty, typeof(TextBox)); }
+        // For the message of each field that refuses a number.
+        internal static string DecimalHint(CultureInfo culture) => "Use \"" + culture.NumberFormat.NumberDecimalSeparator +
+            "\" for decimals.";
         internal decimal Minimum { get; set; }
         internal decimal Maximum { get; set; }
         internal int DecimalPlaces { get; set; }
@@ -16,9 +19,14 @@ namespace NOMAD.MissionPlanner
         {
             get
             {
-                if (!decimal.TryParse(Text, NumberStyles.Number, CultureInfo.CurrentCulture, out decimal value) ||
+                // No thousands separator: with it, "2,5" on an English computer is 25.
+                if (!decimal.TryParse(Text, NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite |
+                    NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.CurrentCulture, out decimal value) ||
                     value < Minimum || value > Maximum || (Text != _loadedText && decimal.Round(value, DecimalPlaces) != value))
-                { throw new FormatException("Enter a value from " + Minimum + " to " + Maximum + "."); }
+                {
+                    throw new FormatException("\"" + Text + "\" is not accepted. Enter a value from " + Minimum + " to " + Maximum +
+                        (DecimalPlaces == 0 ? " without decimals." : ". " + DecimalHint(CultureInfo.CurrentCulture)));
+                }
                 return value;
             }
             set { Text = value.ToString(CultureInfo.CurrentCulture); _loadedText = Text; }

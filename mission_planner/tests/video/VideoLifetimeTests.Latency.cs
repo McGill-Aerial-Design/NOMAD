@@ -34,17 +34,40 @@ internal static partial class VideoLifetimeTests
         int.TryParse(Environment.GetEnvironmentVariable("NOMAD_LATENCY_FPS"), out int fps) && fps > 0 ? fps : 30;
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    // Holds NOMAD's log file until it is disposed or for 3 s, as a blocked disk does.
+    // Holds NOMAD's log file until it is disposed, as a blocked disk does. The limit only ends a test that hangs: it is
+    // longer than all waits inside one block, and Holds() fails when it passed.
     private sealed class BlockedLog : IDisposable
     {
         private readonly ManualResetEventSlim _held = new ManualResetEventSlim(), _release = new ManualResetEventSlim();
         private readonly Thread _holder;
+        private volatile bool _early;
 
         internal BlockedLog()
         {
             object file = typeof(Log).GetField("_fileLock", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
-            _holder = new Thread(() => { lock (file) { _held.Set(); _release.Wait(3000); } }) { IsBackground = true };
+            _holder = new Thread(() => { lock (file) { _held.Set(); _early = !_release.Wait(30000); } })
+            { IsBackground = true };
             _holder.Start(); _held.Wait();
+            Log.Info("The test blocks the log file"); // The writer waits with this line, so the later ones stay queued.
+        }
+
+        internal void Holds() => Check(!_early, "The test released the log file too early, so this case proves nothing");
+
+        // The text of an error reads symbols from the disk, 0.5 s on a slow one. The UI thread sends the obstacles after a
+        // fault, so the thread of the log must make the text.
+        internal void ErrorWithoutText(string way)
+        {
+            Holds();
+            var queue = (Queue<(DateTime Time, string Message, Exception Error)>)typeof(Log)
+                .GetField("_waiting", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            lock (queue)
+            {
+                Check(!queue.Any(line => line.Message.Contains("   at ")), way + ": the UI thread made the text of the " +
+                    "error: " + string.Join(" | ", queue.Select(line => line.Message)));
+                Check(queue.Any(line => line.Error?.StackTrace.Contains("ObstacleMemory.Near") == true), way +
+                    ": the log did not get the error with the place of the fault: " +
+                    string.Join(" | ", queue.Select(line => line.Message + " " + line.Error?.StackTrace)));
+            }
         }
 
         public void Dispose() { _release.Set(); _holder.Join(); _held.Dispose(); _release.Dispose(); }
@@ -71,7 +94,15 @@ internal static partial class VideoLifetimeTests
         Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", depthMs > 0 ? depthMs.ToString() : null);
         try { MediaWorkerHost.RequestStart(); MeasureObstacleLatency(fault, depthMs); }
         // The cleanup below can fail too, and its error would replace this one.
-        catch (Exception error) { Console.Error.WriteLine("Before the cleanup: " + error); throw; }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("Before the cleanup: " + error);
+            string log = Path.Combine(directory, "plugins", "NOMAD", "media-worker.log");
+            // A log that cannot be read must not replace the real error.
+            try { if (File.Exists(log)) { Console.Error.WriteLine("media-worker.log: " + ReadShared(log)); } }
+            catch (IOException failure) { Console.Error.WriteLine("media-worker.log cannot be read: " + failure.Message); }
+            throw;
+        }
         finally
         {
             Environment.SetEnvironmentVariable("NOMAD_FIXTURE_DEPTH_MS", null);
@@ -86,7 +117,7 @@ internal static partial class VideoLifetimeTests
     {
         var clock = Stopwatch.StartNew();
         var size = new Size(LatencyWidth, LatencyHeight);
-        var profile = new VideoInputProfile { Name = "Latency camera", Url = "udp://@:5600", TrackingCalibrated = true,
+        var profile = new VideoInputProfile { Name = "Latency camera", Url = OwnAddress(), TrackingCalibrated = true,
             HorizontalFovDeg = 90, TrackingMaxRateDegSec = 60, DropOldFrames = true, QueueMaxBuffers = 1 };
         var flat = Enumerable.Repeat(.1f, DepthColumns * DepthRows).ToArray();
         var camera = new SyntheticCamera(LatencyPixels(flat, out _));
@@ -334,8 +365,20 @@ internal static partial class VideoLifetimeTests
                 string FollowRefusal() => FollowPreflight.Refusal((List<PreflightItem>)preflight.Invoke(player, null));
                 long StartFollow(double seconds = .2)
                 {
-                    PumpUntil(() => FollowRefusal() == null, seconds, () => "fly follow ready: " + FollowRefusal() + "; " +
-                        player.TrackingStatus);
+                    // A stop of the computer over 0.5 s ends the gimbal tracking, and only the operator starts it again. The
+                    // depth scans then need up to 3 s, as after Depth starts.
+                    void Ready(double limit) => PumpUntil(() => FollowRefusal() == null || !player.IsTracking, limit,
+                        () => "fly follow ready: " + FollowRefusal() + "; " + player.TrackingStatus);
+                    Pump(); // NOMAD sees a stop in the first pass after it.
+                    Ready(seconds);
+                    if (!player.IsTracking)
+                    {
+                        Check(player.TrackingStatus.EndsWith("stood still. Click Start tracking."),
+                            "The gimbal tracking ended without a stop of the computer: " + player.TrackingStatus);
+                        Console.WriteLine("  " + player.TrackingStatus);
+                        PumpUntil(() => player.StartTracking(), 5, () => "gimbal tracking: " + player.TrackingStatus);
+                        Ready(3);
+                    }
                     typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
                     Check(follow.Active, "Fly follow did not start: " + follow.Status + "; " + player.TrackingStatus);
                     return Stopwatch.GetTimestamp();
@@ -382,13 +425,14 @@ internal static partial class VideoLifetimeTests
                     typeof(ObstacleMemory).GetField("_cells", Private).SetValue(broken, null);
                     long faulted = Stopwatch.GetTimestamp();
                     long stopped;
-                    using (new BlockedLog())
+                    using (var log = new BlockedLog())
                     {
                         stopped = LastActive("fly follow fault", () => follow.Map = broken, () => !follow.Active,
                             () => follow.Status);
                         PumpUntil(() => setpoints.Any(value => value.Ticks > faulted && value.North == 0 &&
                             value.East == 0) && lastObstacleTicks > stopped, 3,
                             () => "the hold and the points while the log file is blocked: " + follow.Status);
+                        log.ErrorWithoutText("fly follow fault");
                     }
                     Check(Withheld(followStarted, stopped) == 0, "Obstacle messages reached the wire during fly " +
                         "follow: " + Withheld(followStarted, stopped));
@@ -419,24 +463,26 @@ internal static partial class VideoLifetimeTests
                 // scan hold of CaptureTimeGates), and one batch of the remembered points within one scan after.
                 var ways = new List<(string Way, int During, double Resume)>();
                 var goToController = GetField<PlannedGoToController>(player, "_goTo");
-                void WayOut(string way, long started, Func<bool> stopped, Action stop, bool holds = false)
+                void WayOut(string way, long started, Func<bool> stopped, Action stop, bool holds = false,
+                    bool error = false)
                 {
                     // A stop and its hold never wait for the log file: the disk can block for seconds.
-                    using (new BlockedLog())
+                    using (var log = new BlockedLog())
                     {
                         long ended = LastActive(way, stop, stopped, () => follow.Status + "; " + goToController.Status);
                         ways.Add((way, Withheld(started, ended), Resumed(ended)));
                         if (holds) { HoldFirst(way, ended); }
+                        if (error) { log.ErrorWithoutText(way); }
                     }
                 }
                 bool Holds() => setpoints.Last().North == 0 && setpoints.Last().East == 0;
                 WayOut("fly follow operator stop", followStarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
-                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
+                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test", false }));
                 // A stop in the quiet start sends its one zero-velocity hold and no motion setpoint.
                 long restarted = StartFollow(3);
                 PumpUntil(() => Stopwatch.GetTimestamp() - restarted > Stopwatch.Frequency / 2, 2, () => "0.5 s of follow");
                 WayOut("fly follow stop in the quiet start", restarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
-                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
+                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test", false }));
                 var inQuiet = setpoints.Where(value => value.Ticks > restarted).ToList();
                 Check(inQuiet.Count <= 1 && inQuiet.All(value => value.North == 0 && value.East == 0),
                     "A stop in the quiet start sent a motion setpoint: " + string.Join("; ", inQuiet.Select(value =>
@@ -481,7 +527,7 @@ internal static partial class VideoLifetimeTests
                 epochField.SetValue(emptied, epochField.GetValue(map));
                 typeof(ObstacleMemory).GetField("_cells", Private).SetValue(emptied, null);
                 WayOut("fly to here fault", faultStarted, () => !goToController.Active, () => follow.Map = emptied,
-                    holds: true);
+                    holds: true, error: true);
                 Check(goToController.Status.StartsWith("GO TO stopped: fault", StringComparison.Ordinal),
                     "The go-to did not stop on the fault: " + goToController.Status);
                 follow.Map = map;
@@ -561,13 +607,26 @@ internal static partial class VideoLifetimeTests
     {
         var input = GetField<VideoInputProfile>(player, "_input");
         VideoDepthSample Applied() => (VideoDepthSample)lastDepth.GetValue(player);
+        // The next depth frame. The UI thread of this test sends the gimbal reports, so a computer that stops it for 0.5 s
+        // also stops the reports, and NOMAD correctly refuses the frames of that time. The UI gets only the newest depth
+        // frame, and at most two older ones are in the lanes: more than 3 refused frames are a fault of NOMAD.
+        void NextFrame(string name)
+        {
+            for (int missing = 0; ;)
+            {
+                var before = Applied();
+                pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => name);
+                string refusal = GetField<string>(player, "_depthRefusal");
+                if (refusal?.StartsWith("no gimbal attitude report", StringComparison.Ordinal) != true) { return; }
+                Check(++missing <= 3, name + ": " + missing + " depth frames without a gimbal report: " + refusal);
+            }
+        }
         try
         {
             input.CameraDelayEstimateMs = 250;
             var before = Applied();
             pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a depth frame with a 250 ms camera delay");
-            before = Applied();
-            pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a second depth frame");
+            NextFrame("a second depth frame");
             long expected = Applied().ReceivedTicks - Stopwatch.Frequency / 4;
             Check(GetField<string>(player, "_depthRefusal") == null && Math.Abs(follow.ObstacleTicks - expected) <= 1,
                 "The scan time must be the receipt less the 250 ms camera delay: off by " +
@@ -576,8 +635,7 @@ internal static partial class VideoLifetimeTests
             input.CameraDelayEstimateMs = 600;
             before = Applied();
             pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a depth frame with a 600 ms camera delay");
-            before = Applied();
-            pumpUntil(() => !ReferenceEquals(Applied(), before), 2, () => "a second 600 ms depth frame");
+            NextFrame("a second 600 ms depth frame");
             Check(GetField<string>(player, "_depthRefusal") == null,
                 "A frame captured 0.6 s ago was not scanned: " + GetField<string>(player, "_depthRefusal"));
             // Older than DepthAliveSeconds (2 s): no scan, and fly follow holds.

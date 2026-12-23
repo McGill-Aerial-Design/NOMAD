@@ -10,7 +10,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
-using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Media = System.Windows.Media;
 using WpfPoint = System.Windows.Point;
@@ -32,6 +32,9 @@ namespace NOMAD.MissionPlanner
             Background = Media.Brushes.Black;
             _surface = new VideoSurface(this);
             AttachSelectionMouse(_surface);
+            // The Dashboard video has no Play button.
+            if (!_showControls)
+            { _surface.MouseLeftButtonUp += (sender, args) => { if (!_playbackRequested) { StartStream(); } }; }
             // The views always exist so status and tracking code can write to them; only a player with controls
             // shows them.
             _statusView = new VideoStatusView();
@@ -63,11 +66,30 @@ namespace NOMAD.MissionPlanner
             var frame = _displayFrame;
             if (frame == null || _frameBitmap == null)
             {
+                if (!_showControls) { PaintStatus(surface, graphics); }
                 return;
             }
 
             graphics.DrawImage(_frameBitmap, ToRect(VideoGeometry.ImageRectangle(frame.Size, surface.Viewport)));
             PaintOverlays(surface, graphics);
+            if (!_showControls && _displayedVideoFrame?.Fresh == false) { PaintStatus(surface, graphics); }
+        }
+
+        // The Dashboard video has no status line, so the picture tells why it is black or stands still.
+        private void PaintStatus(VideoSurface surface, Media.DrawingContext graphics)
+        {
+            string text = _lblStatus.Text + (_playbackRequested ? "" : "\nClick to play again.");
+            var status = new Media.FormattedText(text, CultureInfo.CurrentUICulture, System.Windows.FlowDirection.LeftToRight,
+                new Media.Typeface(WpfTheme.Font.Source), 13, _lblStatus.Foreground,
+                Media.VisualTreeHelper.GetDpi(surface).PixelsPerDip)
+            {
+                MaxTextWidth = Math.Max(1, surface.ActualWidth - 24), MaxTextHeight = Math.Max(1, surface.ActualHeight - 24),
+                TextAlignment = System.Windows.TextAlignment.Center,
+            };
+            double top = Math.Max(12, (surface.ActualHeight - status.Height) / 2);
+            graphics.DrawRoundedRectangle(LabelPlate, null, new System.Windows.Rect(
+                (surface.ActualWidth - status.Width) / 2 - 6, top - 4, status.Width + 12, status.Height + 8), 3, 3);
+            graphics.DrawText(status, new WpfPoint(12, top));
         }
 
         private void PaintOverlays(VideoSurface surface, Media.DrawingContext graphics)
@@ -254,54 +276,63 @@ namespace NOMAD.MissionPlanner
             { args.Handled = true; ToggleFullscreen(); }
         }
 
-        public void TakeSnapshot() => TakeSnapshot(Environment.GetFolderPath(Environment.SpecialFolder.Desktop));
+        public void TakeSnapshot() => UiAsync.Run(null, () => SaveSnapshotAsync(null), "Snapshot");
 
-        internal string TakeSnapshot(string directory)
+        // Each one keeps its frame until the disk has it, and the frames of the video use the same memory.
+        private const int WaitingSnapshots = 3;
+        private int _snapshots;
+
+        // Without a folder: the Desktop. Returns the path, or null. The Desktop can be a folder of OneDrive, so the pool does
+        // all work with the disk.
+        internal async Task<string> SaveSnapshotAsync(string directory)
         {
             ValidateUiThread();
-            var source = _displayFrame;
-            if (source == null)
+            if (_displayedVideoFrame == null)
             {
                 _lblStatus.Text = "No frame available";
                 return null;
             }
 
-            try
+            const string Saving = "Saving the snapshot…";
+            string path = null, file = $"NOMAD_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png";
+            ShowSaved(Saving, WpfTheme.SecondaryText);
+            _snapshots++;
+            bool saved = await Guard.TryAsync("Snapshot", () =>
             {
-                if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathRooted(directory))
-                { throw new ArgumentException("An absolute snapshot folder is required."); }
-                string path = Path.Combine(directory, $"NOMAD_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png");
-                WriteSnapshot(source, path);
-                _lblStatus.Text = $"Saved: {Path.GetFileName(path)}";
-                _savedStatusUntil = System.Diagnostics.Stopwatch.GetTimestamp() + 3 * System.Diagnostics.Stopwatch.Frequency;
-                _lblStatus.Foreground = WpfTheme.Success;
-                return path;
-            }
-            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
-                error is ExternalException || error is ArgumentException || error is NotSupportedException)
+                if (_snapshots > WaitingSnapshots)
+                { throw new InvalidOperationException("The last snapshots are not saved yet. Wait, then try again."); }
+                var frame = _displayedVideoFrame.Retain();
+                return _pictures.Run(() =>
+                {
+                    try
+                    {
+                        string folder = directory ?? Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+                        if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathRooted(folder))
+                        { throw new ArgumentException("An absolute snapshot folder is required."); }
+                        path = Path.Combine(folder, file);
+                        WriteSnapshot(frame.Image, path);
+                    }
+                    finally { frame.Dispose(); }
+                });
+            }, NewFile.Notify);
+            _snapshots--;
+            // The video can stop during the write. Then its text stays: no later frame would bring it back.
+            if (!IsDisposed && (_session.IsActive || _lblStatus.Text == Saving))
             {
-                _lblStatus.Text = "Snapshot could not be saved; check the output folder";
-                _lblStatus.Foreground = WpfTheme.Error;
-                return null;
+                ShowSaved(saved ? "Saved: " + file : "Snapshot could not be saved", saved ? WpfTheme.Success : WpfTheme.Error);
             }
+            return saved ? path : null;
+        }
+
+        private void ShowSaved(string text, Media.Brush color)
+        {
+            _lblStatus.Text = text; _lblStatus.Foreground = color;
+            _savedStatusUntil = System.Diagnostics.Stopwatch.GetTimestamp() + 3 * System.Diagnostics.Stopwatch.Frequency;
         }
 
         internal static void WriteSnapshot(Bitmap source, string path)
         {
-            bool created = false;
-            try
-            {
-                using (var snapshot = (Bitmap)source.Clone())
-                using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                { created = true; snapshot.Save(output, System.Drawing.Imaging.ImageFormat.Png); }
-            }
-            catch
-            {
-                try { if (created) { File.Delete(path); } }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-                throw;
-            }
+            using (var snapshot = (Bitmap)source.Clone()) { NewFile.WritePng(path, snapshot); }
         }
 
         internal void UpdateInput(VideoInputProfile input)
@@ -316,7 +347,8 @@ namespace NOMAD.MissionPlanner
             _session.ConfigureTracking(_input);
             SetTrackingMode(_input.TrackingMode == "Area" ? VisualTrackingMode.Area : VisualTrackingMode.Object);
             _session.ConfigureDetection(_session.DetectionEnabled, _input.DetectorModelProfilePath);
-            if (wasPlaying) { StartStream(); }
+            // The Dashboard video has no Play button: it plays each input that the operator selects, also after an error.
+            if (wasPlaying || (!_showControls && _host != null)) { StartStream(); }
         }
 
         public void UpdateStreamUrl(string newUrl)

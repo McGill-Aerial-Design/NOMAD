@@ -4,6 +4,7 @@ using System;
 using System.Drawing;
 using System.Diagnostics;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -30,7 +31,7 @@ namespace NOMAD.MissionPlanner
         private long _detectionRevision, _sequence;
         private long _generation;
         private VideoState _state;
-        private string _error;
+        private string _error, _streamFault;
         private readonly NOMADConfig _trackingAircraft;
         private VideoInputProfile _trackingProfile;
 
@@ -52,17 +53,47 @@ namespace NOMAD.MissionPlanner
 
         public VideoState State { get { lock (_gate) { return _state; } } }
         public string Error { get { lock (_gate) { return _error; } } }
+        // The error that ended the camera, from the error until the next stream. The state stays Streaming while the
+        // camera closes, and the last pictures can still be fresh: do not take a new target from them.
+        internal string StreamFault { get { lock (_gate) { return _streamFault; } } }
         internal string VisionError { get { lock (_gate) { return _visionError; } } }
+        // For the status bar: the newest error comes first, so an old text does not hide a later one. Null: no error.
+        internal string AnalysisError
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    string all = string.Join(" ", new[] { (_visionErrorOrder, _visionError), (_trackerErrorOrder, _trackerError),
+                        (_depthErrorOrder, _depthError) }.Where(item => item.Item2 != null)
+                        .OrderByDescending(item => item.Item1).Select(item => item.Item2));
+                    return all == "" ? null : all;
+                }
+            }
+        }
+        private long _errorOrder, _visionErrorOrder, _trackerErrorOrder, _depthErrorOrder;
+        // The vision error of a media worker that ended, until the video starts again or accepts a new target.
+        private string _workerError;
+        // Call these with _gate.
+        private void SetVisionError(string text) { _visionError = text; _visionErrorOrder = ++_errorOrder; }
+        private void SetTrackerError(string text) { _trackerError = text; _trackerErrorOrder = ++_errorOrder; }
+        private void SetDepthError(string text) { _depthStatus = _depthError = text; _depthErrorOrder = ++_errorOrder; }
+        private void ClearWorkerError()
+        {
+            if (_visionError == _workerError) { _visionError = null; }
+            _workerError = null;
+        }
+        // The end of an error text: after a stop, the video does not continue.
+        private static string VideoContinues(CancellationToken token) => token.IsCancellationRequested ? "" : " Video continues.";
         internal bool DetectionEnabled { get { lock (_gate) { return _detectionEnabled; } } }
         internal void ConfigureDetection(bool enabled, string modelProfilePath)
         {
-            string detectorPath = new VisionModelCatalog().DetectorPath(modelProfilePath);
             lock (_gate)
             {
                 CancelLater(_visionCancellation);
                 ++_detectionRevision;
                 _detectionEnabled = enabled;
-                _modelProfilePath = detectorPath;
+                _modelProfilePath = modelProfilePath;
                 _visionError = null;
                 _detectionLoading = false;
                 ClearPendingFrame();
@@ -86,7 +117,7 @@ namespace NOMAD.MissionPlanner
                 _cancellation = new CancellationTokenSource();
                 var token = _cancellation.Token;
                 var generation = ++_generation;
-                _error = null;
+                _error = null; _trackerError = null; _targetFault = null; ClearWorkerError();
                 _state = VideoState.Starting;
                 _worker = Task.Factory.StartNew(() => Run(pipeline, shareKey, generation, token), CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -96,7 +127,7 @@ namespace NOMAD.MissionPlanner
 
         private void Run(string pipeline, string shareKey, long generation, CancellationToken token)
         {
-            try
+            RunWork("Video stream", () => token.IsCancellationRequested, () =>
             {
                 while (!token.IsCancellationRequested)
                 {
@@ -111,7 +142,7 @@ namespace NOMAD.MissionPlanner
                             {
                                 generation = _generation;
                                 if (_state == VideoState.Stopping || _state == VideoState.Disposed) { return; }
-                                _state = VideoState.Streaming;
+                                _state = VideoState.Streaming; _streamFault = null;
                             }
                             ReadFrames(resource, generation, token);
                         }
@@ -128,22 +159,33 @@ namespace NOMAD.MissionPlanner
                         }
                     }
                 }
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-            catch (Exception error)
-            { lock (_gate) { if (_state != VideoState.Disposed && !(token.IsCancellationRequested && IsWorkerFailure(error)))
-                { _error = error.Message; } } }
-            finally
+            }, (name, error) =>
             {
                 lock (_gate)
                 {
-                    if (_state != VideoState.Stopping && _state != VideoState.Disposed)
+                    if (_state != VideoState.Disposed && !(token.IsCancellationRequested && IsWorkerFailure(error)))
                     {
-                        RetireRegion(); ClearPendingFrame(); _state = VideoState.Stopped;
-                        _cancellation?.Dispose(); _cancellation = null;
+                        _error = !IsWorkerFailure(error) ? error.Message :
+                            "Media worker stopped (" + MediaWorkerHost.LastFailure + "). Start the video again.";
+                        EndTarget(_error);
                     }
                 }
+            });
+            lock (_gate)
+            {
+                if (_state != VideoState.Stopping && _state != VideoState.Disposed)
+                {
+                    RetireRegion(); ClearPendingFrame(); _state = VideoState.Stopped;
+                    _cancellation?.Dispose(); _cancellation = null;
+                }
             }
+        }
+
+        // The end of the media worker can have ended the target before this, and then its text stays.
+        private void EndTarget(string cause)
+        {
+            lock (_gate)
+            { RetireRegion(); _targetFault = _targetFault ?? "Tracking stopped: the video failed: " + cause; }
         }
 
         private static bool IsWorkerFailure(Exception error) => error is MediaWorkerException ||
@@ -156,9 +198,13 @@ namespace NOMAD.MissionPlanner
                 if (_state == VideoState.Stopped || _state == VideoState.Stopping || _state == VideoState.Disposed) { return; }
                 ++_generation; ++_detectionRevision; _plainRecovery = true; CancelLater(_visionCancellation); _detectionEnabled = false; _detectionLoading = false;
                 RetireRegion(); ClearPendingFrame(); _pendingTracking = null;
-                ++_depthRevision; _depthEnabled = false; _pendingDepth = null; _depthStatus = null;
-                _visionError = "Media worker stopped (" + MediaWorkerHost.LastFailure + "); detection, tracking and " +
+                if (_depthEnabled) { _depthStatus = "Depth off: the media worker stopped (" + MediaWorkerHost.LastFailure + ")."; }
+                ++_depthRevision; _depthEnabled = false; _pendingDepth = null; _depthError = null;
+                _workerError = "Media worker stopped (" + MediaWorkerHost.LastFailure + "); detection, tracking and " +
                     "depth are off. Select again after video recovers.";
+                SetVisionError(_workerError);
+                _trackerError = null;
+                _targetFault = "Tracking stopped: the media worker stopped (" + MediaWorkerHost.LastFailure + ").";
                 _state = VideoState.Starting;
             }
         }
@@ -174,13 +220,11 @@ namespace NOMAD.MissionPlanner
                 var depthWorker = new DepthWorker(this, source.Token);
                 long depthDue = 0;
                 var depth = new AnalysisLane((candidate, frame) =>
-                {
-                    try { depthWorker.Process(frame, generation); }
-                    catch (OperationCanceledException) { }
-                }, source.Token, cleanup: depthWorker.Dispose);
+                    RunWork("Depth", () => source.IsCancellationRequested, () => depthWorker.Process(frame, generation),
+                        (name, error) => depthWorker.Fail(error)), source.Token, cleanup: depthWorker.Dispose);
                 var detector = new AnalysisLane((candidate, frame) =>
                 {
-                    try
+                    RunWork("Detection", () => detection.Token.IsCancellationRequested, () =>
                     {
                         var current = detection.Current(candidate.Frame.DetectionRevision,
                             candidate.Detect, candidate.Model);
@@ -188,24 +232,29 @@ namespace NOMAD.MissionPlanner
                             ? current.Detect(frame.Image, detection.Token) : Array.Empty<VideoDetection>();
                         lock (candidate.Gate)
                         { candidate.Detections = values; candidate.Identity = current?.Identity ?? ""; }
-                    }
-                    catch (OperationCanceledException) { }
-                    catch (Exception error) { detection.Fail(candidate.Frame.DetectionRevision, error); }
-                    finally { lock (candidate.Gate) { candidate.DetectionDone = true; } }
+                    }, (name, error) => detection.Fail(candidate.Frame.DetectionRevision, error));
+                    lock (candidate.Gate) { candidate.DetectionDone = true; }
                 }, source.Token, cleanup: detection.Dispose);
                 var tracker = new AnalysisLane((candidate, frame) =>
                 {
-                    try
+                    void Show(VideoRegionResult region)
                     {
-                        var region = tracking.Update(frame.Image, frame.ReceivedTicks, frame.Sequence, frame.Motion);
                         lock (candidate.Gate) { candidate.Region = region; }
                         if (region != null)
                         { PublishTrackingSample(generation, new VideoTrackingSample(frame.Image.Size, frame.Sequence,
                             generation, frame.ReceivedTicks, frame.ReceivedUtc, region, frame.Motion)); }
                     }
-                    catch (OperationCanceledException) { }
-                    catch (Exception error) { Log.Error("Tracking unavailable: " + error.GetType().Name); }
-                    finally { lock (candidate.Gate) { candidate.TrackingDone = true; } }
+                    RunWork("Tracking", () => source.IsCancellationRequested,
+                        () => Show(tracking.Update(frame.Image, frame.ReceivedTicks, frame.Sequence, frame.Motion)),
+                        (name, error) =>
+                        {
+                            var ended = tracking.End("Tracking stopped: the tracker failed. Select the target again.");
+                            Show(ended);
+                            // The next target clears the text of the status bar, and Auto follow selects it at once. Null: a
+                            // new selection or the end of the media worker ended this target first.
+                            if (ended != null) { Guard.Notify(name, error); }
+                        });
+                    lock (candidate.Gate) { candidate.TrackingDone = true; }
                 }, source.Token, tracking.Warm, tracking.Dispose);
                 try
                 {
@@ -216,6 +265,8 @@ namespace NOMAD.MissionPlanner
                         VideoFrame frame = null;
                         try
                         {
+                            // Without the display lane the picture stands still, so its error ends the stream.
+                            if (display.Completion.IsFaulted) { display.Completion.GetAwaiter().GetResult(); }
                             image = MediaPixels.Own(image, received);
                             if (_trackingAircraft != null) { motionHistory.Capture(received, _trackingProfile); }
                             var motion = motionHistory.Snapshot(received, _trackingProfile.CameraDelayEstimateMs);
@@ -243,6 +294,12 @@ namespace NOMAD.MissionPlanner
                         finally { frame?.Dispose(); MediaPixels.Dispose(image); }
                     }
                 }
+                // Now, because the end of the lanes and of the camera can take seconds. The view would say "Video stale".
+                catch (Exception error) when (!token.IsCancellationRequested && !IsWorkerFailure(error))
+                {
+                    lock (_gate) { _streamFault = error.Message; EndTarget(error.Message); }
+                    throw;
+                }
                 finally
                 {
                     source.Cancel(); detector.Stop(); tracker.Stop(); depth.Stop(); display.Stop();
@@ -261,8 +318,11 @@ namespace NOMAD.MissionPlanner
                     sample.Sequence <= _trackingSequence) { return; }
                 _trackingSequence = sample.Sequence; _pendingTracking = sample;
             }
-            ResultPublished?.Invoke();
+            NotifyResult();
         }
+
+        // The view also takes each result on its timer, so a failed handler does not stop tracking or depth.
+        private void NotifyResult() => Guard.Try("Video result", () => ResultPublished?.Invoke(), Guard.Notify);
 
         // Runs on the publishing thread after a tracking or depth result is published, so the UI can take it before
         // its next timer tick. It must not block: PublishVideoFrame calls it under _gate.
@@ -275,7 +335,12 @@ namespace NOMAD.MissionPlanner
         private static void CancelLater(CancellationTokenSource source)
         {
             if (source == null) { return; }
-            Task.Run(() => { try { source.Cancel(); } catch (ObjectDisposedException) { } });
+            // The token is canceled before its callbacks run, so an error of a callback does not keep the work alive.
+            Task.Run(() => Guard.Try("Video cancellation", () =>
+            {
+                try { source.Cancel(); }
+                catch (ObjectDisposedException) { Log.Info("Video work ended before its cancellation"); }
+            }, Guard.LogOnly));
         }
 
         internal void PublishFrame(long generation, Bitmap frame) =>

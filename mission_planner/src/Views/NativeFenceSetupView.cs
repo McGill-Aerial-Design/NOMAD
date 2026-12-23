@@ -16,6 +16,8 @@ namespace NOMAD.MissionPlanner
         internal string Coordinates = "";
         internal bool LongitudeFirst;
         internal NativePlanDrafts Drafts;
+        // The writes that the operator confirmed last. They can end after their page.
+        internal FenceParameters Applying;
     }
 
     public sealed partial class NativeFenceSetupView : UserControl
@@ -33,7 +35,6 @@ namespace NOMAD.MissionPlanner
             BackColor = NOMADTheme.BG_DARK;
             ForeColor = NOMADTheme.TEXT_PRIMARY;
             var layout = new Wpf.StackPanel();
-            Add(layout, WpfUi.Section("FENCE SETUP"));
             var polygon = Group(layout, "Polygon draft");
             _order = new Wpf.ComboBox { Width = 240, HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
             _order.Items.Add("Latitude, longitude"); _order.Items.Add("Longitude, latitude");
@@ -162,7 +163,7 @@ namespace NOMAD.MissionPlanner
             if (disposing)
             {
                 _parameterShutdown.Dispose();
-                _parameters?.Dispose();
+                if (_parameters != _input.Applying) { _parameters?.Dispose(); }
             }
             base.Dispose(disposing);
         }

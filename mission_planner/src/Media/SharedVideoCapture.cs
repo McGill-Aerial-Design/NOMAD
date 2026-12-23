@@ -2,6 +2,7 @@
 // Copyright 2026 The NOMAD Authors
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
 using System.Threading.Tasks;
@@ -47,41 +48,54 @@ namespace NOMAD.MissionPlanner
                     token.ThrowIfCancellationRequested();
                     using (var native = Factory())
                     {
-                        native.Start(Pipeline, token);
-                        token.ThrowIfCancellationRequested();
-                        started = true; Ready.TrySetResult(true);
-                        while (!token.IsCancellationRequested)
+                        try
                         {
-                            var image = native.ReadFrame(token, out long ticks, out DateTime utc);
-                            try
+                            native.Start(Pipeline, token);
+                            token.ThrowIfCancellationRequested();
+                            started = true; Ready.TrySetResult(true);
+                            while (!token.IsCancellationRequested)
                             {
-                                if (image == null) { break; }
-                                token.ThrowIfCancellationRequested();
-                                Viewer[] viewers;
-                                lock (Gate) { viewers = Viewers.ToArray(); }
-                                foreach (var viewer in viewers) { viewer.Publish(image, ticks, utc); }
+                                var image = native.ReadFrame(token, out long ticks, out DateTime utc);
+                                try
+                                {
+                                    if (image == null) { break; }
+                                    token.ThrowIfCancellationRequested();
+                                    Viewer[] viewers;
+                                    lock (Gate) { viewers = Viewers.ToArray(); }
+                                    foreach (var viewer in viewers) { viewer.Publish(image, ticks, utc); }
+                                }
+                                finally { MediaPixels.Dispose(image); }
                             }
-                            finally { MediaPixels.Dispose(image); }
                         }
+                        // Now, because the camera can take seconds to close, and fly follow needs the cause at once.
+                        catch (Exception error) when (!token.IsCancellationRequested)
+                        { failure = error; EndViewers(error); throw; }
                     }
                 }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-                catch (Exception error) { failure = error; }
+                // All viewers left: the usual end, not a failure.
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { failure = null; }
+                // This thread has no caller. Each viewer gets the error below and shows it.
+                catch (Exception error) { failure = failure ?? error; }
                 finally
                 {
                     Failure = failure;
                     if (!started) { StartError = failure; }
-                    Viewer[] viewers;
+                    EndViewers(failure);
                     lock (Gate)
                     {
-                        Closing = true;
-                        viewers = Viewers.ToArray();
                         if (Captures.TryGetValue(Key, out var current) && ReferenceEquals(current, this))
                         { Captures.Remove(Key); }
                     }
-                    foreach (var viewer in viewers) { viewer.End(failure); }
                     Ready.TrySetResult(false);
                 }
+            }
+
+            // A new viewer then waits for the end of this capture, so the camera is never open two times.
+            private void EndViewers(Exception failure)
+            {
+                Viewer[] viewers;
+                lock (Gate) { Closing = true; viewers = Viewers.ToArray(); }
+                foreach (var viewer in viewers) { viewer.End(failure); }
             }
         }
 
@@ -99,12 +113,18 @@ namespace NOMAD.MissionPlanner
 
             internal Viewer(string key, Func<IVideoPipeline> factory) { _key = key; _factory = factory; }
 
+            // All windows change to other receiver settings at the same time, but the old receiver needs a moment to
+            // close. After this time, a window still plays with the old settings. A field, for the tests.
+            private static int _oldReceiverMilliseconds = 5000;
+
             public void Start(string pipeline, CancellationToken token)
             {
+                var clock = Stopwatch.StartNew();
                 while (true)
                 {
                     token.ThrowIfCancellationRequested();
                     Task closing = null;
+                    int wait = Timeout.Infinite;
                     lock (Gate)
                     {
                         if (_capture != null || _disposed) { throw new InvalidOperationException("Video viewer was retired."); }
@@ -119,12 +139,20 @@ namespace NOMAD.MissionPlanner
                                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
                             }
                             else if (!string.Equals(capture.Pipeline, pipeline, StringComparison.OrdinalIgnoreCase))
-                            { throw new InvalidOperationException("This video input is already playing with different receiver settings."); }
-                            _capture = capture;
-                            capture.Viewers.Add(this);
+                            {
+                                // Not for a receiver that closes already: that one only needs its time.
+                                wait = _oldReceiverMilliseconds - (int)clock.ElapsedMilliseconds;
+                                if (wait <= 0)
+                                {
+                                    throw new InvalidOperationException(
+                                        "Another video window still plays this source with different receiver settings.");
+                                }
+                                closing = capture.Worker;
+                            }
+                            if (closing == null) { _capture = capture; capture.Viewers.Add(this); }
                         }
                     }
-                    if (closing != null) { closing.Wait(token); continue; }
+                    if (closing != null) { closing.Wait(wait, token); continue; }
                     _capture.Ready.Task.Wait(token);
                     token.ThrowIfCancellationRequested();
                     if (_capture.StartError != null)
@@ -149,6 +177,8 @@ namespace NOMAD.MissionPlanner
             {
                 lock (_gate)
                 {
+                    // The first end has the cause.
+                    if (_ended) { return; }
                     _ended = true; _error = error;
                     MediaPixels.Dispose(_pending); _pending = null;
                     Monitor.PulseAll(_gate);

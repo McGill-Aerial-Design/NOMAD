@@ -26,18 +26,13 @@ namespace NOMAD.MissionPlanner
             NOMADMainScreen.SetVideoShutdown(new System.Threading.CancellationToken(true));
             NOMADMainScreen.SetVideoInputSelection(null);
             NOMADMainScreen.SetVideoInputUpdate(null);
-            try { shutdown?.Cancel(); }
-            catch (System.Exception error) { Log.Error("Video shutdown cancellation failed: " + error); }
-            finally
-            {
-                shutdown?.Dispose();
-                hud?.Retire();
-                if (final) { MediaWorkerHost.Shutdown(); }
-            }
+            Guard.Try("Video shutdown", () => shutdown?.Cancel(), Guard.LogOnly);
+            shutdown?.Dispose();
+            hud?.Retire();
+            if (final) { MediaWorkerHost.Shutdown(); }
             System.Action cleanup = () =>
             {
-                try { hud?.Dispose(); }
-                catch (System.Exception error) { Log.Error("HUD video cleanup failed: " + error); }
+                Guard.Try("HUD video cleanup", () => hud?.Dispose(), Guard.LogOnly);
                 if (menu != null)
                 {
                     menu.Click -= OnHudVideoMenuClicked;
@@ -48,7 +43,9 @@ namespace NOMAD.MissionPlanner
             if (form != null && !form.IsDisposed && form.InvokeRequired)
             {
                 try { form.BeginInvoke(cleanup); }
-                catch (System.InvalidOperationException) { }
+                // The window of Mission Planner closed first. Retire stopped the video above.
+                catch (System.InvalidOperationException error)
+                { Log.Info("The HUD video display was not released, because the window closed: " + error.Message); }
             }
             else { cleanup(); }
         }

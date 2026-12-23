@@ -215,7 +215,7 @@ internal static partial class VideoLifetimeTests
                 GoToStep(peer, goTo, follow, epoch);
                 peer.Until(() => setpoints.Count > 0, "a setpoint before the video ends");
                 var pipeline = new FakeVideoPipeline();
-                using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "End", Url = "udp://@:5600" }, true,
+                using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "End", Url = OwnAddress() }, true,
                     System.Threading.CancellationToken.None, () => pipeline, peer.Config,
                     createTracker: (token, mode) => new FakeVisualTracker()))
                 {
@@ -227,7 +227,7 @@ internal static partial class VideoLifetimeTests
                             new object[] { new Action(() => throw new InvalidOperationException("Injected view fault")) });
                     }
                     else { pipeline.Frames.CompleteAdding(); WaitUi(() => { Tick(player); return !goTo.Active; }, "the video end"); }
-                    string reason = failed ? "the video view failed" : "the video ended";
+                    string reason = failed ? "the video view failed (InvalidOperationException; see the log)" : "the video ended";
                     peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
                     Check(!goTo.Active && goTo.Status == "GO TO stopped: " + reason +
                         "; zero-velocity setpoint written to the link.",
@@ -242,7 +242,7 @@ internal static partial class VideoLifetimeTests
             GoToStep(peer, goTo, follow, epoch);
             peer.Pump(150);
             Check(!goTo.Active && setpoints.Count == 0 &&
-                goTo.Status == "GO TO stopped: select GUIDED in Mission Planner first. No command sent.",
+                goTo.Status == "GO TO stopped: the mode is LOITER, not GUIDED. No command sent.",
                 "A pilot mode change must end the go-to without a command: " + goTo.Status + "; " + Show(setpoints));
             Check(!goTo.Stop("GO TO stopped: operator stop") && goTo.Status.EndsWith(" No command sent.",
                 StringComparison.Ordinal), "Stop after a mode change must not claim a hold: " + goTo.Status);
@@ -274,7 +274,7 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    // A fault whose text is made only after the hold is on the wire, or after 2 s.
+    // A fault that knows whether its text was made, and whether the hold was on the wire before that, or in 2 s.
     private sealed class SlowTextFault : Exception
     {
         private readonly Func<bool> _holdSent;
@@ -289,7 +289,7 @@ internal static partial class VideoLifetimeTests
     }
 
     // A fault that leaves the result pass of the video view, while the log file is blocked: the hold is on the wire
-    // before NOMAD makes the text of the fault. A stop that throws skips no other hold and hides no fault.
+    // before the log thread makes the text of the fault. A stop that throws skips no other hold and hides no fault.
     private static void ViewFaultHolds()
     {
         using (var peer = new TrackingPeer())
@@ -299,7 +299,7 @@ internal static partial class VideoLifetimeTests
             EmbeddedVideoPlayer Player(TargetFollowController follow, PlannedGoToController goTo)
             {
                 var pipeline = new FakeVideoPipeline();
-                var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Fault", Url = "udp://@:5600" }, true,
+                var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Fault", Url = OwnAddress() }, true,
                     System.Threading.CancellationToken.None, () => pipeline, peer.Config,
                     createTracker: (token, mode) => new FakeVisualTracker());
                 player.StartStream(); Wait(pipeline.ReadEntered, "the source of the view fault");
@@ -333,9 +333,17 @@ internal static partial class VideoLifetimeTests
                         new VideoMotionSnapshot(epoch, null, seconds => throw fault)));
                     var pass = Delegate.CreateDelegate(typeof(Action), player,
                         typeof(EmbeddedVideoPlayer).GetMethod("ApplyResults", Private));
-                    using (new BlockedLog()) { guarded.Invoke(player, new object[] { pass }); }
                     string command = goingTo ? "fly to here" : "fly follow";
-                    // Only Guarded makes the text, so a value here means that the fault left the result pass.
+                    using (var blocked = new BlockedLog())
+                    {
+                        guarded.Invoke(player, new object[] { pass });
+                        peer.Until(() => setpoints.Count > 0 && setpoints.Last().vx == 0 && setpoints.Last().vy == 0,
+                            () => "the hold of " + command + " while the log file is blocked: " + Show(setpoints));
+                        blocked.Holds();
+                        Check(!fault.HoldFirst.HasValue, "The UI thread made the text of the fault during " + command);
+                    }
+                    Check(Log.Flush(5000), "The fault of " + command + " was not logged");
+                    // Only the log makes the text, so a value here means that the fault left the result pass.
                     Check(fault.HoldFirst.HasValue, "The result pass did not fault during " + command + ": session " +
                         session.State + ", thrown at " + fault.StackTrace);
                     Check(fault.HoldFirst == true && !goTo.Active && !follow.Active, "The hold of " + command +

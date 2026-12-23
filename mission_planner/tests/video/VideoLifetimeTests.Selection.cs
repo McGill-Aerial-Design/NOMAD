@@ -17,7 +17,7 @@ internal static partial class VideoLifetimeTests
             var first = new FakeVideoPipeline { HoldRead = true, LateFrame = new Bitmap(1, 1) };
             var next = new FakeVideoPipeline();
             int created = 0;
-            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "First", Url = "udp://@:5600" },
+            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "First", Url = OwnAddress() },
                 true, CancellationToken.None, () => ++created == 1 ? first : next))
             {
                 player.StartStream(); Wait(first.ReadEntered, "pending restart original input");
@@ -121,8 +121,8 @@ internal static partial class VideoLifetimeTests
             (string)GetField<System.Windows.Controls.ComboBox>(preview, "_selector").SelectedItem == "Alternate" && second.Starts == 1,
             "Failed selection did not restore the selector/current playback.");
         var failure = GetField<System.Windows.Controls.TextBlock>(preview, "_selectionError");
-        Check(failure.Visibility == System.Windows.Visibility.Visible && failure.Text.Contains("not changed or saved"),
-            "Failed source save silently restored the selection without an immediately visible explanation.");
+        Check(failure.Visibility == System.Windows.Visibility.Visible && failure.Text.Contains("The camera was not changed."),
+            "A refused camera change silently restored the selection without an immediately visible explanation.");
     }
 
     private static void ActiveVideoInputSave()
@@ -147,7 +147,8 @@ internal static partial class VideoLifetimeTests
         long generation = (long)generationField.GetValue(null);
         var first = new FakeVideoPipeline();
         var second = new FakeVideoPipeline();
-        var sources = new Queue<FakeVideoPipeline>(new[] { first, second });
+        var third = new FakeVideoPipeline();
+        var sources = new Queue<FakeVideoPipeline>(new[] { first, second, third });
         using var hud = new PictureBox();
         using var video = new HudVideoPlayer(hud, frame => hud.Image = frame, () => hud.Image, () => sources.Dequeue());
         SetField(plugin, "_hudVideo", video);
@@ -176,12 +177,12 @@ internal static partial class VideoLifetimeTests
         string blocked = Path.Combine(directory, "blocked");
         File.WriteAllText(blocked, "owned test blocker");
         SetField(profiles, "_path", Path.Combine(blocked, "profiles.json"));
-        Check(!saveModel(config, "Alternate", "") &&
-            config.SelectedVideoInput.DetectorModelProfilePath == modelPath && second.Starts == 1,
-            "Failed model persistence changed the selected default or source");
-        Check(!(bool)select.Invoke(plugin, new object[] { config, "Synthetic" }) &&
-            config.SelectedVideoInputName == "Alternate" && second.Starts == 1,
-            "Failed profile persistence changed the active source/HUD.");
+        Check(saveModel(config, "Alternate", "") &&
+            config.SelectedVideoInput.DetectorModelProfilePath == "" && second.Starts == 1,
+            "Failed model persistence refused the model or restarted the source");
+        Check((bool)select.Invoke(plugin, new object[] { config, "Synthetic" }) &&
+            config.SelectedVideoInputName == "Synthetic", "Failed profile persistence refused a camera change.");
+        WaitUi(() => third.ReadEntered.IsSet, "HUD input after a failed save");
         Check(!(bool)select.Invoke(plugin, new object[] { TwoInputs(), "Synthetic" }), "A stale profile selected video.");
         SetField(plugin, "_savingSettings", true);
         Check(!saveModel(config, "Alternate", ""),

@@ -15,8 +15,8 @@ Set-Location $ProjectDir
 $ProjectFile = "NOMADPlugin.csproj"
 $Configuration = "Release"
 $version = '0.5.0'
-# The DLL was 172.3 MB in December 2026. A larger limit is a decision: each operator downloads and stores these bytes.
-$maximumPluginBytes = 174000000
+# The DLL was 152.9 MB in December 2026. A larger limit is a decision: each operator downloads and stores these bytes.
+$maximumPluginBytes = 154500000
 
 # Step 1: Find MSBuild
 Write-Host "[1/4] Locating MSBuild..." -ForegroundColor Yellow

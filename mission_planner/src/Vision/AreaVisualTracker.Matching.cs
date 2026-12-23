@@ -44,7 +44,7 @@ namespace NOMAD.MissionPlanner
                 }
                 view.Descriptors.Dispose(); view.Descriptors = distinct.Clone(); view.Points = points.ToArray();
                 if (points.Count(point => Contains(view.Corners, point.Pt)) < localFeatures * .5)
-                { throw new ArgumentException("Area texture repeats; select a distinctive marked surface."); }
+                { throw new SelectionRefusedException("Area texture repeats; select a distinctive marked surface."); }
             }
         }
 

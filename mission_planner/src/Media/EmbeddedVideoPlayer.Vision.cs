@@ -184,11 +184,15 @@ namespace NOMAD.MissionPlanner
             { SetTrackingStatus("Calibrate this input in Settings → Video before tracking"); return false; }
             if (_input.ServoGimbalAxes.Count > 0 && !_input.ServoGimbalAxes.Any(axis => axis.Axis == "Pitch" || axis.Axis == "Yaw"))
             { SetTrackingStatus("Automatic tracking needs a pitch or yaw gimbal axis"); return false; }
-            if (_input.ServoGimbalAxes.Any(axis => axis.Axis == "Roll") && Math.Abs(GimbalController.TargetRollDeg) > .1)
+            // Before the angles: an input after this line stops the tracking that starts here.
+            long manual = GimbalController.ManualRevision;
+            if (!GimbalController.TryWrittenTarget(out float currentPitch, out float currentRoll, out float currentYaw,
+                out string refusal))
+            { SetTrackingStatus(refusal); return false; }
+            if (_input.ServoGimbalAxes.Any(axis => axis.Axis == "Roll") && Math.Abs(currentRoll) > .1)
             { SetTrackingStatus("Level the gimbal roll before automatic tracking"); return false; }
             if (!_input.DropOldFrames || _input.QueueMaxBuffers != 1)
             { SetTrackingStatus("Tracking needs Drop old frames and a one-frame queue in Settings → Video"); return false; }
-            float currentPitch = GimbalController.TargetPitchDeg, currentYaw = GimbalController.TargetYawDeg;
             if (currentPitch < _input.PitchMinDeg || currentPitch > _input.PitchMaxDeg ||
                 currentYaw < _input.YawMinDeg || currentYaw > _input.YawMaxDeg)
             { SetTrackingStatus("Move the manual target inside the calibrated limits before tracking"); return false; }
@@ -201,12 +205,11 @@ namespace NOMAD.MissionPlanner
             var mav = target?.Connection.MAV;
             if (!TryAircraftHeading(target, mav, out float heading))
             { SetTrackingStatus("Tracking requires fresh aircraft attitude and heartbeat"); return false; }
-            long manual = GimbalController.ManualRevision;
             lock (_visionGate)
             {
                 if (!_selectedRegion.HasValue || !_regionReady) { return false; }
                 ++_trackingRevision;
-                _tracking = true;
+                _tracking = true; _trackingEnd = null;
                 _trackingPaused = false;
                 _trackingVisible = true;
                 _trackingClaim = GimbalController.ClaimTracking();
@@ -225,22 +228,28 @@ namespace NOMAD.MissionPlanner
             return true;
         }
 
-        internal void StopTracking() { CancelFollow(); DisarmTracking("Tracking stopped"); }
-        private void OnManualGimbalInput() { CancelFollow(); DisarmTracking("Manual gimbal input"); }
+        internal void StopTracking() { CancelFollow(); DisarmTracking(OperatorStop); }
+        private void OnManualGimbalInput() { CancelFollow(); DisarmTracking(ManualInput); }
         private void OnAircraftChanged()
         {
             CancelFollow();
-            RetireTracking("Aircraft or connection changed; select again");
+            // Mission Planner reports one change more than once. The later reports find no selection, so they do not take
+            // the place of a newer status, for example why the camera delay check stopped.
+            RetireTracking("Aircraft or connection changed; select again", keepStatus: true);
         }
 
-        private void RetireTracking(string reason)
+        // ended: the cause when NOMAD, and not the operator, gives up the target. The operator gets it when the gimbal tracking ran.
+        // keepStatus: without a selection, the present status stays.
+        private void RetireTracking(string reason, string ended = null, bool keepStatus = false)
         {
             StopFlyFollow(reason);
             lock (_visionGate)
             {
-                bool changed = _tracking || _selectedRegion.HasValue;
+                bool changed = _tracking || _selectedRegion.HasValue, told = ended != null && _tracking;
                 ++_trackingRevision;
                 _tracking = false;
+                // The reason from before stays, but there is no target now.
+                _trackingEnd = ended == null ? null : _trackingEnd?.Replace(StartAgain, SelectAgain);
                 _selectedRegion = null; _selectedLabel = null; _regionReady = false;
                 _latestTrackingSample = null;
                 _selectionDetectorIdentity = null; _selectedAimPoint = null;
@@ -248,8 +257,8 @@ namespace NOMAD.MissionPlanner
                 _selectionInitialized = false; _trackingPaused = false; _trackingUnappliedYawChange = 0;
                 _servoTrackingController = default;
                 _trackingTarget = null; _trackingMav = null;
-                _trackingStatus = reason;
-                _trackingFeedback = null;
+                if (changed || !keepStatus) { _trackingStatus = reason; _trackingFeedback = null; }
+                if (told) { KeepTrackingEnd(ended, SelectAgain); }
                 if (changed) { RecordTrackingEvent("tracking-retired"); }
             }
             _session?.RetireRegion();
@@ -258,11 +267,12 @@ namespace NOMAD.MissionPlanner
         internal void SetTrackingStatus(string status)
         { lock (_visionGate) { _trackingStatus = _trackingFeedback = status; } UpdateVisionStatus(); }
 
-        private void RetireTrackingRequest(long revision, string reason)
+        private void RetireTrackingRequest(long revision, string reason, string ended)
         {
             lock (_visionGate)
             {
-                if (_tracking && revision == _trackingRevision) { RetireTracking(reason); }
+                // A failed tracker is the first cause, also when its request ends later.
+                if (_tracking && revision == _trackingRevision && !RetireFailedTarget()) { RetireTracking(reason, ended); }
             }
         }
 
@@ -340,11 +350,23 @@ namespace NOMAD.MissionPlanner
             _displayedVideoFrame.Generation == _session.Generation && _session.State == VideoState.Streaming &&
             _session.HasRegion(_regionRevision);
 
+        // The tracker or the media worker ended the target with an error. Its text is the reason for fly follow and for the operator, not one
+        // of the results of the error: "Video stale" or "Target lost". It can run in the tracking lock, as RetireTracking
+        // can: it takes only the locks of the session and of the flight command, never the output lock.
+        private bool RetireFailedTarget()
+        {
+            string error = _session.TargetFault;
+            if (error == null || !SelectedRegion.HasValue || _session.HasRegion(_regionRevision)) { return false; }
+            StopFlyFollow(error.Replace("Tracking stopped: ", "").TrimEnd('.'));
+            RetireTracking(error);
+            return true;
+        }
+
         private void UpdateVisionSample(VideoTrackingSample sample)
         {
             lock (_visionGate)
             {
-                if (!_selectedRegion.HasValue) { return; }
+                if (!_selectedRegion.HasValue || RetireFailedTarget()) { return; }
                 if (sample.Generation != _session.Generation || sample.Region?.Revision != _regionRevision ||
                     sample.Sequence <= _latestSequence) { return; }
                 // Initialization may outlive the displayed frame; only a fresh later update can establish readiness.
@@ -352,14 +374,16 @@ namespace NOMAD.MissionPlanner
                 if (!sample.Fresh)
                 {
                     if (_tracking && FreshTrackingVideo()) { PauseTracking("Tracking delayed; waiting for verified image"); }
-                    else { DisarmTracking("Video stale"); }
+                    else { EndWithoutResult(); }
                     return;
                 }
                 if (_tracking && (sample.ReceivedTicks - _latestReceivedTicks) /
                     (double)Stopwatch.Frequency >= .5)
                 {
                     if (FreshTrackingVideo()) { PauseTracking("Tracking delayed; waiting for verified image"); }
-                    else { DisarmTracking("Video receipt gap"); }
+                    else { EndWithoutResult(); }
+                    // The end of the tracker or of the media worker can retire the target here.
+                    if (!_selectedRegion.HasValue) { return; }
                 }
                 _selectionInitialized = true;
                 _latestTrackingSample = sample;
@@ -370,10 +394,14 @@ namespace NOMAD.MissionPlanner
                     return;
                 }
                 if (!sample.Region.Found || !sample.Region.Bounds.HasValue || !sample.Region.AimPoint.HasValue)
-                { RetireTracking(sample.Region.Status ?? "Target lost; select again"); return; }
+                {
+                    RetireTracking(sample.Region.Status ?? "Target lost; select again",
+                        (sample.Region.Status ?? "target lost").Replace("; select again", ""));
+                    return;
+                }
                 _selectedRegion = sample.Region.Bounds; _regionReady = true;
                 _selectedAimPoint = sample.Region.AimPoint;
-                if (!_tracking) { _trackingStatus = "Region locked; click Start tracking to move the gimbal"; }
+                if (!_tracking) { _trackingStatus = _trackingEnd ?? "Region locked; click Start tracking to move the gimbal"; }
                 _latestSequence = sample.Sequence; _latestReceivedTicks = sample.ReceivedTicks;
             }
             if (ResumeTracking(sample)) { return; }
@@ -459,27 +487,31 @@ namespace NOMAD.MissionPlanner
                 }
                 // A known pre-dispatch busy result drops this sample; only a new fresh frame may try again.
                 else if (result.Outcome != GimbalRequestOutcome.Busy)
-                { RetireTrackingRequest(revision, "Gimbal request not confirmed; select again before retrying"); }
+                {
+                    RetireTrackingRequest(revision, "Gimbal request not confirmed; select again before retrying",
+                        "the aircraft did not confirm the gimbal command");
+                }
             }
-            catch (Exception) { RetireTrackingRequest(revision, "Gimbal request failed; check before selecting again"); }
+            catch (Exception error)
+            {
+                RetireTrackingRequest(revision, "Gimbal request failed; check before selecting again", "the gimbal command failed");
+                Log.Error("Gimbal tracking request failed", error);
+            }
             finally { Interlocked.Exchange(ref _trackingInFlight, 0); }
         }
 
         private void UpdateVisionStatus()
         {
             if (!_showControls || _lblVisionStatus == null) { return; }
+            RetireFailedTarget();
             if (SelectedRegion.HasValue && _selectionTarget != null && (!_selectionTarget.IsCurrent ||
                 !ReferenceEquals(_selectionTarget.Connection.MAV, _selectionMav)))
             { RetireTracking("Aircraft or connection changed; select again"); }
-            if (IsTracking && (_session.Generation != _trackingVideoGeneration ||
-                _trackingClaim != GimbalController.CurrentTrackingClaim ||
-                _trackingManualRevision != GimbalController.ManualRevision ||
-                !TryAircraftHeading(_trackingTarget, _trackingMav, out _)))
-            { DisarmTracking("Video, aircraft telemetry or control ownership changed"); }
+            if (IsTracking && TrackingEndCause() is string cause) { DisarmTracking(cause); }
             if (IsTracking && _latestTrackingSample?.Fresh != true)
             {
                 if (FreshTrackingVideo()) { PauseTracking("Tracking delayed; waiting for verified image"); }
-                else { DisarmTracking("Video stale"); }
+                else { EndWithoutResult(); }
             }
             if (RegionReady && !_session.IsRegionCurrent(_regionRevision))
             {
@@ -487,22 +519,23 @@ namespace NOMAD.MissionPlanner
                 {
                     if (_session.HasRegion(_regionRevision))
                     { PauseTracking("Target unverified; searching original reference"); }
-                    else { RetireTracking("Target lost; select again"); }
+                    else if (!RetireFailedTarget()) { RetireTracking("Target lost; select again", "target lost"); }
                 }
             }
-            if (_selectionInitialized && SelectedRegion.HasValue && !_session.HasRegion(_regionRevision))
-            { RetireTracking("Selected reference retired; select again"); }
+            if (_selectionInitialized && SelectedRegion.HasValue && !_session.HasRegion(_regionRevision) && !RetireFailedTarget())
+            { RetireTracking("Selected reference retired; select again", "target lost"); }
             if (SelectedRegion.HasValue && !IsTracking && !WaitingForRegionInitialization &&
-                !_selectionInitialized)
+                !_selectionInitialized && !RetireFailedTarget())
             { RetireTracking("Selection expired; select the current image again"); }
             if (SelectedRegion.HasValue && RegionReady && _latestTrackingSample?.Fresh != true)
-            { DisarmTracking("Video stale"); }
-            string error = _session.TrackerError ?? _session.VisionError;
+            { EndWithoutResult(); }
+            string error = _session.AnalysisError;
             // The fly follow selection hint shows for 3 s at most, and never after fly follow stops.
             if (_trackingFeedback == FlyFollowSelectionHint && (_flightFollow?.Active != true ||
                 Stopwatch.GetTimestamp() > _flyFollowHintUntil)) { _trackingFeedback = null; }
             _lblVisionStatus.Text = _trackingFeedback ?? (IsTracking ? TrackingStatus.Replace(" selected region", "") :
                 _session.TrackerLoading ? "Loading tracker" : error != null ? error : WaitingForRegionInitialization ? "Selecting target" :
+                _trackingEnd != null ? TrackingEndLine() :
                 SelectedRegion.HasValue && !RegionReady ? _trackingMode + " searching" :
                 !_input.TrackingCalibrated ? "Gimbal tracking needs calibration: Settings → Video" :
                 RegionReady ? "Target selected · Start tracking to move the gimbal" : SelectionPrompt);
@@ -512,11 +545,13 @@ namespace NOMAD.MissionPlanner
             // A flight warning outranks tracking guidance; the bar shows one short line and the tooltip has it all.
             string flight = DepthFollowStatus();
             if (flight != null && _trackingFeedback == null) { _lblVisionStatus.Text = flight; }
-            if (_trackingFeedback != null || flight != null || error != null)
+            if (_trackingFeedback != null || flight != null || error != null || _trackingEnd != null)
             { _lblVisionStatus.Foreground = WpfTheme.Warning; }
             else { _lblVisionStatus.ClearValue(System.Windows.Controls.TextBlock.ForegroundProperty); }
             _lblStatus.ToolTip = _lblStatus.Text + "\n" + detail;
-            _lblVisionStatus.ToolTip = _lblVisionStatus.Text + "\n" + detail.Replace(" | ", "\n");
+            // The bar can show a line of the detail, so each line comes one time.
+            _lblVisionStatus.ToolTip = string.Join("\n",
+                (_lblVisionStatus.Text + "\n" + detail.Replace(" | ", "\n")).Split('\n').Distinct());
             _detectButton.Content = _session.DetectionLoading ? "Loading…" : _session.DetectionEnabled ? "Detect on" : "Detect";
             VideoControls.AutoFollowCaption.Text = _autoFollow ? "Auto follow on" : "Auto follow";
             AutomationProperties.SetName(VideoControls.AutoFollowButton, VideoControls.AutoFollowCaption.Text);

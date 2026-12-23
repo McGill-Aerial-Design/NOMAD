@@ -29,50 +29,67 @@ namespace NOMAD.MissionPlanner
             // The link that was the last one with the aircraft while it was active; null before the first.
             internal string Last;
             internal bool Lost;
-            // The link in "<link> lost the aircraft", while that is the shown notice.
+            // The link that lost the aircraft while it was active, until it is active again. BackTicks: how long it hears the
+            // aircraft again, up to StartTicks. Only then it is back, so a link that comes and goes has one warning.
             internal string Gone;
+            internal int BackTicks;
             // Ticks since a link heard the aircraft for the first time, up to StartTicks.
             internal int Ticks;
             internal Notice Shown;
+
+            internal State Copy() => (State)MemberwiseClone();
         }
 
-        // "heard" has the IDs of the links that hear the aircraft. Returns null for the notice when nothing changed.
-        internal static (State State, Notice Notice) Next(State old, string active, IReadOnlyCollection<string> heard)
+        // "heard" has the IDs of the links that hear the aircraft. "name" gives the name of an ID for the texts; two links can
+        // have the same name. Returns null for the notice when nothing changed.
+        internal static (State State, Notice Notice) Next(State old, string active, IReadOnlyCollection<string> heard,
+            System.Func<string, string> name = null)
         {
+            name = name ?? (id => id);
+            int backTicks = old.Gone == null || !heard.Contains(old.Gone) ? 0 : System.Math.Min(old.BackTicks + 1, StartTicks);
+            var waiting = old.Copy();
+            waiting.BackTicks = backTicks;
             if (heard.Contains(active))
             {
-                bool back = old.Gone != null && heard.Contains(old.Gone);
-                if (active == old.Last && !old.Lost && !back) { return (old, null); }
-                bool returned = old.Lost && active == old.Last;
-                var notice = old.Last == null || returned ? new Notice { Title = "Link connected: " + active } :
-                    heard.Contains(old.Last) ? new Notice { Title = "Active link: " + active } :
-                    new Notice { Warning = true, Title = old.Last + " lost the aircraft", Text = "Active link: " + active };
-                string gone = notice.Warning ? old.Last : null;
-                return (new State { Last = active, Gone = gone, Ticks = StartTicks, Shown = notice }, notice);
+                bool changed = active != old.Last, wasBack = old.BackTicks == StartTicks, isBack = backTicks == StartTicks;
+                if (!changed && !old.Lost && isBack == wasBack) { return (waiting, null); }
+                // The active link changed because of a loss, or the link that came back is lost again.
+                string loser = changed ? (old.Last != null && !heard.Contains(old.Last) ? old.Last : null) :
+                    !old.Lost && wasBack ? old.Gone : null;
+                var notice = loser != null ?
+                    new Notice { Warning = true, Title = "Link lost: " + name(loser), Text = "Active link: " + name(active) } :
+                    new Notice { Title = (old.Last == null || (old.Lost && !changed) ? "Link connected: " : "Active link: ") + name(active) };
+                string gone = loser ?? (old.Gone == active ? null : old.Gone);
+                bool returned = gone != null && heard.Contains(gone);
+                if (loser == null && gone != null && !returned) { notice.Text = name(gone) + " still does not hear the aircraft."; }
+                return (new State { Last = active, Gone = gone, BackTicks = returned ? StartTicks : 0,
+                    Ticks = StartTicks, Shown = notice }, notice);
             }
             int ticks = old.Ticks == 0 && heard.Count == 0 ? 0 : System.Math.Min(old.Ticks + 1, StartTicks);
-            var waiting = new State { Last = old.Last, Lost = old.Lost, Gone = old.Gone, Ticks = ticks, Shown = old.Shown };
+            waiting.Ticks = ticks;
             // Without a heartbeat, the router can select a link that never had the aircraft, only to announce itself.
             string silent = active == LinkType.None || (heard.Count == 0 && old.Last != null) ? old.Last : active;
             // The router selects a link again before the next tick when the last link still hears the aircraft.
             if (ticks < StartTicks || (silent != null && heard.Contains(silent))) { return (waiting, null); }
             var lost = new Notice
             {
-                Warning = true, Title = "Aircraft not heard" + (silent == null ? "" : " on " + silent),
+                Warning = true, Title = "Aircraft not heard" + (silent == null ? "" : " on " + name(silent)),
                 Text = heard.Count == 0 ? "No other link has the aircraft." :
-                    string.Join(", ", heard) + (heard.Count == 1 ? " has" : " have") + " the aircraft.",
+                    string.Join(", ", heard.Select(name)) + (heard.Count == 1 ? " has" : " have") + " the aircraft.",
             };
             bool same = old.Lost && old.Shown.Key == lost.Key;
-            return (new State { Last = old.Last, Lost = true, Ticks = ticks, Shown = same ? old.Shown : lost }, same ? null : lost);
+            waiting.Lost = true;
+            if (!same) { waiting.Shown = lost; }
+            return (waiting, same ? null : lost);
         }
 
         private State _state = new State();
 
         // Each new loss opens the toast again. The new toast replaces the old one, and a recovery closes it.
-        internal void Update(string active, IReadOnlyCollection<string> heard)
+        internal void Update(string active, IReadOnlyCollection<string> heard, System.Func<string, string> name = null)
         {
             Notice notice;
-            (_state, notice) = Next(_state, active, heard);
+            (_state, notice) = Next(_state, active, heard, name);
             if (notice == null) { return; }
             NotificationService.Shared?.ShowFailure(Work, notice.Title, notice.Text,
                 notice.Warning ? NotificationSeverity.Warning : NotificationSeverity.Info, NotificationCategory.Link);

@@ -69,17 +69,110 @@ internal static partial class PluginUiTests
         Case("console failure", ConsoleFailure);
         Case("failed flight check", FailedFlightCheck);
         Case("no satellites", NoSatellites);
+        Case("first EKF report", FirstEkfReport);
+        Case("EKF position losses", EkfPositionLosses);
+        Case("GPS fix losses", GpsFixLosses);
+        Case("small GPS fix changes", SmallFixChanges);
+        Case("silent aircraft", SilentAircraft);
+        Case("log playback", LogPlayback);
+        Case("battery change", BatteryChange);
+        Case("battery no data", BatteryNoData);
+        Case("critical battery no data", CriticalBatteryNoData);
+        Case("acknowledge alarm", AcknowledgeAlarm);
+        Case("acknowledge one battery", AcknowledgeOneBattery);
+        Case("battery never sent", BatteryNeverSent);
+        Case("battery unknown", BatteryUnknown);
+        Case("hidden battery", HiddenBattery);
+        Case("battery without a voltage", BatteryWithoutVoltage);
+        Case("GPS and EKF no data", GpsAndEkfNoData);
+        Case("rangefinder and altitude", RangefinderAndAltitude);
+        Case("value not stored", ValueNotStored);
+        Case("short EKF loss", ShortEkfLoss);
+        Case("reconnect in flight", ReconnectInFlight);
+        Case("disarmed return", DisarmedReturn);
+        Case("two silent aircraft", TwoSilentAircraft);
+        Case("transfer after no data", TransferAfterNoData);
+        Case("reconnect without parameters", ReconnectWithoutParameters);
+        Case("loss voice", LossVoice);
+        Case("stopped while not selected", StoppedWhileNotSelected);
+        Case("fast reconnect", FastReconnect);
+        Case("second radio", SecondRadio);
+        Case("silent second radio", SilentSecondRadio);
+        Case("changed while not selected", ChangedWhileNotSelected);
+        Case("never selected", NeverSelected);
+        Case("late heartbeat", LateHeartbeat);
+        Case("warning then critical", WarningThenCritical);
+        Case("end of a playback", EndOfPlayback);
+        Case("slow ground reconnect", SlowGroundReconnect);
+        Case("limits after a stop", LimitsAfterStop);
+        Case("live battery in an outage", LiveBatteryInOutage);
+        Case("battery of a second radio", BatteryOfSecondRadio);
+        Case("good second radio", GoodSecondRadio);
+        Case("delayed critical voice", DelayedCriticalVoice);
+        Case("guard, critical capacity", CriticalCapacity);
+        Case("guard, unknown capacity", UnknownCapacity);
+        Case("slow selected radio", SlowSelectedRadio);
+        Case("armed after the last voltage", ArmedAfterLastVoltage);
+        Case("failure at the selection", FailureAtSelection);
+        Case("second critical battery", SecondCriticalBattery);
+        Case("failed port", FailedPort);
+        Case("changing critical set", ChangingCriticalSet);
+        Case("worst of two radios", WorstOfTwoRadios);
+        Case("data after a return", DataAfterReturn);
+        Case("guard, critical outages", CriticalOutages);
+        Case("guard, two aircraft on one link", TwoAircraftOnOneLink);
+        Case("simulation not selected", SimulationNotSelected);
+        Case("guard, running simulation", RunningSimulation);
+        Case("heard before the selection", HeardBeforeSelection);
+        Case("new battery without the handler", NewBatteryWithoutHandler);
+        Case("last voltage before a close", LastVoltageBeforeClose);
+        Case("voltage without limits", VoltageWithoutLimits);
+        Case("phrases of two aircraft", PhrasesOfTwoAircraft);
+        Case("critical row", CriticalRow);
+        Case("packet threads", PacketThreads);
+        Case("monitor without voltage", MonitorWithoutVoltage);
+        Case("slow transfer", SlowTransfer);
+        Case("end of a transfer", EndOfTransfer);
+        Case("read by name", ReadByName);
+        Case("no data voice", NoDataVoice);
+        Case("fast fall", FastFall);
+        Case("loss with a critical battery", LossWithCriticalBattery);
+        Case("armed without a fix", ArmedWithoutFix);
+        Case("no heartbeat", NoHeartbeat);
+        Case("lost handler", LostHandler);
+        Case("return on a new link", ReturnOnNewLink);
+        Case("closed rows refresh", ClosedRowsRefresh);
+        Case("stop in a check", StopInCheck);
+        Case("closed connection", ClosedConnection);
+        Case("critical battery voice", CriticalBatteryVoice);
+        Case("notice order", NoticeOrder);
+        Case("EKF lost at the start", EkfLostAtStart);
+        Case("power cycle", PowerCycle);
+        Case("same system id", SameSystemId);
+        Case("flapping EKF", FlappingEkf);
         Case("failed toast", FailedToast);
         Case("failed card", FailedCard);
+        Case("failed start", FailedStart);
+        Case("failed pages", FailedPages);
+        Case("half a menu", HalfMenu);
+        Case("stale cards", StaleCards);
         Case("failed link status", FailedLinkStatus);
         Case("busy clipboard", BusyClipboard);
         Case("router port in use", RouterPortInUse);
+        Case("link status of an old router", OldLinkStatus);
+        Case("decimal separators", DecimalSeparators);
         Case("HUD video failure", HudVideoFailure);
         Case("no HUD video input", NoHudVideoInput);
         Case("video selection failure", VideoSelectionFailure);
+        Case("camera change with two windows", CameraChangeWithTwoWindows);
+        Case("model choice in two windows", ModelChoiceInTwoWindows);
         Case("link sequences", LinkSequences);
         Case("link toasts", LinkToasts);
         Case("link rows", LinkRows);
+        Case("link names", LinkNames);
+        Case("link summary", LinkSummary);
+        Case("battery alert text", BatteryAction);
+        Case("toast texts", ToastTexts);
         Case("stop during a link status", StopDuringStatus);
         Case("deaf radio", DeafRadio);
         Case("reopened link", ReopenedLink);
@@ -206,7 +299,7 @@ internal static partial class PluginUiTests
         {
             () => throw new IOException("Text", 1), () => throw new IOException("Text", 2), () => throw new TimeoutException(),
             () => throw new FormatException(), () => throw new NotSupportedException(), () => throw new ArgumentException(),
-            () => WpfUi.Host(null), () => WpfUi.CardTitle(null),
+            () => WpfUi.Host(null), () => WpfUi.OnScreen(null),
         };
         foreach (var cause in causes) { UiAsync.RunSync(owner, cause, "One refresh"); }
         int entries = ReadLog(log).Split('\n').Count(line => line.Contains("One refresh failed"));
@@ -350,7 +443,9 @@ internal static partial class PluginUiTests
         {
             Log.Info("waiting line");
             Pump(() => Notices() > 0, 15000);
-            Check(Notices() == 1 && service.Notifications[0].Message.Contains(lost), "A log that cannot be written gave no notification.");
+            string message = service.Notifications[0].Message;
+            Check(Notices() == 1 && message.StartsWith("nomad.log: "), "A log that cannot be written gave no notification.");
+            Check(!message.Contains(Path.GetDirectoryName(folder)), "The notification has a full path: " + message);
             Check(Printed() == 1, "The console got the waiting line " + Printed() + " times, not 1.");
             int Refused() => (int)logType.GetField("_refused", HiddenStatic).GetValue(null);
             void End() => logType.GetMethod("FlushAtEnd", HiddenStatic).Invoke(null, null);
@@ -500,6 +595,8 @@ internal static partial class PluginUiTests
         try
         {
             service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "Land now");
+            service.AddNotification(NotificationSeverity.Critical, NotificationCategory.Battery, "Battery critical", "New", atOnce: true);
+            Check(open.Count == 1, "A repeated alert has more than one toast: " + open.Count);
             var battery = open[0];
             foreach (var cause in new Exception[] { new IOException(), new TimeoutException(), new FormatException() })
             { UiAsync.Run(null, () => Task.FromException(cause), "One command"); }
@@ -642,29 +739,14 @@ internal static partial class PluginUiTests
     // A GPS check that fails must not hide a critical battery in the same second.
     private static void FailedFlightCheck(NotificationService service, string log)
     {
-        var previous = global::MissionPlanner.MainV2.comPort;
-        bool sound = AudioAlerts.Enabled, speech = AudioAlerts.SpeechEnabled;
-        AudioAlerts.Enabled = AudioAlerts.SpeechEnabled = false;
-        var port = new global::MissionPlanner.MAVLinkInterface { sysidcurrent = 1, compidcurrent = 1, logreadmode = true };
-        global::MissionPlanner.MainV2.comPort = port;
-        try
-        {
-            port.MAV.cs.satcount = 3;
-            port.MAV.cs.battery_voltage = 10;
-            foreach (var (name, value) in new[] { ("BATT_MONITOR", 4.0), ("BATT_CRT_VOLT", 20.4) })
-            { port.MAV.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
-            Check(port.MAV.cs.connected, "The fixture has no connected aircraft.");
-            service.NotificationAdded += (sender, args) =>
-            { if (args.Notification.Category == NotificationCategory.GPS) { throw new IOException("GPS cause"); } };
-            CallHidden(service, "MonitorTimer_Elapsed", null, null);
-            Check(Shows(service, "BATT1 Critical", "LAND NOW"), "A failed GPS check stopped the battery check.");
-            Check(Shows(service, "GPS monitoring failed", "GPS cause"), "A failed GPS check gave no notification.");
-        }
-        finally
-        {
-            global::MissionPlanner.MainV2.comPort = previous;
-            AudioAlerts.Enabled = sound; AudioAlerts.SpeechEnabled = speech;
-        }
+        var aircraft = new Aircraft();
+        SetBattery(aircraft);
+        using var monitor = new Monitor(service, aircraft);
+        service.NotificationAdded += (sender, args) =>
+        { if (args.Notification.Category == NotificationCategory.GPS) { throw new IOException("GPS cause"); } };
+        monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3, 3), () => aircraft.Battery(15));
+        Check(Shows(service, "BATT1 Critical", "LAND NOW"), "A failed GPS check stopped the battery check.");
+        Check(Shows(service, "GPS monitoring failed", "GPS cause"), "A failed GPS check gave no notification.");
     }
 
     private static void NoSatellites(NotificationService service, string log)
@@ -823,6 +905,71 @@ internal static partial class PluginUiTests
         finally { plugin.ConnectionManager?.Dispose(); NOMADMainScreen.SetStaticConfig(null); }
     }
 
+    // The operator leaves the Link Status window open and turns the router off and on in Settings.
+    private static void OldLinkStatus(NotificationService service, string log)
+    {
+        var plugin = new NOMADPlugin();
+        var config = new NOMADConfig { RouterClientEnabled = true };
+        SetHidden(plugin, "_config", config);
+        using var window = new NOMADForm { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        try
+        {
+            CallHidden(plugin, "UpdateConnectionManager");
+            var first = plugin.ConnectionManager;
+            window.Controls.Add(new LinkHealthPanel(first, config)); window.Show(); Application.DoEvents();
+            CallHidden(plugin, "UpdateConnectionManager");
+            Check(ReferenceEquals(plugin.ConnectionManager, first) && !window.IsDisposed, "A Save with the router on closed the window.");
+            config.RouterClientEnabled = false; CallHidden(plugin, "UpdateConnectionManager");
+            config.RouterClientEnabled = true; CallHidden(plugin, "UpdateConnectionManager");
+            Check(!ReferenceEquals(plugin.ConnectionManager, first), "The fixture has no new router.");
+            Check(window.IsDisposed, "The Link Status window of the old router is still open.");
+        }
+        finally { plugin.ConnectionManager?.Dispose(); }
+    }
+
+    private static void DecimalSeparators(NotificationService service, string log)
+    {
+        var culture = Thread.CurrentThread.CurrentCulture;
+        var wrong = new List<string>();
+        try
+        {
+            foreach (var (name, text, expected) in new (string, string, decimal?)[] { ("en-CA", "2,5", null), ("en-CA", "2.5", 2.5m),
+                ("de-DE", "2.5", null), ("de-DE", "2,5", 2.5m), ("en-CA", "12,5", null), ("en-CA", "1,000", null), ("en-CA", " -4.5 ", -4.5m), ("fr-CA", "4,5", 4.5m) })
+            {
+                Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(name);
+                var box = new WpfNumberBox { Minimum = -200, Maximum = 2000, DecimalPlaces = 1, Text = text };
+                decimal? value = null; string refusal = "";
+                try { value = box.Value; } catch (FormatException error) { refusal = error.Message; }
+                if (value != expected || (expected == null && !refusal.Contains("for decimals")))
+                { wrong.Add(name + " \"" + text + "\" = " + (value?.ToString() ?? "refused: " + refusal)); }
+            }
+            Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+            void Refused(string name, string separator, Action build)
+            {
+                try { build(); wrong.Add(name + " accepted a wrong separator"); }
+                catch (Exception error) when (error is FormatException || error is ArgumentException)
+                { if (!error.Message.Contains("Use \"" + separator + "\" for decimals")) { wrong.Add(name + ": " + error.Message); } }
+            }
+            using var link = new RouterLinkEditorForm(new NOMADConfig(), -1, "synthetic");
+            ((System.Windows.Controls.TextBox)HiddenField(link, "_reconnect")).Text = "2,5";
+            Refused("Reconnect interval", ".", () => link.BuildCandidate());
+            using var gimbal = new ServoGimbalEditorForm(new[] { new ServoGimbalAxis { Axis = "Pitch", Channel = 9 } });
+            var axis = ((System.Collections.IEnumerable)HiddenField(gimbal, "_rows")).Cast<object>()
+                .First(row => ((System.Windows.Controls.CheckBox)HiddenField(row, "Use")).IsChecked == true);
+            ((System.Windows.Controls.TextBox)HiddenField(axis, "MinimumAngle")).Text = "-4.5";
+            Refused("Gimbal angle", ",", () => gimbal.BuildCandidate());
+            var number = typeof(VisionModelEditorForm).GetMethod("Number", HiddenStatic);
+            Refused("NMS overlap", ",", () =>
+            {
+                try { number.Invoke(null, new object[] { new System.Windows.Controls.TextBox { Text = "0.5" }, "NMS overlap", .001f, .999f }); }
+                catch (TargetInvocationException error) { throw error.InnerException; }
+            });
+        }
+        finally { Thread.CurrentThread.CurrentCulture = culture; }
+        Check(wrong.Count == 0, "Wrong numbers: " + string.Join("; ", wrong));
+    }
+
     private static void NoHudVideoInput(NotificationService service, string log)
     {
         using var session = new CancellationTokenSource();
@@ -868,18 +1015,128 @@ internal static partial class PluginUiTests
             Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Down"), "The saved selection was refused.");
             Check(Shows(service, "HUD video failed", "HUD cause"), "A HUD that keeps the old camera gave no notification.");
             Check(HiddenField(plugin, "_hudVideo") == null, "The HUD video of the old camera did not stop.");
-            SetHidden(profiles, "_path", Path.Combine(log, "profiles.json")); // The log is a file, not a folder.
-            Check(!(bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Front") && config.SelectedVideoInputName == "Down",
-                "A selection that was not saved is active.");
-            Check(Shows(service, "Video input selection failed"), "A selection that was not saved gave no cause.");
-            var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Down",
+            // Windows refuses a write while this handle is open.
+            using var held = File.Open(log + ".profiles.json", FileMode.Open, FileAccess.Read, FileShare.Read);
+            Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, "Front") && config.SelectedVideoInputName == "Front",
+                "A camera did not change, because the file cannot have it.");
+            Check(Shows(service, "Camera changed. Not saved", "It is used now, but not saved: Configuration was not saved. ") &&
+                !service.Notifications.Any(item => item.Message.Contains(Path.GetDirectoryName(log))),
+                "A selection that was not saved gave no cause, or gave a path.");
+            var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
                 (Action<VideoInputProfile>)(input => input.CameraDelayEstimateMs = 50));
             Pump(() => change.IsCompleted);
-            Check(change.IsCompleted && !change.Result && Shows(service, "Video input change failed"),
-                "A camera setting that was not saved gave no cause.");
+            Check(change.IsCompleted && change.Result && config.SelectedVideoInput.CameraDelayEstimateMs == 50 &&
+                Shows(service, "Camera settings changed. Not saved", "Configuration was not saved. "),
+                "A measured delay did not work without the file, or gave no cause.");
+            using (var player = new VideoInputPlayer(config, true, CancellationToken.None,
+                () => throw new InvalidOperationException("The test plays no video."), null,
+                (owner, name, update) => (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", owner, name, update)))
+            {
+                var mask = new AirframeMask(); mask.Paint(0, 0, true, 0);
+                SetHidden(player.Player, "_airframeDraft", mask);
+                // Mission Planner's message loop keeps this context. Here, Windows Forms removes it after each DoEvents,
+                // and the rest of the work would then run on a different thread.
+                var context = SynchronizationContext.Current;
+                bool install = WindowsFormsSynchronizationContext.AutoInstall;
+                WindowsFormsSynchronizationContext.AutoInstall = false;
+                SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+                Task saved;
+                try
+                {
+                    saved = (Task)CallHidden(player, "SaveAirframeAsync");
+                    Pump(() => saved.IsCompleted);
+                }
+                finally
+                {
+                    SynchronizationContext.SetSynchronizationContext(context);
+                    WindowsFormsSynchronizationContext.AutoInstall = install;
+                }
+                Check(saved.IsCompleted, "The mask is not at the camera after 3 s.");
+                saved.GetAwaiter().GetResult();
+                Check(config.SelectedVideoInput.AirframeMask == mask.Encode() && !mask.IsEmpty &&
+                    player.Player.TrackingStatus == "Airframe mask used for this camera",
+                    "The mask did not work without the file, or its status is wrong: " + player.Player.TrackingStatus);
+            }
+            change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
+                (Action<VideoInputProfile>)(input => input.Url = "not an address"));
+            Pump(() => change.IsCompleted);
+            Check(change.IsCompleted && !change.Result && config.SelectedVideoInput.Url == "rtsp://front.invalid/live" &&
+                Shows(service, "Video input change failed"), "A wrong camera setting was used, or gave no cause.");
             Check(!(bool)HiddenField(plugin, "_savingSettings"), "A failed save blocks the settings.");
         }
         finally { GimbalController.ApplyProfile(new NOMADConfig()); }
+    }
+
+    // The other window renames, removes or damages what this window selects. The camera must change in this window each time.
+    private static void CameraChangeWithTwoWindows(NotificationService service, string log)
+    {
+        string path = log + ".windows.json";
+        NOMADProfiles Window() => NOMADProfiles.LoadFromPaths(path, path + ".bak");
+        VideoInputProfile Camera(string name) => new VideoInputProfile { Name = name, Url = "rtsp://" + name + ".invalid/live" };
+        var start = new NOMADProfiles(new NOMADConfig { AircraftName = "Kept", SelectedVideoInputName = "A",
+            VideoInputs = new List<VideoInputProfile> { Camera("A"), Camera("B") } });
+        start.Add(new NOMADConfig { AircraftName = "Removed", SelectedVideoInputName = "A",
+            VideoInputs = new List<VideoInputProfile> { Camera("A"), Camera("B") } });
+        SetHidden(start, "_path", path);
+        start.Save();
+        using var session = new CancellationTokenSource();
+        var profiles = Window();
+        var plugin = new NOMADPlugin();
+        SetHidden(plugin, "_videoShutdown", session); SetHidden(plugin, "_profiles", profiles);
+        SetHidden(plugin, "_config", profiles.Selected.Config);
+        var config = profiles.Selected.Config;
+        void Select(string name, bool saved, string step)
+        {
+            Check((bool)CallHidden(plugin, "SelectActiveVideoInput", config, name) && config.SelectedVideoInputName == name,
+                step + ": the camera did not change.");
+            Check(Shows(service, "Camera changed. Not saved") != saved, step + (saved ? ": the save failed." : ": no notice."));
+        }
+        try
+        {
+            var other = Window();
+            other.Selected.Config.VideoInputs[0].Name = "Renamed"; other.Selected.Config.SelectedVideoInputName = "Renamed";
+            other.Save();
+            Select("B", true, "after a new name of camera A"); Select("A", true, "back to the old name of camera A");
+            Check(Window().Selected.Config.SelectedVideoInputName == "B", "The file has no valid camera for the next start.");
+            other = Window(); other.RemoveSelected(); other.Save();
+            Select("B", true, "after the removal of the aircraft");
+            Check(Window().Aircraft.Count == 1 && Window().Selected.Name == "Kept", "A camera change brought the aircraft back.");
+            File.WriteAllText(path, "{");
+            Select("A", false, "with a damaged file");
+            File.WriteAllText(path, File.ReadAllText(path + ".bak"));
+            Select("B", true, "after the repair of the file");
+        }
+        finally { GimbalController.ApplyProfile(new NOMADConfig()); }
+    }
+
+    // Both windows select a detection model for one camera. The second one works, and the operator knows that it is not saved.
+    private static void ModelChoiceInTwoWindows(NotificationService service, string log)
+    {
+        string path = log + ".models.json", folder = Path.GetDirectoryName(log);
+        NOMADProfiles Window() => NOMADProfiles.LoadFromPaths(path, path + ".bak");
+        var start = new NOMADProfiles(new NOMADConfig { SelectedVideoInputName = "Front", VideoInputs =
+            new List<VideoInputProfile> { new VideoInputProfile { Name = "Front", Url = "rtsp://front.invalid/live" } } });
+        SetHidden(start, "_path", path);
+        start.Save();
+        using var session = new CancellationTokenSource();
+        NOMADConfig Choose(NOMADProfiles profiles, string model)
+        {
+            var plugin = new NOMADPlugin();
+            var config = profiles.Selected.Config;
+            SetHidden(plugin, "_videoShutdown", session); SetHidden(plugin, "_profiles", profiles); SetHidden(plugin, "_config", config);
+            var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
+                (Action<VideoInputProfile>)(input => input.DetectorModelProfilePath = Path.Combine(folder, model)));
+            Pump(() => change.IsCompleted);
+            Check(change.IsCompleted && change.Result && config.SelectedVideoInput.DetectorModelProfilePath.EndsWith(model),
+                "The model did not change: " + model);
+            return config;
+        }
+        NOMADProfiles first = Window(), second = Window();
+        Choose(first, "one.json");
+        Check(service.Notifications.Count == 0, "A saved model gave a notification.");
+        Choose(second, "two.json");
+        Check(Shows(service, "Camera settings changed. Not saved", "Both windows changed "), "The operator does not know that the model is not saved.");
+        Check(Window().Selected.Config.SelectedVideoInput.DetectorModelProfilePath.EndsWith("one.json"), "The second model is in the file.");
     }
 
     // Each step is one router tick: the active link, the links that hear the aircraft, and the notice.
@@ -913,13 +1170,24 @@ internal static partial class PluginUiTests
             // The port opens, the router announces, the radio sends its status: the aircraft is still not heard.
             ("radio", "", Quiet), ("radio", "radio", "Link connected: radio"), ("radio", "", Alone));
         Sequence("announcement on a different link", ("radio", "radio", "Link connected: radio"), (None, "", Alone),
-            ("lte", "", Quiet), ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
-        Sequence("change with a loss", ("radio", "radio lte", "Link connected: radio"),
-            ("lte", "lte", "! radio lost the aircraft. Active link: lte"), ("lte", "lte", Quiet),
-            ("lte", "radio lte", "Active link: lte"), ("lte", "lte", Quiet), ("radio", "radio lte", "Active link: radio"));
+            ("lte", "", Quiet), ("lte", "lte", "! Link lost: radio. Active link: lte"));
+        const string RadioLost = "! Link lost: radio. Active link: lte";
+        // The radio is back only after it hears the aircraft for the full wait.
+        var back = Wait(LinkNotices.StartTicks - 1, "lte", "radio lte").Concat(new[] { ("lte", "radio lte", "Active link: lte") });
+        var loss = new[] { ("radio", "radio lte", "Link connected: radio"), ("lte", "lte", RadioLost), ("lte", "lte", Quiet) };
+        Sequence("change with a loss", loss.Concat(back).Concat(new[] { ("lte", "radio lte", Quiet), ("lte", "lte", RadioLost),
+            ("lte", "lte", Quiet) }).Concat(back).Concat(new[] { ("radio", "radio lte", "Active link: radio") }).ToArray());
+        // A radio that comes and goes: its warning stays, without a second one.
+        var flap = Wait(LinkNotices.StartTicks - 1, "lte", "radio lte").Concat(Wait(1, "lte", "lte"));
+        Sequence("backup link that comes and goes", loss.Concat(flap).Concat(flap).Concat(flap).Concat(back).ToArray());
+        Sequence("backup link that never had the aircraft", ("radio", "radio lte", "Link connected: radio"),
+            ("radio", "radio", Quiet), ("radio", "radio lte", Quiet), ("radio", "radio", Quiet));
+        Sequence("loss of the backup link and of the active link", ("radio", "radio", "Link connected: radio"),
+            ("lte", "lte", "! Link lost: radio. Active link: lte"), ("lte", "", "! Aircraft not heard on lte. No other link has the aircraft."),
+            ("lte", "lte", "Link connected: lte. radio still does not hear the aircraft."), ("lte", "lte", Quiet));
         Sequence("change a moment after the loss", ("radio", "radio lte", "Link connected: radio"),
             ("radio", "lte", "! Aircraft not heard on radio. lte has the aircraft."),
-            ("lte", "lte", "! radio lost the aircraft. Active link: lte"));
+            ("lte", "lte", "! Link lost: radio. Active link: lte"));
         Sequence("operator keeps a deaf link", ("radio", "radio lte", "Link connected: radio"), ("lte", "radio lte", "Active link: lte"),
             ("lte", "radio", "! Aircraft not heard on lte. radio has the aircraft."),
             ("lte", "", "! Aircraft not heard on lte. No other link has the aircraft."),
@@ -976,6 +1244,135 @@ internal static partial class PluginUiTests
             "A full list removed the lost link before the older alerts.");
     }
 
+    // Settings gives each link a long ID. The operator knows only the name.
+    private static NOMADPlugin NamedLinks(out LinkConfig[] links, params string[] names)
+    {
+        links = names.Select(name => new LinkConfig { Id = "link_" + Guid.NewGuid().ToString("N"), Name = name,
+            Port = FreePort(), BindAddress = "127.0.0.1" }).ToArray();
+        var plugin = new NOMADPlugin();
+        var config = new NOMADConfig { RouterClientEnabled = true, RouterPreferredLink = links[0].Id, RouterLocalPort = FreePort() };
+        config.RouterLinks.AddRange(links);
+        SetHidden(plugin, "_config", config);
+        CallHidden(plugin, "InitializeConnectionManager");
+        return plugin;
+    }
+
+    private static void LinkSummary(NotificationService service, string log)
+    {
+        var plugin = NamedLinks(out _, "ELRS", "LTE");
+        try
+        {
+            string summary = plugin.ConnectionManager.GetStatusSummary();
+            Check(summary.StartsWith("Active: ELRS | ELRS: ") && summary.Contains(" | LTE: "), "The Dashboard shows: " + summary);
+        }
+        finally { plugin.ConnectionManager?.Dispose(); NOMADMainScreen.SetStaticConfig(null); }
+    }
+
+    private static void LinkNames(NotificationService service, string log)
+    {
+        var plugin = NamedLinks(out var links, "ELRS", "LTE", "New link", "New link", "");
+        LinkConfig radio = links[0], lte = links[1], first = links[2], second = links[3], unnamed = links[4];
+        try
+        {
+            plugin.ConnectionManager.StopMonitoring(); // From here, only this test gives the status.
+            SetHidden(plugin, "_linkNotices", new LinkNotices());
+            void Status(string expected, string active, params string[] heard)
+            {
+                CallHidden(plugin, "OnLinkStatus", active, heard);
+                Check(LinkRow(service) == expected, "Expected '" + expected + "', got '" + LinkRow(service) + "'.");
+            }
+            Status("Info Link connected: ELRS. ", radio.Id, radio.Id, lte.Id);
+            Status("Warning Link lost: ELRS. Active link: LTE", lte.Id, lte.Id);
+            Status("Warning Aircraft not heard on LTE. ELRS has the aircraft.", lte.Id, radio.Id);
+            Status($"Warning Link lost: LTE. Active link: New link (UDP {first.Port})", first.Id, first.Id);
+            Status($"Warning Link lost: New link (UDP {first.Port}). Active link: New link (UDP {second.Port})", second.Id, second.Id);
+            Status($"Warning Link lost: New link (UDP {second.Port}). Active link: UDP {unnamed.Port}", unnamed.Id, unnamed.Id);
+            CallHidden(plugin, "OnLinkFailover", null, new FailoverEventArgs { FromLink = radio.Id, ToLink = LinkType.None, Reason = "test" });
+            Check(ReadLog(log).Contains("Link failover ELRS → none: test"), "The log does not name the links of a failover.");
+        }
+        finally { plugin.ConnectionManager?.Dispose(); NOMADMainScreen.SetStaticConfig(null); }
+    }
+
+    private static Notification BatteryAlert(NotificationService service)
+    {
+        var aircraft = new Aircraft();
+        foreach (var (name, value) in new[] { ("BATT_MONITOR", 4.0), ("BATT_CAPACITY", 22000.0), ("BATT_CRT_MAH", 4400.0) })
+        { aircraft.Link.MAV.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
+        using var monitor = new Monitor(service, aircraft);
+        monitor.After(aircraft.Heartbeat, () => aircraft.Battery(44.4, usedMah: 21000));
+        return service.Notifications.Single(item => item.Category == NotificationCategory.Battery);
+    }
+
+    private static void BatteryAction(NotificationService service, string log)
+    {
+        string message = BatteryAlert(service).Message;
+        Check(message.StartsWith("LAND NOW"), "The battery alert does not start with the action: " + message);
+    }
+
+    // Each text of a toast must be readable at the real width: no text is cut, and the toast is not lower than its text.
+    private static void ToastTexts(NotificationService service, string log)
+    {
+        using var owner = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            Location = new System.Drawing.Point(-20000, -20000) };
+        var handle = owner.Handle;
+        var open = (System.Collections.IList)typeof(NotificationToast).GetField("_open", HiddenStatic).GetValue(null);
+        var cut = new List<string>();
+        NotificationToast.Attach(service, owner);
+        (int Height, bool Cut) Show(string title, string message)
+        {
+            NotificationToast.ShowToast(new Notification { Severity = NotificationSeverity.Critical, Title = title, Message = message });
+            var toast = (Form)open[open.Count - 1];
+            Application.DoEvents();
+            var page = (System.Windows.FrameworkElement)toast.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child;
+            page.UpdateLayout();
+            bool wrong = WpfTree(page).OfType<System.Windows.Controls.TextBlock>().Where(block => block.Text != "").Any(block =>
+            {
+                var full = new System.Windows.Controls.TextBlock { Text = block.Text, FontFamily = block.FontFamily,
+                    FontSize = block.FontSize, FontWeight = block.FontWeight, TextWrapping = System.Windows.TextWrapping.Wrap };
+                full.Measure(new System.Windows.Size(block.ActualWidth, double.PositiveInfinity));
+                double bottom = block.TransformToAncestor(page).Transform(new System.Windows.Point(0, block.ActualHeight)).Y;
+                return full.DesiredSize.Height > block.ActualHeight + 0.5 || bottom > toast.ClientSize.Height + 0.5;
+            });
+            int height = toast.Height;
+            toast.Close();
+            return (height, wrong);
+        }
+        try
+        {
+            var battery = BatteryAlert(service);
+            int small = Show("GPS Critical", "Only 3 satellites visible - position unreliable").Height;
+            Check(small == 78, "A short alert has a height of " + small + ", not 78.");
+            foreach (var (title, message) in new[]
+            {
+                (battery.Title, battery.Message),
+                ("Link lost: Long range radio on the left wing (192.168.144.100:14750)", "Active link: LTE modem of the second ground computer"),
+                ("Aircraft not heard on Long range radio on the left wing", "LTE modem of the second ground computer, Radio of the safety pilot have the aircraft."),
+                // The longest reasons that a joystick button can get, and a path of the longest usual length.
+                ("Fly follow needs GUID_TIMEOUT from 0.1 s to 30 s: it is the backstop that stops the aircraft when NOMAD or the link stops. " +
+                    "Set 0.5 in the Mission Planner parameter page.", "Fly follow"),
+                ("ArduPilot brakes for NOMAD's obstacle points when you fly manually only when AVOID_ENABLE includes proximity " +
+                    "(bit 1, value 2). Set it in the Mission Planner parameter page.", "Fly follow"),
+                ("NOMAD cannot write its log", "C:\\Users\\" + new string('x', 200) + "\\nomad.log: Access to the path is denied."),
+            })
+            { if (Show(title, message).Cut) { cut.Add(title); } }
+            Check(cut.Count == 0, "Toasts with a cut text: " + string.Join(" | ", cut));
+            int limit = Show(new string('x', 3000), new string('x', 3000)).Height;
+            Check(limit <= 230, "A text without a limit makes a toast of " + limit + " pixels.");
+            // Long warnings never push a critical alert off the screen, also on the smallest screen.
+            var area = Screen.AllScreens.Select(screen => screen.WorkingArea).OrderBy(screen => screen.Height).First();
+            owner.Location = area.Location;
+            string text = new string('x', 3000);
+            NotificationToast.ShowToast(new Notification { Severity = NotificationSeverity.Critical, Title = "First " + text, Message = text });
+            var critical = (Form)open[0];
+            for (int i = 0; i < 4; i++)
+            { NotificationToast.ShowToast(new Notification { Severity = NotificationSeverity.Warning, Title = i + text, Message = text }); }
+            Check(open.Contains(critical) && open.Count >= 2 && open.Cast<Form>().All(toast => area.Contains(toast.Bounds)),
+                "A notification is not on the screen of " + area.Height + " pixels: " +
+                string.Join(", ", open.Cast<Form>().Select(toast => toast.Bounds)));
+        }
+        finally { NotificationToast.Detach(); }
+    }
+
     // A real router with two UDP links. Each link has its own sender, which is also the only peer of the link.
     private sealed class RouterFixture : IDisposable
     {
@@ -991,7 +1388,7 @@ internal static partial class PluginUiTests
             {
                 var sender = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
                 _senders[id] = sender;
-                Config.RouterLinks.Add(new LinkConfig { Id = id, Port = FreePort(), BindAddress = "127.0.0.1",
+                Config.RouterLinks.Add(new LinkConfig { Id = id, Name = id, Port = FreePort(), BindAddress = "127.0.0.1",
                     RemoteHost = "127.0.0.1", RemotePort = ((System.Net.IPEndPoint)sender.Client.LocalEndPoint).Port });
             }
             SetHidden(Plugin, "_config", Config);
@@ -1062,7 +1459,7 @@ internal static partial class PluginUiTests
             Status(); router.Heartbeat("lte");
             return router.Router.ActiveLink == "lte" && LinkRow(service).Contains("Active link: lte");
         }, 12000);
-        Check(LinkRow(service) == "Warning radio lost the aircraft. Active link: lte",
+        Check(LinkRow(service) == "Warning Link lost: radio. Active link: lte",
             "A radio that lost the aircraft shows: " + LinkRow(service));
         CallHidden(router.Plugin, "ApplyRouterClientSettings", true);
         Check(service.Notifications.Count == 0, "The notice of the old router stayed after a restart.");
@@ -1090,7 +1487,7 @@ internal static partial class PluginUiTests
                 "With only a " + name + " on lte, the row shows: " + LinkRow(service));
             Check(!rows.Any(row => row.Contains("lte has the aircraft")), "A " + name + " counts as the aircraft: " + string.Join(" | ", rows));
             Pump(() => { router.Heartbeat("lte"); return LinkRow(service).Contains("Active link: lte"); }, 3000);
-            Check(LinkRow(service) == "Warning radio lost the aircraft. Active link: lte",
+            Check(LinkRow(service) == "Warning Link lost: radio. Active link: lte",
                 "The aircraft came on lte, but the row shows: " + LinkRow(service));
         }
         Sender("ground station", 255, 190, MAVLink.MAV_TYPE.GCS);
@@ -1215,6 +1612,90 @@ internal static partial class PluginUiTests
         }
         Check(Shows(service, "HUD video failed", "Camera is off"), "A camera that is off gave no notification.");
         Check(shown == 1, "A camera that fails three times in a short time gave " + shown + " notifications, not 1.");
+    }
+
+    // Without these parts NOMAD looks as if it is not installed, so the operator must get the cause.
+    private static void FailedStart(NotificationService service, string log)
+    {
+        var plugin = new NOMADPlugin();
+        // A host without its windows: each part below fails in the host.
+        var host = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(
+            typeof(MissionPlanner.Plugin.PluginHost));
+        typeof(MissionPlanner.Plugin.Plugin).GetProperty("Host").GetSetMethod(true).Invoke(plugin, new[] { host });
+        var missing = new List<string>();
+        foreach (var part in new[] { ("AddMainMenuItems", "NOMAD menu failed"),
+            ("AddFlightDataMenuItems", "NOMAD items of the map menu failed"),
+            ("AttachFlightDataPins", "Geo snapshot pins on the map failed") })
+        {
+            try { CallHidden(plugin, part.Item1); }
+            catch (Exception error) { missing.Add(part.Item1 + " stops the start: " + error.GetBaseException().Message); continue; }
+            if (!Shows(service, part.Item2)) { missing.Add(part.Item1 + " gave no notification"); }
+        }
+        Check(missing.Count == 0, string.Join("; ", missing));
+        Check(ReadLog(log).Contains("BuildMainMenu"), "The log does not have the full error of the menu.");
+    }
+
+    // An error in the middle must not leave a part of a menu, or "fly to here" without its check. The parts are independent.
+    private static void HalfMenu(NotificationService service, string log)
+    {
+        var instance = global::MissionPlanner.MainV2.instance; var view = global::MissionPlanner.MainV2.View;
+        using var strip = new MenuStrip();
+        using var mapMenu = new ContextMenuStrip();
+        using var map = new MissionPlanner.Controls.myGMAP();
+        using var session = new CancellationTokenSource();
+        strip.Items.Add("HELP"); mapMenu.Items.Add("Fly To Here");
+        // The types of Mission Planner without their constructors, which start Mission Planner.
+        T Raw<T>() => (T)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(T));
+        var main = Raw<global::MissionPlanner.MainV2>(); var flightData = Raw<global::MissionPlanner.GCSViews.FlightData>();
+        GC.SuppressFinalize(main); GC.SuppressFinalize(flightData);
+        typeof(Form).GetConstructor(Type.EmptyTypes).Invoke(main, null);
+        main.MainMenuStrip = strip; flightData.contextMenuStripMap = mapMenu; flightData.gMapControl1 = map;
+        main.FlightData = flightData;
+        var plugin = new NOMADPlugin();
+        typeof(MissionPlanner.Plugin.Plugin).GetProperty("Host").GetSetMethod(true)
+            .Invoke(plugin, new object[] { new MissionPlanner.Plugin.PluginHost() });
+        global::MissionPlanner.MainV2.instance = main;
+        try
+        {
+            CallHidden(plugin, "AddMainMenuItems"); // Without a configuration, the menu fails in the middle.
+            Check(Shows(service, "NOMAD menu failed") && strip.Items.Count == 1, "A part of the NOMAD menu stays: " + strip.Items.Count);
+
+            mapMenu.ItemAdded += (sender, args) =>
+            { if (args.Item.Text.StartsWith("NOMAD: fly")) { throw new InvalidOperationException("Item cause"); } };
+            CallHidden(plugin, "AddFlightDataMenuItems");
+            Check(Shows(service, "NOMAD items of the map menu failed", "Item cause") && mapMenu.Items.Count == 1,
+                "A part of the map menu stays: " + string.Join("; ", mapMenu.Items.Cast<ToolStripItem>().Select(item => item.Text)));
+
+            SetHidden(plugin, "_videoShutdown", session); SetHidden(plugin, "_config", new NOMADConfig());
+            global::MissionPlanner.MainV2.View = Raw<MissionPlanner.Controls.MainSwitcher>(); // Without its list of pages.
+            Check(plugin.Loaded() && Shows(service, "NOMAD page registration failed") &&
+                map.Overlays.Any(layer => layer.Id == FlightDataPins.OverlayId), "A failed page also removed the map pins.");
+        }
+        finally
+        {
+            FlightDataPins.Detach(); NOMADMainScreen.SetStaticConfig(null);
+            global::MissionPlanner.MainV2.instance = instance; global::MissionPlanner.MainV2.View = view;
+        }
+    }
+
+    private sealed class BrokenPage : UserControl { public BrokenPage() { throw new InvalidOperationException("Page cause"); } }
+
+    private static void FailedPages(NotificationService service, string log)
+    {
+        var previous = global::MissionPlanner.MainV2.View;
+        using var root = new UserControl();
+        using var session = new CancellationTokenSource();
+        var switcher = new MissionPlanner.Controls.MainSwitcher(root);
+        switcher.screens.Add(new MissionPlanner.Controls.MainSwitcher.Screen("NOMAD", typeof(BrokenPage), false));
+        global::MissionPlanner.MainV2.View = switcher;
+        try
+        {
+            var plugin = new NOMADPlugin();
+            SetHidden(plugin, "_videoShutdown", session);
+            CallHidden(plugin, "ShowMainScreen");
+            Check(Shows(service, "NOMAD page failed", "Page cause"), "A NOMAD page that did not open gave no notification.");
+        }
+        finally { global::MissionPlanner.MainV2.View = previous; NOMADMainScreen.SetStaticConfig(null); }
     }
 
     private static void FailedLinkWindow(NotificationService service, string log)

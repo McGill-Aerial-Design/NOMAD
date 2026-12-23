@@ -45,7 +45,8 @@ internal static class UiStates
         Missing("settings", "validation error", "Save shows it in a modal message box, not in the window."),
         Missing("vision-models", "error", "Errors show in a modal message box, not in the window."),
         Missing("all", "open lists, tooltips and message boxes", "They are separate windows on the operator's screen."),
-        Missing("all", "hover, pressed and keyboard focus", "They need real input in an active window."),
+        Missing("all", "hover, pressed and keyboard focus", "They need real input in an active window. The theme page shows them " +
+            "for each kind of control."),
     };
     private static object Missing(string page, string state, string reason) => new { page, state, reason };
 
@@ -53,7 +54,7 @@ internal static class UiStates
     {
         try
         {
-            Dashboard(); Fence(); ControlMappingPage(); Video(); Links(); Simulation(repository);
+            Theme(); Dashboard(); Fence(); ControlMappingPage(); Video(); Links(); Simulation(repository);
             Settings(); Editors(); Gimbal(); Actuators(); Termination(); Team(); Toasts(); Map();
         }
         finally { PayloadController.Shutdown(); OutputController.Shutdown(); }
@@ -116,6 +117,7 @@ internal static class UiStates
             port.sysidcurrent = 1; port.compidcurrent = 1;
         }
         MainV2.comPort = port;
+        _beating = connected ? port.MAV : null; Beat();
         OutputController.Initialize(config);
         GimbalController.ApplyProfile(config);
         PayloadController.ApplyProfile(config);
@@ -124,17 +126,38 @@ internal static class UiStates
         return port.MAV;
     }
 
+    // The aircraft that sends heartbeats. They continue while the images are taken, as from a real one.
+    private static volatile MAVState _beating;
+    private static readonly System.Threading.Timer Beats = new System.Threading.Timer(state => Beat(), null, 500, 500);
+
+    private static void Beat(double age = 0)
+    {
+        var mav = _beating;
+        if (mav == null) { return; }
+        var heartbeat = new MAVLink.mavlink_heartbeat_t { autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA,
+            type = (byte)mav.aptype, base_mode = (byte)(mav.cs.armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) };
+        byte[] packet = new MAVLink.MavlinkParse().GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, heartbeat, false, 1, 1);
+        mav.addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow.AddSeconds(-age)));
+        mav.lastvalidpacket = DateTime.UtcNow.AddSeconds(-age);
+    }
+
     private static MAVState Telemetry(NOMADConfig config, string mode, bool armed, int gps, int satellites, double volts,
         double usedMah)
     {
         var mav = Aircraft(config, true);
-        mav.cs.mode = mode; mav.cs.armed = armed;
+        mav.cs.mode = mode; mav.cs.armed = armed; Beat();
         mav.cs.gpsstatus = gps; mav.cs.satcount = satellites;
         mav.cs.battery_voltage = volts; mav.cs.battery_usedmah = usedMah;
         foreach (var (name, value) in new[] { ("BATT_MONITOR", 4.0), ("BATT_LOW_VOLT", 21.6), ("BATT_CRT_VOLT", 20.4),
             ("BATT_CAPACITY", 16000), ("BATT_LOW_MAH", 3200), ("BATT_CRT_MAH", 1600), ("AFS_ENABLE", 1),
             ("AFS_TERM_ACTION", 44), ("AFS_TERM_RATE", 2) })
         { mav.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
+        // The cards show a value as live only while its message is new. These messages stay new while the images are taken.
+        var messages = new AircraftMessages((MainV2.comPort, 1, 1), Stopwatch.GetTimestamp);
+        foreach (uint message in new[] { (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT, (uint)MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT,
+            AircraftMessages.BatteryKey(1) })
+        { ((IDictionary)Get(messages, "_ticks"))[message] = Stopwatch.GetTimestamp() + 3600 * Stopwatch.Frequency; }
+        if (NotificationService.Shared != null) { Set(NotificationService.Shared, "_messages", messages); }
         return mav;
     }
 
@@ -185,10 +208,82 @@ internal static class UiStates
         Set(controller, "_mav", mav);
         // Two minutes ahead: the heartbeat stays fresh while the images are taken.
         Set(controller, "_heartbeat", Stopwatch.GetTimestamp() + 120 * Stopwatch.Frequency);
-        Set(controller, "_supported", true); Set(controller, "_selectable", true); Set(controller, "_installed", true);
+        Set(controller, "_selectable", true); Set(controller, "_installed", true);
         Set(controller, "_armed", armed);
+        var settings = (Dictionary<string, float>)Get(controller, "_settings");
+        foreach (var item in new[] { ("AFS_ENABLE", 1f), ("AFS_TERM_ACTION", 44f), ("AFS_TERM_RATE", 2f), ("AFS_RC", 1f), ("AFS_GEOFENCE", 1f),
+            ("AFS_RC_FAIL_TIME", 4f), ("WP_SPD_DN", 3f), ("Q_WP_SPD_DN", 3f), ("AHRS_OPTIONS", 2f) }) { settings[item.Item1] = item.Item2; }
         Set(controller, "_mode", (uint?)44); Set(controller, "_observedMode", (uint?)observed);
         return controller;
+    }
+
+    // ---- Theme ----
+
+    // Each kind of control in each state, from the shared styles and helpers. WPF keeps hover, press and focus in read-only
+    // properties: the sheet sets them through their keys, so no input and no active window is necessary.
+    private static void Theme()
+    {
+        RenderPluginUi.Dialog("theme", "controls", () =>
+        {
+            var page = new System.Windows.Controls.StackPanel { Margin = new System.Windows.Thickness(24), Background = WpfTheme.Background };
+            var header = new PageHeader { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
+            header.Title.Text = "Theme"; header.Subject.Text = "System 2";
+            var body = page.Children; body.Add(header);
+            var marks = new System.Windows.Controls.WrapPanel { Margin = new System.Windows.Thickness(0, 0, 0, 12) };
+            foreach (StateLevel level in Enum.GetValues(typeof(StateLevel)))
+            {
+                marks.Children.Add(new StateMark(16) { Level = level, Margin = new System.Windows.Thickness(0, 2, 8, 0) });
+                marks.Children.Add(new System.Windows.Controls.TextBlock { Text = level.ToString(), Margin = new System.Windows.Thickness(0, 0, 24, 0) });
+            }
+            body.Add(marks);
+            body.Add(States(state => new WpfButton { Content = state }));
+            body.Add(States(state => new WpfButton { Content = "Selected", Background = WpfTheme.Accent }));
+            body.Add(States(state => new WpfText { Text = state, Width = 100 }));
+            body.Add(States(state => new System.Windows.Controls.ComboBox { ItemsSource = new[] { state }, SelectedIndex = 0, Width = 100 }));
+            body.Add(States(state => new System.Windows.Controls.CheckBox { Content = state, IsChecked = state != "Normal", Width = 100 }));
+            body.Add(States(state => new System.Windows.Controls.Slider { Value = 4, Width = 100, Margin = new System.Windows.Thickness(0, 0, 8, 0) }, "Example"));
+            var tabs = new System.Windows.Controls.TabControl();
+            foreach (string name in new[] { "Selected", "Normal", "Hover", "Focus", "Disabled" })
+            { tabs.Items.Add(InState(new System.Windows.Controls.TabItem { Header = name, Content = new System.Windows.Controls.TextBlock { Text = "Content of the tab" } }, name)); }
+            body.Add(tabs);
+            var list = new System.Windows.Controls.ListBox { SelectedIndex = 1, Width = 220, HorizontalAlignment = System.Windows.HorizontalAlignment.Left };
+            System.Windows.Automation.AutomationProperties.SetName(list, "List");
+            foreach (string name in new[] { "Normal", "Selected", "Hover", "Focus", "Disabled" })
+            { list.Items.Add(InState(new System.Windows.Controls.ListBoxItem { Content = name }, name)); }
+            body.Add(list);
+            body.Add(new System.Windows.Controls.ProgressBar { Maximum = 1, Value = .4 });
+            body.Add(new System.Windows.Controls.Expander { Header = "Expander", IsExpanded = true, Content = "Content" });
+            var panel = new Panel { Size = new Size(760, 900) };
+            panel.Controls.Add(WpfUi.Host(page));
+            return panel;
+        });
+        RenderPluginUi.Popup("theme-tooltip", "open", new System.Windows.Controls.ToolTip { Style = (System.Windows.Style)WpfTheme.Resources()[typeof(System.Windows.Controls.ToolTip)],
+            Content = "A tooltip wraps a long text. It has the same type and edge as the other parts." });
+    }
+
+    private static System.Windows.Controls.WrapPanel States(Func<string, System.Windows.Controls.Control> create, string name = null)
+    {
+        var line = new System.Windows.Controls.WrapPanel();
+        foreach (string state in new[] { "Normal", "Hover", "Pressed", "Focus", "Disabled" })
+        {
+            var item = create(state);
+            if (state == "Pressed" && !(item is WpfButton)) { continue; }
+            InState(item, state);
+            System.Windows.Automation.AutomationProperties.SetName(item, name ?? state);
+            line.Children.Add(item);
+        }
+        return line;
+    }
+
+    private static T InState<T>(T item, string state) where T : System.Windows.Controls.Control
+    {
+        void Force(string key) => item.SetValue((System.Windows.DependencyPropertyKey)
+            Member(item, key, type => type.GetField(key, Hidden)).GetValue(null), true);
+        if (state == "Hover") { Force("IsMouseOverPropertyKey"); }
+        if (state == "Pressed") { Force("IsPressedPropertyKey"); }
+        if (state == "Focus") { Force(item is System.Windows.Controls.ComboBox ? "IsKeyboardFocusWithinPropertyKey" : "IsKeyboardFocusedPropertyKey"); }
+        if (state == "Disabled") { item.IsEnabled = false; }
+        return item;
     }
 
     // ---- Main screen ----
@@ -258,6 +353,45 @@ internal static class UiStates
             }
             return Terminator(wide, Telemetry(wide, "AVOID_ADSB", true, 6, 21, 24.4, 4000), true);
         });
+        // Mission Planner closed the link of an armed aircraft.
+        RenderPluginUi.Page("dashboard", "link-closed", () =>
+        {
+            NotificationService.Shared = new NotificationService();
+            Telemetry(saved, "RTL", true, 6, 20, 24, 3000); _beating = null;
+            MainV2.comPort.MAVlist.Clear(); Set(MainV2.comPort, "_baseStream", null);
+            var manager = ErrorRouter(saved);
+            // The warning of the router for the same event.
+            var notices = new LinkNotices();
+            for (int tick = 0; tick < 2; tick++) { notices.Update("radio", new[] { "radio" }); }
+            for (int tick = 0; tick <= LinkNotices.StartTicks; tick++) { notices.Update("radio", new string[0]); }
+            RenderPluginUi.Check(NotificationService.Shared.Notifications.Any(item => item.Title == "Aircraft not heard on radio"),
+                "The router did not warn about the lost link.");
+            return Screen(saved, manager, "Dashboard", "_dashboardView", new NOMADDashboardView(saved, manager,
+                CancellationToken.None, () => new FakePipeline(FakePipeline.Mode.Fails)));
+        }, control => { Call(control, "ShowPageHeader"); ((NOMADDashboardView)Get(control, "_dashboardView")).UpdateData(); });
+        // The smallest pop-out window, with each text of the termination card.
+        foreach (var (state, armed, observed, words) in new (string, bool, uint, string)[] { ("ready", true, 0, null), ("disarmed", false, 0, null),
+            ("observed", true, 44, null), ("release-keys", true, 0, "Release both Shift keys to review."), ("checking", true, 0, "Checking support…"),
+            ("pending", true, 0, "Request pending"), ("unavailable", true, 0, "Unavailable · check support") })
+        {
+            RenderPluginUi.Dialog("dashboard-small", state, () =>
+            {
+                NotificationService.Shared = new NotificationService();
+                var mav = Telemetry(saved, "QLOITER", armed, 6, 20, 24, 3000);
+                NOMADMainScreen.SetTerminationController(Terminator(saved, mav, armed, observed));
+                var manager = HealthyRouter(saved);
+                return Screen(saved, manager, "Dashboard", "_dashboardView", new NOMADDashboardView(saved, manager,
+                    CancellationToken.None, () => new FakePipeline(FakePipeline.Mode.Streams)));
+            }, control =>
+            {
+                Call(control, "ShowPageHeader"); ((NOMADDashboardView)Get(control, "_dashboardView")).UpdateData();
+                var widget = Get(Get(control, "_dashboardView"), "_terminationWidget");
+                // The sampler of the keys would replace the text.
+                ((System.Windows.Forms.Timer)Get(widget, "_timer")).Stop();
+                if (words != null) { ((System.Windows.Controls.TextBlock)Get(widget, "_status")).Text = words; }
+            }, new Size(900, 600));
+            NOMADMainScreen.SetTerminationController(null);
+        }
     }
 
     private static void Fence()
@@ -654,7 +788,7 @@ internal static class UiStates
             RenderPluginUi.Dialog("gimbal", state, () =>
             {
                 Aircraft(config, connected);
-                typeof(GimbalController).GetMethod("SetTargetAnglesCore", Hidden).Invoke(null, new object[] { pitch, 0f, yaw });
+                GimbalController.Record(GimbalController.BindingRevision, new GimbalDispatch(null, pitch, 0, yaw));
                 return (Form)Activator.CreateInstance(typeof(GimbalJoystickWindow), Hidden, null, new object[] { config },
                     null);
             }, null, new Size(340, 520), new Size(300, 470));
@@ -706,7 +840,9 @@ internal static class UiStates
             });
         TerminationController Live(bool armed, uint observed = 0) =>
             Terminator(config, Telemetry(config, "Auto", true, 6, 20, 24, 3000), armed, observed);
-        // Without termination on the aircraft, the card is hidden: there is nothing to draw.
+        // For an aircraft that answered without termination, the card is hidden: there is nothing to draw.
+        Shot("not-ready", () => { var controller = Live(true); Set(controller, "_mode", null); return controller; });
+        Shot("setting-not-read", () => { var controller = Live(true); ((Dictionary<string, float>)Get(controller, "_settings")).Remove("AFS_RC"); return controller; });
         Shot("disarmed", () => Live(false));
         Shot("ready", () => Live(true));
         Shot("release-keys", () => Live(true), true);
@@ -773,6 +909,8 @@ internal static class UiStates
             "toast", state, () => (Form)Activator.CreateInstance(typeof(NotificationToast).GetNestedType("ToastForm", Hidden),
             new Notification { Severity = severity, Category = NotificationCategory.Battery, Title = title, Message = message }));
         Shot("warning", NotificationSeverity.Warning, "Battery 1 low", "21.4V <= low voltage 21.6V. Plan the return.");
+        Shot("settings-blocked", NotificationSeverity.Warning, "Settings did not open", "Stop fly to here first. Then open Settings.");
+        Shot("link-lost", NotificationSeverity.Warning, "Aircraft not heard on radio", "No other link has the aircraft.");
         Shot("critical", NotificationSeverity.Critical, "All links lost", "No heartbeat for 7 s.");
         Shot("long", NotificationSeverity.Critical, "Battery 1 critical on " + Long, "20.1V <= critical voltage 20.4V. " +
             "The message explains the cause, the effect on the flight and the next step for the operator. Land now.");
