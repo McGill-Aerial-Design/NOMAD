@@ -68,17 +68,19 @@ To start fresh after a validation error, close Mission Planner and move both the
 named file and its `.bak` to a private backup folder, then reopen the host. Setup
 preserves these files; it does not convert or repair invalid profiles.
 Explicit Save replaces atomically with a `.bak`; cancelled/failed saves preserve the
-previous saved collection. If two Mission Planner windows are open, a save changes only the
-settings that you changed in that window. NOMAD tells you which settings the other window
-changed; restart this window after landing to use them. Payloads, control inputs, cameras and
-the gimbal settings of an aircraft belong together, and also all its link settings. If both
-windows changed one of these two groups, or the same other setting, NOMAD refuses the second save.
-The selected aircraft, the selected camera and the gimbal arrow keys never refuse a save. Each window
-keeps its own, also when the file cannot be written: NOMAD then says that the choice is not saved.
-The next start uses the choice that was changed last. If the other window removed it, the next start
-uses a different aircraft or camera of the file.
-Keep profiles private: connection URLs can contain sensitive
-details and credentials. Review exports before sharing them.
+previous saved collection. If two Mission Planner windows are open, a save changes only the aircraft
+that you changed in that window. If both windows changed the same aircraft, NOMAD refuses the second save.
+NOMAD also refuses a new aircraft from a window with old values, because it can be a copy of them.
+NOMAD tells you which aircraft the other window changed; restart this window after landing to use them.
+
+These changes work in flight also when NOMAD cannot save them: camera, detection model, measured camera
+delay, airframe mask and gimbal arrow keys. NOMAD then shows the cause. The next good save of this window
+includes them. The selected aircraft, the selected camera and the arrow keys never refuse a save.
+
+If the profile file is missing at the start, NOMAD uses the `.bak` and shows its time. The last save is not
+in it, so check each aircraft before you fly.
+Keep profiles private: connection URLs can contain sensitive details and credentials. Review exports before
+sharing them.
 
 Each profile owns optional aircraft notes, gimbal mode/rate, calibrated payload
 outputs, HID mappings, links and video. Aircraft notes are operator labels, not live

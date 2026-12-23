@@ -78,10 +78,10 @@ namespace NOMAD.MissionPlanner
         // Like the real one: a failed write does not throw. It gives a report.
         public Action Write = () => { };
         public string Report = "";
-        public void SaveChoice(string work, string done)
+        public void SaveChoice(string done)
         {
             try { Write(); Report = ""; }
-            catch (System.IO.IOException error) { Report = work + ": " + done + " " + error.Message; }
+            catch (System.IO.IOException error) { Report = done + " " + error.Message; }
         }
     }
     public static class Log { public static void Warn(string message) { } }
@@ -603,7 +603,7 @@ internal static class NativeOutputTests
                 GimbalArrowKeyFilter.SetEnabled(true);
                 Require(GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled && changes == 1,
                     "A failed save refused the arrow keys");
-                Require(writes == 1 && profiles.Report == "Gimbal arrow keys: Arrow keys changed. Disk is full",
+                Require(writes == 1 && profiles.Report == "Arrow keys changed. Disk is full",
                     "A failed save of the arrow keys gave no report: " + profiles.Report);
                 profiles.Write = () => writes++;
                 GimbalArrowKeyFilter.SetEnabled(false);

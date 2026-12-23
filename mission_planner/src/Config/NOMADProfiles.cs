@@ -46,18 +46,36 @@ namespace NOMAD.MissionPlanner
 
         internal static NOMADProfiles LoadFromPaths(string primary, string backup)
         {
-            // The backup is the save before the last one. When it is all that is left, a later save compares with it.
-            string source = File.Exists(primary) ? primary : File.Exists(backup) ? backup : null;
-            var profiles = source == null ? new NOMADProfiles(new NOMADConfig()) : ReadFile(source);
-            // Without a file, a file that is there at the save is from a different window.
-            if (source != null) { profiles._stored.Content = profiles.Document(); }
+            NOMADProfiles profiles = null;
+            // During a save, the primary file can be missing for a moment, and then the backup is not the right one.
+            Locked(primary, LoadWaitMilliseconds, "Start Mission Planner again.", () =>
+            {
+                string source = File.Exists(primary) ? primary : File.Exists(backup) ? backup : null;
+                profiles = source == null ? new NOMADProfiles(new NOMADConfig()) : ReadFile(source);
+                // Without a file, a file that is there at the save is from a different window.
+                if (source != null) { profiles._stored.Content = Deserialize(Text(profiles)); }
+                if (source == backup) { profiles._backupTime = File.GetLastWriteTime(backup); }
+            });
             profiles._path = primary;
             return profiles;
         }
 
+        // Set when the profiles are from the backup.
+        private DateTime? _backupTime;
+        // For the start, when the notifications work.
+        internal void TellBackup()
+        {
+            if (_backupTime == null) { return; }
+            string time = _backupTime.Value.ToString("yyyy-MM-dd HH:mm");
+            Log.Warn("The aircraft profile file is missing. NOMAD uses its backup of " + time + ".");
+            NotificationService.Shared?.ShowFailure("Aircraft profile file", "NOMAD uses old aircraft profiles",
+                "The profile file is missing, so NOMAD uses its backup of " + time + ". The last save is not in it, for " +
+                "example a new PWM limit. Check each aircraft before you fly.");
+        }
+
         public NOMADProfiles Clone()
         {
-            var clone = Deserialize(JsonConvert.SerializeObject(this));
+            var clone = Deserialize(Text(this));
             clone._path = _path; clone._stored = _stored;
             return clone;
         }

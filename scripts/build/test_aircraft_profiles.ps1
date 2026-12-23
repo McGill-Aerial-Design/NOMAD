@@ -235,11 +235,12 @@ function Invoke-AircraftProfileTests {
     } finally { $filter.Dispose() }
     # Each case starts from the same valid file, and one failure does not stop the next case.
     $failed = @()
-    foreach ($case in @('Test-OldProfile', 'Test-UnknownFieldError', 'Test-SaveRules', 'Test-SecondWindow',
-        'Test-OutputsBelongTogether', 'Test-LinksBelongTogether', 'Test-SingleSettingTwice', 'Test-SelectedAircraft',
-        'Test-SelectedCamera', 'Test-ChoiceWithoutTarget', 'Test-RemovedAircraft', 'Test-RemovedTwice', 'Test-ThreeWindows',
-        'Test-SameName', 'Test-NoticeEnds', 'Test-FirstSaves', 'Test-BackupOnly', 'Test-MissingFile', 'Test-BusyFile',
-        'Test-AbandonedSave', 'Test-DamagedFileAtSave', 'Test-RefusedFileCause')) {
+    foreach ($case in @('Test-OldProfile', 'Test-UnknownFieldError', 'Test-SecondWindow', 'Test-SameAircraft',
+        'Test-CopyOfOldAircraft', 'Test-SelectedAircraft', 'Test-SelectedCamera', 'Test-ChoiceWithoutTarget',
+        'Test-RemovedAircraft', 'Test-RemovedTwice', 'Test-ThreeWindows', 'Test-SameName', 'Test-NoticeEnds',
+        'Test-NoticeForEachSave', 'Test-UnsavedChoiceEnds', 'Test-FirstSaves', 'Test-BackupOnly', 'Test-BackupNotice',
+        'Test-MissingFile', 'Test-BusyFile', 'Test-LoadDuringSave', 'Test-AbandonedSave', 'Test-DamagedFileAtSave',
+        'Test-RefusedFileCause', 'Test-TwoProcesses')) {
         [IO.File]::WriteAllText($primary, $validPrimary)
         Write-Host ('Profile case: ' + $case)
         try { & $case } catch { $failed += $case + ': ' + $_.Exception.Message }
@@ -326,29 +327,6 @@ function Set-Channel($Profiles, [int]$Channel) {
     $Profiles.Selected.Config.ActuatorDefinitions[0]['channel'] = [Newtonsoft.Json.Linq.JValue]::new($Channel)
 }
 
-# A new setting must get its rule here and in RuleOf. RuleOf puts it in the outputs until then.
-function Test-SaveRules {
-    $rules = @{}
-    foreach ($name in 'VideoInputs', 'Inputs', 'ActuatorDefinitions', 'GimbalMountMode', 'JoystickGimbalMaxRateDegSec',
-        'JoystickGimbalHorizontalAxis', 'JoystickGimbalVerticalAxis', 'JoystickGimbalHorizontalInverted',
-        'JoystickGimbalVerticalInverted') { $rules[$name] = 'Outputs' }
-    foreach ($name in 'RouterClientEnabled', 'RouterLocalPort', 'RouterLinks', 'RouterPreferredLink', 'LinkMonitorInterval') {
-        $rules[$name] = 'Links'
-    }
-    foreach ($name in 'SelectedVideoInputName', 'GimbalArrowKeysEnabled') { $rules[$name] = 'Choice' }
-    foreach ($name in 'AircraftName', 'FlightControllerModel', 'ReceiverType', 'AircraftFirmware', 'Airframe',
-        'AutoStartHudVideo', 'DebugMode', 'AudioAlerts', 'AltitudeCallouts') { $rules[$name] = 'Single' }
-    $ruleOf = $profilesType.GetMethod('RuleOf', [Reflection.BindingFlags]'Static,NonPublic')
-    if ($null -eq $ruleOf) { throw 'The settings have no save rules.' }
-    foreach ($field in [Newtonsoft.Json.Linq.JObject]::FromObject([Activator]::CreateInstance($ConfigType)).Properties()) {
-        if (-not $rules.ContainsKey($field.Name)) { throw ('The setting has no save rule: ' + $field.Name) }
-        $rule = $ruleOf.Invoke($null, [object[]]@([string]$field.Name))
-        if ($rule.Key.ToString() -ne $rules[$field.Name] -or $rule.Value -ceq $field.Name -or $rule.Value -eq '') {
-            throw ('The setting has a wrong save rule or no text: ' + $field.Name + ' ' + $rule)
-        }
-    }
-}
-
 # The first window corrects an output and adds an aircraft. The second window makes small changes later.
 function Test-SecondWindow {
     Invoke-WithNotifications {
@@ -369,14 +347,14 @@ function Test-SecondWindow {
             if ($file.Selected.Config.GimbalArrowKeysEnabled -ne $enabled) { throw 'The change of the second window is not in the file.' }
         }
         $notice = Get-OldValuesNotice
-        foreach ($part in @('payload outputs of "Profile Alpha"', '"Profile Gamma" is new', 'after landing')) {
+        foreach ($part in @('"Profile Alpha"', '"Profile Gamma"', 'after landing')) {
             if (-not $notice.Contains($part)) { throw ('The notification does not say ' + $part + ': ' + $notice) }
         }
         # A copy, for example the draft of Settings, belongs to the same window.
         foreach ($note in @('Note 1', 'Note 2')) {
-            $draft = $second.Clone(); $draft.Selected.Config.ReceiverType = $note; $draft.Save()
+            $draft = $second.Clone(); $draft.Aircraft[1].Config.ReceiverType = $note; $draft.Save()
         }
-        if ((Load-Profiles).Selected.Config.ReceiverType -ne 'Note 2') { throw 'A second draft of one window was lost.' }
+        if ((Load-Profiles).Aircraft[1].Config.ReceiverType -ne 'Note 2') { throw 'A second draft of one window was lost.' }
     }
 }
 
@@ -390,50 +368,36 @@ function Assert-SaveRefused($Profiles, [string[]]$Expected) {
     if ($message -match 'ActuatorDefinitions|VideoInputs|GimbalMountMode|Router|Joystick') { throw ('The error has a code name: ' + $message) }
 }
 
-# One window moves a payload to a different servo. The other window still shows the old servo, so none of its changes of a
-# button, a camera or the gimbal may go into the same file.
-function Test-OutputsBelongTogether {
+# Two changes of one aircraft can each be correct and together drive the wrong output. So the second one is refused, in each
+# order. An import puts a different aircraft in the place of this one.
+function Test-SameAircraft {
     $changes = [ordered]@{
-        'payload outputs' = { param($config) $config.ActuatorDefinitions[0]['channel'] = [Newtonsoft.Json.Linq.JValue]::new(4) }
-        'control inputs' = { param($config) $config.Inputs = [Newtonsoft.Json.Linq.JArray]::Parse(
-            '[{"Id":"drop","Name":"Drop","Device":"test","Source":"Axis","Action":"gimbal:pitch"}]') }
-        'cameras and gimbal outputs' = { param($config)
-            $config.VideoInputs = (Load-Config '{"VideoInputs":[{"Name":"New","Url":"rtsp://new.invalid/live"}],"SelectedVideoInputName":"New"}').VideoInputs
-            $config.SelectedVideoInputName = 'New' }
-        'gimbal control' = { param($config) $config.GimbalMountMode = 3; $config.JoystickGimbalMaxRateDegSec = 33 }
+        payload = { param($aircraft) $aircraft.Config.ActuatorDefinitions[0]['channel'] = [Newtonsoft.Json.Linq.JValue]::new(4) }
+        links = { param($aircraft) $aircraft.Config.RouterLocalPort = 14671 }
+        name = { param($aircraft) $aircraft.Config.AircraftName = 'Renamed' }
+        gimbal = { param($aircraft) $aircraft.Config.JoystickGimbalMaxRateDegSec = 33 }
+        import = { param($aircraft) $aircraft.Config = Load-Config ('{"AircraftName":"Imported","RouterLocalPort":14672,' +
+            '"ActuatorDefinitions":[{"id":"other","name":"Other","behavior":"RelayToggle","channel":5,"safe_pwm":1000}]}') }
     }
-    foreach ($text in $changes.Keys) {
-        [IO.File]::WriteAllText($primary, $validPrimary)
-        $first = Load-Profiles; $second = Load-Profiles
-        Set-Channel $first 3
-        $first.Save()
-        & $changes[$text] $second.Selected.Config
-        Assert-SaveRefused $second @($text, 'payload outputs', '"Profile Alpha"', 'after landing')
-    }
-    # The same result in both windows is not a conflict.
-    [IO.File]::WriteAllText($primary, $validPrimary)
-    $first = Load-Profiles; $second = Load-Profiles
-    foreach ($window in @($first, $second)) { Set-Channel $window 3; $window.Save() }
-}
-
-function Test-LinksBelongTogether {
-    $first = Load-Profiles; $second = Load-Profiles; $third = Load-Profiles
-    $first.Selected.Config.RouterLocalPort = 14671; $first.Save()
-    $second.Selected.Config.RouterClientEnabled = -not $second.Selected.Config.RouterClientEnabled
-    Assert-SaveRefused $second @('settings of "Profile Alpha": links. Nothing')
-    # A payload does not belong to the links.
-    Set-Channel $third 3; $third.Save()
-    $file = (Load-Profiles).Selected.Config
-    if ($file.RouterLocalPort -ne 14671 -or $file.ActuatorDefinitions[0]['channel'].ToObject([int]) -ne 3) {
-        throw 'A payload change and a link change are not both in the file.'
+    foreach ($one in $changes.Keys) {
+        foreach ($two in $changes.Keys) {
+            [IO.File]::WriteAllText($primary, $validPrimary)
+            $first = Load-Profiles; $second = Load-Profiles
+            & $changes[$one] $first.Selected; $first.Save()
+            & $changes[$two] $second.Selected
+            # The same result in both windows is not a conflict.
+            if ($one -eq $two) { $second.Save() }
+            else { Assert-SaveRefused $second @('Both windows changed "', 'Nothing was saved', 'after landing') }
+        }
     }
 }
 
-function Test-SingleSettingTwice {
+# The second window still has the old payload output, and a copy of that aircraft would have it too.
+function Test-CopyOfOldAircraft {
     $first = Load-Profiles; $second = Load-Profiles
-    $first.Selected.Config.ReceiverType = 'First'; $first.Save()
-    $second.Selected.Config.ReceiverType = 'Second'
-    Assert-SaveRefused $second @('settings of "Profile Alpha": receiver note. Nothing')
+    Set-Channel $first 3; $first.Save()
+    $copy = $second.Selected.Config.Clone(); $copy.AircraftName = 'Copy'; $second.Add($copy) | Out-Null
+    Assert-SaveRefused $second @('"Copy" can have old values', 'after landing')
 }
 
 # Two windows for two aircraft. A different selection is not an old value.
@@ -472,7 +436,7 @@ function Test-RemovedAircraft {
     $first = Load-Profiles; $second = Load-Profiles
     $first.SelectedId = $added.Id; $first.RemoveSelected(); $first.Save()
     $second.Aircraft[1].Config.AudioAlerts = -not $second.Aircraft[1].Config.AudioAlerts
-    Assert-SaveRefused $second @('One window removed "Profile Beta" and the other changed it.')
+    Assert-SaveRefused $second @('Both windows changed "Profile Beta". Nothing')
 }
 
 # The first window also corrects a payload of the other aircraft, and that must stay.
@@ -528,10 +492,10 @@ function Test-ChoiceWithoutTarget {
 function Test-ThreeWindows {
     $first = Load-Profiles; $second = Load-Profiles; $third = Load-Profiles
     Set-Channel $first 3; $first.Save()
-    Set-Channel $second 4; Assert-SaveRefused $second @('payload outputs')
-    $third.Selected.Config.GimbalMountMode = 1; Assert-SaveRefused $third @('payload outputs', 'gimbal control')
+    Set-Channel $second 4; Assert-SaveRefused $second @('"Profile Alpha"')
+    $third.Selected.Config.GimbalMountMode = 1; Assert-SaveRefused $third @('"Profile Alpha"')
     # A refused window stays refused. A second click must not get through.
-    Assert-SaveRefused $second @('payload outputs')
+    Assert-SaveRefused $second @('"Profile Alpha"')
 }
 
 function Test-SameName {
@@ -558,6 +522,43 @@ function Test-NoticeEnds {
     }
 }
 
+function Invoke-Hidden($Profiles, [string]$Name, [object[]]$Values) {
+    $profilesType.GetMethod($Name, [Reflection.BindingFlags]'Instance,NonPublic').Invoke($Profiles, $Values) | Out-Null
+}
+
+# A change in flight tells the operator one time that the window has old values. A save from Settings tells it each time.
+function Test-NoticeForEachSave {
+    Invoke-WithNotifications {
+        $first = Load-Profiles; $second = Load-Profiles
+        Set-Channel $first 3; $first.Save()
+        $hide = $service.GetType().GetMethod('RemoveFailure', [Reflection.BindingFlags]'Instance,NonPublic')
+        $second.Aircraft[1].Config.ReceiverType = 'One'; $second.Save()
+        if ((Get-OldValuesNotice) -eq '') { throw 'The first save gave no warning.' }
+        $hide.Invoke($service, [object[]]@('Aircraft profiles')) | Out-Null
+        $second.Selected.Config.GimbalArrowKeysEnabled = -not $second.Selected.Config.GimbalArrowKeysEnabled
+        Invoke-Hidden $second 'SaveChoice' @('Arrow keys changed.')
+        if ((Get-OldValuesNotice) -ne '') { throw 'A change in flight repeated the warning.' }
+        $second.Aircraft[1].Config.ReceiverType = 'Two'; $second.Save()
+        if ((Get-OldValuesNotice) -eq '') { throw 'The second save from Settings gave no warning.' }
+    }
+}
+
+# The next good save also saves the change in flight, so the row that says "not saved" goes away.
+function Test-UnsavedChoiceEnds {
+    Invoke-WithNotifications {
+        $profiles = Load-Profiles
+        [IO.File]::WriteAllText($primary, '{')
+        $profiles.Selected.Config.GimbalArrowKeysEnabled = $true
+        Invoke-Hidden $profiles 'SaveChoice' @('Arrow keys changed.')
+        $shown = @($service.Notifications | ForEach-Object { $_.Title }) -join ''
+        if ($shown -ne 'Arrow keys changed. Not saved') { throw ('The operator does not know that the change is not saved: ' + $shown) }
+        [IO.File]::WriteAllText($primary, $validPrimary)
+        $profiles.Aircraft[1].Config.ReceiverType = 'After'; $profiles.Save()
+        if ($service.Notifications.Count -ne 0) { throw 'The row stayed after a good save.' }
+        if (-not (Load-Profiles).Selected.Config.GimbalArrowKeysEnabled) { throw 'The change in flight is not in the file.' }
+    }
+}
+
 # Two windows start before there is a file. Each made its own first aircraft.
 function Test-FirstSaves {
     $keptBackup = [IO.File]::ReadAllText($backup)
@@ -580,12 +581,27 @@ function Test-BackupOnly {
     try {
         $first = Load-Profiles; $second = Load-Profiles
         Set-Channel $first 3; $first.Save()
-        $second.Selected.Config.ReceiverType = 'Second'; $second.Save()
-        $file = (Load-Profiles).Selected.Config
-        if ($file.ReceiverType -ne 'Second' -or $file.ActuatorDefinitions[0]['channel'].ToObject([int]) -ne 3) {
+        $second.Aircraft[1].Config.ReceiverType = 'Second'; $second.Save()
+        $file = Load-Profiles
+        if ($file.Aircraft[1].Config.ReceiverType -ne 'Second' -or $file.Selected.Config.ActuatorDefinitions[0]['channel'].ToObject([int]) -ne 3) {
             throw 'The file does not have the changes of both windows.'
         }
     } finally { [IO.File]::WriteAllText($backup, $keptBackup) }
+}
+
+# The backup is one save old, so it can have an old PWM limit.
+function Test-BackupNotice {
+    Invoke-WithNotifications {
+        Invoke-Hidden (Load-Profiles) 'TellBackup' $null
+        if ($service.Notifications.Count -ne 0) { throw 'A normal start gave a notification.' }
+        [IO.File]::Delete($primary)
+        [IO.File]::SetLastWriteTime($backup, [DateTime]::new(2026, 5, 4, 3, 2, 1))
+        Invoke-Hidden (Load-Profiles) 'TellBackup' $null
+        $shown = @($service.Notifications | ForEach-Object { $_.Title + ' ' + $_.Message }) -join ''
+        if (-not $shown.StartsWith('NOMAD uses old aircraft profiles') -or -not $shown.Contains('2026-05-04 03:02')) {
+            throw ('The operator does not know that the profiles are old: ' + $shown)
+        }
+    }
 }
 
 # Somebody removed the file while the window is open. Only this window has the profiles now, and the operator must know it.
@@ -601,8 +617,8 @@ function Test-MissingFile {
 }
 
 # The name is for the file of this test, so a running Mission Planner does not disturb it.
-function Get-WriterName($Profiles) {
-    return [string]$profilesType.GetProperty('WriterName', [Reflection.BindingFlags]'Instance,NonPublic').GetValue($Profiles, $null)
+function Get-WriterName {
+    return $profilesType.GetMethod('LockName', [Reflection.BindingFlags]'Static,NonPublic').Invoke($null, [object[]]@([string]$primary))
 }
 
 # Has the file from the return of this function until Dispose. Without a release, the thread ends like a window that ended.
@@ -639,7 +655,7 @@ public sealed class NomadWriterHolder : IDisposable
 # The other window ended in the middle of its save.
 function Test-AbandonedSave {
     $profiles = Load-Profiles
-    $name = Get-WriterName $profiles
+    $name = Get-WriterName
     # Without this handle, Windows deletes the name with the thread that has it.
     $kept = [Threading.Mutex]::new($false, $name)
     try {
@@ -652,19 +668,71 @@ function Test-AbandonedSave {
 # The other window stops in the middle of its save. The wait must not stop the window of the operator for seconds.
 function Test-BusyFile {
     $profiles = Load-Profiles
-    $wait = $profilesType.GetField('WaitMilliseconds', [Reflection.BindingFlags]'Static,NonPublic')
+    $wait = $profilesType.GetField('SaveWaitMilliseconds', [Reflection.BindingFlags]'Static,NonPublic')
     if ($null -eq $wait -or $wait.GetRawConstantValue() -gt 500) { throw 'A save can stop the window of the operator too long.' }
-    $holder = New-WriterHolder (Get-WriterName $profiles) $true
+    $holder = New-WriterHolder (Get-WriterName) $true
     try {
-        Assert-SaveRefused $profiles @('saves the profiles now', 'Try again')
+        Assert-SaveRefused $profiles @('saves the aircraft profiles now', 'Try again')
     } finally { $holder.Dispose() }
     $profiles.Save()
+}
+
+# During a save, the profile file can be missing for a moment. A new window must not take the backup then.
+function Test-LoadDuringSave {
+    $holder = New-WriterHolder (Get-WriterName) $true
+    [IO.File]::Delete($primary)
+    $message = ''
+    try { Load-Profiles | Out-Null } catch { $message = $_.Exception.GetBaseException().Message } finally { $holder.Dispose() }
+    if (-not $message.Contains('Start Mission Planner again')) { throw ('A load during a save was not refused: ' + $message) }
+}
+
+# One Mission Planner raises a limit again and again. This process opens windows and changes the other aircraft.
+function Test-TwoProcesses {
+    $script = Join-Path $directory 'window.ps1'; $failure = Join-Path $directory 'window.txt'
+    [IO.File]::WriteAllText($script, @'
+param([string]$Tools, [string]$MissionPlanner, [string]$Plugin, [string]$Primary, [string]$Failure)
+$ErrorActionPreference = 'Stop'
+try {
+    . $Tools
+    [AppDomain]::CurrentDomain.add_AssemblyResolve((New-HostAssemblyResolver $MissionPlanner))
+    [Reflection.Assembly]::LoadFrom((Join-Path $MissionPlanner 'Newtonsoft.Json.dll')) | Out-Null
+    [Reflection.Assembly]::LoadFrom((Join-Path $MissionPlanner 'MissionPlanner.exe')) | Out-Null
+    $assembly = [Reflection.Assembly]::LoadFrom($Plugin)
+    $hidden = [Reflection.BindingFlags]'Static,NonPublic'
+    $assembly.GetType('NOMAD.MissionPlanner.Log', $true).GetField('_logPath', $hidden).SetValue($null, $Failure + '.log')
+    $window = $assembly.GetType('NOMAD.MissionPlanner.NOMADProfiles', $true).GetMethod('LoadFromPaths', $hidden).Invoke(
+        $null, [object[]]@($Primary, ($Primary + '.bak')))
+    foreach ($limit in 61..160) { $window.Selected.Config.JoystickGimbalMaxRateDegSec = $limit; $window.Save() }
+} catch { [IO.File]::WriteAllText($Failure, $_.Exception.ToString()); exit 1 }
+'@)
+    $list = @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', $script, (Join-Path $PSScriptRoot 'windows_build_tools.ps1'),
+        (Join-Path ${env:ProgramFiles(x86)} 'Mission Planner'), $Plugin.Location, $primary, $failure) | ForEach-Object { '"' + $_ + '"' }
+    $other = Start-Process powershell -ArgumentList $list -PassThru -WindowStyle Hidden
+    [void]$other.Handle
+    $clock = [Diagnostics.Stopwatch]::StartNew(); $limits = @(); $count = 0
+    try {
+        do {
+            $ended = $other.HasExited
+            $window = Load-Profiles
+            $limit = [int]$window.Selected.Config.JoystickGimbalMaxRateDegSec
+            if ($limits.Count -gt 0 -and $limit -lt $limits[-1] -and $limits[-1] -gt 60) { throw "The old limit $limit came back after $($limits[-1])." }
+            if ($limits -notcontains $limit) { $limits += $limit }
+            $count++; $window.Aircraft[1].Config.ReceiverType = "Change $count"; $window.Save()
+        } while (-not $ended -and $clock.Elapsed.TotalSeconds -lt 120)
+        if (-not $ended) { throw 'The other process did not end.' }
+        if ($other.ExitCode -ne 0) { throw ('The other process failed: ' + [IO.File]::ReadAllText($failure)) }
+    } finally { if (-not $other.HasExited) { $other.Kill(); $other.WaitForExit() }; $other.Dispose() }
+    if ($limits.Count -lt 3) { throw 'The two processes did not save at the same time.' }
+    $file = Load-Profiles
+    if ($file.Selected.Config.JoystickGimbalMaxRateDegSec -ne 160 -or $file.Aircraft[1].Config.ReceiverType -ne "Change $count") {
+        throw 'A change of one process is lost.'
+    }
 }
 
 function Test-DamagedFileAtSave {
     $profiles = Load-Profiles
     [IO.File]::WriteAllText($primary, '{')
-    Assert-SaveRefused $profiles @('profiles.json')
+    Assert-SaveRefused $profiles @('profiles.json', 'Nothing was saved. Do not close this window. Export each aircraft')
 }
 
 function Read-FixtureLog {

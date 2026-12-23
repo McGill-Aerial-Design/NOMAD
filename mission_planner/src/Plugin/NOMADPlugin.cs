@@ -96,6 +96,7 @@ namespace NOMAD.MissionPlanner
                 // Toast overlay: warnings pop bottom-right
                 // on every MP page, not just inside the NOMAD screen.
                 NotificationToast.Attach(_notificationService, Host?.MainForm);
+                _profiles.TellBackup();
                 // Apply saved audio preferences (master mute, altitude callouts)
                 // before anything speaks.
                 AudioAlerts.ApplyConfig(_config);

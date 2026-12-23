@@ -33,7 +33,7 @@ namespace NOMAD.MissionPlanner
                 using (var form = new TeamAircraftForm(Profiles, _team, new TeamRepository(_team.ConfigurationRepository, true),
                     TeamParameters.Read(connection), "system " + connection?.MAV?.sysid))
                 {
-                    form.BeforeSave = RefuseWhileArmed;
+                    form.BeforeSave = config => { RefuseWhileArmed(); RefuseOtherValues(config); };
                     var result = form.ShowDialog(this);
                     StoreSentVersions(form.SavedToTeam);
                     if (result != DialogResult.OK) { return; }
@@ -42,6 +42,17 @@ namespace NOMAD.MissionPlanner
                         .Concat(form.Notes)), "Team aircraft", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
             });
+        }
+
+        // A second window can have old values, and a draft can still change. The team gets only what the profile file has.
+        internal static void RefuseOtherValues(NOMADConfig config)
+        {
+            var saved = NOMADProfiles.Load().Aircraft.FirstOrDefault(item => item.Name == config.AircraftName)?.Config;
+            if (NOMADProfiles.Settings(saved) != NOMADProfiles.Settings(config))
+            {
+                throw new InvalidOperationException("The profile file has other values for \"" + config.AircraftName +
+                    "\". Click Save in Settings first. If that save is refused, restart this Mission Planner.");
+            }
         }
 
         // An aircraft that is on disk as the team has it is not a draft, so Cancel must not forget its team version.

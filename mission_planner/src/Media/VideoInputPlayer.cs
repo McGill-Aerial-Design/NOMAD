@@ -181,8 +181,8 @@ namespace NOMAD.MissionPlanner
                 {
                     if (_updateInput == null || !await _updateInput(_config, input.Name,
                         value => value.DetectorModelProfilePath = selected.Path))
-                    { problem = "Model selection was not saved. Review the active aircraft and try again."; }
-                }, (name, error) => problem = "Model selection was not saved: " + error.GetBaseException().Message);
+                    { problem = "The model was not changed. Close Settings or wait for the save to end, then try again."; }
+                }, (name, error) => problem = "The model was not changed: " + error.GetBaseException().Message);
                 _savingModel = false;
                 if (IsDisposed) { return; }
                 _models.IsEnabled = _updateInput != null && !_shutdown.IsCancellationRequested;
@@ -192,7 +192,7 @@ namespace NOMAD.MissionPlanner
             };
         }
 
-        // Physical gimbal motion: the operator confirms, then the measured delay is saved to this camera.
+        // Physical gimbal motion: the operator confirms, then this camera uses the measured delay.
         private async Task MeasureCameraDelayAsync()
         {
             var input = _config.SelectedVideoInput;
@@ -211,12 +211,12 @@ namespace NOMAD.MissionPlanner
                 if (!delay.HasValue || IsDisposed) { return; }
                 if (await _updateInput(_config, input.Name, value => value.CameraDelayEstimateMs = delay.Value))
                 { Player.ApplyCameraDelay(delay.Value); }
-                else { Player.SetTrackingStatus("Camera delay measured but not saved; try again"); }
+                else { Player.SetTrackingStatus("Camera delay not used; close Settings, then measure again"); }
             }
             finally { if (!IsDisposed) { button.IsEnabled = true; } }
         }
 
-        // The painted airframe is saved to this camera profile, then applied to depth.
+        // The painted airframe goes to this camera profile and to depth.
         private async Task SaveAirframeAsync()
         {
             var input = _config.SelectedVideoInput;
@@ -224,7 +224,7 @@ namespace NOMAD.MissionPlanner
             if (input == null || text == null || IsDisposed) { return; }
             if (_updateInput != null && await _updateInput(_config, input.Name, value => value.AirframeMask = text))
             { Player.ApplyAirframe(text); }
-            else { Player.SetTrackingStatus("Airframe mask not saved; mark it again"); }
+            else { Player.SetTrackingStatus("Airframe mask not used; close Settings, then mark it again"); }
         }
 
         private void RefreshModel(VideoInputProfile input)

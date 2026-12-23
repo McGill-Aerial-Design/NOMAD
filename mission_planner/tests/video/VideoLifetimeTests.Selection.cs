@@ -177,9 +177,9 @@ internal static partial class VideoLifetimeTests
         string blocked = Path.Combine(directory, "blocked");
         File.WriteAllText(blocked, "owned test blocker");
         SetField(profiles, "_path", Path.Combine(blocked, "profiles.json"));
-        Check(!saveModel(config, "Alternate", "") &&
-            config.SelectedVideoInput.DetectorModelProfilePath == modelPath && second.Starts == 1,
-            "Failed model persistence changed the selected default or source");
+        Check(saveModel(config, "Alternate", "") &&
+            config.SelectedVideoInput.DetectorModelProfilePath == "" && second.Starts == 1,
+            "Failed model persistence refused the model or restarted the source");
         Check((bool)select.Invoke(plugin, new object[] { config, "Synthetic" }) &&
             config.SelectedVideoInputName == "Synthetic", "Failed profile persistence refused a camera change.");
         WaitUi(() => third.ReadEntered.IsSet, "HUD input after a failed save");

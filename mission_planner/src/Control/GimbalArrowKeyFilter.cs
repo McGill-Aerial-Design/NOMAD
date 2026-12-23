@@ -46,7 +46,7 @@ namespace NOMAD.MissionPlanner
 
             s_current._config.GimbalArrowKeysEnabled = enabled;
             s_current._enabled = enabled;
-            s_current._profiles.SaveChoice("Gimbal arrow keys", "Arrow keys changed.");
+            s_current._profiles.SaveChoice("Arrow keys changed.");
             EnabledChanged?.Invoke(enabled);
         }
 

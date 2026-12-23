@@ -86,10 +86,10 @@ internal static partial class TeamTests
             Until(() => save.IsEnabled && status.Text != "Saving…", "The save did not end");
             Check(status.Text.Contains("reason"), "A save without a reason was accepted: " + status.Text);
             reason.Text = "More latency"; withParameters.IsChecked = true;
-            form.BeforeSave = () => throw new InvalidOperationException("Disarm first");
+            form.BeforeSave = config => throw new InvalidOperationException("Disarm first");
             Click(save); Until(() => status.Text == "Disarm first", "The save was not refused");
             Check(save.IsEnabled && reason.Text == "More latency", "A save that was refused lost the text of the operator");
-            form.BeforeSave = () => { };
+            form.BeforeSave = config => { };
             Click(save); Click(replace);
             Check(!save.IsEnabled && !Field<Wpf.Button>(form, "_load").IsEnabled, "A button worked during the save");
             Until(() => status.Text != "Saving…" && save.IsEnabled, "The save did not end");
@@ -162,6 +162,11 @@ internal static partial class TeamTests
             Check(TeamSettings.Load().SyncedVersion("Mine") == null, "A draft was stored as the version of this computer");
             // The operator saves to the team, then cancels the settings.
             var disk = NOMADProfiles.Load(); disk.Selected.Config.AircraftName = "On disk"; disk.Save();
+            NOMADSettingsForm.RefuseOtherValues(disk.Selected.Config);
+            var changed = disk.Selected.Config.Clone(); changed.JoystickGimbalMaxRateDegSec += 1;
+            string refused = null;
+            try { NOMADSettingsForm.RefuseOtherValues(changed); } catch (InvalidOperationException error) { refused = error.Message; }
+            Check(refused != null && refused.Contains("On disk"), "Old or draft values can go to the team");
             form.LoadTeamAircraft(disk.Selected.Config, "three");
             form.StoreSentVersions(new[] { disk.Selected.Config, next });
             Check(TeamSettings.Load().SyncedVersion("On disk") == "three" && TeamSettings.Load().SyncedVersion("Mine") == null,

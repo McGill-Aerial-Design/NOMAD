@@ -78,6 +78,7 @@ internal static partial class PluginUiTests
         Case("no HUD video input", NoHudVideoInput);
         Case("video selection failure", VideoSelectionFailure);
         Case("camera change with two windows", CameraChangeWithTwoWindows);
+        Case("model choice in two windows", ModelChoiceInTwoWindows);
         Case("link sequences", LinkSequences);
         Case("link toasts", LinkToasts);
         Case("link rows", LinkRows);
@@ -877,8 +878,14 @@ internal static partial class PluginUiTests
             var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
                 (Action<VideoInputProfile>)(input => input.CameraDelayEstimateMs = 50));
             Pump(() => change.IsCompleted);
-            Check(change.IsCompleted && !change.Result && Shows(service, "Video input change failed"),
-                "A camera setting that was not saved gave no cause.");
+            Check(change.IsCompleted && change.Result && config.SelectedVideoInput.CameraDelayEstimateMs == 50 &&
+                Shows(service, "Camera settings changed. Not saved", "Configuration was not saved. "),
+                "A measured delay did not work without the file, or gave no cause.");
+            change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
+                (Action<VideoInputProfile>)(input => input.Url = "not an address"));
+            Pump(() => change.IsCompleted);
+            Check(change.IsCompleted && !change.Result && config.SelectedVideoInput.Url == "rtsp://front.invalid/live" &&
+                Shows(service, "Video input change failed"), "A wrong camera setting was used, or gave no cause.");
             Check(!(bool)HiddenField(plugin, "_savingSettings"), "A failed save blocks the settings.");
         }
         finally { GimbalController.ApplyProfile(new NOMADConfig()); }
@@ -924,6 +931,36 @@ internal static partial class PluginUiTests
             Select("B", true, "after the repair of the file");
         }
         finally { GimbalController.ApplyProfile(new NOMADConfig()); }
+    }
+
+    // Both windows select a detection model for one camera. The second one works, and the operator knows that it is not saved.
+    private static void ModelChoiceInTwoWindows(NotificationService service, string log)
+    {
+        string path = log + ".models.json", folder = Path.GetDirectoryName(log);
+        NOMADProfiles Window() => NOMADProfiles.LoadFromPaths(path, path + ".bak");
+        var start = new NOMADProfiles(new NOMADConfig { SelectedVideoInputName = "Front", VideoInputs =
+            new List<VideoInputProfile> { new VideoInputProfile { Name = "Front", Url = "rtsp://front.invalid/live" } } });
+        SetHidden(start, "_path", path);
+        start.Save();
+        using var session = new CancellationTokenSource();
+        NOMADConfig Choose(NOMADProfiles profiles, string model)
+        {
+            var plugin = new NOMADPlugin();
+            var config = profiles.Selected.Config;
+            SetHidden(plugin, "_videoShutdown", session); SetHidden(plugin, "_profiles", profiles); SetHidden(plugin, "_config", config);
+            var change = (Task<bool>)CallHidden(plugin, "UpdateActiveVideoInput", config, "Front",
+                (Action<VideoInputProfile>)(input => input.DetectorModelProfilePath = Path.Combine(folder, model)));
+            Pump(() => change.IsCompleted);
+            Check(change.IsCompleted && change.Result && config.SelectedVideoInput.DetectorModelProfilePath.EndsWith(model),
+                "The model did not change: " + model);
+            return config;
+        }
+        NOMADProfiles first = Window(), second = Window();
+        Choose(first, "one.json");
+        Check(service.Notifications.Count == 0, "A saved model gave a notification.");
+        Choose(second, "two.json");
+        Check(Shows(service, "Camera settings changed. Not saved", "Both windows changed "), "The operator does not know that the model is not saved.");
+        Check(Window().Selected.Config.SelectedVideoInput.DetectorModelProfilePath.EndsWith("one.json"), "The second model is in the file.");
     }
 
     // Each step is one router tick: the active link, the links that hear the aircraft, and the notice.
