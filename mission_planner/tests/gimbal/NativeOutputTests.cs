@@ -77,7 +77,14 @@ namespace NOMAD.MissionPlanner
     {
         public sealed class Profile { public NOMADConfig Config = new NOMADConfig(); }
         public Profile Selected = new Profile();
-        public void Save() { }
+        // Like the real one: a failed write does not throw. It gives a report.
+        public Action Write = () => { };
+        public string Report = "";
+        public void SaveChoice(string done)
+        {
+            try { Write(); Report = ""; }
+            catch (System.IO.IOException error) { Report = done + " " + error.Message; }
+        }
     }
     public static class Log { public static void Warn(string message) { } }
 }
@@ -992,6 +999,8 @@ internal static class NativeOutputTests
     private static void OldAircraftGetsAndGivesNothing()
     {
         var connection = ResetServo(out _);
+        // The fake reports a command before NOMAD records its angle, so the old angles must be there from the start.
+        Known();
         OutputController.ConnectionChanged += GimbalController.InvalidateInput;
         try
         {
@@ -1050,7 +1059,7 @@ internal static class NativeOutputTests
             }
             var result = Complete(retract);
             // The stick is still held after the click.
-            for (int index = 0; index < 15; index++) { sample(); DrainGimbal(); }
+            for (int index = 0; index < 15; index++) { sample(); clock.Drain(); }
             Require(result.Submitted && connection.Mounts.Last() == (int)MountMode.Retract,
                 scenario + " was lost: " + result.Message + " Mount commands: " + string.Join(" ", connection.Mounts));
             Require(GimbalController.SelectedMode == MountMode.Retract, scenario + " is not the mode on the screen");
@@ -1293,6 +1302,8 @@ internal static class NativeOutputTests
     private static void SameAircraftAgainStartsNew()
     {
         var connection = ResetServo(out _);
+        // The fake reports a command before NOMAD records its angle, so the old angles must be there from the start.
+        Known();
         OutputController.ConnectionChanged += GimbalController.InvalidateInput;
         try
         {
@@ -1557,6 +1568,32 @@ internal static class NativeOutputTests
             "New aircraft identity reused the previous servo stream's confirmation");
     }
 
+    // The operator needs the arrow keys also when the file cannot have the choice.
+    private static void ArrowKeysWithFailedSave()
+    {
+        var profiles = new NOMADProfiles();
+        int writes = 0, changes = 0;
+        void Changed(bool enabled) => changes++;
+        profiles.Write = () => { writes++; throw new System.IO.IOException("Disk is full"); };
+        using (new GimbalArrowKeyFilter(profiles))
+        {
+            GimbalArrowKeyFilter.EnabledChanged += Changed;
+            try
+            {
+                GimbalArrowKeyFilter.SetEnabled(true);
+                Require(GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled && changes == 1,
+                    "A failed save refused the arrow keys");
+                Require(writes == 1 && profiles.Report == "Arrow keys changed. Disk is full",
+                    "A failed save of the arrow keys gave no report: " + profiles.Report);
+                profiles.Write = () => writes++;
+                GimbalArrowKeyFilter.SetEnabled(false);
+                Require(!GimbalArrowKeyFilter.Enabled && writes == 2 && changes == 2 && profiles.Report == "",
+                    "The next save of the arrow keys did not end the report");
+            }
+            finally { GimbalArrowKeyFilter.EnabledChanged -= Changed; }
+        }
+    }
+
     // Independent cases: one failure does not hide the others.
     private static void OperatorInputCases()
     {
@@ -1592,6 +1629,7 @@ internal static class NativeOutputTests
         TrackingAngles();
         ScreenAxisTargets();
         MalformedTargets();
+        ArrowKeysWithFailedSave();
         TrackingRetirement();
         BlockingNativeHelpers();
         OperatorInputCases();
@@ -1668,12 +1706,20 @@ internal static class NativeOutputTests
         connection = Reset();
         var repeated = System.Windows.Forms.Message.Create(IntPtr.Zero, 0x0100,
             (IntPtr)System.Windows.Forms.Keys.Up, (IntPtr)(1L << 30));
-        OutputController.Initialize(new NOMADConfig());
-        Require(!GimbalArrowKeyFilter.TryHandleMessage(ref repeated) && connection.Modes == 0,
-            "Held arrow repeated into new profile");
+        OutputController.Initialize(new NOMADConfig()); Known();
+        Require(GimbalArrowKeyFilter.TryHandleMessage(ref repeated), "The focused control gets the repeats of a held arrow key");
+        DrainGimbal();
+        Require(connection.Modes == 0 && connection.Targets == 0, "Held arrow repeated into new profile");
         MissionPlanner.MainV2.comPort = new MissionPlanner.MAVLinkInterface();
-        Require(!GimbalArrowKeyFilter.TryHandleMessage(ref repeated) && MissionPlanner.MainV2.comPort.Modes == 0,
+        OutputController.RefreshConnection(); Known();
+        GimbalArrowKeyFilter.TryHandleMessage(ref repeated); DrainGimbal();
+        Require(MissionPlanner.MainV2.comPort.Modes == 0 && MissionPlanner.MainV2.comPort.Targets == 0,
             "Held arrow repeated into new selected aircraft");
+        var pressed = System.Windows.Forms.Message.Create(IntPtr.Zero, 0x0100, (IntPtr)System.Windows.Forms.Keys.Up, IntPtr.Zero);
+        Require(GimbalArrowKeyFilter.TryHandleMessage(ref pressed), "The fixture key was not handled"); DrainGimbal();
+        Require(MissionPlanner.MainV2.comPort.Targets == 1, "The first message of an arrow key did not move the gimbal");
+        var other = System.Windows.Forms.Message.Create(IntPtr.Zero, 0x0100, (IntPtr)System.Windows.Forms.Keys.A, (IntPtr)(1L << 30));
+        Require(!GimbalArrowKeyFilter.TryHandleMessage(ref other), "NOMAD took a key that is not an arrow key");
         int reads = 0;
         OutputController.CurrentConnection = () => { reads++; return connection; };
         OutputController.Shutdown();

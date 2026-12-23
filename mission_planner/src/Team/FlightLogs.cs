@@ -245,8 +245,7 @@ namespace NOMAD.MissionPlanner
                 string.Join(" ", rows.Select(row => row.Text).Distinct()), toast: toast);
         }, Guard.LogOnly);
 
-        // Returns false when the settings changed or NOMAD closed before NOMAD added the log.
-        internal async Task<bool> AddAircraftLogAsync(FlightItem flight, string path)
+        internal async Task AddAircraftLogAsync(FlightItem flight, string path)
         {
             try
             {
@@ -260,10 +259,9 @@ namespace NOMAD.MissionPlanner
                 }
             }
             catch (OperationCanceledException) when (_closing.IsCancellationRequested)
-            { Log.Info("NOMAD closed the flight logs before it added an aircraft log."); return false; }
+            { Log.Info("NOMAD closed the flight logs before it added an aircraft log."); return; }
             lock (_gate) { _nextSend = DateTimeOffset.MinValue; }
             Changed?.Invoke();
-            return true;
         }
 
         public void Dispose()

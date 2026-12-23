@@ -57,17 +57,25 @@ namespace NOMAD.MissionPlanner
         }
 
         // Every retire or disarm of gimbal tracking ends fly follow; a pause only holds.
-        private void StopFlyFollow(string reason)
+        private void StopFlyFollow(string reason, bool fault = false)
         {
             if (_flightFollow?.Active != true) { return; }
-            _flightFollow.Stop("Fly follow stopped: " + reason);
+            _flightFollow.Stop("Fly follow stopped: " + reason, fault);
             lock (_visionGate) { RecordTrackingEvent("fly-follow-stopped"); }
         }
 
         // Any thread: the hold at the end of a command was written, or is known not to go out. The status bar shows it
-        // also when the frame timer stopped.
+        // also when the frame timer stopped. A closed window has no status bar, so a notification shows it. FlightCommand
+        // gives its own alert when the aircraft can fly on.
         private void QueueCommandEnd() => Dispatcher.BeginInvoke(new Action(() =>
-        { if (!IsDisposed) { Guarded(UpdateVisionStatus); } }));
+        {
+            if (!IsDisposed) { Guarded(UpdateVisionStatus); return; }
+            Guard.Try("Flight command notice", () =>
+            {
+                NotificationService.Shared?.ShowFailure("Flight command of a closed window", "NOMAD command ended",
+                    _goToLast ? _goTo.Status : _flightFollow.Status, NotificationSeverity.Info, NotificationCategory.Link);
+            }, Guard.LogOnly);
+        }));
 
         private void EnableDepth(bool enabled)
         {
@@ -140,7 +148,7 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     _flightFollow.Stop("Fly follow stopped: fault in the follow update (" + error.GetType().Name +
-                        "; see the log)");
+                        "; see the log)", fault: true);
                 }
                 finally { Log.Error("Fly follow stopped after a fault in its update", error); }
             }
@@ -321,7 +329,7 @@ namespace NOMAD.MissionPlanner
         {
             if (_mapViewer == null || _mapViewer.IsDisposed)
             {
-                _mapViewer = new MapViewer(_map, _ground, LivePose);
+                _mapViewer = new MapViewer(_map, _ground, LivePose, _pictures);
                 _mapViewer.Show(WpfUi.OwnerForm(this));
             }
             else { _mapViewer.Activate(); }

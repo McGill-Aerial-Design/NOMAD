@@ -371,32 +371,18 @@ internal static partial class TeamTests
         }
     }
 
-    // The settings change, or NOMAD closes, while an aircraft log waits for the send of a different window.
+    // NOMAD closes while an aircraft log waits for the send of a different window.
     private static void AircraftLogAtClose()
     {
         var recorder = new FlightRecorder(); Fly(recorder, 0, 40); recorder.Finish("Test");
         using (Wait(FlightLog.OwnAsync(CancellationToken.None)))
         {
-            const string text = "NOMAD did not add the aircraft log, because the settings changed. Add it again.";
-            foreach (bool open in new[] { true, false })
-            {
-                var logs = new FlightLogs("test", canSignIn => null);
-                using (var form = new FlightsForm(logs))
-                {
-                    ShowHidden(form);
-                    Until(() => Field<Wpf.DataGrid>(form, "_list").Items.Count == 1, "The window does not show the flight");
-                    var add = (Task)typeof(FlightsForm).GetMethod("AddLog", Hidden).Invoke(form,
-                        new object[] { FlightLog.List().Single(), Path.Combine(_work, "none.BIN") });
-                    Check(!add.IsCompleted, "The aircraft log did not wait");
-                    if (!open) { form.Close(); }
-                    logs.Dispose();
-                    Until(() => add.IsCompleted, "The aircraft log waits after the end");
-                    Check(add.Status == TaskStatus.RanToCompletion && Toasts("failed") == 0, "The end is an error of the aircraft log: " + add.Status);
-                    Check(open ? Field<Wpf.TextBlock>(form, "_status").Text == text : Told("Add aircraft log: " + text),
-                        "The operator does not know that NOMAD did not add the log. Window open: " + open);
-                    form.Close();
-                }
-            }
+            var logs = new FlightLogs("test", canSignIn => null);
+            var add = logs.AddAircraftLogAsync(FlightLog.List().Single(), Path.Combine(_work, "none.BIN"));
+            Check(!add.IsCompleted, "The aircraft log did not wait");
+            logs.Dispose();
+            Check(((IAsyncResult)add).AsyncWaitHandle.WaitOne(10000) && add.Status == TaskStatus.RanToCompletion,
+                "The end of NOMAD is an error of the aircraft log: " + add.Status);
         }
     }
 

@@ -2,7 +2,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Text;
 
@@ -314,10 +313,9 @@ namespace NOMAD.MissionPlanner
                 (float)(-sr * level[1] + cr * sp * level[0]) };
         }
 
-        // ASCII PLY of every confirmed obstacle cell's mean hit: x east, y north, z up (top), metres from HOME.
-        internal void WritePly(string path, double nowSeconds)
+        // ASCII PLY of the mean hit of each cell from Mapped: x east, y north, z up (top), metres from HOME.
+        internal static string Ply(List<double[]> cells)
         {
-            var cells = Mapped(nowSeconds);
             var text = new StringBuilder();
             text.Append("ply\nformat ascii 1.0\ncomment NOMAD obstacles, ENU metres from HOME, 1 m cells\n");
             text.Append("element vertex ").Append(cells.Count).Append('\n');
@@ -328,7 +326,7 @@ namespace NOMAD.MissionPlanner
                     .Append(cell[1].ToString("0.###", CultureInfo.InvariantCulture)).Append(' ')
                     .Append(cell[2].ToString("0.###", CultureInfo.InvariantCulture)).Append('\n');
             }
-            File.WriteAllText(path, text.ToString());
+            return text.ToString();
         }
 
         // 1 m cells, +/-1 km: 32 bits per axis.

@@ -138,6 +138,7 @@ internal static class UiStates
             type = (byte)mav.aptype, base_mode = (byte)(mav.cs.armed ? MAVLink.MAV_MODE_FLAG.SAFETY_ARMED : 0) };
         byte[] packet = new MAVLink.MavlinkParse().GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.HEARTBEAT, heartbeat, false, 1, 1);
         mav.addPacket(new MAVLink.MAVLinkMessage(packet, DateTime.UtcNow.AddSeconds(-age)));
+        mav.lastvalidpacket = DateTime.UtcNow.AddSeconds(-age);
     }
 
     private static MAVState Telemetry(NOMADConfig config, string mode, bool armed, int gps, int satellites, double volts,
@@ -151,6 +152,12 @@ internal static class UiStates
             ("BATT_CAPACITY", 16000), ("BATT_LOW_MAH", 3200), ("BATT_CRT_MAH", 1600), ("AFS_ENABLE", 1),
             ("AFS_TERM_ACTION", 44), ("AFS_TERM_RATE", 2) })
         { mav.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
+        // The cards show a value as live only while its message is new. These messages stay new while the images are taken.
+        var messages = new AircraftMessages((MainV2.comPort, 1, 1), Stopwatch.GetTimestamp);
+        foreach (uint message in new[] { (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT, (uint)MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT,
+            AircraftMessages.BatteryKey(1) })
+        { ((IDictionary)Get(messages, "_ticks"))[message] = Stopwatch.GetTimestamp() + 3600 * Stopwatch.Frequency; }
+        if (NotificationService.Shared != null) { Set(NotificationService.Shared, "_messages", messages); }
         return mav;
     }
 
@@ -361,7 +368,7 @@ internal static class UiStates
                 "The router did not warn about the lost link.");
             return Screen(saved, manager, "Dashboard", "_dashboardView", new NOMADDashboardView(saved, manager,
                 CancellationToken.None, () => new FakePipeline(FakePipeline.Mode.Fails)));
-        }, control => Call(control, "ShowPageHeader"));
+        }, control => { Call(control, "ShowPageHeader"); ((NOMADDashboardView)Get(control, "_dashboardView")).UpdateData(); });
         // The smallest pop-out window, with each text of the termination card.
         foreach (var (state, armed, observed, words) in new (string, bool, uint, string)[] { ("ready", true, 0, null), ("disarmed", false, 0, null),
             ("observed", true, 44, null), ("release-keys", true, 0, "Release both Shift keys to review."), ("checking", true, 0, "Checking support…"),

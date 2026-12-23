@@ -371,9 +371,10 @@ namespace NOMAD.MissionPlanner
 
         private void UpdateLensWarning()
         {
-            int fov = 0;
+            int fov;
             try { fov = (int)_numVisionFov.Value; }
-            catch (FormatException) { }
+            // The operator still types the number. The save checks it.
+            catch (FormatException) { fov = 0; }
             _lblLensWarning.Text = _lens != null
                 ? (_lens.Problem(fov, _lens.Width, _lens.Height) ?? "")
                 : fov <= FisheyeLens.MaximumFovDeg ? ""
@@ -510,23 +511,21 @@ namespace NOMAD.MissionPlanner
             if (_loadingVideo || _loadingAircraft) { return; }
             var next = _cmbVideoInputs.SelectedItem as VideoInputProfile;
             if (next == null || ReferenceEquals(next, _editingVideoInput)) { return; }
-            try
+            Review("Video input selection in Settings", "Video input requires review", () =>
             {
                 SaveVideoInput();
                 LoadVideoInput(next);
-            }
-            catch (Exception error)
+            }, () =>
             {
                 _loadingVideo = true;
                 _cmbVideoInputs.SelectedItem = _editingVideoInput;
                 _loadingVideo = false;
-                MessageBox.Show(this, error.Message, "Video input requires review", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
+            });
         }
 
         private void AddVideoInput()
         {
-            try
+            Review("New video input", "Video input requires review", () =>
             {
                 SaveVideoInput();
                 int number = 1;
@@ -536,9 +535,7 @@ namespace NOMAD.MissionPlanner
                 Config.VideoInputs.Add(added);
                 if (Config.VideoInputs.Count == 1) { Config.SelectedVideoInputName = added.Name; }
                 LoadVideoSettings(added);
-            }
-            catch (Exception error)
-            { MessageBox.Show(this, error.Message, "Video input requires review", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            });
         }
 
         private void RemoveVideoInput()
@@ -559,11 +556,7 @@ namespace NOMAD.MissionPlanner
             _chkAudioAlerts = Add(tab, new CheckBox { Content = "Enable audio alerts for critical warnings" });
             _chkAltitudeCallouts = Add(tab, new CheckBox { Content = "Speak altitude callouts in flight (Airbus-style)" });
             AddSection(tab, "Team");
-            AddLine(tab, WpfUi.Action("Team repositories…", () =>
-            {
-                try { TeamRepositories(); }
-                catch (Exception error) { MessageBox.Show(this, error.Message, "Team repositories", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
-            }));
+            AddLine(tab, WpfUi.Action("Team repositories…", () => Review("Team repositories", "Team repositories", TeamRepositories)));
 
             return tab;
         }

@@ -110,6 +110,8 @@ internal static partial class VideoLifetimeTests
             Run("silent video shows stale status and releases HUD pixels until fresh recovery", StaleVideoDisplay);
             Run("snapshot files preserve captures and handle write failure", SnapshotFilesAndFailure);
             Run("a failed snapshot or observation gives its cause and leaves no file", FailedPictureFiles);
+            Run("a slow disk does not stop the UI thread, and the file or its error comes later", SlowDisk);
+            Run("the detector finds its saved model in the load, not in the click", DetectionReadsItsModelLater);
             Run("video toggles fit enabled labels at enlarged fonts", VideoToggleButtonSizing);
             Run("disabled buttons remain readable and inactive in the dark theme", DisabledButtonsKeepContrast);
             Run("tracking ray geometry and calibrated image directions", TrackingRayGeometry);
@@ -164,6 +166,7 @@ internal static partial class VideoLifetimeTests
             Run("command end: a failed thread start refuses the command and loses no hold", CommandWithoutThreadStart);
             Run("command end: a full thread pool does not delay the hold", CommandEndWithFullThreadPool);
             Run("command end: Settings Save writes one hold", CommandEndsAtSettingsSave);
+            Run("settings: a save uses the present file, not the old values of this window", SettingsUseThePresentFile);
             Run("command end: another aircraft on the link; the hold goes to the old one", CommandEndsAtAircraftChange);
             Run("command end: another link; the hold goes to the old aircraft", CommandEndsAtLinkChange);
             Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);
@@ -206,6 +209,8 @@ internal static partial class VideoLifetimeTests
             Run("fly to here preflight: shared items, go-to items, avoidance division", PlannedGoToPreflight);
             Run("fly to here in a live player: map menu host, refusal, button and badge", PlannedGoToInPlayer);
             Run("fly to here is blocked in the map menu when its warnings fail", FailedGoToWarnings);
+            Run("fly to here after an error at its start: the text follows the state", GoToStartErrors);
+            Run("an error in the update of a command gives a notification with its end", CommandUpdateErrors);
             Run("planned path overlay: ground ribbon, obstacle columns and epoch", PlannedPathOverlay);
             Run("obstacle columns fade with the age of their cell", ObstacleColumnsFadeByAge);
             Run("route ribbon splits where the path leaves the view", RouteRibbonSplitsAtGaps);
@@ -268,6 +273,18 @@ internal static partial class VideoLifetimeTests
             Run("pending video restart uses the latest input and Stop retires it", PendingPlaybackRestart);
             Run("active input save ownership, rollback and HUD replacement", ActiveVideoInputSave);
             Run("definition editing preserves active selection", VideoDefinitionSelection);
+            Run("video restart: a selection plays after an error on the Dashboard", DashboardSelectionAfterError);
+            Run("video restart: the Dashboard shows an error, and a click plays again", DashboardShowsErrorAndClickPlays);
+            Run("video restart: a click plays again after a failure of the view", ClickPlaysAfterAViewFailure);
+            Run("video restart: the Dashboard shows that the picture stands still", DashboardShowsAFrozenCamera);
+            Run("video restart: new receiver settings wait for the old window", NewSettingsWaitForTheOldWindow);
+            Run("video restart: new receiver settings wait for a slow close", NewSettingsWaitForASlowClose);
+            Run("video restart: new receiver settings are refused while a window stays", NewSettingsAreRefusedWhileAWindowStays);
+            Run("video restart: a hidden NOMAD screen follows a selection and a Save", HiddenScreenFollowsVideoInput);
+            Run("video restart: a closed pop-out window releases its video", ClosedPopOutReleasesVideo);
+            Run("video restart: a closed window shows how its command ended", ClosedWindowShowsTheCommandEnd);
+            Run("video restart: the close of a window does not wait for the disk", ClosedWindowDoesNotWaitForTheDisk);
+            Run("video restart: a Save in Settings keeps the HUD video on", SettingsSaveKeepsHudVideo);
             Run("vision envelope, detector toggles and inference cancellation", VisionWorkerLifetime);
             Run("detector failure preserves plain video", VisionFailureKeepsVideo);
             Run("model construction hot swap, plain playback and explicit recovery", DetectionModelSwap);
@@ -332,6 +349,9 @@ internal static partial class VideoLifetimeTests
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void ConfigureVideoTestStorage()
     {
+        // Not on the speakers of this computer. Without a sound device, the failure of a phrase is a notification, and it can
+        // come in a later case. The case for the spoken alert turns the voice on without a device.
+        AudioAlerts.Enabled = false;
         var directory = Path.Combine(Path.GetTempPath(), "NOMAD-Video-" + Guid.NewGuid().ToString("N"));
         _videoUserData = directory;
         Directory.CreateDirectory(directory);
@@ -370,13 +390,13 @@ internal static partial class VideoLifetimeTests
             (_exact.Count > 0 && !_exact.Contains(name))) { return; }
         if (_list) { Console.WriteLine(name); return; }
         if (_failed.Count > 0 && !_keepGoing) { _skipped++; return; }
-        _stalls.Begin(name);
+        string role = _failed.Count == 0 ? "primary" : "after primary failure";
+        _stalls.Begin(name, role);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try { test(); }
         catch (Exception error)
         {
             long failedAfter = clock.ElapsedMilliseconds;
-            string role = _failed.Count == 0 ? "primary" : "after primary failure";
             _failed.Add(name);
             Console.Out.Flush();
             Console.Error.WriteLine("FAIL: " + name + " (" + role + ", after " + failedAfter + " ms)");
@@ -397,6 +417,8 @@ internal static partial class VideoLifetimeTests
         if (_except != null && !_excepted)
         { Console.Error.WriteLine("FAIL: no video case has the name of --except: " + _except); return 1; }
         if (_list) { return 0; }
+        // The cleanup after the cases can wait for ever too.
+        _stalls.Begin("the cleanup after the last case", _failed.Count == 0 ? "primary" : "after primary failure");
         Console.WriteLine(_stalls.Summary());
         if (_except != null) { Console.WriteLine("Not in this run: " + _except); }
         Console.WriteLine("Video cases: passed " + _passed + ", failed " + _failed.Count + ", skipped " + _skipped +

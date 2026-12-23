@@ -96,6 +96,7 @@ namespace NOMAD.MissionPlanner
                 // Toast overlay: warnings pop bottom-right
                 // on every MP page, not just inside the NOMAD screen.
                 NotificationToast.Attach(_notificationService, Host?.MainForm);
+                CheckProfileFile();
                 // Apply saved audio preferences (master mute, altitude callouts)
                 // before anything speaks.
                 AudioAlerts.ApplyConfig(_config);
@@ -198,6 +199,15 @@ namespace NOMAD.MissionPlanner
             }
         }
 
+        // The link at the last connect that has its check of the profile file. Null without an open link.
+        private object _checkedLink;
+
+        private bool CheckProfileFile()
+        {
+            var profiles = _profiles;
+            return profiles?.CheckFile(() => ReferenceEquals(profiles, _profiles)) == true;
+        }
+
         /// <summary>
         /// Called periodically during FlightData updates.
         /// </summary>
@@ -207,6 +217,10 @@ namespace NOMAD.MissionPlanner
             _termination?.UpdateBinding();
             var flights = CurrentFlights();
             flights?.Update(FlightSample.Read(MainV2.Comports.ToArray(), MainV2.comPort, flights.Recorded), _config);
+            // Last, because it can wait for the file.
+            var link = MainV2.comPort?.BaseStream;
+            if (link?.IsOpen != true) { _checkedLink = null; }
+            else if (!ReferenceEquals(link, _checkedLink) && CheckProfileFile()) { _checkedLink = link; }
             return true;
         }
 
@@ -289,6 +303,7 @@ namespace NOMAD.MissionPlanner
             _termination?.Dispose();
             _termination = null;
             NOMADMainScreen.SetTerminationController(null);
+            GimbalJoystickWindow.SaveLastRate();
             try { _gimbalArrowKeyFilter?.Dispose(); }
             catch (Exception error) { Log.Warn("Keyboard cleanup failed: " + error.Message); }
             _gimbalArrowKeyFilter = null;
@@ -337,6 +352,7 @@ namespace NOMAD.MissionPlanner
         {
             var session = _videoShutdown;
             if (!IsActiveSession(session) || _savingSettings || FlightCommandBlocksSettings()) { return; }
+            GimbalJoystickWindow.SaveRate();
             _savingSettings = true;
             var previousConfig = _config;
             var previousService = _joystickService;
@@ -349,7 +365,7 @@ namespace NOMAD.MissionPlanner
                 await (PayloadController.Current?.WaitForPendingAsync() ?? System.Threading.Tasks.Task.CompletedTask);
                 // A command can start during the wait.
                 if (!IsActiveSession(session) || FlightCommandBlocksSettings()) { return; }
-                using (var form = new NOMADSettingsForm(_profiles))
+                using (var form = new NOMADSettingsForm(_profiles.Draft(MainV2.comPort?.BaseStream?.IsOpen == true), _config))
                 {
                     bool connectionChanged = false;
                     form.FormClosing += (sender, args) =>
@@ -369,11 +385,14 @@ namespace NOMAD.MissionPlanner
                                 MessageBoxButtons.OK, MessageBoxIcon.Error);
                         }
                     };
-                    if (form.ShowDialog() != DialogResult.OK || !IsActiveSession(session)) { return; }
+                    bool saved = form.ShowDialog() == DialogResult.OK;
+                    if (!IsActiveSession(session)) { return; }
+                    if (!saved) { CheckProfileFile(); return; }
                     FlightCommand.EndCurrent("Settings saved");
                     // Without these versions, the team window asks to compare again. The profiles are already safe.
                     try { form.SaveTeamVersions(); }
                     catch (Exception error) { Log.Error("Team versions were not saved: " + error.Message); }
+                    bool hudVideo = _hudVideoStarted;
                     StopHudVideo();
                     GimbalJoystickWindow.CloseSingleton();
                     _gimbalArrowKeyFilter?.Dispose();
@@ -389,6 +408,7 @@ namespace NOMAD.MissionPlanner
                     _gimbalArrowKeyFilter = new GimbalArrowKeyFilter(_profiles) { CanSave = () => !_savingSettings };
                     AudioAlerts.ApplyConfig(_config);
                     ApplyRouterClientSettings(connectionChanged);
+                    if (hudVideo && _config.SelectedVideoInput != null) { StartHudVideo(); }
                     try
                     {
                         _joystickService?.UpdateConfig(_config);

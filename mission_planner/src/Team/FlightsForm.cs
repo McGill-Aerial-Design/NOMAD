@@ -134,21 +134,10 @@ namespace NOMAD.MissionPlanner
             })
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) { return; }
-                await AddLog(flight, dialog.FileName);
+                string path = dialog.FileName;
+                await Run("Add aircraft log", "Compressing " + Path.GetFileName(path) + "…", () =>
+                    Task.Run(() => _logs.AddAircraftLogAsync(flight, path)));
             }
-        }
-
-        private async Task AddLog(FlightItem flight, string path)
-        {
-            const string name = "Add aircraft log", stopped =
-                "NOMAD did not add the aircraft log, because the settings changed. Add it again.";
-            bool closed = false;
-            await Run(name, "Compressing " + Path.GetFileName(path) + "…", () =>
-                Task.Run(async () => closed = !await _logs.AddAircraftLogAsync(flight, path)));
-            if (!closed) { return; }
-            if (!IsDisposed) { _status.Text = stopped; return; }
-            // The operator closed this window, and then saved the settings.
-            NotificationService.Shared?.AddNotification(NotificationSeverity.Warning, NotificationCategory.System, name, stopped);
         }
 
         private async Task Run(string name, string message, Func<Task> work)
