@@ -19,6 +19,14 @@ namespace NOMAD.MissionPlanner
             if (IsDisposed || _displayedVideoFrame?.Fresh != true)
             { if (!IsDisposed) { SetTrackingStatus("No fresh frame available to save"); } return null; }
             if (Interlocked.CompareExchange(ref _observationInFlight, 1, 0) != 0) { return null; }
+            string saved = null;
+            await Guard.TryAsync("Observation", async () => saved = await SaveDisplayedFrameAsync(), (name, error) =>
+            { if (!IsDisposed) { SetTrackingStatus("Observation could not be saved: " + NewFile.Cause(error)); } });
+            return saved;
+        }
+
+        private async Task<string> SaveDisplayedFrameAsync()
+        {
             VideoFrame frame = null;
             try
             {
@@ -78,41 +86,27 @@ namespace NOMAD.MissionPlanner
                 }
                 return png;
             }
-            catch (Exception)
-            {
-                if (!IsDisposed) { SetTrackingStatus("Observation could not be saved; check the output folder"); }
-                return null;
-            }
             finally { frame?.Dispose(); Interlocked.Exchange(ref _observationInFlight, 0); }
         }
 
         private static void WriteObservation(VideoFrame frame, object metadata, string png, string json)
         {
-            bool createdPng = false, createdJson = false;
+            Directory.CreateDirectory(Path.GetDirectoryName(png));
+            var image = MediaPixels.Clone(frame.Image);
+            try { NewFile.WritePng(png, image); }
+            finally { MediaPixels.Dispose(image); }
+            bool complete = false;
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(png));
-                var image = MediaPixels.Clone(frame.Image);
-                try
+                NewFile.Write(json, output =>
                 {
-                    using (var output = new FileStream(png, FileMode.CreateNew, FileAccess.Write))
-                    { createdPng = true; image.Save(output, System.Drawing.Imaging.ImageFormat.Png); }
-                }
-                finally { MediaPixels.Dispose(image); }
-                using (var output = new StreamWriter(new FileStream(json, FileMode.CreateNew, FileAccess.Write)))
-                { createdJson = true; output.Write(JsonConvert.SerializeObject(metadata, Formatting.Indented)); }
+                    using (var text = new StreamWriter(output))
+                    { text.Write(JsonConvert.SerializeObject(metadata, Formatting.Indented)); }
+                });
+                complete = true;
             }
-            catch
-            {
-                try
-                {
-                    if (createdPng) { File.Delete(png); }
-                    if (createdJson) { File.Delete(json); }
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-                throw;
-            }
+            // A picture without its data is not an observation.
+            finally { if (!complete) { NewFile.Remove(png); } }
         }
 
         private static object DetectionMetadata(VideoDetection detection) => new

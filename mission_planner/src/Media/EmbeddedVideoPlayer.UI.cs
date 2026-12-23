@@ -280,7 +280,8 @@ namespace NOMAD.MissionPlanner
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
                 error is ExternalException || error is ArgumentException || error is NotSupportedException)
             {
-                _lblStatus.Text = "Snapshot could not be saved; check the output folder";
+                Log.Error("Snapshot could not be saved", error);
+                _lblStatus.Text = "Snapshot could not be saved: " + NewFile.Cause(error);
                 _lblStatus.Foreground = WpfTheme.Error;
                 return null;
             }
@@ -288,20 +289,7 @@ namespace NOMAD.MissionPlanner
 
         internal static void WriteSnapshot(Bitmap source, string path)
         {
-            bool created = false;
-            try
-            {
-                using (var snapshot = (Bitmap)source.Clone())
-                using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                { created = true; snapshot.Save(output, System.Drawing.Imaging.ImageFormat.Png); }
-            }
-            catch
-            {
-                try { if (created) { File.Delete(path); } }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-                throw;
-            }
+            using (var snapshot = (Bitmap)source.Clone()) { NewFile.WritePng(path, snapshot); }
         }
 
         internal void UpdateInput(VideoInputProfile input)

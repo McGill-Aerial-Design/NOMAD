@@ -107,6 +107,7 @@ internal static partial class VideoLifetimeTests
             Run("tracking refusal stays visible after fresh video", TrackingFailureFeedback);
             Run("silent video shows stale status and releases HUD pixels until fresh recovery", StaleVideoDisplay);
             Run("snapshot files preserve captures and handle write failure", SnapshotFilesAndFailure);
+            Run("a failed snapshot or observation gives its cause and leaves no file", FailedPictureFiles);
             Run("video toggles fit enabled labels at enlarged fonts", VideoToggleButtonSizing);
             Run("disabled buttons remain readable and inactive in the dark theme", DisabledButtonsKeepContrast);
             Run("tracking ray geometry and calibrated image directions", TrackingRayGeometry);
