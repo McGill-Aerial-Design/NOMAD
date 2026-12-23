@@ -2,7 +2,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Threading.Tasks;
 using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
@@ -76,12 +75,13 @@ namespace NOMAD.MissionPlanner
         private GimbalController.SubmittedPose _lastSubmission;
         // The autopilot sends gimbal attitude at about 2 Hz by default; NOMAD asks for 20 Hz once per link.
         internal const int GimbalReportMicroseconds = 50000;
-        // One request per autopilot boot on each link, shared by every video session: two sessions asking at once
-        // contend for MP's command port. An uptime below the last one seen means the autopilot restarted.
+        // One series of requests per autopilot boot on each link, shared by every video session. An uptime below the
+        // last one seen means the autopilot restarted.
         private static readonly object ReportsGate = new object();
         private static MAVState _reportsLink;
         private static uint _reportsUptimeMs;
-        private static volatile string _reportsRequest;
+        private static readonly ReportRate GimbalReports =
+            new ReportRate(MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS, GimbalReportMicroseconds);
         private string _gap, _groundGap = "no aircraft position yet";
         // Mission Planner streams GLOBAL_POSITION_INT at about 2 Hz by default (1.9 Hz measured in SITL, gaps up to
         // 1.5 s), so position samples may be 1 s apart. Attitude and gimbal samples keep the 0.5 s limit.
@@ -323,9 +323,9 @@ namespace NOMAD.MissionPlanner
         {
             if (CustomServo()) { CaptureSubmittedPose(); _poses.Clear(); _lastPose = null; return; }
             _submittedPoses.Clear(); _lastSubmission = null; _submittedDemand.Reset();
-            if (PrimaryMount() != 0) { RequestGimbalReports(); }
             var packet = Packet(_mav, MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS, _target.Component, utc, .5);
             byte primary = PrimaryMount();
+            if (primary != 0) { RequestGimbalReports(packet); }
             if (packet != null && packet.ToStructure<MAVLink.mavlink_gimbal_device_attitude_status_t>()
                 .gimbal_device_id != primary) { packet = null; }
             if (primary != 0 && packet != null && Ticks(packet, utc) >= _minimumTicks)
@@ -557,34 +557,19 @@ namespace NOMAD.MissionPlanner
         private string PoseGap() =>
             CustomServo() ? "no NOMAD servo gimbal command yet" :
             PrimaryMount() == 0 ? "no autopilot mount (MNT1_TYPE) and no NOMAD servo gimbal" :
-            "no gimbal attitude report from the autopilot in the last 0.5 s (" + _reportsRequest + ")";
+            "no gimbal attitude report from the autopilot in the last 0.5 s (NOMAD asked for 20 Hz)";
 
-        // Asks the autopilot for GIMBAL_DEVICE_ATTITUDE_STATUS at 20 Hz, once per link, through MP's command helper.
-        private void RequestGimbalReports()
+        // Asks the autopilot for GIMBAL_DEVICE_ATTITUDE_STATUS at 20 Hz. A new link or a restart needs new requests.
+        private void RequestGimbalReports(MAVLink.MAVLinkMessage newest)
         {
             var attitude = _mav.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE);
             uint uptime = attitude == null ? 0 : attitude.ToStructure<MAVLink.mavlink_attitude_t>().time_boot_ms;
             lock (ReportsGate)
             {
-                bool asked = ReferenceEquals(_reportsLink, _mav) && uptime >= _reportsUptimeMs;
+                if (!ReferenceEquals(_reportsLink, _mav) || uptime < _reportsUptimeMs) { GimbalReports.Restart(); }
                 _reportsLink = _mav; _reportsUptimeMs = uptime;
-                if (asked) { return; }
             }
-            _reportsRequest = "NOMAD asked for 20 Hz";
-            var target = _target;
-            Task.Run(async () =>
-            {
-                bool accepted = false;
-                try
-                {
-                    accepted = target.IsCurrent && await target.Connection.doCommandAsync(target.System,
-                        target.Component, MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL,
-                        (float)MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS, GimbalReportMicroseconds,
-                        0, 0, 0, 0, 0, true).ConfigureAwait(false);
-                }
-                catch (Exception error) { Log.Warn("Gimbal report rate request failed: " + error.GetType().Name); }
-                if (!accepted) { _reportsRequest = "the autopilot did not accept the 20 Hz request"; }
-            });
+            GimbalReports.Keep(_target, newest);
         }
 
         private bool TrySubmittedPose(long ticks, out PoseSample pose)

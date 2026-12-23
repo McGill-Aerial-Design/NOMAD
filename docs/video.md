@@ -962,6 +962,10 @@ Then come warnings, marked ! (amber). A warning never blocks the start:
   when you fly manually only with these values.
 - Other proximity sensor, when a `PRX*_TYPE` is not 0 or 2: ArduPilot also brakes at its own margin during NOMAD
   commands, and narrow gaps will hold.
+- Position reports, when they come too seldom or too late: "Positions come 2 times each second, 0.3 s late: NOMAD will
+  stop often. Increase the Position rate in Mission Planner." NOMAD measures them while **Depth** is on. It shows this
+  warning when a command would hold for more than 10% of the time. The warning comes about 6 s after you turn on
+  **Depth**, because NOMAD first asks for faster reports. During a command, a hold shows the same text.
 
 Each row shows the current value (**Now**) and the required value (**Needs**). A row that does not pass shows its fix.
 The flight mode shows the ArduCopter mode name, for example LOITER.
@@ -986,8 +990,31 @@ When the target is closer than the standoff, the aircraft holds and keeps facing
 The status bar then shows "Holding position, yaw only" with the target range and the standoff.
 With each setpoint, NOMAD plans a path to the standoff point around the confirmed obstacles within 30 m.
 The path, the range and the height start where the aircraft is now. This is the newest position report plus its
-velocity for its age. NOMAD holds when the report is 1 s old or older. The pose of the video frame can be 0.5 s old,
-or 2.5 m behind at 5 m/s. Thus NOMAD takes only the heading of the camera view from it.
+velocity for its age. The pose of the video frame can be 0.5 s old, or 2.5 m behind at 5 m/s. Thus NOMAD takes only the
+heading of the camera view from it.
+
+The age of a position report includes the delay of the telemetry link:
+
+- NOMAD asks the autopilot for its clock with `TIMESYNC`, one time each second while **Depth** is on.
+- The age is an upper limit. It is the true age plus the time that a message needs from NOMAD to the aircraft.
+- Fly to here and fly follow do not start when the newest position is more than 0.65 s old. The text shows the cause.
+- During a command, an older position gives a hold. The aircraft goes on with the next report that is new enough.
+  Fly to here stops after 3 s of holds.
+- Without an answer from the clock for 10 s, NOMAD cannot measure the delay. Then the commands hold or do not start.
+
+While **Depth** is on, NOMAD asks the autopilot for position reports at 10 Hz. It asks 3 times at most for each
+connection, aircraft and autopilot start. Turn on **Depth** before you arm, about 10 s before you start a command.
+The faster reports use about 0.4 kB/s of the link. When you turn off **Depth**, change the aircraft or close Mission
+Planner, the Position rate of Mission Planner comes back. If this one message is lost, the aircraft keeps 10 Hz until
+it restarts. With fewer reports, the aircraft makes short holds. This table shows how much of the time a command holds.
+The delay is the way down plus the way up, and each report needs 0 s to 0.2 s more (calculated, 2026-12-23):
+
+| Position rate | 0.1 s delay | 0.2 s delay | 0.3 s delay | 0.4 s delay | 0.5 s delay |
+|---|---|---|---|---|---|
+| 2 Hz | 7% | 24% | 44% | 64% | 84% |
+| 4 Hz | 0% | 0% | 9% | 38% | 76% |
+| 5 Hz | 0% | 0% | 0% | 18% | 60% |
+| 10 Hz | 0% | 0% | 0% | 0% | 30% |
 The path keeps 1 m from each obstacle point and prefers the middle of a gap.
 The aircraft itself can pass nearer (0.38 m from a trunk surface in the benchmark below).
 The path stays inside the camera view. If no such path exists, the aircraft holds.
@@ -1079,7 +1106,11 @@ A trunk always blocks the straight line. Trunks are at least 3 m apart.
 In the walled case, walls close both sides and the start.
 A synthetic camera (90° view, 4 Hz, 40 m) feeds the obstacle memory 0.3 s or 0.5 s late.
 The camera heading comes from a frame that is 0.5 s old. This is the oldest frame that NOMAD accepts.
+In the "10 Hz" rows, a position report comes each 0.1 s. The number is the delay down plus up. These rows must arrive.
 In the "old report" rows, a position report comes each 0.5 s and is 0.5 s late, thus 0.5 s to 0.95 s old.
+In the "late link" rows, the link is good for 6 s, then each report is 0.6 s late.
+In the "old report" and "late link" rows, NOMAD must hold. The aircraft does not have to reach the target, but the
+clearance limit is the same.
 Depth is exact, or it has the error that Gazebo tier 2 measured on trunks:
 −20% at 6 m to +15% at 28 m, plus 5% noise.
 The real obstacle memory, follow law, planner and stop rule command the aircraft.

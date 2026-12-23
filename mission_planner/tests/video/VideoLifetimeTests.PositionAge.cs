@@ -102,6 +102,114 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // The autopilot does not answer the request for 20 Hz gimbal reports. The next command, for example a payload Safe,
+    // must go out at once. NOMAD asks 3 times, 2 s apart, while no report comes.
+    private static void ReportRateLeavesTheLinkFree()
+    {
+        using (var peer = new TrackingPeer { AnswerIntervals = false })
+        using (var history = new VideoMotionHistory(peer.Config))
+        {
+            peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 1,
+                MAVLink.MAV_PARAM_TYPE.INT8, null);
+            peer.MotionPosition(45, 0, 200, 100); peer.Receive();
+            var clock = Stopwatch.StartNew();
+            history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
+            peer.Until(() => peer.IntervalRequests.Length == 1, "the request for gimbal reports");
+            var sent = OutputController.CaptureTarget(peer.Config).SendAsync(MAVLink.MAV_CMD.DO_SET_SERVO, 9, 1500);
+            peer.Until(() => sent.IsCompleted, "the next command");
+            Check(!sent.IsFaulted && sent.Result && clock.ElapsedMilliseconds < 1500,
+                "The rate request held the link: " + sent.Exception?.GetBaseException().Message + " after " +
+                clock.ElapsedMilliseconds + " ms");
+            while (clock.ElapsedMilliseconds < 7500)
+            {
+                history.Capture(Stopwatch.GetTimestamp(), MotionProfile); peer.Pump(100);
+                int most = 1 + (int)(clock.ElapsedMilliseconds / 2000);
+                Check(peer.IntervalRequests.Length <= most, peer.IntervalRequests.Length + " requests in " +
+                    clock.ElapsedMilliseconds + " ms");
+            }
+            Check(peer.IntervalRequests.Length == 3, "Not 3 requests: " + peer.IntervalRequests.Length);
+        }
+    }
+
+    // Two views have Depth on. The aircraft sends 2 positions each second, 0.3 s late, and does not take the request
+    // for 10. NOMAD asks 3 times for both views, then the preflight warns before the first start and a hold names the
+    // cause. The own rate comes back when no view has Depth on and no command runs. A restarted autopilot gets a new
+    // request.
+    private static void SlowPositionsWarn()
+    {
+        foreach (var (seconds, late, low, expected) in new[] { (.5, .3, false, null), (.5, .1, true, null),
+            (.5, .3, true, "Positions come 2 times each second, 0.3 s late: NOMAD will stop often. Increase the " +
+                "Position rate in Mission Planner"),
+            (.1, .5, true, null), (.1, .7, false, "Positions come 10 times each second, 0.7 s late: NOMAD will stop " +
+                "often. Use a faster telemetry link") })
+        {
+            string problem = FollowPreflight.PositionProblem(seconds, late, low);
+            Check(problem == expected, seconds + " s, " + late + " s late, low " + low + ": " + problem);
+        }
+        const string Cause = " s late: NOMAD will stop often. Increase the Position rate in Mission Planner";
+        const int Position = (int)MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT;
+        object first = new object(), second = new object();
+        using (var peer = new TrackingPeer())
+        {
+            var target = OutputController.CaptureTarget(peer.Config);
+            int Asked(int microseconds) => peer.IntervalRequests.Count(request => request == (Position, microseconds));
+            PreflightItem Row() => TargetFollowController.Preflight(target)
+                .Single(item => item.Name == "Position reports");
+            peer.ReadyToFly();
+            var clock = Stopwatch.StartNew();
+            long next = 0;
+            void Until(double seconds, Action update = null)
+            {
+                while (clock.ElapsedMilliseconds < seconds * 1000)
+                {
+                    if (clock.ElapsedMilliseconds >= next)
+                    { next += 500; peer.MotionPosition(45, 0, 150, 100, boot: peer.BootMs - 300); }
+                    PositionStream.Use(first, target); PositionStream.Use(second, target);
+                    peer.Pump(20); update?.Invoke();
+                }
+            }
+            try
+            {
+                Until(3.5);
+                Check(Row().State == PreflightState.Pass && Asked(100000) == 2, "Before the last request: " +
+                    Row().State + ", " + Row().Current + ", " + Asked(100000) + " requests");
+                Until(9);
+                Check(Row().State == PreflightState.Warn && Row().Fix.Contains(Cause) && Asked(100000) == 3,
+                    "Before the first start: " + Row().State + ", " + Row().Fix + ", " + Asked(100000) + " requests");
+
+                var epoch = new object();
+                var goTo = StartedGoTo(peer, epoch, new ConcurrentQueue<Setpoint>(), 50, 0, new List<double[]>(),
+                    out var follow);
+                bool named = false;
+                Until(12, () =>
+                {
+                    follow.ObstacleTicks = Stopwatch.GetTimestamp();
+                    goTo.Update(FollowCamera(epoch, Stopwatch.GetTimestamp()), 0, 0, FollowLens);
+                    named |= goTo.Status.Contains(Cause);
+                    Check(goTo.Active, "Short holds ended the command: " + goTo.Status);
+                });
+                Check(named, "No hold named the slow reports: " + goTo.Status);
+
+                PositionStream.Release(first); PositionStream.Release(second); peer.Pump(200);
+                Check(Asked(0) == 0, "The rate went away from a running command");
+                goTo.Stop("GO TO stopped: test");
+                peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
+                PositionStream.Use(second, target); PositionStream.Release(first); peer.Pump(200);
+                Check(Asked(0) == 0, "The end of one view took the rate from the other");
+                PositionStream.Release(second); PositionStream.Release(second); peer.Pump(200);
+                Check(Asked(0) == 1, "The own rate must come back once: " + Asked(0));
+
+                peer.MotionPosition(45, 0, 150, 100); peer.Receive(50);
+                PositionStream.Use(first, target); peer.Pump(200);
+                Check(Asked(100000) == 4, "Depth on again must ask again: " + Asked(100000));
+                peer.Reboot(); peer.MotionPosition(45, 0, 150, 100); peer.Receive(50);
+                PositionStream.Use(first, target); peer.Pump(200);
+                Check(Asked(100000) == 5, "A restarted autopilot must get a new request: " + Asked(100000));
+            }
+            finally { PositionStream.Release(first); PositionStream.Release(second); }
+        }
+    }
+
     // One late report gives one hold, and the next report lets the go-to fly on.
     private static void OldPositionHoldsTheFlight()
     {

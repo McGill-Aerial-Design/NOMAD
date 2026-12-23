@@ -72,7 +72,7 @@ internal static partial class VideoLifetimeTests
         private long _bootTicks = Stopwatch.GetTimestamp();
         internal uint BootMs => 1 + (uint)((Stopwatch.GetTimestamp() - Interlocked.Read(ref _bootTicks)) * 1000 /
             Stopwatch.Frequency);
-        internal volatile bool AnswerClock = true;
+        internal volatile bool AnswerClock = true, AnswerIntervals = true;
         internal volatile int ClockUpMs, ClockDownMs;
         internal void Reboot() => Interlocked.Exchange(ref _bootTicks, Stopwatch.GetTimestamp());
         // Optional: sees each packet NOMAD sent, with the Stopwatch time the peer decoded it (on the peer thread).
@@ -309,6 +309,7 @@ internal static partial class VideoLifetimeTests
                         else if (command.command == (ushort)MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL)
                         {
                             lock (_gate) { _intervals.Add(((int)command.param1, (int)command.param2)); }
+                            if (!AnswerIntervals) { continue; }
                             Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t
                             { command = command.command, result = (byte)MAVLink.MAV_RESULT.ACCEPTED });
                         }

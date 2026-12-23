@@ -95,6 +95,8 @@ namespace NOMAD.MissionPlanner
         private void UpdateDepthAndFollow(VideoTrackingSample sample)
         {
             if (!_showControls || _flightFollow == null) { return; }
+            if (_session.DepthEnabled) { PositionStream.Use(this, OutputController.CaptureTarget(_aircraft)); }
+            else { PositionStream.Release(this); }
             var depth = _session.TakeDepthSample();
             bool nearer = depth != null && ApplyDepth(depth);
             SendObstaclesWhenDue(depth, nearer);
@@ -153,8 +155,6 @@ namespace NOMAD.MissionPlanner
         private bool ApplyDepth(VideoDepthSample depth)
         {
             _lastDepth = depth;
-            // Both flight commands need Depth on. Thus the clock is known before the operator starts one.
-            AutopilotClock.Ask(OutputController.CaptureTarget(_aircraft));
             long captured = CaptureTicks(depth.ReceivedTicks);
             MeasureScanInterval(captured);
             // A depth frame carries the pose of its own capture time, so a late (CPU) frame still places its points

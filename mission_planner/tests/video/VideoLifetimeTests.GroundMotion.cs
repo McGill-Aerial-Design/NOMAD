@@ -393,6 +393,7 @@ internal static partial class VideoLifetimeTests
             peer.Connection.MAV.param["MNT2_TYPE"] = new MAVLink.MAVLinkParam("MNT2_TYPE", 1,
                 MAVLink.MAV_PARAM_TYPE.INT8, null);
             peer.MotionPosition(45, 0, 200, 100); peer.MotionMount(1); peer.Receive();
+            var asking = Stopwatch.StartNew();
             history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
             Check(history.Heading == null, "MNT2-only aircraft accepted a secondary device1 report");
             peer.MotionMount(2); peer.Receive();
@@ -412,16 +413,18 @@ internal static partial class VideoLifetimeTests
             peer.Attitude(0, boot: 5000); peer.MotionMount(2); peer.Receive();
             using (var other = new VideoMotionHistory(peer.Config))
             {
-                // A second video session on the same link must not send its own request through MP's command port.
+                // A second video session on the same link must not send its own requests: one each 2 s for both.
                 other.Capture(Stopwatch.GetTimestamp(), MotionProfile); peer.Pump(200);
-                Check(reportRequests() == 1, "Two video sessions each asked for gimbal attitude reports on one link");
+                Check(reportRequests() <= 1 + asking.ElapsedMilliseconds / 2000,
+                    "Two video sessions each asked for gimbal attitude reports on one link");
             }
             // The autopilot restarts while no session captures: the next session must ask again.
             peer.Attitude(0, boot: 1); peer.MotionMount(2); peer.Receive();
             using (var later = new VideoMotionHistory(peer.Config))
             {
+                int before = reportRequests();
                 later.Capture(Stopwatch.GetTimestamp(), MotionProfile); peer.Pump(200);
-                Check(reportRequests() == 2, "A session after an autopilot restart did not ask for gimbal reports");
+                Check(reportRequests() > before, "A session after an autopilot restart did not ask for gimbal reports");
             }
             peer.Connection.MAV.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.HOME_POSITION).rxtime =
                 DateTime.UtcNow.AddMinutes(-10);

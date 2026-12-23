@@ -458,6 +458,7 @@ namespace NOMAD.MissionPlanner
                 .Where(name => Read(name) is double type && type != 0 && type != 2)
                 .Select(name => name + " = " + Read(name).Value.ToString("0", CultureInfo.InvariantCulture)));
             if (input.OtherProximity.Length == 0) { input.OtherProximity = null; }
+            input.Positions = PositionStream.Measured; input.PositionProblem = PositionStream.Problem;
             return FollowPreflight.Check(input);
         }
 
@@ -474,9 +475,10 @@ namespace NOMAD.MissionPlanner
             if (packet == null) { return "no position report from the aircraft"; }
             if (!AutopilotClock.TryAge(target, packet.ToStructure<MAVLink.mavlink_global_position_int_t>().time_boot_ms,
                 out double age)) { return "NOMAD cannot measure the delay of this link (no answer to TIMESYNC)"; }
-            return age <= PathPlanner.MaximumPositionAge ? "the position report is not valid" :
-                string.Format(CultureInfo.InvariantCulture, "the newest aircraft position is {0:0.00} s old, and the " +
-                "limit is {1} s. Check the telemetry link and the position rate", age, PathPlanner.MaximumPositionAge);
+            if (age <= PathPlanner.MaximumPositionAge) { return "the position report is not valid"; }
+            return PositionStream.Problem ?? string.Format(CultureInfo.InvariantCulture,
+                "the newest aircraft position is {0:0.00} s old, and the limit is {1} s. Check the telemetry link " +
+                "and the position rate", age, PathPlanner.MaximumPositionAge);
         }
 
         // From the latest fresh GLOBAL_POSITION_INT: where the aircraft is now (the report plus its velocity for its
