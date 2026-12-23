@@ -273,9 +273,10 @@ internal static partial class NativeTerminationTests
             Require(peer.ModeSeen.Wait(5000), "The first frame did not go out before the stall: " + peer.Status);
             return request;
         }
-        // The stall begins before OK and ends just after it.
-        using (var peer = new Peer())
+        // The stall begins before OK and ends just after it. Four times, because a wrong frame needs an unlucky moment.
+        for (int round = 0; round < 4; round++)
         {
+            using var peer = new Peer();
             var captured = peer.Capture();
             Task<string> request;
             using (new Held(peer.Connection.writelock))
@@ -380,7 +381,7 @@ internal static partial class NativeTerminationTests
                 else { thread.Start(); }
             }, () => captured = peer.Capture());
             var request = FirstFrame(peer, captured, "late writer", out double time);
-            Require(StateWait(peer) == null, "A late writer waited for a new state on a free link");
+            Require(StateWait(peer) == null && time < 1500, "A late writer waited for a new state on a free link: " + time.ToString("0") + " ms");
             Require(Fly(peer, request) == Seen && peer.ModeCommands == 1, "Wrong end with a late writer: " + request.Result);
             Console.WriteLine("Late writer: first frame after " + time.ToString("0") + " ms");
         }
@@ -398,10 +399,13 @@ internal static partial class NativeTerminationTests
             Starts(thread => { if (thread.Name == failed) { throw new OutOfMemoryException(); } thread.Start(); },
                 () => outcome = peer.Complete(peer.BeginRequest(peer.Capture())));
             Require(outcome.Contains("NOMAD could not start a thread (OutOfMemoryException)") && !FirstFrameWaits, "A failed start gave a wrong end: " + outcome);
-            int frames = peer.ModeCommands;
+            // A write that began before the end can arrive after it, and the text then says so. No write begins after the end.
+            int started = Started(peer);
             Thread.Sleep(1300);
-            Require(peer.ModeCommands == frames && frames <= 1, "A frame went out after a failed start");
-            if (frames == 0) { Require(peer.Request() == Seen, "A failed start blocked the next gesture: " + peer.Status); }
+            Require(Started(peer) == started && peer.ModeCommands <= started && started <= 1 &&
+                outcome.StartsWith(started == 0 ? "No TERMINATE sent: " : "TERMINATE "), "A write began after a failed start, or the text is wrong: " +
+                started + ", then " + Started(peer) + ", frames " + peer.ModeCommands + "; " + outcome);
+            if (started == 0) { Require(peer.Request() == Seen, "A failed start blocked the next gesture: " + peer.Status); }
         }
         // A driver hangs, and with it both threads, before or in the first write. The operator gets an answer, the payload
         // writes do not wait for ever, and a new link works.
@@ -454,10 +458,12 @@ internal static partial class NativeTerminationTests
 
     private static bool Requesting(Peer peer) => (bool)Controller.GetProperty("Requesting", HiddenInstance).GetValue(peer.ControllerInstance);
 
-    private static object StateWait(Peer peer)
+    private static object StateWait(Peer peer) => LastRequest(peer, "StateWait");
+    private static int Started(Peer peer) => (int)LastRequest(peer, "Started");
+    private static object LastRequest(Peer peer, string field)
     {
         object request = Controller.GetField("_request", HiddenInstance).GetValue(peer.ControllerInstance);
-        return request.GetType().GetField("StateWait", HiddenInstance).GetValue(request);
+        return request.GetType().GetField(field, HiddenInstance).GetValue(request);
     }
 
     // A payload write waits for the first frame of a termination, so this must never stay true.
