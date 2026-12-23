@@ -417,9 +417,10 @@ internal static partial class VideoLifetimeTests
             SentAngles(-90); clock.Restart();
             while (clock.ElapsedMilliseconds < 6000)
             {
-                peer.Attitude(0, rollDegrees: -20); peer.MotionMount(1, pitchDegrees: -80); peer.Receive(30);
+                peer.Heartbeat(0, false); peer.Attitude(0, rollDegrees: -20); peer.MotionMount(1, pitchDegrees: -80); peer.Receive(30);
                 history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
             }
+            Check(history.Heading.HasValue, "The aircraft was not heard, so its last reports did not count");
             Check(GimbalController.TargetPitchDeg == -90, "A servo at its limit changed the command of -90 to " +
                 GimbalController.TargetPitchDeg);
         }
