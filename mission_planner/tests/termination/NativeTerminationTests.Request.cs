@@ -821,7 +821,7 @@ internal static partial class NativeTerminationTests
             }
         }
         finally { changed.GetRemoveMethod(true).Invoke(null, new object[] { handler }); }
-        // The reader of LinkPackets.Sent runs in the write lock during a termination, so it must take no lock for this frame.
+        // The readers of LinkPackets.Sent run in the write lock during a termination, so they must take no lock for this frame.
         var flight = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.FlightCommand", true);
         object command = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(flight);
         var frame = new MAVLink.MAVLinkMessage(new MAVLink.MavlinkParse().GenerateMAVLinkPacket20(MAVLink.MAVLINK_MSG_ID.COMMAND_LONG,
@@ -832,6 +832,15 @@ internal static partial class NativeTerminationTests
             var sent = new Thread(() => flight.GetMethod("OnPacketSent", HiddenInstance).Invoke(command, new object[] { null, frame })) { IsBackground = true };
             sent.Start();
             Require(sent.Join(5000), "The reader of sent packets waited for a lock of NOMAD");
+        }
+        var outputs = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.OutputController", true);
+        using (new Held(gate))
+        using (new Held(Field<object>(outputs, "OtherWrites")))
+        using (new Held(Field<object>(outputs, "ChecksGate")))
+        {
+            var sent = new Thread(() => outputs.GetMethod("OnPacketSent", HiddenStatic).Invoke(null, new object[] { null, frame })) { IsBackground = true };
+            sent.Start();
+            Require(sent.Join(5000), "The reader of the output commands waited for a lock of NOMAD");
         }
         Console.WriteLine("PASS no NOMAD lock holds the termination and no lock order makes a deadlock");
     }

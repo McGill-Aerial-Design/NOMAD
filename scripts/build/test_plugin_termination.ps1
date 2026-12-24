@@ -12,11 +12,11 @@ New-Item -ItemType Directory -Path $output -Force | Out-Null
 $subscribers = Get-ChildItem (Join-Path $root 'mission_planner/src') -Recurse -Filter *.cs |
     Select-String -Pattern 'SubscribeToPacketType(' -SimpleMatch
 if ($subscribers) { throw "Read packets through LinkPackets: $($subscribers -join '; ')" }
-# A termination holds the write lock of Mission Planner while these readers run, so each one must take no lock. The one that
-# is there has a case. Add a case for a new one, and then change this number.
+# A termination holds the write lock of Mission Planner while these readers run, so each one must take no lock for its frame.
+# The two that are there have a case. Add a case for a new one, and then change this number.
 $readers = @(Get-ChildItem (Join-Path $root 'mission_planner/src') -Recurse -Filter *.cs |
     Select-String -Pattern 'LinkPackets.Sent +=' -SimpleMatch)
-if ($readers.Count -ne 1) { throw "Readers of LinkPackets.Sent without a case: $($readers -join '; ')" }
+if ($readers.Count -ne 2) { throw "Readers of LinkPackets.Sent without a case: $($readers -join '; ')" }
 $plugin = Join-Path $root 'mission_planner/src/bin/Release/NOMADPlugin.dll'
 $references = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Xml.Linq.dll', "/r:$plugin")
 foreach ($name in @('MissionPlanner.exe', 'MissionPlanner.ArduPilot.dll', 'MissionPlanner.Comms.dll',

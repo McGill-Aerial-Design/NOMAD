@@ -201,7 +201,7 @@ namespace NOMAD.MissionPlanner
                 // Mission Planner holds this lock for each write. The checks run in it, so a frame never goes out with checks
                 // that are older than the wait for a stalled link. Only _gate is taken in it: see OutputController.Gate.
                 // Mission Planner calls the readers of LinkPackets.Sent after it released the lock. Here this thread still
-                // holds it, so for this frame they run in it. The only one is FlightCommand.OnPacketSent, and it takes no lock.
+                // holds it, so for this frame they run in it. FlightCommand and OutputController have one, and they take no lock for it.
                 lock (connection.writelock)
                 {
                     double locked = request.SinceOk.Elapsed.TotalMilliseconds;

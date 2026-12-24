@@ -24,13 +24,20 @@ namespace NOMAD.MissionPlanner
 
         internal bool Known { get { lock (_gate) { return _bootNs != 0; } } }
 
-        // Mission Planner also takes each answer, for its time_offset_ns. It expects its own form of ts1: nanoseconds from 1970
-        // to the local time of the PC, not to UTC. Each request has its own number, also when the clock of the PC goes back.
-        internal MAVLink.mavlink_timesync_t Request()
+        // The ts1 of a new request. Mission Planner also takes each answer, for its time_offset_ns. It expects its own form of
+        // ts1: nanoseconds from 1970 to the local time of the PC, not to UTC. Each request of NOMAD has its own number, also
+        // two in one step of the PC clock, or when that clock goes back.
+        internal static long NewNumber()
         {
             long local = (DateTime.Now - new DateTime(1970, 1, 1)).Ticks * 100, last, number;
             do { last = Interlocked.Read(ref _lastNumber); number = Math.Max(local, last + 1); }
             while (Interlocked.CompareExchange(ref _lastNumber, number, last) != last);
+            return number;
+        }
+
+        internal MAVLink.mavlink_timesync_t Request()
+        {
+            long number = NewNumber();
             lock (_gate)
             {
                 _requests.Add(number);

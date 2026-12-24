@@ -56,13 +56,13 @@ namespace NOMAD.MissionPlanner
         }
 
         // For each output, the last servo or relay command of this computer that is not a payload command: from the gimbal or
-        // from Mission Planner itself. The payload is not at its own value after it. This runs in the write lock.
+        // from Mission Planner itself. The payload is not at its own value after it.
         private static readonly Dictionary<(int System, int Component, bool Relay, int Channel), long> OtherWrites =
             new Dictionary<(int, int, bool, int), long>();
         [ThreadStatic] private static bool _writesPayload;
         private static void OnPacketSent(MAVLinkInterface link, MAVLink.MAVLinkMessage packet)
         {
-            // The sender of a different packet can hold a lock, for example a termination. So check the type before the lock.
+            // The sender of a different packet can hold a lock. A termination holds the write lock. So check the type before the lock.
             if (_writesPayload || packet.msgid != (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG) { return; }
             var sent = packet.ToStructure<MAVLink.mavlink_command_long_t>();
             var type = (MAVLink.MAV_CMD)sent.command;
