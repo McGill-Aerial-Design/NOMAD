@@ -1675,6 +1675,12 @@ internal static partial class PluginUiTests
         foreach (int second in new[] { 60, 61, 62, 70, 71 })
         { life.Hear(b, 1, 1, false, false, second == 60 ? "" : "0123AB", At(second), second == 60 ? null : numberX); }
         View(life, 1, both, 71, "Disarmed", "a proof before a silence");
+        // Y goes, and the operator connects to X. Mission Planner still has the number of Y for the first heartbeats.
+        life = new ArmMemory();
+        for (int second = 0; second < 3; second++) { life.Hear(a, 1, 1, true, false, "0456CD", At(second), numberY); }
+        for (int second = 10; second < 20; second++)
+        { life.Hear(b, 1, 1, false, false, second < 15 ? "0456CD" : "0123AB", At(second), second < 15 ? numberY : numberX); }
+        View(life, 1, new[] { b }, 20, "Disarmed + System 1 was armed 18 s ago, its signal was lost", "the number of the connection before");
         // Aircraft X is on both streams. It arms and is silent, and then a different aircraft comes on stream a. Mission Planner still
         // has the uid of X there, until a new answer comes.
         foreach (bool answered in new[] { false, true })
@@ -1689,6 +1695,91 @@ internal static partial class PluginUiTests
             View(life, 1, both, 24.5, answered ? "Disarmed" : "Disarmed + System 1 was armed 16 s ago, its signal was lost",
                 "a stream after a silence, with a new answer = " + answered);
         }
+        // The same, and X arms on stream a and goes too. X can prove only its own disarm.
+        life = new ArmMemory(); stream = b;
+        for (int second = 0; second < 3; second++) { life.Hear(a, 1, 1, true, false, "0456CD", At(second), numberY); }
+        for (int second = 10; second < 14; second++)
+        { life.Hear(a, 1, 1, second > 11, false, second == 10 ? "0456CD" : "0123AB", At(second), second == 10 ? numberY : numberX); }
+        for (int second = 20; second < 28; second++)
+        { life.Hear(a, 1, 1, false, false, "0123AB", At(second), numberX); life.Hear(b, 1, 1, false, false, "0123AB", At(second + .4)); }
+        View(life, 1, both, 28, "Disarmed + System 1 was armed 15 s ago, its signal was lost", "two lost aircraft on one stream");
+        // X is on both streams with one number. Armed Y takes stream a before it is silent, and Mission Planner keeps the number.
+        life = new ArmMemory();
+        for (int second = 0; second < 9; second++)
+        { life.Hear(a, 1, 1, second > 1, false, "0123AB", At(second), numberX); life.Hear(b, 1, 1, false, false, "0123AB", At(second + .4), numberY); }
+        View(life, 1, both, 8.5, on + " + " + two, "one number, but armed and disarmed for 4 s");
+        // X arms and disarms on stream b. This is still not the disarm of Y.
+        for (int second = 9; second < 40; second++) { life.Hear(b, 1, 1, second == 12, false, "0123AB", At(second + .4), numberY); }
+        View(life, 1, both, 40, "Disarmed + System 1 was armed 32 s ago, its signal was lost", "a stream that was disarmed before");
+        // The same, and stream b gets the number of X only after Y is gone.
+        life = new ArmMemory();
+        for (int second = 0; second < 17; second++)
+        {
+            if (second < 5) { life.Hear(a, 1, 1, second > 0, false, "0123AB", At(second), numberX); }
+            life.Hear(b, 1, 1, second == 6, false, second < 5 ? "" : "0123AB", At(second + .4), second < 5 ? null : numberY);
+        }
+        View(life, 1, both, 16.5, "Disarmed + System 1 was armed 12 s ago, its signal was lost", "a number that came later");
+        // The same, and one heartbeat of X comes on stream a while Y is there.
+        life = new ArmMemory();
+        foreach (var (second, armed) in new[] { (0.0, false), (1.0, true), (2.0, true), (3.0, true), (3.8, false), (4.8, true), (5.8, true), (6.8, true) })
+        {
+            life.Hear(a, 1, 1, armed, false, "0123AB", At(second), numberX);
+            life.Hear(b, 1, 1, false, false, "0123AB", At(second + .1), numberY);
+        }
+        for (int second = 8; second < 21; second++) { life.Hear(b, 1, 1, second == 8, false, "0123AB", At(second), numberY); }
+        View(life, 1, both, 20.5, "Disarmed + System 1 was armed 13 s ago, its signal was lost", "one heartbeat of the other aircraft");
+        // The same, and the disarm of X on stream b comes in a gap of 3.2 s of Y.
+        void HearBoth(params (double Second, char Stream, bool Armed)[] beats)
+        {
+            life = new ArmMemory();
+            foreach (var (second, on1, armed) in beats)
+            { life.Hear(on1 == 'a' ? a : b, 1, 1, armed, false, "0123AB", At(second), on1 == 'a' ? numberX : numberY); }
+        }
+        HearBoth((2, 'a', false), (2, 'b', false), (4, 'a', true), (4, 'b', true), (6, 'b', true), (7, 'a', true), (8, 'b', false),
+            (10.1, 'b', false), (10.2, 'a', true), (11.2, 'a', true), (11.3, 'b', false), (12, 'b', true), (13, 'b', false),
+            (14, 'b', false), (15, 'b', false), (16, 'b', false), (17, 'b', false), (18, 'b', false));
+        View(life, 1, both, 18, "Disarmed + System 1 was armed 6 s ago, its signal was lost", "a disarm in a gap of the other aircraft");
+        // One aircraft on two links that are up to 2.5 s late: it disarms for 4 s between two flights.
+        HearBoth((1, 'a', true), (1, 'b', true), (4, 'a', true), (4, 'b', true), (5, 'b', true), (6, 'b', false), (7.5, 'a', true),
+            (7.6, 'a', false), (8, 'b', false), (9, 'a', false), (9.5, 'a', false), (10, 'a', true), (10.5, 'b', false),
+            (11, 'a', true), (11.5, 'b', true), (12, 'a', true), (12.5, 'b', true), (13, 'a', true), (13.5, 'b', true),
+            (14, 'a', true), (14.5, 'b', true), (15, 'a', false), (15.5, 'b', true), (16, 'a', false), (16.5, 'b', true),
+            (17, 'a', false), (17.5, 'b', false), (18, 'a', false), (18.5, 'b', false), (19, 'a', false), (19.5, 'b', false),
+            (20, 'a', false), (20.5, 'b', false), (21, 'a', false), (21.5, 'b', false));
+        stream = a; View(life, 1, both, 22, "Disarmed", "two flights on two late links"); stream = b;
+        // Two simulated aircraft with one number say nothing about the real one.
+        life = new ArmMemory(); object simulator = new object(); life.Simulation(simulator);
+        for (int beat = 0; beat < 5; beat++) { life.Hear(simulator, 1, 1, beat % 2 == 0, true, "", At(beat * .2)); }
+        life.Hear(a, 1, 1, true, false, "0123AB", At(20), numberX);
+        for (int second = 24; second < 31; second++) { life.Hear(b, 1, 1, false, false, "0123AB", At(second), numberY); }
+        View(life, 1, both, 30, "Disarmed", "two simulated aircraft before");
+        // Y is armed on stream b and goes. The link that had Y long before connects to X, and it still has the number of Y.
+        life = new ArmMemory(); object again = new object();
+        life.Hear(a, 1, 1, false, false, "0456CD", At(0), numberY); life.Hear(b, 1, 1, true, false, "0456CD", At(1810), numberX);
+        View(life, 1, new[] { b }, 1810.5, "Armed", "a link that closed 30 minutes ago");
+        for (int second = 1820; second < 1825; second++) { life.Hear(again, 1, 1, false, false, "0456CD", At(second), numberY); }
+        stream = again;
+        View(life, 1, new[] { again, b }, 1824.5, "Disarmed + System 1 was armed 14 s ago, its signal was lost", "an old number after 30 minutes");
+        stream = b;
+        // One aircraft: the number of the second link was there before NOMAD heard it. An earlier motor test does not change the proof.
+        life = new ArmMemory();
+        foreach (var (second, armed) in new[] { (0.0, true), (.4, false), (1.4, true), (2.4, false), (3.4, false), (4.4, false), (5.4, false) })
+        { life.Hear(a, 1, 1, armed, false, "0123AB", At(second), numberX); }
+        for (int second = 6; second < 9; second++) { life.Hear(a, 1, 1, true, false, "0123AB", At(second), numberX); }
+        for (int second = 12; second < 15; second++) { life.Hear(b, 1, 1, false, false, "0123AB", At(second), numberY); }
+        View(life, 1, both, 15, "Disarmed + System 1 was armed 13 s ago, its signal was lost", "the lost aircraft of the motor test");
+        life = new ArmMemory();
+        foreach (var (second, armed) in new[] { (0.0, true), (.4, false), (1.4, true), (2.4, true), (3.4, true), (4.4, true), (5.4, false),
+            (6.4, false), (7.4, false), (8.4, false), (9.4, true), (10.4, true) })
+        { life.Hear(a, 1, 1, armed, false, "0123AB", At(second), numberX); }
+        for (int second = 14; second < 17; second++) { life.Hear(b, 1, 1, false, false, "0123AB", At(second), numberY); }
+        View(life, 1, both, 17, "Disarmed", "a proof after a motor test");
+        // The link delivers a heartbeat from before the arming last, and then it is silent.
+        life = new ArmMemory(); life.Hear(a, 1, 1, true, false, "", At(1)); life.Hear(a, 1, 1, false, false, "", At(3.9));
+        stream = a; View(life, 1, one, 6, "Armed", "a late heartbeat is not a disarm"); stream = b;
+        for (int second = 8; second < 12; second++) { life.Hear(b, 1, 1, false, false, "", At(second)); }
+        View(life, 1, both, 12, "Disarmed + System 1 was armed 11 s ago, its signal was lost", "heartbeats in the wrong order");
+        stream = a;
         // The slow link delivers a heartbeat from before the arming.
         life = new ArmMemory(); life.Hear(b, 1, 1, false, false, "0123AB", At(0)); life.Hear(a, 1, 1, true, false, "0123AB", At(1));
         life.Hear(b, 1, 1, false, false, "0123AB", At(2));
