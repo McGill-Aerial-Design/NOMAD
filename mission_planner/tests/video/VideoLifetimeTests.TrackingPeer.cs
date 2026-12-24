@@ -236,7 +236,9 @@ internal static partial class VideoLifetimeTests
         // asks for it with the first frame, so without this wait the first pose is a matter of luck.
         internal void Position(double latitude, double longitude, double altitude, double homeAltitude)
         {
-            ReadClock(); Pump(20);
+            // After NOMAD closed or got a new profile, it has no aircraft with this configuration.
+            if (OutputController.CaptureTarget(Config) != null) { ReadClock(); }
+            Pump(20);
             var position = Latest(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT);
             MotionPosition(latitude, longitude, altitude, homeAltitude);
             Until(() => !ReferenceEquals(Latest(MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT), position),
