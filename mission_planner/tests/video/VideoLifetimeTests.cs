@@ -213,6 +213,7 @@ internal static partial class VideoLifetimeTests
             Run("command end: a command on another link ends nothing", ACommandOnAnotherLinkEndsNothing);
             Run("command end: a reposition command of this computer gets no hold", MissionPlannerRepositionGetsNoHold);
             Run("command end: commands leave the packet events of Mission Planner alone", CommandsLeaveThePacketEventsAlone);
+            Run("a lost packet handler of NOMAD comes back, and Mission Planner keeps its own", LostPacketHandlerComesBack);
             Run("command end: a new Fly To Here altitude ends nothing", MissionPlannerAltitudeEndsNothing);
             Run("command end: a target that Mission Planner could not send gives an alert",
                 FailedMissionPlannerTargetAlerts);

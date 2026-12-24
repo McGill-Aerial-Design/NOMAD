@@ -714,24 +714,29 @@ internal static partial class PluginUiTests
         Check(Rows() == "Warning Heartbeat No Data | Info Heartbeat Data Again", "A heartbeat that came back without a loss gave: " + Rows());
     }
 
-    // The handler of NOMAD is lost, but Mission Planner still gets the packets. This is not the loss of the aircraft.
+    // The packets do not reach NOMAD, but Mission Planner still gets them. This is not the loss of the aircraft. NOMAD adds
+    // its lost handler again at the next check.
     private static void LostHandler(NotificationService service, string log)
     {
         var aircraft = new Aircraft { Armed = true };
         using var monitor = new Monitor(service, aircraft);
         string Rows() => AlertRows(service, NotificationCategory.Link);
         monitor.After(aircraft.Heartbeat);
-        SetHidden(aircraft.Link, "_OnPacketReceived", null);
+        var second = new Aircraft(2);
+        monitor.Add(second);
+        foreach (var link in new[] { aircraft.Link, second.Link }) { SetHidden(link, "_OnPacketReceived", null); }
+        int Own(Aircraft of) => ((Delegate)HiddenField(of.Link, "_OnPacketReceived"))?.GetInvocationList().Count(handler =>
+            handler.Method.DeclaringType.Assembly == typeof(NOMADConfig).Assembly) ?? 0;
         var time = aircraft.Link.MAV.lastvalidpacket;
         // Mission Planner has no packet in second 15. A short pause is not a loss.
         for (int i = 1; i <= 20; i++)
         {
             if (i != 15) { aircraft.Link.MAV.lastvalidpacket = time.AddSeconds(i); }
             monitor.Wait(1); monitor.Tick();
+            Check(Own(aircraft) == 1 && Own(second) == 1, "Check " + i + ": NOMAD did not add its lost handler one time on each link.");
         }
         Check(Rows() == "Critical Flight Alerts Off" && service.Notifications[0].Message.Contains("Restart Mission Planner"),
             "A lost handler of NOMAD gave: " + Rows());
-        Check(HiddenField(aircraft.Link, "_OnPacketReceived") == null, "NOMAD subscribed again on an open link.");
         monitor.Phrases();
         void Arm(bool armed)
         {

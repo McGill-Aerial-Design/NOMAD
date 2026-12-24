@@ -218,8 +218,9 @@ batteries with the packets of each aircraft, selected or not. Do not put a value
 [Operations](operations.md#flight-alerts) is the rule for each alert.
 Each flight check of `NotificationService` and each card of the Dashboard has its own `Guard`, so one failure does not stop
 the others. Code that shows a notification uses `Guard.LogOnly`.
-Read packets through `LinkPackets`, not through an event of `MAVLinkInterface`: these events have no lock, so a late
-subscription can stop the values of Mission Planner.
+Read packets through `LinkPackets`, not through an event of `MAVLinkInterface`. These events have no lock, so two
+subscriptions at the same moment can lose one handler. `LinkPackets.Watch` adds the handler of NOMAD in one atomic step and
+adds it again if Mission Planner lost it. The check of the aircraft calls it each second for each link.
 Never use `SubscribeToPacketType` of Mission Planner. On .NET Framework, it gives the same id to each subscriber of one
 message of one aircraft. When one of them ends its subscription, Mission Planner removes the oldest one. The heartbeats
 then do not come to a different part of NOMAD, and there is no error.

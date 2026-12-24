@@ -760,11 +760,14 @@ public sealed class NomadWriterHolder : IDisposable
     {
         _thread = new Thread(() =>
         {
-            var writer = new Mutex(false, name);
-            if (!writer.WaitOne(10000)) { return; }
-            _taken.Set();
-            _done.WaitOne(60000);
-            if (release) { writer.ReleaseMutex(); }
+            // Without the close, the name stays until a garbage collection, and a later case cannot make its own lock.
+            using (var writer = new Mutex(false, name))
+            {
+                if (!writer.WaitOne(10000)) { return; }
+                _taken.Set();
+                _done.WaitOne(60000);
+                if (release) { writer.ReleaseMutex(); }
+            }
         }) { IsBackground = true };
         _thread.Start();
         if (!_taken.WaitOne(30000)) { throw new TimeoutException("The fixture did not take the file."); }

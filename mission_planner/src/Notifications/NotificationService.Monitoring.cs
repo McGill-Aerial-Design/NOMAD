@@ -24,9 +24,11 @@ namespace NOMAD.MissionPlanner
         private void CheckAircraft()
         {
             var connection = MainV2.comPort;
-            // Mission Planner has no event for a new link, and it can add a link without a selection.
-            foreach (var link in MainV2.Comports.ToArray()) { LinkPackets.Watch(link); }
             LinkPackets.Watch(connection);
+            // Mission Planner has no event for a new link, and it can add a link without a selection. Its list has no lock, so
+            // a copy can fail while Mission Planner adds a link. The next check tries again, and the alerts still run.
+            Guard.Try("Watch of the links", () => { foreach (var link in MainV2.Comports.ToArray()) { LinkPackets.Watch(link); } },
+                Guard.LogOnly);
             RunCheck("End of a simulation", _records.RemoveSimulated);
             var mav = connection?.MAV;
             var state = mav?.cs;

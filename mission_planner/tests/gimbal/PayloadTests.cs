@@ -131,7 +131,7 @@ namespace MissionPlanner
             frame();
         }
         public void Receive(MAVLink.MAVLINK_MSG_ID id, object payload, int system = 4, int component = 2) =>
-            OnPacketReceived?.Invoke(this, new MAVLink.MAVLinkMessage { msgid = (uint)id, sysid = (byte)system, compid = (byte)component, Payload = payload });
+            _OnPacketReceived?.Invoke(this, new MAVLink.MAVLinkMessage { msgid = (uint)id, sysid = (byte)system, compid = (byte)component, Payload = payload });
         public void Status(int system = 4, int component = 2) => Receive(MAVLink.MAVLINK_MSG_ID.SYS_STATUS, new MAVLink.mavlink_sys_status_t
         { onboard_control_sensors_enabled = At(system, component).SwitchOn ? 0U : (uint)MAVLink.MAV_SYS_STATUS_SENSOR.MOTOR_OUTPUTS },
             system, component);
@@ -157,16 +157,17 @@ namespace MissionPlanner
             Receive(MAVLink.MAVLINK_MSG_ID.SERVO_OUTPUT_RAW, report, system, component);
         }
         public static byte gcssysid = 255;
-        // Mission Planner raises both events for each packet, also while a request holds the link.
-        public event EventHandler<MAVLink.MAVLinkMessage> OnPacketReceived;
-        public event EventHandler<MAVLink.MAVLinkMessage> OnPacketSent;
+        // Mission Planner raises both events for each packet, also while a request holds the link. NOMAD adds its handler to
+        // these private fields.
+        private event EventHandler<MAVLink.MAVLinkMessage> _OnPacketReceived;
+        private event EventHandler<MAVLink.MAVLinkMessage> _OnPacketSent;
         public void Acknowledge(MAVLink.MAV_CMD kind, MAVLink.MAV_RESULT result, byte system = 4, byte component = 2,
             byte station = 0, byte program = 0) =>
-            OnPacketReceived?.Invoke(this, new MAVLink.MAVLinkMessage { msgid = (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_ACK,
+            _OnPacketReceived?.Invoke(this, new MAVLink.MAVLinkMessage { msgid = (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_ACK,
                 sysid = system, compid = component, Payload = new MAVLink.mavlink_command_ack_t { command = (ushort)kind,
                     result = (byte)result, target_system = station, target_component = program } });
         private void RaiseSent(NativeCommand command) =>
-            OnPacketSent?.Invoke(this, new MAVLink.MAVLinkMessage { msgid = (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG,
+            _OnPacketSent?.Invoke(this, new MAVLink.MAVLinkMessage { msgid = (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG,
                 Payload = new MAVLink.mavlink_command_long_t { command = (ushort)command.Kind, target_system = command.System,
                     target_component = command.Component, param1 = command.First, param2 = command.Second } });
         // True: the aircraft does the command. False: it refuses it.
