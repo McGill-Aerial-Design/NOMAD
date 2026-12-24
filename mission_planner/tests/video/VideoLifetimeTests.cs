@@ -116,6 +116,7 @@ internal static partial class VideoLifetimeTests
             Run("silent video shows stale status and releases HUD pixels until fresh recovery", StaleVideoDisplay);
             Run("snapshot files preserve captures and handle write failure", SnapshotFilesAndFailure);
             Run("a failed snapshot or observation gives its cause and leaves no file", FailedPictureFiles);
+            Run("the time of a snapshot and the texts of the player are true", TrueSnapshotAndTexts);
             Run("a slow disk does not stop the UI thread, and the file or its error comes later", SlowDisk);
             Run("the detector finds its saved model in the load, not in the click", DetectionReadsItsModelLater);
             Run("video toggles fit enabled labels at enlarged fonts", VideoToggleButtonSizing);

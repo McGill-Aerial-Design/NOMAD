@@ -27,7 +27,7 @@ namespace NOMAD.MissionPlanner
         private bool _geoOn, _geoUnsaved;
         // The frozen snapshot on screen and its pixels; null while the live video shows.
         private GeoSnapshot _geoShown;
-        private Media.ImageSource _geoPixels;
+        private Media.Imaging.BitmapSource _geoPixels;
         private long _geoVideoGeneration, _geoAircraftGeneration;
         // HOME and autopilot boot of the first freeze (the pose epoch).
         private object _geoEpoch;
@@ -443,7 +443,7 @@ namespace NOMAD.MissionPlanner
         }
 
         // A frozen copy of the frame pixels for the view.
-        private static Media.ImageSource FrozenPixels(Bitmap image)
+        private static Media.Imaging.BitmapSource FrozenPixels(Bitmap image)
         {
             var bits = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly,
                 PixelFormat.Format32bppArgb);

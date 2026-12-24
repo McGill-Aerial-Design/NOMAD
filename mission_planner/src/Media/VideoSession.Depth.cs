@@ -56,6 +56,7 @@ namespace NOMAD.MissionPlanner
                 ++_depthRevision; _pendingDepth = null;
                 _depthEnabled = enabled && _isolated;
                 _depthError = null;
+                if (_depthEnabled) { ClearWorkerError(); }
                 _depthStatus = !enabled ? null : _isolated ? "Depth loading" : "Depth needs the media worker.";
             }
         }

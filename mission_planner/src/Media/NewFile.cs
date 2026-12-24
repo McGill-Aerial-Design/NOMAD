@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Windows.Media.Imaging;
 
 namespace NOMAD.MissionPlanner
 {
@@ -29,6 +30,17 @@ namespace NOMAD.MissionPlanner
             using (var png = new MemoryStream())
             {
                 picture.Save(png, ImageFormat.Png);
+                Write(path, png.WriteTo);
+            }
+        }
+
+        // A frozen picture of the screen: any thread can write it.
+        internal static void WritePng(string path, BitmapSource picture)
+        {
+            var encoder = new PngBitmapEncoder { Frames = { BitmapFrame.Create(picture) } };
+            using (var png = new MemoryStream())
+            {
+                encoder.Save(png);
                 Write(path, png.WriteTo);
             }
         }
