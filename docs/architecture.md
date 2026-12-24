@@ -216,8 +216,9 @@ subscription can stop the values of Mission Planner.
 Never use `SubscribeToPacketType` of Mission Planner. On .NET Framework, it gives the same id to each subscriber of one
 message of one aircraft. When one of them ends its subscription, Mission Planner removes the oldest one. The heartbeats
 then do not come to a different part of NOMAD, and there is no error.
-`LinkNotices` tells the operator if a link loses the aircraft. After each router tick, it uses the last
-autopilot heartbeat of each link. A heartbeat of a ground station, a companion computer or a gimbal is not proof of an
+`LinkNotices` tells the operator if a link loses the aircraft. After each router tick, it uses the links that
+[have the aircraft](https://github.com/McGill-Aerial-Design/NOMAD/blob/main/infra/transport/ground_router/README.md#when-a-link-has-the-aircraft).
+A frame of a ground station, a companion computer or a gimbal is not proof of an
 aircraft, and the link that the router selects is not proof. Each new loss opens the toast. The row of a link has the rank
 of a flight alert. `LinkNotices` compares the IDs of the links, because two links can have the same name. Its texts use
 `MAVLinkConnectionManager.LinkName`.

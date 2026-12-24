@@ -177,6 +177,12 @@ namespace NOMAD.MissionPlanner
             if (s_rateUnsaved && GimbalArrowKeyFilter.TrySave("Gimbal rate changed.")) { s_rateUnsaved = false; }
         }
 
+        // For Settings: its draft can be older than the last change here, and Save would put the old rate back.
+        internal static void CopyUnsavedRate(NOMADConfig from, NOMADConfig to)
+        {
+            if (s_rateUnsaved && to != null) { to.JoystickGimbalMaxRateDegSec = from.JoystickGimbalMaxRateDegSec; }
+        }
+
         // The end of the plugin: there is no later try.
         internal static void SaveLastRate()
         {
@@ -363,7 +369,8 @@ namespace NOMAD.MissionPlanner
         private static string Readout(string axis, float angle) =>
             float.IsNaN(angle) ? axis + ": —" : $"{axis}: {angle,+6:0.0}°";
         private string TargetCaption() =>
-            float.IsNaN(_targetPitch + _targetRoll + _targetYaw) ? GimbalController.UnknownAngle : "Gimbal target, not measured:";
+            float.IsNaN(_targetPitch + _targetRoll + _targetYaw) ? GimbalController.UnknownAngle :
+            GimbalController.FromReport ? "Gimbal angles from the report of the mount:" : "Gimbal target, not measured:";
 
         private static string ModeLabel(MountMode mode)
         {

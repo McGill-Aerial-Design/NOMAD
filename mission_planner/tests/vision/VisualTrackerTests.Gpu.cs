@@ -10,6 +10,7 @@ internal static partial class VisualTrackerTests
     // Opt-in: NOMAD_TEST_TAM_MODEL names the exported, hash-pinned EfficientTAM folder. Needs an NVIDIA DX12 GPU.
     internal static void GpuObjectTracker()
     {
+        EfficientTamNumericParity();
         GpuTrackerSetting();
         string model = Environment.GetEnvironmentVariable("NOMAD_TEST_TAM_MODEL");
         if (string.IsNullOrEmpty(model))
@@ -166,5 +167,157 @@ internal static partial class VisualTrackerTests
             graphics.DrawImage(copy, new Rectangle(face.X + dx, face.Y, face.Width, face.Height), face, GraphicsUnit.Pixel);
         }
         return source;
+    }
+
+    // Compares each optimized EfficientTAM numeric helper bit-for-bit against the original reference formula.
+    internal static void EfficientTamNumericParity()
+    {
+        var rng = new Random(2026);
+        CheckNormalizeParity(rng);
+        CheckUpsampleParity(rng);
+        CheckTransposeParity(rng);
+        CheckPreTransposedMemoryParity(rng);
+    }
+
+    private static void CheckNormalizeParity(Random rng)
+    {
+        float[] mean = { .485f, .456f, .406f }, dev = { .229f, .224f, .225f };
+        int side = EfficientTamCore.Side, plane = side * side;
+        var dst = new float[3 * plane];
+        var bgrRow = new byte[side * 3];
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var rgb = new byte[plane * 3];
+            rng.NextBytes(rgb);
+            for (int v = 0; v < 256; v++)
+            { byte b = (byte)(pass == 0 ? v : 255 - v); rgb[v * 3] = b; rgb[v * 3 + 1] = b; rgb[v * 3 + 2] = b; }
+            var expected = new float[3 * plane];
+            for (int i = 0; i < plane; i++)
+            for (int c = 0; c < 3; c++)
+            { expected[c * plane + i] = ((float)(rgb[i * 3 + c] / 255.0) - mean[c]) / dev[c]; }
+
+            CheckBitExact(expected, EfficientTamCore.Normalize(rgb), expected.Length, "Normalize pass " + pass);
+            for (int y = 0; y < side; y++)
+            {
+                for (int x = 0; x < side; x++)
+                { int s = (y * side + x) * 3; bgrRow[x * 3] = rgb[s + 2]; bgrRow[x * 3 + 1] = rgb[s + 1]; bgrRow[x * 3 + 2] = rgb[s]; }
+                EfficientTamCore.NormalizeBgrRow(bgrRow, y, dst);
+            }
+            CheckBitExact(expected, dst, expected.Length, "NormalizeBgrRow pass " + pass);
+        }
+    }
+
+    private static void CheckUpsampleParity(Random rng)
+    {
+        int side = EfficientTamCore.Side, low = EfficientTamCore.Low;
+        var reused = new float[side * side];
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var input = new float[low * low];
+            for (int i = 0; i < input.Length; i++)
+            { input[i] = pass == 0 ? (float)(rng.NextDouble() * 40.0 - 20.0) : (i % 7 == 0 ? 3.5f : -2.25f); }
+            input[0] = float.NaN; input[17] = float.PositiveInfinity; input[33] = float.NegativeInfinity;
+            var expected = ReferenceUpsample(input);
+            EfficientTamCore.Upsample(input, reused);
+            CheckBitExact(expected, reused, expected.Length, "Upsample pass " + pass);
+        }
+    }
+
+    private static float[] ReferenceUpsample(float[] low)
+    {
+        int side = EfficientTamCore.Side, n = EfficientTamCore.Low;
+        var result = new float[side * side];
+        var index = new int[side * 2];
+        var weight = new float[side];
+        for (int d = 0; d < side; d++)
+        {
+            float source = Math.Max(0f, (d + .5f) * (n / (float)side) - .5f);
+            int i0 = (int)source;
+            index[d * 2] = i0; index[d * 2 + 1] = Math.Min(i0 + 1, n - 1); weight[d] = source - i0;
+        }
+        for (int y = 0; y < side; y++)
+        {
+            int r0 = index[y * 2] * n, r1 = index[y * 2 + 1] * n;
+            float wy = weight[y];
+            for (int x = 0; x < side; x++)
+            {
+                int c0 = index[x * 2], c1 = index[x * 2 + 1];
+                float wx = weight[x];
+                float top = low[r0 + c0] + (low[r0 + c1] - low[r0 + c0]) * wx;
+                float bottom = low[r1 + c0] + (low[r1 + c1] - low[r1 + c0]) * wx;
+                result[y * side + x] = top + (bottom - top) * wy;
+            }
+        }
+        return result;
+    }
+
+    private static void CheckTransposeParity(Random rng)
+    {
+        var reused = new float[256 * 1024];
+        // Larger even shapes first, then smaller odd shape into the same buffer.
+        foreach (var shape in new[] { (256, 1024), (1024, 256), (17, 35) })
+        {
+            int rows = shape.Item1, cols = shape.Item2;
+            var src = new float[rows * cols];
+            for (int i = 0; i < src.Length; i++) { src[i] = i % 11 == 0 ? 2.5f : (float)(rng.NextDouble() * 100.0 - 50.0); }
+            src[0] = float.NaN; src[3] = float.NegativeInfinity;
+            var expected = new float[rows * cols];
+            for (int r = 0; r < rows; r++)
+            for (int c = 0; c < cols; c++) { expected[c * rows + r] = src[r * cols + c]; }
+            EfficientTamCore.Transpose(src, reused, rows, cols);
+            CheckBitExact(expected, reused, rows * cols, "Transpose " + rows + "x" + cols);
+        }
+    }
+
+    private static void CheckPreTransposedMemoryParity(Random rng)
+    {
+        int tokens = EfficientTamCore.Tokens, channels = EfficientTamCore.MemoryChannels, size = tokens * channels;
+        var temporal = new float[7 * channels];
+        for (int i = 0; i < temporal.Length; i++) { temporal[i] = (float)(rng.NextDouble() * 4.0 - 2.0); }
+        var memFeatures = new float[7 * size];
+        var memPositions = new float[7 * size];
+        var transposedFeat = new float[size];
+        var transposedPos = new float[size];
+        // Seven memories first, then two into the same buffers so stale tail data cannot leak into the prefix.
+        foreach (int count in new[] { 7, 2 })
+        {
+            var expectedFeat = new float[count * size];
+            var expectedPos = new float[count * size];
+            for (int m = 0; m < count; m++)
+            {
+                int slot = m == 0 ? 6 : count - 1 - m;
+                var rawFeat = new float[size];
+                var rawPos = new float[size];
+                for (int i = 0; i < size; i++)
+                { rawFeat[i] = (float)(rng.NextDouble() * 20.0 - 10.0); rawPos[i] = (float)(rng.NextDouble() * 10.0 - 5.0); }
+                rawPos[13] = float.NaN; rawFeat[7] = 1.5f; rawFeat[8] = 1.5f;
+                var oldFeat = EfficientTamCore.Bfloat16((float[])rawFeat.Clone());
+                for (int i = 0; i < tokens; i++)
+                for (int c = 0; c < channels; c++)
+                {
+                    int at = (m * tokens + i) * channels + c, source = c * tokens + i;
+                    expectedFeat[at] = oldFeat[source];
+                    expectedPos[at] = rawPos[source] + temporal[slot * channels + c];
+                }
+                EfficientTamCore.Transpose(rawFeat, transposedFeat, channels, tokens);
+                EfficientTamCore.Bfloat16(transposedFeat);
+                EfficientTamCore.Transpose(rawPos, transposedPos, channels, tokens);
+                Array.Copy(transposedFeat, 0, memFeatures, m * size, size);
+                EfficientTamCore.AppendMemoryPosition(transposedPos, temporal, slot, memPositions, m * size);
+            }
+            CheckBitExact(expectedFeat, memFeatures, count * size, "Memory features count=" + count);
+            CheckBitExact(expectedPos, memPositions, count * size, "Memory positions count=" + count);
+        }
+    }
+
+    private static void CheckBitExact(float[] expected, float[] actual, int length, string name)
+    {
+        for (int i = 0; i < length; i++)
+        {
+            if (float.IsNaN(expected[i]) && float.IsNaN(actual[i])) { continue; }
+            int eb = BitConverter.ToInt32(BitConverter.GetBytes(expected[i]), 0);
+            int ab = BitConverter.ToInt32(BitConverter.GetBytes(actual[i]), 0);
+            Check(eb == ab, name + " mismatch at index " + i + ": expected " + expected[i] + " got " + actual[i]);
+        }
     }
 }

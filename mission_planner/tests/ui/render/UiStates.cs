@@ -179,7 +179,7 @@ internal static class UiStates
         {
             var (age, loss, rate) = links[index];
             var stats = physical[index] is object link ? (LinkSourceStats)Get(link, "Stats") : null;
-            stats.IsOpen = stats.IsConnected = age < 10;
+            stats.IsOpen = stats.IsConnected = stats.IsHeard = age < 10;
             stats.LatencyMs = 20 + loss * 9; stats.PacketLossPercent = loss; stats.DataRateBps = rate;
             stats.FramesReceived = 48210; stats.FramesForwarded = 47980; stats.FramesDuplicate = 230;
             stats.HeartbeatCount = 912;
@@ -946,8 +946,14 @@ internal static class UiStates
     {
         var map = new ObstacleMemory();
         var ground = new GroundGrid();
-        RenderPluginUi.Dialog("map", "first-run", () => new MapViewer(map, ground, () => null),
-            control => ((MapViewer)control).RefreshView());
+        void WaitForMap(Control control)
+        {
+            var viewer = (MapViewer)control;
+            viewer.RefreshView();
+            RenderPluginUi.Pump(5000, () => !viewer.IsBuilding);
+            RenderPluginUi.Check(!viewer.IsBuilding, "The 3D map build did not finish.");
+        }
+        RenderPluginUi.Dialog("map", "first-run", () => new MapViewer(map, ground, () => null), WaitForMap);
         const int Columns = MediaWorkerDepth.Columns, Rows = MediaWorkerDepth.Rows;
         var lens = new VideoInputProfile { Name = "Map", TrackingCalibrated = true, HorizontalFovDeg = 80 };
         var image = new Size(640, 360);
@@ -984,7 +990,7 @@ internal static class UiStates
             () => new MapViewer(map, ground, () => new MapPose(e, n, u, 0, 0, camera.PitchDegrees, 80)), control =>
             {
                 ((System.Windows.Controls.ComboBox)Get(control, "_mode")).SelectedIndex = mode;
-                ((MapViewer)control).RefreshView();
+                WaitForMap(control);
             });
         Shot("healthy", 0);
         Shot("camera-view", 1);

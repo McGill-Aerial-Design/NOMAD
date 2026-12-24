@@ -89,6 +89,7 @@ internal static partial class PluginUiTests
         VideoSourceCalibration(directory);
         ModelCatalogNavigation(directory);
         MapViewerRender(directory);
+        MapViewerAsyncRefresh();
         var padded = new System.Windows.Controls.Grid { Margin = new System.Windows.Thickness(12) };
         using (var bridge = WpfUi.Host(padded))
         { Check(padded.Margin == new System.Windows.Thickness(12), "The native bridge removed the WPF page padding."); }
@@ -737,7 +738,7 @@ internal static partial class PluginUiTests
         try
         {
             var checkbox = (System.Windows.Controls.CheckBox)typeof(GimbalJoystickWindow).GetField("_chkArrowKeys", Hidden).GetValue(window);
-            checkbox.IsChecked = true;
+            checkbox.IsChecked = true; Check(profiles.Files.Wait(10000), "The arrow keys still wait for their file.");
             Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
                 service.Notifications.Count == 1 && service.Notifications[0].Severity == NotificationSeverity.Warning &&
                 service.Notifications[0].Message.StartsWith("It is used now, but not saved: "),
@@ -753,7 +754,7 @@ internal static partial class PluginUiTests
             Check(checkbox.IsChecked == true && GimbalArrowKeyFilter.Enabled && profiles.Selected.Config.GimbalArrowKeysEnabled &&
                 !File.Exists(validPath), "A concurrent save admitted a keyboard preference or changed its UI state.");
             saving = false;
-            checkbox.IsChecked = false;
+            checkbox.IsChecked = false; Check(profiles.Files.Wait(10000), "The arrow keys still wait for their file.");
             Check(checkbox.IsChecked == false && !GimbalArrowKeyFilter.Enabled &&
                 !NOMADProfiles.LoadFromPaths(validPath, validPath + ".bak").Selected.Config.GimbalArrowKeysEnabled,
                 "Keyboard preference could not be retried after the other save completed.");
@@ -780,7 +781,7 @@ internal static partial class PluginUiTests
             void Stop() => typeof(NOMADPlugin).GetMethod("StopCustomControls", Hidden).Invoke(new NOMADPlugin(), null);
             rate.Value = 34;
             Stop();
-            Check(Saved() == 34, "The end of the plugin lost the gimbal rate: " + Saved());
+            Check(PumpUntil(() => Saved() == 34, 5000), "The end of the plugin lost the gimbal rate: " + Saved());
             saving = true; rate.Value = 35;
             Stop();
             saving = false;
@@ -1169,7 +1170,8 @@ internal static partial class PluginUiTests
                 "\"behavior\":\"RelayToggle\",\"channel\":0,\"safe_pwm\":1000}]");
         }
         other.Save();
-        var draft = window.Draft(true);
+        var draft = window.Draft().Result;
+        draft.Notice = draft.Connected + draft.Notice; // As for a connected aircraft: the longest warning.
         using (var settings = new NOMADSettingsForm(draft, window.Selected.Config))
         {
             Capture(settings, directory, "settings-warning.png", new Size(1180, 760));
@@ -1189,7 +1191,7 @@ internal static partial class PluginUiTests
         }
         // The file cannot be read: only an export is possible, also after a different selection.
         File.WriteAllText(path, "{");
-        using (var settings = new NOMADSettingsForm(window.Draft(false), window.Selected.Config))
+        using (var settings = new NOMADSettingsForm(window.Draft().Result, window.Selected.Config))
         {
             object Part(string name) => typeof(NOMADSettingsForm).GetField(name, Hidden).GetValue(settings);
             ((System.Windows.Controls.ComboBox)Part("_cmbAircraft")).SelectedIndex = 1;
@@ -1252,21 +1254,90 @@ internal static partial class PluginUiTests
         ObstacleMemory.TryLocal(camera, out double east0, out double north0, out double up0);
         var pose = new MapPose(east0, north0, up0, 0, 0, camera.PitchDegrees, calibration.HorizontalFovDeg);
         var shown = pose;
-        var viewer = new MapViewer(map, ground, () => shown);
-        for (int step = 15; step >= 0; step -= 3)
+        using (var viewer = new MapViewer(map, ground, () => shown))
         {
-            shown = new MapPose(pose.East, pose.North - step, pose.Up, 0, 0, pose.CameraPitch, pose.HorizontalFov);
-            viewer.RefreshView();
+            for (int step = 15; step >= 0; step -= 3)
+            {
+                shown = new MapPose(pose.East, pose.North - step, pose.Up, 0, 0, pose.CameraPitch, pose.HorizontalFov);
+                viewer.RefreshView();
+            }
+            Pump(() => !viewer.IsBuilding, 5000);
+            Check(!viewer.IsBuilding, "The 3D map orbit build did not finish.");
+            var trailLayer = (System.Windows.Media.Media3D.ModelVisual3D)typeof(MapViewer).GetField("_trailLayer", Hidden)
+                .GetValue(viewer);
+            Check(trailLayer.Content is System.Windows.Media.Media3D.GeometryModel3D,
+                "The flight path must draw a trail line.");
+            Capture(viewer, directory, "map-orbit.png", new Size(1000, 700));
         }
-        var trailLayer = (System.Windows.Media.Media3D.ModelVisual3D)typeof(MapViewer).GetField("_trailLayer", Hidden)
-            .GetValue(viewer);
-        Check(trailLayer.Content is System.Windows.Media.Media3D.GeometryModel3D,
-            "The flight path must draw a trail line.");
-        Capture(viewer, directory, "map-orbit.png", new Size(1000, 700));
-        viewer = new MapViewer(map, ground, () => pose);
-        ((System.Windows.Controls.ComboBox)typeof(MapViewer).GetField("_mode", Hidden).GetValue(viewer)).SelectedIndex = 1;
+        using (var viewer = new MapViewer(map, ground, () => pose))
+        {
+            ((System.Windows.Controls.ComboBox)typeof(MapViewer).GetField("_mode", Hidden).GetValue(viewer)).SelectedIndex = 1;
+            viewer.RefreshView();
+            Pump(() => !viewer.IsBuilding, 5000);
+            Check(!viewer.IsBuilding, "The 3D map camera-view build did not finish.");
+            Capture(viewer, directory, "map-camera-view.png", new Size(1000, 700));
+        }
+    }
+
+    // A full 3D map (20,000 confirmed cells) must not hold the UI thread during refresh, and Clear during a build
+    // must leave an empty map and matching status after the stale build finishes.
+    private static void MapViewerAsyncRefresh()
+    {
+        var map = new ObstacleMemory();
+        var ground = new GroundGrid();
+        var epoch = new object();
+        int total = MapViewer.MaximumShownCells;
+        double[] north = new double[total], east = new double[total], down = new double[total];
+        bool[] hits = new bool[total];
+        for (int i = 0; i < total; i++)
+        { north[i] = 10.5 + i / 200; east[i] = -99.5 + i % 200; down[i] = 10 - i % 15; hits[i] = true; }
+        var scan = new DepthObstacleScan(new ushort[DepthObstacleScan.Sectors], double.PositiveInfinity, 0, 0,
+            north, east, down) { Hits = hits, Ground = hits };
+        var empty = new DepthObstacleScan(new ushort[DepthObstacleScan.Sectors], double.PositiveInfinity, 0, 0,
+            Array.Empty<double>(), Array.Empty<double>(), Array.Empty<double>()) { Hits = Array.Empty<bool>() };
+        GroundCameraEstimate Camera(double heading) =>
+            new GroundCameraEstimate(epoch, 45, 0, 110, 100, -10, 0, heading, 1, "test", 0, 45, 0);
+        // One empty scan establishes heading so the 3 full scans turn fast enough to skip ray clearing.
+        double now = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+        map.Integrate(Camera(0), empty, now - .8);
+        for (int step = 0; step < ObstacleMemory.ConfirmScans; step++)
+        { Check(map.Integrate(Camera((step + 1) * 90), scan, now - .6 + step * .2), "Full map scan was refused."); }
+        ground.Integrate(Camera(0), scan);
+        double checkNow = System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+        Check(map.Obstacles(checkNow).Count == total, "Full map must hold " + total + " confirmed cells, had " +
+            map.Obstacles(checkNow).Count);
+
+        var pose = new MapPose(0, 0, 10, 0, 0, -10, 80);
+        using var viewer = new MapViewer(map, ground, () => pose);
+        var cellsLayer = (System.Windows.Media.Media3D.ModelVisual3D)HiddenField(viewer, "_cells");
+        var groundLayer = (System.Windows.Media.Media3D.ModelVisual3D)HiddenField(viewer, "_groundLayer");
+        var trailLayer = (System.Windows.Media.Media3D.ModelVisual3D)HiddenField(viewer, "_trailLayer");
+        var status = (System.Windows.Controls.TextBlock)HiddenField(viewer, "_status");
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         viewer.RefreshView();
-        Capture(viewer, directory, "map-camera-view.png", new Size(1000, 700));
+        clock.Stop();
+        Check(clock.ElapsedMilliseconds <= 100,
+            "Refreshing a 20,000-cell 3D map held the UI thread for " + clock.ElapsedMilliseconds + " ms.");
+        Pump(() => !viewer.IsBuilding, 10000);
+        var builtCells = cellsLayer.Content as System.Windows.Media.Media3D.Model3DGroup;
+        Check(!viewer.IsBuilding && builtCells != null && builtCells.Children.Count > 0 && groundLayer.Content != null,
+            "The 20,000-cell 3D map build did not populate its layers.");
+        Check(status.Text.StartsWith(total + " confirmed cells"),
+            "The 3D map status did not match the built cells: " + status.Text);
+
+        // Click Clear before pumping the UI loop so Clear always runs while the build is in flight.
+        viewer.RefreshView();
+        Check(viewer.IsBuilding, "RefreshView did not start an asynchronous 3D map build.");
+        WpfTree(viewer.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child)
+            .OfType<System.Windows.Controls.Button>().Single(button => Equals(button.Content, "Clear"))
+            .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        Pump(() => !viewer.IsBuilding, 10000);
+        Check(!viewer.IsBuilding && cellsLayer.Content == null && groundLayer.Content == null &&
+            trailLayer.Content == null, "Clear during a build left content on the 3D map.");
+        Check(status.Text.StartsWith("0 confirmed cells (last " + ObstacleMemory.MemorySeconds +
+            " s), 0 older (grey), 0 ground tiles, 0 scans."),
+            "The status after Clear did not match the empty 3D map: " + status.Text);
     }
 
     private static void ModelCatalogNavigation(string directory)

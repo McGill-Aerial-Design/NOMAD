@@ -6,6 +6,8 @@ namespace NOMAD.MissionPlanner
  public partial class GroundLinkRouter
  {
         private const double HeartbeatLostSec = 8.0;
+        // The same limit as for the flight commands of NOMAD.
+        private const double AircraftLostSec = 3.5;
 
         private static void ClassifyHealth(LinkSourceStats s, double packetAge, double hbAge)
         {
@@ -20,7 +22,7 @@ namespace NOMAD.MissionPlanner
             // Sequence-gap loss is useful for quality scoring, but routers and
             // redundant paths can make it misleading, so it should not alone
             // declare a live link critical.
-            if (packetAge > 5.0 || hbAge > HeartbeatLostSec ||
+            if (!s.IsHeard || packetAge > 5.0 || hbAge > HeartbeatLostSec ||
                 (s.FramesReceived > 50 && rate < 5.0))
             {
                 s.Health = LinkHealth.Critical;
