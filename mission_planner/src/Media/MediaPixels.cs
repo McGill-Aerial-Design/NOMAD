@@ -136,48 +136,42 @@ namespace NOMAD.MissionPlanner
             { Buffer.MemoryCopy((byte*)source + row * sourceStride, (byte*)target + row * targetStride, rowBytes, rowBytes); }
         }
 
-        internal static Bitmap Read(MediaMessage message, string prefix)
+        internal static Bitmap Read(MediaMessage message, string prefix, MemoryMappedViewAccessor view)
         {
             int bytes = Validate(message, prefix);
+            CheckView(view, message.Capacity, bytes);
             var pixels = new Pixels(message.Width, message.Height, message.Ticks);
-            try
-            {
-                using (var map = MemoryMappedFile.OpenExisting(message.Mapping, MemoryMappedFileRights.Read))
-                using (var view = map.CreateViewAccessor(0, bytes, MemoryMappedFileAccess.Read))
-                { CopyView(view, pixels.Pointer, bytes, false); }
-            }
+            try { CopyView(view, pixels.Pointer, bytes, false); }
             catch { pixels.Release(); throw; }
             return pixels.Image();
         }
 
-        internal static void Write(Bitmap image, MediaMessage message, string prefix)
+        internal static void Write(Bitmap image, MediaMessage message, string prefix, MemoryMappedViewAccessor view)
         {
             int bytes = Validate(message, prefix);
             if (image.Width != message.Width || image.Height != message.Height)
             { throw new InvalidDataException("Media dimensions changed."); }
-            using (var map = MemoryMappedFile.OpenExisting(message.Mapping, MemoryMappedFileRights.ReadWrite))
-            using (var view = map.CreateViewAccessor(0, bytes, MemoryMappedFileAccess.Write))
+            CheckView(view, message.Capacity, bytes);
+            if (image.Tag is Pixels pixels) { CopyView(view, pixels.Pointer, bytes, true); return; }
+            var bits = image.LockBits(new Rectangle(0, 0, image.Width, image.Height),
+                ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
             {
-                if (image.Tag is Pixels pixels) { CopyView(view, pixels.Pointer, bytes, true); }
-                else
+                unsafe
                 {
-                    var bits = image.LockBits(new Rectangle(0, 0, image.Width, image.Height),
-                        ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                    byte* pointer = null;
                     try
                     {
-                        unsafe
-                        {
-                            byte* pointer = null; view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
-                            try { CopyRows(bits.Scan0, bits.Stride, (IntPtr)pointer, checked(image.Width * 4), image.Width, image.Height); }
-                            finally { view.SafeMemoryMappedViewHandle.ReleasePointer(); }
-                        }
+                        view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
+                        CopyRows(bits.Scan0, bits.Stride, (IntPtr)pointer, checked(image.Width * 4), image.Width, image.Height);
                     }
-                    finally { image.UnlockBits(bits); }
+                    finally { if (pointer != null) { view.SafeMemoryMappedViewHandle.ReleasePointer(); } }
                 }
             }
+            finally { image.UnlockBits(bits); }
         }
 
-        private static int Validate(MediaMessage message, string prefix)
+        internal static int Validate(MediaMessage message, string prefix)
         {
             int bytes = MediaWire.PixelBytes(message.Width, message.Height);
             if (message.Mapping == null || message.Mapping.Length > 180 ||
@@ -187,16 +181,23 @@ namespace NOMAD.MissionPlanner
             return bytes;
         }
 
+        private static void CheckView(MemoryMappedViewAccessor view, int capacity, int bytes)
+        {
+            if (view == null) { throw new ObjectDisposedException(nameof(MemoryMappedViewAccessor)); }
+            if (view.Capacity < capacity || view.Capacity < bytes)
+            { throw new InvalidDataException("Truncated private media buffer."); }
+        }
+
         private static unsafe void CopyView(MemoryMappedViewAccessor view, IntPtr pixels, int bytes, bool write)
         {
-            if (view.Capacity < bytes) { throw new InvalidDataException("Truncated private media buffer."); }
-            byte* pointer = null; view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
+            byte* pointer = null;
             try
             {
+                view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
                 if (write) { Buffer.MemoryCopy((void*)pixels, pointer, bytes, bytes); }
                 else { Buffer.MemoryCopy(pointer, (void*)pixels, bytes, bytes); }
             }
-            finally { view.SafeMemoryMappedViewHandle.ReleasePointer(); }
+            finally { if (pointer != null) { view.SafeMemoryMappedViewHandle.ReleasePointer(); } }
         }
 
         internal static MemoryMappedFile Create(string name, int bytes)

@@ -79,6 +79,7 @@ internal static partial class VideoLifetimeTests
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
             Run("media worker cancels an operation that waits for the GPU", CanceledWaitForTheGpu);
+            Run("media shared view survives resize and releases mapping handles on close", MediaSharedViewResizeAndClose);
             Run("fisheye lens change fences frames of the old map", LensChangeFencesOldFrames);
             Run("a flight command finds its fonts and drawings loaded", () => FirstUseInNewProgram(references));
             // Uses the fixture worker; later cases start the production worker again.

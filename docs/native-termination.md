@@ -132,7 +132,7 @@ The Dashboard shows the state on the **Terminate** card:
 | Unavailable · AFS_RC is 0 | The aircraft refuses `TERMINATE` with this setting. |
 | Unavailable · no heartbeat | There was no heartbeat for 3.5 s. |
 | Not connected | The aircraft had termination, and its connection closed. |
-| Supported · disarmed | Termination is available after arming. |
+| Supported · only while armed | Termination is available after arming. |
 
 If the aircraft has no termination, the card disappears after the check. If the aircraft has it, the card stays until you
 select a different aircraft, also without a connection.
