@@ -30,6 +30,8 @@ internal static partial class VideoLifetimeTests
         // While it runs, the picture moves slowly, by 0.8 deg/s. That is only a little in each half second.
         internal volatile Stopwatch Drift;
         internal volatile int DegreesPerSecond = 40;
+        // The angle of the mount before the first command.
+        internal volatile int StartPitch;
         private readonly List<FakeVideoPipeline> _pipelines = new List<FakeVideoPipeline>();
         private readonly VideoInputProfile _input;
         private readonly List<EmbeddedVideoPlayer> _others = new List<EmbeddedVideoPlayer>();
@@ -217,7 +219,7 @@ internal static partial class VideoLifetimeTests
 
         private double Angle(long ticks)
         {
-            double angle = 0, target = 0;
+            double angle = StartPitch, target = StartPitch;
             long moving = 0;
             foreach (var item in Commands.Where(command => command.Pitch.HasValue && command.System == 201))
             {
@@ -1198,7 +1200,8 @@ internal static partial class VideoLifetimeTests
     {
         using (var scene = new DelayScene(100))
         {
-            SentAngles(-88);
+            // The mount stands at the last command, else the sweep must not start.
+            SentAngles(-88); scene.StartPitch = -88; scene.RunFor(300);
             SetField(scene.Player, "_sweepPause", new Func<int, Task>(wait => Task.Delay(1)));
             var sweep = StartSweep(scene, -95);
             scene.Run(() => sweep.IsCompleted, "the end of the sweep after a refused step");

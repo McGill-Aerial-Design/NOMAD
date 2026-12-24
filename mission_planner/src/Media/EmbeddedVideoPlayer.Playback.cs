@@ -60,7 +60,6 @@ namespace NOMAD.MissionPlanner
             ValidateUiThread();
             _playbackRequested = false; ShowPlaybackButton();
             long revision = Interlocked.Increment(ref _playbackRevision);
-            CancelFollow();
             RetireTracking("Video stopped");
             ClearGeo("Geo snapshots cleared: the video stopped.");
             try

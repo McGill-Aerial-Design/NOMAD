@@ -27,7 +27,8 @@ namespace NOMAD.MissionPlanner
         private const int MaximumCoastFrames = 10;
         private bool _verified;
         private bool _recovering;
-        private bool _retired;
+        // Set when this selection ended: each later update returns it.
+        private VisualTrackingResult _end;
         private long _unverifiedSince;
         private Mat _appearance;
         internal string Diagnostic { get; private set; }
@@ -60,8 +61,8 @@ namespace NOMAD.MissionPlanner
         {
             token.ThrowIfCancellationRequested();
             if (_unverifiedSince != 0 && (Stopwatch.GetTimestamp() - _unverifiedSince) / (double)Stopwatch.Frequency >= 5)
-            { _retired = true; }
-            if (_retired) { return new VisualTrackingResult(VisualTrackingState.Lost, "Object identity lost; select again"); }
+            { _end = _end ?? new VisualTrackingResult(VisualTrackingState.Lost, "Object not found for 5 s; select again"); }
+            if (_end != null) { return _end; }
             if (discontinuous) { Reject(); _velocity = PointF.Empty; }
             // Consistent proposals may guide confirmation; only the third match advances accepted bounds.
             var previous = _confirmation ?? _bounds;
@@ -110,8 +111,8 @@ namespace NOMAD.MissionPlanner
                     // Retirement needs evidence that the original is present, not just competing peaks during occlusion.
                     if (_appearance != null && best >= .3)
                     {
-                        _retired = true;
-                        return new VisualTrackingResult(VisualTrackingState.Lost, "Competing objects; identity lost, select again");
+                        return _end = new VisualTrackingResult(VisualTrackingState.IdentityLost,
+                            "Competing objects, identity lost; select again");
                     }
                     Reject(); return Searching("Competing object templates; identity unverified");
                 }
