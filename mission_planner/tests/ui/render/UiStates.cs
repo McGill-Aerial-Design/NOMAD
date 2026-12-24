@@ -834,6 +834,8 @@ internal static class UiStates
         void Shot(string state, SimulationPreferences preferences, SimulationSession session,
             Action<NOMADSimulationView> prepare = null)
         {
+            // The page reads its settings one time, but this preparation runs for each size.
+            bool read = false;
             RenderPluginUi.Page("simulation", state, () =>
             {
                 preferences.Save();
@@ -844,8 +846,12 @@ internal static class UiStates
             }, control =>
             {
                 var view = (NOMADSimulationView)Get(control, "_simulationView");
-                RenderPluginUi.Pump(5000, () => Get(view, "_wait") == null);
-                RenderPluginUi.Check(Get(view, "_wait") == null, "The simulation page did not read its settings.");
+                if (!read)
+                {
+                    RenderPluginUi.Pump(5000, () => Get(view, "_wait") == null);
+                    RenderPluginUi.Check(Get(view, "_wait") == null, "The simulation page did not read its settings.");
+                    read = true;
+                }
                 prepare?.Invoke(view);
                 view.UpdateData();
             });

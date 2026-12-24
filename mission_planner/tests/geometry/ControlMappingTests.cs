@@ -203,7 +203,8 @@ internal static partial class NativeFenceParametersTests
             void Tick() => peer.Clock(first + (uint)uptime.ElapsedMilliseconds);
             void Run(string method, bool lose)
             {
-                Tick(); Update(); if (lose) { peer.OnWrite = name => peer.LoseAnswers = true; }
+                // The first update can make a new session, and a session needs a heartbeat of its own.
+                Tick(); Update(); Update(); if (lose) { peer.OnWrite = name => peer.LoseAnswers = true; }
                 var run = (Task)Call(view, method); var limit = System.Diagnostics.Stopwatch.StartNew();
                 while (!run.IsCompleted && limit.ElapsedMilliseconds < 30000) { peer.Pump(5); Application.DoEvents(); }
                 Check(run.IsCompleted, method + " did not finish before its deadline"); run.GetAwaiter().GetResult();
@@ -211,8 +212,8 @@ internal static partial class NativeFenceParametersTests
             }
             view.GetType().GetProperty("Confirm", Hidden).SetValue(view, new Func<string, bool>(text => true));
             Run("UndoAsync", true);
-            Check(peer.Values["FLTMODE1"] == 17 && Text("_status") == "NOMAD does not know all settings of the aircraft",
-                "The undo without an answer is different: " + peer.Values["FLTMODE1"] + ": " + Text("_status"));
+            Check(peer.Values["FLTMODE1"] == 17 && Text("_status") == "NOMAD does not know if the setting is undone",
+                "The undo without an answer is different: " + peer.Values["FLTMODE1"] + ": " + Text("_status") + ": " + Text("_result"));
             Run("UndoAsync", false);
             var restart = view.GetType().GetField("_restart", Static);
             Check(Text("_result").StartsWith("Nothing to undo") && (bool)restart.GetValue(null) && !Field<Wpf.Button>(view, "_testButton").IsEnabled,
