@@ -18,6 +18,7 @@ namespace NOMAD.MissionPlanner
         public static Brush Edge { get; } = Brush(NOMADTheme.CONTROL_EDGE);
         // A button with this background is the selected one of a group: the button template gives it a light edge.
         public static Brush Accent { get; } = Brush(NOMADTheme.ACCENT);
+        public static Brush Main { get; } = Brush(NOMADTheme.TEXT_PRIMARY);
         public static Brush MainHover { get; } = Brush(NOMADTheme.MAIN_HOVER);
         public static Brush MainText { get; } = Brush(NOMADTheme.MAIN_TEXT);
         public static Brush Success { get; } = Brush(NOMADTheme.SUCCESS);

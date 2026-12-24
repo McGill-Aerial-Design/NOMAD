@@ -10,7 +10,6 @@ namespace NOMAD.MissionPlanner
     public partial class NOMADMainScreen
     {
         // The header is above the page, so the page has less space at its top.
-        private static readonly Forms.Padding PagePadding = new Forms.Padding(NOMADTheme.PAD, NOMADTheme.GAP / 2, NOMADTheme.PAD, NOMADTheme.PAD);
 
         private void InitializeUI()
         {
@@ -18,11 +17,12 @@ namespace NOMAD.MissionPlanner
             Dock = Forms.DockStyle.Fill;
             _contentPanel = new Forms.Panel { Dock = Forms.DockStyle.Fill, BackColor = NOMADTheme.BG_DARK };
             _viewContainer = new Forms.Panel
-            { Dock = Forms.DockStyle.Fill, BackColor = NOMADTheme.BG_DARK, Padding = PagePadding };
+            { Dock = Forms.DockStyle.Fill, BackColor = NOMADTheme.BG_DARK };
             _pageHeaderHost = WpfUi.Host(_pageHeader);
             // It has no control, so Tab must not stop here.
             _pageHeaderHost.TabStop = false;
             _pageHeaderHost.Dock = Forms.DockStyle.Top; _pageHeaderHost.Height = 40;
+            _pageHeader.SizeChanged += (sender, args) => PlaceHeader();
             _contentPanel.Controls.Add(_viewContainer);
             _contentPanel.Controls.Add(_pageHeaderHost);
             Controls.Add(_contentPanel);

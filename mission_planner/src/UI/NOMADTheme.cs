@@ -17,13 +17,14 @@ namespace NOMAD.MissionPlanner
         public static readonly Color BUTTON_BG = INPUT_BG;
         public static readonly Color HOVER_BG = Color.FromArgb(46, 46, 49);
 
-        // CARD_BORDER is a decoration between parts. CONTROL_EDGE shows where a field, button or check box is.
-        public static readonly Color CARD_BORDER = HOVER_BG;
-        public static readonly Color CONTROL_EDGE = Color.FromArgb(110, 110, 116);
+        // CARD_BORDER is between parts and around a card. CONTROL_EDGE shows where a field, button or check box is.
+        public static readonly Color CARD_BORDER = Color.FromArgb(72, 72, 77);
+        public static readonly Color CONTROL_EDGE = Color.FromArgb(128, 128, 134);
 
         public static readonly Color TEXT_PRIMARY = Color.FromArgb(237, 237, 237);
-        public static readonly Color TEXT_SECONDARY = Color.FromArgb(168, 168, 173);
-        // A disabled control also loses its fill and its edge: this text alone is near the secondary text.
+        // The operator reads the screen outdoors, so this text is also light.
+        public static readonly Color TEXT_SECONDARY = Color.FromArgb(192, 192, 198);
+        // A disabled control also loses its fill and its edge.
         public static readonly Color TEXT_DISABLED = Color.FromArgb(142, 142, 148);
 
         // Selection and emphasis are light, never a state color. The main action is the only light button on a page.
@@ -55,22 +56,26 @@ namespace NOMAD.MissionPlanner
         public const double TEXT_META = 12;
         public const double TEXT_BODY = 14;
         public const double TEXT_HEADING = 16;
-        public const double TEXT_TITLE = 20;  // page title
+        public const double TEXT_TITLE = 20;  // page title and state line
+        public const double TEXT_FLIGHT = 28; // a value that is read from a distance
         public const float SIZE_BODY = 10.5f; // TEXT_BODY in points, for WinForms fonts
 
         /// <summary>Themed UI font. The caller owns the returned Font.</summary>
         public static Font Font(float size = SIZE_BODY, FontStyle style = FontStyle.Regular) =>
             new Font(FONT_FAMILY, size, style);
 
-        // Space: 4, 8, 12, 16.
+        // Space: 4, 8, 12, 16, 24.
         public const int GAP = 8;          // inside a group
         public const int PAD = 12;         // inside a card or a window
         public const int GROUP_GAP = 16;   // between groups
+        public const int SECTION_GAP = 24; // between sections, and at the page edge
+        public const int EDGE_SMALL = 16;  // at the page edge of a small window
 
         // Sizes.
         public const double CONTROL_HEIGHT = 32;
         public const double ROW_HEIGHT = 36;
         public const double TARGET = 24;
+        public const double PAGE_WIDTH = 1200; // a line of a table stays readable on a wide screen
         public const int SIDEBAR_WIDTH = 220;
     }
 }

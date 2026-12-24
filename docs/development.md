@@ -350,6 +350,8 @@ powershell -STA -NoProfile -File scripts/docs/capture_screenshots.ps1
 
 It uses inactive example controls, writes `docs/images/` and puts identity metadata
 under `build/screenshots/`. Review images visually; they are not a connected host session.
+The images `controls.png` and `controls-test.png` show an example aircraft. Copy them from the states `different` and
+`test` of `scripts/build/render_plugin_ui.ps1 -Only controls`.
 For setup, use `scripts/docs/capture_installer_screenshot.ps1 -InstallerPath <built-exe>`.
 
 The optional firmware has separate [build/release gates](native-termination.md#build-and-release-automation).

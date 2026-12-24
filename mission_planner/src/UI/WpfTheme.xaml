@@ -78,6 +78,16 @@
         <Setter Property="MinHeight" Value="{x:Static local:NOMADTheme.CONTROL_HEIGHT}" />
         <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
     </Style>
+    <!-- The next step. A page has one main button, or none when the next step is outside of NOMAD. -->
+    <Style x:Key="NomadMainButton" TargetType="Button" BasedOn="{StaticResource NomadButton}">
+        <Setter Property="Foreground" Value="{x:Static local:WpfTheme.MainText}" />
+        <Setter Property="Background" Value="{x:Static local:WpfTheme.Main}" />
+        <Setter Property="local:WpfLook.Hover" Value="{x:Static local:WpfTheme.MainHover}" />
+        <Setter Property="local:WpfLook.Pressed" Value="{x:Static local:WpfTheme.SecondaryText}" />
+        <Setter Property="BorderBrush" Value="{x:Static local:WpfTheme.Main}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="FontWeight" Value="Normal" /></Trigger></Style.Triggers>
+    </Style>
     <Style TargetType="Button" BasedOn="{StaticResource NomadButton}" />
 
     <!-- A row of the sidebar. The view sets the Raised background and the light bar of the open page. -->
@@ -177,6 +187,7 @@
                     <Grid x:Name="Surface" Background="Transparent">
                         <Border x:Name="Bar" HorizontalAlignment="Left" Width="2" />
                         <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
+                        <Border x:Name="Ring" Style="{StaticResource InnerFocusRing}" />
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsSelected" Value="True">
@@ -187,6 +198,9 @@
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Foreground" Value="{x:Static local:WpfTheme.DisabledText}" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Ring" Property="Visibility" Value="Visible" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -628,6 +642,38 @@
             </Trigger>
         </Style.Triggers>
     </Style>
+    <!-- The part of a page that scrolls. It takes the focus, so the arrow and page keys scroll a page without fields. The scroll
+         bar is in the edge of the page, so the content keeps the width of the state line. -->
+    <Style x:Key="NomadPageScroll" TargetType="ScrollViewer">
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Focusable" Value="True" />
+        <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollViewer">
+                    <Grid>
+                        <ScrollContentPresenter Margin="{TemplateBinding Padding}" />
+                        <ScrollBar x:Name="PART_VerticalScrollBar" HorizontalAlignment="Right" Maximum="{TemplateBinding ScrollableHeight}"
+                                   ViewportSize="{TemplateBinding ViewportHeight}" Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"
+                                   Value="{Binding VerticalOffset, Mode=OneWay, RelativeSource={RelativeSource TemplatedParent}}" />
+                        <Border x:Name="Ring" Style="{StaticResource InnerFocusRing}" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Ring" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="ComputedVerticalScrollBarVisibility" Value="Collapsed">
+                <Setter Property="Focusable" Value="False" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
     <!-- Menus and tooltips open in their own window. NOMAD has no submenu, so the item has no template for one. -->
     <Style TargetType="ContextMenu">
         <Setter Property="Foreground" Value="{x:Static local:WpfTheme.Text}" />

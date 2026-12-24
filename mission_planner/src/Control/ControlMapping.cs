@@ -53,11 +53,14 @@ namespace NOMAD.MissionPlanner
 
         internal static readonly (string Parameter, int Value, string What, string Text, string Why)[] QuadPlane =
         {
-            ("Q_RTL_MODE", 1, "Return landing", "Fly home, land vertically", "With 0, RTL circles above home and does not land."),
+            ("Q_RTL_MODE", 1, "RTL landing", "Fly home, land vertically", "With 0, RTL circles above home and does not land."),
             ("RTL_AUTOLAND", 0, "Return by landing mission", "Off", "ArduPilot does not arm with this and Q_RTL_MODE."),
             ("Q_GUIDED_MODE", 1, "Guided in a hover", "Hold the hover", "With 0, Guided in a hover starts forward flight."),
         };
         private const int AllowWingLanding = 4; // Q_OPTIONS bit 2
+        private const string NoFunction = "No function";
+        // The page puts the name of the present function here.
+        internal const string FoundFunction = "{function}";
 
         internal static MappedAircraft? Identify(Func<string, double?> read)
         {
@@ -71,6 +74,47 @@ namespace NOMAD.MissionPlanner
         internal static bool ValidPulse(double pwm) => pwm > 800 && pwm < 2200;
         internal static int? ButtonAt(double pwm) =>
             ValidPulse(pwm) ? Array.FindIndex(ButtonLimits, limit => pwm <= limit) + 1 : (int?)null;
+
+        // The words of the standard for a value, and its number. Null when the standard and ArduPilot have no words for it.
+        internal static string Describe(MappedAircraft? aircraft, string name, double value)
+        {
+            string words = null;
+            if (name == "FLTMODE_CH") { return value == 0 ? "Off (0)" : "Channel " + value; }
+            if (name.StartsWith("RCMAP_")) { return "Channel " + value; }
+            if (name.StartsWith("FLTMODE"))
+            {
+                words = aircraft == null ? null : Buttons.Select(button => button.For(aircraft.Value))
+                    .Where(mode => mode.Number == value).Select(mode => mode.Name).FirstOrDefault();
+            }
+            else if (name.EndsWith("_REVERSED")) { words = value == 0 ? "Normal" : value == 1 ? "Reversed" : null; }
+            else if (name.EndsWith("_OPTION"))
+            {
+                words = value == 0 ? NoFunction :
+                    Switches.Where(item => item.Option == value).Select(item => item.Function).FirstOrDefault();
+            }
+            else if (name == "Q_OPTIONS") { words = ((int)value & AllowWingLanding) != 0 ? "Forward" : "Vertical"; }
+            else
+            {
+                var known = QuadPlane.FirstOrDefault(item => item.Parameter == name);
+                // ArduPilot calls 0 "Disabled" for these parameters. For another parameter, 0 can be a normal value.
+                words = known.Parameter == null ? null : value == known.Value ? known.Text : value == 0 ? "Off" : null;
+            }
+            return words == null ? null : words + " (" + value + ")";
+        }
+
+        // What the operator calls a setting. It is the same text as in the comparison.
+        internal static string Title(string name)
+        {
+            var stick = Sticks.FirstOrDefault(item => item.Parameter == name);
+            if (stick.Name != null) { return stick.Name + " stick"; }
+            if (name == "FLTMODE_CH") { return "Mode buttons"; }
+            if (name.StartsWith("FLTMODE")) { return "Mode button " + name.Substring(7); }
+            if (name == "Q_OPTIONS") { return "Mission landing"; }
+            string channel = new string(name.Skip(2).TakeWhile(char.IsDigit).ToArray());
+            if (name.EndsWith("_REVERSED")) { return Sticks[int.Parse(channel) - 1].Name + " stick direction"; }
+            return name.EndsWith("_OPTION") ? "Channel " + channel :
+                QuadPlane.Where(item => item.Parameter == name).Select(item => item.What).FirstOrDefault() ?? name;
+        }
 
         internal static List<ControlDifference> Compare(MappedAircraft aircraft, Func<string, double?> read)
         {
@@ -108,8 +152,10 @@ namespace NOMAD.MissionPlanner
             List<ControlDifference> result)
         {
             double Option(int channel) => read("RC" + channel + "_OPTION") ?? 0;
-            void Choose(int channel, string why) => result.Add(new ControlDifference { Name = "RC" + channel + "_OPTION",
-                Found = Option(channel), What = "Channel " + channel, ExpectedText = "Your choice", Why = why });
+            void Choose(int channel, string standard, string why) => result.Add(new ControlDifference { Name = "RC" + channel + "_OPTION",
+                Found = Option(channel), What = "Channel " + channel, ExpectedText = standard, Why = why });
+            string Kept((int Channel, int Option, string Function, bool Required) item) =>
+                item.Function == null ? null : item.Function + " (" + item.Option + ")";
             var used = new Dictionary<double, int>();
             for (int channel = 1; channel <= 16; channel++)
             {
@@ -123,18 +169,25 @@ namespace NOMAD.MissionPlanner
                 { expect(name, own.Option, "Channel " + channel, own.Function, ""); }
                 else if (option == 0) { continue; }
                 else if (channel <= Sticks.Length || channel == ModeChannel)
-                { expect(name, 0, "Channel " + channel, "No extra function", "This channel is for the sticks or the mode buttons."); }
+                { expect(name, 0, "Channel " + channel, NoFunction, "This channel is for the sticks or the mode buttons."); }
                 else if (home.Function != null && home.Channel != channel)
                 {
                     // Clear it here only when its own channel can take it, so the function never disappears.
                     if (home.Required || Option(home.Channel) == 0 || Option(home.Channel) == home.Option)
-                    { expect(name, 0, "Channel " + channel, "None", home.Function + " belongs on channel " + home.Channel + "."); }
-                    else { Choose(channel, home.Function + " belongs on channel " + home.Channel + ", but that channel is in use."); }
+                    { expect(name, 0, "Channel " + channel, NoFunction, home.Function + " belongs on channel " + home.Channel + "."); }
+                    else
+                    {
+                        Choose(channel, Kept(own) ?? NoFunction + " (0)", home.Function + " belongs on channel " + home.Channel +
+                            ", but that channel is in use. Empty that channel first.");
+                    }
                 }
                 else if (own.Function != null && option != own.Option)
-                { Choose(channel, "This channel is kept for: " + own.Function + ". Move this function to another channel."); }
+                {
+                    Choose(channel, Kept(own), FoundFunction + " is in use here. Move it to a free channel, then set channel " + channel +
+                        " to " + Kept(own) + ".");
+                }
                 else if (used.TryGetValue(option, out int first))
-                { Choose(channel, "Channel " + first + " already has this function. Keep one of the two."); }
+                { Choose(channel, "On one channel only", "Channel " + first + " already has this function. Keep one of the two."); }
                 else { used[option] = channel; }
             }
             WarnAboutRemovedFunctions(result, Option);

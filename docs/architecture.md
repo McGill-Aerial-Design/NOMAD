@@ -156,7 +156,8 @@ replaces the collection with a backup. Use `NOMADStorage` for host-resolved path
 Aircraft labels describe configuration and do not establish live aircraft identity.
 
 NOMAD-owned controls use WPF. `NOMADTheme` has all colors, sizes and spaces, `WpfTheme.xaml` has the control styles, and
-`WpfUi` has the shared parts. `PageHeader` shows on each page the system that is selected in Mission Planner, and its arm
+`WpfPage`, `StateLine` and `WpfUi` have the shared parts. The Controls page is the example for a new page. `PageHeader`
+shows on each page the system that is selected in Mission Planner, and its arm
 state. `ArmReader` hears each heartbeat of each link, not only the last one. A heartbeat does not tell which
 aircraft sent it, so these rules prefer an old warning to a wrong DISARMED:
 

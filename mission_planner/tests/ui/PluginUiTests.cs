@@ -1499,7 +1499,8 @@ internal static partial class PluginUiTests
         var all = new[] { NOMADTheme.SIDEBAR_BG, NOMADTheme.BG_DARK, NOMADTheme.CARD_BG, NOMADTheme.INPUT_BG, NOMADTheme.HOVER_BG };
         var fixedSurfaces = all.Take(4).ToArray();
         Needs(4.5, "Text", NOMADTheme.TEXT_PRIMARY, all);
-        Needs(4.5, "Secondary text", NOMADTheme.TEXT_SECONDARY, all);
+        // The operator reads this text outdoors.
+        Needs(7, "Secondary text", NOMADTheme.TEXT_SECONDARY, all);
         Needs(4.5, "Critical", NOMADTheme.ERROR, all);
         Needs(4.5, "Warning", NOMADTheme.WARNING, all);
         Needs(4.5, "Confirmed", NOMADTheme.SUCCESS, all);
