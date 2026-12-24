@@ -2,7 +2,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Threading.Tasks;
 using MissionPlanner;
 
 namespace NOMAD.MissionPlanner
@@ -90,17 +89,17 @@ namespace NOMAD.MissionPlanner
         private GimbalController.SubmittedPose _lastSubmission;
         // The autopilot sends gimbal attitude at about 2 Hz by default; NOMAD asks for 20 Hz once per link.
         internal const int GimbalReportMicroseconds = 50000;
-        // One request per autopilot boot on each link, shared by every video session: two sessions asking at once
-        // contend for MP's command port. An uptime below the last one seen means the autopilot restarted.
+        // One series of requests per autopilot boot on each link, shared by every video session. An uptime below the
+        // last one seen means the autopilot restarted.
         private static readonly object ReportsGate = new object();
         private static MAVState _reportsLink;
         private static uint _reportsUptimeMs;
-        private static volatile string _reportsRequest;
+        private static readonly ReportRate GimbalReports =
+            new ReportRate(MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS, GimbalReportMicroseconds);
         private string _gap, _groundGap = "no aircraft position yet";
         // Mission Planner streams GLOBAL_POSITION_INT at about 2 Hz by default (1.9 Hz measured in SITL, gaps up to
         // 1.5 s), so position samples may be 1 s apart. Attitude and gimbal samples keep the 0.5 s limit.
-        // debt: 1 s position gap; revisit when follow needs <1 m projection error at speed; then request a faster
-        // GLOBAL_POSITION_INT interval through MP.
+        // While Depth is on, PositionStream asks for 10 Hz.
         internal const double PositionGapSeconds = 1;
         private bool _freshGround, _freshAircraft, _armed;
         private double _groundHeight;
@@ -109,6 +108,10 @@ namespace NOMAD.MissionPlanner
         private MAVLink.MAVLinkMessage _downward, _terrain;
         private long _now;
         private long _minimumTicks;
+        // The samples have the times at which the autopilot made the reports, not the times at which they came: a report that
+        // is 0.25 s late puts a trunk 1.25 m from its place at 5 m/s. The camera delay is measured with the same times.
+        // Without the clock of the autopilot there is no pose.
+        internal const string NoClock = "no clock of the aircraft (no answer to TIMESYNC)";
         internal object Epoch => _epoch;
         internal VideoHeadingEstimate Heading { get; private set; }
 
@@ -127,6 +130,7 @@ namespace NOMAD.MissionPlanner
             var mav = target.Connection.MAV;
             if (_target == null || !_target.IsCurrent || !ReferenceEquals(_mav, mav))
             { Reset(); _target = target; _mav = mav; }
+            AutopilotClock.Ask(target);
             DateTime utc = DateTime.UtcNow;
             var heartbeat = Packet(mav, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, target.Component, utc, 3.5);
             var attitudePacket = Packet(mav, MAVLink.MAVLINK_MSG_ID.ATTITUDE, target.Component, utc, .5);
@@ -140,9 +144,10 @@ namespace NOMAD.MissionPlanner
             if (_lastAttitude != null && Rebooted(_lastAttitude.ToStructure<MAVLink.mavlink_attitude_t>()
                 .time_boot_ms, attitude.time_boot_ms))
             { ResetSamples(); _minimumTicks = Ticks(attitudePacket, utc); }
+            if (!TryMade(attitudePacket, utc, attitude.time_boot_ms, out long made)) { _groundGap = NoClock; return; }
             if (!ReferenceEquals(_lastAttitude, attitudePacket))
             {
-                Add(_attitudes, new AttitudeSample(Ticks(attitudePacket, utc), attitude));
+                Add(_attitudes, new AttitudeSample(made, attitude));
                 _lastAttitude = attitudePacket;
             }
             _freshAircraft = true;
@@ -329,9 +334,10 @@ namespace NOMAD.MissionPlanner
                 .time_boot_ms, position.time_boot_ms))
             { ResetSamples(); _minimumTicks = Ticks(positionPacket, utc); _groundGap = "aircraft restarted"; return; }
 
+            if (!TryMade(positionPacket, utc, position.time_boot_ms, out long made)) { _groundGap = NoClock; return; }
             if (!ReferenceEquals(_lastPosition, positionPacket))
             {
-                Add(_positions, new PositionSample(Ticks(positionPacket, utc), position));
+                Add(_positions, new PositionSample(made, position));
                 _lastPosition = positionPacket;
             }
             _freshGround = MeasureGroundHeight(position, home.altitude / 1000.0, utc);
@@ -348,9 +354,9 @@ namespace NOMAD.MissionPlanner
         {
             if (CustomServo()) { CaptureSubmittedPose(); _poses.Clear(); _lastPose = null; return; }
             _submittedPoses.Clear(); _lastSubmission = null; _submittedDemand.Reset();
-            if (PrimaryMount() != 0) { RequestGimbalReports(); }
             var packet = Packet(_mav, MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS, _target.Component, utc, .5);
             byte primary = PrimaryMount();
+            if (primary != 0) { RequestGimbalReports(packet); }
             if (packet != null && packet.ToStructure<MAVLink.mavlink_gimbal_device_attitude_status_t>()
                 .gimbal_device_id != primary) { packet = null; }
             if (primary != 0 && packet != null && Ticks(packet, utc) >= _minimumTicks)
@@ -368,9 +374,8 @@ namespace NOMAD.MissionPlanner
                 { ResetSamples(); _minimumTicks = Ticks(packet, utc); return; }
                 string source = "Estimated autopilot primary mount " + primary + " report";
                 source += servo ? " / servo body angles" : earth ? " / earth yaw" : " / vehicle yaw";
-                if (!ReferenceEquals(_lastPose, packet))
+                if (!ReferenceEquals(_lastPose, packet) && TryMade(packet, utc, reported.time_boot_ms, out long ticks))
                 {
-                    long ticks = Ticks(packet, utc);
                     // A demand is not a measurement: it holds only once the gimbal can be there.
                     long reached = demand ? _reportedDemand.Step(ticks, pitch, roll, yaw, _profile) : ticks;
                     Add(_poses, new PoseSample(ticks, reached, pitch, roll, yaw, earth && !servo, source, servo, demand));
@@ -470,11 +475,15 @@ namespace NOMAD.MissionPlanner
             if (submitted == null || submitted.Generation != _target.Generation ||
                 submitted.SubmittedTicks < _minimumTicks || submitted.SubmittedTicks > _now)
             { _submittedPoses.Clear(); _lastSubmission = null; _submittedDemand.Reset(); return; }
-            if (!ReferenceEquals(submitted, _lastSubmission))
+            if (!ReferenceEquals(submitted, _lastSubmission) && (submitted.Acknowledged ?
+                AutopilotClock.TryLeft(_target, submitted.SubmittedTicks, out long ticks) :
+                AutopilotClock.TryReached(_target, submitted.SubmittedTicks, out ticks)))
             {
-                long reached = _submittedDemand.Step(submitted.SubmittedTicks, submitted.Pitch, submitted.Roll,
+                // A shorter round trip gives an earlier time. The newest command stays the last one.
+                if (_submittedPoses.Count > 0) { ticks = Math.Max(ticks, _submittedPoses[_submittedPoses.Count - 1].Ticks + 1); }
+                long reached = _submittedDemand.Step(ticks, submitted.Pitch, submitted.Roll,
                     submitted.Yaw, _profile);
-                Add(_submittedPoses, new PoseSample(submitted.SubmittedTicks, reached, submitted.Pitch,
+                Add(_submittedPoses, new PoseSample(ticks, reached, submitted.Pitch,
                     submitted.Roll, submitted.Yaw, false, "Estimated NOMAD servo gimbal command / body angles", true));
                 _lastSubmission = submitted;
             }
@@ -655,34 +664,19 @@ namespace NOMAD.MissionPlanner
         private string PoseGap() =>
             CustomServo() ? "no NOMAD servo gimbal command yet" :
             PrimaryMount() == 0 ? "no autopilot mount (MNT1_TYPE) and no NOMAD servo gimbal" :
-            "no gimbal attitude report from the autopilot in the last 0.5 s (" + _reportsRequest + ")";
+            "no gimbal attitude report from the autopilot in the last 0.5 s (NOMAD asked for 20 Hz)";
 
-        // Asks the autopilot for GIMBAL_DEVICE_ATTITUDE_STATUS at 20 Hz, once per link, through MP's command helper.
-        private void RequestGimbalReports()
+        // Asks the autopilot for GIMBAL_DEVICE_ATTITUDE_STATUS at 20 Hz. A new link or a restart needs new requests.
+        private void RequestGimbalReports(MAVLink.MAVLinkMessage newest)
         {
             var attitude = _mav.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE);
             uint uptime = attitude == null ? 0 : attitude.ToStructure<MAVLink.mavlink_attitude_t>().time_boot_ms;
             lock (ReportsGate)
             {
-                bool asked = ReferenceEquals(_reportsLink, _mav) && uptime >= _reportsUptimeMs;
+                if (!ReferenceEquals(_reportsLink, _mav) || uptime < _reportsUptimeMs) { GimbalReports.Restart(); }
                 _reportsLink = _mav; _reportsUptimeMs = uptime;
-                if (asked) { return; }
             }
-            _reportsRequest = "NOMAD asked for 20 Hz";
-            var target = _target;
-            Task.Run(async () =>
-            {
-                bool accepted = false;
-                try
-                {
-                    accepted = target.IsCurrent && await target.Connection.doCommandAsync(target.System,
-                        target.Component, MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL,
-                        (float)MAVLink.MAVLINK_MSG_ID.GIMBAL_DEVICE_ATTITUDE_STATUS, GimbalReportMicroseconds,
-                        0, 0, 0, 0, 0, true).ConfigureAwait(false);
-                }
-                catch (Exception error) { Log.Warn("Gimbal report rate request failed: " + error.GetType().Name); }
-                if (!accepted) { _reportsRequest = "the autopilot did not accept the 20 Hz request"; }
-            });
+            GimbalReports.Keep(_target, newest);
         }
 
         private bool TrySubmittedPose(long ticks, out PoseSample pose)
@@ -732,7 +726,8 @@ namespace NOMAD.MissionPlanner
         private void Add<T>(List<T> samples, T sample) where T : TimedSample
         {
             if (samples.Count > 0 && sample.Ticks <= samples[samples.Count - 1].Ticks) { return; }
-            while (samples.Count > 0 && (samples.Count >= 128 || Seconds(_now - samples[0].Ticks) > 3))
+            // The newest of the old samples stays: a servo command is the pose until the next one.
+            while (samples.Count >= 128 || (samples.Count > 1 && Seconds(_now - samples[1].Ticks) > 3))
             { samples.RemoveAt(0); }
             samples.Add(sample);
         }
@@ -749,6 +744,13 @@ namespace NOMAD.MissionPlanner
         private bool Current() => _target?.IsCurrent == true && ReferenceEquals(_target.Connection.MAV, _mav);
         private long Ticks(MAVLink.MAVLinkMessage packet, DateTime utc) =>
             _now - (long)((utc - packet.rxtime).TotalSeconds * Stopwatch.Frequency);
+        // The time at which the autopilot made a report, never later than its arrival.
+        private bool TryMade(MAVLink.MAVLinkMessage packet, DateTime utc, uint bootMs, out long ticks)
+        {
+            if (!AutopilotClock.TryMade(_target, bootMs, out ticks)) { return false; }
+            ticks = Math.Min(ticks, Ticks(packet, utc));
+            return true;
+        }
         private static double Seconds(long ticks) => ticks / (double)Stopwatch.Frequency;
         private static bool Rebooted(uint previous, uint current) => current != previous &&
             unchecked(current - previous) > 0x80000000;

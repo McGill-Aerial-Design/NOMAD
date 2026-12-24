@@ -53,7 +53,7 @@ namespace NOMAD.MissionPlanner
         {
             var target = OutputController.CaptureTarget(_aircraft);
             if (target == null || !target.IsCurrent || !TargetFollowController.TryAircraft(target, out double from,
-                out double to, out _, out _, out _, out _) ||
+                out double to, out _, out _, out _, out _, out _) ||
                 !PlannedGoToLaw.TryGoal(from, to, latitude, longitude, out double north, out double east)) { return null; }
             double bearing = (Math.Atan2(east, north) * 180 / Math.PI + 360) % 360;
             return Math.Sqrt(north * north + east * east).ToString("0") + " m at bearing " + bearing.ToString("0") + "°";

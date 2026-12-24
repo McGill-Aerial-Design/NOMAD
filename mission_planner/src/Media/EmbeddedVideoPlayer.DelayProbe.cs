@@ -98,6 +98,9 @@ namespace NOMAD.MissionPlanner
                         "; keep the scene still");
                     var before = await StillSceneAsync(check, probe);
                     if (before == null || check.Stopped != null) { return Stop(CameraDelayProbe.Moving); }
+                    var aircraft = OutputController.CaptureTarget(_aircraft);
+                    if (aircraft == null || !AutopilotClock.TryLeft(aircraft, Stopwatch.GetTimestamp(), out _))
+                    { return Stop(VideoMotionHistory.NoClock); }
                     if (!probe.HasReport) { return Stop(CameraDelayProbe.NoReport); }
                     float target = step % 2 == 0 ? moved : check.Pitch;
                     // After a lost acknowledgement or a fault, the gimbal can be at the old or at the new angle.
@@ -119,7 +122,14 @@ namespace NOMAD.MissionPlanner
                         return Stop(probe.FirstChange(before, sent) == null ? CameraDelayProbe.NoChange :
                             CameraDelayProbe.Moving);
                     }
-                    string bad = probe.Step(before, after, sent, result.AcknowledgedTicks);
+                    long? acknowledged = null;
+                    if (result.AcknowledgedTicks.HasValue)
+                    {
+                        if (!AutopilotClock.TryLeft(aircraft, result.AcknowledgedTicks.Value, out long left))
+                        { return Stop(VideoMotionHistory.NoClock); }
+                        acknowledged = left;
+                    }
+                    string bad = probe.Step(before, after, sent, acknowledged);
                     if (bad != null) { return Stop(bad); }
                 }
                 string why = probe.Result(out var delay);

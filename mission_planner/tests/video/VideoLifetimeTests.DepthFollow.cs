@@ -499,9 +499,9 @@ internal static partial class VideoLifetimeTests
                 setpoints.Enqueue((setpoint.vx, setpoint.vy));
             };
             var follow = new TargetFollowController(peer.Config) { Map = new ObstacleMemory() };
+            peer.ReadyToFly();
             string refusal = follow.Start();
             Check(refusal == null, "Fly follow did not start: " + refusal);
-            peer.MotionPosition(45, 0, 150, 100); peer.Receive(100);
             follow.ObstacleTicks = Stopwatch.GetTimestamp();
             // 50 m up, looking north and 30 degrees down: the box bottom lands on the ground about 50 m ahead.
             var camera = new GroundCameraEstimate(new object(), 45, 0, 150, 100, -30, 0, 0, Stopwatch.GetTimestamp(),
@@ -534,9 +534,9 @@ internal static partial class VideoLifetimeTests
         Check(map.Integrate(FollowCamera(epoch, Stopwatch.GetTimestamp()), PointScan(new System.Collections.Generic.List<double[]>()), 1),
             "The map did not take its first scan");
         var follow = new TargetFollowController(peer.Config) { Map = map };
+        peer.ReadyToFly();
         string refusal = follow.Start();
         Check(refusal == null, "Fly follow did not start: " + refusal);
-        peer.MotionPosition(45, 0, 150, 100); peer.Receive(100);
         return follow;
     }
 
@@ -732,12 +732,14 @@ internal static partial class VideoLifetimeTests
                 { System.Threading.Interlocked.Increment(ref setpoints); }
             };
             var follow = new TargetFollowController(peer.Config);
+            peer.ReadyToFly();
             Check(follow.Start() == null, "Fly follow did not start: " + follow.Status);
             Check(follow.Stop("Fly follow stopped: test"), "A stop with GUIDED and armed queued no hold: " + follow.Status);
             peer.Until(() => System.Threading.Volatile.Read(ref setpoints) == 1, "the stop's zero-velocity setpoint");
             peer.Until(() => follow.Status == "Fly follow stopped: test; zero-velocity setpoint written to the link.",
                 "the status of the written hold");
 
+            peer.ReadyToFly();
             Check(follow.Start() == null, "Fly follow did not restart: " + follow.Status);
             peer.Heartbeat(4, armed: false); peer.Receive(200);
             Check(!follow.Stop("Fly follow stopped: test") && follow.Status.EndsWith("; no command sent: the aircraft is disarmed."),

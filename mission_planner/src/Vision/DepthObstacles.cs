@@ -27,6 +27,20 @@ namespace NOMAD.MissionPlanner
         private const double StandOutShare = .5;
         private const int MinimumSkyCells = 8;
 
+        // The mapped obstacles for one plan, as (north, east) metres from the aircraft at latitude, longitude and MSL
+        // altitude; east and north are that position in the map. Null when the map has no frame for the epoch.
+        // The position must be the one that the goal starts from (TargetFollowController.TryAircraft), not the pose of
+        // frame: that is up to 0.5 s old, so from there each obstacle reads too far ahead. frame gives the epoch and
+        // HOME.
+        internal static List<double[]> ForPlan(ObstacleMemory map, GroundCameraEstimate frame, double latitude,
+            double longitude, double altitudeMslMeters, double nowSeconds, out double east, out double north)
+        {
+            east = north = 0;
+            return map != null && map.TryLocal(frame.Epoch, latitude, longitude, altitudeMslMeters -
+                frame.HomeAltitudeMslMeters, out east, out north, out double up) ? map.Near(east, north, up,
+                PathPlanner.RadiusMeters + PathPlanner.ComfortMeters, BelowClearanceMeters, nowSeconds) : null;
+        }
+
         internal static bool TryScan(float[] grid, int columns, int rows, Size image, VideoInputProfile calibration,
             GroundCameraEstimate camera, double aircraftHeadingDegrees, out DepthObstacleScan scan) =>
             Scan(grid, columns, rows, image, calibration, camera, aircraftHeadingDegrees, out scan) == null;

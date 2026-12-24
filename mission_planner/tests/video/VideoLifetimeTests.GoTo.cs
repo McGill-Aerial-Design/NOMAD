@@ -3,6 +3,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using NOMAD.MissionPlanner;
@@ -111,9 +112,10 @@ internal static partial class VideoLifetimeTests
         double now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
         for (int scan = 0; scene != null && scan < 3; scan++)
         { map.Integrate(FollowCamera(epoch, Stopwatch.GetTimestamp()), PointScan(scene), now - 1 + scan * .3); }
-        follow = new TargetFollowController(peer.Config) { Map = map, ObstacleTicks = Stopwatch.GetTimestamp() };
+        follow = new TargetFollowController(peer.Config) { Map = map };
         var goTo = new PlannedGoToController(peer.Config, follow);
-        peer.MotionPosition(45, 0, 150, 100); peer.Receive(100);
+        peer.ReadyToFly();
+        follow.ObstacleTicks = Stopwatch.GetTimestamp();
         var goal = GoToGoal(goalNorth, goalEast);
         string refusal = goTo.Start(goal.Latitude, goal.Longitude, FollowCamera(epoch, Stopwatch.GetTimestamp()), false,
             true, .1);
@@ -173,7 +175,20 @@ internal static partial class VideoLifetimeTests
             Check(Math.Abs(around.vy) > .1 || Math.Abs(around.vx - go.vx) > .1, "A pole on the line must change the " +
                 "command: " + Show(steered) + " against " + Show(new[] { go }) + "; " + goTo.Status);
 
+            // A wall over the whole view: the go-to holds, and the status says why and what to do.
+            goTo.Stop("GO TO stopped: test");
+            var wall = Enumerable.Range(-30, 61).Select(step => new[] { 10.2, step * .5 + .2, 0 }).ToList();
+            var held = new ConcurrentQueue<Setpoint>();
+            goTo = StartedGoTo(peer, epoch, held, 40, 0, wall, out follow);
+            GoToStep(peer, goTo, follow, epoch);
+            peer.Until(() => held.Count > 0, "a setpoint in front of the wall");
+            Check(held.Last().vx == 0 && held.Last().vy == 0 && goTo.Status ==
+                "GO TO HOLDING: no path inside the camera view, 40 m. Stop and fly around by hand",
+                "A wall must hold the go-to: " + Show(held) + "; " + goTo.Status);
+            goTo.Stop("GO TO stopped: test");
+
             // The aircraft reaches the goal: one zero hold, and the go-to ends and says so.
+            goTo = StartedGoTo(peer, epoch, steered, 40, 0, PoleScene(), out follow);
             GoToStep(peer, goTo, follow, epoch, north: 39);
             peer.Until(() => steered.Last().vx == 0 && steered.Last().vy == 0, "the arrival hold");
             peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
@@ -188,6 +203,89 @@ internal static partial class VideoLifetimeTests
             Check(refusal == "Stop fly follow first: one NOMAD flight command runs at a time.",
                 "A go-to during fly follow must be refused: " + refusal);
             running.Stop("test end");
+        }
+    }
+
+    // The aircraft reports 50 m up at (0, 0) and 5 m/s north, as commanded for 1.2 s. The pose of the frame is older:
+    // 2.5 m south, or 2 m higher before a descent. In the last pass the report is 0.3 s old: the aircraft is 1.5 m
+    // north of it and the frame 1 m south. A pole stands 12 m north, its top 2 m below the aircraft. The command leads
+    // to 10.5 m north. The stop rule refuses 5 m/s from the true place, but not 14.5 m from the pole or without it.
+    private static void PlansFromThePositionReport()
+    {
+        using (var peer = new TrackingPeer())
+        {
+            var pole = new List<double[]> { new[] { 12.0, 0, 2 } };
+            var faults = new List<string>();
+            foreach (var (south, higher, age) in new[] { (2.5, 0.0, 0.0), (0.0, 2.0, 0.0), (1.0, 0.0, .3) })
+            {
+                var epoch = new object();
+                GroundCameraEstimate Frame() => new GroundCameraEstimate(epoch, GoToGoal(-south, 0).Latitude, 0,
+                    150 + higher, 100, -45, 0, 0, Stopwatch.GetTimestamp() - Stopwatch.Frequency / 2, "test", 0, 45, 0);
+                // The setpoints of the flight before now.
+                void Flown(TargetFollowController output)
+                {
+                    long now = Stopwatch.GetTimestamp();
+                    SetField(output, "_sent", new List<(long Ticks, double North, double East)>(Enumerable.Range(0, 13)
+                        .Select(step => (now - (12 - step) * Stopwatch.Frequency / 10, 5.0, 0.0))));
+                }
+
+                void CheckPlan(string command, FollowRoute route, ConcurrentQueue<Setpoint> setpoints, string status)
+                {
+                    string what = command + " with a frame " + south + " m south and " + higher +
+                        " m higher and a report " + age + " s old: ";
+                    peer.Until(() => setpoints.Count > 0, what + "a setpoint");
+                    if (setpoints.Last().vx > 4.9)
+                    { faults.Add(what + "no stop clear of the pole after " + Show(setpoints) + "; " + status); }
+                    double from = route.EastNorth.First()[1], to = route.EastNorth.Last()[1];
+                    if (from < 5 * age - .05 || from > 5 * age + 2 || Math.Abs(to - 10.5) > .3)
+                    { faults.Add(what + "a path from " + from.ToString("0.0") + " to " + to.ToString("0.0") + " m north"); }
+                }
+
+                var sent = new ConcurrentQueue<Setpoint>();
+                var goTo = StartedGoTo(peer, epoch, sent, 10.5, 0, pole, out var output);
+                output.Gain = 1;  // 5 m/s until 5 m before the goal.
+                peer.MotionPosition(45, 0, 150, 100, northSpeed: 5); peer.Receive(20 + (int)(age * 1000));
+                output.ObstacleTicks = Stopwatch.GetTimestamp();
+                Flown(output);
+                goTo.Update(Frame(), .5, 0, FollowLens);
+                CheckPlan("Fly to here", goTo.Route, sent, goTo.Status);
+                goTo.Stop("GO TO stopped: test");
+                peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
+
+                foreach (var (goal, blocked) in new[] { (14.0, false), (12.5, true) })
+                {
+                    peer.MotionPosition(45, 0, 150, 100); peer.Receive(50);
+                    output.ObstacleTicks = Stopwatch.GetTimestamp();
+                    string refusal = goTo.Start(GoToGoal(goal, 0).Latitude, 0, Frame(), false, true, .1);
+                    if (refusal != (blocked ? "Fly to here refused: the goal is within 1 m of a mapped obstacle." : null))
+                    { faults.Add("The pole is " + Math.Abs(goal - 12) + " m from the goal: " + (refusal ?? "started")); }
+                    goTo.Stop("GO TO stopped: test");
+                    peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
+                }
+
+                // The target is 40.5 m north of the report, so the standoff point is 10.5 m north. In pass 2 the
+                // ray reaches the ground 60 m north, and the depth range from the frame places the target.
+                foreach (bool byDepth in new[] { false, true })
+                {
+                    sent = new ConcurrentQueue<Setpoint>();
+                    var follow = StartedFollow(peer, epoch, sent);
+                    double now = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+                    for (int scan = 0; scan < 3; scan++)
+                    { follow.Map.Integrate(FollowCamera(epoch, 1), PointScan(pole), now - 1 + scan * .3); }
+                    follow.Gain = 1;
+                    peer.MotionPosition(45, 0, 150, 100, northSpeed: 5); peer.Receive(20 + (int)(age * 1000));
+                    follow.ObstacleTicks = Stopwatch.GetTimestamp();
+                    var frame = Frame();
+                    Flown(follow);
+                    follow.Update(true, .5, FollowLens, new Size(640, 480), ContactNorth(frame, byDepth ? 60 : 40.5),
+                        frame, byDepth ? (40.5 + south, frame) : ((double, GroundCameraEstimate)?)null);
+                    CheckPlan(byDepth ? "Fly follow by depth range" : "Fly follow", follow.Route, sent, follow.Status);
+                    follow.Stop("test end");
+                    peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
+                }
+            }
+            Check(faults.Count == 0, "A plan must start where the aircraft is, and its path lead to 10.5 m north:" +
+                string.Concat(faults.Select(fault => Environment.NewLine + "  " + fault)));
         }
     }
 
@@ -258,6 +356,7 @@ internal static partial class VideoLifetimeTests
                 "GO TO stopped: fault in the go-to update (NullReferenceException; see the log); " +
                 "zero-velocity setpoint written to the link.",
                 "A fault must stop only the go-to with one hold: " + goTo.Status);
+            peer.ReadyToFly();
             Check(!follow.Active && follow.Start() == null, "After a go-to fault fly follow must still start");
             follow.Stop("test end");
 

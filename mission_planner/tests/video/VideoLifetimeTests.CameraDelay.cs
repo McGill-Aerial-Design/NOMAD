@@ -447,7 +447,8 @@ internal static partial class VideoLifetimeTests
             "An older NOMAD version", StringComparison.Ordinal), "The use of an old value changed, or it needs no " +
             "measurement: " + old.PictureDelayMs + ", " + old.SteeringDelayMs + ", " + old.CameraDelayProblem);
         Check(!JObject.FromObject(old).Properties().Any(field => field.Name == "PoseDelayMs" ||
-            field.Name == "PoseDelayLessExact" || field.Name == "CommandToPictureMs" || field.Name == "DelayBufferMs"),
+            field.Name == "PoseDelayLessExact" || field.Name == "CommandToPictureMs" || field.Name == "DelayBufferMs" ||
+            field.Name == "PoseDelayByAutopilotClock"),
             "An older NOMAD version cannot read a profile without a new measurement");
         Check(Profile().CameraDelayProblem == "The camera delay is not measured." &&
             Profile().CameraDelayText == "not measured", "A profile without a measurement does not say so");
@@ -456,6 +457,10 @@ internal static partial class VideoLifetimeTests
         var loaded2 = Reload(measured);
         Check(loaded2.PictureDelayMs == -70 && loaded2.SteeringDelayMs == 350 && loaded2.CameraDelayProblem == null &&
             loaded2.SameCameraDelay(measured), "A measured delay was not saved: " + JObject.FromObject(loaded2));
+        var arrival = Reload(measured); arrival.PoseDelayByAutopilotClock = null; arrival = Reload(arrival);
+        Check(arrival.PictureDelayMs == -70 && !arrival.SameCameraDelay(measured) && arrival.CameraDelayProblem?.StartsWith(
+            "An older NOMAD version", StringComparison.Ordinal) == true, "A delay against the arrival of the reports needs " +
+            "no new measurement: " + arrival.CameraDelayProblem);
         measured.LatencyMs = 300;
         Check(measured.PictureDelayMs == -70 && measured.SteeringDelayMs == 550 && measured.CameraDelayProblem.StartsWith(
             "The jitter buffer changed", StringComparison.Ordinal), "A larger jitter buffer must slow the servo tracking " +
