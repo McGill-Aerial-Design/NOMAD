@@ -1336,11 +1336,11 @@ each row, 2026-12-23):
 
 | Change | Reached | Collisions | Nearest trunk | Mean time |
 |---|---|---|---|---|
-| The way up needs 0.3 s from 6 s on | 237 | 1 | 0.09 m | 24.2 s |
+| The way up needs 0.3 s from 6 s on | 237 | 1 | 0.09 m | 24.1 s |
 | The way up needs 0.5 s from 6 s on | 225 | 0 | 0.67 m | 31.5 s |
 | One clock answer each 5 s is 0.1 s slower | 236 | 0 | 0.60 m | 22.9 s |
-| One clock answer each 5 s is 0.2 s slower | 237 | 0 | 0.50 m | 23.6 s |
-| One clock answer each 5 s is 0.4 s slower | 240 | 0 | 0.47 m | 27.8 s |
+| One clock answer each 5 s is 0.2 s slower | 237 | 0 | 0.50 m | 23.5 s |
+| One clock answer each 5 s is 0.4 s slower | 240 | 0 | 0.43 m | 27.9 s |
 
 With only the largest age, the last row had 3 collisions. The collision in the first row has a different cause. The trunk
 was behind a nearer trunk. The camera saw it again only 6 m ahead, at 4.5 m/s. The stop rule includes only obstacles that
