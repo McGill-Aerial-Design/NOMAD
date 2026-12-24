@@ -1126,6 +1126,8 @@ heading of the camera view from it.
 The age of a position report includes the delay of the telemetry link:
 
 - NOMAD asks the autopilot for its clock with `TIMESYNC`, one time each second while a video plays.
+- One slow answer makes the age of the position too large for some seconds. NOMAD compares it with the fastest answer of
+  the last 10 s. The aircraft must be able to stop clear for the largest and for the smallest age.
 - The age is an upper limit. It is the true age plus the time that a message needs from NOMAD to the aircraft. If this
   time becomes longer, the age shows it after 1 s to 2 s. Until then, the stop rule expects a brake too early.
 - Fly to here and fly follow do not start when the newest position is more than 0.65 s old. The text shows the cause.
@@ -1303,12 +1305,29 @@ report. Each row has the middle, fast and slow aircraft, 10 seeds, open and wall
 
 | Reports | Up, down | Reached | Collisions | Nearest trunk | Mean time | No limit: reached | Collisions | Nearest trunk | Mean time |
 |---|---|---|---|---|---|---|---|---|---|
-| 10 Hz | 0.2 s, 0.2 s | 232 | 0 | 0.69 m | 27.9 s | 235 | 0 | 0.45 m | 26.0 s |
-| 10 Hz | 0.4 s, 0.1 s | 227 | 0 | 0.54 m | 34.6 s | 233 | 1 | −0.16 m | 27.7 s |
-| 10 Hz | 0.2 s, 0.3 s | 235 | 0 | 0.53 m | 30.8 s | 235 | 3 | 0.28 m | 26.6 s |
-| 10 Hz | 0.25 s, 0.25 s | 234 | 0 | 0.70 m | 32.7 s | 229 | 5 | 0.12 m | 29.5 s |
-| 10 Hz | 0.3 s, 0.3 s | 230 | 0 | 0.64 m | 41.0 s | 229 | 0 | 0.44 m | 29.9 s |
-| 5 Hz | 0.2 s, 0.3 s | 234 | 0 | 0.53 m | 34.3 s | 229 | 3 | 0.21 m | 29.9 s |
+| 10 Hz | 0.2 s, 0.2 s | 232 | 0 | 0.69 m | 24.7 s | 235 | 0 | 0.45 m | 26.0 s |
+| 10 Hz | 0.4 s, 0.1 s | 225 | 0 | 0.54 m | 29.7 s | 233 | 1 | −0.16 m | 27.7 s |
+| 10 Hz | 0.2 s, 0.3 s | 235 | 0 | 0.53 m | 29.0 s | 235 | 3 | 0.28 m | 26.6 s |
+| 10 Hz | 0.25 s, 0.25 s | 235 | 0 | 0.70 m | 30.5 s | 229 | 5 | 0.12 m | 29.5 s |
+| 10 Hz | 0.3 s, 0.3 s | 230 | 0 | 0.64 m | 37.5 s | 229 | 0 | 0.44 m | 29.9 s |
+| 5 Hz | 0.2 s, 0.3 s | 234 | 0 | 0.53 m | 32.1 s | 229 | 3 | 0.21 m | 29.9 s |
+
+The columns without a limit are from an earlier version of the bench of the same day.
+
+`NOMAD_PLANNER_AGE=change` has links that change in the flight. Each way needs 0.1 s, with reports at 10 Hz (240 runs for
+each row, 2026-12-23):
+
+| Change | Reached | Collisions | Nearest trunk | Mean time |
+|---|---|---|---|---|
+| The way up needs 0.3 s from 6 s on | 237 | 1 | 0.09 m | 24.2 s |
+| The way up needs 0.5 s from 6 s on | 225 | 0 | 0.67 m | 31.5 s |
+| One clock answer each 5 s is 0.1 s slower | 236 | 0 | 0.60 m | 22.9 s |
+| One clock answer each 5 s is 0.2 s slower | 237 | 0 | 0.50 m | 23.6 s |
+| One clock answer each 5 s is 0.4 s slower | 240 | 0 | 0.47 m | 27.8 s |
+
+With only the largest age, the last row had 3 collisions. The collision in the first row has a different cause. The trunk
+was behind a nearer trunk. The camera saw it again only 6 m ahead, at 4.5 m/s. The stop rule includes only obstacles that
+the camera has seen, so an obstacle behind a different one is a danger at each speed that needs more than this range to stop.
 
 In the last three rows of the table before it, the version before had more clearance. An old report still costs clearance now. Reports 0.5 s to 0.95 s old leave no margin to the 0.35 m vehicle radius.
 
