@@ -510,6 +510,8 @@ internal static partial class VideoLifetimeTests
                 peer.ReadClock();
                 peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", type,
                     MAVLink.MAV_PARAM_TYPE.INT8, null);
+                // One attitude only: a later one from the stream could get a time after the picture.
+                peer.StreamAttitude = false;
                 peer.MotionPosition(45, 0, 200, 100); peer.MotionMount(1); peer.Attitude(1); peer.Receive();
                 // The clock of the reports has steps of up to 16 ms. The picture must come after the report.
                 Thread.Sleep(20);

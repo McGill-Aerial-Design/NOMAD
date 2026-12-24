@@ -57,8 +57,7 @@ namespace NOMAD.MissionPlanner
         private Button _btnLinks;
         private Button _btnSimulation;
         private Label _aircraftLabel;
-        private readonly PageHeader _pageHeader = new PageHeader
-            { Margin = new System.Windows.Thickness(NOMADTheme.PAD, NOMADTheme.GAP, NOMADTheme.PAD, 0) };
+        private readonly PageHeader _pageHeader = new PageHeader();
         private Control _pageHeaderHost;
 
         // Content views
@@ -267,10 +266,31 @@ namespace NOMAD.MissionPlanner
             if (newView != null)
             {
                 newView.Dock = DockStyle.Fill;
+                // A page with a WpfPage frame has its own header and edge.
+                bool framed = newView is NOMADControlsView;
+                _pageHeaderHost.Visible = !framed;
                 _viewContainer.Controls.Add(newView);
                 _currentView = newView;
+                PlaceHeader();
+                if (framed) { ShowPageHeader(); }
                 if (newView is NOMADSimulationView simulation) { simulation.UpdateData(); }
             }
+        }
+
+        // Puts the title and the edge of a page at the same place as a page with a WpfPage frame.
+        private void PlaceHeader()
+        {
+            if (_currentView is NOMADControlsView) { _viewContainer.Padding = Padding.Empty; return; }
+            double width = _pageHeader.ActualWidth + _pageHeader.Margin.Left + _pageHeader.Margin.Right;
+            // Before the first layout, there is no width.
+            if (_pageHeader.ActualWidth <= 0) { return; }
+            var (edge, top) = WpfPage.TitlePlace(width);
+            _pageHeader.Margin = new System.Windows.Thickness(edge, top, edge, 0);
+            // WPF and WinForms have different units on a screen with a scale. A card has a margin of 4.
+            double unit = _pageHeaderHost.Width / width;
+            int Pixels(double size) => (int)Math.Round(size * unit);
+            _pageHeaderHost.Height = Pixels(top + NOMADTheme.TARGET + NOMADTheme.GAP);
+            _viewContainer.Padding = new Padding(Pixels(edge - 4), Pixels(4), Pixels(edge - 4), Pixels(NOMADTheme.PAD));
         }
 
         private void UpdateSidebarButtonState(string viewName)
@@ -286,7 +306,13 @@ namespace NOMAD.MissionPlanner
         }
 
         // Mission Planner can change its list of links during the read. That must not stop a change of the page.
-        private void ShowPageHeader() => Guard.Try("Page header", () => _pageHeader.Show(_pageTitle), Guard.Notify);
+        private void ShowPageHeader() => Guard.Try("Page header", () =>
+        {
+            if (!(_currentView is NOMADControlsView controls)) { _pageHeader.Show(_pageTitle); return; }
+            // This page has its own header. Its state line and its buttons also depend on the arm state.
+            controls.ShowHeader();
+            if (_updateTimer?.Enabled == true) { controls.UpdateData(); }
+        }, Guard.Notify);
 
         // ============================================================
         // Update Timer

@@ -82,7 +82,7 @@ Each button must give a different range on channel 8:
 | TX15 value | 1158 | 1293 | 1428 | 1563 | 1698 | 1833 |
 
 The values of buttons 1 and 2 are from flight logs. The others are calculated, because the steps between the buttons are
-equal. The preflight test shows if each button works.
+equal. The preflight test shows the mode of each button.
 
 ## Switches
 
@@ -102,24 +102,37 @@ Channels 6, 7 and 13 to 16 are free. Do not use one function on two channels.
 
 ## Check and correct an aircraft
 
+![Controls page with the differences from the team standard](images/controls.png)
+
 A correction can put a different function under a switch that the pilot knows. Change the transmitter model at the same time.
 
 1. Remove the propellers.
 2. Connect the aircraft in Mission Planner.
 3. In NOMAD, click **Controls**. The check starts automatically and shows each difference.
-4. Click **Fix controls…**, read the list and confirm. The aircraft must be disarmed.
-5. Restart the aircraft.
+4. Click **Fix settings…**, read the list and confirm. The aircraft must be on the ground and disarmed.
+5. Restart the aircraft. NOMAD sees the new start and then offers the preflight test. If the aircraft sends no clock
+   (`ATTITUDE`), connect it again. The test stays off until then, also if you leave the page.
 6. Do the preflight test.
 
-NOMAD reads each corrected value back from the aircraft. **Undo** writes the original values again. It is available until
-the connection or the profile changes. If you go to a different NOMAD
-page during a correction, the correction continues and a notification gives the result. If you leave NOMAD, the remaining
-changes are not sent.
+On this page, a control is a stick, a button or a switch. A setting is a value on the aircraft.
 
-NOMAD does not correct a yellow line. A person must choose the function of that channel, or the aircraft does not have
-that parameter. The line gives the reason. Change it in Mission Planner.
+NOMAD reads each corrected setting back from the aircraft. **Undo…** writes the original values again. It is available
+until the connection or the selected aircraft changes. If you go to a different NOMAD page during a correction, the correction
+continues and a notification gives the result. If you leave NOMAD, the remaining changes are not sent.
+
+If a correction stops before its end, NOMAD reads the last setting again. The table then gives one result for each setting:
+
+- **Changed**: the aircraft has the new value.
+- **Not changed**: the aircraft has the previous value.
+- **Not known**: the aircraft did not answer. Do not fly. Fix the settings again, or undo. You cannot start the test before
+  the aircraft answers.
+
+NOMAD does not correct the settings below **You must change these in Mission Planner**. A person must choose the function of
+that channel, or the aircraft does not have that parameter. The table gives the reason.
 
 ## Preflight test
+
+![Preflight test with the controls that are left](images/controls-test.png)
 
 The test shows each control and its function on the connected aircraft. The functions come from the aircraft parameters
 and from the active NOMAD profile.
@@ -127,13 +140,27 @@ and from the active NOMAD profile.
 1. Remove the propellers and turn on the transmitter.
 2. In NOMAD, click **Controls**, and then click **Start test**.
 3. Move each stick to its two ends. Look at the direction on the screen.
-4. Press each mode button. For the button that is already on, press a different button first.
+4. Press each mode button, and wait for its check mark. For the button that is already on, press a different button first.
 5. Move each switch to its two ends. Hold each position for one second.
 6. Move each ground station control.
 7. Move the arm switch last. It arms the aircraft.
-8. Make sure that each control has a check mark and the correct function.
+8. Click **All correct** if each function and direction was correct. If not, click **Report wrong control** at any
+   time.
+   Click it before you move a different control: the page then names the control that moved last.
 9. After the test, move each on/off switch of the ground station one time. Then its function agrees with its position.
 
+- The controls that have no signal are first, then the controls that wait for a movement. A control goes to **Moved** at the
+  end of the list after its full travel.
+- If a ground station control has the group **Function not available**, the active profile has no payload or action for it.
+  Set the function in NOMAD Settings, **Inputs**.
+- NOMAD knows only that a control moved. You decide if its function and direction are correct. The test is complete only
+  after your answer.
+- A mode button gets a check mark when the aircraft reports the mode of that button after you press it. If the aircraft
+  keeps a different mode for 3 seconds, the page shows this mode and removes the check mark.
+- The result of a test goes away when the aircraft starts again or a control setting changes. A radio can keep its
+  connection while you change the aircraft. In that case, connect again, so that NOMAD reads the settings of the new one.
+- When the aircraft arms, the page shows **AIRCRAFT ARMED. Keep clear.** and the control to disarm it.
+- Without an aircraft, the button is **Test ground station**. That test does not include the transmitter.
 - A stick gets a check mark only when it gets near its two calibrated ends (within 10%). If it does not, calibrate the
   radio in Mission Planner.
 - The transmitter still controls the aircraft during the test. A mode button changes the mode.
