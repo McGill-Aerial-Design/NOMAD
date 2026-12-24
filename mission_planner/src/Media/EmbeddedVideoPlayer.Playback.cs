@@ -59,6 +59,7 @@ namespace NOMAD.MissionPlanner
         {
             ValidateUiThread();
             _playbackRequested = false; ShowPlaybackButton();
+            _savedStatusUntil = 0;
             long revision = Interlocked.Increment(ref _playbackRevision);
             RetireTracking("Video stopped");
             ClearGeo("Geo snapshots cleared: the video stopped.");

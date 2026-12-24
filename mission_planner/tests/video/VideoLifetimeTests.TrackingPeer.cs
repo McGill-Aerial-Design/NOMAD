@@ -272,9 +272,16 @@ internal static partial class VideoLifetimeTests
 
         internal void ReadClock()
         {
-            var target = OutputController.CaptureTarget(Config);
-            Until(() => { AutopilotClock.Ask(target); return AutopilotClock.TryAge(target, BootMs, out _); },
-                "the answer to TIMESYNC");
+            // Captured each time, as NOMAD does: a connection event makes an older capture invalid, and Ask then asks nothing.
+            OutputController.NativeTarget target = null;
+            var first = OutputController.CaptureTarget(Config);
+            Until(() =>
+            {
+                target = OutputController.CaptureTarget(Config);
+                AutopilotClock.Ask(target);
+                return target != null && AutopilotClock.TryAge(target, BootMs, out _);
+            }, () => "the answer to TIMESYNC; aircraft " + (target == null ? "none" : target.System + ", generation " +
+                first?.Generation + " to " + target.Generation) + ", peer " + _workerState);
         }
 
         internal void Clock(long tc1, long ts1) =>

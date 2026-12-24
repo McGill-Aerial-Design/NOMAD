@@ -120,6 +120,22 @@ internal static partial class VideoLifetimeTests
                 WaitUi(() => label.Text != "Stopping…", "the end of the first input");
                 Check(label.Text == "Stopped", "The second input shows the error of the first: " + label.Text);
             }
+            // The operator selects the second input, and then the first one fails while it closes.
+            var closing = new FakeVideoPipeline { CloseFault = new InvalidOperationException("late fault") };
+            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "First", Url = OwnAddress() }, true,
+                CancellationToken.None, () => closing))
+            {
+                player.StartStream(); Wait(closing.ReadEntered, "the source that fails at its end");
+                var session = GetField<VideoSession>(player, "_session"); var first = session.Completion;
+                closing.ReleaseClose.Reset();
+                player.StopStream();
+                player.UpdateInput(new VideoInputProfile { Name = "Second", Url = OwnAddress() });
+                Check(!first.IsCompleted, "The first input closed too early for this case");
+                closing.ReleaseClose.Set();
+                Wait(first, "the close of the first input");
+                Check(closing.Disposals == 1 && session.Error == null, "A late error of the first input: " + session.Error);
+                WaitUi(() => GetField<Label>(player, "_lblStatus").Text == "Stopped", "the second input without an error");
+            }
             using (var session = new VideoSession(MediaWorkerPipeline.Create))
             {
                 SetField(session, "_state", VideoState.Streaming);

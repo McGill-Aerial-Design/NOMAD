@@ -154,10 +154,12 @@ namespace NOMAD.MissionPlanner
                 _geoFolder = Path.Combine(parent, "geo_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss",
                     CultureInfo.InvariantCulture) + "_" + Guid.NewGuid().ToString("N").Substring(0, 8));
             }
+            // Before the change of the snapshots: this can fail, and the picture and its time belong together.
+            var pixels = FrozenPixels(frame.Image);
             var snapshot = _geo.Add(camera, frame.Image.Size, frame.Sequence, frame.ReceivedUtc, target, hover, issues);
             snapshot.CameraDelayMs = _input.PictureDelayMs;
             _geoShown = snapshot;
-            _geoPixels = FrozenPixels(frame.Image);
+            _geoPixels = pixels;
             var retained = frame.Retain();
             string png = Path.Combine(_geoFolder, "snapshot_" + snapshot.Number + ".png");
             QueueGeoWrite(() =>

@@ -355,22 +355,9 @@ namespace NOMAD.MissionPlanner
             _session.ConfigureTracking(_input);
             SetTrackingMode(_input.TrackingMode == "Area" ? VisualTrackingMode.Area : VisualTrackingMode.Object);
             _session.ConfigureDetection(_session.DetectionEnabled, _input.DetectorModelProfilePath);
+            UpdateVisionStatus();
             // The Dashboard video has no Play button: it plays each input that the operator selects, also after an error.
             if (wasPlaying || (!_showControls && _host != null)) { StartStream(); }
-        }
-
-        public void UpdateStreamUrl(string newUrl)
-        {
-            ValidateUiThread();
-            var wasPlaying = _isPlaying || _playbackRequested;
-            StopStream();
-            _input.SourceType = "Network";
-            _input.CaptureDevicePath = "";
-            _input.Url = newUrl ?? "";
-            if (wasPlaying)
-            {
-                StartStream();
-            }
         }
     }
 

@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Windows.Media.Imaging;
+using Int32Rect = System.Windows.Int32Rect;
 
 namespace NOMAD.MissionPlanner
 {
@@ -34,14 +35,16 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // A frozen picture of the screen: any thread can write it.
+        // A frozen Bgr32 picture of the screen: any thread can write it. Not with a WPF encoder: that makes a dispatcher
+        // for the thread, and Windows keeps its window class after the thread ends.
         internal static void WritePng(string path, BitmapSource picture)
         {
-            var encoder = new PngBitmapEncoder { Frames = { BitmapFrame.Create(picture) } };
-            using (var png = new MemoryStream())
+            using (var copy = new Bitmap(picture.PixelWidth, picture.PixelHeight, PixelFormat.Format32bppRgb))
             {
-                encoder.Save(png);
-                Write(path, png.WriteTo);
+                var bits = copy.LockBits(new Rectangle(Point.Empty, copy.Size), ImageLockMode.WriteOnly, copy.PixelFormat);
+                try { picture.CopyPixels(Int32Rect.Empty, bits.Scan0, bits.Stride * bits.Height, bits.Stride); }
+                finally { copy.UnlockBits(bits); }
+                WritePng(path, copy);
             }
         }
 

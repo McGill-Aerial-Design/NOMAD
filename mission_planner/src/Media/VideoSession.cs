@@ -50,7 +50,7 @@ namespace NOMAD.MissionPlanner
 
         // The error belongs to the input that failed. A stream of that input that still closes sets no later error.
         private int _inputNumber;
-        internal void ForgetInput() { lock (_gate) { ++_inputNumber; _error = null; } }
+        internal void ForgetInput() { lock (_gate) { ++_inputNumber; _error = null; _trackerError = null; } }
 
         internal void ConfigureTracking(VideoInputProfile profile)
         { lock (_gate) { _trackingProfile = profile.Copy(); RetireRegion(); } }

@@ -16,6 +16,8 @@ internal sealed class FakeVideoPipeline : IVideoPipeline
     public readonly ManualResetEventSlim ReleaseRead = new ManualResetEventSlim();
     public readonly BlockingCollection<Bitmap> Frames = new BlockingCollection<Bitmap>();
     public bool FailStartup;
+    public volatile System.Exception CloseFault;
+    public readonly ManualResetEventSlim ReleaseClose = new ManualResetEventSlim(true);
     public bool HoldRead;
     public Bitmap LateFrame;
     public int Starts;
@@ -58,6 +60,8 @@ internal sealed class FakeVideoPipeline : IVideoPipeline
         Resources = 0;
         Interlocked.Increment(ref Disposals);
         _cancellation.Dispose();
+        VideoLifetimeTests.Wait(ReleaseClose, "close release");
+        if (CloseFault != null) { throw CloseFault; }
         while (Frames.TryTake(out var frame))
         {
             frame.Dispose();
