@@ -334,13 +334,14 @@ internal static partial class PayloadTests
     // A servo or relay value goes out 4 times: a second frame changes nothing. A second pulse could move the payload again.
     private static void WritesWithoutAnswer() => WithTimes(200, 2400, () =>
     {
-        foreach (string id in new[] { "servo", "lamp", "winch", "pump" })
+        // Silent: no report comes. The two last pulses get reports of the output at Safe, but no ACK.
+        foreach (var (id, silent) in new[] { ("servo", false), ("lamp", false), ("winch", true), ("pump", true), ("winch", false), ("pump", false) })
         {
             var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("lamp", "RelayToggle", 2),
                 Definition("winch", "ServoBidirectional", 10, 1500), Definition("pump", "RelayPulse", 1));
             var connection = fixture.Connection; bool pulse = id == "winch" || id == "pump";
-            // No report comes, so only the number of writes ends a pulse. The aircraft gets only the OFF before the relay pulse.
-            connection.Silent = pulse;
+            connection.At()[false, 10] = 1500; connection.Silent = silent;
+            // The aircraft gets only the OFF before the relay pulse.
             connection.Send = command => id == "pump" && command.Kind == MAVLink.MAV_CMD.DO_SET_RELAY ? Task.FromResult(true) :
                 MissionPlanner.MAVLinkInterface.Lost;
             string result = Act(fixture.Owner, id, id == "winch" ? "positive" : "activate");
