@@ -17,6 +17,10 @@ using NOMAD.MissionPlanner;
 internal static partial class VideoLifetimeTests
 {
     private const double BenchStep = .05, BenchCommand = .1, BenchScan = .25, BenchLatency = .3;
+    // Age of the frame that gives each command its camera pose: the oldest one that the controllers accept
+    // (TargetFollowController.MaximumSampleAge, PlannedGoToController.MaximumFrameAge). Its camera delay, link and
+    // decoder are the same as those of the depth frames, so the pose is never the present one.
+    private const double BenchFrame = .5;
     // GUID_TIMEOUT the benchmark assumes (the ArduCopter default is 3 s).
     private const double BenchHold = .5;
     // Aircraft: the SITL fit and the slow bound the planner assumes, and ones outside them: faster, and slower still.
@@ -32,7 +36,7 @@ internal static partial class VideoLifetimeTests
         internal bool Reached;
         internal int Collisions;
         internal double Clearance = 99, Seconds, Length, PlanTicks, PlanMaxTicks;
-        internal int Plans;
+        internal int Plans, Held;
         // Setpoints after which the aircraft could not stop clear of the map: with a point new since the last
         // setpoint (seen late), or with the previous map too (the rollout did not match the aircraft).
         internal int SeenLate, ModelBreaks;
@@ -204,14 +208,69 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    // The same follow law, view limit and planner as TargetFollowController.Command.
+    // The telemetry link of the bench, in steps of BenchStep. A report comes each Every seconds and needs Down seconds,
+    // and up to Jitter more, to NOMAD. From LateFrom on, Down is LateDown and Up is LateUp. A setpoint needs Up seconds,
+    // and AutopilotClock knows a slower way up at most UpKnownSeconds later. Clock: NOMAD
+    // knows the autopilot's clock (AutopilotClock), so the age has the delay down and, as its upper bound, the way up.
+    // Spike: each 5 s one answer of the clock is this much slower, and AutopilotClock keeps it for 2.5 s.
+    // Without it, the age counts from the arrival, as before 2026-12-23.
+    internal sealed class BenchLink
+    {
+        internal double Every = BenchStep, Up, Down, Jitter, LateFrom = double.PositiveInfinity, LateDown, Spike;
+        internal double? LateUp;
+        internal bool Clock = true;
+        private const double UpKnownSeconds = 2;
+        internal string Name = "";
+
+        internal double DownAt(double time) => time >= LateFrom ? LateDown : Down;
+
+        internal double UpAt(double time) => time >= LateFrom ? LateUp ?? Up : Up;
+
+        // How old the pose of a frame is at the capture. With the clock, NOMAD takes the reports by the time at which they
+        // were made. AutopilotClock.TryMade is wrong by half of the difference of the two ways: with a longer way up, the
+        // pose is that of a later moment (negative), and the obstacles are farther away. Without it, the arrival counts.
+        internal double PoseLateAt(double time) => Clock ? (DownAt(time) - Up) / 2 : DownAt(time);
+
+        // The step at which the report made at step made arrives.
+        private int Arrival(int made) => made + (int)Math.Round((DownAt(made * BenchStep) +
+            (Jitter > 0 ? new Random(made).NextDouble() * Jitter : 0)) / BenchStep);
+
+        // The step at which the newest report that has arrived was made.
+        internal int Newest(int step)
+        {
+            int every = Math.Max(1, (int)Math.Round(Every / BenchStep)), made = step / every * every;
+            while (made > 0 && Arrival(made) > step) { made -= every; }
+            return made;
+        }
+
+        internal double KnownAge(int step, int made) => Clock ? (step - made) * BenchStep + UpAt(step * BenchStep - UpKnownSeconds) +
+            (step * BenchStep % 5 < 2.5 ? Spike : 0) :
+            Math.Max(0, step - Arrival(made)) * BenchStep;
+
+        // The error that AutopilotClock gives with the age: its slowest new answer less the fastest one of 10 s.
+        internal double AgeError(int step)
+        {
+            double time = step * BenchStep, before = UpAt(time - AutopilotClock.SampleSeconds);
+            return Clock ? Math.Max(0, UpAt(time - UpKnownSeconds) - before) + (time % 5 < 2.5 ? Spike : 0) : 0;
+        }
+
+        public override string ToString() => string.Format(CultureInfo.InvariantCulture,
+            "{0,4:0} Hz up {1:0.0} down {2:0.0}{3}{4} {5,-7}", 1 / Every, Up, Down, Jitter > 0 ? "+0.." + Jitter : "",
+            (double.IsInfinity(LateFrom) ? "" : ", " + LateDown + (LateUp.HasValue ? ", up " + LateUp : "") + " from " + LateFrom + " s") + (Spike > 0 ? ", spike " + Spike : ""),
+            Clock ? "clock" : "arrival");
+    }
+
+    // The same follow law, view limit and planner as TargetFollowController.Command. The camera pose comes from a frame
+    // that is frame seconds old. link: the telemetry (BenchLink). As in the controller, the aircraft is at the report
+    // plus its velocity for its age, a new report gives the acceleration, and an age over the limit gives a hold.
     // stallSeconds: NOMAD sends no setpoint from then on (a stall or a link loss); the run ends when the aircraft stops.
     // scan: seconds between depth scans. Below BenchStep, a step takes more than one scan, all from its one pose and
     // time.
     internal static BenchRun FlyFollowBench(List<double[]> trees, double latency, bool depthError = false,
         IBenchAircraft aircraft = null, double stallSeconds = double.PositiveInfinity, double scan = BenchScan,
-        double speed = BenchSpeed)
+        double speed = BenchSpeed, double frame = BenchFrame, BenchLink link = null)
     {
+        link = link ?? new BenchLink();
         aircraft = aircraft ?? new ModelAircraft(MiddleAircraft, BenchHold);
         var sent = new List<(double Seconds, double North, double East)> { (double.NegativeInfinity, 0, 0) };
         double seenNorth = 0, seenEast = 0, stalled = double.NaN;
@@ -221,27 +280,39 @@ internal static partial class VideoLifetimeTests
         var map = new ObstacleMemory();
         var epoch = new object();
         var error = depthError ? new Random(trees.Count) : null;
-        var pending = new Queue<(double Due, double Captured, GroundCameraEstimate Camera, DepthObstacleScan Scan)>();
+        var pending = new Queue<(double Due, double Captured, double PoseStep, DepthObstacleScan Scan)>();
         BenchLatLon(BenchTargetNorth, 0, out double targetLatitude, out double targetLongitude);
         double north = 0, east = 0, vn = 0, ve = 0, cn = 0, ce = 0, nextCommand = 0, nextScan = 0, time = 0;
         double halfView = BenchView / 2 - 5;
         bool inside = false;
+        // The state at each step: north, east, north and east velocity, camera heading. Before the start, the first one.
+        var states = new List<double[]>();
+        double[] At(double step) => states[Math.Max(0, Math.Min(states.Count - 1, (int)Math.Round(step)))];
+        double[] Before(double seconds) => At(states.Count - 1 - Math.Round(seconds / BenchStep));
+        int seenReport = -1;
+        double an = 0, ae = 0, held = 0;
+        // Setpoints on their way up.
+        var rising = new Queue<(double Due, double[] Setpoint)>();
         for (; time < BenchTimeout; time += BenchStep)
         {
             double heading = Math.Atan2(-east, BenchTargetNorth - north) * Degrees; // the gimbal holds the target
+            states.Add(new[] { north, east, vn, ve, heading });
             BenchLatLon(north, east, out double latitude, out double longitude);
             while (time >= nextScan)
             {
                 nextScan += scan;
-                var camera = new GroundCameraEstimate(epoch, latitude, longitude, 110, 100, -10, 0, heading, 1, "bench",
-                    0, MapHomeLatitude, MapHomeLongitude);
-                pending.Enqueue((time + latency, time, camera, BenchScanFrom(trees, north, east, heading, error)));
+                pending.Enqueue((time + latency, time, states.Count - 1 - link.PoseLateAt(time) / BenchStep,
+                    BenchScanFrom(trees, north, east, heading, error)));
             }
             while (pending.Count > 0 && pending.Peek().Due <= time)
             {
                 var due = pending.Dequeue();
+                double[] told = At(due.PoseStep);
+                BenchLatLon(told[0], told[1], out double toldLatitude, out double toldLongitude);
+                var camera = new GroundCameraEstimate(epoch, toldLatitude, toldLongitude, 110, 100, -10, 0, told[4], 1,
+                    "bench", 0, MapHomeLatitude, MapHomeLongitude);
                 // As the plugin: the map takes the capture time.
-                map.Integrate(due.Camera, due.Scan, due.Captured);
+                map.Integrate(camera, due.Scan, due.Captured);
             }
             double[] setpoint = null;
             if (time >= stallSeconds)
@@ -254,35 +325,62 @@ internal static partial class VideoLifetimeTests
                 nextCommand += BenchCommand;
                 if (Math.Sqrt(Math.Pow(BenchTargetNorth - north, 2) + east * east) <= BenchStandoff + 2)
                 { run.Reached = true; break; }
+                int newest = link.Newest(states.Count - 1);
+                double[] seen = Before(frame + link.PoseLateAt(time)), reported = states[newest];
+                double age = link.KnownAge(states.Count - 1, newest), rvn = reported[2], rve = reported[3];
+                double rn = reported[0] + rvn * age, re = reported[1] + rve * age;
+                heading = seen[4];
+                BenchLatLon(seen[0], seen[1], out latitude, out longitude);
+                var pose = new GroundCameraEstimate(epoch, latitude, longitude, 110, 100, -10, 0, heading, 1, "bench", 0,
+                    MapHomeLatitude, MapHomeLongitude);
+                BenchLatLon(rn, re, out latitude, out longitude);
                 Check(TargetFollowLaw.TryVelocity(latitude, longitude, targetLatitude, targetLongitude, 0, 0,
                     BenchStandoff, speed, .5, out cn, out ce, out _), "Bench follow geometry was refused");
                 TargetFollowLaw.LimitToView(cn, ce, heading, halfView, out cn, out ce);
                 long started = Stopwatch.GetTimestamp();
-                var near = map.Near(east, north, 10, PathPlanner.RadiusMeters + PathPlanner.ComfortMeters,
-                    DepthObstacles.BelowClearanceMeters, time);
-                double gn = BenchTargetNorth - north, ge = -east, range = Math.Sqrt(gn * gn + ge * ge);
+                var near = DepthObstacles.ForPlan(map, pose, latitude, longitude, 110, time, out _, out _);
+                double gn = BenchTargetNorth - rn, ge = -re, range = Math.Sqrt(gn * gn + ge * ge);
                 double along = Math.Max(0, range - BenchStandoff) / range;
                 // The controller differences reported velocity; it does not see the aircraft's acceleration.
-                var motion = new AircraftMotion(vn, ve, (vn - seenNorth) / BenchCommand, (ve - seenEast) / BenchCommand,
-                    sent.Where(command => time - command.Seconds < 1).Select(command =>
+                if (newest != seenReport)
+                {
+                    double between = Math.Max(1, newest - Math.Max(0, seenReport)) * BenchStep;
+                    an = (rvn - seenNorth) / between; ae = (rve - seenEast) / between;
+                    seenNorth = rvn; seenEast = rve; seenReport = newest;
+                }
+                var motion = new AircraftMotion(rvn, rve, an, ae,
+                    sent.Where(command => time - command.Seconds < 2).Select(command =>
                         new[] { time - command.Seconds, command.North, command.East }).ToList(),
-                    aircraft.HoldSeconds, 0);
-                seenNorth = vn; seenEast = ve;
-                PathPlanner.Plan(cn, ce, gn * along, ge * along, motion, near, heading, halfView, out cn, out ce, out _);
-                bool canStop = PathPlanner.CanStop(near, motion, cn, ce);
+                    aircraft.HoldSeconds, age, link.AgeError(states.Count - 1));
+                bool old = age > PathPlanner.MaximumPositionAge;
+                held = old ? held + BenchCommand : 0;
+                if (old) { run.Held++; }
+                // Without a scan in the map, or with an old position, the controllers hold.
+                if (near == null || old) { near = near ?? new List<double[]>(); cn = ce = 0; }
+                else
+                {
+                    PathPlanner.Plan(cn, ce, gn * along, ge * along, motion, near, heading, halfView, out cn, out ce,
+                        out _);
+                }
+                bool canStop = PathPlanner.CanStop(PathPlanner.FromReport(near, motion), motion, cn, ce);
                 if (!canStop && stoppable)
                 {
-                    if (PathPlanner.CanStop(previousNear.Select(point => new[] { point[0] - (north - point[2]),
-                        point[1] - (east - point[3]) }).ToList(), motion, cn, ce)) { run.SeenLate++; }
+                    var before = previousNear.Select(point => new[] { point[0] - (rn - point[2]),
+                        point[1] - (re - point[3]) }).ToList();
+                    if (PathPlanner.CanStop(PathPlanner.FromReport(before, motion), motion, cn, ce)) { run.SeenLate++; }
                     else { run.ModelBreaks++; }
                 }
                 stoppable = canStop;
-                previousNear = near.Select(point => new[] { point[0], point[1], north, east }).ToList();
+                previousNear = near.Select(point => new[] { point[0], point[1], rn, re }).ToList();
                 sent.Add((time, cn, ce));
                 setpoint = new[] { cn, ce };
                 long ticks = Stopwatch.GetTimestamp() - started;
                 run.PlanTicks += ticks; run.PlanMaxTicks = Math.Max(run.PlanMaxTicks, ticks); run.Plans++;
             }
+            if (setpoint != null) { rising.Enqueue((time + link.UpAt(time), setpoint)); }
+            setpoint = rising.Count > 0 && rising.Peek().Due <= time + 1e-9 ? rising.Dequeue().Setpoint : null;
+            // After 3 s of holds the controllers stop the command.
+            if (held > 3 && double.IsNaN(stalled)) { stallSeconds = time; }
             aircraft.Advance(time, setpoint, ref north, ref east, ref vn, ref ve);
             run.Length += Math.Sqrt(vn * vn + ve * ve) * BenchStep;
             double surface = Surface(trees, north, east);
@@ -422,6 +520,102 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // Four flights at 5 m/s that hit a trunk, or passed it at 0.12 m to 0.22 m, before the speed limit for late reports.
+    private static void LateReportsFlySlower()
+    {
+        foreach (var (seed, aircraft, name, up, down) in new[] { (38, PathPlanner.Fast, "fast", .25, .25),
+            (2, PathPlanner.Fast, "fast", .25, .25), (36, MiddleAircraft, "middle", .4, .1),
+            (14, MiddleAircraft, "middle", .2, .3) })
+        {
+            var run = FlyFollowBench(BenchForest(seed, false), BenchLatency, false, new ModelAircraft(aircraft, BenchHold),
+                link: new BenchLink { Every = .1, Up = up, Down = down });
+            Check(run.Collisions == 0 && run.Clearance >= BenchMinimumClearance, "Seed " + seed + ", " + name + ", " + up +
+                " s up and " + down + " s down: the nearest trunk is " + run.Clearance.ToString("0.00") + " m away");
+        }
+    }
+
+    // Report only, opt-in, for the tables in docs/video.md. NOMAD_PLANNER_AGE=frames: older frames; links: telemetry
+    // links with and without the autopilot's clock; late: slow links; change: links that change in the flight; rates: depth scan rates. Open and walled corridors.
+    private static void PathPlannerAtOldPoses()
+    {
+        string wanted = Environment.GetEnvironmentVariable("NOMAD_PLANNER_AGE");
+        if (string.IsNullOrEmpty(wanted))
+        { Console.WriteLine("path planner with old poses: unavailable (set NOMAD_PLANNER_AGE)"); return; }
+        void Row(string name, VelocityResponse[] aircraft, int first, int seeds, double scan, double latency,
+            double frame, BenchLink link)
+        {
+            var runs = EachSeed(seeds, seed => new[] { false, true }.SelectMany(walled => aircraft.Select(response =>
+                FlyFollowBench(BenchForest(first + seed, walled), latency, false,
+                    new ModelAircraft(response, BenchHold), scan: scan, frame: frame, link: link))).ToList())
+                .SelectMany(list => list).ToList();
+            var reached = runs.Where(r => r.Reached).ToList();
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "ROW {0,-8} seeds {1,2}+{2,-2} scan {3:0.00} " +
+                "frame {4:0.0} {5} runs {6,3} reached {7,3} collisions {8,2} nearest {9,5:0.00} under0.45 {10,2} " +
+                "time {11:0.0} held {12:0.0}%", name, first, seeds, scan, frame, link, runs.Count, reached.Count,
+                runs.Sum(r => r.Collisions), runs.Min(r => r.Clearance),
+                runs.Count(r => r.Clearance < BenchMinimumClearance),
+                reached.Count > 0 ? reached.Average(r => r.Seconds) : double.NaN,
+                100.0 * runs.Sum(r => r.Held) / runs.Sum(r => r.Plans)));
+        }
+
+        var envelope = new[] { PathPlanner.Fast, MiddleAircraft, PathPlanner.Slow };
+        foreach (int first in new[] { 0, 10, 20 })
+        {
+            if (wanted == "frames")
+            {
+                foreach (double frame in new[] { 0, .2, .3, .4, .5 })
+                { Row("envelope", envelope, first, 10, BenchScan, BenchLatency, frame, new BenchLink()); }
+            }
+            if (wanted == "links")
+            {
+                foreach (bool clock in new[] { true, false })
+                {
+                    foreach (var link in new[] { new BenchLink { Every = .1 },
+                        new BenchLink { Every = .1, Up = .1, Down = .1 },
+                        new BenchLink { Every = .1, Up = .2, Down = .2 },
+                        new BenchLink { Every = .1, Up = .4, Down = .1 },
+                        new BenchLink { Every = .1, Up = .1, Down = .4 }, new BenchLink { Every = .1, Jitter = .2 },
+                        new BenchLink { Every = .5 }, new BenchLink { Every = .5, Up = .1, Down = .1 },
+                        new BenchLink { Every = .5, Jitter = .2 }, new BenchLink { Every = .5, Down = .5 },
+                        new BenchLink { Every = .1, Up = .1, Down = .1, LateFrom = 6, LateDown = .6 } })
+                    {
+                        link.Clock = clock;
+                        Row("envelope", envelope, first, 10, BenchScan, BenchLatency, BenchFrame, link);
+                    }
+                }
+            }
+        }
+        if (wanted == "late")
+        {
+            foreach (var (every, up, down) in new[] { (.1, .2, .2), (.1, .4, .1), (.1, .2, .3), (.1, .25, .25),
+                (.1, .3, .3), (.2, .2, .3) })
+            {
+                Row("envelope", envelope, 0, 40, BenchScan, BenchLatency, BenchFrame,
+                    new BenchLink { Every = every, Up = up, Down = down });
+            }
+        }
+        if (wanted == "change")
+        {
+            foreach (double late in new[] { .3, .5 })
+            {
+                Row("envelope", envelope, 0, 40, BenchScan, BenchLatency, BenchFrame,
+                    new BenchLink { Every = .1, Up = .1, Down = .1, LateFrom = 6, LateDown = .1, LateUp = late });
+            }
+            foreach (double spike in new[] { .1, .2, .4 })
+            {
+                Row("envelope", envelope, 0, 40, BenchScan, BenchLatency, BenchFrame,
+                    new BenchLink { Every = .1, Up = .1, Down = .1, Spike = spike });
+            }
+        }
+        if (wanted != "rates") { return; }
+        foreach (var (scan, latency) in new[] {
+            (BenchScan, BenchLatency), (.1, .27), (1 / 15.0, .27), (1 / 30.0, .27) })
+        {
+            Row("envelope", envelope, 0, 30, scan, latency, BenchFrame, new BenchLink());
+            Row("slower", new[] { SlowerAircraft }, 0, 40, scan, latency, BenchFrame, new BenchLink());
+        }
+    }
+
     // Flies seeds 1 to count on all cores and gives the results in seed order. A flight uses its own aircraft, map
     // and simulated time, and PathPlanner keeps its buffers for each thread, so the results do not change.
     private static T[] EachSeed<T>(int count, Func<int, T> fly)
@@ -469,15 +663,40 @@ internal static partial class VideoLifetimeTests
         // Depth at 30 Hz (VideoSession.DepthOfferHz) with the confirmation rules, and 0.03 s less delay: the measured
         // drop of NOMAD's own pull-to-applied time (2026-12-11). The rest of the 0.3 s and 0.5 s is camera and link.
         const double Fast = 1 / 30.0, Slow = BenchScan;
+        // Reports at 2 Hz that are 0.5 s late are 0.5 s to 0.95 s old. NOMAD holds at more than MaximumPositionAge, so
+        // this flight goes on for a short time after each report only. The last link is good for 6 s, then 0.6 s late:
+        // the command must end with holds.
+        BenchLink good = new BenchLink(), old = new BenchLink { Every = .5, Down = .5, Name = " old report" };
+        var worse = new BenchLink { Every = .1, Up = .1, Down = .1, LateFrom = 6, LateDown = .6, Name = " late link" };
+        // The 10 Hz that a command asks for, 0.2 s and 0.5 s late in all: these flights must arrive.
+        BenchLink usual = new BenchLink { Every = .1, Up = .1, Down = .1, Name = " 10 Hz 0.2 s" },
+            slowest = new BenchLink { Every = .1, Up = .25, Down = .25, Name = " 10 Hz 0.5 s" },
+            slowUp = new BenchLink { Every = .1, Up = .4, Down = .1, Name = " 10 Hz up 0.4 s" };
         var cases = new[] {
-            (.3, false, MiddleAircraft, BenchHold, Slow), (.5, false, MiddleAircraft, BenchHold, Slow),
-            (.3, true, MiddleAircraft, BenchHold, Slow), (.3, false, PathPlanner.Fast, BenchHold, Slow),
-            (.3, false, PathPlanner.Slow, BenchHold, Slow), (.3, false, PathPlanner.Fastest, BenchHold, Slow),
-            (.3, false, PathPlanner.Slowest, BenchHold, Slow), (.3, false, MiddleAircraft, 3.0, Slow),
-            (.3, false, FasterAircraft, BenchHold, Slow), (.3, false, SlowerAircraft, BenchHold, Slow),
-            (.27, false, MiddleAircraft, BenchHold, Fast), (.47, false, MiddleAircraft, BenchHold, Fast),
-            (.27, true, MiddleAircraft, BenchHold, Fast), (.27, false, SlowerAircraft, BenchHold, Fast) };
-        foreach (var (latency, depthError, aircraft, hold, scan) in cases)
+            (.3, false, MiddleAircraft, BenchHold, Slow, good), (.5, false, MiddleAircraft, BenchHold, Slow, good),
+            (.3, true, MiddleAircraft, BenchHold, Slow, good), (.3, false, PathPlanner.Fast, BenchHold, Slow, good),
+            (.3, false, PathPlanner.Slow, BenchHold, Slow, good),
+            (.3, false, PathPlanner.Fastest, BenchHold, Slow, good),
+            (.3, false, PathPlanner.Slowest, BenchHold, Slow, good), (.3, false, MiddleAircraft, 3.0, Slow, good),
+            (.3, false, FasterAircraft, BenchHold, Slow, good), (.3, false, SlowerAircraft, BenchHold, Slow, good),
+            (.27, false, MiddleAircraft, BenchHold, Fast, good), (.47, false, MiddleAircraft, BenchHold, Fast, good),
+            (.27, true, MiddleAircraft, BenchHold, Fast, good), (.27, false, SlowerAircraft, BenchHold, Fast, good),
+            (.3, false, PathPlanner.Fast, BenchHold, Slow, usual),
+            (.3, false, MiddleAircraft, BenchHold, Slow, usual),
+            (.3, false, PathPlanner.Slow, BenchHold, Slow, usual),
+            (.3, false, PathPlanner.Fast, BenchHold, Slow, slowUp),
+            (.3, false, MiddleAircraft, BenchHold, Slow, slowUp),
+            (.3, false, PathPlanner.Slow, BenchHold, Slow, slowUp),
+            (.3, false, PathPlanner.Fast, BenchHold, Slow, slowest),
+            (.3, false, MiddleAircraft, BenchHold, Slow, slowest),
+            (.3, false, PathPlanner.Slow, BenchHold, Slow, slowest),
+            (.3, false, PathPlanner.Fast, BenchHold, Slow, old),
+            (.3, false, MiddleAircraft, BenchHold, Slow, old),
+            (.3, false, PathPlanner.Slow, BenchHold, Slow, old),
+            (.3, false, PathPlanner.Fast, BenchHold, Slow, worse),
+            (.3, false, MiddleAircraft, BenchHold, Slow, worse),
+            (.3, false, PathPlanner.Slow, BenchHold, Slow, worse) };
+        foreach (var (latency, depthError, aircraft, hold, scan, link) in cases)
         {
             foreach (bool walled in new[] { false, true })
             {
@@ -485,7 +704,8 @@ internal static partial class VideoLifetimeTests
                 {
                     var trees = BenchForest(seed, walled);
                     return (Run: FlyFollowBench(trees, latency, depthError, new ModelAircraft(aircraft, hold),
-                        scan: scan), Oracle: OracleLength(trees, PathPlanner.ClearanceMeters) / straight);
+                        scan: scan, link: link),
+                        Oracle: OracleLength(trees, PathPlanner.ClearanceMeters) / straight);
                 });
                 var runs = flown.Select(item => item.Run).ToList();
                 var oracle = flown.Select(item => item.Oracle).ToList();
@@ -499,7 +719,8 @@ internal static partial class VideoLifetimeTests
                     (aircraft == MiddleAircraft ? "middle" : aircraft == PathPlanner.Fast ? "fast" :
                     aircraft == PathPlanner.Slow ? "slow" : aircraft == PathPlanner.Fastest ? "fastest" :
                     aircraft == PathPlanner.Slowest ? "slowest" : aircraft == FasterAircraft ? "faster" : "slower") +
-                    (hold == BenchHold ? "" : " hold " + hold + " s") + (scan == BenchScan ? "" : " 30 Hz"));
+                    (hold == BenchHold ? "" : " hold " + hold + " s") + (scan == BenchScan ? "" : " 30 Hz") +
+                    link.Name);
                 string failed = string.Join(", ", runs.Select((r, index) => (r, index + 1))
                     .Where(pair => !pair.r.Reached || pair.r.Collisions > 0).Select(pair => "seed " + pair.Item2));
                 row += string.Format("  breaks: seen late {0}, other {1}; commands {2:0.0}/s", runs.Sum(r => r.SeenLate),
@@ -511,7 +732,9 @@ internal static partial class VideoLifetimeTests
                 // (2026-12-11) the slower aircraft hits trunks in 5 of 80 runs at 4 Hz, 8 at 30 Hz (4 with a 0.3 s
                 // delay), 7 to 10 at 10, 15 and 20 Hz; seeds 1 to 10 at 4 Hz happen to have none. Do not assert it.
                 bool inside = aircraft != SlowerAircraft && aircraft != FasterAircraft;
-                Check(seeds != 10 || !inside || runs.Sum(r => r.Collisions) == 0 && reached.Count >= 8 &&
+                // With old reports, the flight may end on the way, but it must hold and keep the same clearance.
+                Check(seeds != 10 || !inside || runs.Sum(r => r.Collisions) == 0 &&
+                    (link == old || link == worse ? runs.All(r => r.Held > 0) : reached.Count >= 8) &&
                     runs.Min(r => r.Clearance) >= BenchMinimumClearance,
                     "Fly follow must cross the corridors without a collision: " + row);
             }

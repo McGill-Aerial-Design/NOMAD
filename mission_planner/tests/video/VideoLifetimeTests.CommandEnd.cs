@@ -143,7 +143,7 @@ internal static partial class VideoLifetimeTests
 
         internal void Start()
         {
-            Position();
+            Ready();
             Follow.ObstacleTicks = Stopwatch.GetTimestamp();
             string refusal = Begin();
             Check(refusal == null, Name + " did not start: " + refusal);
@@ -151,7 +151,7 @@ internal static partial class VideoLifetimeTests
 
         internal void Refused(string expected)
         {
-            Position();
+            Ready();
             Follow.ObstacleTicks = Stopwatch.GetTimestamp();
             string refusal = Begin();
             Check(refusal == expected && !Active && FlightCommand.ActiveName == null, Name + " must not start: " + refusal);
@@ -170,6 +170,13 @@ internal static partial class VideoLifetimeTests
         {
             Peer.Pump(100);
             if (Peer.Connection.sysidcurrent == 201) { Peer.Position(45, 0, 150, 100); }
+        }
+
+        // As Position, before a start: it also needs the clock of the aircraft.
+        private void Ready()
+        {
+            if (Peer.Connection.sysidcurrent == 201) { Peer.ReadyToFly(); }
+            Position();
         }
 
         // One update: it commands a velocity north. It does not wait for the link.
@@ -1982,7 +1989,9 @@ internal static partial class VideoLifetimeTests
             }
             Frame();
             flight.Peer.Until(() => flight.Points.Count == 1, "the points of the other window before the command");
-            // The command starts while the first message of three is in a stalled write.
+            // The command starts while the first message of three is in a stalled write. A stalled link has no answer of
+            // the clock, so NOMAD gets it before.
+            flight.Peer.ReadyToFly();
             flight.Link.Stall = true;
             follow.SendObstacles(OutputController.CaptureTarget(flight.Peer.Config), new List<float[]> { new[] { 9f, 0f },
                 new[] { 9f, 1f }, new[] { 9f, 2f } }, new BodyAttitude(0, 0, 0));

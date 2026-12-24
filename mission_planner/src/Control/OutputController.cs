@@ -306,7 +306,8 @@ namespace NOMAD.MissionPlanner
                                 axis.Channel, pwm, 0, 0, 0, 0, 0, acknowledgeServos),
                                 () => record?.Invoke(new GimbalDispatch(axis.Axis, angle))).ConfigureAwait(false))
                             { return Result(GimbalRequestOutcome.Unknown, "Servo target not confirmed; check before retrying."); }
-                            if (acknowledgeServos && axis.Axis == "Pitch") { acknowledged = Stopwatch.GetTimestamp(); }
+                            if (acknowledgeServos && (axis.Axis == "Pitch" || acknowledged == null))
+                            { acknowledged = Stopwatch.GetTimestamp(); }
                         }
                         lock (Gate)
                         {

@@ -138,6 +138,37 @@ internal static partial class VideoLifetimeTests
         ObstacleMemoryScanRate(epoch);
     }
 
+    // The aircraft passes a trunk 2.1 m away. The view (90 degrees) turns from it and sees the free part of its 1 m
+    // cell. The trunk must stay in the map. When the camera looks at its place and it is gone, it must go.
+    private static void ObstacleMemoryKeepsNearTrunk()
+    {
+        var epoch = new object();
+        var trunk = new List<double[]> { new[] { 1.4, -1.8, .15 } };
+        var none = new List<double[]>();
+        var map = new ObstacleMemory();
+        void Scan(List<double[]> trees, double heading, double first)
+        {
+            for (int scan = 0; scan < 4; scan++)
+            { map.Integrate(MapCamera(epoch, heading), BenchScanFrom(trees, 0, 0, heading), first + scan * .25); }
+        }
+        Scan(trunk, -20, 10);
+        Check(map.Obstacles(10.75).Count == 1, "The trunk must be one confirmed cell: " + map.Obstacles(10.75).Count);
+        Scan(trunk, 0, 12);
+        Check(map.TurningScans == 0 && map.Obstacles(12.75).Count == 1,
+            "The map lost a trunk 2.1 m away that is 7 degrees beside the view");
+        Scan(none, -20, 14);
+        Check(map.Mapped(14.75).Count == 0, "A trunk that is gone stayed in the map");
+
+        // The depth columns of a 90 degree camera are 3.6 degrees apart. An obstacle between two columns goes too.
+        for (int scan = 0; scan < 3; scan++)
+        { map.Integrate(MapCamera(epoch, 0), PointScan(new[] { new[] { 20.2, .2, 0 } }), 20 + scan * .25); }
+        var columns = new[] { -5.4, -1.8, 1.8, 5.4 }.Select(angle => (angle + .57) * Math.PI / 180)
+            .Select(angle => new[] { 40 * Math.Cos(angle), 40 * Math.Sin(angle), 10 }).ToList();
+        for (int scan = 0; scan < 3; scan++)
+        { map.Integrate(MapCamera(epoch, 0), PointScan(columns), 21 + scan * .25); }
+        Check(map.Mapped(21.5).Count == 0, "An obstacle between two depth columns stayed in the map");
+    }
+
     // Depth can scan at the camera rate. Frames 33 ms apart share their errors: a blunder in 3 frames (67 ms) must not
     // confirm (it needs 0.1 s from first to last), and frames that see through a real obstacle must not remove it
     // before 0.4 s (ObstacleMemory.ClearSpanSeconds).
@@ -442,6 +473,40 @@ internal static partial class VideoLifetimeTests
     private static string Describe(List<float[]> points) =>
         string.Join("; ", points.Select(p => string.Join(",", p.Select(v => v.ToString("0.###")))));
 
+    // The aircraft stood at its last report, 0.5 s ago. NOMAD sent 5 m/s north from 0.8 s ago on. A stop command now
+    // does not take these setpoints back. A trunk nearer than the clearance to the end of this motion is a no.
+    private static void StopRuleSeesSentSetpoints()
+    {
+        const double Age = .5, First = .8, Speed = 5;
+        var sent = new List<double[]> { new[] { 2.0, 0, 0 } };
+        for (int ago = 8; ago > 0; ago--) { sent.Add(new[] { ago * .1, Speed, 0 }); }
+        var motion = new AircraftMotion(0, 0, 0, 0, sent, BenchHold, Age);
+        double vn = 0, ve = 0, an = 0, ae = 0, meters = 0;
+        for (double time = 0; time < 10; time += .01)
+        {
+            PathPlanner.Slowest.Step(time < First ? Speed : 0, 0, .01, ref vn, ref ve, ref an, ref ae);
+            meters += vn * .01;
+        }
+        Check(meters > .6, "The setpoints on their way must move the aircraft: " + meters);
+        bool CanStop(double trunk) => PathPlanner.CanStop(new List<double[]> { new[] { trunk, 0.0 } }, motion, 0, 0);
+        Check(!CanStop(meters + PathPlanner.ClearanceMeters - .3), "The stop rule missed a trunk " +
+            (meters + PathPlanner.ClearanceMeters - .3).ToString("0.00") + " m ahead; the aircraft flies " +
+            meters.ToString("0.00") + " m toward it");
+        Check(CanStop(meters + PathPlanner.ClearanceMeters + 2), "A far trunk must not stop the aircraft");
+
+        // A turn to the east from 5 m/s north. The clock had one slow answer: the report can be 0.4 s younger than it reads,
+        // and then the aircraft turns 2 m earlier. The trunk is on that way.
+        var north = Enumerable.Range(1, 15).Reverse().Select(ago => new[] { ago * .1, Speed, 0 }).ToList();
+        var trunkOnTurn = new[] { 4.5, 2.25 };
+        bool CanTurn(double age, double error) => PathPlanner.CanStop(new List<double[]> { trunkOnTurn },
+            new AircraftMotion(Speed, 0, 0, 0, north, 1, age, error), 0, 2.5);
+        Check(CanTurn(.6, 0) && !CanTurn(.2, 0), "The trunk must be near only the turn of a new report");
+        Check(!CanTurn(.6, .4), "The stop rule used only the largest age of the report");
+        trunkOnTurn = new[] { 5, 3.5 };
+        Check(CanTurn(.6, 0) && CanTurn(.2, 0) && !CanTurn(.4, 0), "The trunk must be between the turns of the two ages");
+        Check(!CanTurn(.6, .4), "The stop rule missed a trunk between the turns of the two ages");
+    }
+
     // Steady flight at (north, east): the setpoints sent in the last second were that velocity.
     private static AircraftMotion Steady(double north, double east) => new AircraftMotion(north, east, 0, 0,
         new List<double[]> { new[] { 1.0, north, east }, new[] { .1, north, east } }, PathPlanner.CommandSeconds, 0);
@@ -595,6 +660,25 @@ internal static partial class VideoLifetimeTests
         var old = new AircraftMotion(3, 0, 0, 0, new List<double[]> { new[] { 1.0, 3.0, 0 }, new[] { .1, 3.0, 0 } },
             PathPlanner.CommandSeconds, .5);
         Check(Room(old) >= steadyRoom + 1.3, "A 0.5 s old report must need 1.5 m more room at 3 m/s");
+        // The plan starts where the aircraft is now, the stop rule at the report. 0.5 s after it at 3 m/s, a pole at
+        // this distance is 1.5 m farther from the report, so both together must agree with the room above.
+        double Planned(double meters)
+        {
+            PathPlanner.Plan(3, 0, 1, 0, old, new List<double[]> { new[] { meters, 0.0 } }, 0, 40, out double planned,
+                out _, out _);
+            return planned;
+        }
+        Check(Planned(Room(old) - 1.5 + .1) == 3 && Planned(Room(old) - 1.5 - .2) < 3, "With a 0.5 s old report, the " +
+            "plan slows for a pole at a wrong place: " + Planned(Room(old) - 1.4) + " and " + Planned(Room(old) - 1.7));
+        // A late report limits the speed, also without an obstacle: 5 m/s to 0.35 s, 2 m/s at the oldest one.
+        foreach (var (age, speed, expected) in new[] { (0.0, 15.0, 15.0), (.1, 15, 15), (.35, 15, 5), (.35, 5, 5),
+            (.5, 5, 3.5), (.5, 3, 3), (.65, 5, 2), (.65, 1, 1) })
+        {
+            var late = new AircraftMotion(3, 0, 0, 0, new List<double[]>(), PathPlanner.CommandSeconds, age);
+            Check(PathPlanner.Plan(speed * .6, speed * .8, 60, 80, late, new List<double[]>(), 0, 180, out n, out e, out _) &&
+                Math.Abs(n - expected * .6) < 1e-6 && Math.Abs(e - expected * .8) < 1e-6, speed + " m/s with a report " +
+                age + " s old gave " + n + ", " + e + ", not " + expected + " m/s");
+        }
         TargetFollowLaw.AtRange(45, 0, 45 + 100 / 6378137.0 * 180 / Math.PI, 0, 25, out double latitude, out double longitude);
         Check(Math.Abs(TargetFollowLaw.Range(45, 0, latitude, longitude) - 25) < 1e-6 && longitude == 0,
             "The depth range must move the target along the line of sight");

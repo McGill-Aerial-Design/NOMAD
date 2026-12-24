@@ -86,6 +86,8 @@ internal static partial class VideoLifetimeTests
             Run("obstacle pipeline latency", () => ObstaclePipelineLatency(false));
             Run("fly follow fault stops fly follow only; video, depth and obstacle output go on",
                 () => ObstaclePipelineLatency(true));
+            Run("flight commands hold when the aircraft's clock is lost, and go on when it comes back",
+                () => ObstaclePipelineLatency(false, clockLoss: true));
             Run("slow depth: CPU-rate scans reach the map and ArduPilot; fly follow refuses",
                 () => ObstaclePipelineLatency(false, 650));
             Run("native RTSP discovery preserves normal OPTIONS", () => NativeRtspDiscovery(false));
@@ -151,9 +153,11 @@ internal static partial class VideoLifetimeTests
             Run("airframe mask body frame, propellers in nose-down flight and scan", AirframeMaskGeometry);
             Run("airframe mask pointing sectors", AirframeSectors);
             Run("obstacle memory confirmation, expiry, points, PLY and integration time", ObstacleMemoryConfirmation);
+            Run("obstacle memory keeps a near trunk that is beside the view", ObstacleMemoryKeepsNearTrunk);
             Run("full obstacle memory drops the farthest cells, not a new near obstacle", ObstacleMemoryFull);
             Run("obstacle points: nearest first, heading, range and level in the body frame", MapPoints);
             Run("ground grid stays flat and bounded; map directions and columns", GroundGridAndView);
+            Run("stop rule sees the trunk that the setpoints on their way lead to", StopRuleSeesSentSetpoints);
             Run("path planner around mapped obstacles and depth range", MapSteering);
             Run("path planner never throws or returns a non-finite command on random inputs", PathPlannerRobustness);
             Run("path planner reuses its grid buffers", PathPlannerAllocation);
@@ -161,6 +165,14 @@ internal static partial class VideoLifetimeTests
             Run("fly to here law never throws or commands a non-finite velocity", PlannedGoToLawRobustness);
             Run("fly to here start, yaw first, motion, pole, arrival and one command at a time", PlannedGoToFlight);
             Run("fly to here stop, pilot mode change, fault and missing map frame", PlannedGoToEnds);
+            Run("report rate: a request with no answer does not hold the link", ReportRateLeavesTheLinkFree);
+            Run("position reports: a fast rate stays, and NOMAD asks again after an outage", FastReportsStay);
+            Run("report rate: after an aircraft change the old aircraft gets its own rate", OldAircraftGetsItsRate);
+            Run("position age: it has the delay of the link, and no start without it", PositionAgeHasTheLinkDelay);
+            Run("obstacle memory has a trunk at its place with late reports", LateReportsMapTheTrunkRight);
+            Run("position age: slow reports warn before the start and name the cause of a hold", SlowPositionsWarn);
+            Run("position age: an old report holds a flight, and a new one lets it go on", OldPositionHoldsTheFlight);
+            Run("fly follow and fly to here plan from the position report, not from the frame", PlansFromThePositionReport);
             Run("a video view fault sends each hold before it logs, also after a failed stop", ViewFaultHolds);
             Run("command end: plugin exit writes one hold before the link closes", () => CommandEndsAtExit(false));
             Run("command end: plugin exit drops a queued velocity and writes one hold", () => CommandEndsAtExit(true));
@@ -226,10 +238,13 @@ internal static partial class VideoLifetimeTests
             Run("path planner forest benchmark", PathPlannerBenchmark);
             Run("path planner on ArduCopter SITL", PathPlannerSitl);
             Run("path planner at slow depth scan rates (report)", PathPlannerAtSlowDepth);
+            Run("path planner with late reports flies slower and hits no trunk", LateReportsFlySlower);
+            Run("path planner with old poses (report)", PathPlannerAtOldPoses);
             Run("heading ring cardinal directions and native yaw frames", HeadingReportedFrames);
             Run("servo mount pose stays continuous through nadir", ServoPoseThroughNadir);
             Run("gimbal demand holds only after the gimbal can reach it", DemandFollowerTiming);
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);
+            Run("native motion history: a step without an answer needs the time of the link", UnansweredGimbalStepWaitsForTheLink);
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);
             Run("the report of an autopilot mount gives the gimbal angles", MountReportGivesTheGimbalAngles);
             Run("the report of a servo mount on a leaning aircraft gives its command", ServoMountGivesItsCommand);

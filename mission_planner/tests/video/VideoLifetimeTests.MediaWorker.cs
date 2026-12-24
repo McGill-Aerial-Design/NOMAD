@@ -542,6 +542,7 @@ internal static partial class VideoLifetimeTests
                 }
                 form.Controls.Add(WpfUi.Host(player)); form.Show(); player.StartStream();
                 Select("before the worker death");
+                peer.ReadyToFly();
                 Check(follow.Start() == null, "Fly follow did not start: " + follow.Status);
                 SetField(player, "_flyFollowRevision", GetField<long>(player, "_regionRevision"));
                 MediaWorkerHost.CrashFixture();

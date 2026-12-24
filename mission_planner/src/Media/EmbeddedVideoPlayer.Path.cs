@@ -41,8 +41,8 @@ namespace NOMAD.MissionPlanner
             if (!DrawRoute(graphics, route, _map, now / (double)Stopwatch.Frequency, camera, _input, frame.Image.Size,
                 area) || route.EastNorth.Count > 0) { return; }
             if (_goTo?.Active == true) { return; } // the badge says why fly to here yaws or holds
-            DrawLabel(surface, graphics, "Fly follow: no path inside the camera view; holding", WpfTheme.Error,
-                area.X + area.Width / 2, area.Y + 36, .5, 0, area);
+            DrawLabel(surface, graphics, "Fly follow holding: no path inside the camera view. " +
+                "Stop and fly around by hand", WpfTheme.Error, area.X + area.Width / 2, area.Y + 36, .5, 0, area);
         }
 
         // Draws the route and the map's obstacle columns over the image rectangle area, projected with camera.

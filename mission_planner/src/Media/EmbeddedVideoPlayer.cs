@@ -166,6 +166,7 @@ namespace NOMAD.MissionPlanner
             }
             finally
             {
+                PositionStream.Release(this);
                 _trackingHistoryMenu.IsOpen = false;
                 _trackingHistoryMenu.PlacementTarget = null;
                 _trackingHistoryMenu.Items.Clear();
