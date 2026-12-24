@@ -41,6 +41,7 @@ namespace NOMAD.MissionPlanner
         internal const double ClearTurnDegreesPerSecond = 15;
         private const double Radians = Math.PI / 180;
         internal const int MaximumCells = 100000;
+        private const int SeenGridSize = 2048, SeenGridHalf = SeenGridSize / 2;
 
         private sealed class Cell
         {
@@ -57,6 +58,8 @@ namespace NOMAD.MissionPlanner
         }
 
         private readonly Dictionary<long, Cell> _cells = new Dictionary<long, Cell>();
+        // For ClearSeenThrough: one bit for each cell around the aircraft (512 kB). Each call clears it first.
+        private ulong[] _seenGrid;
         private object _epoch;
         private double _homeLatitude, _homeLongitude, _lastHeading = double.NaN, _lastSeconds;
         internal int Scans { get; private set; }
@@ -173,7 +176,22 @@ namespace NOMAD.MissionPlanner
             double now)
         {
             if (_cells.Count == 0) { return; }
-            var passed = new HashSet<long>();
+            // Most steps of a ray are in no cell, and a look in the dictionary is slow. So each step looks at one bit first.
+            // A ray ends 1000 m from the aircraft at most, and the grid goes 1024 cells to each side: no step is outside.
+            var grid = _seenGrid ?? (_seenGrid = new ulong[SeenGridSize * SeenGridSize / 64]);
+            Array.Clear(grid, 0, grid.Length);
+            long originX = (long)Math.Floor(east / CellMeters) - SeenGridHalf;
+            long originY = (long)Math.Floor(north / CellMeters) - SeenGridHalf;
+            foreach (long key in _cells.Keys)
+            {
+                if (hit.Contains(key)) { continue; } // The scan hit this cell, so it is still there.
+                Unpack(key, out long x, out long y);
+                long gx = x - originX, gy = y - originY;
+                if ((ulong)gx >= SeenGridSize || (ulong)gy >= SeenGridSize) { continue; }
+                int bit = ((int)gx << 11) | (int)gy;
+                grid[bit >> 6] |= 1UL << (bit & 63);
+            }
+            var passed = new List<long>();
             for (int index = 0; index < scan.Hits.Length; index++)
             {
                 double pointNorth = scan.North[index], pointEast = scan.East[index], pointDown = scan.Down[index];
@@ -182,16 +200,25 @@ namespace NOMAD.MissionPlanner
                 double horizontal = Math.Sqrt(pointNorth * pointNorth + pointEast * pointEast);
                 // A far point can be kilometres away; no cell is, and the steps run on the UI thread.
                 double end = Math.Min(horizontal - CellMeters, 1000);
+                double cosHorizontal = SeenThroughCosine * horizontal;
                 for (double step = RayStepMeters; step < end; step += RayStepMeters)
                 {
                     double fraction = step / horizontal;
-                    long key = Key(east + pointEast * fraction, north + pointNorth * fraction);
-                    if (!_cells.TryGetValue(key, out var cell) || hit.Contains(key)) { continue; }
+                    long x = (long)Math.Floor((east + pointEast * fraction) / CellMeters);
+                    long y = (long)Math.Floor((north + pointNorth * fraction) / CellMeters);
+                    int bit = ((int)(x - originX) << 11) | (int)(y - originY);
+                    if ((grid[bit >> 6] & (1UL << (bit & 63))) == 0) { continue; }
+                    long key = Pack(x, y);
+                    var cell = _cells[key];
                     double hitEast = cell.SumEast / cell.Points - east, hitNorth = cell.SumNorth / cell.Points - north;
                     if (pointNorth * hitNorth + pointEast * hitEast <
-                        SeenThroughCosine * horizontal * Math.Sqrt(Squared(hitEast, hitNorth))) { continue; }
+                        cosHorizontal * Math.Sqrt(Squared(hitEast, hitNorth))) { continue; }
                     double rayUp = up - pointDown * fraction;
-                    if (rayUp <= cell.Up && rayUp >= cell.Ground) { passed.Add(key); }
+                    if (rayUp <= cell.Up && rayUp >= cell.Ground)
+                    {
+                        grid[bit >> 6] &= ~(1UL << (bit & 63)); // One miss for each scan.
+                        passed.Add(key);
+                    }
                 }
             }
             foreach (long key in passed)
