@@ -10,7 +10,6 @@ namespace NOMAD.MissionPlanner
         {
             ValidateUiThread();
             if (_trackingMode == mode) { return; }
-            CancelFollow();
             RetireTracking("Tracking mode changed; select again"); _trackingMode = mode;
             if (_trackingModeSelector != null) { _trackingModeSelector.SelectedIndex = (int)mode; }
             UpdateVisionStatus();
@@ -39,7 +38,8 @@ namespace NOMAD.MissionPlanner
                 NotificationService.Shared?.ShowFailure("Gimbal tracking end", "Gimbal tracking stopped", text), Guard.LogOnly));
         }
 
-        private const string StartAgain = "Click Start tracking.", SelectAgain = "Select the target again.";
+        private const string StartAgain = "Click Start tracking.", SelectAgain = "Select the target again.",
+            AutoAgain = "Auto follow selects the next target.";
 
         // In the tracking lock. An older feedback text must not hide the reason.
         private void KeepTrackingEnd(string cause, string next)
@@ -57,7 +57,11 @@ namespace NOMAD.MissionPlanner
         private void EndWithoutResult()
         {
             if (RetireFailedTarget()) { return; }
-            if (_tracking && !_session.HasRegion(_regionRevision)) { RetireTracking("Target lost; select again", "target lost"); }
+            // Without the stream, there is no region too: this is not a usual loss.
+            if (_tracking && !_session.HasRegion(_regionRevision) && _session.State == VideoState.Streaming)
+            { LoseTarget("Target lost; select again", "target lost"); }
+            else if (_tracking && !_session.HasRegion(_regionRevision))
+            { RetireTracking("Target lost; select again", "target lost"); }
             else { DisarmTracking(VideoStop); }
         }
 
@@ -66,6 +70,8 @@ namespace NOMAD.MissionPlanner
             // The end of the tracker or of the media worker is the first cause of all other reasons.
             if (RetireFailedTarget()) { return; }
             StopFlyFollow(reason);
+            // The end of a movement needs Start tracking or a new request, also for the next target of Auto follow.
+            if (IsTracking) { CancelFollow(); }
             if (!SelectedRegion.HasValue)
             { RetireTracking(AtStart(reason) + "; select again"); return; }
             lock (_visionGate)

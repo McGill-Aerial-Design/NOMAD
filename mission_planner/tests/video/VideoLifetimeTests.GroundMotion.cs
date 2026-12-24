@@ -511,6 +511,8 @@ internal static partial class VideoLifetimeTests
                 peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", type,
                     MAVLink.MAV_PARAM_TYPE.INT8, null);
                 peer.MotionPosition(45, 0, 200, 100); peer.MotionMount(1); peer.Attitude(1); peer.Receive();
+                // The clock of the reports has steps of up to 16 ms. The picture must come after the report.
+                Thread.Sleep(20);
                 long ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
                 var pose = history.Snapshot(ticks, 0);
                 bool target = type == 1 || type == 2 || type == 4 || type == 7 || type == 13;

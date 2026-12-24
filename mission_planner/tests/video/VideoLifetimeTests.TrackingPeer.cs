@@ -34,6 +34,8 @@ internal static partial class VideoLifetimeTests
     // prints at most 3 slow passes: a pass that stays slow is a fault of the video view.
     private static void SettleWindow(TrackingPeer peer, EmbeddedVideoPlayer player, FakeVideoPipeline pipeline)
     {
+        // The first call loads code. The cases call it directly after the start of the tracking, also when nothing is wrong.
+        ArmingState(player, peer);
         for (int slow = 1; ; slow++)
         {
             var clock = Stopwatch.StartNew();

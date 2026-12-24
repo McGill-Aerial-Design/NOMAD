@@ -45,6 +45,8 @@ namespace NOMAD.MissionPlanner
         // The camera delay that the frame pose used.
         internal int CameraDelayMs { get; set; }
         internal List<GeoMark> Marks { get; } = new List<GeoMark>();
+        // The picture could not be written. NOMAD does not keep its pixels, so no later save can write it.
+        internal bool PictureLost { get; set; }
         internal GeoSnapshot(int number, GroundCameraEstimate camera, Size image, long sequence, DateTime receivedUtc,
             double targetHeight, string hover, IReadOnlyList<string> hoverIssues)
         {

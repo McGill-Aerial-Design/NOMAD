@@ -70,7 +70,6 @@ namespace NOMAD.MissionPlanner
             { SetTrackingStatus("Play live video before measuring camera delay"); return null; }
             var check = TryStartCheck(false, out string refusal);
             if (check == null) { SetTrackingStatus("Camera delay not measured: " + refusal); return null; }
-            CancelFollow();
             RetireTracking("Measuring camera delay");
             _measuringDelay = true; _delayVideo = _session.Generation; _delayVideoLost = _delayStopped = false;
             // away: the gimbal is, or can be, off its start angle. unsure: nobody knows if the last command moved it.
