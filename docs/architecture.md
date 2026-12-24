@@ -156,7 +156,38 @@ replaces the collection with a backup. Use `NOMADStorage` for host-resolved path
 Aircraft labels describe configuration and do not establish live aircraft identity.
 
 NOMAD-owned controls use WPF. `NOMADTheme` has all colors, sizes and spaces, `WpfTheme.xaml` has the control styles, and
-`WpfUi` has the shared parts. `PageHeader` shows on each page the system that is selected in Mission Planner.
+`WpfUi` has the shared parts. `PageHeader` shows on each page the system that is selected in Mission Planner, and its arm
+state. `ArmReader` hears each heartbeat of each link, not only the last one. A heartbeat does not tell which
+aircraft sent it, so these rules prefer an old warning to a wrong DISARMED:
+
+- ARMED: an armed heartbeat came in the last 3.5 seconds, or no disarmed one came more than 3 seconds after it.
+  After a disarm, ARMED can stay for 5 seconds.
+- DISARMED: the autopilot (component 1) on the selected connection is disarmed, and NOMAD saw the disarm, or never heard
+  this system armed. NOMAD saw the disarm when armed and disarmed heartbeats came on the same connection without a
+  silence of more than 3.5 seconds, and the last one is disarmed for more than 3 seconds after the last armed one. A different connection with the same number of the board counts too, also when the
+  selected connection is silent.
+- DISARMED and "was armed N s ago, its signal was lost": NOMAD did not see the disarm, for example because the aircraft
+  landed without a link. This ends after 30 minutes, or when a different connection shows the same autopilot (the same
+  number of its board) disarmed. A connection that was already disarmed while the other one was armed does not count,
+  because it has a different aircraft. NOMAD forgets the number of a connection that was silent, because a different
+  aircraft can come there. Mission Planner asks for the number one time after it connects.
+- "Two aircraft use id 1": armed, disarmed and armed heartbeats came in 1.5 seconds, two times in 3 seconds. One aircraft sends one heartbeat each
+  second. The header shows ARMED until 10 seconds pass without this. After this, a disarm on the same connection does not
+  prove that both are disarmed, so "was armed" stays for 30 minutes. If two connections give the same number of the board,
+  only the first one counts here, because the second one can be late. When one is armed and the other one is disarmed
+  for more than 3 seconds, they are two aircraft. After two aircraft with one id, NOMAD uses no number for this id for
+  30 minutes, because Mission Planner can keep an old one.
+
+Give each aircraft its own id. With one id for two aircraft, the header can show only DISARMED in these cases:
+
+- Both aircraft are armed on one connection. One of them disarms, and the other one is silent.
+- The armed aircraft loses many heartbeats, so its heartbeats do not come between those of the disarmed one.
+- The NOMAD router changes from the link of the armed aircraft to the link of the disarmed one.
+
+The header can also show DISARMED for some seconds if the selected connection is more than 3.5 seconds late.
+
+If the autopilot is silent, the header shows that its state is not known, or when it was armed. A simulated aircraft changes
+nothing about a real one, and it is gone when it disconnects. The header also names each other system that is armed.
 Thin WinForms shells retain Mission Planner's screen, modal owner, foreground and lifecycle APIs.
 WPF `ElementHost` controls sit beside the native video viewport; do not nest a WinForms
 viewport inside WPF inside Mission Planner. The plugin creates no WPF `Application`
@@ -187,8 +218,9 @@ subscription can stop the values of Mission Planner.
 Never use `SubscribeToPacketType` of Mission Planner. On .NET Framework, it gives the same id to each subscriber of one
 message of one aircraft. When one of them ends its subscription, Mission Planner removes the oldest one. The heartbeats
 then do not come to a different part of NOMAD, and there is no error.
-`LinkNotices` tells the operator if a link loses the aircraft. After each router tick, it uses the last
-autopilot heartbeat of each link. A heartbeat of a ground station, a companion computer or a gimbal is not proof of an
+`LinkNotices` tells the operator if a link loses the aircraft. After each router tick, it uses the links that
+[have the aircraft](https://github.com/McGill-Aerial-Design/NOMAD/blob/main/infra/transport/ground_router/README.md#when-a-link-has-the-aircraft).
+A frame of a ground station, a companion computer or a gimbal is not proof of an
 aircraft, and the link that the router selects is not proof. Each new loss opens the toast. The row of a link has the rank
 of a flight alert. `LinkNotices` compares the IDs of the links, because two links can have the same name. Its texts use
 `MAVLinkConnectionManager.LinkName`.

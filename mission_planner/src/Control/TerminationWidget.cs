@@ -229,7 +229,8 @@ namespace NOMAD.MissionPlanner
                     (warning ?? old ?? "Hover") + " · press/release both Shifts to review");
             }
             else if (checking && _controller.Heard) { summary = "Checking support…"; }
-            else if (_controller?.Supported == true) { summary = warning == null ? "Supported · disarmed" : "Disarmed · " + warning; }
+            // Only the header shows the arm state. A second aircraft with the same id can be armed.
+            else if (_controller?.Supported == true) { summary = warning == null ? "Supported · only while armed" : "Only while armed · " + warning; }
             else
             {
                 attention = true;

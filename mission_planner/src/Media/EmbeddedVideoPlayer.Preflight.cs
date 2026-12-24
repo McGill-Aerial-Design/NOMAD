@@ -18,7 +18,7 @@ namespace NOMAD.MissionPlanner
 
         private List<PreflightItem> FlyFollowPreflight() => TargetFollowController.Preflight(
             OutputController.CaptureTarget(_aircraft), IsTracking, _input.TrackingCalibrated, _session.DepthEnabled,
-            ScanSecondsNow());
+            ScanSecondsNow(), camera: _input);
 
         // The measured depth frame interval; null before two frames or when the last frame is over 2 s old.
         private double? ScanSecondsNow() => double.IsNaN(_scanSeconds) ||
@@ -66,13 +66,14 @@ namespace NOMAD.MissionPlanner
             return true;
         }
 
-        // Fills the preflight card and the state mark; returns the summary: "Ready" or "Blocked: <first fix>".
+        // Fills the preflight card and the state mark; returns the summary: "Ready", "Check: <the camera delay>"
+        // or "Blocked: <first fix>".
         // The mark is a symbol and a colour, so it does not rely on colour alone.
         internal static string ShowPreflight(VideoToolbarView controls, IReadOnlyList<PreflightItem> items)
         {
             var rows = controls.PreflightRows;
             rows.Children.Clear(); rows.RowDefinitions.Clear();
-            PreflightItem first = null;
+            PreflightItem first = null, delay = null;
             bool unknownOnly = true;
             int header = AddPreflightRow(rows);
             foreach (var (column, title) in new[] { (1, "Check"), (2, "Now"), (3, "Needs") })
@@ -81,6 +82,7 @@ namespace NOMAD.MissionPlanner
             {
                 bool blocks = item.State == PreflightState.Fail || item.State == PreflightState.Unknown;
                 if (blocks && first == null) { first = item; }
+                if (item.State == PreflightState.Warn && item.Name == FollowPreflight.CameraDelayName) { delay = item; }
                 if (item.State == PreflightState.Fail) { unknownOnly = false; }
                 int row = AddPreflightRow(rows);
                 AddPreflightCell(rows, row, 0, Mark(item.State), Brush(item.State)).FontWeight = FontWeights.Bold;
@@ -92,13 +94,14 @@ namespace NOMAD.MissionPlanner
                 Grid.SetColumnSpan(fix, 3);
                 fix.TextWrapping = TextWrapping.Wrap; fix.MaxWidth = 500; fix.Margin = new Thickness(0, 0, 0, 4);
             }
-            var state = first == null ? PreflightState.Pass : unknownOnly ? PreflightState.Unknown : PreflightState.Fail;
-            string summary = first == null ? "Ready" : "Blocked: " + first.Fix;
+            var state = first != null ? unknownOnly ? PreflightState.Unknown : PreflightState.Fail :
+                delay == null ? PreflightState.Pass : PreflightState.Warn;
+            string summary = first == null ? delay == null ? "Ready" : "Check: " + delay.Fix : "Blocked: " + first.Fix;
             controls.PreflightMark.Text = Mark(state);
             controls.PreflightMark.Foreground = Brush(state);
             controls.PreflightButton.ToolTip = "Fly follow preflight: " + summary;
             AutomationProperties.SetName(controls.PreflightButton, "Fly follow preflight: " +
-                (first == null ? "ready" : "blocked"));
+                (first != null ? "blocked" : delay != null ? "check the camera delay" : "ready"));
             return summary;
         }
 

@@ -134,7 +134,7 @@ The Dashboard shows the state on the **Terminate** card:
 | Heartbeat 6 s old · press/release both Shifts to review | Termination is available. NOMAD uses the last known state of the aircraft: armed. |
 | Unavailable · no heartbeat | There was no heartbeat for 3.5 s, and the last known state does not permit a termination. |
 | Not connected | The aircraft had termination, and its connection closed. |
-| Supported · disarmed | Termination is available after arming. |
+| Supported · only while armed | Termination is available after arming. |
 
 If the aircraft has no termination, the card disappears after the check. If the aircraft has it, the card stays until you
 select a different aircraft, also without a connection.

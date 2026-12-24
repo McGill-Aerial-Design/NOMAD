@@ -24,6 +24,8 @@ namespace NOMAD.MissionPlanner
         // after loss). Re-acquisition then requires reselection.
         private const int MaximumMissedFrames = 15;
         private readonly EfficientTamCore _core;
+        // Reused 3.15 MB crop buffer: this tracker belongs to one worker Resource and runs under MediaServer.GpuGate.
+        private readonly float[] _cropImage = new float[3 * EfficientTamCore.Side * EfficientTamCore.Side];
         private Size _imageSize;
         private int _side, _left, _top, _missed, _confirmations;
         private bool _initialized, _recovering, _disposed;
@@ -129,7 +131,7 @@ namespace NOMAD.MissionPlanner
         {
             bounds = RectangleF.Empty; area = 0;
             if (!prediction.Present) { return false; }
-            float[] high = EfficientTamCore.Upsample(prediction.LowRes);
+            float[] high = _core.Upsample(prediction);
             int n = EfficientTamCore.Side, left = n, top = n, right = -1, bottom = -1, count = 0;
             for (int y = 0; y < n; y++)
             for (int x = 0; x < n; x++)
@@ -166,7 +168,6 @@ namespace NOMAD.MissionPlanner
                     graphics.CompositingMode = CompositingMode.SourceCopy;
                     graphics.DrawImage(frame, new Rectangle(0, 0, n, n), new Rectangle(_left, _top, _side, _side), GraphicsUnit.Pixel);
                 }
-                var rgb = new byte[n * n * 3];
                 var data = crop.LockBits(new Rectangle(0, 0, n, n), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
                 try
                 {
@@ -174,17 +175,11 @@ namespace NOMAD.MissionPlanner
                     for (int y = 0; y < n; y++)
                     {
                         Marshal.Copy(data.Scan0 + y * data.Stride, row, 0, row.Length);
-                        for (int x = 0; x < n; x++)
-                        {
-                            // GDI+ stores BGR; the model expects RGB.
-                            rgb[(y * n + x) * 3] = row[x * 3 + 2];
-                            rgb[(y * n + x) * 3 + 1] = row[x * 3 + 1];
-                            rgb[(y * n + x) * 3 + 2] = row[x * 3];
-                        }
+                        EfficientTamCore.NormalizeBgrRow(row, y, _cropImage);
                     }
                 }
                 finally { crop.UnlockBits(data); }
-                return EfficientTamCore.Normalize(rgb);
+                return _cropImage;
             }
         }
 

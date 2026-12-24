@@ -8,23 +8,30 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Newtonsoft.Json.Linq;
 using NOMAD.MissionPlanner;
 
 internal static partial class VideoLifetimeTests
 {
     // An aircraft with a camera on its gimbal: a native mount without acknowledgements, or a servo gimbal with them.
-    // The brightness of the still scene changes DelayMs after each new gimbal angle that the aircraft received.
+    // The gimbal starts to move MountLagMs after the command and moves with 40 deg/s. The picture shows its angle DelayMs
+    // later, and the report of the mount tells it ReportDelayMs later.
+    private const string SecondStep = "step 2 of 8";
+
     private sealed class DelayScene : IDisposable
     {
         internal readonly TrackingPeer Peer = new TrackingPeer();
         internal readonly NotificationService Service = new NotificationService();
         internal readonly EmbeddedVideoPlayer Player;
-        internal readonly int DelayMs;
+        internal readonly int DelayMs, ReportDelayMs, MountLagMs;
+        internal volatile bool Reporting = true;
+        private readonly bool _servo;
         internal volatile bool Filming = true;
-        // While it runs, the picture changes slowly: about 100 of 255 brightness levels in 1 s, a little in each frame.
+        // While it runs, the picture moves slowly, by 0.8 deg/s. That is only a little in each half second.
         internal volatile Stopwatch Drift;
-        // The picture follows each movement this slowly, as with a slow gimbal and a scene of low contrast.
-        internal volatile bool SlowGimbal;
+        internal volatile int DegreesPerSecond = 40;
+        // The angle of the mount before the first command.
+        internal volatile int StartPitch;
         private readonly List<FakeVideoPipeline> _pipelines = new List<FakeVideoPipeline>();
         private readonly VideoInputProfile _input;
         private readonly List<EmbeddedVideoPlayer> _others = new List<EmbeddedVideoPlayer>();
@@ -68,7 +75,8 @@ internal static partial class VideoLifetimeTests
         private static readonly HashSet<string> _reported = new HashSet<string>();
 
         // screen: the player is on the Video page of the real NOMAD screen.
-        internal DelayScene(int delayMs, bool servo = false, bool screen = false, bool faults = false)
+        internal DelayScene(int delayMs, bool servo = false, bool screen = false, bool faults = false,
+            int reportDelayMs = 0, int mountLagMs = 0)
         {
             if (faults)
             {
@@ -77,7 +85,14 @@ internal static partial class VideoLifetimeTests
                 SetField(Peer.Connection, "_baseStream", Link.GetTransparentProxy());
                 OutputController.RefreshConnection();
             }
-            DelayMs = delayMs; NotificationService.Shared = Service;
+            DelayMs = delayMs; ReportDelayMs = reportDelayMs; MountLagMs = mountLagMs; _servo = servo;
+            NotificationService.Shared = Service;
+            // A mount with its own attitude report.
+            if (!servo)
+            {
+                Peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 6,
+                    MAVLink.MAV_PARAM_TYPE.INT8, null);
+            }
             Service.NotificationAdded += (sender, args) => { lock (_notes) { _notes.Add(args.Notification); } };
             var input = _input = new VideoInputProfile { Name = "Delayed camera", TrackingCalibrated = true,
                 Url = Address + ++_scenes };
@@ -202,38 +217,77 @@ internal static partial class VideoLifetimeTests
             { lock (_commands) { _commands.Add((command.Value.System, command.Value.Pitch, ticks)); } }
         }
 
+        private double Angle(long ticks)
+        {
+            double angle = StartPitch, target = StartPitch;
+            long moving = 0;
+            foreach (var item in Commands.Where(command => command.Pitch.HasValue && command.System == 201))
+            {
+                long start = item.Ticks + MountLagMs * Stopwatch.Frequency / 1000;
+                if (start > ticks) { break; }
+                angle = Moved(angle, target, start - moving); target = item.Pitch.Value; moving = start;
+            }
+            return Moved(angle, target, ticks - moving);
+        }
+
+        private double Moved(double angle, double target, long ticks) => angle + Math.Sign(target - angle) *
+            Math.Min(Math.Abs(target - angle), (double)DegreesPerSecond * ticks / Stopwatch.Frequency);
+
         private void Film()
         {
-            double follows = 50;
-            var step = Stopwatch.StartNew();
+            long reported = 0;
             while (!_stopping)
             {
-                long shown = Stopwatch.GetTimestamp() - DelayMs * Stopwatch.Frequency / 1000;
-                double pitch = Commands.LastOrDefault(item => item.Pitch.HasValue && item.Ticks <= shown).Pitch ?? 0;
-                bool start = Math.Round(pitch / 10) % 2 == 0;
-                double most = 20 * step.Elapsed.TotalSeconds; step.Restart();
-                follows += Math.Max(-most, Math.Min(most, (start ? 50 : 74) - follows));
+                long now = Stopwatch.GetTimestamp();
+                if (!_servo && Reporting && (now - reported) / (double)Stopwatch.Frequency > .05)
+                {
+                    reported = now;
+                    Peer.MotionMount(1, yawDegrees: 0, pitchDegrees: Angle(now - ReportDelayMs * Stopwatch.Frequency / 1000));
+                }
+                double pitch = Angle(now - DelayMs * Stopwatch.Frequency / 1000) + .8 * (Drift?.Elapsed.TotalSeconds ?? 0);
                 // One waiting picture at most: a queue would add its own delay.
                 FakeVideoPipeline[] pipelines;
                 lock (_pipelines) { pipelines = _pipelines.ToArray(); }
                 foreach (var pipeline in pipelines)
-                {
-                    long? drift = Drift?.ElapsedMilliseconds / 10 % 200;
-                    int level = drift.HasValue ? 50 + (int)Math.Min(drift.Value, 200 - drift.Value) : (int)Math.Round(follows);
-                    if (Filming && pipeline.Frames.Count == 0)
-                    { pipeline.Frames.Add(SolidVideoImage(drift.HasValue || SlowGimbal ? Color.FromArgb(level, level, level) : start ? Color.DimGray : Color.White)); }
-                }
+                { if (Filming && pipeline.Frames.Count == 0) { pipeline.Frames.Add(StripedImage(pitch)); } }
                 Thread.Sleep(10);
             }
         }
 
+        // Slanted stripes that move up and down with the gimbal.
+        private static Bitmap StripedImage(double pitch)
+        {
+            const int width = 100, height = 80;
+            var pixels = new int[width * height];
+            for (int index = 0; index < pixels.Length; index++)
+            {
+                int light = (int)(128 + 90 * Math.Sin(index / width / 10.0 + index % width / 15.0 + pitch / 6));
+                pixels[index] = Color.FromArgb(light, light, light).ToArgb();
+            }
+            var image = new Bitmap(width, height);
+            var bits = image.LockBits(new Rectangle(0, 0, width, height), System.Drawing.Imaging.ImageLockMode.WriteOnly,
+                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            System.Runtime.InteropServices.Marshal.Copy(pixels, 0, bits.Scan0, pixels.Length);
+            image.UnlockBits(bits);
+            return image;
+        }
+
         // Runs the player and the user interface until the condition holds.
-        internal void Run(Func<bool> until, string name)
+        internal void Run(Func<bool> until, string name, int seconds = 30)
         {
             var clock = Stopwatch.StartNew();
-            while (!until() && clock.Elapsed < TimeSpan.FromSeconds(30))
+            while (!until() && clock.Elapsed < TimeSpan.FromSeconds(seconds))
             { Tick(Player); foreach (var player in _others) { Tick(player); } Peer.Pump(5); }
             Check(until(), "Timed out: " + name + ". " + Seen);
+        }
+
+        // The mount reports that it stands at the last command. Before that, NOMAD correctly starts no new check.
+        internal void AtCommand()
+        {
+            var seen = typeof(GimbalController).GetField("_seen", BindingFlags.Static | BindingFlags.NonPublic);
+            Run(() => seen.GetValue(null) is ValueTuple<float, float?> report &&
+                Math.Abs(report.Item1 - GimbalController.TargetPitchDeg) < 1 &&
+                GimbalController.TryWrittenTarget(out _, out _, out _, out _), "the mount at its last command");
         }
 
         internal void RunFor(int milliseconds)
@@ -260,7 +314,7 @@ internal static partial class VideoLifetimeTests
         using (var scene = new DelayScene(100, servo, screen: change == "page"))
         {
             var check = scene.Player.MeasureCameraDelayAsync();
-            scene.Run(() => scene.Player.TrackingStatus.Contains("2/4"), "the second trial");
+            scene.Run(() => scene.Player.TrackingStatus.Contains(SecondStep), "the second trial");
             Check(scene.LastPitch == 10, "The first trial did not move the gimbal. " + scene.Seen);
             int before = scene.Commands.Length;
             switch (change)
@@ -286,7 +340,7 @@ internal static partial class VideoLifetimeTests
             var sent = scene.Commands.Skip(before).Where(item => item.Pitch.HasValue || !manual).ToArray();
             Check(own.HasValue ? sent.Length == 1 && sent[0].Pitch == own && sent[0].System == 201 : sent.Length == 0,
                 "The check sent gimbal commands after a change from outside (" + change + "): " + scene.Seen);
-            Check(check.Result == null, "A stopped check gave a delay: " + check.Result);
+            Check(check.Result == null, "A stopped check gave a delay: " + check.Result?.PoseMs);
             Check(scene.Player.TrackingStatus == "Camera delay check stopped: " + reason,
                 "The status does not say why the check stopped: " + scene.Player.TrackingStatus);
             Check(scene.Notes.Length == 1 && scene.Notes[0].Title == "Camera delay check stopped: " + reason &&
@@ -335,69 +389,220 @@ internal static partial class VideoLifetimeTests
         }
     }
 
-    // A check without a change from outside: its value, its four steps, and no other command.
-    private static void CompleteCameraDelayCheck()
+    // A check without a change from outside: its value, its steps, and no other command. The gimbal starts late, and that
+    // is not in the pose delay, which can be negative when the telemetry is slower than the picture.
+    private static void CompleteCameraDelayCheck(int picture, int report)
     {
-        using (var scene = new DelayScene(300))
+        using (var scene = new DelayScene(picture, reportDelayMs: report, mountLagMs: 200))
         {
-            var seconds = Stopwatch.StartNew();
             var check = scene.Player.MeasureCameraDelayAsync();
-            scene.Run(() => check.IsCompleted, "the complete check"); seconds.Stop(); scene.RunFor(500);
-            // The receiver buffer (100 ms) is not in the value.
-            // A slow computer only makes it longer, but never longer than the time of one step.
-            Check(check.Result >= 200 && check.Result < seconds.ElapsedMilliseconds / 4, "The picture changed 300 ms after each command, but the " +
-                "delay without the receiver buffer is " + check.Result + " ms. " + scene.Seen);
+            scene.Run(() => check.IsCompleted, "the complete check"); scene.RunFor(500);
+            Check(check.Result != null, "The check gave no value. " + scene.Seen);
+            // A busy computer shows a picture some milliseconds late.
+            Check(Math.Abs(check.Result.PoseMs - (picture - report)) <= 60 && !check.Result.LessExact, "The picture is " +
+                (picture - report) + " ms later than the report, but the pose delay is " + check.Result.PoseMs + " ms. " +
+                scene.Seen);
+            Check(scene.Player.TrackingStatus == "Camera delay measured: " + check.Result.PoseMs + " ms. Before: not measured",
+                "The status does not show the new and the saved value: " + scene.Player.TrackingStatus);
+            Check(check.Result.CommandToPictureMs >= picture + 200, "The time from the command to the picture leaves out " +
+                "the late start of the gimbal: " + check.Result.CommandToPictureMs);
             Check(string.Join(",", scene.Commands.Where(item => item.Pitch.HasValue).Select(item => item.Pitch)) ==
-                "10,0,10,0" && scene.Notes.Length == 0, "The check sent other commands or a warning: " + scene.Seen);
+                "10,0,10,0,10,0,10,0" && scene.Notes.Length == 0, "The check sent other commands or a warning: " + scene.Seen);
+        }
+    }
+
+    // A servo gimbal of NOMAD: the acknowledgement is 300 ms after the command, and the picture shows the movement before
+    // it. The pictures during the wait count, and the delay starts at the acknowledgement.
+    private static void CameraDelayCheckOfAServoGimbal()
+    {
+        using (var scene = new DelayScene(200, servo: true))
+        {
+            scene.Peer.ServoAckDelayMs = 300;
+            var check = scene.Player.MeasureCameraDelayAsync();
+            scene.Run(() => check.IsCompleted, "the complete check of a servo gimbal");
+            Check(check.Result != null && check.Result.LessExact && check.Result.PoseMs >= -140 && check.Result.PoseMs <= 0,
+                "The pose delay of a servo gimbal must be about -80 ms: " + check.Result?.PoseMs + ". " + scene.Seen);
+            Check(scene.Player.TrackingStatus == "Camera delay measured: about " + check.Result.PoseMs +
+                " ms, probably less. Before: not measured", "The status does not say that the value can be too long: " +
+                scene.Player.TrackingStatus);
+            Check(check.Result.CommandToPictureMs >= 200 && check.Result.CommandToPictureMs < 300,
+                "The check waited for the acknowledgement before it looked at the pictures: " +
+                check.Result.CommandToPictureMs);
+        }
+    }
+
+    // The profile fields of a measurement: who uses which value, and when the operator must measure again.
+    private static void CameraDelayInTheProfile()
+    {
+        VideoInputProfile Profile() => new VideoInputProfile { Name = "Camera", Url = "rtsp://video.invalid/live" };
+        VideoInputProfile Reload(VideoInputProfile from)
+        {
+            var text = JObject.FromObject(from);
+            NOMADConfig.ValidateInputDocument(new JObject { ["VideoInputs"] = new JArray(text) });
+            var loaded = text.ToObject<VideoInputProfile>(); loaded.Validate();
+            return loaded;
+        }
+        var old = Profile(); old.CameraDelayEstimateMs = 180;
+        Check(old.PictureDelayMs == 180 && old.SteeringDelayMs == 280 && old.CameraDelayProblem.StartsWith(
+            "An older NOMAD version", StringComparison.Ordinal), "The use of an old value changed, or it needs no " +
+            "measurement: " + old.PictureDelayMs + ", " + old.SteeringDelayMs + ", " + old.CameraDelayProblem);
+        Check(!JObject.FromObject(old).Properties().Any(field => field.Name == "PoseDelayMs" ||
+            field.Name == "PoseDelayLessExact" || field.Name == "CommandToPictureMs" || field.Name == "DelayBufferMs"),
+            "An older NOMAD version cannot read a profile without a new measurement");
+        Check(Profile().CameraDelayProblem == "The camera delay is not measured." &&
+            Profile().CameraDelayText == "not measured", "A profile without a measurement does not say so");
+        var measured = Profile(); measured.CameraDelayEstimateMs = 180;
+        measured.SetCameraDelay(new CameraDelay(-70, 350, false));
+        var loaded2 = Reload(measured);
+        Check(loaded2.PictureDelayMs == -70 && loaded2.SteeringDelayMs == 350 && loaded2.CameraDelayProblem == null &&
+            loaded2.SameCameraDelay(measured), "A measured delay was not saved: " + JObject.FromObject(loaded2));
+        measured.LatencyMs = 300;
+        Check(measured.PictureDelayMs == -70 && measured.SteeringDelayMs == 550 && measured.CameraDelayProblem.StartsWith(
+            "The jitter buffer changed", StringComparison.Ordinal), "A larger jitter buffer must slow the servo tracking " +
+            "and ask for a measurement: " + measured.SteeringDelayMs + ", " + measured.CameraDelayProblem);
+        measured.LatencyMs = 100;
+        var moved = Profile(); moved.Url = "rtsp://other.invalid/live"; moved.KeepCameraDelay(measured);
+        Check(moved.PictureDelayMs == -70 && moved.CameraDelayProblem.StartsWith("The video source changed",
+            StringComparison.Ordinal) && Reload(moved).CameraDelayProblem == moved.CameraDelayProblem,
+            "Another video source needs a new measurement: " + moved.CameraDelayProblem);
+        var renamed = Profile(); renamed.Name = "Other name"; renamed.KeepCameraDelay(measured);
+        Check(renamed.CameraDelayProblem == null, "Another name asks for a measurement: " + renamed.CameraDelayProblem);
+        // Only RTSP has the jitter buffer.
+        var direct = Profile(); direct.Url = "udp://@:5600"; direct.SetCameraDelay(new CameraDelay(50, 200, true));
+        direct.LatencyMs = 900;
+        Check(direct.CameraDelayProblem == null && direct.SteeringDelayMs == 200 &&
+            direct.CameraDelayText == "about 50 ms, probably less (no gimbal angle report)", "UDP video has no jitter buffer: " +
+            direct.CameraDelayText + ", " + direct.CameraDelayProblem);
+    }
+
+    // The delay of the saved profile goes to each open window of the camera, not only to the one that measured it.
+    private static void MeasuredDelayReachesEachWindow()
+    {
+        var config = VideoConfig();
+        using (var host = new VideoInputPlayer(config, true, CancellationToken.None, () => new FakeVideoPipeline(), null, null))
+        {
+            config.SelectedVideoInput.SetCameraDelay(new CameraDelay(120, 400, false));
+            host.RefreshInput();
+            Check(GetField<VideoInputProfile>(host.Player, "_input").PictureDelayMs == 120 &&
+                GetField<VideoInputProfile>(GetField<VideoSession>(host.Player, "_session"), "_trackingProfile")
+                .PictureDelayMs == 120, "An open window continues with the old camera delay");
+        }
+    }
+
+    // A value from a gimbal without an angle report can be too long, so only the operator can save it.
+    private static void UncertainDelayNeedsTheOperator()
+    {
+        foreach (var (exact, yes) in new[] { (false, false), (false, true), (true, false) })
+        {
+            var config = VideoConfig(); config.SelectedVideoInput.SetCameraDelay(new CameraDelay(80, 200, false));
+            string asked = null;
+            int saves = 0;
+            using (var host = new VideoInputPlayer(config, true, CancellationToken.None, () => new FakeVideoPipeline(), null,
+                (owner, name, change) => { saves++; change(owner.SelectedVideoInput); return Task.FromResult(true); },
+                confirmDelay: text => { asked = text; return yes; }))
+            {
+                WaitUi((Task)typeof(VideoInputPlayer).GetMethod("SaveCameraDelayAsync", Private).Invoke(host,
+                    new object[] { config.SelectedVideoInput, new CameraDelay(180, 400, !exact) }), "the save of the delay");
+                bool saved = exact || yes;
+                Check((asked == null) == exact && saves == (saved ? 1 : 0) &&
+                    config.SelectedVideoInput.PictureDelayMs == (saved ? 180 : 80), "Exact value: " + exact + ", answer yes: " +
+                    yes + ", but " + saves + " saves of " + config.SelectedVideoInput.CameraDelayText + ". Question: " + asked);
+                if (exact) { continue; }
+                Check(asked.StartsWith("The camera delay is about 180 ms, probably less. Saved now: 80 ms.", StringComparison.Ordinal) &&
+                    asked.Contains("the error is 1 m at 10 m/s"), "The question does not tell the effect: " + asked);
+                if (!yes)
+                {
+                    Check(host.Player.TrackingStatus ==
+                        "Camera delay not saved: about 180 ms, probably less. Saved now: 80 ms",
+                        "The status does not say that the old value stays: " + host.Player.TrackingStatus);
+                }
+            }
+        }
+    }
+
+    // Without a gimbal report, NOMAD cannot know when the gimbal moved, so it does not move it.
+    private static void CameraDelayCheckNeedsAReport()
+    {
+        using (var scene = new DelayScene(100))
+        {
+            scene.Reporting = false; scene.RunFor(700);
+            var check = scene.Player.MeasureCameraDelayAsync();
+            scene.Run(() => check.IsCompleted, "the check without a gimbal report"); scene.RunFor(200);
+            Check(check.Result == null && scene.Commands.Length == 0 && scene.Player.TrackingStatus ==
+                "Camera delay check stopped: the autopilot sent no gimbal attitude report", "The check moved a gimbal " +
+                "without a report, or did not say why it stopped: " + scene.Seen);
+        }
+    }
+
+    private static void OperatorStopsTheCameraDelayCheck()
+    {
+        using (var scene = new DelayScene(100))
+        {
+            var check = scene.Player.MeasureCameraDelayAsync();
+            scene.Run(() => scene.Player.TrackingStatus.Contains(SecondStep), "the second trial");
+            scene.Player.StopCameraDelayCheck();
+            scene.Run(() => check.IsCompleted, "the end of the check"); scene.RunFor(300);
+            Check(check.Result == null && scene.Commands.Last().Pitch == 0 && scene.Notes.Length == 0 &&
+                scene.Player.TrackingStatus == "Camera delay check stopped: you stopped it",
+                "The stop of the operator did not put the gimbal back: " + scene.Seen);
         }
     }
 
     // The operator moves the gimbal and starts the check before the picture of that movement arrives.
     private static void EarlierMovementDoesNotCount()
     {
-        using (var scene = new DelayScene(300))
+        using (var scene = new DelayScene(1500))
         {
             SetField(scene.Player, "_earlierPictureSeconds", 3.0);
             var click = GimbalController.RequestScreenTargetAsync(10, 0, 0);
             scene.Run(() => click.IsCompleted, "the movement before the check");
             Check(scene.LastPitch == 10, "The gimbal did not move before the check: " + scene.Seen);
-            var seconds = Stopwatch.StartNew();
+            int before = scene.Commands.Length;
+            var clock = Stopwatch.StartNew();
+            // NOMAD refuses a check until the report of the gimbal shows the last command. The picture is much later.
+            scene.Run(() => GimbalController.TryWrittenTarget(out _, out _, out _, out _), "the gimbal at its last command");
+            Check(clock.ElapsedMilliseconds < 1500, "The gimbal needed " + clock.ElapsedMilliseconds + " ms, so its picture is not late");
             var check = scene.Player.MeasureCameraDelayAsync();
-            scene.Run(() => check.IsCompleted, "the check after a movement");
-            Check(check.Result >= 200 && check.Result < seconds.ElapsedMilliseconds / 4,
-                "The picture of an earlier movement counted: the delay is " + check.Result + " ms, not 200 ms. " + scene.Seen);
+            scene.Run(() => check.IsCompleted || scene.Commands.Length > before, "the first step after a movement");
+            // The picture of the movement ends after 1750 ms, and then it must be still for 3 s.
+            Check(!check.IsCompleted && clock.ElapsedMilliseconds >= 4500, "The first step started " +
+                clock.ElapsedMilliseconds + " ms after an earlier movement. " + scene.Seen);
+            scene.Player.StopCameraDelayCheck();
+            scene.Run(() => check.IsCompleted, "the end of the check");
         }
     }
 
-    // A gimbal that still moves slowly changes each picture only a little. The first test movement waits for its end.
+    // A gimbal that still moves slowly changes each picture only a little. The first step waits for its end.
     private static void SlowMovementIsNotStill()
     {
         using (var scene = new DelayScene(200))
         {
+            SetField(scene.Player, "_earlierPictureSeconds", 1.5);
             scene.Drift = Stopwatch.StartNew(); scene.RunFor(300);
             int before = scene.Commands.Length;
             var check = scene.Player.MeasureCameraDelayAsync();
-            scene.RunFor(2500);
-            Check(scene.Commands.Length == before && !check.IsCompleted, "A slow movement counted as a still picture: " + scene.Seen);
+            scene.RunFor(4000);
+            Check(scene.Commands.Length == before && !check.IsCompleted, "A slow movement counted as a still picture: " +
+                scene.Seen);
             scene.Drift = null;
-            var seconds = Stopwatch.StartNew();
-            scene.Run(() => check.IsCompleted, "the check after a slow movement");
-            Check(check.Result >= 100 && check.Result < seconds.ElapsedMilliseconds / 4, "The delay is " + check.Result + " ms, not 100 ms. " + scene.Seen);
+            SetField(scene.Player, "_earlierPictureSeconds", .6);
+            scene.Run(() => check.IsCompleted, "the check after a slow movement", 60);
+            Check(check.Result != null && Math.Abs(check.Result.PoseMs - 200) <= 60, "The delay is " +
+                check.Result?.PoseMs + " ms, not 200 ms. " + scene.Seen);
         }
     }
 
-    // Each movement changes the picture for 1.2 s, and the picture is 1 s late. A trial that starts during the movement before
-    // it would take the rest of that movement for its own.
+    // Each movement takes 1.25 s, and the picture is 0.5 s late. A step that starts during the movement before it would
+    // take the rest of that movement for its own.
     private static void SlowGimbalEndsEachMovement()
     {
-        using (var scene = new DelayScene(1000))
+        using (var scene = new DelayScene(500))
         {
-            SetField(scene.Player, "_earlierPictureSeconds", 1.2);
-            scene.SlowGimbal = true; scene.RunFor(1500);
+            scene.DegreesPerSecond = 8;
             var check = scene.Player.MeasureCameraDelayAsync();
-            scene.Run(() => check.IsCompleted, "the check of a slow gimbal");
-            // The picture shows a movement about 0.4 s after its start; 200 ms of the delay are of the receiver.
-            Check(check.Result >= 800 && check.Result < 1700, "The delay is " + check.Result + " ms, not 1200 ms. " + scene.Seen);
+            scene.Run(() => check.IsCompleted, "the check of a slow gimbal", 60);
+            Check(check.Result != null && Math.Abs(check.Result.PoseMs - 500) <= 60, "The delay is " +
+                check.Result?.PoseMs + " ms, not 500 ms. " + scene.Seen);
         }
     }
 
@@ -412,7 +617,7 @@ internal static partial class VideoLifetimeTests
             var check = scene.Player.MeasureCameraDelayAsync();
             Check(!check.IsCompleted && !scene.Player.IsTracking, "The check did not take the gimbal: " + scene.Seen);
             scene.Run(() => check.IsCompleted, "the check after tracking");
-            Check(check.Result.HasValue && !scene.Player.IsTracking && scene.Notes.Length == 0 &&
+            Check(check.Result != null && !scene.Player.IsTracking && scene.Notes.Length == 0 &&
                 Math.Abs((scene.LastPitch ?? double.NaN) - start) < .1, "The check stopped itself: " + scene.Seen);
         }
     }
@@ -425,11 +630,12 @@ internal static partial class VideoLifetimeTests
         {
             for (int round = 1; round <= 2; round++)
             {
+                scene.AtCommand();
                 double start = GimbalController.TargetPitchDeg;
                 var check = scene.Player.MeasureCameraDelayAsync();
                 scene.Run(() => scene.LastPitch == start + 10, "the first movement of check " + round);
                 scene.RunFor(100);
-                Check(scene.Player.TrackingStatus.Contains("1/4"), "The check does not wait for the picture. " + scene.Seen);
+                Check(scene.Player.TrackingStatus.Contains("step 1 of 8"), "The check does not wait for the picture. " + scene.Seen);
                 int before = scene.Commands.Length;
                 GimbalController.NudgeScreenTarget(0, 1, 6);
                 scene.Run(() => check.IsCompleted, "the stop of check " + round); scene.RunFor(300);
@@ -471,14 +677,14 @@ internal static partial class VideoLifetimeTests
         {
             var other = scene.SecondWindow();
             var first = scene.Player.MeasureCameraDelayAsync();
-            scene.Run(() => scene.Player.TrackingStatus.Contains("2/4"), "the second trial of the first window");
+            scene.Run(() => scene.Player.TrackingStatus.Contains(SecondStep), "the second trial of the first window");
             int before = scene.Commands.Length;
             var second = other.MeasureCameraDelayAsync();
-            scene.Run(() => first.IsCompleted && second.IsCompleted, "the end of both checks"); scene.RunFor(300);
-            Check(first.Result == null && second.Result.HasValue, "The newest check must win: " + first.Result + ", " +
-                second.Result + ". " + scene.Seen);
+            scene.Run(() => first.IsCompleted && second.IsCompleted, "the end of both checks", 60); scene.RunFor(300);
+            Check(first.Result == null && second.Result != null, "The newest check must win: " + first.Result?.PoseMs + ", " +
+                second.Result?.PoseMs + ". " + scene.Seen);
             Check(string.Join(",", scene.Commands.Skip(before).Where(item => item.Pitch.HasValue)
-                .Select(item => item.Pitch)) == "20,10,20,10" && scene.Notes.Length == 1,
+                .Select(item => item.Pitch)) == "20,10,20,10,20,10,20,10" && scene.Notes.Length == 1,
                 "The first check sent commands into the second one: " + scene.Seen);
         }
     }
@@ -492,7 +698,7 @@ internal static partial class VideoLifetimeTests
             Check(other.SelectRegion(new RectangleF(40, 30, 20, 20)), "The second window refused the selection");
             scene.Run(() => other.RegionReady, "a verified target in the second window");
             var check = scene.Player.MeasureCameraDelayAsync();
-            scene.Run(() => scene.Player.TrackingStatus.Contains("2/4") && other.RegionReady, "the second trial");
+            scene.Run(() => scene.Player.TrackingStatus.Contains(SecondStep) && other.RegionReady, "the second trial");
             Check(other.StartTracking(), "The second window refused tracking: " + ArmingState(other, scene.Peer));
             scene.Run(() => check.IsCompleted, "the stop of the check");
             Check(check.Result == null && other.IsTracking && scene.Notes.Length == 1 && scene.Notes[0].Title ==
@@ -506,11 +712,11 @@ internal static partial class VideoLifetimeTests
         using (var scene = new DelayScene(100))
         {
             var check = scene.Player.MeasureCameraDelayAsync();
-            scene.Run(() => scene.Player.TrackingStatus.Contains("2/4"), "the second trial");
+            scene.Run(() => scene.Player.TrackingStatus.Contains(SecondStep), "the second trial");
             scene.Player.ToggleFullscreen();
             scene.Run(() => check.IsCompleted, "the check in full screen");
             scene.Player.ToggleFullscreen();
-            Check(check.Result.HasValue && scene.Notes.Length == 0, "Full screen stopped the check: " + scene.Seen);
+            Check(check.Result != null && scene.Notes.Length == 0, "Full screen stopped the check: " + scene.Seen);
         }
     }
 
@@ -662,7 +868,7 @@ internal static partial class VideoLifetimeTests
         using (var ack = new ManualResetEventSlim())
         {
             var check = scene.Player.MeasureCameraDelayAsync();
-            scene.Run(() => scene.Player.TrackingStatus.Contains("2/4"), "the second trial");
+            scene.Run(() => scene.Player.TrackingStatus.Contains(SecondStep), "the second trial");
             scene.Filming = false; scene.Peer.HeldServoAck = ack;
             try
             {
@@ -683,7 +889,7 @@ internal static partial class VideoLifetimeTests
         using (var scene = new DelayScene(100))
         {
             var check = scene.Player.MeasureCameraDelayAsync();
-            scene.Run(() => scene.Player.TrackingStatus.Contains("2/4"), "the second trial");
+            scene.Run(() => scene.Player.TrackingStatus.Contains(SecondStep), "the second trial");
             scene.Filming = false;
             scene.Run(() => check.IsCompleted, "the check without video");
             Check(check.Result == null && scene.Player.TrackingStatus == "Camera delay check stopped: no live video",
@@ -778,11 +984,13 @@ internal static partial class VideoLifetimeTests
             {
                 scene.Filming = true;
                 scene.Run(() => scene.Player.DisplayedVideoFrame?.Fresh == true, "a new picture");
+                scene.AtCommand();
                 var check = scene.Player.MeasureCameraDelayAsync();
                 scene.Run(() => check.IsCompleted, "camera delay check " + round);
-                Check(check.Result.HasValue && scene.LastPitch == 0, "Check " + round + " failed: " + scene.Seen);
+                Check(check.Result != null && scene.LastPitch == 0, "Check " + round + " failed: " + scene.Seen);
                 if (round == 2) { break; }
                 int before = scene.Commands.Length;
+                scene.AtCommand();
                 var sweep = StartSweep(scene, -3);
                 scene.Run(() => scene.LastPitch == -3, "the sweep target");
                 SetField(scene.Player, "_learner", null);
@@ -1004,7 +1212,8 @@ internal static partial class VideoLifetimeTests
     {
         using (var scene = new DelayScene(100))
         {
-            SentAngles(-88);
+            // The mount stands at the last command, else the sweep must not start.
+            SentAngles(-88); scene.StartPitch = -88; scene.RunFor(300);
             SetField(scene.Player, "_sweepPause", new Func<int, Task>(wait => Task.Delay(1)));
             var sweep = StartSweep(scene, -95);
             scene.Run(() => sweep.IsCompleted, "the end of the sweep after a refused step");
@@ -1139,21 +1348,22 @@ internal static partial class VideoLifetimeTests
             SetField(host, "_updateInput", new Func<NOMADConfig, string, Action<VideoInputProfile>, Task<bool>>(
                 (config, name, change) =>
                 {
-                    var copy = input.Copy(); change(copy); saved.Add((int)copy.CameraDelayEstimateMs);
+                    change(input); saved.Add(input.PictureDelayMs);
                     return Task.FromResult(true);
                 }));
-            double before = used.CameraDelayEstimateMs;
+            int before = used.PictureDelayMs;
             Task Measure() => (Task)typeof(VideoInputPlayer).GetMethod("SaveMeasuredDelayAsync", Private).Invoke(host,
                 new object[] { input });
             var stopped = Measure();
-            scene.Run(() => scene.Player.TrackingStatus.Contains("2/4"), "the second trial");
+            scene.Run(() => scene.Player.TrackingStatus.Contains(SecondStep), "the second trial");
             GimbalController.NudgeScreenTarget(0, 1, 6);
             scene.Run(() => stopped.IsCompleted, "the end of the stopped check");
-            Check(!stopped.IsFaulted && saved.Count == 0 && used.CameraDelayEstimateMs == before,
+            Check(!stopped.IsFaulted && saved.Count == 0 && used.PictureDelayMs == before,
                 "A stopped check changed the delay: " + string.Join(",", saved) + ". " + scene.Seen);
+            scene.AtCommand();
             var complete = Measure();
             scene.Run(() => complete.IsCompleted, "the complete check");
-            Check(!complete.IsFaulted && saved.Count == 1 && saved[0] >= 200 && used.CameraDelayEstimateMs == saved[0],
+            Check(!complete.IsFaulted && saved.Count == 1 && saved[0] >= 200 && used.PictureDelayMs == saved[0],
                 "A complete check did not save its delay one time: " + string.Join(",", saved) + ". " + scene.Seen);
         }
     }

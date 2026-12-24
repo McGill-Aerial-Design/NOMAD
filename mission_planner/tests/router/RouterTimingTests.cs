@@ -34,7 +34,7 @@ internal static partial class GroundRouterTests
         internal readonly GroundLinkRouter Router;
         internal readonly List<PhysicalLink> Links;
 
-        internal TimingRouter()
+        internal TimingRouter(Action<GroundLinkRouter.RouterConfig> tweak = null)
         {
             var config = MultiConfig(32400);
             config.Links = config.Links.Take(2).ToList();
@@ -43,6 +43,7 @@ internal static partial class GroundRouterTests
             config.PacketTimeoutSec = 3;
             config.FailoverCooldownSec = 2;
             config.PreferredLinkReconnectDelaySec = 1;
+            tweak?.Invoke(config);
             Router = new GroundLinkRouter(config, Clock.Source);
             Links = TimingField<List<PhysicalLink>>(Router, "_links");
             foreach (var consumer in TimingField<List<LocalConsumer>>(Router, "_consumers"))
@@ -135,8 +136,9 @@ internal static partial class GroundRouterTests
                 fixture.Clock.Seconds = 1;
                 TimingCall(fixture.Router, "Tick", fixture.Clock.Seconds);
                 Check(link.Stats.IsHeard == expected, name + ": IsHeard is " + link.Stats.IsHeard);
-                Check(link.Stats.IsConnected && link.Stats.HeartbeatCount == 1 && link.Stats.Health == LinkHealth.Excellent,
-                    name + ": the health changed to " + link.Stats.Health);
+                Check(link.Stats.IsConnected && link.Stats.HeartbeatCount == (expected ? 1 : 0) &&
+                    link.Stats.Health == (expected ? LinkHealth.Excellent : LinkHealth.Critical),
+                    name + ": the health is " + link.Stats.Health + " with " + link.Stats.HeartbeatCount + " heartbeats");
                 fixture.Clock.Seconds = 2;
                 TimingCall(fixture.Router, "ProcessIncoming", link, Frames.Marker(1, 1), Frames.Marker(1, 1).Length);
                 fixture.Clock.Seconds = 2.5;
@@ -149,6 +151,7 @@ internal static partial class GroundRouterTests
         Heard("autopilot with a different component", true, Frames.V2(1, 5, 0, 0, Payload(quadrotor, ardupilot)));
         Heard("component 1 without an autopilot type", true, Frames.V2(1, 1, 0, 0, Payload(quadrotor, invalid)));
         Heard("ground station", false, Frames.V2(255, 190, 0, 0, Payload(station, invalid)));
+        Heard("ground station with component 1", false, Frames.V2(255, 1, 0, 0, Payload(station, invalid)));
         Heard("ground station, MAVLink 1", false, Frames.V1(255, 190, 0, 0, Payload(station, invalid)));
         Heard("ground station, autopilot 0", false, Frames.V2(255, 190, 0, 0, Payload(station, 0)));
         Heard("companion computer", false, Frames.V2(1, 191, 0, 0, Payload(companion, invalid)));
@@ -302,7 +305,7 @@ internal static partial class GroundRouterTests
             TimingCall(fixture.Router, "SetActiveLink", "radio", "dwell fixture");
             fixture.Clock.Seconds = 4;
             fixture.Receive(1, 1);
-            fixture.Links[0].LastPacket = 4;
+            fixture.Links[0].LastPacket = fixture.Links[0].Aircraft[1] = 4;
             fixture.Links[0].HealthySince = 3.001;
             fixture.Select();
             Check(fixture.Router.ActiveLink == "radio", "preferred link waits below 1s healthy dwell");
@@ -342,6 +345,7 @@ internal static partial class GroundRouterTests
             TimingSet(fixture.Router, "_paramLink", "cell");
             TimingSet(fixture.Router, "_paramActivity", 0.0);
             fixture.Clock.Seconds = 4;
+            fixture.Links[0].LastPacket = fixture.Links[0].Aircraft[1] = 4;
             fixture.Receive(1, 1);
             Check(TimingField<string>(fixture.Router, "_paramLink") == "cell", "parameter pin remains at exactly 4s");
             fixture.Clock.Jump(-jump);

@@ -186,10 +186,11 @@ namespace NOMAD.MissionPlanner
             LastMatchDiagnostic = "Verified geometry and selected-surface appearance";
             var bounds = candidate.Bounds;
             _preferPrior = true;
-            bounds = RectangleF.Intersect(bounds, new RectangleF(0, 0, current.Width, current.Height));
+            // Cut in frame pixels, after the scale: the rounding of the scale can move an edge out of the frame.
+            bounds = RectangleF.Intersect(new RectangleF(bounds.X * scaleX, bounds.Y * scaleY, bounds.Width * scaleX,
+                bounds.Height * scaleY), new RectangleF(0, 0, frameSize.Width, frameSize.Height));
             return new VisualTrackingResult(VisualTrackingState.Verified, "Selected surface area verified",
-                new RectangleF(bounds.X * scaleX, bounds.Y * scaleY, bounds.Width * scaleX, bounds.Height * scaleY),
-                point, _motionHint);
+                bounds, point, _motionHint);
         }
 
         private VisualTrackingResult Search(VisualFrameContext context, string status)

@@ -69,13 +69,12 @@ namespace NOMAD.MissionPlanner
             _surface.InvalidateVisual();
         }
 
-        // The draft as profile text to save, and marking ends; null when not marking.
+        // The draft as profile text to save; null when not marking. Marking ends when the camera has the mask, because the
+        // profile can refuse it.
         internal string FinishAirframeMarking()
         {
             if (_learner != null) { StopAirframeLearning("Learning stopped"); return null; }
-            var draft = _airframeDraft;
-            EndAirframeMarking();
-            return draft?.Encode();
+            return _airframeDraft?.Encode();
         }
 
         internal void CancelAirframeMarking() => EndAirframeMarking();
@@ -90,6 +89,7 @@ namespace NOMAD.MissionPlanner
         internal void ApplyAirframe(string text)
         {
             ValidateUiThread();
+            EndAirframeMarking();
             _input.AirframeMask = text;
             int count = ActiveAirframe().Count;
             SetTrackingStatus(count == 0 ? "Airframe mask cleared"

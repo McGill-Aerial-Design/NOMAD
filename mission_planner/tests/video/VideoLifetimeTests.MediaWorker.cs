@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -565,6 +566,71 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    // A tracking call has 2 s. Windows reads code from the disk at its first use, so a disk that stops for 3.8 s
+    // ends a worker in its first tracking calls. The load of the tracker has 120 s and must read that code. A new
+    // folder makes the files of the worker new for Windows too. Without this load, Object waited for the disk 7570 times
+    // and Area 260 times.
+    private static void TrackerLoadsItsCode()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-code-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before the new folder");
+        MediaWorkerHost.FixtureDirectory = directory;
+        try
+        {
+            MediaWorkerHost.RequestStart();
+            var late = new List<string>();
+            using (MediaWorkerHost.Open(CancellationToken.None)) { } // The load below is without the worker start.
+            var load = Stopwatch.StartNew();
+            using (new MediaWorkerTracker(CancellationToken.None, VisualTrackingMode.Object, false))
+            { Console.WriteLine("  first load of a tracker: " + load.ElapsedMilliseconds + " ms"); }
+            using (var texture = AreaSurfaceImage())
+            using (var image = new Bitmap(1920, 1440))
+            using (var blank = new Bitmap(1920, 1440))
+            foreach (var mode in new[] { VisualTrackingMode.Object, VisualTrackingMode.Area })
+            using (var tracker = new MediaWorkerTracker(CancellationToken.None, mode, false))
+            {
+                var target = new RectangleF(660, 510, 540, 420);
+                using (var graphics = Graphics.FromImage(image))
+                {
+                    // An area needs texture in the complete picture. An object must be different from its ground.
+                    graphics.DrawImage(texture, new Rectangle(Point.Empty, image.Size));
+                    if (mode == VisualTrackingMode.Object)
+                    {
+                        graphics.Clear(Color.FromArgb(40, 40, 40));
+                        graphics.DrawImage(texture, target, new RectangleF(0, 0, 180, 140), GraphicsUnit.Pixel);
+                    }
+                }
+                int worker = CurrentMediaWorker().Id;
+                long before = StallWitness.PageReads(worker);
+                VisualTrackingResult seen = null;
+                void Step(string name, Action call)
+                {
+                    var clock = Stopwatch.StartNew(); call();
+                    long now = StallWitness.PageReads(worker);
+                    string text = mode + " " + name + ": " + (now - before) + " page reads, " + clock.ElapsedMilliseconds + " ms";
+                    Console.WriteLine("  " + text);
+                    if (now - before > 50) { late.Add(text); }
+                    before = now;
+                }
+                Step("selection", () => tracker.Initialize(image, target, CancellationToken.None));
+                Step("first frames", () => { for (int frame = 0; frame < 4; frame++) { seen = tracker.Update(image, CancellationToken.None); } });
+                Check(seen.Found, mode + " did not follow the image: " + seen.Status);
+                Step("camera turn", () => tracker.Update(image, CancellationToken.None, new VisualFrameContext(new PointF(6, 0))));
+                Step("lost target", () => seen = tracker.Update(blank, CancellationToken.None));
+                Check(!seen.Found, mode + " found its target in an empty image");
+                Step("search after a gap", () => tracker.Update(image, CancellationToken.None, new VisualFrameContext(null, true)));
+            }
+            Check(late.Count == 0, "Timed calls still load code from the disk: " + string.Join("; ", late));
+        }
+        finally
+        {
+            MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit from the new folder");
+            MediaWorkerHost.FixtureDirectory = null; MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+    }
+
     private static void MediaWorkerIsolation()
     {
         VideoTrackingSample lastTracking = null;
@@ -812,6 +878,129 @@ internal static partial class VideoLifetimeTests
 
     private static int ActiveOperations(string name) =>
         (MediaWorkerHost.FixtureStats().Text ?? "").Split(',').Count(operation => operation == name);
+
+    // One kept view per channel serves repeated frames, drops the old mapping on growth, reuses it on shrink,
+    // rejects headers wider than the view, and releases mapping handles and pixel storage after channel close.
+    private static void MediaSharedViewResizeAndClose()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-media-view-" + Guid.NewGuid().ToString("N"));
+        MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before shared view check");
+        long allocatedBefore = MediaPixels.AllocatedBytes;
+        Directory.CreateDirectory(directory);
+        MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
+        try
+        {
+            MediaWorkerHost.RequestStart();
+            string firstMapping, secondMapping, pipeMapping;
+            using (var depth = new MediaWorkerDepth(new Size(64, 48), CancellationToken.None))
+            {
+                var channel = GetField<MediaChannel>(depth, "_channel");
+                CheckQuadrants(depth, 64, 48, 30, 90, 150, 210);
+                firstMapping = GetField<string>(channel, "_mapping");
+                var firstView = GetField<MemoryMappedViewAccessor>(channel, "_view");
+                Check(firstMapping != null && firstView != null, "Channel did not keep its mapping and view");
+
+                CheckQuadrants(depth, 64, 48, 60, 120, 180, 240);
+                Check(GetField<string>(channel, "_mapping") == firstMapping &&
+                    ReferenceEquals(GetField<MemoryMappedViewAccessor>(channel, "_view"), firstView),
+                    "Same-size frame replaced the kept mapping or view");
+
+                CheckQuadrants(depth, 640, 480, 240, 180, 120, 60);
+                secondMapping = GetField<string>(channel, "_mapping");
+                var secondView = GetField<MemoryMappedViewAccessor>(channel, "_view");
+                Check(secondMapping != null && secondMapping != firstMapping && secondView != null &&
+                    !ReferenceEquals(secondView, firstView), "Larger frame did not replace the mapping and view");
+                CheckMappingGone(firstMapping, "old mapping after frame growth");
+
+                CheckQuadrants(depth, 128, 96, 51, 204, 102, 153);
+                Check(GetField<string>(channel, "_mapping") == secondMapping &&
+                    ReferenceEquals(GetField<MemoryMappedViewAccessor>(channel, "_view"), secondView),
+                    "Smaller frame replaced the kept mapping or view");
+            }
+            CheckMappingGone(secondMapping, "mapping after depth channel close");
+
+            using (var pipeline = MediaWorkerPipeline.Create())
+            {
+                pipeline.Start("fixture", CancellationToken.None);
+                MediaPixels.Dispose(pipeline.ReadFrame(CancellationToken.None, out _, out _));
+                var channel = GetField<MediaChannel>(pipeline, "_channel");
+                pipeMapping = GetField<string>(channel, "_mapping");
+                var pipeView = GetField<MemoryMappedViewAccessor>(channel, "_view");
+                MediaPixels.Dispose(pipeline.ReadFrame(CancellationToken.None, out _, out _));
+                Check(pipeMapping != null && GetField<string>(channel, "_mapping") == pipeMapping &&
+                    ReferenceEquals(GetField<MemoryMappedViewAccessor>(channel, "_view"), pipeView),
+                    "Pipeline did not keep its mapping and view across frames");
+            }
+            CheckMappingGone(pipeMapping, "mapping after pipeline channel close");
+
+            string prefix = "Local\\NOMAD.Media.Test." + Guid.NewGuid().ToString("N") + ".";
+            using (var map = MediaPixels.Create(prefix + "cap", 4096))
+            using (var view = map.CreateViewAccessor(0, 4096, MemoryMappedFileAccess.ReadWrite))
+            {
+                bool rejected = false;
+                try
+                {
+                    MediaPixels.Read(new MediaMessage
+                    { Mapping = prefix + "cap", Width = 16, Height = 16, Capacity = 8192 }, prefix, view);
+                }
+                catch (InvalidDataException) { rejected = true; }
+                Check(rejected, "Kept view accepted a header capacity larger than the view");
+            }
+        }
+        finally
+        {
+            try { MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "shared view fixture worker exit"); }
+            finally { MediaWorkerHost.FixtureMode = false; MediaWorkerHost.FixtureDirectory = null; }
+            MediaWorkerHost.RequestStart();
+            DeleteFixtureDirectory(directory);
+        }
+        Check(MediaPixels.AllocatedBytes == allocatedBefore,
+            "MediaPixels.AllocatedBytes did not return after shutdown: " + MediaPixels.AllocatedBytes +
+            " != " + allocatedBefore);
+    }
+
+    private static void CheckQuadrants(MediaWorkerDepth depth, int width, int height, int q0, int q1, int q2, int q3)
+    {
+        using (var image = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+        using (var graphics = Graphics.FromImage(image))
+        {
+            int halfW = width / 2, halfH = height / 2;
+            using (var b0 = new SolidBrush(Color.FromArgb(255, q0, q0, q0)))
+            using (var b1 = new SolidBrush(Color.FromArgb(255, q1, q1, q1)))
+            using (var b2 = new SolidBrush(Color.FromArgb(255, q2, q2, q2)))
+            using (var b3 = new SolidBrush(Color.FromArgb(255, q3, q3, q3)))
+            {
+                graphics.FillRectangle(b0, 0, 0, halfW, halfH);
+                graphics.FillRectangle(b1, halfW, 0, width - halfW, halfH);
+                graphics.FillRectangle(b2, 0, halfH, halfW, height - halfH);
+                graphics.FillRectangle(b3, halfW, halfH, width - halfW, height - halfH);
+            }
+            float[] grid = depth.Estimate(image, false, CancellationToken.None, out _);
+            for (int row = 0; row < MediaWorkerDepth.Rows; row++)
+            {
+                for (int col = 0; col < MediaWorkerDepth.Columns; col++)
+                {
+                    int grey = row < MediaWorkerDepth.Rows / 2 ? (col < MediaWorkerDepth.Columns / 2 ? q0 : q1)
+                        : (col < MediaWorkerDepth.Columns / 2 ? q2 : q3);
+                    float expected = grey / 255f;
+                    float actual = grid[row * MediaWorkerDepth.Columns + col];
+                    Check(Math.Abs(actual - expected) < 1e-4f, "Wrong pixels at " + width + "x" + height +
+                        " cell (" + col + "," + row + "): got " + actual + ", expected " + expected);
+                }
+            }
+        }
+    }
+
+    private static void CheckMappingGone(string name, string label)
+    {
+        // The worker closes its side a moment after the host.
+        bool Gone()
+        {
+            try { using (MemoryMappedFile.OpenExisting(name, MemoryMappedFileRights.Read)) { return false; } }
+            catch (FileNotFoundException) { return true; }
+        }
+        Check(SpinWait.SpinUntil(Gone, 5000), "Mapping handle remained open for " + label + ": " + name);
+    }
 
     private static void MediaWorkerHeldOperations()
     {

@@ -75,9 +75,11 @@ internal static partial class VideoLifetimeTests
             Run("media worker replaces a damaged vision file and names one that is in use", DamagedVisionFile);
             Run("native worker start that fails after launch stops the launched child", MediaWorkerFailedStart);
             Run("media worker failures reach the operator and the logs", MediaWorkerErrors);
+            Run("a tracker loads its code before its first timed call", TrackerLoadsItsCode);
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
             Run("media worker cancels an operation that waits for the GPU", CanceledWaitForTheGpu);
+            Run("media shared view survives resize and releases mapping handles on close", MediaSharedViewResizeAndClose);
             Run("fisheye lens change fences frames of the old map", LensChangeFencesOldFrames);
             Run("a flight command finds its fonts and drawings loaded", () => FirstUseInNewProgram(references));
             // Uses the fixture worker; later cases start the production worker again.
@@ -90,6 +92,8 @@ internal static partial class VideoLifetimeTests
             Run("native RTSP discovery tolerates receivers that reset OPTIONS", () => NativeRtspDiscovery(true));
             Run("native media transport and opt-in isolated GPU pipeline", NativeMediaTransport);
             Run("native CPU tracking latency includes the media worker handoff", NativeCpuTrackingLatency);
+            Run("native Area tracking keeps a target at the image edge", NativeAreaAtTheEdge);
+            Run("native Object tracking reports two equal objects as a lost identity", NativeEqualObjects);
             Run("native tracking latency under depth load (report)", TrackingUnderDepthLoad);
             Run("local capture inputs share playback and exact device ownership", LocalCaptureInputs);
             Run("local capture profile validation and configuration round trip", LocalCaptureProfiles);
@@ -130,6 +134,7 @@ internal static partial class VideoLifetimeTests
             Run("geo ghosts at their own height, inside the image, linked on the ground", GeoGhostsOnGround);
             Run("geo marks on live video: oblique round trip, ring pick, labels and done", GeoLiveMarkersAndPick);
             Run("geo snapshots in a live player: freeze, marks, Space, save and clear on change", GeoSnapshotsInPlayer);
+            Run("geo snapshots: Save names a picture that was not written", GeoSnapshotLostPicture);
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
             Run("depth far trunks at low and high altitude", DepthFarTrunks);
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);
@@ -167,6 +172,9 @@ internal static partial class VideoLifetimeTests
             Run("command end: a full thread pool does not delay the hold", CommandEndWithFullThreadPool);
             Run("command end: Settings Save writes one hold", CommandEndsAtSettingsSave);
             Run("settings: a save uses the present file, not the old values of this window", SettingsUseThePresentFile);
+            Run("camera, arrow keys and Settings on a disk that does not answer", ProfileSavesOnSlowDisk);
+            Run("a flight command during the payload wait of Settings gives the inputs back", FlightCommandDuringPayloadWait);
+            Run("a gimbal rate that changes while Settings opens stays after Save", GimbalRateWhileSettingsOpens);
             Run("command end: another aircraft on the link; the hold goes to the old one", CommandEndsAtAircraftChange);
             Run("command end: another link; the hold goes to the old aircraft", CommandEndsAtLinkChange);
             Run("command end: LOITER or disarmed gets nothing", CommandEndLeavesThePilotAlone);
@@ -223,6 +231,8 @@ internal static partial class VideoLifetimeTests
             Run("gimbal demand holds only after the gimbal can reach it", DemandFollowerTiming);
             Run("native motion history, actual delayed samples and submitted pose steps", NativeMotionHistory);
             Run("native primary mount, held target, cached HOME and reboot references", NativeMotionReferences);
+            Run("the report of an autopilot mount gives the gimbal angles", MountReportGivesTheGimbalAngles);
+            Run("the report of a servo mount on a leaning aircraft gives its command", ServoMountGivesItsCommand);
             Run("delayed tracking stays centered through aircraft yaw and reversal", DelayedTrackingResponse);
             Run("lock order: a lost target during a gimbal request ends fly follow", LostTargetDuringGimbalRequest);
             Run("lock order: a failed tracker during a gimbal request ends fly follow", FailedTrackerDuringGimbalRequest);
@@ -299,7 +309,9 @@ internal static partial class VideoLifetimeTests
             Run("model construction cancellation joins and disposes during shutdown", ModelLoadShutdown);
             Run("detection targeting picks, confirms, re-acquires and auto-chooses boxes", DetectionTargetingRules);
             Run("built-in model classes persist for the built-in choice", BuiltinClassSelection);
-            Run("camera delay probe samples, thresholds, estimates and steps", CameraDelayProbeRules);
+            Run("camera delay probe: samples and step targets", CameraDelayProbeRules);
+            Run("camera delay probe: known delays", CameraDelayProbeResults);
+            Run("camera delay probe: refusals", CameraDelayProbeRefusals);
             Run("camera delay check: another aircraft gets no gimbal command",
                 () => CameraDelayCheckStopsFor("aircraft", "the aircraft, its connection or the saved settings changed"));
             Run("camera delay check: another aircraft gets no servo command",
@@ -327,11 +339,19 @@ internal static partial class VideoLifetimeTests
                 () => CameraDelayCheckRemembers("flight", "a NOMAD flight command is active"));
             Run("camera delay check: a page switch and back during the acknowledgement counts",
                 () => CameraDelayCheckRemembers("page", "the Video page is hidden"));
-            Run("camera delay check: a complete check", CompleteCameraDelayCheck);
+            Run("camera delay check: a complete check", () => CompleteCameraDelayCheck(300, 100));
             Run("camera delay check: the picture of an earlier movement does not count", EarlierMovementDoesNotCount);
             Run("camera delay check: a slow movement is not a still picture", SlowMovementIsNotStill);
             Run("camera delay check: a slow gimbal ends each movement before the next one", SlowGimbalEndsEachMovement);
             Run("camera delay check: a start during tracking is complete", CameraDelayCheckStartsDuringTracking);
+            Run("camera delay check: telemetry later than the picture", () => CompleteCameraDelayCheck(40, 200));
+            Run("camera delay check of a servo gimbal", CameraDelayCheckOfAServoGimbal);
+            Run("camera delay in the video profile", CameraDelayInTheProfile);
+            Run("camera delay: each open window gets a new value", MeasuredDelayReachesEachWindow);
+            Run("camera delay: the operator confirms a value that can be too long", UncertainDelayNeedsTheOperator);
+            Run("camera delay: a pose after the picture", PoseAfterThePicture);
+            Run("camera delay check needs a gimbal report", CameraDelayCheckNeedsAReport);
+            Run("camera delay check: the operator stops it", OperatorStopsTheCameraDelayCheck);
             Run("camera delay check: each stop gives a notice", EachStoppedCheckGivesANotice);
             Run("camera delay check: a short busy link delays the return", ShortBusyLinkDelaysTheReturn);
             Run("camera delay check: Look Down during the return wins", OperatorWinsDuringTheReturn);
@@ -386,6 +406,8 @@ internal static partial class VideoLifetimeTests
             Run("airframe sweep: arming during the turn ends learning", ArmingDuringTheTurnEndsLearning);
             Run("ground height comes from rangefinder, terrain or HOME", GroundHeightFromTelemetry);
             Run("clicked and automatic detections follow with the gimbal until Stop", DetectionFollowsGimbal);
+            Run("follow requests: each end stays an end until the operator asks again", FollowRequestsEnd);
+            Run("follow requests: after a lost identity the operator selects", LostIdentityNeedsTheOperator);
             Run("bounded gimbal tracking angles", BoundedTrackingAngles);
             Run("generic visual worker selection, replacement, loss and retirement", GenericVisualWorker);
             Run("tracker and result failures reach the operator", TrackerFailures);

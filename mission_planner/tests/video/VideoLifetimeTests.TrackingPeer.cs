@@ -34,6 +34,8 @@ internal static partial class VideoLifetimeTests
     // prints at most 3 slow passes: a pass that stays slow is a fault of the video view.
     private static void SettleWindow(TrackingPeer peer, EmbeddedVideoPlayer player, FakeVideoPipeline pipeline)
     {
+        // The first call loads code. The cases call it directly after the start of the tracking, also when nothing is wrong.
+        ArmingState(player, peer);
         for (int slow = 1; ; slow++)
         {
             var clock = Stopwatch.StartNew();
@@ -178,13 +180,14 @@ internal static partial class VideoLifetimeTests
             }
         }
 
-        internal void Attitude(float radians, byte system = 201, uint boot = 1)
+        internal void Attitude(float radians, byte system = 201, uint boot = 1, float rollDegrees = 0)
         {
             lock (_gate)
             {
                 if (system == 201) { _heading = radians; _boot = boot; _attitudeTicks = Stopwatch.GetTimestamp(); }
                 Send(MAVLink.MAVLINK_MSG_ID.ATTITUDE,
-                    new MAVLink.mavlink_attitude_t { time_boot_ms = boot, yaw = radians }, system);
+                    new MAVLink.mavlink_attitude_t { time_boot_ms = boot, yaw = radians,
+                        roll = rollDegrees * (float)Math.PI / 180 }, system);
             }
         }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using MissionPlanner;
@@ -18,8 +19,14 @@ namespace NOMAD.MissionPlanner
             get;
         }
         internal bool Submitted => Outcome == GimbalRequestOutcome.Submitted;
-        internal GimbalRequestResult(GimbalRequestOutcome outcome, string message)
+        // When the acknowledgement of the pitch servo arrived; null without one.
+        internal long? AcknowledgedTicks
         {
+            get;
+        }
+        internal GimbalRequestResult(GimbalRequestOutcome outcome, string message, long? acknowledgedTicks = null)
+        {
+            AcknowledgedTicks = acknowledgedTicks;
             Outcome = outcome;
             Message = message;
         }
@@ -277,6 +284,7 @@ namespace NOMAD.MissionPlanner
                     if (axes.Length != 0)
                     {
                         bool dispatched = false;
+                        long? acknowledged = null;
                         foreach (var axis in axes)
                         {
                             RefreshConnection();
@@ -298,6 +306,7 @@ namespace NOMAD.MissionPlanner
                                 axis.Channel, pwm, 0, 0, 0, 0, 0, acknowledgeServos),
                                 () => record?.Invoke(new GimbalDispatch(axis.Axis, angle))).ConfigureAwait(false))
                             { return Result(GimbalRequestOutcome.Unknown, "Servo target not confirmed; check before retrying."); }
+                            if (acknowledgeServos && axis.Axis == "Pitch") { acknowledged = Stopwatch.GetTimestamp(); }
                         }
                         lock (Gate)
                         {
@@ -311,7 +320,7 @@ namespace NOMAD.MissionPlanner
                         }
                         return Result(GimbalRequestOutcome.Submitted, acknowledgeServos
                             ? "Servo targets acknowledged; physical position not observed."
-                            : "Servo targets sent; acceptance and physical position not observed.");
+                            : "Servo targets sent; acceptance and physical position not observed.", acknowledged);
                     }
                     // Native helpers may emit before returning a Task; never invoke them on the UI or under Gate.
                     if (configure && !await RecordAsync(connection.doCommandAsync(system, component,
@@ -352,7 +361,7 @@ namespace NOMAD.MissionPlanner
             finally { lock (Gate) { _payloadBusy = false; } }
         }
         private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
-        private static GimbalRequestResult Result(GimbalRequestOutcome outcome, string message) =>
-            new GimbalRequestResult(outcome, message);
+        private static GimbalRequestResult Result(GimbalRequestOutcome outcome, string message,
+            long? acknowledgedTicks = null) => new GimbalRequestResult(outcome, message, acknowledgedTicks);
     }
 }

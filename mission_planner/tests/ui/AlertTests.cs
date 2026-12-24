@@ -1851,12 +1851,12 @@ internal static partial class PluginUiTests
         aircraft.Port.Open = true;
         monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3, 17), () => aircraft.Battery(25));
         string live = Cards();
-        Check(live.Contains("ARMED") && live.EndsWith(" | COLOR 3D Fix (17 sats) | COLOR 25.0V") && live.StartsWith("COLOR "),
+        Check(!live.Contains("ARMED") && live.EndsWith(" | COLOR 3D Fix (17 sats) | COLOR 25.0V") && live.StartsWith("COLOR "),
             "The cards of a live aircraft show: " + live);
 
         monitor.Wait(15); monitor.After(aircraft.Heartbeat, () => aircraft.Battery(25));
         string stopped = Cards();
-        Check(stopped.Contains("ARMED | Unknown · last 3D Fix (17 sats) | COLOR 25.0V") &&
+        Check(stopped.Contains(" | Unknown · last 3D Fix (17 sats) | COLOR 25.0V") &&
             service.Notifications[0].Title == "GPS No Data", "Only the GPS message stopped, and the cards show: " + stopped);
         monitor.Wait(15); monitor.After(() => aircraft.Gps(3, 17), () => aircraft.Battery(25));
         string mode = Cards().Split('|')[0];
@@ -1867,11 +1867,15 @@ internal static partial class PluginUiTests
         string time = last.ToLocalTime().ToString("HH:mm:ss");
         const string Old = " | Unknown · last 3D Fix (17 sats) | Unknown · last 25.0V";
         string silent = Cards();
-        Check(silent.StartsWith("Not heard since " + time + " · last ") && silent.EndsWith(" · ARMED" + Old), "10 s after the last packet, the cards show: " + silent);
+        Check(silent.StartsWith("Not heard since " + time + " · last ") && silent.EndsWith(Old), "10 s after the last packet, the cards show: " + silent);
         // The operator selects a different aircraft. Until the next check, the messages are still those of the old one.
         mav.lastvalidpacket = DateTime.UtcNow;
         monitor.After(aircraft.Heartbeat, () => aircraft.Gps(3, 17), () => aircraft.Battery(25));
         Check(Cards().EndsWith("COLOR 25.0V"), "The aircraft is not live again: " + Cards());
+        // The header says nothing about a log playback, so this card shows the arm state of the log.
+        aircraft.Link.logreadmode = true; string playback = Cards(); aircraft.Link.logreadmode = false;
+        Check(playback.Split('|')[0].EndsWith(" · ARMED ") && !Cards().Contains("ARMED"),
+            "The cards of a log playback show: " + playback + ", and after it: " + Cards());
         byte id = mav.sysid;
         mav.sysid = 9;
         string other = Cards();

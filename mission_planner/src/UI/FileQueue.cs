@@ -5,8 +5,9 @@ using System.Threading.Tasks;
 
 namespace NOMAD.MissionPlanner
 {
-    // Writes files on the pool, one after the other. A slow disk must not stop the UI thread, because it also sends the
-    // setpoints. The task has the error of its write: await it in Guard.TryAsync, and the report runs on the UI thread.
+    // Writes files away from the UI thread, one after the other. A slow disk must not stop the UI thread, because it also
+    // sends the setpoints. Each write has its own thread: Save in Settings waits for its write, and the hold comes after it, so
+    // a full thread pool must not delay the write. The task has the error of its write: await it in Guard.TryAsync, and the report runs on the UI thread.
     internal sealed class FileQueue
     {
         private readonly object _gate = new object();
@@ -17,7 +18,7 @@ namespace NOMAD.MissionPlanner
             lock (_gate)
             {
                 return Last = Last.ContinueWith(before => write(), CancellationToken.None,
-                    TaskContinuationOptions.None, TaskScheduler.Default);
+                    TaskContinuationOptions.LongRunning, TaskScheduler.Default);
             }
         }
 
