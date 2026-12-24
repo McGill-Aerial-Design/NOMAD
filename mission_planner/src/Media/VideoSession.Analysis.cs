@@ -24,7 +24,7 @@ namespace NOMAD.MissionPlanner
             internal readonly VideoFrame Frame;
             internal readonly bool Detect;
             internal readonly string Model;
-            internal bool DetectionDone, TrackingDone;
+            internal bool DetectionDone, TrackingDone, Shown;
             internal IReadOnlyList<VideoDetection> Detections = Array.Empty<VideoDetection>();
             internal string Identity = "";
             internal VideoRegionResult Region;
@@ -40,13 +40,15 @@ namespace NOMAD.MissionPlanner
             private readonly Action<DisplayCandidate, VideoFrame> _process;
             private readonly CancellationToken _token;
             private readonly Action _initialize, _cleanup;
+            private readonly Action<DisplayCandidate> _skipped;
             private DisplayCandidate _pending;
             private VideoFrame _lease;
             private bool _stopped;
             internal Task Completion { get; }
             internal AnalysisLane(Action<DisplayCandidate, VideoFrame> process, CancellationToken token,
-                Action initialize = null, Action cleanup = null)
+                Action initialize = null, Action cleanup = null, Action<DisplayCandidate> skipped = null)
             {
+                _skipped = skipped;
                 _process = process; _token = token; _initialize = initialize; _cleanup = cleanup;
                 Completion = Task.Factory.StartNew(Run, CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -56,6 +58,7 @@ namespace NOMAD.MissionPlanner
                 lock (_gate)
                 {
                     if (_stopped) { return; }
+                    if (_pending != null) { _skipped?.Invoke(_pending); }
                     _lease?.Dispose(); _pending = candidate; _lease = candidate.Frame.Retain();
                     _ready.Set();
                 }
@@ -109,7 +112,7 @@ namespace NOMAD.MissionPlanner
                 lock (_gate)
                 {
                     if (_stopped) { candidate.Frame.Dispose(); return; }
-                    if (_pending.Count == 4) { Emit(_pending.Dequeue(), true); }
+                    if (_pending.Count == 4) { Emit(_pending.Dequeue()); }
                     _pending.Enqueue(candidate);
                 }
             }
@@ -128,7 +131,7 @@ namespace NOMAD.MissionPlanner
                                 bool ready;
                                 lock (next.Gate) { ready = next.DetectionDone && next.TrackingDone; }
                                 if (!ready && next.Frame.AgeSeconds < .1) { break; }
-                                Emit(_pending.Dequeue(), !ready);
+                                Emit(_pending.Dequeue());
                             }
                         }
                     }
@@ -139,15 +142,18 @@ namespace NOMAD.MissionPlanner
                     { _stopped = true; while (_pending.Count != 0) { _pending.Dequeue().Frame.Dispose(); } }
                 }
             }
-            private void Emit(DisplayCandidate candidate, bool plain)
+            // Shows each result that is ready. One slow analysis does not hide the result of the other.
+            private void Emit(DisplayCandidate candidate)
             {
                 using (var frame = candidate.Frame)
                 {
                     IReadOnlyList<VideoDetection> detections; VideoRegionResult region; string identity;
                     lock (candidate.Gate)
                     {
-                        detections = plain ? Array.Empty<VideoDetection>() : candidate.Detections;
-                        region = plain ? null : candidate.Region; identity = plain ? "" : candidate.Identity;
+                        candidate.Shown = true;
+                        detections = candidate.DetectionDone ? candidate.Detections : Array.Empty<VideoDetection>();
+                        identity = candidate.DetectionDone ? candidate.Identity : "";
+                        region = candidate.TrackingDone ? candidate.Region : null;
                     }
                     long revision = _owner.DetectionRevision;
                     if (revision != frame.DetectionRevision) { detections = Array.Empty<VideoDetection>(); identity = ""; }

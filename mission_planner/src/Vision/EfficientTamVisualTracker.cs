@@ -77,7 +77,7 @@ namespace NOMAD.MissionPlanner
             { _initialized = false; return Result(VisualTrackingState.Lost, "Image size changed; select the object again"); }
             if (context.Discontinuous) { _recovering = true; _confirmations = 0; }
             if (_missed > MaximumMissedFrames)
-            { return Result(VisualTrackingState.Searching, "Object lost too long to re-identify; select it again"); }
+            { _initialized = false; return Result(VisualTrackingState.Lost, "Object lost too long to identify it; select again"); }
             var clock = System.Diagnostics.Stopwatch.StartNew();
             float[] image = Crop(frame);
             double cropMs = clock.Elapsed.TotalMilliseconds;

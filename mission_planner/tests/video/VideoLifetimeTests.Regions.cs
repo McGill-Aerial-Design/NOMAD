@@ -324,6 +324,7 @@ internal static partial class VideoLifetimeTests
         internal PointF? AimPoint;
         internal VisualFrameContext LastContext;
         internal bool HoldUpdates;
+        internal volatile int DelayMs;
         internal volatile Exception InitializeFault, UpdateFault, DisposeFault;
         internal readonly ManualResetEventSlim Disposing = new ManualResetEventSlim();
         internal volatile ManualResetEventSlim DisposeGate;
@@ -346,6 +347,7 @@ internal static partial class VideoLifetimeTests
             Check(Thread.CurrentThread.ManagedThreadId == _thread, "Tracker updated outside its owner worker");
             Updates++; Entered.Set();
             if (HoldUpdates) { Wait(Release, "native visual update release"); }
+            if (DelayMs > 0) { Thread.Sleep(DelayMs); }
             token.ThrowIfCancellationRequested();
             if (UpdateFault != null) { throw UpdateFault; }
             LastContext = context;

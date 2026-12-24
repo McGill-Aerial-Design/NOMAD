@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using NOMAD.MissionPlanner;
 
@@ -127,7 +129,13 @@ internal static partial class VisualTrackerTests
             Check(verified >= 38, "GPU tracker lost the small turning object: " + verified + "/40; " + tracker.LastDiagnostic);
             // After a long loss, a lone lookalike near the stale position must not be accepted by position alone.
             using (var empty = new Bitmap(field))
-            { for (int frame = 0; frame < 20; frame++) { tracker.Update(empty, CancellationToken.None); } }
+            {
+                var states = new List<VisualTrackingState>();
+                for (int frame = 0; frame < 20; frame++) { states.Add(tracker.Update(empty, CancellationToken.None).State); }
+                Check(states.Take(16).All(state => state == VisualTrackingState.Searching) &&
+                    states.Skip(16).All(state => state == VisualTrackingState.Lost),
+                    "The GPU tracker does not report the end of its search: " + string.Join(",", states));
+            }
             using (var lookalike = SmallObjectFrame(field, 960 + 160 + 40, 16))
             {
                 for (int frame = 0; frame < 6; frame++)

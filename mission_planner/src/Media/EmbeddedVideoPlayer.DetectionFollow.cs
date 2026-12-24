@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
@@ -10,13 +11,16 @@ namespace NOMAD.MissionPlanner
     // and the gimbal moves only after that tracker verifies the region and StartTracking's interlocks pass.
     public partial class EmbeddedVideoPlayer
     {
+        // From the end of the target: the tracker itself can search for 5 s before it reports the end.
         private const double FollowMemorySeconds = 3;
+        // Auto follow goes on with another target after this time without the present one.
+        private const double AutoFollowLostSeconds = 5;
         // A click that did not move the gimbal in this time does not move it later.
         private const double FollowClickSeconds = 5;
         private volatile bool _followWhenReady, _autoFollow;
         private string _followLabel;
         private RectangleF _followBounds;
-        private long _followSeenTicks;
+        private long _followSeenTicks, _followRevision, _readyTicks;
         // The gimbal claim at the request. A newer claim is a tracking that started later, also in another window.
         private long _followClaim;
         // Counts the cancels, which can come from other threads. A target from before the last cancel gives no request.
@@ -105,10 +109,16 @@ namespace NOMAD.MissionPlanner
             string label;
             bool ready;
             lock (_visionGate) { region = _selectedRegion; label = _selectedLabel; ready = _regionReady; }
+            long now = Stopwatch.GetTimestamp();
             if (region.HasValue)
             {
+                if (ready) { _readyTicks = now; }
                 if (current && label != null && ready && (_followWhenReady || IsTracking))
-                { _followLabel = label; _followBounds = region.Value; _followSeenTicks = Stopwatch.GetTimestamp(); }
+                { _followLabel = label; _followBounds = region.Value; _followRevision = _regionRevision; }
+                if (_followRevision == _regionRevision) { _followSeenTicks = now; }
+                if (_autoFollow && _trackingMode == VisualTrackingMode.Object && !_session.TrackerLoading &&
+                    (now - Math.Max(_readyTicks, _selectionStartedTicks)) / (double)Stopwatch.Frequency > AutoFollowLostSeconds)
+                { LoseTarget("Target not found for 5 s", "target not found for 5 s"); return; }
                 // An explicit refusal (calibration, limits, telemetry) ends the request; a transient one retries.
                 if (_followWhenReady && ready && !IsTracking && (StartTracking() || _trackingFeedback != null))
                 { _followWhenReady = false; }
@@ -122,7 +132,7 @@ namespace NOMAD.MissionPlanner
             float minimum = DetectionTargeting.MinimumSize(frame.Image.Size);
             VideoDetection next = null;
             if (_followLabel != null &&
-                (Stopwatch.GetTimestamp() - _followSeenTicks) / (double)Stopwatch.Frequency <= FollowMemorySeconds)
+                (now - _followSeenTicks) / (double)Stopwatch.Frequency <= FollowMemorySeconds)
             { next = DetectionTargeting.Reacquire(frame.Detections, _followLabel, _followBounds, minimum); }
             else { _followLabel = null; }
             if (next == null && _autoFollow && _trackingMode == VisualTrackingMode.Object)
@@ -136,7 +146,7 @@ namespace NOMAD.MissionPlanner
         private static void PaintConfirmation(VideoSurface surface, Media.DrawingContext graphics, RectangleF display,
             VideoDetection detection, RectangleF area)
         {
-            float arm = System.Math.Max(6, System.Math.Min(display.Width, display.Height) / 4);
+            float arm = Math.Max(6, Math.Min(display.Width, display.Height) / 4);
             foreach (var corner in new[] { new PointF(display.Left, display.Top), new PointF(display.Right, display.Top),
                 new PointF(display.Left, display.Bottom), new PointF(display.Right, display.Bottom) })
             {
