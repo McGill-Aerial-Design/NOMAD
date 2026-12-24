@@ -5,7 +5,7 @@
   "board": "CubeOrangePlus",
   "apj_board_id": 1063,
   "patch": "controlled-termination.patch",
-  "patch_sha256": "4beb471e4b1fc769d6285c09c44fbd1618fab81caac0b13ca4c69a3a121d2be8",
+  "patch_sha256": "3a694c54f11492003e3b26c7e27b92aeb5c263f0bc12199ce53e3f07f7590ebf",
   "license": "GPL-3.0-or-later",
   "private_mode_id": 29,
   "controlled_action": 44,
