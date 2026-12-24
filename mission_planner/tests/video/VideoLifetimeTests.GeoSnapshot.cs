@@ -633,7 +633,6 @@ internal static partial class VideoLifetimeTests
                     player.GeoDirectory = directory;
                     form.Controls.Add(WpfUi.Host(player)); form.Show();
                     player.StartStream(); Wait(pipeline.ReadEntered, "geo source");
-                    peer.ReadClock(); // A pose needs the clock of the aircraft.
                     player.BeginGeo(); player.VideoControls.GeoTargetHeight.Text = "0";
                     peer.Position(45, 0, 200, 100); PlayerVisionFrame(player, pipeline, Color.Black);
                     string refusal = player.FreezeGeoSnapshot();
