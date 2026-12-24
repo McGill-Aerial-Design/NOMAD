@@ -238,7 +238,8 @@ internal static partial class VideoLifetimeTests
         {
             peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 1,
                 MAVLink.MAV_PARAM_TYPE.INT8, null);
-            peer.MotionPosition(45, 0, 200, 100); peer.Receive();
+            // A player asks for each picture. Here there is one request, so the clock of the aircraft must be known.
+            peer.ReadClock(); peer.MotionPosition(45, 0, 200, 100); peer.Receive();
             var clock = Stopwatch.StartNew();
             history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
             peer.Until(() => peer.IntervalRequests.Length == 1, "the request for gimbal reports");
