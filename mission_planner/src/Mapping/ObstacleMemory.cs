@@ -58,7 +58,7 @@ namespace NOMAD.MissionPlanner
         }
 
         private readonly Dictionary<long, Cell> _cells = new Dictionary<long, Cell>();
-        // For ClearSeenThrough: one bit for each cell around the aircraft (512 kB). It is empty between two calls.
+        // For ClearSeenThrough: one bit for each cell around the aircraft (512 kB). Each call clears it first.
         private ulong[] _seenGrid;
         private object _epoch;
         private double _homeLatitude, _homeLongitude, _lastHeading = double.NaN, _lastSeconds;
@@ -179,6 +179,7 @@ namespace NOMAD.MissionPlanner
             // Most steps of a ray are in no cell, and a look in the dictionary is slow. So each step looks at one bit first.
             // A ray ends 1000 m from the aircraft at most, and the grid goes 1024 cells to each side: no step is outside.
             var grid = _seenGrid ?? (_seenGrid = new ulong[SeenGridSize * SeenGridSize / 64]);
+            Array.Clear(grid, 0, grid.Length);
             long originX = (long)Math.Floor(east / CellMeters) - SeenGridHalf;
             long originY = (long)Math.Floor(north / CellMeters) - SeenGridHalf;
             foreach (long key in _cells.Keys)
@@ -220,7 +221,6 @@ namespace NOMAD.MissionPlanner
                     }
                 }
             }
-            Array.Clear(grid, 0, grid.Length);
             foreach (long key in passed)
             {
                 var cell = _cells[key];
