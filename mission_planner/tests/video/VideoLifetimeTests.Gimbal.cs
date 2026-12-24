@@ -209,6 +209,10 @@ internal static partial class VideoLifetimeTests
                 ["safe_pwm"] = 1000, ["hazardous"] = true, ["confirmation_count"] = 2,
             });
             PayloadController.ApplyProfile(peer.Config);
+            // With its Safe, the hazardous payload waits only for its confirmations.
+            var turn = PayloadController.Current.ActAsync("turn", "safe");
+            peer.Until(() => turn.IsCompleted, "Safe of the hazardous payload");
+            Check(turn.Result.Contains("Safe confirmed"), "The hazardous payload has no confirmed Safe: " + turn.Result);
             var pipeline = new FakeVideoPipeline();
             using (var player = new EmbeddedVideoPlayer(input, true, CancellationToken.None, () => pipeline, peer.Config,
                 createTracker: (token, mode) => new FakeVisualTracker { AimPoint = new PointF(80, 20) }))
@@ -247,11 +251,13 @@ internal static partial class VideoLifetimeTests
                     "Tracking did not use both mapped servo axes");
                 FindPayloadControl<System.Windows.Controls.Button>(panel, "turn:activate").RaiseEvent(
                     new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-                Check(player.IsTracking, "A payload click that still needs its confirmation stopped tracking");
+                Check(player.IsTracking && PayloadController.Current.Status("turn").Contains("Confirmation incomplete"),
+                    "A payload click that still needs its confirmation stopped tracking: " + PayloadController.Current.Status("turn"));
                 var slider = FindPayloadControl<System.Windows.Controls.Slider>(panel, "camera:slider");
                 slider.Value = 1700;
                 Check(!player.IsTracking, "Shared payload slider did not retire automatic gimbal tracking immediately");
-                peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1700, "manual shared-servo target");
+                peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1700, () => "manual shared-servo target: " +
+                    PayloadController.Current.Status("camera") + "; " + string.Join(" ", peer.ServoTargets.Skip(before)));
                 Check(Math.Abs(GimbalController.TargetPitchDeg - 36) < .1, "The gimbal target did not follow the payload slider: " +
                     GimbalController.TargetPitchDeg);
                 int commands = peer.ServoTargets.Length;

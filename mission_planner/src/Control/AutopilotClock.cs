@@ -54,9 +54,7 @@ namespace NOMAD.MissionPlanner
             Task.Run(() =>
             {
                 if (!target.IsCurrent) { Written(target); return; }
-                // Mission Planner also takes each answer, for its time_offset_ns. It expects its own form of ts1:
-                // nanoseconds from 1970 to the local time of the PC, not to UTC.
-                long ts1 = (DateTime.Now - new DateTime(1970, 1, 1)).Ticks * 100, sent = Stopwatch.GetTimestamp();
+                long ts1 = AircraftTime.NewNumber(), sent = Stopwatch.GetTimestamp();
                 lock (Gate) { if (IsOwn(target)) { Open.Add((ts1, sent)); } }
                 try
                 {

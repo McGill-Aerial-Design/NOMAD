@@ -140,8 +140,12 @@ adjacent implementation. Mission Planner owns ACK waits and retries. Preserve
 input neutral/confirmation rules, finite/range checks and Safe/Stop behavior.
 An already-dispatched helper may finish after Stop or unload; report submitted,
 accepted, unknown and independently observed outcomes truthfully.
-A confirmed [termination](native-termination.md#repeats-and-end) is the exception: NOMAD writes it directly, also on a busy link,
-and only a heartbeat confirms it.
+Each NOMAD request through a helper with ACK uses the shared slot of `OutputController`. Two kinds of command are the
+exception: NOMAD writes them directly, also on a busy link, so they hold no slot.
+
+- [Payload commands](safety.md#payload-commands): a report of the servo output or relay confirms them, not an ACK.
+- A confirmed [termination](native-termination.md#repeats-and-end): only a heartbeat confirms it. Its first write goes out
+  before each other NOMAD command.
 
 The optional router gives MP one loopback UDPCl connection and sends each command
 through one selected physical route. It owns deduplication, failover and parameter

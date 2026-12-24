@@ -172,6 +172,8 @@ This command is an exception to the rule that NOMAD uses the ACK and the retries
 - It accepts the ACK of a different mode command as the answer.
 
 The first write starts immediately after **OK**, also when Mission Planner or NOMAD waits for an answer on the link. The other request goes on.
+From **OK** to the end of this first write, NOMAD starts no payload command and no gimbal command, also no payload Safe.
+Tracking with a servo gimbal can finish the write of its current angles.
 If the aircraft does not show `TERMINATE`, NOMAD writes the command again, for 10 s at most.
 
 Mission Planner reads all links with one thread. If a write to one link stalls, Mission Planner reads no link. The packets wait in

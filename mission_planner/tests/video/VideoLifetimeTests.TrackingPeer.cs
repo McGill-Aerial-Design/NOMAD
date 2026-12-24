@@ -88,6 +88,9 @@ internal static partial class VideoLifetimeTests
         // Optional: sees each packet NOMAD sent, with the Stopwatch time the peer decoded it (on the peer thread).
         internal volatile Action<MAVLink.MAVLinkMessage, long> Observer;
         internal int ServoAckLimit = int.MaxValue, ServoAckDelayMs;
+        // False: the aircraft gets no time or report request, so it does not confirm a payload command.
+        internal volatile bool Reports = true;
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
         // Optional: the peer gives no servo ACK before this event.
         internal volatile ManualResetEventSlim HeldServoAck;
         private float _heading;
@@ -328,9 +331,15 @@ internal static partial class VideoLifetimeTests
                     }
                     else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.MOUNT_CONTROL)
                     { Interlocked.Increment(ref _mountTargets); }
+                    else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.TIMESYNC && Reports)
+                    {
+                        Send(MAVLink.MAVLINK_MSG_ID.TIMESYNC, new MAVLink.mavlink_timesync_t
+                        { tc1 = _clock.ElapsedMilliseconds * 1000000 + 1, ts1 = packet.ToStructure<MAVLink.mavlink_timesync_t>().ts1 });
+                    }
                     else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG)
                     {
                         var command = packet.ToStructure<MAVLink.mavlink_command_long_t>();
+                        if (command.command == (ushort)MAVLink.MAV_CMD.REQUEST_MESSAGE && Reports) { SendReport((int)command.param1); }
                         if (command.command == (ushort)MAVLink.MAV_CMD.DO_MOUNT_CONTROL)
                         { Interlocked.Increment(ref _mountTargets); }
                         else if (command.command == (ushort)MAVLink.MAV_CMD.SET_MESSAGE_INTERVAL)
@@ -364,6 +373,25 @@ internal static partial class VideoLifetimeTests
                 catch (Exception error) { _failure = error; _workerState = "failed: " + error.GetType().Name; return; }
             }
             _workerState = "stopped";
+        }
+
+        // The aircraft does each servo command at once. It has no RELAY_STATUS.
+        private void SendReport(int message)
+        {
+            int Pwm(int channel) { lock (_gate) { return _servoTargets.LastOrDefault(target => target.Channel == channel).Pwm; } }
+            if (message == (int)MAVLink.MAVLINK_MSG_ID.SYS_STATUS)
+            {
+                Send(MAVLink.MAVLINK_MSG_ID.SYS_STATUS, new MAVLink.mavlink_sys_status_t
+                { onboard_control_sensors_enabled = (uint)MAVLink.MAV_SYS_STATUS_SENSOR.MOTOR_OUTPUTS });
+            }
+            else if (message == (int)MAVLink.MAVLINK_MSG_ID.SERVO_OUTPUT_RAW)
+            {
+                Send(MAVLink.MAVLINK_MSG_ID.SERVO_OUTPUT_RAW, new MAVLink.mavlink_servo_output_raw_t
+                {
+                    time_usec = (uint)(_clock.ElapsedMilliseconds * 1000), servo9_raw = (ushort)Pwm(9), servo10_raw = (ushort)Pwm(10),
+                    servo14_raw = (ushort)Pwm(14), servo15_raw = (ushort)Pwm(15),
+                });
+            }
         }
 
         internal void Send(MAVLink.MAVLINK_MSG_ID id, object payload, byte system = 201)

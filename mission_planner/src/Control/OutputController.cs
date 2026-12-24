@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using MissionPlanner;
 namespace NOMAD.MissionPlanner
@@ -76,8 +77,50 @@ namespace NOMAD.MissionPlanner
         internal static event Action ConnectionChanged;
         internal static IReadOnlyList<ServoGimbalAxis> GimbalAxes
         { get { lock (Gate) { return _config?.SelectedGimbalAxes; } } }
-        // Shared reservation for one admitted host helper, including its native retries.
+        // Shared reservation for one admitted host helper, including its native retries. It belongs to the connection of the
+        // helper: a request without an answer on one connection does not hold a different one.
         private static bool _payloadBusy;
+        private static MAVLinkInterface _requestConnection;
+        private static long _request;
+        private static long BeginRequest(MAVLinkInterface connection)
+        {
+            lock (Gate)
+            {
+                _payloadBusy = true; _requestConnection = connection;
+                return ++_request;
+            }
+        }
+        private static void EndRequest(long request)
+        { lock (Gate) { if (request == _request) { _payloadBusy = false; _requestConnection = null; } } }
+        // While the first write of a termination waits, no other NOMAD request and no payload command starts. A request that
+        // uses the link now goes on. A termination must not wait for Gate, so this does not use it.
+        internal static bool TerminationWaits => TerminationController.FirstFrameWaits;
+        // Reads the packets of this link, also while a request of Mission Planner holds it.
+        static partial void WatchLink();
+        // The helper's own timeout: each of its writes went out, and no answer came.
+        internal static bool NoAnswer(Exception error) => error.Message.StartsWith("Timeout on read", StringComparison.Ordinal);
+        // doCommandAsync and GetParamAsync set giveComport and clear it at each normal end and at their own timeout. A write
+        // or read fault leaves it set, and then nobody clears it: each later request looks busy for ever. NOMAD calls the
+        // helper only on a free link, so the helper set the flag. A Mission Planner request that starts during the helper
+        // loses the flag here in the same way as at a normal end. After the helper's own timeout the flag is already clear and
+        // can belong to a new request, so it stays.
+        private static async Task<T> ReleaseOnFaultAsync<T>(MAVLinkInterface connection, Func<Task<T>> helper)
+        {
+            try { return await helper().ConfigureAwait(false); }
+            catch (Exception error) when (!NoAnswer(error))
+            {
+                connection.giveComport = false;
+                throw;
+            }
+        }
+        private static async Task<bool> SendGimbalServoAsync(MAVLinkInterface connection, byte system, byte component,
+            int channel, int pwm, bool acknowledge)
+        {
+            Task<bool> Send() => connection.doCommandAsync(system, component, MAVLink.MAV_CMD.DO_SET_SERVO, channel, pwm,
+                0, 0, 0, 0, 0, acknowledge);
+            // Without an ACK, doCommandAsync never sets giveComport.
+            return await (acknowledge ? ReleaseOnFaultAsync(connection, Send) : Send()).ConfigureAwait(false);
+        }
         internal static long Generation
         {
             get
@@ -134,6 +177,8 @@ namespace NOMAD.MissionPlanner
                         return;
                     }
                 Unsubscribe();
+                // The old helper goes on, and giveComport of its own connection still shows it.
+                if (_requestConnection != null && _requestConnection != connection) { EndRequest(_request); }
                 _connection = connection;
                 _stream = stream;
                 _system = system;
@@ -146,6 +191,7 @@ namespace NOMAD.MissionPlanner
                 {
                     _connection.MavChanged += ConnectionChangedHandler;
                     _connection.CommsClose += ConnectionChangedHandler;
+                    WatchLink();
                 }
             }
             ConnectionChanged?.Invoke();
@@ -196,8 +242,6 @@ namespace NOMAD.MissionPlanner
             if (!accepted) { refused?.Invoke(); }
             return accepted;
         }
-        // The helper's own timeout: each of its writes went out, and no answer came.
-        internal static bool NoAnswer(Exception error) => error.Message.StartsWith("Timeout on read", StringComparison.Ordinal);
         internal static async Task<GimbalRequestResult> SendGimbalTargetAsync(int mode, double? pitch, double? roll,
             double yaw, long generation, Func<bool> inputStillCurrent, string videoInputName = null,
             long? trackingClaim = null, Func<GimbalDispatch, Action> record = null)
@@ -206,6 +250,7 @@ namespace NOMAD.MissionPlanner
             MAVLinkInterface connection;
             byte system, component;
             bool configure, acknowledgeServos;
+            long request;
             IReadOnlyList<ServoGimbalAxis> binding;
             ServoGimbalAxis[] axes;
             string inputName;
@@ -255,7 +300,7 @@ namespace NOMAD.MissionPlanner
                     !axis.TryPwm(axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw, out _))))
                 { return Result(GimbalRequestOutcome.NotSent, "Servo gimbals require calibrated angle targets; no command was sent."); }
                 // Busy is returned only before invoking any native command helper.
-                if (_payloadBusy || connection.giveComport)
+                if (_payloadBusy || TerminationWaits || connection.giveComport)
                 { return Result(GimbalRequestOutcome.Busy, "Mission Planner is busy; no gimbal command was sent."); }
                 system = (byte)_system;
                 component = (byte)_component;
@@ -265,7 +310,7 @@ namespace NOMAD.MissionPlanner
                     _servoTrackingClaim != trackingClaim.Value || _servoTrackingBinding != bindingRevision ||
                     _servoTrackingInput != inputName || !ServoGimbalAxis.Same(axes, _servoTrackingAxes);
                 if (!trackingClaim.HasValue) { _servoTrackingClaim = -1; }
-                _payloadBusy = true;
+                request = BeginRequest(connection);
             }
             try
             {
@@ -278,6 +323,8 @@ namespace NOMAD.MissionPlanner
                             connection != _connection || connection != CurrentConnection() || connection.BaseStream != _stream ||
                             connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode)
                         { return Result(GimbalRequestOutcome.NotSent, "Gimbal input was retired; no command was sent."); }
+                        if (TerminationWaits)
+                        { return Result(GimbalRequestOutcome.Busy, "A termination goes first; no gimbal command was sent."); }
                         if (connection.giveComport)
                         { return Result(GimbalRequestOutcome.Busy, "Mission Planner is busy; no gimbal command was sent."); }
                     }
@@ -295,6 +342,11 @@ namespace NOMAD.MissionPlanner
                                     connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode)
                                 { return Result(dispatched ? GimbalRequestOutcome.Unknown : GimbalRequestOutcome.NotSent,
                                     "Servo gimbal input changed; already-dispatched commands may finish."); }
+                                // An axis that waits for its ACK can hold the link for 8 s. The stream without ACK takes
+                                // only its write time, so it finishes and tracking goes on later.
+                                if (dispatched && acknowledgeServos && TerminationWaits)
+                                { return Result(GimbalRequestOutcome.Unknown,
+                                    "A termination goes first; the other gimbal axes were not sent."); }
                                 if (connection.giveComport)
                                 { return Result(dispatched ? GimbalRequestOutcome.Unknown : GimbalRequestOutcome.Busy,
                                     "Mission Planner is busy; the gimbal command did not go to each axis."); }
@@ -302,9 +354,8 @@ namespace NOMAD.MissionPlanner
                             double angle = axis.Axis == "Pitch" ? pitch.Value : axis.Axis == "Roll" ? roll.Value : yaw;
                             axis.TryPwm(angle, out int pwm);
                             dispatched = true;
-                            if (!await RecordAsync(connection.doCommandAsync(system, component, MAVLink.MAV_CMD.DO_SET_SERVO,
-                                axis.Channel, pwm, 0, 0, 0, 0, 0, acknowledgeServos),
-                                () => record?.Invoke(new GimbalDispatch(axis.Axis, angle))).ConfigureAwait(false))
+                            if (!await RecordAsync(SendGimbalServoAsync(connection, system, component, axis.Channel, pwm,
+                                acknowledgeServos), () => record?.Invoke(new GimbalDispatch(axis.Axis, angle))).ConfigureAwait(false))
                             { return Result(GimbalRequestOutcome.Unknown, "Servo target not confirmed; check before retrying."); }
                             if (acknowledgeServos && (axis.Axis == "Pitch" || acknowledged == null))
                             { acknowledged = Stopwatch.GetTimestamp(); }
@@ -345,6 +396,9 @@ namespace NOMAD.MissionPlanner
                                 connection != _connection || connection != CurrentConnection() || connection.BaseStream != _stream ||
                                 connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode)
                             { return Result(GimbalRequestOutcome.Unknown, "Mount mode may have been sent; target input was retired."); }
+                            if (TerminationWaits)
+                            { return Result(GimbalRequestOutcome.Unknown,
+                                "A termination goes first; the mount mode may have been sent, but not the angles."); }
                             if (connection.giveComport)
                             { return Result(GimbalRequestOutcome.Unknown,
                                 "Mission Planner is busy; the mount mode may have been sent, but not the angles."); }
@@ -359,7 +413,7 @@ namespace NOMAD.MissionPlanner
             {
                 return Result(GimbalRequestOutcome.Unknown, "Gimbal not confirmed. Check before retrying. " + error.Message);
             }
-            finally { lock (Gate) { _payloadBusy = false; } }
+            finally { EndRequest(request); }
         }
         private static bool Finite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
         private static GimbalRequestResult Result(GimbalRequestOutcome outcome, string message,

@@ -10,9 +10,18 @@ namespace NOMAD.MissionPlanner
         internal bool Ready { get; private set; }
         internal float Value { get; private set; }
         internal bool Changed { get; private set; }
+        // The last position that NOMAD read, or null at the start. Lost samples keep it.
+        private int? _last;
+        // The value of an axis at the start or at its last movement.
+        private float _movedFrom;
+        // True if the control is at a different position than the last one that NOMAD read. Not true at the start.
+        internal bool Moved { get; private set; }
         // Retire authority without manufacturing a change in the next identical physical sample.
-        internal void RequireNeutral() { Ready = false; }
-        internal void Reset() { Direction = 0; Ready = false; Value = 0; Changed = false; }
+        internal void RequireNeutral() { Ready = false; _retired++; }
+        // How often the control lost its authority. A command that waits in a different thread compares it.
+        internal int Retired => _retired;
+        private volatile int _retired;
+        internal void Reset() { Direction = 0; RequireNeutral(); Value = 0; Changed = false; Moved = false; }
         internal bool Sample(InputBinding binding, IMyJoystickState sample)
         {
             int direction = 0;
@@ -48,7 +57,9 @@ namespace NOMAD.MissionPlanner
             Changed = direction != Direction || (binding.Continuous && Math.Abs(value - Value) >= 0.001f);
             if (direction == 0 && (binding.Source != "AxisSwitch2" || value <= -0.5f)) { Ready = true; }
             else if (direction == 2 || (!binding.Continuous && Direction != 0 && direction != Direction)) { Ready = false; }
-            Direction = direction;
+            Moved = _last.HasValue && (_last != direction || (binding.Continuous && Math.Abs(value - _movedFrom) >= 0.1f));
+            if (Moved || !_last.HasValue) { _movedFrom = value; }
+            _last = Direction = direction;
             Value = value;
             return true;
         }

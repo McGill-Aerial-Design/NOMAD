@@ -188,7 +188,7 @@ namespace NOMAD.MissionPlanner
 
         internal bool CheckForConnection(NOMADProfiles active, bool connectionOpen)
         {
-            if (PayloadController.HasPendingWork)
+            if (PayloadController.ActivationInProgress)
             { throw new InvalidOperationException("Wait for the payload command/repeat to finish, or send Safe, before saving settings."); }
             bool connectionChanged = !string.Equals(SelectedId, active.SelectedId, StringComparison.OrdinalIgnoreCase) ||
                 !Selected.Config.HasSameRouterSettings(active.Selected.Config);

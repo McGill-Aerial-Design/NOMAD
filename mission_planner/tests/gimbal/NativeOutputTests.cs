@@ -46,6 +46,8 @@ namespace MissionPlanner
             LastComponent = component;
             AcknowledgementRequested = requireack;
             ConfigureEntered.Set();
+            // Mission Planner clears the flag after a command without ACK, also when another request set it.
+            if (!requireack) { giveComport = false; }
             if (command == MAVLink.MAV_CMD.DO_SET_SERVO && !requireack) { return Task.FromResult(true); }
             return Configure();
         }
@@ -86,6 +88,7 @@ namespace NOMAD.MissionPlanner
             catch (System.IO.IOException error) { Report = done + " " + error.Message; }
         }
     }
+    internal static class TerminationController { internal static bool FirstFrameWaits => false; }
     public static class Log { public static void Warn(string message) { } }
 }
 internal static class NativeOutputTests

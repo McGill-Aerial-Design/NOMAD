@@ -439,7 +439,13 @@ internal static partial class VideoLifetimeTests
             Run("overlay set on sky and forest frames in 16:9 and 4:3 controls", OverlaySetRender);
             Run("overlay paint cost with a full obstacle memory", OverlayPaintCost);
             Run("depth tint only for a depth frame of the shown image; snapshot result stays", DepthTintMatchesShownFrame);
+            Run("payload Safe on a busy Mission Planner link", SafeOnBusyMissionPlannerLink);
+            Run("gimbal report request waits for the request slot", GimbalReportsWaitForSlot);
             Run("continuous payload sliders send calibrated PWM and preserve Safe", ContinuousPayloadSlider);
+            Run("a packet reader gets each ACK while Mission Planner holds the link", AckReachesReaderOnHeldLink);
+            Run("payload results stay until a confirmed Safe", OwnPayloadResults);
+            Run("payload clicks show no target that was not sent", PayloadClicksShowNoTarget);
+            Run("continuous payload sliders move during the servo gimbal stream", SliderDuringServoStream);
             Run("servo gimbal calibration and video profiles stay isolated", ServoGimbalConfiguration);
             Run("video servo gimbal tracking yields to a shared payload slider", ServoGimbalTracking);
             Run("servo tracking streams fresh native positions without ACK stalls and resets after loss", ServoGimbalStreaming);

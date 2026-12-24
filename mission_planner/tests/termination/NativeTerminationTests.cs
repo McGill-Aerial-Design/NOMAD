@@ -171,7 +171,7 @@ internal static partial class NativeTerminationTests
     private static void Require(bool condition, string diagnostic)
     { if (!condition) { throw new InvalidOperationException(diagnostic); } }
 
-    // Two payloads on channels 9 and 10. The aircraft answers no servo command until AnswerServo is set.
+    // Two payloads on channels 9 and 10. The aircraft gets no payload command until AnswerServo is set.
     private static readonly Type Payload = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.PayloadController", true);
     private static Func<string, string, Task<string>> Payloads(Peer peer)
     {
@@ -184,25 +184,42 @@ internal static partial class NativeTerminationTests
             .Invoke(owner, new object[] { id, operation, null, "ui", null, null });
     }
 
-    // The payload commands hold the link of Mission Planner. A termination does not wait for them, and they go on after it.
+    // A termination does not wait for payload commands without an answer, and they go on after it.
     private static void PayloadSafeScenarios()
     {
         using (var peer = new Peer())
         {
             var Act = Payloads(peer);
             var captured = peer.Capture();
-            var activation = Act("a", "activate");
+            var activation = Act("b", "activate");
             Require(peer.ServoSeen.Wait(5000), "The activation did not go out");
             var safe = Act("a", "safe");
             string outcome = peer.Request(captured);
             Require(outcome == Seen && peer.ModeCommands == 1 && !activation.IsCompleted && !safe.IsCompleted,
                 "An activation without an answer and a Safe held the termination: " + outcome);
             peer.AnswerServo = true;
-            Require(peer.Complete(activation).Contains("accepted") && peer.Complete(safe).Contains("Safe accepted"),
+            Require(peer.Complete(activation).Contains("Command confirmed") && peer.Complete(safe).Contains("Safe confirmed"),
                 "The termination changed a payload command: " + activation.Result + " | " + safe.Result);
             Payload.GetMethod("Shutdown", HiddenStatic).Invoke(null, null);
         }
-        Console.WriteLine("PASS termination goes out at once during payload commands without an answer");
+        // The Safe waits for the link before the operator confirms the termination. Then both can go out.
+        using (var peer = new Peer(initial => initial.AnswerServo = true))
+        {
+            var Act = Payloads(peer);
+            var captured = peer.Capture();
+            Task<string> safe, request;
+            using (new Held(peer.Connection.writelock))
+            {
+                safe = Act("a", "safe");
+                Thread.Sleep(200);
+                request = peer.BeginRequest(captured);
+                Thread.Sleep(200);
+            }
+            Require(Fly(peer, request) == Seen && peer.Complete(safe).Contains("Safe confirmed") && !peer.ServoFirst,
+                "A payload Safe went out before the termination, or did not end: " + request.Result + " | " + safe.Result);
+            Payload.GetMethod("Shutdown", HiddenStatic).Invoke(null, null);
+        }
+        Console.WriteLine("PASS termination goes out at once during payload commands without an answer, and before a waiting Safe");
     }
 
     private static void NegativeScenarios()
@@ -1338,7 +1355,12 @@ internal static partial class NativeTerminationTests
         internal readonly ManualResetEventSlim ReleaseRate = new ManualResetEventSlim();
         internal readonly ManualResetEventSlim DiscoverySeen = new ManualResetEventSlim();
         internal readonly ManualResetEventSlim ReleaseDiscovery = new ManualResetEventSlim();
+        // The aircraft gets the payload commands and answers them.
         internal volatile bool AnswerServo;
+        // A payload command came before the first termination.
+        internal volatile bool ServoFirst;
+        private readonly ushort[] _servos = new ushort[17];
+        private readonly Stopwatch _boot = Stopwatch.StartNew();
         internal readonly ManualResetEventSlim ServoSeen = new ManualResetEventSlim();
         internal uint Mode = 29;
         internal byte System = 201;
@@ -1558,18 +1580,39 @@ internal static partial class NativeTerminationTests
                             param_count = 3, param_index = 0, param_type = 9,
                         });
                     }
+                    else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.TIMESYNC && AnswerServo)
+                    {
+                        Send(MAVLink.MAVLINK_MSG_ID.TIMESYNC, new MAVLink.mavlink_timesync_t
+                        { tc1 = _boot.ElapsedMilliseconds * 1000000 + 1, ts1 = packet.ToStructure<MAVLink.mavlink_timesync_t>().ts1 });
+                    }
                     else if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_LONG)
                     {
                         var command = packet.ToStructure<MAVLink.mavlink_command_long_t>();
+                        if (command.command == (ushort)MAVLink.MAV_CMD.REQUEST_MESSAGE && AnswerServo &&
+                            command.param1 == (float)MAVLink.MAVLINK_MSG_ID.SERVO_OUTPUT_RAW)
+                        {
+                            Send(MAVLink.MAVLINK_MSG_ID.SERVO_OUTPUT_RAW, new MAVLink.mavlink_servo_output_raw_t
+                            { time_usec = (uint)(_boot.ElapsedMilliseconds * 1000), servo9_raw = _servos[9], servo10_raw = _servos[10] });
+                        }
+                        if (command.command == (ushort)MAVLink.MAV_CMD.REQUEST_MESSAGE && AnswerServo &&
+                            command.param1 == (float)MAVLink.MAVLINK_MSG_ID.SYS_STATUS)
+                        {
+                            Send(MAVLink.MAVLINK_MSG_ID.SYS_STATUS, new MAVLink.mavlink_sys_status_t
+                            { onboard_control_sensors_enabled = (uint)MAVLink.MAV_SYS_STATUS_SENSOR.MOTOR_OUTPUTS });
+                        }
                         bool discovery = command.command == (ushort)MAVLink.MAV_CMD.REQUEST_MESSAGE && command.param1 == 435;
                         bool setMode = command.command == (ushort)MAVLink.MAV_CMD.DO_SET_MODE;
                         if (command.command == (ushort)MAVLink.MAV_CMD.DO_SET_SERVO)
                         {
+                            if (ModeCommands == 0) { ServoFirst = true; }
                             ServoSeen.Set();
                             // The answers are lost, not the aircraft.
                             SendState();
                             if (AnswerServo)
-                            { Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t { command = command.command }); }
+                            {
+                                _servos[(int)command.param1] = (ushort)command.param2;
+                                Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t { command = command.command });
+                            }
                         }
                         if (!discovery && !setMode && command.command != 185) { continue; }
                         Require(command.target_system == System && command.target_component == 42,

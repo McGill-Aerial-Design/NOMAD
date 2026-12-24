@@ -141,7 +141,9 @@ choose continuous or two/three-position interpretation; for paired buttons, list
 for each endpoint. Listen stops on timeout, device loss, cancellation or connection
 opening. It sends no commands and does not change Mission Planner's native joystick
 settings. Opening Settings pauses NOMAD HID and arrow inputs and waits for admitted
-Safe work; Cancel restores the same live profile with fresh neutral/center required.
+Safe work, 3 s at most. A Safe can continue during Settings. If you save then, the Safe ends without a
+[confirmation](safety.md#payload-safe) and its payload stays locked.
+Cancel restores the same live profile with fresh neutral/center required.
 
 ![Named control editor with a three-position switch and payload actions](images/input-editor.png)
 
@@ -149,7 +151,8 @@ Safe work; Cancel restores the same live profile with fresh neutral/center requi
 A two-position axis switch uses one endpoint as inactive neutral and the other as
 its action; Invert swaps them. Returning inactive does not turn a latched payload
 off. Bind Safe explicitly where needed. Three-position switches require a sampled
-center between opposite endpoints. Simultaneous opposing buttons request Safe for
+center between opposite endpoints, but not for Safe: each
+[move to Safe](safety.md#payload-safe) sends Safe. Simultaneous opposing buttons request Safe for
 both mapped payloads. Button labels start at 1; saved/host indices start at 0.
 `Inputs` is the current configuration schema; there is no legacy input conversion.
 
@@ -451,7 +454,7 @@ The screen's pad labels and arrow keys follow that aircraft's mapping. A two-dim
 controls the selected pair, while the third target angle is retained. **Look Down** preserves
 roll and yaw; **Center** requests zero on all three axes. Payload, gimbal and input settings can be
 saved while connected. Opening Settings pauses custom HID and keyboard inputs; Save retires old
-control requests and activates the reviewed mappings. Finish pending payload commands/repeats or
+control requests and activates the reviewed mappings. Finish pending payload activations/repeats or
 send Safe before saving. Changing aircraft or physical links still requires disconnecting.
 Failed saves keep the draft open for correction. A decimal number in Settings, a
 reconnect interval, an NMS overlap or a gimbal angle with the wrong decimal separator is refused, and the message
@@ -504,21 +507,25 @@ notification for each held stick.
   shows a dash.
 
 Select explicit HID devices; missing or ambiguously named devices are never substituted.
-After reconnect/input loss, center analog controls and release buttons before fresh
+After reconnect/input loss or a Safe of their payload, center analog controls and release buttons before fresh
 activation. Payload hazardous actions require their configured distinct confirmations
 and neutral edges. Safe/Stop remains explicit. Review the chosen channel, PWM bounds,
 neutral/safe values and actual aircraft wiring before use.
 
 Timed servo actions read live captured-target `SERVOx_TRIM` and require it to match
 the configured return value. Native repeats share one controller slot; the UI reports
-busy/uncertain state. Mission Planner may retry commands and complete a dispatched
-helper after Stop is requested. A Safe ACK is software evidence, not measured motion.
-Unknown outcomes block activation replay until explicit accepted Safe. Do not assume
+busy/uncertain state. NOMAD sends a timed action one time. If no report comes, it sends each other activation 4 times at most.
+A Safe stops these retries.
+A [Safe goes out at once](safety.md#payload-safe), also on a busy link.
+If a Safe or a different action holds a button press for more than 2 s, that press moves no payload.
+A confirmed Safe is software evidence, not measured motion.
+Unknown outcomes block activation replay until explicit confirmed Safe. Do not assume
 external MP/mission commands preserve NOMAD's repeat reservation or commanded state.
 
 Use Safe/Stop and wait for the native result before disconnecting or closing MP.
-Unload attempts best-effort Safe; it cannot guarantee return delivery, cancel a native
-helper already executing, or prove physical de-energization. Onboard repeats retain
+At exit, NOMAD sends Safe only for a payload that a joystick control holds. It cannot guarantee
+delivery, cancel a native helper already executing, or prove physical de-energization.
+Onboard repeats retain
 native controller return behavior. Keep physical emergency procedures and ArduPilot
 failsafes independently qualified. Stock LAND/disarm is not a substitute for the
 separate [native termination](native-termination.md) mechanism or aircraft acceptance.
