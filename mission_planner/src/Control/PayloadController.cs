@@ -21,7 +21,7 @@ namespace NOMAD.MissionPlanner
             internal bool Known, Active;
             // The input control whose last activation did not go out: the link was busy or stalled, or the input changed. An
             // axis tries it again. Null for the panel: an axis must not move the payload after a click there.
-            internal string Unsent;
+            internal volatile string Unsent;
             // The last PWM that NOMAD wrote and that the aircraft reported. Null when that is not known.
             internal int? TargetPwm;
             // The last PWM that NOMAD wrote, if it is not confirmed.
@@ -252,7 +252,11 @@ namespace NOMAD.MissionPlanner
                     return sending;
                 }
                 if (_busy || state.Safe != null || locked || RepeatBusy())
-                { return SetStatus(id, "Payload busy or needs an explicit confirmed Safe."); }
+                {
+                    // A different action came between the check of the axis and this one.
+                    if (inputId != null && operation == "position" && state.Safe == null && !locked) { state.Unsent = inputId; }
+                    return SetStatus(id, "Payload busy or needs an explicit confirmed Safe.");
+                }
                 if (source == "hid" && operation == "position" && !definition.Continuous)
                 { return SetStatus(id, "Position input requires a nonhazardous payload without confirmations."); }
                 // So the operator knows on the ground that the aircraft reports this output: without a report, no Safe could unlock it.
@@ -271,7 +275,7 @@ namespace NOMAD.MissionPlanner
                 if (definition.Timed && !ReserveRepeat(definition.Id))
                 { return SetStatus(id, "Another timed action is active."); }
                 _busy = true;
-                state.Unsent = null;
+                if (state.Unsent == inputId) { state.Unsent = null; }
                 var activating = ActivateAsync(definition, state, operation, value, target, inputStillCurrent, state.Safes, inputId);
                 _pending = _pending.IsCompleted ? activating : Task.WhenAll(_pending, activating);
                 return activating;
@@ -413,6 +417,8 @@ namespace NOMAD.MissionPlanner
             // Its age starts before the read of the trim: that read can also wait for a stalled link.
             var admission = new Admission { Target = target, Check = check, Current = current, Stopped = Stopped, First = () =>
             {
+                // A different source moves the payload now, so an axis does not try its old position again.
+                state.Unsent = null;
                 Interlocked.Exchange(ref state.ActivationGeneration, target.Generation);
                 number = Interlocked.Increment(ref state.Activations);
             } };
@@ -534,11 +540,12 @@ namespace NOMAD.MissionPlanner
             // This aircraft cannot tell more, and the payload is not hazardous.
             bool enough = confirmed || (result == OutputController.SetResult.NotConfirmed && check.NotReported && !definition.Hazardous);
             bool current = target.IsCurrent;
+            string text = Named(target, definition.Name + ": " + outcome);
             lock (_gate)
             {
                 if (enough) { SetLock(definition, target, null); }
                 // After an aircraft change, a newer Safe can own this payload. Then this result is only for its caller.
-                if (state.Safe != target) { return definition.Name + ": " + outcome; }
+                if (state.Safe != target) { return text; }
                 state.Safe = null;
                 state.Unsent = null;
                 state.Active = false;
@@ -555,7 +562,7 @@ namespace NOMAD.MissionPlanner
                     }
                 }
             }
-            return await SetStatus(definition.Id, Named(target, definition.Name + ": " + outcome));
+            return await SetStatus(definition.Id, text);
         }
 
         private void SafeStatus(PayloadDefinition definition, State state, OutputController.NativeTarget target, string message)

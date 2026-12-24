@@ -220,9 +220,10 @@ namespace NOMAD.MissionPlanner
             double position = (state.Value + 1.0) / 2;
             bool moved = _positions.TryGetValue(binding.Id, out var previous);
             bool same = Math.Abs((moved ? previous : 0.5) - position) < 0.001, unsent = moved && owner.LastActivationUnsent(id, binding.Id);
-            if (same && !unsent) { _waits.Remove(binding.Id); return; }
             bool held = PayloadController.ActivationInProgress || owner.SafeInProgress(id) ||
                 OutputController.CaptureTarget(_config)?.NativeRequestBusy == true;
+            // While the link is held, the write of this position can still wait.
+            if (same && !unsent) { if (!held) { _waits.Remove(binding.Id); } return; }
             // A movement that waited too long is too old to move a payload. The axis must go to its center first. The release of
             // a stick to its center has no limit, so that the payload does not stay at the old position.
             long now = Stopwatch.GetTimestamp();

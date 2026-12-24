@@ -132,10 +132,12 @@ A control that is already at Safe then sends nothing. The Payloads panel shows t
 or the control leaves that position. It also shows this if there is no aircraft to send the Safe to.
 
 Controls of one payload that are in conflict at the start also send nothing until one of them moves. Then NOMAD sends Safe.
+An axis must move by 5 % of its range for that.
 
 If a different command holds the movement of an axis for more than 2 s, NOMAD does not send it later.
 Move the axis to its center before you use it again. The Safe of a different payload does not hold an axis.
-If you release the axis to its center in that time, NOMAD sends the center later.
+If you release the axis to its center in that time, NOMAD sends the center later. The movement to the center also
+sends the center after a dropped movement, if the axis moved the payload before.
 
 A Safe also retires the joystick axis of its payload. Move the axis to its center before you use it again.
 The status tells this while the axis is not at its center.

@@ -656,8 +656,11 @@ internal static partial class PayloadTests
             // The outage starts after the aircraft told its old value, or answered without the relay.
             connection.At()[relay, 8] = relay ? 1 : 2000; connection.Send = Lost;
             if (relay) { connection.At().Present = null; }
+            int asked = Volatile.Read(ref connection.Requests);
             safe = fixture.Owner.ActAsync("servo", "safe");
-            Thread.Sleep(500);
+            // NOMAD asks for the report of a relay after the answer to its time request.
+            if (relay) { Check(SpinWait.SpinUntil(() => Volatile.Read(ref connection.Requests) >= asked + 2, 10000), "No report request"); }
+            else { WaitStatus(fixture.Owner, "servo", "reports 2000 µs, not 1000 µs"); }
             Cut(connection); Thread.Sleep(2600);
             Check(!safe.IsCompleted, "The Safe ended during an outage: " + fixture.Owner.Status("servo"));
             connection.At().Present = 0xFFFF; Restore(connection);
@@ -787,14 +790,22 @@ internal static partial class PayloadTests
         Move(.2f);
         Check(SpinWait.SpinUntil(() => Positions() == 3, 5000), "The axis did not work after its center: " + Traffic(connection));
         Check(SpinWait.SpinUntil(() => !PayloadController.ActivationInProgress, 5000), "The position did not end");
-        // The write of the center waits for a stalled link, longer than NOMAD waits for one write.
-        Monitor.Enter(connection.writelock);
-        try
+        // The write waits for a stalled link, longer than NOMAD waits for one write.
+        void Stall(float value)
         {
-            clock.Restart();
-            while (clock.ElapsedMilliseconds < 2600) { Move(0); Thread.Sleep(50); }
+            Monitor.Enter(connection.writelock);
+            try
+            {
+                clock.Restart();
+                while (clock.ElapsedMilliseconds < 2600) { Move(value); Thread.Sleep(50); }
+            }
+            finally { Monitor.Exit(connection.writelock); }
         }
-        finally { Monitor.Exit(connection.writelock); }
+        Stall(.5f);
+        for (int tick = 0; tick < 10; tick++) { Move(.5f); Thread.Sleep(50); }
+        Check(Positions() == 3 && fixture.Owner.Status("position").Contains("The axis does nothing until"),
+            "An old movement went out after a stalled link: " + Traffic(connection) + ", " + fixture.Owner.Status("position"));
+        Stall(0);
         Check(SpinWait.SpinUntil(() => { Move(0); return Positions() == 4 && Last(connection, 9).Second == 1500; }, 5000),
             "The center was lost on a stalled link: " + Traffic(connection));
         // The panel moves the payload while the axis stays at its center. A refused click is not a reason for the axis to move it.
