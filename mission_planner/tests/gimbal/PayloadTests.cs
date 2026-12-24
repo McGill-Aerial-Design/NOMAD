@@ -62,9 +62,10 @@ namespace MissionPlanner.Joystick
     }
     public sealed class JoystickBase : IDisposable
     {
-        public static int Enumerations;
-        public static IList<string> getDevices() { Enumerations++; return new List<string>(); }
-        public static JoystickBase Create(Func<MissionPlanner.MAVLinkInterface> connection) => new JoystickBase();
+        public static int Enumerations, Created;
+        public static readonly System.Threading.ManualResetEventSlim Answer = new System.Threading.ManualResetEventSlim(true);
+        public static IList<string> getDevices() { Enumerations++; Answer.Wait(); return new List<string> { "test" }; }
+        public static JoystickBase Create(Func<MissionPlanner.MAVLinkInterface> connection) { Created++; return new JoystickBase(); }
         public bool AcquireJoystick(string device) => true;
         public IMyJoystickState GetCurrentState() => null;
         public void UnAcquireJoyStick() { }
@@ -925,24 +926,39 @@ internal static class PayloadTests
     }
     private static void HidReacquisitionClock()
     {
-        using var service = new NomadJoystickService(new NOMADConfig());
+        var config = new NOMADConfig { Inputs = new JArray(JObject.FromObject(new InputBinding { Id = "test_input", Name = "Test", Device = "test",
+            Enabled = true, Button = 1, Action = "test:activate" })) };
+        using var service = new NomadJoystickService(config);
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         var acquire = typeof(NomadJoystickService).GetField("_lastAcquire", flags);
         var tick = typeof(NomadJoystickService).GetMethod("OnTick", flags);
         Check(acquire.FieldType == typeof(long), "HID reacquisition still depends on wall time");
+        void Tick() => tick.Invoke(service, new object[] { null, EventArgs.Empty });
+        bool Searched(int count) => System.Threading.SpinWait.SpinUntil(() => MissionPlanner.Joystick.JoystickBase.Enumerations == count, 5000);
+        var answer = MissionPlanner.Joystick.JoystickBase.Answer;
         service.Start();
-        int before = MissionPlanner.Joystick.JoystickBase.Enumerations;
-        tick.Invoke(service, new object[] { null, EventArgs.Empty });
-        Check(MissionPlanner.Joystick.JoystickBase.Enumerations == before + 1,
-            "HID startup did not attempt immediate device acquisition");
+        int before = MissionPlanner.Joystick.JoystickBase.Enumerations, created = MissionPlanner.Joystick.JoystickBase.Created;
+        // Windows takes long to list the devices. The timer is on the UI thread, so it must go on, and it must not search again.
+        answer.Reset();
+        var ticks = Task.Run(() =>
+        {
+            Tick();
+            acquire.SetValue(service, System.Diagnostics.Stopwatch.GetTimestamp() - 4 * System.Diagnostics.Stopwatch.Frequency);
+            Tick();
+        });
+        bool wentOn = ticks.Wait(5000), searched = Searched(before + 1);
+        answer.Set(); ticks.Wait(5000);
+        Check(wentOn, "The UI thread waits for the list of the devices");
+        Check(searched && MissionPlanner.Joystick.JoystickBase.Created == created, "HID startup did not attempt one immediate search");
+        Check(System.Threading.SpinWait.SpinUntil(() => { Tick(); return MissionPlanner.Joystick.JoystickBase.Created == created + 1; }, 2000),
+            "The device of the slow search is not in use");
         acquire.SetValue(service, System.Diagnostics.Stopwatch.GetTimestamp() - 2 * System.Diagnostics.Stopwatch.Frequency);
-        tick.Invoke(service, new object[] { null, EventArgs.Empty });
-        Check(MissionPlanner.Joystick.JoystickBase.Enumerations == before + 1,
+        Tick();
+        Check(!System.Threading.SpinWait.SpinUntil(() => MissionPlanner.Joystick.JoystickBase.Enumerations != before + 1, 200),
             "HID discovery repeated before its three-second interval");
         acquire.SetValue(service, System.Diagnostics.Stopwatch.GetTimestamp() - 4 * System.Diagnostics.Stopwatch.Frequency);
-        tick.Invoke(service, new object[] { null, EventArgs.Empty });
-        Check(MissionPlanner.Joystick.JoystickBase.Enumerations == before + 2,
-            "HID discovery stayed suppressed after its reacquisition interval");
+        Tick();
+        Check(Searched(before + 2), "HID discovery stayed suppressed after its reacquisition interval");
     }
 
     // A payload on a gimbal output changes the gimbal angle only with a command that went out.

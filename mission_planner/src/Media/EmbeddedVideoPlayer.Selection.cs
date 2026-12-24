@@ -15,6 +15,8 @@ namespace NOMAD.MissionPlanner
         private VideoSurface _clickSurface;
         private long _flyFollowHintUntil;
         private Point _clickPosition;
+        // False after a stop: the click still selects, but the gimbal does not move.
+        private bool _clickFollows;
         private System.Windows.Threading.DispatcherTimer _clickTimer;
         private const string FlyFollowSelectionHint = "Stop fly follow to select a new target.";
         private static readonly Media.Pen RegionPen = Pen(WpfTheme.Brush(NOMADTheme.OVERLAY_TARGET, 255), 2);
@@ -84,7 +86,7 @@ namespace NOMAD.MissionPlanner
             if (Math.Abs(position.X - _dragStart.X) < 6 && Math.Abs(position.Y - _dragStart.Y) < 6)
             {
                 // A click waits one double-click time: the first press of a double-click must not select.
-                _clickSurface = surface; _clickPosition = position;
+                _clickSurface = surface; _clickPosition = position; _clickFollows = true;
                 if (_clickTimer == null)
                 {
                     _clickTimer = new System.Windows.Threading.DispatcherTimer(
@@ -106,7 +108,7 @@ namespace NOMAD.MissionPlanner
             var surface = _clickSurface; _clickSurface = null;
             if (surface == null || !SelectionStillValid(surface)) { return; }
             ForgetFollowTarget();
-            SelectTargetAt(_clickPosition, _dragViewport);
+            SelectTargetAt(_clickPosition, _dragViewport, _clickFollows);
             surface.InvalidateVisual();
         }
 

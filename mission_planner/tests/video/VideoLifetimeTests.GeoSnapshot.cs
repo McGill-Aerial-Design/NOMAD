@@ -606,4 +606,68 @@ internal static partial class VideoLifetimeTests
         }
         finally { if (Directory.Exists(directory)) { Directory.Delete(directory, true); } }
     }
+
+    private static void GeoSnapshotLostPicture()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-Geo-" + Guid.NewGuid().ToString("N"));
+        // A file with the name of the folder: no picture can be written.
+        File.WriteAllText(directory, "");
+        try
+        {
+            using (var peer = new TrackingPeer())
+            using (var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+                Location = new Point(-2000, -2000), Size = new Size(800, 600) })
+            {
+                var profile = new VideoInputProfile { Name = "Geo", Url = "udp://@:5600", TrackingCalibrated = true,
+                    TrackingMaxRateDegSec = 60 };
+                UseServoGimbal(peer, profile);
+                SentAngles(-45);
+                var command = GimbalController.RequestTrackingTargetAsync(-45, 0, OutputController.Generation,
+                    GimbalController.ManualRevision, () => true);
+                peer.Until(() => command.IsCompleted, "geo frame pose"); Check(command.Result.Submitted, "No pose");
+                peer.Pump(3100); peer.Position(45, 0, 200, 100);
+                var pipeline = new FakeVideoPipeline();
+                using (var player = new EmbeddedVideoPlayer(profile, true, CancellationToken.None, () => pipeline,
+                    peer.Config, createTracker: (token, mode) => new FakeVisualTracker()))
+                {
+                    player.GeoDirectory = directory;
+                    form.Controls.Add(WpfUi.Host(player)); form.Show();
+                    player.StartStream(); Wait(pipeline.ReadEntered, "geo source");
+                    player.BeginGeo(); player.VideoControls.GeoTargetHeight.Text = "0";
+                    peer.Position(45, 0, 200, 100); PlayerVisionFrame(player, pipeline, Color.Black);
+                    string refusal = player.FreezeGeoSnapshot();
+                    Check(refusal == null, "The freeze was refused: " + refusal);
+                    WaitUi(() => player.GeoWrites.IsCompleted, "the first picture");
+                    File.Delete(directory);
+                    peer.Position(45, 0, 200, 100); PlayerVisionFrame(player, pipeline, Color.Black);
+                    refusal = player.FreezeGeoSnapshot();
+                    Check(refusal == null, "The second freeze was refused: " + refusal);
+                    Check(player.ExportGeo() == null, "Save was refused");
+                    WaitUi(() => player.GeoWrites.IsCompleted &&
+                        !player.VideoControls.GeoHint.Text.StartsWith("Saving in "), "the result of Save");
+                    string hint = player.VideoControls.GeoHint.Text, folder = player.GeoFolder;
+                    Check(!File.Exists(Path.Combine(folder, "snapshot_1.png")) &&
+                        File.Exists(Path.Combine(folder, "snapshot_2.png")) &&
+                        File.Exists(Path.Combine(folder, "snapshot_1.json")), "The fixture did not lose only picture 1");
+                    Check(hint.StartsWith("Picture missing for snapshot 1. ") && GetField<bool>(player, "_geoUnsaved"),
+                        "Save hides a lost picture: " + hint);
+                    // An antivirus has a saved file open for a moment.
+                    using (new FileStream(Path.Combine(folder, "snapshot_2.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        Check(player.ExportGeo() == null, "The second Save was refused");
+                        peer.Pump(300); Check(!player.GeoWrites.IsCompleted, "Save did not wait for the file of a different program");
+                    }
+                    WaitUi(() => player.GeoWrites.IsCompleted &&
+                        !player.VideoControls.GeoHint.Text.StartsWith("Saving in "), "the result of the second Save");
+                    hint = player.VideoControls.GeoHint.Text;
+                    Check(hint.StartsWith("Picture missing for snapshot 1. "), "A file that was open for 0.3 s stopped Save: " + hint);
+                }
+            }
+        }
+        finally
+        {
+            if (File.Exists(directory)) { File.Delete(directory); }
+            if (Directory.Exists(directory)) { DeleteFixtureDirectory(directory); }
+        }
+    }
 }
