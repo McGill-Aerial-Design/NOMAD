@@ -64,8 +64,10 @@ namespace NOMAD.MissionPlanner
                 return RepeatBusy();
             }
         }
-        internal static bool HasPendingWork => ActivationInProgress || SafeInProgress;
-        private static bool SafeInProgress
+        internal static bool HasPendingWork => ActivationInProgress || AnySafeInProgress;
+        internal bool SafeInProgress(string id)
+        { lock (_gate) { return _states.TryGetValue(id, out var state) && state.Safe != null; } }
+        private static bool AnySafeInProgress
         {
             get
             {
@@ -340,7 +342,7 @@ namespace NOMAD.MissionPlanner
                 if (Current?.Invoke() == false) { throw new OutputController.CommandNotSentException(); }
                 if (Target.NativeRequestBusy) { throw new OutputController.NativeRequestBusyException(); }
                 if (_age.ElapsedMilliseconds > LateMs)
-                { throw new OutputController.CommandNotSentException("The link took no data in 2 s; no new command was sent."); }
+                { throw new OutputController.CommandNotSentException("The link was not free for 2 s; no new command was sent."); }
                 Volatile.Write(ref _checked, _age.ElapsedMilliseconds);
                 return true;
             }
@@ -364,7 +366,9 @@ namespace NOMAD.MissionPlanner
             int? written = definition.Relay ? (int?)null : check.Value;
             // A Safe of this payload, new settings, the exit or a different aircraft ends the repeats of the command. A Safe raises
             // its count before its first write, and this runs in the write lock. So no activation goes out after a Safe.
-            bool Stopped() => _retired || safes != Volatile.Read(ref state.Safes) || !target.IsUnchanged;
+            // A newer command of the gimbal or of Mission Planner to this output also ends them. A pulse has no repeats.
+            bool Stopped() => _retired || safes != Volatile.Read(ref state.Safes) || !target.IsUnchanged ||
+                (check.Written != 0 && !check.Once && OtherWrote(definition, target, check));
             Task<string> Show(string message)
             {
                 // A Safe of this payload tells the status.
@@ -388,6 +392,8 @@ namespace NOMAD.MissionPlanner
                 }
                 return Show(message);
             }
+            // Its age starts before the read of the trim: that read can also wait for a stalled link.
+            var admission = new Admission { Target = target, Check = check, Current = current, Stopped = Stopped };
             try
             {
                 if (definition.Behavior == "ServoBidirectional")
@@ -396,21 +402,23 @@ namespace NOMAD.MissionPlanner
                     if (trim != definition.Safe)
                     { return await Show("Live SERVO" + definition.Channel + "_TRIM must equal profile safe/neutral PWM; no activation sent."); }
                 }
-                var admission = new Admission { Target = target, Check = check, Current = current, Stopped = Stopped };
                 if (definition.Continuous)
                 {
                     if (!await target.WriteOnceAsync(check, admission.GoesOn, admission.Allowed, PositionMs).ConfigureAwait(false))
                     { return await Show("Input retired; no activation sent."); }
                     string shown = await Finish(null, false, "Position sent, not confirmed.");
-                    // After a command of the gimbal or of Mission Planner to this output, the position is not NOMAD's any more.
                     _ = ConfirmPositionAsync(definition, target, check, () => Stopped() ||
-                        number != Volatile.Read(ref state.Activations) || OutputController.OtherWroteSince(
-                            (target.System, target.Component), false, definition.Channel, check.Written), Finish);
+                        number != Volatile.Read(ref state.Activations), Finish);
                     return shown;
                 }
                 var result = await target.SetAsync(check, false, admission.GoesOn, admission.Allowed).ConfigureAwait(false);
                 if (check.Written == 0) { return await Show("Input retired; no activation sent."); }
                 if (!target.IsCurrent) { return await Finish(null, true, "Aircraft changed. Check payload and use Safe."); }
+                if (result == OutputController.SetResult.Stopped && OtherWrote(definition, target, check))
+                {
+                    return await Finish(null, true, "The gimbal or Mission Planner sent a newer command to " + check.Output +
+                        ". Check payload and use Safe.");
+                }
                 return await FinishSet(definition, check, result, Finish);
             }
             catch (OutputController.NativeRequestBusyException)
@@ -431,6 +439,9 @@ namespace NOMAD.MissionPlanner
                 lock (_gate) { _busy = false; }
             }
         }
+
+        private static bool OtherWrote(PayloadDefinition definition, OutputController.NativeTarget target, OutputCheck check) =>
+            OutputController.OtherWroteSince((target.System, target.Component), definition.Relay, definition.Channel, check.Written);
 
         private static Task<string> FinishSet(PayloadDefinition definition, OutputCheck check, OutputController.SetResult result,
             Func<bool?, bool, string, Task<string>> finish)
@@ -456,6 +467,12 @@ namespace NOMAD.MissionPlanner
                 await Task.Delay(PositionRestMs).ConfigureAwait(false);
                 var result = await target.SetAsync(check, false, () => !ended() && target.IsCurrent, () => !ended()).ConfigureAwait(false);
                 if (result != OutputController.SetResult.Stopped) { await FinishSet(definition, check, result, finish).ConfigureAwait(false); }
+                // A Safe, a newer position or a newer command of another sender tells its own outcome. A change of the aircraft does not.
+                else if (!target.IsCurrent)
+                {
+                    await finish(null, true, "Position sent, not confirmed. Aircraft, link or settings changed. Check payload and use Safe.")
+                        .ConfigureAwait(false);
+                }
             }
             catch (Exception error)
             {

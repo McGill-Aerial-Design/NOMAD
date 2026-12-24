@@ -151,6 +151,11 @@ internal static partial class VideoLifetimeTests
                     peer.Until(() => confirmed.IsCompleted && !drop.IsVisible, "confirmed Safe of the first payload");
                     Check(confirmed.Result.Contains("Safe confirmed") && lamp.IsVisible && lamp.Text.StartsWith("Lamp: Aircraft, link or settings changed"),
                         "The confirmed Safe hid the result of a different payload: " + lamp.Text);
+                    var status = (System.Windows.Controls.TextBlock)typeof(ActuatorControlPanel).GetField("_status",
+                        BindingFlags.Instance | BindingFlags.NonPublic).GetValue(panel);
+                    peer.Until(() => status.Text.Contains("Safe confirmed"), "common line after the Safe");
+                    peer.Connection.sysidcurrent = 202; peer.Until(() => status.Text == "", "no result of the first aircraft on a different one");
+                    peer.Connection.sysidcurrent = 201; peer.Until(() => lamp.IsVisible, "lock of the first aircraft");
                     using (var later = new ActuatorControlPanel(peer.Config))
                     {
                         Check(FindPayloadControl<System.Windows.Controls.TextBlock>(later, "lamp:outcome").Text == lamp.Text &&

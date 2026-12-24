@@ -37,10 +37,10 @@ Only a [termination](native-termination.md#repeats-and-end) goes first. From **O
 3. If the gimbal or Mission Planner writes to the same output after the Safe, NOMAD writes the Safe again at once.
 4. When a new report shows the output at Safe, the status is "Safe confirmed" and the payload is unlocked.
 
-A Safe without a confirmation ends in these cases. The payload stays locked:
+A Safe without a confirmation ends in these cases. The time without a link does not count. The payload stays locked:
 
 - For 8 s, the aircraft reports a different value, or it reports that the safety switch is on.
-- For 8 s, the aircraft answers but does not report the relay.
+- For 8 s, the aircraft answers but does not report the relay. This ends the lock of a nonhazardous relay.
 - The aircraft, the link or the settings change, or Mission Planner closes. Settings can save during a Safe.
 
 If the aircraft reports nothing, the Safe goes on. It also goes on when the NOMAD router selects a different link. If the link takes no data, the Safe goes on when the link takes data again.
@@ -56,6 +56,7 @@ This is an exception to the rule that Mission Planner sends the commands and own
 
 NOMAD refuses an activation on a busy link. If the link takes no data for 2 s, NOMAD does not send the activation later.
 A Safe of the payload, a change of the aircraft or link, and the exit stop the writes of an activation.
+If the gimbal or Mission Planner writes to the same output, NOMAD also does not send the activation again. The payload is then locked.
 
 | Command | Writes | Confirmation |
 |---|---|---|
@@ -90,6 +91,7 @@ A report counts only if the aircraft made it after it received the command. NOMA
 3. NOMAD asks for a report. It counts if its time is 0.2 s or more after the time in the answer.
    After a pulse or repeat, it counts only after the time of that pulse too.
 
+- **MAVLink 2 is necessary** for the servo outputs 9 to 16 and for the relays. MAVLink 1 does not carry these reports.
 - **Relays:** `RELAY_STATUS` is in ArduPilot 4.5 and later, but not in the builds for boards with a small flash memory.
   Without it, a Safe of a hazardous relay gets no confirmation, so NOMAD does not activate this relay.
   A nonhazardous relay works. The status tells that there is no report.
@@ -127,6 +129,12 @@ if other controls are in conflict, or if the device was lost during the move.
 NOMAD cannot know if a control moved before the start, a reconnection, a preflight test or a change in Settings.
 A control that is already at Safe then sends nothing. The Payloads panel shows this until a Safe is requested
 or the control leaves that position. It also shows this if there is no aircraft to send the Safe to.
+
+Controls of one payload that are in conflict at the start also send nothing until one of them moves. Then NOMAD sends Safe.
+
+If a different command holds the movement of an axis for more than 2 s, NOMAD does not send it later.
+Move the axis to its center before you use it again. The Safe of a different payload does not hold an axis.
+If you release the axis to its center in that time, NOMAD sends the center later.
 
 A Safe also retires the joystick axis of its payload. Move the axis to its center before you use it again.
 The status tells this while the axis is not at its center.

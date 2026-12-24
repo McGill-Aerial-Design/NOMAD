@@ -131,6 +131,8 @@ namespace NOMAD.MissionPlanner
             rows.Children.Add(_status);
             _sliderTimer.Tick += (sender, args) => UiAsync.Run(this, async () =>
             {
+                // The common line has no name of an aircraft, so it ends with the connection and the aircraft.
+                if (_statusGeneration != OutputController.PlanGeneration) { ShowStatus(""); }
                 // A gimbal command or a different aircraft ends a target without a payload command.
                 foreach (var row in _payloadRows.Values)
                 {
@@ -207,7 +209,7 @@ namespace NOMAD.MissionPlanner
                 return;
             }
             var target = OutputController.CaptureTarget(_config);
-            if (PayloadController.HasPendingWork || target?.NativeRequestBusy == true) { return; }
+            if (PayloadController.ActivationInProgress || _owner.SafeInProgress(row.Definition.Id) || target?.NativeRequestBusy == true) { return; }
             row.Pending = false; _sliderSending = true;
             try
             {
@@ -224,8 +226,10 @@ namespace NOMAD.MissionPlanner
                 inputStillCurrent: () => !IsDisposed && _owner.Owns(_config) && current());
             UiAsync.RunSync(this, () => { if (_owner.Owns(_config)) { ShowStatus(status); } }, "Payload status");
         }
+        private long _statusGeneration = OutputController.PlanGeneration;
         private void ShowStatus(string status)
         {
+            _statusGeneration = OutputController.PlanGeneration;
             _status.Text = status;
             _status.Visibility = string.IsNullOrWhiteSpace(status) ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
         }

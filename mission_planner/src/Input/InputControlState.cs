@@ -15,8 +15,11 @@ namespace NOMAD.MissionPlanner
         // True if the control is at a different position than the last one that NOMAD read. Not true at the start.
         internal bool Moved { get; private set; }
         // Retire authority without manufacturing a change in the next identical physical sample.
-        internal void RequireNeutral() { Ready = false; }
-        internal void Reset() { Direction = 0; Ready = false; Value = 0; Changed = false; Moved = false; }
+        internal void RequireNeutral() { Ready = false; _retired++; }
+        // How often the control lost its authority. A command that waits in a different thread compares it.
+        internal int Retired => _retired;
+        private volatile int _retired;
+        internal void Reset() { Direction = 0; RequireNeutral(); Value = 0; Changed = false; Moved = false; }
         internal bool Sample(InputBinding binding, IMyJoystickState sample)
         {
             int direction = 0;

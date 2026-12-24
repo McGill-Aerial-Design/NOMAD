@@ -321,9 +321,18 @@ internal static partial class PayloadTests
         new JObject { ["id"] = id, ["name"] = id, ["behavior"] = behavior, ["channel"] = channel,
             ["safe_pwm"] = safe, ["hazardous"] = confirmations >= 2, ["confirmation_count"] = confirmations,
             ["pulse_ms"] = 50, ["hold_ms"] = 50 };
+    private static void EndPayloads()
+    {
+        var old = PayloadController.Current;
+        PayloadController.Shutdown(); OutputController.Shutdown();
+        // The end of the confirmation of an old position sets a lock.
+        bool Waits(string status) => status.StartsWith("Position sent, not confirmed.") && !status.Contains("settings changed");
+        Check(old == null || SpinWait.SpinUntil(() => !old.Definitions.Any(item => Waits(old.Status(item.Id))), 10000),
+            "The confirmation of a position did not end");
+    }
     private static (NOMADConfig Config, MissionPlanner.MAVLinkInterface Connection, PayloadController Owner) Reset(params JObject[] definitions)
     {
-        PayloadController.Shutdown(); OutputController.Shutdown();
+        EndPayloads();
         // The locks outlive a controller, and each fixture has the same aircraft.
         ((System.Collections.IDictionary)typeof(PayloadController).GetField("Locks", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null)).Clear();
         var config = new NOMADConfig { ActuatorDefinitions = new JArray(definitions) };

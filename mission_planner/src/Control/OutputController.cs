@@ -396,6 +396,9 @@ namespace NOMAD.MissionPlanner
                                 connection != _connection || connection != CurrentConnection() || connection.BaseStream != _stream ||
                                 connection.BaseStream?.IsOpen != true || connection.ReadOnly || connection.logreadmode)
                             { return Result(GimbalRequestOutcome.Unknown, "Mount mode may have been sent; target input was retired."); }
+                            if (TerminationWaits)
+                            { return Result(GimbalRequestOutcome.Unknown,
+                                "A termination goes first; the mount mode may have been sent, but not the angles."); }
                             if (connection.giveComport)
                             { return Result(GimbalRequestOutcome.Unknown,
                                 "Mission Planner is busy; the mount mode may have been sent, but not the angles."); }

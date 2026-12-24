@@ -13,6 +13,8 @@ namespace NOMAD.MissionPlanner
         private readonly Dictionary<string, InputControlState> _states = new Dictionary<string, InputControlState>();
         // Availability survives conflict/neutral resets so absent devices cannot retire other controls.
         private readonly Dictionary<string, bool> _available = new Dictionary<string, bool>();
+        // Since when a movement of each axis waits for a different command (Stopwatch).
+        private readonly Dictionary<string, long> _waits = new Dictionary<string, long>();
         // The last position that each axis sent. An axis with no entry was not moved off its center, so it sends nothing there.
         private readonly Dictionary<string, double> _positions = new Dictionary<string, double>();
         // The payloads that go to Safe when their control is lost. The center of a control is also an input for its payloads,
@@ -24,7 +26,8 @@ namespace NOMAD.MissionPlanner
         private readonly Dictionary<string, int> _safes = new Dictionary<string, int>();
         // The controls at a Safe position, with the Safe requests of the payload before the control came there.
         private readonly Dictionary<string, (string Id, int Safes)> _atSafe = new Dictionary<string, (string, int)>();
-        private readonly HashSet<string> _conflicting = new HashSet<string>();
+        // The payloads whose controls are in conflict, and those of them that got the Safe for it.
+        private readonly HashSet<string> _conflicting = new HashSet<string>(), _conflictSafes = new HashSet<string>();
         private long _generation = -1, _inputRevision;
         private readonly GimbalInputState _gimbalInput = new GimbalInputState(GimbalController.EndStick);
         internal void TranslateInputs(IDictionary<string, IMyJoystickState> samples, float dt = 0.05f)
@@ -79,14 +82,16 @@ namespace NOMAD.MissionPlanner
             foreach (string id in conflicts)
             {
                 var inputs = active.Where(value => InputBinding.Split(value.Action, out var target, out _) && target == id).ToList();
-                if (!_conflicting.Contains(id)) { events.Add((id, "safe", inputs[0].Binding.Id)); }
+                // Controls that are in conflict at the start or after a reconnection send Safe only when one of them moves.
+                if (!_conflictSafes.Contains(id) && inputs.Any(input => Acts(input.Binding)))
+                { events.Add((id, "safe", inputs[0].Binding.Id)); _conflictSafes.Add(id); }
                 foreach (var input in inputs)
                 {
                     _states[input.Binding.Id].RequireNeutral();
                     _positions.Remove(input.Binding.Id);
                 }
             }
-            _conflicting.Clear(); _conflicting.UnionWith(conflicts);
+            _conflicting.Clear(); _conflicting.UnionWith(conflicts); _conflictSafes.IntersectWith(conflicts);
             foreach (var input in events)
             {
                 if (input.Operation == "safe" || input.Operation == "release_input") { _touched.Remove((input.Id, input.Input)); }
@@ -111,6 +116,12 @@ namespace NOMAD.MissionPlanner
             long gimbalBinding = GimbalController.BindingRevision;
             if (hasGimbal && _gimbalInput.CanMove(gimbalValid, roll, pitch, _generation, GimbalController.TakenRevision))
             { GimbalController.ApplyStick(roll, pitch, GimbalController.MaxRateDegSec, dt, true, _generation, gimbalBinding); }
+        }
+        // The operator moved this control since the start, and its payload follows it.
+        private bool Acts(InputBinding binding)
+        {
+            var state = _states[binding.Id];
+            return state.Moved || (state.Ready && (!binding.Continuous || _positions.ContainsKey(binding.Id)));
         }
         private bool Holds(InputBinding binding, string payload)
         {
@@ -209,15 +220,25 @@ namespace NOMAD.MissionPlanner
             double position = (state.Value + 1.0) / 2;
             bool moved = _positions.TryGetValue(binding.Id, out var previous);
             bool same = Math.Abs((moved ? previous : 0.5) - position) < 0.001;
-            if ((same && !(moved && owner.LastActivationWasBusy(id))) || PayloadController.HasPendingWork ||
-                OutputController.CaptureTarget(_config)?.NativeRequestBusy == true) { return; }
-            long generation = _generation, revision = Interlocked.Read(ref _inputRevision);
+            if (same && !(moved && owner.LastActivationWasBusy(id))) { _waits.Remove(binding.Id); return; }
+            if (PayloadController.ActivationInProgress || owner.SafeInProgress(id) ||
+                OutputController.CaptureTarget(_config)?.NativeRequestBusy == true)
+            {
+                // A movement that waited too long is too old to move a payload. The axis must go to its center first. The
+                // release of a stick to its center still goes out later, so that the payload does not stay at the old position.
+                if (!_waits.TryGetValue(binding.Id, out long since)) { _waits[binding.Id] = Stopwatch.GetTimestamp(); }
+                else if (state.Direction != 0 && Stopwatch.GetTimestamp() - since > LateActionMs * (Stopwatch.Frequency / 1000.0))
+                { state.RequireNeutral(); _positions.Remove(binding.Id); _waits.Remove(binding.Id); }
+                return;
+            }
+            _waits.Remove(binding.Id);
+            long generation = _generation; int retired = state.Retired;
             // The count at the start of this tick: a Safe of the same sample also stops the axis.
             _safes.TryGetValue(binding.Id, out int safes);
             _positions[binding.Id] = position;
             _ = owner.ActAsync(id, "position", position, "hid", binding.Id,
-                () => !_exiting && owner.Owns(_config) && generation == OutputController.Generation && state.Ready &&
-                    safes == owner.Safes(id) && revision == Interlocked.Read(ref _inputRevision));
+                () => !_exiting && owner.Owns(_config) && generation == OutputController.Generation && retired == state.Retired &&
+                    safes == owner.Safes(id));
         }
         private const int LateActionMs = 2000;
         private async Task SendPayloadEvents(List<(string Id, string Operation, string Input)> events, long revision)
@@ -250,7 +271,9 @@ namespace NOMAD.MissionPlanner
             { _ = SendPayloadEvents(_touched.Select(value => (value.Id, "safe", value.Input)).ToList(), Interlocked.Read(ref _inputRevision)); }
             Interlocked.Increment(ref _inputRevision);
             _held = new (string, string)[0];
-            _states.Clear(); _available.Clear(); _positions.Clear(); _touched.Clear(); _conflicting.Clear(); _safes.Clear(); _atSafe.Clear(); _gimbalInput.Reset();
+            // The exit can run while the timer still ticks, and _exiting stops each command then.
+            if (!_exiting) { foreach (var state in _states.Values) { state.RequireNeutral(); } }
+            _states.Clear(); _available.Clear(); _positions.Clear(); _waits.Clear(); _touched.Clear(); _conflicting.Clear(); _conflictSafes.Clear(); _safes.Clear(); _atSafe.Clear(); _gimbalInput.Reset();
         }
     }
 }

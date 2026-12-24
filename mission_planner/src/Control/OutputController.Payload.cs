@@ -195,12 +195,17 @@ namespace NOMAD.MissionPlanner
                 var clock = Stopwatch.StartNew();
                 long next = 0, ask = long.MaxValue, asked = long.MaxValue, first = 0, last = 0;
                 int writes = 0, most = safe ? int.MaxValue : check.Once ? 1 : SetWrites, asks = 0;
+                // Since when the aircraft tells that the output is different, or answers without this relay. Not the time of
+                // an outage: a Safe must not end at the first answer after it.
+                long? problem = null;
                 object time = null;
                 AddCheck(check);
                 try
                 {
                     while (goesOn())
                     {
+                        long now = clock.ElapsedMilliseconds;
+                        if (!check.Differs && !check.NotReported) { problem = null; } else if (!problem.HasValue) { problem = now; }
                         if (writes != 0 && safe && OtherWroteSince((System, Component), check.Relay, check.Channel, check.Written))
                         {
                             // The other command can move the output after the Safe. So the Safe goes out again, 10 times each
@@ -210,14 +215,13 @@ namespace NOMAD.MissionPlanner
                         else if (check.Confirmed) { return SetResult.Confirmed; }
                         // Nothing more can come: after a pulse the output is not at Safe, or the aircraft accepted the command and
                         // does not report this relay. The second case is not sufficient for a hazardous payload.
-                        else if ((writes != 0 && clock.ElapsedMilliseconds - first >= LimitMs &&
-                            (!safe || check.Differs || check.NotReported)) || (check.Once && check.Differs) ||
-                            (!safe && !check.Hazardous && check.NotReported && check.Accepted && clock.ElapsedMilliseconds - asked >= WriteMs))
+                        else if ((writes != 0 && (safe ? now - problem >= LimitMs : now - first >= LimitMs)) || (check.Once && check.Differs) ||
+                            (!safe && !check.Hazardous && check.NotReported && check.Accepted && now - asked >= WriteMs))
                         {
                             if (check.Refused) { check.TakeBack?.Invoke(); }
                             return SetResult.NotConfirmed;
                         }
-                        if (clock.ElapsedMilliseconds >= next)
+                        if (now >= next)
                         {
                             bool again = writes < most && (writes != 0 || check.Written == 0), went = true;
                             Exception fault = null;
@@ -239,12 +243,13 @@ namespace NOMAD.MissionPlanner
                                 written?.Invoke(fault);
                             }
                         }
-                        else if (clock.ElapsedMilliseconds >= ask)
+                        else if (now >= ask)
                         {
-                            ask = long.MaxValue; asked = Math.Min(asked, clock.ElapsedMilliseconds);
+                            ask = long.MaxValue;
                             // The check of the termination also uses REQUEST_MESSAGE, and a refusal does not name its message. So an
-                            // aircraft that does not know RELAY_STATUS gets only 3 of them.
-                            if (asks++ < 3 || !check.NotReported)
+                            // aircraft that answers and does not know RELAY_STATUS gets only 3 of them.
+                            if (check.NotReported) { asked = Math.Min(asked, now); asks++; }
+                            if (asks <= 3 || !check.NotReported)
                             { await Task.Run(() => RequestReport(check.Relay)).ConfigureAwait(false); }
                         }
                         await Task.Delay(PollMs).ConfigureAwait(false);

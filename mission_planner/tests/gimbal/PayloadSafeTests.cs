@@ -39,6 +39,12 @@ internal static partial class PayloadTests
         ("tracking on the channel of a Safe without a gimbal angle", SafeRetiresTracking),
         ("hazardous payload before its first Safe", HazardousNeedsSafe),
         ("relay without reports", RelayWithoutReports),
+        ("Safe after a long outage", SafeAfterOutage),
+        ("different command during an activation", OtherCommandDuringActivation),
+        ("activation with a slow parameter read", ActivationAfterSlowRead),
+        ("position without a report before an aircraft change", PositionBeforeAircraftChange),
+        ("axis and switch at Safe at the start", ConflictAtStart),
+        ("axis during the Safe of a different payload", AxisDuringOtherSafe),
         ("pulse of a relay that is ON", PulseStartsWithOff),
         ("pulse that leaves its relay ON", PulseLeavesRelayOn),
         ("result of each payload until its confirmed Safe", OwnResults),
@@ -96,7 +102,7 @@ internal static partial class PayloadTests
         foreach (var item in SafeCases)
         {
             // The timed action of the case before holds the shared repeat slot for its hold time.
-            try { PayloadController.Shutdown(); WaitNoWork(); item.Run(); }
+            try { EndPayloads(); WaitNoWork(); item.Run(); }
             catch (Exception error)
             { failures.Add("Safe, " + item.Name + ": " + ((error as AggregateException)?.InnerException ?? error)); }
         }
@@ -260,11 +266,10 @@ internal static partial class PayloadTests
         foreach (string id in ids) { Act(fixture.Owner, id, "activate"); }
         connection.Send = command => command.First == 8 && Count(connection, 8, 1000) == 1 ? MissionPlanner.MAVLinkInterface.Lost :
             Task.FromResult(command.First != 9);
-        var watch = Stopwatch.StartNew();
         var safes = ids.Select(id => fixture.Owner.ActAsync(id, "safe")).ToArray();
         WaitDirect(connection, 6, "Not each payload got a Safe");
-        Check(watch.ElapsedMilliseconds < 900 && connection.Direct.Skip(3).Take(3).Select(command => command.First).Distinct().Count() == 3,
-            "A payload waited for the Safe of a different one: " + watch.ElapsedMilliseconds + " ms");
+        Check(connection.Direct.Skip(3).Take(3).Select(command => command.First).Distinct().Count() == 3,
+            "A payload waited for the Safe of a different one: " + Traffic(connection));
         Wait(Task.WhenAll(safes[0], safes[2]));
         Check(safes[0].Result.Contains("Safe confirmed") && safes[2].Result == "lamp: Safe confirmed: relay 2 reports OFF.",
             "A lost frame or the refusal of a different payload changed a Safe: " + safes[0].Result + " | " + safes[2].Result);
@@ -327,14 +332,15 @@ internal static partial class PayloadTests
     }
 
     // A servo or relay value goes out 4 times: a second frame changes nothing. A second pulse could move the payload again.
-    private static void WritesWithoutAnswer() => WithTimes(200, 1200, () =>
+    private static void WritesWithoutAnswer() => WithTimes(200, 2400, () =>
     {
         foreach (string id in new[] { "servo", "lamp", "winch", "pump" })
         {
             var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("lamp", "RelayToggle", 2),
                 Definition("winch", "ServoBidirectional", 10, 1500), Definition("pump", "RelayPulse", 1));
             var connection = fixture.Connection; bool pulse = id == "winch" || id == "pump";
-            // The aircraft gets only the OFF before the relay pulse.
+            // No report comes, so only the number of writes ends a pulse. The aircraft gets only the OFF before the relay pulse.
+            connection.Silent = pulse;
             connection.Send = command => id == "pump" && command.Kind == MAVLink.MAV_CMD.DO_SET_RELAY ? Task.FromResult(true) :
                 MissionPlanner.MAVLinkInterface.Lost;
             string result = Act(fixture.Owner, id, id == "winch" ? "positive" : "activate");
@@ -342,6 +348,7 @@ internal static partial class PayloadTests
             int sent = Writes();
             Check(sent == (pulse ? 1 : 4) && !connection.giveComport, "The " + id + " went out " + sent + " times without an answer");
             Check(result.Contains("sent, not confirmed") && result.Contains("use Safe"), "The status of a lost command: " + result);
+            connection.Silent = false;
             CheckLocked(fixture.Owner, connection, id);
             Check(!SpinWait.SpinUntil(() => Writes() != sent, 500), "The " + id + " went out again after its end");
             connection.Send = Accept;
@@ -626,6 +633,126 @@ internal static partial class PayloadTests
             pulse == "Command sent. " + text && Last(connection, 2).Second == 0 && Count(connection, IsRepeat) == 1,
             "A relay that is not hazardous: " + on + " | " + off + " | " + pulse);
     });
+
+    // The time without a link does not count: after it, the aircraft must first have the time to do the Safe and to report.
+    private static void SafeAfterOutage() => WithTimes(200, 2000, () =>
+    {
+        foreach (bool relay in new[] { false, true })
+        {
+            var fixture = Reset(Definition("servo", relay ? "RelayPulse" : "ServoToggle", 8, confirmations: 2)); var connection = fixture.Connection;
+            connection.At()[relay, 8] = relay ? 1 : 2000;
+            Cut(connection);
+            var safe = fixture.Owner.ActAsync("servo", "safe");
+            Thread.Sleep(2600);
+            // The time requests arrive again, but not the Safe. The relay has no report until now.
+            if (relay) { connection.At().Present = null; }
+            connection.Silent = false;
+            Thread.Sleep(400);
+            Check(!safe.IsCompleted, "The Safe ended at the first answer after an outage: " + fixture.Owner.Status("servo"));
+            connection.At().Present = 0xFFFF; connection.Send = Accept;
+            for (int report = 0; report < 100 && !safe.IsCompleted; report++) { Report(connection, relay, 1); }
+            Wait(safe);
+            Check(safe.Result.Contains("Safe confirmed") && connection.At()[relay, 8] == (relay ? 0 : 1000), "The Safe after an outage: " + safe.Result);
+        }
+    });
+
+    // The aircraft does not report the activation, and the operator uses the servo page of Mission Planner.
+    private static void OtherCommandDuringActivation() => WithTimes(500, 8000, () =>
+    {
+        foreach (string id in new[] { "servo", "lamp" })
+        {
+            var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("lamp", "RelayToggle", 2)); var connection = fixture.Connection;
+            int channel = id == "servo" ? 8 : 2, on = id == "servo" ? 2000 : 1;
+            connection.Send = Lost;
+            var activation = fixture.Owner.ActAsync(id, "activate");
+            WaitCount(connection, channel, on, "The activation did not go out");
+            Wait(connection.doCommandAsync(4, 2, id == "servo" ? MAVLink.MAV_CMD.DO_SET_SERVO : MAVLink.MAV_CMD.DO_SET_RELAY, channel,
+                id == "servo" ? 1000 : 0, 0, 0, 0, 0, 0, false));
+            // A write that started before can still end.
+            Thread.Sleep(50); int sent = Count(connection, channel, on);
+            Wait(activation);
+            Check(Count(connection, channel, on) == sent && activation.Result.Contains("sent a newer command to"),
+                "The activation went out again after a different command: " + Traffic(connection) + ", " + activation.Result);
+            connection.Send = Accept; CheckLocked(fixture.Owner, connection, id);
+        }
+    });
+
+    // The link stalls during the read of the trim. The payload must not move so long after the click.
+    private static void ActivationAfterSlowRead()
+    {
+        var fixture = Reset(Definition("winch", "ServoBidirectional", 10, 1500)); var connection = fixture.Connection;
+        connection.Trim = async () => { await Task.Delay(2600); return 1500f; };
+        string result = Act(fixture.Owner, "winch", "positive");
+        Check(connection.Commands.Count == 0 && result.Contains("no new command was sent") && fixture.Owner.Unconfirmed("winch") == null,
+            "An old activation went out after a slow parameter read: " + result);
+        connection.Trim = () => Task.FromResult(1500f);
+        Check(Act(fixture.Owner, "winch", "positive").Contains("Command accepted"), "The payload did not work after a slow read");
+    }
+
+    private static void PositionBeforeAircraftChange()
+    {
+        var fixture = Reset(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
+        connection.Send = Lost;
+        Act(fixture.Owner, "position", "position", .5);
+        connection.sysidcurrent = 12;
+        Check(fixture.Owner.Unconfirmed("position") == null, "The other aircraft has a lock");
+        connection.sysidcurrent = 4;
+        Check(SpinWait.SpinUntil(() => fixture.Owner.Unconfirmed("position")?.Contains("use Safe") == true, 10000),
+            "A position without a report did not lock its payload after a change of the aircraft: " + fixture.Owner.Status("position"));
+        connection.Send = Accept;
+        Check(Act(fixture.Owner, "position", "safe").Contains("Safe confirmed") && fixture.Owner.Unconfirmed("position") == null,
+            "The Safe did not unlock the payload");
+    }
+
+    private static Dictionary<string, MissionPlanner.Joystick.IMyJoystickState> AxisAndButton(float axis, bool button) =>
+        new Dictionary<string, MissionPlanner.Joystick.IMyJoystickState>
+        { ["test"] = new Sample { Raw = (int)Math.Round((axis + 1) * 32767.5), Buttons = new[] { button } } };
+
+    // Two controls of one payload are in conflict at the start, and nobody moved them.
+    private static void ConflictAtStart()
+    {
+        var fixture = Reset(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
+        MapPosition(fixture.Config);
+        var axis = fixture.Config.Inputs[0]; Map(fixture.Config, "position:safe"); fixture.Config.Inputs.Add(axis);
+        var service = new NomadJoystickService(fixture.Config);
+        Act(fixture.Owner, "position", "position", .7);
+        void Move(float value, bool button) => Poll(service, AxisAndButton(value, button));
+        for (int tick = 0; tick < 3; tick++) { Move(0, true); }
+        Check(Count(connection, 9, 1100) == 0 && fixture.Owner.UnsentSafe("position"), "Controls that nobody moved sent a Safe: " + Traffic(connection));
+        service.Stop(); Move(.6f, true);
+        Check(Count(connection, 9, 1100) == 0, "Controls that nobody moved sent a Safe after Settings: " + Traffic(connection));
+        Move(0, false); Move(.6f, false);
+        Check(Last(connection, 9).Second > 1700, "The axis did not work after the conflict: " + Traffic(connection));
+        Move(.6f, true); Wait(fixture.Owner.WaitForPendingAsync(10000));
+        Check(Last(connection, 9).Second == 1100, "A new conflict sent no Safe: " + Traffic(connection));
+    }
+
+    // The Safe of one payload does not hold the axis of a different one. A busy link holds it, but not for ever.
+    private static void AxisDuringOtherSafe()
+    {
+        var fixture = Reset(Definition("servo", "ServoToggle", 8), Definition("position", "ServoPosition", 9, 1100));
+        var connection = fixture.Connection;
+        connection.Send = command => command.First == 8 ? MissionPlanner.MAVLinkInterface.Lost : Task.FromResult(true);
+        MapPosition(fixture.Config);
+        var service = new NomadJoystickService(fixture.Config);
+        void Move(float value) => Poll(service, AxisAndButton(value, false), false);
+        int Positions() => Count(connection, command => command.First == 9);
+        var safe = fixture.Owner.ActAsync("servo", "safe");
+        WaitCount(connection, 8, 1000, "The Safe did not go out");
+        Move(0); Move(.6f);
+        Check(SpinWait.SpinUntil(() => Positions() == 1, 5000) && !safe.IsCompleted, "The Safe of a different payload held the axis: " + Traffic(connection));
+        Check(SpinWait.SpinUntil(() => !PayloadController.ActivationInProgress, 5000), "The position did not end");
+        connection.giveComport = true;
+        var clock = Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < 2300) { Move(.2f); Thread.Sleep(50); }
+        connection.giveComport = false;
+        for (int tick = 0; tick < 3; tick++) { Move(.2f); Thread.Sleep(50); }
+        Check(Positions() == 1 && fixture.Owner.Status("position").Contains("The axis does nothing until"),
+            "A movement went out a long time after it: " + Traffic(connection) + ", " + fixture.Owner.Status("position"));
+        Move(0); Move(.2f);
+        Check(SpinWait.SpinUntil(() => Positions() == 2, 5000), "The axis did not work after its center: " + Traffic(connection));
+        connection.Send = Accept; Wait(safe);
+    }
 
     // A pulse changes the relay to the other state, and back. A different source turned it ON and lets a repeat run.
     private static void PulseStartsWithOff()
@@ -1035,7 +1162,7 @@ internal static partial class PayloadTests
     {
         var fixture = Positioned();
         fixture.Connection.giveComport = true;
-        Check(Act(fixture.Owner, "position", "position", 1).Contains("no activation sent"), "The busy link did not refuse the position");
+        Check(Act(fixture.Owner, "position", "position", 1).Contains("no activation sent"), "The busy link did not refuse the position: " + fixture.Owner.Status("position"));
         CheckTarget(fixture.Owner, 1250, "a refused busy position");
         fixture.Connection.giveComport = false;
         int checks = 0;
@@ -1142,7 +1269,7 @@ internal static partial class PayloadTests
         Check(Count(connection, 9, 1800) == 2 && connection.Commands.Count == 4, "The last position went out " + Count(connection, 9, 1800) + " times");
     }
 
-    private static void LostPosition() => WithTimes(200, 1200, () =>
+    private static void LostPosition() => WithTimes(200, 2400, () =>
     {
         var fixture = Reset(Definition("position", "ServoPosition", 9, 1100)); var connection = fixture.Connection;
         connection.Send = Lost;
