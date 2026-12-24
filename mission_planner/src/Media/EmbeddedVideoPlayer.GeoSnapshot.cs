@@ -163,6 +163,7 @@ namespace NOMAD.MissionPlanner
             QueueGeoWrite(() =>
             {
                 try { Directory.CreateDirectory(Path.GetDirectoryName(png)); WriteSnapshot(retained.Image, png); }
+                catch { snapshot.PictureLost = true; throw; }
                 finally { retained.Dispose(); }
             });
             _geoUnsaved = true;
@@ -218,18 +219,34 @@ namespace NOMAD.MissionPlanner
             }, failure =>
             {
                 bool current = ReferenceEquals(set, _geo);
-                if (failure == null && current && revision == _geoRevision) { _geoUnsaved = false; }
+                // The writes run one after the other, so the result of each picture is known here.
+                string lost = string.Join(", ", set.Snapshots.Where(item => item.PictureLost).Select(item => item.Number));
+                if (failure == null && lost == "" && current && revision == _geoRevision) { _geoUnsaved = false; }
                 // A new set owns the hint once the cleared set is replaced.
                 if (!current && (cleared == null || _geo.Snapshots.Count > 0)) { return; }
-                UpdateGeoHint((cleared == null ? "" : cleared + " ") + (failure == null ? "Saved in " + folder + "." :
-                    "They could not be saved in " + folder + ": " + failure.Message));
+                UpdateGeoHint((cleared == null ? "" : cleared + " ") +
+                    (failure != null ? "They could not be saved in " + folder + ": " + failure.Message :
+                    lost == "" ? "Saved in " + folder + "." : "Picture missing for snapshot " + lost +
+                    ". The other files are in " + folder + ". Freeze again to get a picture."));
             });
             UpdateGeoHint((cleared == null ? "" : cleared + " ") + "Saving in " + folder + ".");
             return null;
         }
 
-        // A whole new file or the old one: a write that fails leaves an earlier save as it was.
+        // An antivirus can have a new file open for a moment, so a write tries again for 1 s. Runs away from the UI thread.
         private static void WriteReplacing(string path, string text)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
+            {
+                try { ReplaceOnce(path, text); return; }
+                catch (Exception error) when (MediaWorkerFolders.IsFileError(error) && clock.ElapsedMilliseconds < 1000)
+                { Thread.Sleep(100); }
+            }
+        }
+
+        // A whole new file or the old one: a write that fails leaves an earlier save as it was.
+        private static void ReplaceOnce(string path, string text)
         {
             string temporary = path + ".tmp";
             try
