@@ -81,11 +81,20 @@ internal static partial class VideoLifetimeTests
             foreach (bool good in new[] { true, false })
             {
                 ForgetClock(); peer.AnswerClock = true; peer.ClockUpMs = 0;
-                if (good) { peer.ReadClock(); }
+                if (good)
+                {
+                    peer.Until(() =>
+                    {
+                        AutopilotClock.Ask(target);
+                        return AutopilotClock.TryAge(target, peer.BootMs, out double age) && age < .05;
+                    }, "a fast answer");
+                }
                 peer.ClockUpMs = 400;
+                int requests = Volatile.Read(ref asked);
                 peer.Until(() =>
                 {
-                    AutopilotClock.Ask(target);
+                    // One request: a second slow answer would hide that the first one was the only one.
+                    if (Volatile.Read(ref asked) == requests) { AutopilotClock.Ask(target); }
                     return AutopilotClock.TryAge(target, peer.BootMs, out double age) && age > .35;
                 }, "one slow answer");
                 peer.AnswerClock = false; peer.Pump(2700);

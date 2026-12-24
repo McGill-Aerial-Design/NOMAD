@@ -1143,9 +1143,10 @@ The age of a position report includes the delay of the telemetry link:
 
 - NOMAD asks the autopilot for its clock with `TIMESYNC`, one time each second while a video plays.
 - One slow answer makes the age of the position too large for some seconds. NOMAD compares it with the fastest answer of
-  the last 10 s. The aircraft must be able to stop clear for the largest and for the smallest age.
+  the last 10 s. The aircraft must be able to stop clear for each age between the largest and the smallest one.
 - The age is an upper limit. It is the true age plus the time that a message needs from NOMAD to the aircraft. If this
-  time becomes longer, the age shows it after 1 s to 2 s. Until then, the stop rule expects a brake too early.
+  time becomes longer, the age shows it after 1 s to 2 s. Until then, the stop rule expects a brake too early. If it
+  becomes shorter after more than 10 s, the next answer shows it, also after about 1 s.
 - Fly to here and fly follow do not start when the newest position is more than 0.65 s old. The text shows the cause.
 - With an older position the aircraft flies slower: at most 5 m/s at 0.35 s, 3.5 m/s at 0.5 s and 2 m/s at 0.65 s.
   Below 0.35 s, it flies at most 1.75 m in the age of the position (17.5 m/s at 0.1 s).
