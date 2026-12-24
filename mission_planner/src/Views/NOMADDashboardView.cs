@@ -72,7 +72,7 @@ namespace NOMAD.MissionPlanner
         private void UpdateDataCore()
         {
             UpdateCard("Flight mode", _lblFlightMode, () => ShowValue(_lblFlightMode, (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT,
-                mav => UpdateFlightModeCard(mav.cs), LastMode));
+                mav => UpdateFlightModeCard(mav.cs, MainV2.comPort.logreadmode), LastMode));
             UpdateCard("GPS", _lblGpsFix, () => ShowValue(_lblGpsFix, (uint)MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT,
                 mav => UpdateGpsCard(mav.cs), mav => Last(GpsText(mav.cs))));
             UpdateCard("Battery", _lblBattery, () => ShowValue(_lblBattery, AircraftMessages.BatteryKey(1),
@@ -120,18 +120,18 @@ namespace NOMAD.MissionPlanner
 
         private static string LastMode(MAVState mav)
         {
-            if (Heard(mav)) { return Last(ModeText(mav.cs)); } // Only the heartbeat stopped.
+            if (Heard(mav)) { return Last(mav.cs.mode); } // Only the heartbeat stopped.
             string time = mav.lastvalidpacket.ToLocalTime().ToString("HH:mm:ss");
-            string mode = string.IsNullOrEmpty(mav.cs.mode) ? "" : " · last " + ModeText(mav.cs);
+            string mode = string.IsNullOrEmpty(mav.cs.mode) ? "" : " · last " + mav.cs.mode;
             return (mav.cs.connected ? "Not heard since " : "Not connected · last data ") + time + mode;
         }
 
-        private static string ModeText(CurrentState cs) => cs.armed ? cs.mode + " · ARMED" : cs.mode;
-
-        private void UpdateFlightModeCard(CurrentState cs)
+        private void UpdateFlightModeCard(CurrentState cs, bool playback)
         {
-            _lblFlightMode.Text = ModeText(cs) ?? "UNKNOWN";
-            _lblFlightMode.Foreground = cs.armed ? WpfTheme.Warning : WpfTheme.Text;
+            // The header shows the arm state of a live aircraft. This card is slower, so the two could disagree. A log playback has
+            // no live aircraft, so the header says nothing about it.
+            _lblFlightMode.Text = (cs.mode ?? "UNKNOWN") + (playback && cs.armed ? " · ARMED" : "");
+            _lblFlightMode.Foreground = WpfTheme.Text;
         }
 
         private static string GpsText(CurrentState cs)
