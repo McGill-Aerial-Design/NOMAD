@@ -222,7 +222,7 @@ internal static partial class VideoLifetimeTests
         // A different part of Mission Planner stays in its write until EndStall.
         internal Task StallOtherWrite()
         {
-            Link.Entered.Reset(); Link.Stall = true;
+            Peer.NoClockRequest(); Link.Entered.Reset(); Link.Stall = true;
             var write = Task.Factory.StartNew(() => Peer.Connection.sendPacket(new MAVLink.mavlink_heartbeat_t(), 201, 42),
                 TaskCreationOptions.LongRunning);
             Check(Link.Entered.Wait(5000), "The other write did not reach the link");
@@ -232,7 +232,7 @@ internal static partial class VideoLifetimeTests
         // The target of Fly To Here stays in its write until EndStall.
         internal Task StallFlyToHere()
         {
-            Link.Entered.Reset(); Link.Stall = true;
+            Peer.NoClockRequest(); Link.Entered.Reset(); Link.Stall = true;
             var target = FlyToHere();
             Check(Link.Entered.Wait(5000), "The target did not reach the link");
             return target;
@@ -245,7 +245,7 @@ internal static partial class VideoLifetimeTests
             Peer.Until(() => Wire.Count == 1, "the first velocity of " + Name + ": " + Status);
             Check(Wire.Last().vx > .5, Name + " does not fly north: " + Sent);
             if (!queued) { return; }
-            Link.Stall = true; Update();
+            Peer.NoClockRequest(); Link.Stall = true; Update();
             Check(Link.Entered.Wait(5000), "The second velocity did not reach the link: " + Status);
             Update();
             Check(Active && Follow.PendingSends == 2, "No velocity waits behind the stalled one: " + Follow.PendingSends +
@@ -1762,8 +1762,72 @@ internal static partial class VideoLifetimeTests
         alerts.None("A reposition command");
     });
 
-    // The packet events of Mission Planner have no lock, and Mission Planner uses them too: a change by NOMAD at the same
-    // moment can lose the handler of Mission Planner. So a command must change nothing there. And no command stays in a
+    // Mission Planner subscribes to its packet events without a lock, so it can lose the handler of NOMAD. NOMAD must then
+    // read the link again, one time for each packet, and must never lose the handler of Mission Planner.
+    private static void LostPacketHandlerComesBack()
+    {
+        using (var peer = new TrackingPeer())
+        {
+            var hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            System.Reflection.FieldInfo Field(string name) => typeof(global::MissionPlanner.MAVLinkInterface).GetField(name, hidden);
+            int Own(global::MissionPlanner.MAVLinkInterface link, string name) => ((Delegate)Field(name).GetValue(link))?.GetInvocationList()
+                .Count(handler => handler.Method.DeclaringType.Assembly == typeof(LinkPackets).Assembly) ?? 0;
+            int read = 0;
+            Action<global::MissionPlanner.MAVLinkInterface, MAVLink.MAVLinkMessage> reader = (link, message) =>
+            { if (link == peer.Connection && message.msgid == (uint)MAVLink.MAVLINK_MSG_ID.DEBUG) { read++; } };
+            LinkPackets.Received += reader;
+            try
+            {
+                foreach (string name in new[] { "_OnPacketReceived", "_OnPacketSent" }) { Field(name).SetValue(peer.Connection, null); }
+                peer.Receive(); Check(read == 0, "The fixture did not remove the handler");
+                peer.ReadClock();
+                peer.Receive(); Check(read == 1, "NOMAD got one packet " + read + " times after its handler was lost");
+                LinkPackets.Watch(peer.Connection);
+                Check(Own(peer.Connection, "_OnPacketReceived") == 1 && Own(peer.Connection, "_OnPacketSent") == 1,
+                    "NOMAD does not have one handler for each event");
+            }
+            finally { LinkPackets.Received -= reader; }
+
+            // Mission Planner subscribes while NOMAD adds its handler again and again. NOMAD removes its own handler with the
+            // atomic step too, so only Mission Planner can lose one, and never its own. A new link keeps the lists short.
+            const int Links = 150, Each = 40;
+            int refused = 0, again = 0;
+            foreach (string name in new[] { "_OnPacketReceived", "_OnPacketSent" })
+            {
+                bool receives = name == "_OnPacketReceived";
+                var fields = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+                var exchange = (Delegate)typeof(LinkPackets).GetField(receives ? "_received" : "_sent", fields).GetValue(null);
+                var own = (Delegate)typeof(LinkPackets).GetField(receives ? "_raiseReceived" : "_raiseSent", fields).GetValue(null);
+                for (int i = 0; i < Links; i++)
+                {
+                    var shared = new global::MissionPlanner.MAVLinkInterface();
+                    var planner = Enumerable.Range(0, Each).Select(number =>
+                        new EventHandler<MAVLink.MAVLinkMessage>((sender, message) => { GC.KeepAlive(number); })).ToArray();
+                    var other = Task.Factory.StartNew(() =>
+                    {
+                        foreach (var handler in planner)
+                        { if (receives) { shared.OnPacketReceived += handler; } else { shared.OnPacketSent += handler; } }
+                    }, TaskCreationOptions.LongRunning);
+                    do
+                    {
+                        LinkPackets.Watch(shared);
+                        object present = exchange.DynamicInvoke(shared, null, null);
+                        exchange.DynamicInvoke(shared, Delegate.Remove((Delegate)present, own), present);
+                        again++;
+                    }
+                    while (!other.IsCompleted);
+                    other.GetAwaiter().GetResult();
+                    LinkPackets.Watch(shared);
+                    var handlers = ((Delegate)Field(name).GetValue(shared)).GetInvocationList();
+                    refused += planner.Count(handler => !handlers.Contains(handler));
+                    Check(Own(shared, name) == 1, "NOMAD has " + Own(shared, name) + " handlers for " + name);
+                }
+            }
+            Check(refused == 0, refused + " handlers of Mission Planner were lost in " + again + " subscriptions of NOMAD");
+        }
+    }
+
+    // Mission Planner uses its packet events too, so a command must change nothing there. And no command stays in a
     // list after its end, also when the end comes during the start.
     private static void CommandsLeaveThePacketEventsAlone()
     {

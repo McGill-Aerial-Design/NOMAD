@@ -128,6 +128,8 @@ internal static partial class VideoLifetimeTests
             _server.ReceiveTimeout = 100;
             Connection.BaseStream = _serial;
             Connection.sysidcurrent = 201; Connection.compidcurrent = 42;
+            // As the plugin does: before the link has data. The reader finds the aircraft, and Mission Planner then subscribes.
+            LinkPackets.Watch(Connection);
             _worker = new Thread(Respond) { IsBackground = true };
             _worker.Start();
             _link = new Thread(Link) { IsBackground = true };
@@ -275,6 +277,18 @@ internal static partial class VideoLifetimeTests
             var target = OutputController.CaptureTarget(Config);
             Until(() => { AutopilotClock.Ask(target); return AutopilotClock.TryAge(target, BootMs, out _); },
                 "the answer to TIMESYNC");
+        }
+
+        // NOMAD asks for the clock each second on a thread of its own. A test that stalls the next write must not get that one.
+        internal void NoClockRequest()
+        {
+            object Clock(string name, object value = null)
+            {
+                var field = typeof(AutopilotClock).GetField(name, System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+                if (value != null) { field.SetValue(null, value); }
+                return field.GetValue(null);
+            }
+            Until(() => { Clock("_asked", Stopwatch.GetTimestamp()); return Clock("_sending") == null; }, "the end of the clock request");
         }
 
         internal void Clock(long tc1, long ts1) =>
