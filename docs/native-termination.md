@@ -66,9 +66,14 @@ option **187**. These are not upstream reservations; review them on any upstream
 - If the radio is lost while the aircraft refuses termination, the native RC failsafe acts
   (`FS_THR_ENABLE` on Copter, `FS_SHORT_ACTN` and `FS_LONG_ACTN` on Plane). The request stays.
   TERMINATE starts when the estimate is good.
-  In Copter STABILIZE or ACRO without a height estimate, ArduPilot also refuses RTL and LAND. The aircraft then
-  stays in its mode.
-- A request of a battery failsafe also stays after a refusal.
+  In Copter STABILIZE or ACRO without a height estimate, the failsafe uses LAND, because it is better than the last
+  throttle without a pilot.
+- A request of a battery failsafe also stays after a refusal. The LOW position of the switch does not withdraw a request of
+  a battery failsafe or a radio loss. To withdraw it, set `AFS_TERMINATE` to 0 or send `DO_FLIGHTTERMINATION` with
+  parameter 1 = 0. A restart also withdraws it. Until then the aircraft refuses to arm.
+- A QuadPlane does not need the height estimate in established fixed-wing flight. A request that was refused in hover can thus
+  start there, and it stops the motor. Withdraw the request before a transition to forward flight.
+- The pins for an external board (`AFS_TERM_PIN`, `AFS_HB_PIN`) show an accepted termination, not a refused request.
 - The aircraft holds valid termination settings from arming to disarm. A parameter write in flight
   does not change or disable termination. This applies to the `AFS_*` settings and the descent limits. It does not apply to
   the RC channel function and the fence. If you remove the termination function in flight, TERMINATE starts.
