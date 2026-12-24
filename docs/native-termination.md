@@ -56,15 +56,22 @@ option **187**. These are not upstream reservations; review them on any upstream
   the aircraft refused. LOW does not release the latch.
 - An RC fault must be present at four consecutive checks, which is 0.3 to 0.4 seconds. This applies to
   the receiver failsafe flag, low throttle on Plane, and a missing or invalid termination input.
+- On Copter, low throttle acts faster. Three radio frames below `FS_THR_VALUE` are the native radio failsafe,
+  and TERMINATE starts at once. At 50 frames each second this is 0.06 seconds.
 - The shortest RC loss time acts: `RC_FS_TIMEOUT` (default 1 second) or `AFS_RC_FAIL_TIME`.
-  To permit a radio loss of 4.5 seconds, set both to 4.5.
+  To permit a radio loss of 4.5 seconds, set both to 4.5. The receiver must then stop its frames.
+  If it sends a failsafe flag or a low throttle, TERMINATE starts in less than 0.5 seconds.
 - A vertical termination needs a height estimate. Without it the aircraft refuses the request and
   sends `Termination refused: <reason>`, at most one time each second.
 - If the radio is lost while the aircraft refuses termination, the native RC failsafe acts
   (`FS_THR_ENABLE` on Copter, `FS_SHORT_ACTN` and `FS_LONG_ACTN` on Plane). The request stays.
   TERMINATE starts when the estimate is good.
+  In Copter STABILIZE or ACRO without a height estimate, ArduPilot also refuses RTL and LAND. The aircraft then
+  stays in its mode.
+- A request of a battery failsafe also stays after a refusal.
 - The aircraft holds valid termination settings from arming to disarm. A parameter write in flight
-  does not change or disable termination.
+  does not change or disable termination. This applies to the `AFS_*` settings and the descent limits. It does not apply to
+  the RC channel function and the fence. If you remove the termination function in flight, TERMINATE starts.
 - Fixed-wing termination does not move servos with function 0. A payload servo keeps its last command.
 - After a watchdog reset in the air, Plane can arm without the height estimate and the fence position.
   The settings, the RC input and the LOW switch position are still necessary.
