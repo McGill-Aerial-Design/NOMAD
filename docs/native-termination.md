@@ -42,6 +42,32 @@ option **187**. These are not upstream reservations; review them on any upstream
 - Accepted entry latches until flight-controller reboot. LOW/MIDDLE, another mode,
   reconnect, parameter edits and abort requests cannot release it. Vertical flight
   retains native contact/disarm; fixed-wing termination shuts propulsion down immediately.
+- In Copter, zero throttle in STABILIZE or ACRO is not a landing. TERMINATE starts the motors
+  again and does the controlled descent. On the ground the motors stay at idle.
+  The motors need about 0.5 seconds for this. An aircraft that already falls with zero throttle below 10 m can thus hit
+  the ground before the descent is under control. In SITL, from 7 m at 7 m/s down, the contact speed was 2 to 12 m/s.
+- In Copter, a second limit stops the motors if the land detector does not. It acts when the throttle demand is
+  at its lower limit and the vertical speed is below 1 m/s for 4 seconds. It needs a vertical speed estimate.
+- Motor emergency stop and motor interlock have priority over TERMINATE. The motors then stay off.
+
+### Request, fault time and refusal
+
+- The termination switch asks 10 times each second while it is HIGH. LOW withdraws a request that
+  the aircraft refused. LOW does not release the latch.
+- An RC fault must be present at four consecutive checks, which is 0.3 to 0.4 seconds. This applies to
+  the receiver failsafe flag, low throttle on Plane, and a missing or invalid termination input.
+- The shortest RC loss time acts: `RC_FS_TIMEOUT` (default 1 second) or `AFS_RC_FAIL_TIME`.
+  To permit a radio loss of 4.5 seconds, set both to 4.5.
+- A vertical termination needs a height estimate. Without it the aircraft refuses the request and
+  sends `Termination refused: <reason>`, at most one time each second.
+- If the radio is lost while the aircraft refuses termination, the native RC failsafe acts
+  (`FS_THR_ENABLE` on Copter, `FS_SHORT_ACTN` and `FS_LONG_ACTN` on Plane). The request stays.
+  TERMINATE starts when the estimate is good.
+- The aircraft holds valid termination settings from arming to disarm. A parameter write in flight
+  does not change or disable termination.
+- Fixed-wing termination does not move servos with function 0. A payload servo keeps its last command.
+- After a watchdog reset in the air, Plane can arm without the height estimate and the fence position.
+  The settings, the RC input and the LOW switch position are still necessary.
 
 `AFS_TERM_RATE` defaults to **2.2 m/s**, providing margin above 2 m/s. It must be
 finite, at least 2 m/s and within native descent capability; its value is captured
@@ -63,7 +89,7 @@ The subgroup permits only controlled action **44**. Descent speed must be finite
 at least 2 m/s and no greater than a freshly read `WP_SPD_DN` for Copter or
 `Q_WP_SPD_DN` for QuadPlane. It never changes either capability or normal LAND/QLAND
 speed. RC loss timeout must be greater than zero and no more than 4.5 seconds;
-the page offers 0.1–4.5 seconds.
+the page offers 0.1–4.5 seconds. The page does not show `RC_FS_TIMEOUT`, which acts first if it is shorter.
 Applying requires the captured current aircraft/profile and fresh disarmed heartbeats;
 the confirmation names the aircraft and defaults to Cancel. Action/configuration is
 written before enabling AFS, and each value is independently read back. Enabling
@@ -76,13 +102,14 @@ earlier writes. Applying settings starts a new support check. A confirmation fro
 |---|---|
 | `AFS_ENABLE`, `AFS_TERM_ACTION` | `1`, `44` |
 | `AFS_TERM_RATE` | Finite, at least 2 m/s, within native vertical controller capability |
-| `AFS_RC`, `AFS_RC_FAIL_TIME` | Enabled; timeout greater than zero and no more than 4.5 seconds |
+| `AFS_RC`, `AFS_RC_FAIL_TIME` | Enabled; timeout greater than zero and no more than 4.5 seconds. `RC_FS_TIMEOUT` acts first if it is shorter |
 | `AFS_GEOFENCE`, native fence | Enabled, with a valid aircraft fence and reviewed altitude/datum |
 | `RCx_OPTION` | Exactly one unused, transmitted channel assigned private option `187` |
 | Termination input | Valid logical LOW before normal or forced arming; separate from roll, pitch, throttle, yaw and native mode channel |
 | `FLTMODE1` through `FLTMODE6` | Ordinary modes; none assigned `29` |
 | `RC_OPTIONS` | Ignore MAVLink RC overrides; do not ignore the receiver or receiver failsafe flags; preserve unrelated bits |
 | Native RC failsafe | Enabled; receiver timeout no more than 4.5 seconds; fresh healthy physical receiver required |
+| `SERVOx_TRIM` of each payload servo | Equal to the Safe PWM of that payload |
 | Copter descent capability | `WP_SPD_DN` at least `AFS_TERM_RATE` |
 | QuadPlane descent capability | `Q_WP_SPD_DN` at least `AFS_TERM_RATE` |
 | QuadPlane estimator | Native `AHRS_OPTIONS` VTOL DCM-fallback inhibition, bit 1/value 2; preserve other bits |

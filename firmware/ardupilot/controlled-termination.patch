@@ -176,7 +176,7 @@ index 61ce1fe..0806bb8 100644
      GSCALAR(flight_mode1, "FLTMODE1",               (uint8_t)FLIGHT_MODE_1),
  
 diff --git a/ArduCopter/afs_copter.cpp b/ArduCopter/afs_copter.cpp
-index 0d639e1..ad9e45b 100644
+index 0d639e1..bb4c833 100644
 --- a/ArduCopter/afs_copter.cpp
 +++ b/ArduCopter/afs_copter.cpp
 @@ -3,6 +3,7 @@
@@ -193,13 +193,13 @@ index 0d639e1..ad9e45b 100644
  {
 +    if (controlled_termination_active() || controlled_termination_configured()) {
 +        // Never fall through to the hard-cut action if controlled entry is unavailable.
-+        copter.set_mode(Mode::Number::TERMINATE, ModeReason::TERMINATE);
++        gcs_terminate(true, "AFS");
 +        return;
 +    }
      if (_terminate_action == TERMINATE_ACTION_LAND) {
          copter.set_mode(Mode::Number::LAND, ModeReason::TERMINATE);
      } else {
-@@ -63,4 +69,57 @@ AP_AdvancedFailsafe::control_mode AP_AdvancedFailsafe_Copter::afs_mode(void)
+@@ -63,4 +69,73 @@ AP_AdvancedFailsafe::control_mode AP_AdvancedFailsafe_Copter::afs_mode(void)
   {
      copter.set_mode(Mode::Number::AUTO,ModeReason::GCS_FAILSAFE);
   }
@@ -229,11 +229,22 @@ index 0d639e1..ad9e45b 100644
 +        AP_AdvancedFailsafe::terminating_vehicle_via_landing();
 +}
 +
-+bool AP_AdvancedFailsafe_Copter::controlled_termination_available() const
++const char *AP_AdvancedFailsafe_Copter::controlled_termination_refusal() const
 +{
-+    return copter.wp_nav != nullptr && copter.pos_control != nullptr &&
-+        controlled_parameters_valid() && copter.ekf_alt_ok() && copter.ahrs.healthy() &&
-+        controlled_descent_rate_ms() <= copter.wp_nav->get_default_speed_down_ms();
++    if (copter.wp_nav == nullptr || copter.pos_control == nullptr) {
++        return "not ready";
++    }
++    if (!controlled_parameters_valid()) {
++        return "AFS settings";
++    }
++    // WP_SPD_DN is commissioned before arming; the mode sets its own descent limits.
++    if (!controlled_settings_held() && controlled_descent_rate_ms() > copter.wp_nav->get_default_speed_down_ms()) {
++        return "WP_SPD_DN below AFS_TERM_RATE";
++    }
++    if (!copter.ekf_alt_ok() || !copter.ahrs.healthy()) {
++        return "no height estimate";
++    }
++    return nullptr;
 +}
 +
 +void AP_AdvancedFailsafe_Copter::mark_controlled_termination()
@@ -253,15 +264,20 @@ index 0d639e1..ad9e45b 100644
 +        _terminate.set_and_notify(0);
 +        return true;
 +    }
++    const char *refusal = controlled_termination_refusal();
++    if (refusal != nullptr) {
++        report_refusal(refusal);
++        return false;
++    }
 +    return copter.set_mode(Mode::Number::TERMINATE, ModeReason::TERMINATE);
 +}
 +
  #endif // AP_COPTER_ADVANCED_FAILSAFE_ENABLED
 diff --git a/ArduCopter/afs_copter.h b/ArduCopter/afs_copter.h
-index 4d133f6..74667f6 100644
+index 4d133f6..ca6cd64 100644
 --- a/ArduCopter/afs_copter.h
 +++ b/ArduCopter/afs_copter.h
-@@ -34,6 +34,13 @@ public:
+@@ -34,6 +34,15 @@ public:
  
      // called to set all outputs to termination state
      void terminate_vehicle(void) override;
@@ -269,17 +285,19 @@ index 4d133f6..74667f6 100644
 +    bool supports_controlled_termination() const override;
 +    bool controlled_termination_active() const override;
 +    bool terminating_vehicle_via_landing() const override;
-+    bool controlled_termination_available() const;
++    // nullptr when TERMINATE can be entered now, otherwise the reason for the ground station
++    const char *controlled_termination_refusal() const;
++    bool controlled_termination_available() const { return controlled_termination_refusal() == nullptr; }
 +    void mark_controlled_termination();
 +    bool receiver_failsafe_active() const;
      
  protected:
      // setup failsafe values for if FMU firmware stops running
 diff --git a/ArduCopter/events.cpp b/ArduCopter/events.cpp
-index 3fbfc3e..da5c925 100644
+index 3fbfc3e..9b87cb3 100644
 --- a/ArduCopter/events.cpp
 +++ b/ArduCopter/events.cpp
-@@ -14,6 +14,15 @@ void Copter::failsafe_radio_on_event()
+@@ -14,6 +14,17 @@ void Copter::failsafe_radio_on_event()
  {
      LOGGER_WRITE_ERROR(LogErrorSubsystem::FAILSAFE_RADIO, LogErrorCode::FAILSAFE_OCCURRED);
  
@@ -287,15 +305,17 @@ index 3fbfc3e..da5c925 100644
 +    if ((g2.afs.controlled_termination_configured() || g2.afs.controlled_termination_active()) &&
 +        motors->armed() && !ap.land_complete) {
 +        // Do not let the stock RC action disarm or divert an airborne controlled termination.
-+        g2.afs.gcs_terminate(true, "RC failsafe");
-+        return;
++        if (g2.afs.gcs_terminate(true, "RC failsafe")) {
++            return;
++        }
++        // Refused: use the normal response below. The AFS check keeps the request and asks again.
 +    }
 +#endif
 +
      // set desired action based on FS_THR_ENABLE parameter
      FailsafeAction desired_action;
      switch (g.failsafe_throttle) {
-@@ -164,6 +173,12 @@ void Copter::failsafe_gcs_on_event(void)
+@@ -164,6 +175,12 @@ void Copter::failsafe_gcs_on_event(void)
  {
      LOGGER_WRITE_ERROR(LogErrorSubsystem::FAILSAFE_GCS, LogErrorCode::FAILSAFE_OCCURRED);
      RC_Channels::clear_overrides();
@@ -308,6 +328,19 @@ index 3fbfc3e..da5c925 100644
  
      // convert the desired failsafe response to the FailsafeAction enum
      FailsafeAction desired_action;
+@@ -468,6 +485,12 @@ bool Copter::should_disarm_on_failsafe() {
+     switch (flightmode->mode_number()) {
+         case Mode::Number::STABILIZE:
+         case Mode::Number::ACRO:
++#if AP_COPTER_ADVANCED_FAILSAFE_ENABLED
++            if (g2.afs.controlled_termination_configured()) {
++                // zero throttle is not a landing: a disarm in the air makes termination impossible
++                return ap.land_complete;
++            }
++#endif
+             // if throttle is zero OR vehicle is landed disarm motors
+             return ap.throttle_zero || ap.land_complete;
+         case Mode::Number::AUTO:
 diff --git a/ArduCopter/failsafe.cpp b/ArduCopter/failsafe.cpp
 index f143505..9ba106c 100644
 --- a/ArduCopter/failsafe.cpp
@@ -320,6 +353,26 @@ index f143505..9ba106c 100644
 +    g2.afs.check(last_radio_update_ms, g2.afs.receiver_failsafe_active());
  }
  #endif
+diff --git a/ArduCopter/fence.cpp b/ArduCopter/fence.cpp
+index b6df76b..c09e92e 100644
+--- a/ArduCopter/fence.cpp
++++ b/ArduCopter/fence.cpp
+@@ -62,8 +62,14 @@ void Copter::fence_check()
+         if (fence_act != AC_Fence::Action::REPORT_ONLY ) {
+ 
+             // disarm immediately if we think we are on the ground or in a manual flight mode with zero throttle
++#if AP_COPTER_ADVANCED_FAILSAFE_ENABLED
++            // zero throttle is not a landing when a controlled termination is configured
++            const bool zero_throttle_disarms = !g2.afs.controlled_termination_configured();
++#else
++            const bool zero_throttle_disarms = true;
++#endif
+             // don't disarm if the high-altitude fence has been broken because it's likely the user has pulled their throttle to zero to bring it down
+-            if (ap.land_complete || (flightmode->has_manual_throttle() && ap.throttle_zero && !failsafe.radio && ((fence.get_breaches() & AC_FENCE_TYPE_ALT_MAX)== 0))){
++            if (ap.land_complete || (zero_throttle_disarms && flightmode->has_manual_throttle() && ap.throttle_zero && !failsafe.radio && ((fence.get_breaches() & AC_FENCE_TYPE_ALT_MAX)== 0))){
+                 arming.disarm(AP_Arming::Method::FENCEBREACH);
+ 
+             } else {
 diff --git a/ArduCopter/mode.cpp b/ArduCopter/mode.cpp
 index 394c28c..aa4627d 100644
 --- a/ArduCopter/mode.cpp
@@ -356,7 +409,7 @@ index 394c28c..aa4627d 100644
          !ap.land_complete) {
          mode_change_failed(new_flightmode, "in fence recovery");
 diff --git a/ArduCopter/mode.h b/ArduCopter/mode.h
-index e2dca5d..59010e6 100644
+index e2dca5d..cea383a 100644
 --- a/ArduCopter/mode.h
 +++ b/ArduCopter/mode.h
 @@ -100,6 +100,7 @@ public:
@@ -367,7 +420,7 @@ index e2dca5d..59010e6 100644
          TURTLE =       28,  // Flip over after crash
  
          // Mode number 30 reserved for "offboard" for external/lua control.
-@@ -1286,6 +1287,32 @@ private:
+@@ -1286,6 +1287,33 @@ private:
  };
  
  
@@ -394,6 +447,7 @@ index e2dca5d..59010e6 100644
 +    bool _control_position = false;
 +    float _descent_rate_ms = 0;
 +    uint32_t _last_fault_ms = 0;
++    uint32_t _last_movement_ms = 0;
 +};
 +#endif
 +
@@ -401,7 +455,7 @@ index e2dca5d..59010e6 100644
  
  public:
 diff --git a/ArduPlane/AP_Arming_Plane.cpp b/ArduPlane/AP_Arming_Plane.cpp
-index 53d663d..8600a2f 100644
+index 53d663d..8658f26 100644
 --- a/ArduPlane/AP_Arming_Plane.cpp
 +++ b/ArduPlane/AP_Arming_Plane.cpp
 @@ -46,6 +46,9 @@ bool AP_Arming_Plane::terrain_database_required() const
@@ -414,7 +468,7 @@ index 53d663d..8600a2f 100644
      if (armed || require == (uint8_t)Required::NO) {
          // if we are already armed or don't need any arming checks
          // then skip the checks
-@@ -138,9 +141,92 @@ bool AP_Arming_Plane::pre_arm_checks(bool display_failure)
+@@ -138,9 +141,95 @@ bool AP_Arming_Plane::pre_arm_checks(bool display_failure)
      return ret;
  }
  
@@ -466,9 +520,12 @@ index 53d663d..8600a2f 100644
 +        check_failed(display_failure, "Termination RC input must be valid LOW");
 +        return false;
 +    }
++    // After a watchdog reset in the air the motors must start before the EKF is ready; the settings, the RC
++    // input and the switch are still checked. TERMINATE itself still needs its height estimate.
++    const bool in_flight_restart = hal.util->was_watchdog_armed();
 +#if AP_FENCE_ENABLED
 +    char failure[100] {};
-+    if (!plane.fence.enabled() || !plane.fence.pre_arm_check(failure, sizeof(failure))) {
++    if (!in_flight_restart && (!plane.fence.enabled() || !plane.fence.pre_arm_check(failure, sizeof(failure)))) {
 +        check_failed(display_failure, "Termination requires valid enabled fence");
 +        return false;
 +    }
@@ -480,7 +537,7 @@ index 53d663d..8600a2f 100644
 +        check_failed(display_failure, "Termination needs AHRS_OPTIONS bit1");
 +        return false;
 +    }
-+    if (!plane.afs.controlled_termination_available()) {
++    if (!plane.afs.controlled_termination_available(!in_flight_restart)) {
 +        check_failed(display_failure, "Controlled termination unavailable");
 +        return false;
 +    }
@@ -508,7 +565,7 @@ index 53d663d..8600a2f 100644
  
      ret &= rc_received_if_enabled_check(display_failure);
  
-@@ -283,6 +369,9 @@ void AP_Arming_Plane::change_arm_state(void)
+@@ -283,6 +372,9 @@ void AP_Arming_Plane::change_arm_state(void)
  
  bool AP_Arming_Plane::arm(const AP_Arming::Method method, const bool do_arming_checks)
  {
@@ -636,7 +693,7 @@ index 9ecb989..3854439 100644
      ModeQAcro mode_qacro;
      ModeLoiterAltQLand mode_loiter_qland;
 diff --git a/ArduPlane/afs_plane.cpp b/ArduPlane/afs_plane.cpp
-index 298d7f5..be1fd4e 100644
+index 298d7f5..9695cd0 100644
 --- a/ArduPlane/afs_plane.cpp
 +++ b/ArduPlane/afs_plane.cpp
 @@ -3,6 +3,7 @@
@@ -675,7 +732,19 @@ index 298d7f5..be1fd4e 100644
          plane.landing.terminate();
      } else {
          // remove flap slew limiting
-@@ -110,4 +121,77 @@ AP_AdvancedFailsafe::control_mode AP_AdvancedFailsafe_Plane::afs_mode(void)
+@@ -46,7 +57,10 @@ void AP_AdvancedFailsafe_Plane::terminate_vehicle(void)
+             SRV_Channels::set_output_limit(SRV_Channel::k_throttleRight, SRV_Channel::Limit::MIN);
+         }
+         SRV_Channels::set_output_limit(SRV_Channel::k_manual, SRV_Channel::Limit::TRIM);
+-        SRV_Channels::set_output_limit(SRV_Channel::k_none, SRV_Channel::Limit::TRIM);
++        if (!controlled_termination_active()) {
++            // Action 44 leaves payload outputs (function 0) at their last command, so a payload stays at its Safe.
++            SRV_Channels::set_output_limit(SRV_Channel::k_none, SRV_Channel::Limit::TRIM);
++        }
+     }
+ 
+     plane.servos_output();
+@@ -110,4 +124,77 @@ AP_AdvancedFailsafe::control_mode AP_AdvancedFailsafe_Plane::afs_mode(void)
      plane.set_mode(plane.mode_auto,ModeReason::GCS_FAILSAFE);
   }
  
@@ -754,10 +823,10 @@ index 298d7f5..be1fd4e 100644
 +
  #endif // AP_ADVANCEDFAILSAFE_ENABLED
 diff --git a/ArduPlane/afs_plane.h b/ArduPlane/afs_plane.h
-index ffd3414..ea6ccba 100644
+index ffd3414..bd5d17b 100644
 --- a/ArduPlane/afs_plane.h
 +++ b/ArduPlane/afs_plane.h
-@@ -32,6 +32,13 @@ public:
+@@ -32,6 +32,14 @@ public:
  
      // called to set all outputs to termination state
      void terminate_vehicle(void) override;
@@ -768,6 +837,7 @@ index ffd3414..ea6ccba 100644
 +    bool controlled_termination_available(bool require_vertical = true) const;
 +    bool receiver_failsafe_active() const;
 +    void mark_controlled_termination();
++    using AP_AdvancedFailsafe::report_refusal;
      
  protected:
      // setup failsafe values for if FMU firmware stops running
@@ -994,7 +1064,7 @@ index ad72a21..d05a3e1 100644
      // then scale to target angles in centidegrees
      if (plane.quadplane.tailsitter.active()) {
 diff --git a/ArduPlane/quadplane.cpp b/ArduPlane/quadplane.cpp
-index 5cbbad8..c8dbb44 100644
+index 5cbbad8..b0521d9 100644
 --- a/ArduPlane/quadplane.cpp
 +++ b/ArduPlane/quadplane.cpp
 @@ -1105,7 +1105,8 @@ void QuadPlane::hold_hover(float target_climb_rate_cms)
@@ -1041,7 +1111,7 @@ index 5cbbad8..c8dbb44 100644
      float yaw_cds = 0;
      if (assisted_flight) {
          // use bank angle to get desired yaw rate
-@@ -2129,6 +2143,46 @@ bool QuadPlane::in_vtol_auto(void) const
+@@ -2129,6 +2143,50 @@ bool QuadPlane::in_vtol_auto(void) const
    note that AIRBRAKE is not considered in_vtol_mode even though the
    VTOL motors are running
   */
@@ -1077,9 +1147,13 @@ index 5cbbad8..c8dbb44 100644
 +bool QuadPlane::termination_available() const
 +{
 +#if AP_ADVANCEDFAILSAFE_ENABLED
-+    return available() && pos_control != nullptr && attitude_control != nullptr && wp_nav != nullptr &&
-+        ahrs.dcm_fallback_disabled_for_vtol() && termination_estimate_available() &&
-+        plane.afs.controlled_descent_rate_ms() <= wp_nav->get_default_speed_down_ms();
++    if (!available() || pos_control == nullptr || attitude_control == nullptr || wp_nav == nullptr ||
++        !termination_estimate_available()) {
++        return false;
++    }
++    // These settings are commissioned before arming; a parameter write in flight must not remove termination.
++    return plane.afs.controlled_settings_held() || (ahrs.dcm_fallback_disabled_for_vtol() &&
++        plane.afs.controlled_descent_rate_ms() <= wp_nav->get_default_speed_down_ms());
 +#else
 +    return false;
 +#endif
@@ -1088,7 +1162,7 @@ index 5cbbad8..c8dbb44 100644
  bool QuadPlane::in_vtol_mode(void) const
  {
      if (!available()) {
-@@ -2166,7 +2220,7 @@ bool QuadPlane::in_vtol_posvel_mode(void) const
+@@ -2166,7 +2224,7 @@ bool QuadPlane::in_vtol_posvel_mode(void) const
          return false;
      }
      return (plane.control_mode == &plane.mode_qloiter ||
@@ -1097,7 +1171,7 @@ index 5cbbad8..c8dbb44 100644
              plane.control_mode == &plane.mode_qrtl ||
  #if QAUTOTUNE_ENABLED
              plane.control_mode == &plane.mode_qautotune ||
-@@ -4049,7 +4103,7 @@ bool QuadPlane::do_user_takeoff(float takeoff_altitude)
+@@ -4049,7 +4107,7 @@ bool QuadPlane::do_user_takeoff(float takeoff_altitude)
  // return true if the wp_nav controller is being updated
  bool QuadPlane::using_wp_nav(void) const
  {
@@ -1130,7 +1204,7 @@ index 9d31ffc..1cadb35 100644
      bool in_vtol_posvel_mode(void) const;
      void update_throttle_hover();
 diff --git a/ArduPlane/system.cpp b/ArduPlane/system.cpp
-index dba21a0..4f49f36 100644
+index dba21a0..78d44c3 100644
 --- a/ArduPlane/system.cpp
 +++ b/ArduPlane/system.cpp
 @@ -251,6 +251,14 @@ uint32_t Plane::get_available_mode_enabled_mask() const
@@ -1161,13 +1235,15 @@ index dba21a0..4f49f36 100644
          gcs().send_text(MAV_SEVERITY_NOTICE,"Mode change to %s denied, in fence recovery", new_mode.name());
          AP_Notify::events.user_mode_change_failed = 1;
          return false;
-@@ -370,6 +382,12 @@ bool Plane::set_mode_by_number(const Mode::Number new_mode_number, const ModeRea
+@@ -370,6 +382,14 @@ bool Plane::set_mode_by_number(const Mode::Number new_mode_number, const ModeRea
  
  void Plane::check_long_failsafe()
  {
 +#if AP_ADVANCEDFAILSAFE_ENABLED
 +    // Action 44 uses physical RC loss, never GCS loss or the legacy comms hold.
-+    if (afs.controlled_termination_configured() || afs.controlled_termination_active()) {
++    // While RC loss asks for termination and is refused, the normal long failsafe is the response.
++    const bool refused_rc_loss = failsafe.rc_failsafe && afs.termination_requested();
++    if (afs.controlled_termination_active() || (afs.controlled_termination_configured() && !refused_rc_loss)) {
 +        return;
 +    }
 +#endif
@@ -1175,10 +1251,10 @@ index dba21a0..4f49f36 100644
      const uint32_t rc_last_seen_ms = failsafe.last_valid_rc_ms;
      const uint32_t tnow = millis();
 diff --git a/Tools/autotest/arducopter.py b/Tools/autotest/arducopter.py
-index c909faa..ba53715 100644
+index c909faa..9c4e874 100644
 --- a/Tools/autotest/arducopter.py
 +++ b/Tools/autotest/arducopter.py
-@@ -16320,6 +16320,300 @@ RTL_ALT_M 111
+@@ -16320,6 +16320,455 @@ RTL_ALT_M 111
          ret["AVOID_ENABLE"] = 0
          return ret
  
@@ -1277,6 +1353,158 @@ index c909faa..ba53715 100644
 +            self.context_pop()
 +            self.wait_ready_to_arm()
 +
++    def terminate_fault_setup(self, altitude, **parameters):
++        """Fly in ALT_HOLD with a new boot, because termination stays latched until reboot."""
++        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1000, 4: 1500, 5: 1000, 7: 1000})
++        self.set_parameters({'SIM_RC_FAIL': 0, 'AHRS_EKF_TYPE': 3})
++        self.reboot_sitl(force=True)
++        self.set_parameters({**self.terminate_parameters(), **parameters})
++        self.set_heartbeat_rate(self.speedup)
++        self.set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_SERVO_OUTPUT_RAW, 20)
++        self.set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_SIM_STATE, 20)
++        if altitude:
++            self.takeoff(altitude, mode='ALT_HOLD', max_err=8)
++            self.delay_sim_time(2)
++
++    def assert_terminate_contact_speed(self, maximum=3):
++        """Require TERMINATE, then a controlled descent to native contact and disarm."""
++        self.wait_mode(29, timeout=5)
++        fastest = 0
++        contact = None
++        started = self.get_sim_time()
++        while self.armed(cached=True):
++            now = self.get_sim_time_cached()
++            if now - started > 60 or (contact is not None and now - contact > 6):
++                raise NotAchievedException("TERMINATE did not end in a native disarm soon after contact")
++            message = self.assert_receive_message('GLOBAL_POSITION_INT')
++            altitude = message.relative_alt * 0.001
++            if altitude < 0.5 and contact is None:
++                contact = now
++            if 1 < altitude < 8:
++                fastest = max(fastest, message.vz * 0.01)
++        self.progress(f"Fastest descent below 8 m: {fastest:.2f} m/s")
++        if not 2 <= fastest <= maximum:
++            raise NotAchievedException(f"Descent before contact is {fastest:.2f} m/s, not 2 to {maximum} m/s")
++
++    def terminate_fault_cases(self):
++        """One case for each fault that an earlier version of this extension had."""
++        for mode in 'STABILIZE', 'ACRO':
++            self.start_subtest(f"Zero throttle in {mode} in the air: a descent with power, not a free fall")
++            self.terminate_fault_setup(70)
++            self.change_mode(mode)
++            self.set_rc(3, 1000)
++            self.delay_sim_time(1)
++            self.set_rc(7, 1900)
++            self.assert_terminate_contact_speed()
++
++        self.start_subtest("Fence breach at zero throttle does not disarm in the air")
++        self.terminate_fault_setup(70, FENCE_TYPE=2, FENCE_RADIUS=500, FENCE_ACTION=1)
++        self.set_rc(2, 1200)
++        self.wait_distance(40, accuracy=10)
++        self.set_rc(2, 1500)
++        self.delay_sim_time(3)
++        self.change_mode('STABILIZE')
++        self.set_rc(3, 1000)
++        self.delay_sim_time(0.7)
++        self.set_parameter('FENCE_RADIUS', 15)
++        self.assert_terminate_contact_speed()
++
++        self.start_subtest("TERMINATE on the ground keeps the motors at idle and disarms")
++        for raised in False, True:
++            self.terminate_fault_setup(0)
++            self.change_mode('STABILIZE')
++            self.wait_ready_to_arm()
++            self.arm_vehicle()
++            self.delay_sim_time(3)
++            if raised:
++                self.set_rc(3, 1250)
++                self.delay_sim_time(1)
++                self.set_rc(3, 1000)
++                self.delay_sim_time(1)
++            outputs = []
++
++            def collect(mav, message):
++                if message.get_type() == 'SERVO_OUTPUT_RAW' and message.port == 0:
++                    outputs.append(max(message.servo1_raw, message.servo2_raw, message.servo3_raw, message.servo4_raw))
++            self.context_push()
++            self.delay_sim_time(0.5)
++            self.install_message_hook_context(collect)
++            self.run_cmd(mavutil.mavlink.MAV_CMD_DO_FLIGHTTERMINATION, p1=1)
++            self.wait_disarmed(timeout=10)
++            self.context_pop()
++            if len(outputs) < 3 or max(outputs) > 1105:
++                raise NotAchievedException(f"Motors above idle on the ground: {max(outputs)}")
++
++        self.start_subtest("The motors stop after contact, also when the land detector cannot finish")
++        self.terminate_fault_setup(0, LGR_ENABLE=1, SERVO9_FUNCTION=29)
++        self.set_parameters({'LGR_WOW_PIN': 8, 'LGR_WOW_POL': 1})  # the contact switch always says "in the air"
++        self.wait_ready_to_arm()
++        self.takeoff(20, mode='ALT_HOLD', max_err=8)
++        self.context_push()
++        self.context_collect('STATUSTEXT')
++        self.set_rc(7, 1900)
++        self.assert_terminate_contact_speed()
++        self.wait_statustext('Termination: no movement, motors stopped', check_context=True, timeout=2)
++        self.context_pop()
++        self.set_parameters({'LGR_WOW_PIN': -1, 'LGR_ENABLE': 0, 'SERVO9_FUNCTION': 0})
++
++        self.start_subtest("A switch that stays HIGH asks again; LOW withdraws a refused request")
++        for stays_high in True, False:
++            self.terminate_fault_setup(30)
++            self.context_push()
++            self.context_collect('STATUSTEXT')
++            self.set_parameter('AHRS_EKF_TYPE', 0)
++            self.delay_sim_time(1)
++            self.set_rc(7, 1900)
++            self.wait_statustext('Termination refused: no height estimate', check_context=True, timeout=3)
++            self.delay_sim_time(2)
++            self.assert_mode_is('ALT_HOLD')
++            self.context_pop()
++            if not stays_high:
++                self.set_rc(7, 1000)
++            self.set_parameter('AHRS_EKF_TYPE', 3)
++            if stays_high:
++                self.assert_terminate_contact_speed()
++            else:
++                self.delay_sim_time(5)
++                self.assert_mode_is('ALT_HOLD')
++
++        self.start_subtest("Radio loss with a refused termination uses the normal failsafe; the request stays")
++        self.terminate_fault_setup(30)
++        self.set_parameter('AHRS_EKF_TYPE', 0)
++        self.delay_sim_time(1)
++        self.context_push()
++        self.context_collect('STATUSTEXT')
++        self.set_parameter('SIM_RC_FAIL', 1)
++        self.wait_mode('LAND', timeout=5)
++        self.delay_sim_time(3)
++        refusals = [m for m in self.context_collection('STATUSTEXT') if 'Termination refused' in m.text]
++        self.context_pop()
++        if not 1 <= len(refusals) <= 5:
++            raise NotAchievedException(f"{len(refusals)} refusal texts in about 4 s; expected about one each second")
++        self.set_parameter('AHRS_EKF_TYPE', 3)
++        self.wait_mode(29, timeout=15)
++        self.wait_disarmed(timeout=60)
++
++        self.start_subtest("Single bad radio samples do not terminate; a bad input for 0.5 s does")
++        self.terminate_fault_setup(30)
++        good = [1500, 1500, 1500, 1500, 1000, 1000, 1000] + [1000] * 9
++        bad = good[:]
++        bad[6] = 750
++        self.send_single_bad_rc_samples(good, bad, 40)
++        self.assert_mode_is('ALT_HOLD')
++        self.set_rc(7, 750)
++        self.assert_terminate_contact_speed()
++
++        self.start_subtest("A parameter write in flight does not remove termination")
++        for parameter, value in (('WP_SPD_DN', 1.5), ('AFS_TERM_RATE', 1.0), ('AFS_RC', 0), ('AFS_ENABLE', 0)):
++            self.terminate_fault_setup(20)
++            self.set_parameter(parameter, value)
++            self.delay_sim_time(1)
++            self.set_rc(7, 1900)
++            self.assert_terminate_contact_speed()
++        self.terminate_fault_setup(0)
++
 +    def Terminate(self):
 +        """Native AFS controlled termination; requires the custom feature-enabled build."""
 +        self.context_push()
@@ -1358,13 +1586,14 @@ index c909faa..ba53715 100644
 +                            self.assert_armed()
 +                            self.assert_mode_is('ALT_HOLD')
 +                        self.start_subsubtest("Unavailable entry never becomes an airborne disarm")
-+                        for parameter, value in (('AFS_TERM_RATE', 1.9), ('AFS_TERM_RATE', 3.1), ('AFS_ENABLE', 0)):
-+                            self.set_parameter(parameter, value)
-+                            self.run_cmd(mavutil.mavlink.MAV_CMD_DO_FLIGHTTERMINATION, p1=1,
-+                                         want_result=mavutil.mavlink.MAV_RESULT_FAILED)
-+                            self.assert_armed()
-+                            self.assert_mode_is('ALT_HOLD')
-+                            self.set_parameter(parameter, self.terminate_parameters()[parameter])
++                        self.set_parameter('AHRS_EKF_TYPE', 0)
++                        self.delay_sim_time(1)
++                        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_FLIGHTTERMINATION, p1=1,
++                                     want_result=mavutil.mavlink.MAV_RESULT_FAILED)
++                        self.assert_armed()
++                        self.assert_mode_is('ALT_HOLD')
++                        self.set_parameter('AHRS_EKF_TYPE', 3)
++                        self.delay_sim_time(3)
 +                        self.start_subsubtest("GCS loss with native GCS failsafe enabled does not divert RC control")
 +                        self.set_heartbeat_rate(0)
 +                        self.delay_sim_time(5)
@@ -1471,15 +1700,17 @@ index c909faa..ba53715 100644
 +                    self.set_rc(5, 1000)
 +                    self.set_rc(7, 1000)
 +                    self.context_pop()
++            self.terminate_fault_cases()
 +        finally:
 +            self.set_heartbeat_rate(self.speedup)
 +            self.context_pop()
++            self.set_rc_from_map({3: 1000, 7: 1000})
 +            self.reboot_sitl(force=True)
 +
      def RCProtocolFailsafe(self):
          '''ensure we failsafe when the RC protocol failsafe is set'''
          self.takeoff(10, mode='LOITER')
-@@ -16723,6 +17017,7 @@ return update, 1000
+@@ -16723,6 +17172,7 @@ return update, 1000
              self.MISSION_OPTION_CLEAR_MISSION_AT_BOOT,
              self.SafetySwitch,
              self.RCProtocolFailsafe,
@@ -1487,7 +1718,7 @@ index c909faa..ba53715 100644
              self.BrakeZ,
              self.MAV_CMD_DO_FLIGHTTERMINATION,
              self.MAV_CMD_DO_LAND_START,
-@@ -16844,6 +17139,7 @@ return update, 1000
+@@ -16844,6 +17294,7 @@ return update, 1000
  
      def disabled_tests(self):
          return {
@@ -1496,10 +1727,14 @@ index c909faa..ba53715 100644
              "GroundEffectCompensation_takeOffExpected": "Flapping",
              "GroundEffectCompensation_touchDownExpected": "Flapping",
 diff --git a/Tools/autotest/quadplane.py b/Tools/autotest/quadplane.py
-index 40b497d..960823a 100644
+index 40b497d..7861c58 100644
 --- a/Tools/autotest/quadplane.py
 +++ b/Tools/autotest/quadplane.py
-@@ -12,6 +12,7 @@ import copy
+@@ -9,9 +9,11 @@ import os
+ import numpy
+ import math
+ import copy
++import signal
  
  from pymavlink import mavutil
  from pymavlink.rotmat import Vector3
@@ -1507,7 +1742,7 @@ index 40b497d..960823a 100644
  
  import vehicle_test_suite
  from vehicle_test_suite import Test
-@@ -730,6 +731,427 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
+@@ -730,6 +732,525 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
          self.context_pop()
          self.wait_ready_to_arm()
  
@@ -1610,6 +1845,101 @@ index 40b497d..960823a 100644
 +                self.progress(f"Recovery thrust error {error:.2f}deg, lean {lean:.2f}deg (native limit {angle_max:.2f})")
 +                last_report = now
 +        raise NotAchievedException("Native recovery did not achieve sustained thrust direction tracking")
++
++    def terminate_fault_setup(self, altitude, **parameters):
++        """Fly in QHOVER with a new boot, because termination stays latched until reboot."""
++        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1000, 4: 1500, 5: 1000, 7: 1000})
++        self.set_parameters({'SIM_RC_FAIL': 0, 'AHRS_EKF_TYPE': 3})
++        self.reboot_sitl(force=True)
++        self.set_parameters({**self.terminate_parameters(), **parameters})
++        self.set_heartbeat_rate(self.speedup)
++        self.set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_EXTENDED_SYS_STATE, 10)
++        self.set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_SERVO_OUTPUT_RAW, 20)
++        self.takeoff(altitude, mode='QHOVER', timeout=90)
++        self.delay_sim_time(2)
++
++    def terminate_fly_forward(self):
++        """Go to established fixed-wing flight with fully forward tilts."""
++        self.set_rc(3, 1800)
++        self.change_mode('FBWA')
++        self.wait_extended_sys_state(mavutil.mavlink.MAV_VTOL_STATE_FW,
++                                     mavutil.mavlink.MAV_LANDED_STATE_IN_AIR, timeout=60)
++        self.wait_servo_channel_value(12, 2000, comparator=operator.eq)
++        self.wait_airspeed(self.get_parameter('Q_ASSIST_SPEED') + 2, 50, minimum_duration=2, timeout=30)
++
++    def assert_terminate_vertical(self):
++        self.wait_mode(29, timeout=5)
++        self.wait_disarmed(timeout=60)
++
++    def terminate_fault_cases(self):
++        """One case for each fault that an earlier version of this extension had."""
++        self.start_subtest("A switch that stays HIGH asks again after a refusal")
++        self.terminate_fault_setup(30)
++        self.set_parameter('AHRS_EKF_TYPE', 0)
++        self.delay_sim_time(1)
++        self.set_rc(7, 1900)
++        self.delay_sim_time(2)
++        self.assert_mode_is('QHOVER')
++        self.set_parameter('AHRS_EKF_TYPE', 3)
++        self.assert_terminate_vertical()
++
++        self.start_subtest("Radio loss with a refused termination uses the long failsafe")
++        self.terminate_fault_setup(30, FS_SHORT_ACTN=3, FS_LONG_ACTN=1)
++        self.set_parameter('AHRS_EKF_TYPE', 0)
++        self.delay_sim_time(1)
++        self.set_parameter('SIM_RC_FAIL', 1)
++        self.wait_mode('QLAND', timeout=15)
++        self.set_parameter('AHRS_EKF_TYPE', 3)
++        self.assert_terminate_vertical()
++
++        self.start_subtest("Single bad radio samples do not terminate; low throttle for 0.5 s does")
++        self.terminate_fault_setup(30)
++        good = [1500, 1500, 1500, 1500, 1000, 1000, 1000] + [1000] * 9
++        bad = good[:]
++        bad[2] = 900
++        self.send_single_bad_rc_samples(good, bad, 40)
++        self.assert_mode_is('QHOVER')
++        self.set_rc(3, 900)
++        self.assert_terminate_vertical()
++
++        self.start_subtest("A parameter write in flight does not remove termination")
++        for parameter, value in (('Q_WP_SPD_DN', 1.5), ('AFS_TERM_RATE', 1.0), ('AFS_ENABLE', 0), ('AHRS_OPTIONS', 0)):
++            self.terminate_fault_setup(20)
++            self.set_parameter(parameter, value)
++            self.delay_sim_time(1)
++            self.set_rc(7, 1900)
++            self.assert_terminate_vertical()
++
++        self.start_subtest("Fixed-wing termination leaves a payload servo at its last command")
++        self.terminate_fault_setup(100, SERVO9_FUNCTION=0, SERVO9_TRIM=1500)
++        self.set_servo(9, 1000)
++        self.terminate_fly_forward()
++        self.wait_servo_channel_value(9, 1000)
++        self.set_rc(7, 1900)
++        self.wait_mode(29, timeout=5)
++        self.wait_disarmed(timeout=5)
++        self.delay_sim_time(1)
++        self.wait_servo_channel_value(9, 1000, timeout=1)
++        self.wait_servo_channel_value(2, self.get_parameter('SERVO2_MAX'))
++
++        self.start_subtest("Arm again at once after a watchdog reset in forward flight")
++        self.context_push()
++        self.set_parameters({'BRD_OPTIONS': 1, 'SIM_SPEEDUP': 1})
++        self.terminate_fault_setup(100)
++        self.terminate_fly_forward()
++        old_bootcount = self.get_parameter('STAT_BOOTCNT')
++        os.kill(self.sitl.pid, signal.SIGALRM)
++        self.detect_and_handle_reboot(old_bootcount)
++        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_FLIGHTTERMINATION, p1=0)
++        started = self.get_sim_time()
++        while not self.armed():
++            if self.get_sim_time() - started > 3:
++                raise NotAchievedException("Not armed in 3 s after a watchdog reset in the air")
++            self.send_cmd(mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, p1=1)
++            self.delay_sim_time(0.3)
++        self.context_pop()
++        self.set_rc(3, 1000)
++        self.reboot_sitl(force=True)
 +
 +    def Terminate(self):
 +        """Native action44 on the front-two-motor tilt-tricopter; custom build only."""
@@ -1750,13 +2080,15 @@ index 40b497d..960823a 100644
 +                                    want_result=mavutil.mavlink.MAV_RESULT_FAILED)
 +                            self.assert_armed()
 +                            self.assert_mode_is('QHOVER')
-+                        for parameter, value in (('AFS_TERM_RATE', 1.9), ('AFS_TERM_RATE', 3.1), ('AFS_ENABLE', 0)):
-+                            self.set_parameter(parameter, value)
-+                            self.run_cmd(mavutil.mavlink.MAV_CMD_DO_FLIGHTTERMINATION, p1=1,
-+                                         want_result=mavutil.mavlink.MAV_RESULT_FAILED)
-+                            self.assert_armed()
-+                            self.assert_mode_is('QHOVER')
-+                            self.set_parameter(parameter, self.terminate_parameters()[parameter])
++                        self.set_parameter('AHRS_EKF_TYPE', 0)
++                        self.delay_sim_time(1)
++                        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_FLIGHTTERMINATION, p1=1,
++                                     want_result=mavutil.mavlink.MAV_RESULT_FAILED)
++                        self.wait_statustext('Termination refused: no height estimate', check_context=True, timeout=3)
++                        self.assert_armed()
++                        self.assert_mode_is('QHOVER')
++                        self.set_parameter('AHRS_EKF_TYPE', 3)
++                        self.delay_sim_time(3)
 +                        self.set_heartbeat_rate(0)
 +                        self.delay_sim_time(5)
 +                        self.assert_armed()
@@ -1898,6 +2230,7 @@ index 40b497d..960823a 100644
 +                    self.set_rc(5, 1000)
 +                    self.set_rc(7, 1000)
 +                    self.context_pop()
++            self.terminate_fault_cases()
 +            self.start_subtest("Ordinary QLAND retains its slow final descent")
 +            self.reboot_sitl()
 +            self.set_rc(5, 1000)
@@ -1935,7 +2268,7 @@ index 40b497d..960823a 100644
      def rc_defaults(self):
          ret = super(AutoTestQuadPlane, self).rc_defaults()
          ret[3] = 1000
-@@ -740,6 +1162,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
+@@ -740,6 +1261,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
  
      def disabled_tests(self):
          return {
@@ -1943,7 +2276,7 @@ index 40b497d..960823a 100644
              "FRSkyPassThrough": "Currently failing",
              "CPUFailsafe": "servo channel values not scaled like ArduPlane",
              "GyroFFT": "flapping test",
-@@ -3170,6 +3593,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
+@@ -3170,6 +3692,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
  
          ret = super(AutoTestQuadPlane, self).tests()
          ret.extend([
@@ -1952,10 +2285,10 @@ index 40b497d..960823a 100644
              self.AirMode,
              self.TestMotorMask,
 diff --git a/Tools/autotest/vehicle_test_suite.py b/Tools/autotest/vehicle_test_suite.py
-index 3afce60..5a8e7a9 100644
+index 3afce60..9b9c59b 100644
 --- a/Tools/autotest/vehicle_test_suite.py
 +++ b/Tools/autotest/vehicle_test_suite.py
-@@ -5842,6 +5842,29 @@ class TestSuite(abc.ABC):
+@@ -5842,6 +5842,52 @@ class TestSuite(abc.ABC):
                  self.rc_thread = None
                  raise ValueError("RC thread is dead")  # FIXME: type
  
@@ -1982,10 +2315,33 @@ index 3afce60..5a8e7a9 100644
 +        self.set_rc_from_map(saved)
 +        self.wait_message_field_values('RC_CHANNELS', {'chancount': 16}, timeout=5)
 +
++    def send_single_bad_rc_samples(self, good, bad, count):
++        """Give the vehicle single bad radio samples, 20ms each, between good samples; real time."""
++        self.context_push()
++        self.set_parameter('SIM_SPEEDUP', 1)
++        self.rc_thread_should_quit = True
++        self.rc_thread.join(timeout=2)
++        self.rc_thread = None
++        output = mavutil.mavudp(f'127.0.0.1:{self.sitl_rcin_port()}', input=False)
++        try:
++            for i in range(count):
++                output.write(struct.pack('<16H', *good))
++                until = time.time() + 0.35 + 0.013 * (i % 10)
++                while time.time() < until:
++                    self.mav.recv_match(blocking=True, timeout=0.02)
++                output.write(struct.pack('<16H', *bad))
++                time.sleep(0.022)
++            output.write(struct.pack('<16H', *good))
++        finally:
++            output.close()
++            self.rc_thread_should_quit = False
++            self.set_rc_from_map({i + 1: pwm for i, pwm in enumerate(good)})
++            self.context_pop()
++
      def rc_thread_main(self):
          chan16 = [1000] * 16
  
-@@ -8828,6 +8851,91 @@ class TestSuite(abc.ABC):
+@@ -8828,6 +8874,91 @@ class TestSuite(abc.ABC):
              if self.mav.motors_armed():
                  raise NotAchievedException("Armed when we shouldn't have")
  
@@ -2098,7 +2454,7 @@ index ccb6ed0..30bd577 100644
      // order. Must only be called if have_inertial_nav() is true
      bool get_velocity_NED(Vector3f &vec) const WARN_IF_UNUSED;
 diff --git a/libraries/AP_AdvancedFailsafe/AP_AdvancedFailsafe.cpp b/libraries/AP_AdvancedFailsafe/AP_AdvancedFailsafe.cpp
-index 6cfa774..b0d1dc7 100644
+index 6cfa774..c0219b6 100644
 --- a/libraries/AP_AdvancedFailsafe/AP_AdvancedFailsafe.cpp
 +++ b/libraries/AP_AdvancedFailsafe/AP_AdvancedFailsafe.cpp
 @@ -79,6 +79,7 @@ const AP_Param::GroupInfo AP_AdvancedFailsafe::var_info[] = {
@@ -2125,7 +2481,7 @@ index 6cfa774..b0d1dc7 100644
      // @User: Advanced
      AP_GROUPINFO("DUAL_LOSS",      18, AP_AdvancedFailsafe, _enable_dual_loss, 1),
  
-@@ -175,22 +176,38 @@ const AP_Param::GroupInfo AP_AdvancedFailsafe::var_info[] = {
+@@ -175,26 +176,47 @@ const AP_Param::GroupInfo AP_AdvancedFailsafe::var_info[] = {
  
      // @Param: GCS_TIMEOUT
      // @DisplayName: GCS timeout
@@ -2152,34 +2508,37 @@ index 6cfa774..b0d1dc7 100644
 -AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
 +AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms, bool rc_failsafe)
  {
+-    if (!_enable) {
 +    if (controlled_termination_active()) {
 +        update_termination_outputs();
-+        return;
-+    }
-     if (!_enable) {
          return;
      }
-+    if (controlled_termination_configured() &&
-+        (!supports_controlled_termination() || !hal.util->get_soft_armed())) {
++    if (!enabled()) {
 +        return;
++    }
++    if (controlled_termination_configured()) {
++        if (!supports_controlled_termination() || !hal.util->get_soft_armed()) {
++            _settings_held = false;
++            _rc_fault_checks = 0;
++            _switch_high_checks = 0;
++            return;
++        }
++        hold_controlled_settings();
 +    }
  
  #if AP_FENCE_ENABLED
      // we always check for fence breach
-@@ -208,6 +225,20 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
+-    if(_enable_geofence_fs) {
++    if (_enable_geofence_fs || _settings_held) {
+         const AC_Fence *ap_fence = AP::fence();
+         if ((ap_fence != nullptr && ap_fence->get_breaches() != 0) || check_altlimit()) {
+             if (!_terminate) {
+@@ -208,6 +230,12 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
      // update max range check
      max_range_update();
  
 +    if (controlled_termination_configured()) {
-+        // Receiver failsafe is already declared by RC input; otherwise bound loss by the last frame.
-+        // GCS/GPS loss must not change this action's mode.
-+        if (_enable_RC_fs && _rc_fail_time_seconds > 0 &&
-+            (rc_failsafe || (AP_HAL::millis() - last_valid_rc_ms) > _rc_fail_time_seconds * 1000.0f)) {
-+            if (!_terminate) {
-+                GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Controlled termination: RC loss");
-+                _terminate.set_and_notify(1);
-+            }
-+        }
++        check_controlled_termination(last_valid_rc_ms, rc_failsafe);
 +        update_termination_outputs();
 +        return;
 +    }
@@ -2187,13 +2546,54 @@ index 6cfa774..b0d1dc7 100644
      enum control_mode mode = afs_mode();
      
      // check if RC termination is enabled
-@@ -336,14 +367,17 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
+@@ -336,14 +364,58 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
          break;
      }
  
 -    // if we are not terminating or if there is a separate terminate
 -    // pin configured then toggle the heartbeat pin at 10Hz
 +    update_termination_outputs();
++}
++
++// Hold valid settings from arming to disarm. A parameter write in flight must not remove termination.
++void AP_AdvancedFailsafe::hold_controlled_settings()
++{
++    if (!_settings_held && controlled_parameters_valid()) {
++        _held_descent_rate_ms = _controlled_descent_rate_ms;
++        _held_rc_fail_time_s = _rc_fail_time_seconds;
++        _settings_held = true;
++    }
++}
++
++// Triggers of action 44. GCS/GPS loss must not change this action's mode.
++void AP_AdvancedFailsafe::check_controlled_termination(uint32_t last_valid_rc_ms, bool rc_failsafe)
++{
++    // Termination is final: a fault or a HIGH switch must be present at 4 consecutive 10Hz checks (0.3 s).
++    const uint8_t confirm_checks = 4;
++    _rc_fault_checks = rc_failsafe ? MIN(_rc_fault_checks + 1, confirm_checks) : 0;
++    const float rc_fail_time_s = _settings_held ? _held_rc_fail_time_s : _rc_fail_time_seconds.get();
++    if ((_enable_RC_fs || _settings_held) && rc_fail_time_s > 0 && !_terminate &&
++        (_rc_fault_checks >= confirm_checks || (AP_HAL::millis() - last_valid_rc_ms) > rc_fail_time_s * 1000.0f)) {
++        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Controlled termination: RC loss");
++        _terminate.set_and_notify(1);
++    }
++
++    // The switch asks again while it is HIGH. Nothing is stored, so LOW withdraws a request that was refused.
++    const RC_Channel *input = rc().get_termination_input();
++    const bool high = input != nullptr && input->get_aux_switch_pos() == RC_Channel::AuxSwitchPos::HIGH;
++    _switch_high_checks = high ? MIN(_switch_high_checks + 1, confirm_checks) : 0;
++    if (_switch_high_checks >= confirm_checks) {
++        gcs_terminate(true, "RC termination switch");
++    }
++}
++
++void AP_AdvancedFailsafe::report_refusal(const char *reason)
++{
++    const uint32_t now_ms = AP_HAL::millis();
++    if (now_ms - _last_refusal_ms >= 1000) {
++        _last_refusal_ms = now_ms;
++        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Termination refused: %s", reason);
++    }
 +}
 +
 +void AP_AdvancedFailsafe::update_termination_outputs()
@@ -2208,7 +2608,14 @@ index 6cfa774..b0d1dc7 100644
      }    
  }
  
-@@ -358,7 +392,7 @@ AP_AdvancedFailsafe::heartbeat(void)
+@@ -352,13 +424,13 @@ AP_AdvancedFailsafe::check(uint32_t last_valid_rc_ms)
+ void
+ AP_AdvancedFailsafe::heartbeat(void)
+ {    
+-    if (!_enable) {
++    if (!enabled()) {
+         return;
+     }
  
      // if we are not terminating or if there is a separate terminate
      // pin configured then toggle the heartbeat pin at 10Hz
@@ -2217,17 +2624,28 @@ index 6cfa774..b0d1dc7 100644
          _heartbeat_pin_value = !_heartbeat_pin_value;
          hal.gpio->pinMode(_heartbeat_pin, HAL_GPIO_OUTPUT);
          hal.gpio->write(_heartbeat_pin, _heartbeat_pin_value);
-@@ -446,6 +480,9 @@ bool AP_AdvancedFailsafe::should_use_comms_hold(void){
+@@ -390,7 +462,7 @@ AP_AdvancedFailsafe::gps_altitude_ok() const
+ bool
+ AP_AdvancedFailsafe::check_altlimit(void)
+ {    
+-    if (!_enable) {
++    if (!enabled()) {
+         return false;
+     }
+     if (_amsl_limit == 0 || _qnh_pressure <= 0) {
+@@ -446,7 +518,10 @@ bool AP_AdvancedFailsafe::should_use_comms_hold(void){
   */
  bool AP_AdvancedFailsafe::should_crash_vehicle(void)
  {
+-    if (!_enable) {
 +    if (controlled_termination_active()) {
 +        return true;
 +    }
-     if (!_enable) {
++    if (!enabled()) {
          return false;
      }
-@@ -460,7 +497,8 @@ bool AP_AdvancedFailsafe::should_crash_vehicle(void)
+     // ensure failsafe values are setup for if FMU crashes on PX4/Pixhawk
+@@ -460,7 +535,8 @@ bool AP_AdvancedFailsafe::should_crash_vehicle(void)
      // _terminate may be set via parameters, or a mavlink command
      if (_terminate &&
          (_terminate_action == TERMINATE_ACTION_TERMINATE ||
@@ -2237,12 +2655,15 @@ index 6cfa774..b0d1dc7 100644
          // we are terminating
          return true;
      }
-@@ -469,9 +507,20 @@ bool AP_AdvancedFailsafe::should_crash_vehicle(void)
+@@ -469,9 +545,23 @@ bool AP_AdvancedFailsafe::should_crash_vehicle(void)
      return false;
  }
  
 +bool AP_AdvancedFailsafe::controlled_parameters_valid() const
 +{
++    if (_settings_held) {
++        return true;
++    }
 +    return _enable && supports_controlled_termination() &&
 +        isfinite(_controlled_descent_rate_ms.get()) && _controlled_descent_rate_ms >= 2.0f &&
 +        _enable_geofence_fs && _enable_RC_fs && isfinite(_rc_fail_time_seconds.get()) &&
@@ -2259,7 +2680,7 @@ index 6cfa774..b0d1dc7 100644
          GCS_SEND_TEXT(MAV_SEVERITY_INFO, "AFS not enabled, can't terminate the vehicle");
          return false;
 diff --git a/libraries/AP_AdvancedFailsafe/AP_AdvancedFailsafe.h b/libraries/AP_AdvancedFailsafe/AP_AdvancedFailsafe.h
-index f2548bd..4399174 100644
+index f2548bd..b0a4d1b 100644
 --- a/libraries/AP_AdvancedFailsafe/AP_AdvancedFailsafe.h
 +++ b/libraries/AP_AdvancedFailsafe/AP_AdvancedFailsafe.h
 @@ -47,7 +47,8 @@ public:
@@ -2272,8 +2693,12 @@ index f2548bd..4399174 100644
      };
  
      /* Do not allow copies */
-@@ -76,7 +77,7 @@ public:
-     bool enabled() { return _enable; }
+@@ -73,10 +74,10 @@ public:
+         return _singleton;
+     }
+ 
+-    bool enabled() { return _enable; }
++    bool enabled() const { return _enable || _settings_held; }
  
      // check that everything is OK
 -    void check(uint32_t last_valid_rc_ms);
@@ -2281,23 +2706,25 @@ index f2548bd..4399174 100644
  
      // generate heartbeat msgs, so external failsafe boards are happy
      // during sensor calibration
-@@ -89,7 +90,14 @@ public:
+@@ -89,7 +90,16 @@ public:
      bool should_crash_vehicle(void);
  
      // enables or disables a GCS based termination, returns true if AFS is in the desired termination state
 -    bool gcs_terminate(bool should_terminate, const char *reason);
 +    virtual bool gcs_terminate(bool should_terminate, const char *reason);
 +
-+    bool controlled_termination_configured() const { return _terminate_action == TERMINATE_ACTION_CONTROLLED; }
++    bool controlled_termination_configured() const { return _settings_held || _terminate_action == TERMINATE_ACTION_CONTROLLED; }
++    // valid action 44 settings are held from arming to disarm; a parameter write in flight cannot remove termination
++    bool controlled_settings_held() const { return _settings_held; }
 +    bool termination_requested() const { return _terminate != 0; }
 +    virtual bool supports_controlled_termination() const { return false; }
 +    virtual bool controlled_termination_active() const { return false; }
-+    float controlled_descent_rate_ms() const { return _controlled_descent_rate_ms; }
++    float controlled_descent_rate_ms() const { return _settings_held ? _held_descent_rate_ms : _controlled_descent_rate_ms.get(); }
 +    bool controlled_parameters_valid() const;
  
      // called to set all outputs to termination state
      virtual void terminate_vehicle(void) = 0;
-@@ -97,7 +105,7 @@ public:
+@@ -97,7 +107,7 @@ public:
      // for holding parameters
      static const struct AP_Param::GroupInfo var_info[];
  
@@ -2306,7 +2733,7 @@ index f2548bd..4399174 100644
          return _terminate_action == TERMINATE_ACTION_LAND;
      };
  
-@@ -120,6 +128,7 @@ protected:
+@@ -120,6 +130,7 @@ protected:
      AP_Int8 _terminate_pin;
      AP_Int8 _terminate;
      AP_Int8 _terminate_action;
@@ -2314,11 +2741,31 @@ index f2548bd..4399174 100644
  
      // waypoint numbers to jump to on failsafe conditions
      AP_Int8 _wp_comms_hold;
-@@ -181,6 +190,7 @@ private:
+@@ -138,6 +149,9 @@ protected:
+     AP_Int8  _enable_dual_loss;
+     AP_Int16  _max_range_km;
+ 
++    // tell the ground station why controlled termination was refused, at most once each second
++    void report_refusal(const char *reason);
++
+     bool _heartbeat_pin_value;
+ 
+     // saved waypoint for resuming mission
+@@ -181,6 +195,17 @@ private:
      }
  
      bool gps_altitude_ok() const;
 +    void update_termination_outputs();
++    void hold_controlled_settings();
++    void check_controlled_termination(uint32_t last_valid_rc_ms, bool rc_failsafe);
++
++    bool _settings_held;
++    float _held_descent_rate_ms;
++    float _held_rc_fail_time_s;
++    // consecutive 10Hz checks that saw an RC fault or a HIGH termination switch
++    uint8_t _rc_fault_checks;
++    uint8_t _switch_high_checks;
++    uint32_t _last_refusal_ms;
  };
  
  namespace AP {
@@ -2507,10 +2954,10 @@ index 212fb2b..9a622b7 100644
      if (!has_valid_input()) {
 diff --git a/ArduCopter/mode_terminate.cpp b/ArduCopter/mode_terminate.cpp
 new file mode 100644
-index 0000000..6a2e42c
+index 0000000..f832e4e
 --- /dev/null
 +++ b/ArduCopter/mode_terminate.cpp
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,88 @@
 +#include "Copter.h"
 +
 +#if AP_COPTER_ADVANCED_FAILSAFE_ENABLED
@@ -2520,6 +2967,10 @@ index 0000000..6a2e42c
 +    return g2.afs.enabled() && g2.afs.controlled_termination_configured() &&
 +        g2.afs.supports_controlled_termination();
 +}
++
++// A descent is demanded all the time. With the throttle at its lower limit an aircraft in the air falls, so an aircraft
++// that does not move for this time is on the ground. The normal land detector needs about 2 seconds.
++static const uint32_t NO_MOVEMENT_DISARM_MS = 4000;
 +
 +bool ModeTerminate::init(bool ignore_checks)
 +{
@@ -2543,6 +2994,7 @@ index 0000000..6a2e42c
 +        pos_control->D_init_controller();
 +    }
 +    _latched = true;
++    _last_movement_ms = millis();
 +    g2.afs.mark_controlled_termination();
 +    GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Controlled termination latched %.2f m/s", (double)_descent_rate_ms);
 +    return true;
@@ -2554,7 +3006,17 @@ index 0000000..6a2e42c
 +    if (copter.ap.land_complete && motors->get_spool_state() == AP_Motors::SpoolState::GROUND_IDLE) {
 +        copter.arming.disarm(AP_Arming::Method::LANDED);
 +    }
-+    if (is_disarmed_or_landed()) {
++    // Last limit, independent of the land detector: a wrong attitude, vibration or ground contact switch can block it.
++    float velocity_down_ms;
++    if (!motors->limit.throttle_lower || !ahrs.get_velocity_D(velocity_down_ms, copter.vibration_check.high_vibes) ||
++        fabsf(velocity_down_ms) >= LAND_DETECTOR_VEL_Z_MAX) {
++        _last_movement_ms = millis();
++    } else if (motors->armed() && millis() - _last_movement_ms > NO_MOVEMENT_DISARM_MS) {
++        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Termination: no movement, motors stopped");
++        copter.arming.disarm(AP_Arming::Method::LANDED);
++    }
++    // Do not use is_disarmed_or_landed(): zero throttle in STABILIZE or ACRO clears auto_armed in the air.
++    if (!motors->armed() || copter.ap.land_complete) {
 +        make_safe_ground_handling();
 +        return;
 +    }
@@ -2563,7 +3025,11 @@ index 0000000..6a2e42c
 +        _last_fault_ms = millis();
 +        GCS_SEND_TEXT(MAV_SEVERITY_CRITICAL, "Termination estimate unavailable");
 +    }
-+    motors->set_desired_spool_state(AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
++    // Without auto_armed the aircraft can also be on the ground. At the first signs of contact keep the motors at
++    // idle, but keep the descent demand: the native land detector needs it.
++    const bool ground_idle = !copter.ap.auto_armed && copter.ap.land_complete_maybe;
++    motors->set_desired_spool_state(ground_idle ? AP_Motors::DesiredSpoolState::GROUND_IDLE :
++                                    AP_Motors::DesiredSpoolState::THROTTLE_UNLIMITED);
 +    if (_control_position && copter.position_ok()) {
 +        Vector2f velocity_ne;
 +        Vector2f acceleration_ne;
@@ -2582,10 +3048,10 @@ index 0000000..6a2e42c
 +#endif // AP_COPTER_ADVANCED_FAILSAFE_ENABLED
 diff --git a/ArduPlane/mode_terminate.cpp b/ArduPlane/mode_terminate.cpp
 new file mode 100644
-index 0000000..2c0d43a
+index 0000000..8d51bba
 --- /dev/null
 +++ b/ArduPlane/mode_terminate.cpp
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,63 @@
 +#include "Plane.h"
 +
 +#if HAL_QUADPLANE_ENABLED && AP_ADVANCEDFAILSAFE_ENABLED
@@ -2601,6 +3067,8 @@ index 0000000..2c0d43a
 +    // Capture before mode changes; aerodynamic termination does not require vertical navigation.
 +    const bool vertical = quadplane.termination_is_vertical();
 +    if (!plane.afs.controlled_termination_available(vertical)) {
++        plane.afs.report_refusal(!plane.afs.controlled_parameters_valid() ? "AFS settings" :
++                                 !quadplane.termination_estimate_available() ? "no height estimate" : "VTOL descent settings");
 +        return false;
 +    }
 +    _vertical = vertical;
