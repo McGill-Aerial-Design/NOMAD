@@ -258,6 +258,23 @@ internal static partial class VideoLifetimeTests
             rig.LoseTarget();
             rig.PlayUntil(() => rig.Player.IsTracking && rig.Trackers > before, "the same class after a long search");
         }
+        // NOMAD refused the gimbal for a click. The end of that target 3 s later is not a new request.
+        using (var rig = new FollowRig())
+        {
+            rig.ShowDetection();
+            rig.Tracker.State = VisualTrackingState.Searching;
+            Check(rig.Player.SelectTargetAt(rig.Middle(out var viewport), viewport), "The click on a detection selected nothing");
+            rig.Peer.StreamAttitude = false;
+            for (var lost = Stopwatch.StartNew(); lost.ElapsedMilliseconds < 1500;) { rig.Play(1); }
+            rig.Tracker.State = VisualTrackingState.Verified;
+            rig.PlayUntil(() => rig.Player.RegionReady && !GetField<bool>(rig.Player, "_followWhenReady"), "a refused request");
+            Check(!rig.Player.IsTracking, "The gimbal started without telemetry");
+            rig.Peer.StreamAttitude = true;
+            for (var wait = Stopwatch.StartNew(); wait.ElapsedMilliseconds < 3500;) { rig.Play(1); }
+            Check(rig.Player.SelectedRegion.HasValue && !rig.Player.IsTracking, "The refused target: " + rig.Player.TrackingStatus);
+            rig.LoseTarget(); rig.Play(15);
+            Check(!rig.Player.IsTracking, "The gimbal starts for a request that NOMAD refused");
+        }
         // The tracker searches without an end: Auto follow goes on after 5 s, and not before.
         using (var rig = new FollowRig())
         {

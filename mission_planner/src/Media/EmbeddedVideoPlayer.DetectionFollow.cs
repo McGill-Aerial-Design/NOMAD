@@ -115,7 +115,8 @@ namespace NOMAD.MissionPlanner
                 if (ready) { _readyTicks = now; }
                 if (current && label != null && ready && (_followWhenReady || IsTracking))
                 { _followLabel = label; _followBounds = region.Value; _followRevision = _regionRevision; }
-                if (_followRevision == _regionRevision) { _followSeenTicks = now; }
+                // Only while the gimbal follows or waits for its request: a refused request must not start it later.
+                if (_followRevision == _regionRevision && (_followWhenReady || IsTracking)) { _followSeenTicks = now; }
                 if (_autoFollow && _trackingMode == VisualTrackingMode.Object && !_session.TrackerLoading &&
                     (now - Math.Max(_readyTicks, _selectionStartedTicks)) / (double)Stopwatch.Frequency > AutoFollowLostSeconds)
                 { LoseTarget("Target not found for 5 s", "target not found for 5 s"); return; }

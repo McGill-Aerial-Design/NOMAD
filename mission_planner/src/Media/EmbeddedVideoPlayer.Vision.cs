@@ -558,7 +558,7 @@ namespace NOMAD.MissionPlanner
                 _session.TrackerLoading ? "Loading tracker" : error != null ? error : WaitingForRegionInitialization ? "Selecting target" :
                 _trackingEnd != null ? TrackingEndLine() :
                 SelectedRegion.HasValue && !RegionReady ? _trackingMode + " searching" :
-                slow != null ? slow :
+                slow != null && !RegionReady ? slow :
                 !_input.TrackingCalibrated ? "Gimbal tracking needs calibration: Settings → Video" :
                 RegionReady ? "Target selected · Start tracking to move the gimbal" : SelectionPrompt);
             string detail = TrackingStatus + (error == null ? "" : " | " + error) + (slow == null ? "" : " | " + slow) +
