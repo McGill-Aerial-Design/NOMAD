@@ -927,8 +927,14 @@ internal static class UiStates
     {
         var map = new ObstacleMemory();
         var ground = new GroundGrid();
-        RenderPluginUi.Dialog("map", "first-run", () => new MapViewer(map, ground, () => null),
-            control => ((MapViewer)control).RefreshView());
+        void WaitForMap(Control control)
+        {
+            var viewer = (MapViewer)control;
+            viewer.RefreshView();
+            RenderPluginUi.Pump(5000, () => !viewer.IsBuilding);
+            RenderPluginUi.Check(!viewer.IsBuilding, "The 3D map build did not finish.");
+        }
+        RenderPluginUi.Dialog("map", "first-run", () => new MapViewer(map, ground, () => null), WaitForMap);
         const int Columns = MediaWorkerDepth.Columns, Rows = MediaWorkerDepth.Rows;
         var lens = new VideoInputProfile { Name = "Map", TrackingCalibrated = true, HorizontalFovDeg = 80 };
         var image = new Size(640, 360);
@@ -965,7 +971,7 @@ internal static class UiStates
             () => new MapViewer(map, ground, () => new MapPose(e, n, u, 0, 0, camera.PitchDegrees, 80)), control =>
             {
                 ((System.Windows.Controls.ComboBox)Get(control, "_mode")).SelectedIndex = mode;
-                ((MapViewer)control).RefreshView();
+                WaitForMap(control);
             });
         Shot("healthy", 0);
         Shot("camera-view", 1);
