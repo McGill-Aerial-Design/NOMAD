@@ -887,7 +887,11 @@ internal static partial class NativeTerminationTests
             { Widget.GetMethod("SampleState", HiddenInstance).Invoke(widget, new object[] { true, left, right, time += 100 }); }
             return (Task)Widget.GetProperty("PendingReview", HiddenInstance).GetValue(widget);
         }
-        void End(Peer peer, Task review) => Fly(peer, () => { Application.DoEvents(); return review.IsCompleted; }, RepeatMs + 4000, "The review did not end");
+        void End(Peer peer, Task review)
+        {
+            Fly(peer, () => { Application.DoEvents(); return review.IsCompleted; }, RepeatMs + 4000, "The review did not end");
+            review.GetAwaiter().GetResult();
+        }
         try
         {
             foreach (bool observed in new[] { true, false })
@@ -920,6 +924,42 @@ internal static partial class NativeTerminationTests
                 var notice = service.Notifications.First();
                 Require(peer.ModeCommands == 0 && notice.Severity == NotificationSeverity.Critical &&
                     notice.Message == "No TERMINATE sent: the page closed before OK." + Advice, "OK on a closed page gave no advice: " + notice.Message);
+            }
+            // A review that fails sent nothing, and the text must not call the outcome uncertain.
+            using (var peer = new Peer())
+            using (var widget = Card(peer, (owner, target) => throw new InvalidOperationException("synthetic")))
+            {
+                End(peer, Gesture(widget));
+                string told = service.Notifications.First().Message;
+                Require(peer.ModeCommands == 0 && told == "No TERMINATE sent: the review failed." + Advice, "Wrong text after a failed review: " + told);
+            }
+            // The card tells about a request only while it runs: not during the review, and not while the result is open.
+            using (var peer = new Peer(initial => initial.LoseModes = 1000))
+            {
+                IDisposable card = null;
+                string Shown() { Widget.GetMethod("RefreshStatus", HiddenInstance).Invoke(card, null); return CardText(card); }
+                using var widget = card = Card(peer, (owner, target) =>
+                {
+                    string open = Shown();
+                    // The aircraft is silent while the operator reads the review.
+                    peer.Pump(4200);
+                    // Each message loop takes this context away at its end. Mission Planner has one loop that does not end.
+                    SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+                    string old = Shown();
+                    Require(open == "Review open" && old.StartsWith("Review open · heartbeat ") && old.EndsWith(" s old"),
+                        "Wrong card during the review: " + open + "; " + old);
+                    return DialogResult.OK;
+                });
+                string shown = null;
+                EventHandler<NotificationEventArgs> told = (sender, args) => shown = Shown();
+                service.NotificationAdded += told;
+                RefreshHeartbeat(peer, "OK");
+                Task review = Gesture(widget);
+                Fly(peer, () => peer.ModeCommands == 1, 5000, "The first frame did not go out");
+                peer.SendHeartbeat(9); peer.Pump(100);
+                End(peer, review);
+                service.NotificationAdded -= told;
+                Require(shown == "Request ended · read the result", "Wrong card while the result is open: " + shown);
             }
         }
         finally { NotificationService.Shared = previous; service.Dispose(); }

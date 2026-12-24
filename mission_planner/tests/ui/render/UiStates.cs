@@ -388,7 +388,7 @@ internal static class UiStates
         // The smallest pop-out window, with each text of the termination card. A different aircraft is armed.
         foreach (var (state, armed, observed, words) in new (string, bool, uint, string)[] { ("ready", true, 0, null), ("two-aircraft", true, 0, null), ("disarmed", false, 0, null),
             ("observed", true, 44, null), ("release-keys", true, 0, "Release both Shift keys to review."), ("checking", true, 0, "Checking support…"),
-            ("pending", true, 0, "Request pending"), ("unavailable", true, 0, "Unavailable · check support") })
+            ("review", true, 0, "Review open · heartbeat 60 s old"), ("unavailable", true, 0, "Unavailable · check support") })
         {
             RenderPluginUi.Dialog("dashboard-small", state, () =>
             {

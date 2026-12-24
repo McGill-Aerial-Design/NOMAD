@@ -26,7 +26,7 @@ namespace NOMAD.MissionPlanner
         private readonly Func<IWin32Window, string, DialogResult> _confirm;
         internal Task PendingReview { get; private set; } = Task.CompletedTask;
         // Busy: a review or a request runs. A check does not hold the gesture back.
-        private bool _busy, _checkRuns, _waitingForRelease, _reviewCancelled, _confirming;
+        private bool _busy, _checkRuns, _waitingForRelease, _reviewCancelled, _confirming, _requested;
         private long _generation;
         private uint _mode;
         private string _target, _error;
@@ -149,7 +149,7 @@ namespace NOMAD.MissionPlanner
         private async Task ConfirmAndRequestAsync()
         {
             _confirming = true;
-            bool requested = false;
+            _requested = false;
             _gesture.Reset();
             try
             {
@@ -158,16 +158,20 @@ namespace NOMAD.MissionPlanner
                 if (result != DialogResult.OK) { return; }
                 if (IsDisposed || _shutdown.IsCancellationRequested)
                 { ShowResult("No TERMINATE sent: the page closed before OK." + TerminationController.Advice); return; }
-                requested = true;
+                _requested = true;
                 var request = _controller.RequestAsync(_generation, _mode);
                 RefreshStatus();
                 ShowResult(await request);
             }
-            catch (Exception) { ShowResult("Termination outcome is uncertain. Inspect aircraft; do not replay."); }
+            catch (Exception)
+            {
+                ShowResult(_requested ? "Termination outcome is uncertain. Inspect aircraft; do not replay." :
+                    "No TERMINATE sent: the review failed." + TerminationController.Advice);
+            }
             finally
             {
                 // A request ends its own review. Later, a review of a different page can be open.
-                if (!requested) { _controller.EndReview(); }
+                if (!_requested) { _controller.EndReview(); }
                 _confirming = _busy = false;
                 RefreshStatus();
             }
@@ -220,8 +224,9 @@ namespace NOMAD.MissionPlanner
             string summary;
             if (_waitingForRelease) { summary = "Release both Shift keys to review."; }
             else if (_controller?.Requesting == true) { summary = _controller.Status; }
-            else if (_busy) { summary = "Request pending"; }
             else if (_controller?.Observed == true) { summary = "Observed · reboot required"; }
+            // The window with the review or with the result is open. Its text does not change, so the present age is here.
+            else if (_busy) { summary = _requested ? "Request ended · read the result" : "Review open" + (age.HasValue ? " · heartbeat " + age + " s old" : ""); }
             else if (_controller?.CanRequest == true)
             {
                 string old = age.HasValue ? "Heartbeat " + age + " s old" : null;

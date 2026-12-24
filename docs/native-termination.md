@@ -194,9 +194,11 @@ NOMAD does these checks directly before each write, and at each heartbeat. If on
   A change during the review does not stop the command. Look at the mode before you click **OK**.
 
 The first command does not need a fresh heartbeat. A busy link or a lost downlink makes the heartbeat old, although the aircraft
-is there. NOMAD then uses the last known state. The card, the review and the texts show how old the last heartbeat is.
+is there. NOMAD then uses the last known state. The review shows how old the last heartbeat was at the gesture. The card shows the
+present age, also while the review is open.
 After a write that failed, the next command waits for a new heartbeat, because the aircraft possibly got the first one. If no
-heartbeat comes and no write was complete, NOMAD tries again 1.5 s after the fault.
+heartbeat comes and no write was complete, NOMAD tries again 1.5 s after the fault, also if data waits in the buffer. A pilot who
+changed the mode in that time can thus still get `TERMINATE`.
 Until the first complete write of a confirmed termination, NOMAD sends no obstacle points.
 NOMAD accepts no second gesture while a request runs. After the end, a new gesture is possible.
 If you change the page during a request, the request goes on. The card shows it when you come back, and the result comes as a notification.
