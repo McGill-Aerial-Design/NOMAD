@@ -16,13 +16,15 @@ namespace NOMAD.MissionPlanner
         [JsonIgnore] public string Name => Config?.AircraftName ?? "";
     }
 
-    public sealed class NOMADProfiles
+    public sealed partial class NOMADProfiles
     {
-        private static readonly string DirectoryPath = NOMADStorage.PluginsDirectory;
-        private string _path = Path.Combine(DirectoryPath, "nomad_aircraft_profiles.json");
+        private static readonly string DefaultPath = Path.Combine(NOMADStorage.PluginsDirectory, "nomad_aircraft_profiles.json");
+        private string _path = DefaultPath;
 
         public List<AircraftProfile> Aircraft { get; set; } = new List<AircraftProfile>();
         public string SelectedId { get; set; } = "";
+        // The NOMAD version that wrote the file. Empty in a file from before this field.
+        public string SavedBy { get; set; } = "";
         [JsonIgnore] public AircraftProfile Selected => Aircraft.Single(profile =>
             string.Equals(profile.Id, SelectedId, StringComparison.OrdinalIgnoreCase));
 
@@ -38,36 +40,34 @@ namespace NOMAD.MissionPlanner
             Add(config);
         }
 
-        public static NOMADProfiles Load()
-        {
-            var path = Path.Combine(DirectoryPath, "nomad_aircraft_profiles.json");
-            return LoadFromPaths(path, path + ".bak");
-        }
+        public static NOMADProfiles Load() => LoadFromPaths(DefaultPath, DefaultPath + ".bak");
 
         internal static NOMADProfiles LoadFromPaths(string primary, string backup)
         {
-            NOMADProfiles profiles;
-            if (File.Exists(primary))
+            NOMADProfiles profiles = null;
+            // During a save, the primary file can be missing for a moment, and then the backup is not the right one.
+            Locked(primary, LoadWaitMilliseconds, "Start this Mission Planner again.", () =>
             {
-                profiles = Deserialize(File.ReadAllText(primary));
-            }
-            else if (File.Exists(backup))
-            {
-                profiles = Deserialize(File.ReadAllText(backup));
-            }
-            else
-            {
-                profiles = new NOMADProfiles(new NOMADConfig());
-            }
+                string source = File.Exists(primary) ? primary : File.Exists(backup) ? backup : null;
+                profiles = source == null ? new NOMADProfiles(new NOMADConfig()) : ReadFile(source);
+                // Without a file, a file that is there at the save is from a different window.
+                if (source != null) { profiles._stored.Content = Deserialize(Text(profiles)); }
+                if (source == backup) { profiles._stored.BackupTime = File.GetLastWriteTime(backup); }
+            });
             profiles._path = primary;
             return profiles;
         }
 
         public NOMADProfiles Clone()
         {
-            var clone = Deserialize(JsonConvert.SerializeObject(this));
-            clone._path = _path;
-            return clone;
+            return Copy(Text(this));
+        }
+
+        private NOMADProfiles Copy(string text)
+        {
+            var copy = Deserialize(text);
+            copy._path = _path; copy._stored = _stored;
+            return copy;
         }
 
         public AircraftProfile Add(NOMADConfig config)
@@ -113,11 +113,16 @@ namespace NOMAD.MissionPlanner
                     throw new JsonSerializationException("Aircraft profile IDs must be unique valid IDs.");
                 }
                 if (profile.Config == null || string.IsNullOrWhiteSpace(profile.Name) ||
-                    profile.Name != profile.Name.Trim() || !names.Add(profile.Name))
+                    profile.Name != profile.Name.Trim())
                 {
-                    throw new JsonSerializationException("Profile names must be nonempty, trimmed and unique.");
+                    throw new JsonSerializationException("Profile names must be nonempty and trimmed.");
                 }
-                profile.Config.Validate();
+                if (!names.Add(profile.Name))
+                {
+                    throw new JsonSerializationException("Two aircraft have the name \"" + profile.Name +
+                        "\". Give each aircraft a different name.");
+                }
+                CheckAircraft(profile.Name, profile.Config.Validate);
             }
             if (!ids.Contains(SelectedId))
             {
@@ -130,7 +135,7 @@ namespace NOMAD.MissionPlanner
             var document = NOMADConfig.ReadToken(json) as JObject ??
                 throw new JsonSerializationException("Expected an aircraft profile collection.");
             if (document.Properties().Any(property =>
-                    property.Name != nameof(Aircraft) && property.Name != nameof(SelectedId)) ||
+                    property.Name != nameof(Aircraft) && property.Name != nameof(SelectedId) && property.Name != nameof(SavedBy)) ||
                 document[nameof(SelectedId)]?.Type != JTokenType.String ||
                 !(document[nameof(Aircraft)] is JArray aircraft))
             {
@@ -145,7 +150,8 @@ namespace NOMAD.MissionPlanner
                 {
                     throw new JsonSerializationException("An aircraft profile requires an ID and config object.");
                 }
-                NOMADConfig.ValidateInputDocument(config);
+                CheckAircraft(config[nameof(NOMADConfig.AircraftName)]?.ToString(),
+                    () => NOMADConfig.ValidateInputDocument(config));
             }
             var profiles = document.ToObject<NOMADProfiles>(JsonSerializer.Create(new JsonSerializerSettings
             {
@@ -159,6 +165,27 @@ namespace NOMAD.MissionPlanner
             return profiles;
         }
 
+        // The operator must know which aircraft to correct. A notification shows the innermost error, so there is none.
+        private static void CheckAircraft(string name, Action check)
+        {
+            try { check(); }
+            catch (Exception error) when (IsInvalid(error))
+            { throw new JsonSerializationException("Aircraft \"" + name + "\": " + error.Message); }
+        }
+
+        private static NOMADProfiles ReadFile(string path)
+        {
+            try { return Deserialize(File.ReadAllText(path)); }
+            catch (Exception error) when (IsInvalid(error))
+            { throw new JsonSerializationException("NOMAD cannot use " + Path.GetFileName(path) + ". " + error.Message); }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            { throw NOMADConfig.FileError("NOMAD cannot read " + Path.GetFileName(path) + ". ", error); }
+        }
+
+        // The checks of the links, the lens and the numbers have their own error types.
+        private static bool IsInvalid(Exception error) => error is JsonException || error is FormatException ||
+            error is InvalidDataException || error is ArgumentException || error is InvalidOperationException;
+
         internal bool CheckForConnection(NOMADProfiles active, bool connectionOpen)
         {
             if (PayloadController.HasPendingWork)
@@ -167,7 +194,11 @@ namespace NOMAD.MissionPlanner
                 !Selected.Config.HasSameRouterSettings(active.Selected.Config);
             if (connectionChanged && connectionOpen)
             {
-                throw new InvalidOperationException("Disconnect Mission Planner before changing aircraft or physical links.");
+                bool file = false;
+                _stored.Files.Run(() => file = _stored.Content?.Find(active.SelectedId)?.Config
+                    .HasSameRouterSettings(active.Selected.Config) == false).GetAwaiter().GetResult();
+                throw new InvalidOperationException("Disconnect Mission Planner before changing aircraft or physical links." +
+                    (file ? " The profile file has other links than this window uses." : ""));
             }
             return connectionChanged;
         }
@@ -177,12 +208,6 @@ namespace NOMAD.MissionPlanner
             bool connectionChanged = CheckForConnection(active, connectionOpen);
             Save();
             return connectionChanged;
-        }
-
-        public void Save()
-        {
-            Validate();
-            NOMADConfig.WriteAtomically(_path, JsonConvert.SerializeObject(this, Formatting.Indented));
         }
     }
 }

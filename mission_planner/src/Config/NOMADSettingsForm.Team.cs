@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Forms;
 using MissionPlanner;
-using Newtonsoft.Json.Linq;
 
 namespace NOMAD.MissionPlanner
 {
@@ -22,7 +21,7 @@ namespace NOMAD.MissionPlanner
 
         private void TeamAircraft_Click(object sender, EventArgs args)
         {
-            try
+            Review("Team aircraft", "Team aircraft", () =>
             {
                 RefuseWhileArmed();
                 SaveSettings();
@@ -33,27 +32,34 @@ namespace NOMAD.MissionPlanner
                 using (var form = new TeamAircraftForm(Profiles, _team, new TeamRepository(_team.ConfigurationRepository, true),
                     TeamParameters.Read(connection), "system " + connection?.MAV?.sysid))
                 {
-                    form.BeforeSave = RefuseWhileArmed;
+                    form.BeforeSave = config => { RefuseWhileArmed(); RefuseOtherValues(config); };
                     var result = form.ShowDialog(this);
-                    StoreSentVersions(form.SavedToTeam);
+                    // Its failure must not lose the loaded aircraft.
+                    Review("Team versions", "Team aircraft", () => StoreSentVersions(form.SavedToTeam));
                     if (result != DialogResult.OK) { return; }
                     LoadTeamAircraft(form.Loaded, form.LoadedVersion);
                     MessageBox.Show(this, string.Join("\n", new[] { "\"" + form.Loaded.AircraftName + "\" is loaded. Review it, then click Save to use it." }
                         .Concat(form.Notes)), "Team aircraft", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
+            });
+        }
+
+        // A second window can have old values, and a draft can still change. The team gets only what the profile file has.
+        internal static void RefuseOtherValues(NOMADConfig config)
+        {
+            if (!NOMADProfiles.FileHas(config))
+            {
+                throw new InvalidOperationException("The profile file has other values for \"" + config.AircraftName +
+                    "\". Click Save in Settings first.");
             }
-            catch (Exception error)
-            { MessageBox.Show(this, error.Message, "Team aircraft", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
 
         // An aircraft that is on disk as the team has it is not a draft, so Cancel must not forget its team version.
         internal void StoreSentVersions(IReadOnlyCollection<NOMADConfig> sent)
         {
             if (sent.Count == 0) { return; }
-            var disk = NOMADProfiles.Load();
             var stored = TeamSettings.Load();
-            foreach (var config in sent.Where(config => disk.Aircraft.Any(item => item.Name == config.AircraftName &&
-                JToken.DeepEquals(JObject.FromObject(item.Config), JObject.FromObject(config)))))
+            foreach (var config in sent.Where(NOMADProfiles.FileHas))
             { stored.SetSynced(config.AircraftName, _team.SyncedVersion(config.AircraftName)); }
             stored.Save();
         }

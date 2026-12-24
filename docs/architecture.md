@@ -157,16 +157,33 @@ NOMAD-owned controls use WPF. `NOMADTheme` has all colors, sizes and spaces, `Wp
 `WpfPage`, `StateLine` and `WpfUi` have the shared parts. The Controls page is the example for a new page. `PageHeader`
 shows on each page the system that is selected in Mission Planner, and its arm
 state. `ArmReader` hears each heartbeat of each link, not only the last one. A heartbeat does not tell which
-aircraft sent it, so these rules never show only DISARMED while an armed aircraft can be in the air:
+aircraft sent it, so these rules prefer an old warning to a wrong DISARMED:
 
-- ARMED: an armed heartbeat came in the last 3.5 seconds.
-- DISARMED: the autopilot is disarmed, and NOMAD saw the disarm, or never heard this system armed. NOMAD saw the disarm when
-  armed and disarmed heartbeats came on the same connection without a silence of more than 3.5 seconds.
+- ARMED: an armed heartbeat came in the last 3.5 seconds, or no disarmed one came more than 3 seconds after it.
+  After a disarm, ARMED can stay for 5 seconds.
+- DISARMED: the autopilot (component 1) on the selected connection is disarmed, and NOMAD saw the disarm, or never heard
+  this system armed. NOMAD saw the disarm when armed and disarmed heartbeats came on the same connection without a
+  silence of more than 3.5 seconds, and the last one is disarmed for more than 3 seconds after the last armed one. A different connection with the same number of the board counts too, also when the
+  selected connection is silent.
 - DISARMED and "was armed N s ago, its signal was lost": NOMAD did not see the disarm, for example because the aircraft
   landed without a link. This ends after 30 minutes, or when a different connection shows the same autopilot (the same
-  number of its board) disarmed.
-- "Two aircraft use id 1": armed, disarmed and armed heartbeats came in 1.5 seconds. One aircraft sends one heartbeat each
-  second. The header shows ARMED until 10 seconds pass without this.
+  number of its board) disarmed. A connection that was already disarmed while the other one was armed does not count,
+  because it has a different aircraft. NOMAD forgets the number of a connection that was silent, because a different
+  aircraft can come there. Mission Planner asks for the number one time after it connects.
+- "Two aircraft use id 1": armed, disarmed and armed heartbeats came in 1.5 seconds, two times in 3 seconds. One aircraft sends one heartbeat each
+  second. The header shows ARMED until 10 seconds pass without this. After this, a disarm on the same connection does not
+  prove that both are disarmed, so "was armed" stays for 30 minutes. If two connections give the same number of the board,
+  only the first one counts here, because the second one can be late. When one is armed and the other one is disarmed
+  for more than 3 seconds, they are two aircraft. After two aircraft with one id, NOMAD uses no number for this id for
+  30 minutes, because Mission Planner can keep an old one.
+
+Give each aircraft its own id. With one id for two aircraft, the header can show only DISARMED in these cases:
+
+- Both aircraft are armed on one connection. One of them disarms, and the other one is silent.
+- The armed aircraft loses many heartbeats, so its heartbeats do not come between those of the disarmed one.
+- The NOMAD router changes from the link of the armed aircraft to the link of the disarmed one.
+
+The header can also show DISARMED for some seconds if the selected connection is more than 3.5 seconds late.
 
 If the autopilot is silent, the header shows that its state is not known, or when it was armed. A simulated aircraft changes
 nothing about a real one, and it is gone when it disconnects. The header also names each other system that is armed.
@@ -178,8 +195,9 @@ own menu, HUD and fence map remain native host controls. This UI targets Windows
 
 Views refreshed by the main screen implement
 `IUpdatableView`. Use `UiAsync` to observe event-handler errors and marshal synchronous
-updates to an existing UI handle. `UiAsync` and the `WpfUi.Action` buttons use `Guard`. For a failure, `Guard` runs
-the report that the caller gives and then writes the full error to the log. A cause is the exception type, its `HResult`,
+updates to an existing UI handle. For a file that the UI thread writes in flight, use `FileQueue`: it writes on the pool,
+in order, and a slow disk does not stop the setpoints. `UiAsync` and the `WpfUi.Action` buttons use `Guard`. For a
+failure, `Guard` runs the report that the caller gives and then writes the full error to the log. A cause is the exception type, its `HResult`,
 its text without digits, and the place in the deepest NOMAD method of the stack. All come from the base exception. If that
 has no NOMAD method, the nearest wrapper that has one gives the place.
 The log and the notifications show a new cause at once. The log shows the same cause again after 30 s, with a count.
@@ -199,10 +217,15 @@ subscription can stop the values of Mission Planner.
 Never use `SubscribeToPacketType` of Mission Planner. On .NET Framework, it gives the same id to each subscriber of one
 message of one aircraft. When one of them ends its subscription, Mission Planner removes the oldest one. The heartbeats
 then do not come to a different part of NOMAD, and there is no error.
-`LinkNotices` tells the operator if a link loses the aircraft. After each router tick, it uses the last
-autopilot heartbeat of each link. A heartbeat of a ground station, a companion computer or a gimbal is not proof of an
+`LinkNotices` tells the operator if a link loses the aircraft. After each router tick, it uses the links that
+[have the aircraft](https://github.com/McGill-Aerial-Design/NOMAD/blob/main/infra/transport/ground_router/README.md#when-a-link-has-the-aircraft).
+A frame of a ground station, a companion computer or a gimbal is not proof of an
 aircraft, and the link that the router selects is not proof. Each new loss opens the toast. The row of a link has the rank
-of a flight alert.
+of a flight alert. `LinkNotices` compares the IDs of the links, because two links can have the same name. Its texts use
+`MAVLinkConnectionManager.LinkName`.
+A toast grows with its text, up to 11 lines, with 5 at most for the title. Put the most important words first.
+A path can have the name of the user. The notifications of `Guard` and the log show `%USERPROFILE%` for the user folder,
+and `~` for a home folder of Linux. In a notification, a path in quotation marks keeps only its last name.
 A cancellation that arrives at `Guard` is a failure, because a timeout can arrive as a cancellation. If the owner cancels
 its own work, the owner catches the cancellation with a `when` on its own token.
 Unsubscribe events and dispose timers, frames,

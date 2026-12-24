@@ -32,24 +32,25 @@ namespace NOMAD.MissionPlanner
         { _config = config; _output = output; }
 
         // The fly to here start checks: the shared fly follow items and the go-to items (FollowPreflight.GoToMark).
-        // scanSeconds: the measured depth scan interval; null before it is measured.
-        internal List<PreflightItem> Preflight(bool tracking, bool depthOn, double? scanSeconds) =>
+        // scanSeconds: the measured depth scan interval; null before it is measured. camera: for the camera delay.
+        internal List<PreflightItem> Preflight(bool tracking, bool depthOn, double? scanSeconds,
+            VideoInputProfile camera = null) =>
             TargetFollowController.Preflight(OutputController.CaptureTarget(_config), goTo: new FollowPreflightInput
             {
                 GoTo = true, Tracking = tracking, DepthOn = depthOn, DepthScanSeconds = scanSeconds,
                 ScanGap = _output.ObstacleGap,
                 ScanFresh = Seconds(Stopwatch.GetTimestamp() - _output.ObstacleTicks) <= MaximumObstacleAge,
-            });
+            }, camera: camera);
 
         // Returns a refusal reason, or null when the go-to started. camera: the pose of the frame on screen. A new
         // go-to replaces a running one.
         internal string Start(double latitude, double longitude, GroundCameraEstimate camera, bool tracking,
-            bool depthOn, double? scanSeconds)
+            bool depthOn, double? scanSeconds, VideoInputProfile profile = null)
         {
             if (_output.Active) { return "Stop fly follow first: one NOMAD flight command runs at a time."; }
             var target = OutputController.CaptureTarget(_config);
             if (target == null || !target.IsCurrent) { return "Fly to here needs a writable aircraft connection."; }
-            string refusal = FollowPreflight.Refusal(Preflight(tracking, depthOn, scanSeconds));
+            string refusal = FollowPreflight.Refusal(Preflight(tracking, depthOn, scanSeconds, profile));
             if (refusal != null) { return refusal; }
             if (camera == null) { return "Fly to here needs a current camera pose."; }
             if (!TargetFollowController.TryAircraft(target, out double aircraftLatitude, out double aircraftLongitude,
@@ -67,7 +68,8 @@ namespace NOMAD.MissionPlanner
         }
 
         // As TargetFollowController.Stop.
-        internal bool Stop(string reason) { Route = null; return _command?.End(reason) == true; }
+        internal bool Stop(string reason, bool fault = false)
+        { Route = null; return _command?.End(reason, fault) == true; }
 
         // Called once per UI frame while active. camera: the pose of the frame on screen and frameAge its age.
         // aircraftMinusCamera: the aircraft heading less the camera heading in that frame (the gimbal yaw offset).
@@ -80,7 +82,7 @@ namespace NOMAD.MissionPlanner
             catch (Exception error)
             {
                 // The hold goes first: nothing of the report of a fault may delay it.
-                try { Stop("GO TO stopped: fault in the go-to update (" + error.GetType().Name + "; see the log)"); }
+                try { Stop("GO TO stopped: fault in the go-to update (" + error.GetType().Name + "; see the log)", fault: true); }
                 finally { Log.Error("Fly to here stopped after a fault in its update", error); }
             }
         }

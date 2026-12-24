@@ -38,13 +38,15 @@ namespace NOMAD.MissionPlanner
             if (_goTo == null || IsDisposed) { return "open the NOMAD Video page first."; }
             if (!FlightReady.IsCompleted) { return FlightLoading; }
             if (_flightFollow.Active) { return "Stop fly follow first: one NOMAD flight command runs at a time."; }
-            return FollowPreflight.Refusal(_goTo.Preflight(IsTracking, _session.DepthEnabled, ScanSecondsNow())) ??
+            return FollowPreflight.Refusal(_goTo.Preflight(IsTracking, _session.DepthEnabled, ScanSecondsNow(),
+                _input)) ??
                 (GoToCamera(out _, out _) == null ? "Fly to here needs a current camera pose." : null);
         }
 
         // The go-to preflight warnings (the avoidance division, proximity advice) for the confirmation, one per line.
         internal string GoToWarnings() => _goTo == null ? "" : string.Join("\n", _goTo.Preflight(IsTracking,
-            _session.DepthEnabled, ScanSecondsNow()).Where(item => item.State == PreflightState.Warn).Select(item => item.Fix));
+            _session.DepthEnabled, ScanSecondsNow(), _input).Where(item => item.State == PreflightState.Warn)
+            .Select(item => item.Fix));
 
         // Distance and bearing from the aircraft for the confirmation; null without a fresh aircraft position.
         internal string GoToSummary(double latitude, double longitude)
@@ -57,22 +59,52 @@ namespace NOMAD.MissionPlanner
             return Math.Sqrt(north * north + east * east).ToString("0") + " m at bearing " + bearing.ToString("0") + "°";
         }
 
-        // Returns a refusal, or null when fly to here started. A new go-to replaces a running one.
+        // Returns why NOMAD refused to start, or null. A new go-to replaces a running one. An error gives a notification and no
+        // message box, because a box stops Mission Planner until a click. After an error of a started go-to, its command
+        // shows the cause and what the aircraft got.
         internal string StartGoTo(double latitude, double longitude)
         {
             ValidateUiThread();
             if (_goTo == null) { return "open the NOMAD Video page first."; }
+            string earlier = _goTo.Active ? " NOMAD stopped the earlier fly to here." : "";
             if (_goTo.Active) { _goTo.Stop("GO TO stopped: a new go-to was requested"); }
-            string refusal = _goTo.Start(latitude, longitude, GoToCamera(out _, out _), IsTracking,
-                _session.DepthEnabled, ScanSecondsNow());
-            if (refusal == null) { _goToLast = true; }
-            UpdateVisionStatus();
-            return refusal;
+            string refusal = null;
+            bool started = false;
+            Guard.Try("Start of fly to here", () =>
+            {
+                refusal = _goTo.Start(latitude, longitude, GoToCamera(out _, out _), IsTracking,
+                    _session.DepthEnabled, ScanSecondsNow(), _input);
+                started = refusal == null;
+                if (started) { _goToLast = true; }
+                UpdateVisionStatus();
+            }, (name, error) =>
+            {
+                if (refusal != null) { return; }
+                // Nothing in the report of an error may keep the hold back.
+                string cause = error.GetType().Name;
+                Guard.Try("Text of an error", () => cause = ErrorText.WithoutFolders(error.GetBaseException().Message), Guard.LogOnly);
+                if (!started) { TellGoToError("Fly to here did not start", cause + earlier); return; }
+                // A different thread can end the go-to before this stop, for example at a change of the link.
+                if (!_goTo.Active) { TellGoToError("Fly to here stopped", cause + " " + _goTo.Status); return; }
+                Guard.Try("Stop of fly to here", () => _goTo.Stop("GO TO stopped after an error: " + cause, fault: true),
+                    (stop, second) =>
+                    {
+                        // Its own row: a later start error must not remove it.
+                        NotificationService.Shared?.ShowFailure("Fly to here without a known hold", "Take over by radio if it flies on",
+                            "Fly to here stopped after an error: " + cause + " NOMAD does not know if the hold went out.",
+                            NotificationSeverity.Critical, NotificationCategory.Link);
+                        AudioAlerts.Speak("NOMAD stopped fly to here. Take over by radio if the aircraft flies on.", "flight command");
+                    });
+            });
+            return refusal == null ? null : refusal + earlier;
         }
 
-        private void StopGoTo(string reason)
+        private static void TellGoToError(string title, string text) => NotificationService.Shared?.ShowFailure("Fly to here",
+            title, text, NotificationSeverity.Warning, NotificationCategory.Link);
+
+        private void StopGoTo(string reason, bool fault = false)
         {
-            if (_goTo?.Active == true) { _goTo.Stop("GO TO stopped: " + reason); }
+            if (_goTo?.Active == true) { _goTo.Stop("GO TO stopped: " + reason, fault); }
         }
 
         // Pose of the frame on screen and its aircraft heading less camera heading; null without a current pose.

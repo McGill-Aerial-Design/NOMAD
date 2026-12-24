@@ -227,7 +227,7 @@ internal static partial class VideoLifetimeTests
                             new object[] { new Action(() => throw new InvalidOperationException("Injected view fault")) });
                     }
                     else { pipeline.Frames.CompleteAdding(); WaitUi(() => { Tick(player); return !goTo.Active; }, "the video end"); }
-                    string reason = failed ? "the video view failed" : "the video ended";
+                    string reason = failed ? "the video view failed (InvalidOperationException; see the log)" : "the video ended";
                     peer.Until(() => !FlightCommand.Commanding, "the hold on the link");
                     Check(!goTo.Active && goTo.Status == "GO TO stopped: " + reason +
                         "; zero-velocity setpoint written to the link.",

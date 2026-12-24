@@ -19,12 +19,12 @@ internal static partial class VideoLifetimeTests
         var failures = new List<string>();
         void Case(string name, Action test)
         {
-            var previous = NotificationService.Shared;
+            var previous = NotificationService.Shared; var clock = System.Diagnostics.Stopwatch.StartNew();
             using (var service = NotificationService.Shared = new NotificationService())
             {
                 try { MediaWorkerHost.RequestStart(); test(); }
                 catch (Exception error) { failures.Add(name + ": " + error.Message); }
-                finally { NotificationService.Shared = previous; }
+                finally { NotificationService.Shared = previous; Console.WriteLine("  " + name + ": " + clock.ElapsedMilliseconds + " ms"); }
             }
         }
         MediaWorkerHost.FixtureMode = true; MediaWorkerHost.FixtureDirectory = directory;
@@ -42,9 +42,18 @@ internal static partial class VideoLifetimeTests
                 () => VideoRecoveryAfterFailedCleanup((token, mode) => VisualTrackerFactory.Create(token, mode)));
             Case("worker that does not end", () => WorkerAfterKill(false));
             Case("worker that ends late", () => WorkerAfterKill(true));
+            Case("frame during a failure", () => FrameDuringFailure(false));
+            Case("frame during a crash", () => FrameDuringFailure(true));
             Case("second failure", SecondWorkerFailure);
             Case("failed video", FailedVideoAfterWorker);
             Case("late exit", LateWorkerExit);
+            Case("suspended worker", () => WorkerStopNamesItsLimit(false));
+            Case("stale control reply", () => WorkerStopNamesItsLimit(true));
+            Case("closed job", ClosedJobGivesTheLimit);
+            Case("canceled start that does not end", () => CanceledStartThatDoesNotEnd(directory));
+            Case("shutdown during a start", () => ShutdownDuringStart(directory));
+            Case("start that never answers", () => StartThatNeverAnswers(directory));
+            Case("stopped video during a slow start", () => StoppedVideoDuringStart(directory));
             Check(failures.Count == 0, "Media worker errors:" + Environment.NewLine + string.Join(Environment.NewLine, failures));
         }
         finally
@@ -229,7 +238,7 @@ internal static partial class VideoLifetimeTests
             MediaWorkerHost.FixtureNoKill = true;
             try
             {
-                worker.Fail();
+                worker.Fail("a test limit");
                 bool stopped = SpinWait.SpinUntil(() => session.State == VideoState.Stopped, endsLate ? 6000 : 30000);
                 Check(!worker.WaitForExit(0), "The fixture worker ended, so this case shows nothing");
                 Check(stopped != endsLate, "After the wait the video is " + session.State + " with: " + session.Error);
@@ -244,6 +253,34 @@ internal static partial class VideoLifetimeTests
             }
             WaitMedia(() => session.State == VideoState.Streaming && MediaWorkerHost.WorkerEpoch != worker.Epoch,
                 "the video after the worker ended", 30000);
+        }
+        MediaWorkerHost.RequestStart();
+    }
+
+    // The worker fails after its reply and before NOMAD reads the pixels: the video must start again on a new worker.
+    private static void FrameDuringFailure(bool crash)
+    {
+        int failed = 0;
+        using (var session = new VideoSession(MediaWorkerPipeline.Create))
+        {
+            session.Start("fixture");
+            WaitMedia(() => session.State == VideoState.Streaming, "the video before the failure", 30000);
+            var worker = CurrentMediaWorker();
+            MediaWorkerHost.FixtureFrameReply = () =>
+            {
+                if (Interlocked.Exchange(ref failed, 1) != 0) { return; }
+                if (crash) { MediaWorkerHost.CrashFixture(); }
+                else { worker.Fail("a test limit"); }
+                SpinWait.SpinUntil(() => worker.Channels.IsEmpty, 10000);
+            };
+            try
+            {
+                WaitMedia(() => session.State == VideoState.Stopped || (session.State == VideoState.Streaming &&
+                    MediaWorkerHost.WorkerEpoch > worker.Epoch), "the end of the recovery", 30000);
+                Check(session.State == VideoState.Streaming, "The video did not start again: " + session.Error);
+                Check(worker.Channels.IsEmpty, "The failure did not close the video, so this case shows nothing");
+            }
+            finally { MediaWorkerHost.FixtureFrameReply = null; }
         }
         MediaWorkerHost.RequestStart();
     }
@@ -306,6 +343,162 @@ internal static partial class VideoLifetimeTests
             "the cause of the failed cleanup in the log");
         MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "the second cleanup");
     }
+
+    // No video is open: a model alone gets only an exception, and only the log can tell why the worker stopped.
+    private static void WorkerStopNamesItsLimit(bool stale)
+    {
+        MediaWorkerHost.LastFailure = null;
+        using (new MediaWorkerDetector("fixture:ok", CancellationToken.None))
+        {
+            var worker = CurrentMediaWorker();
+            WaitMedia(() => GetField<string>(worker, "_lastPing").Contains("detector:idle"), "a ping of the detector");
+            // The answer to an open ping can be on its way. The next ping then has the changed epoch, and the worker ends the
+            // connection. So the suspension starts without an open ping, and the next one waits for the worker.
+            for (int attempt = 1; ; attempt++)
+            {
+                Check(NtSuspendProcess(worker.Process.Handle) == 0, "The worker was not suspended");
+                if (!stale || Interlocked.Read(ref worker.ControlStarted) == 0) { break; }
+                Check(NtResumeProcess(worker.Process.Handle) == 0 && attempt < 50, "Each suspension found an open ping");
+                Thread.Sleep(20);
+            }
+            if (stale)
+            {
+                // A changed epoch makes the reply to this ping a stale one.
+                WaitMedia(() => Interlocked.Read(ref worker.ControlStarted) != 0, "a ping that waits for the suspended worker");
+                SetField(worker, "Epoch", worker.Epoch + 1000);
+                Check(NtResumeProcess(worker.Process.Handle) == 0, "The worker was not resumed");
+            }
+            WaitMedia(() => worker.IsFailed, "the end of the worker", 10000);
+            Check(worker.WaitForExit(2000), "NOMAD did not stop the worker");
+            CheckWorkerStop(stale ? "its control channel failed" : "it did not answer a control request within 2 s", "detector:idle");
+            Check(!stale || ReadHostLog().Contains("The connection to the media worker failed: " +
+                "System.IO.InvalidDataException: Stale media reply."), "The log does not have the control error");
+        }
+    }
+
+    // A stop can close the job while a failure still looks for its reason.
+    private static void ClosedJobGivesTheLimit()
+    {
+        using (new MediaWorkerDetector("fixture:ok", CancellationToken.None)) { }
+        var worker = CurrentMediaWorker(); worker.Stop();
+        Check(worker.WaitForExit(5000), "The worker did not end");
+        object reason = typeof(MediaWorkerHost.Worker).GetMethod("StopReason", Private).Invoke(worker, new object[] { "a test limit" });
+        Check((string)reason == "a test limit, so NOMAD stopped it", "A worker that NOMAD stopped has the reason: " + reason);
+    }
+
+    // On a stopped disk or a full CPU, a new worker needs seconds before its first answer. Each start in the test takes
+    // this long.
+    private static void WithSlowStart(int milliseconds, Action test)
+    {
+        MediaWorkerHost.Shutdown(); Wait(MediaWorkerHost.ShutdownCompletion, "worker exit before a slow start");
+        Environment.SetEnvironmentVariable("NOMAD_FIXTURE_START_MS", milliseconds.ToString());
+        MediaWorkerHost.RequestStart(); MediaWorkerHost.LastFailure = null;
+        try { test(); }
+        finally { Environment.SetEnvironmentVariable("NOMAD_FIXTURE_START_MS", null); }
+    }
+
+    // Returns when the process of the new worker runs. The task gives true when the start failed or was canceled.
+    private static System.Threading.Tasks.Task<bool> StartingWorker(string directory, out int id, CancellationToken token = default)
+    {
+        var open = System.Threading.Tasks.Task.Run(() =>
+        {
+            try { using (MediaWorkerHost.Open(token)) { return false; } }
+            catch (Exception error) when (error is IOException || error is OperationCanceledException) { return true; }
+        });
+        List<int> live = null;
+        WaitMedia(() => (live = LiveWorkersUnder(directory)).Count == 1, "the process of a slow start");
+        id = live[0];
+        return open;
+    }
+
+    // A driver holds the process after its kill. NOMAD must keep this worker, so that no second one starts beside it.
+    private static void CanceledStartThatDoesNotEnd(string directory) => WithSlowStart(60000, () =>
+    {
+        using (var stop = new CancellationTokenSource())
+        {
+            var open = StartingWorker(directory, out int id, stop.Token);
+            MediaWorkerHost.FixtureNoKill = true;
+            try
+            {
+                stop.Cancel();
+                Check(open.Wait(5000) && open.Result, "A stop waited for a start");
+                Check(CurrentMediaWorker()?.Id == id && CurrentMediaWorker().IsFailed, "NOMAD forgot a worker that did not end");
+            }
+            finally
+            {
+                MediaWorkerHost.FixtureNoKill = false; CurrentMediaWorker()?.Stop();
+                foreach (int left in LiveWorkersUnder(directory))
+                { using (var process = System.Diagnostics.Process.GetProcessById(left)) { process.Kill(); process.WaitForExit(5000); } }
+            }
+        }
+    });
+
+    private static void ShutdownDuringStart(string directory) => WithSlowStart(60000, () =>
+    {
+        var open = StartingWorker(directory, out _);
+        MediaWorkerHost.Shutdown();
+        bool ended = MediaWorkerHost.ShutdownCompletion.Wait(5000);
+        open.Wait(20000);
+        Check(ended, "A shutdown waited for a start for more than 5 s");
+        Check(open.Result && LiveWorkersUnder(directory).Count == 0, "A shutdown did not end the start");
+    });
+
+    private static void StartThatNeverAnswers(string directory) => WithSlowStart(60000, () =>
+    {
+        int limit = MediaWorkerHost.StartSeconds;
+        Check(limit == 10, "The limit of a start changed: " + limit);
+        MediaWorkerHost.StartSeconds = 3; // This case does not need the full time.
+        try
+        {
+            var open = StartingWorker(directory, out _);
+            Check(open.Wait(20000) && open.Result && LiveWorkersUnder(directory).Count == 0, "A worker that never answers was not stopped");
+            CheckWorkerStop("it did not start within 3 s", "no ping yet");
+        }
+        finally { MediaWorkerHost.StartSeconds = limit; }
+    });
+
+    // The operator stops one of two videos that wait for the same start. The other one needs a second start, and each start
+    // takes longer than the 2 s of a request.
+    private static void StoppedVideoDuringStart(string directory) => WithSlowStart(2500, () =>
+    {
+        using (var stopped = new VideoSession(MediaWorkerPipeline.Create))
+        using (var other = new VideoSession(MediaWorkerPipeline.Create))
+        {
+            stopped.Start("fixture");
+            List<int> live = null;
+            WaitMedia(() => (live = LiveWorkersUnder(directory)).Count == 1, "the start of the first video");
+            // A child gets the priority of its parent only below the normal one.
+            var own = Priority(System.Diagnostics.Process.GetCurrentProcess().Id);
+            var expected = own == System.Diagnostics.ProcessPriorityClass.Idle ||
+                own == System.Diagnostics.ProcessPriorityClass.BelowNormal ? own : System.Diagnostics.ProcessPriorityClass.Normal;
+            var starting = Priority(live[0]);
+            Check(starting == expected, "The worker starts at priority " + starting + ", and this program has " + own);
+            other.Start("fixture"); stopped.Stop();
+            WaitMedia(() => other.State == VideoState.Streaming || other.State == VideoState.Stopped, "the second video", 30000);
+            Check(other.State == VideoState.Streaming && other.Error == null && other.AnalysisError == null &&
+                MediaWorkerHost.LastFailure == null && LiveWorkersUnder(directory).Count == 1,
+                "After the stop of the first video, the second one shows: " + other.State + "; " + other.Error + "; " + other.AnalysisError);
+            var running = Priority(CurrentMediaWorker().Id);
+            Check(running == System.Diagnostics.ProcessPriorityClass.BelowNormal, "The worker runs at priority " + running);
+        }
+    });
+
+    // From Windows: the Process of the worker keeps the value that NOMAD set.
+    private static System.Diagnostics.ProcessPriorityClass Priority(int id)
+    { using (var process = System.Diagnostics.Process.GetProcessById(id)) { return process.PriorityClass; } }
+
+    private static void CheckWorkerStop(string limit, string state)
+    {
+        string reason = limit + ", so NOMAD stopped it";
+        string last = ReadHostLog().Split('\n').LastOrDefault(line => line.Contains("Media worker stopped: "));
+        Check(MediaWorkerHost.LastFailure == reason && last?.Contains(reason + ". Last state: ") == true && last.Contains(state),
+            "The stop has no true reason: " + MediaWorkerHost.LastFailure + "; log: " + last);
+    }
+
+    [System.Runtime.InteropServices.DllImport("ntdll.dll")]
+    private static extern int NtSuspendProcess(IntPtr process);
+    [System.Runtime.InteropServices.DllImport("ntdll.dll")]
+    private static extern int NtResumeProcess(IntPtr process);
 
     private static string ReadHostLog()
     {

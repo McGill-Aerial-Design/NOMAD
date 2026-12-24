@@ -118,6 +118,10 @@ Examine the primary failure first. `-Exact <case name>` runs one case, and
 `-Except <case name>` leaves one out. CI runs `path planner forest benchmark` in a different job than all other video
 cases. Both jobs fail if no case has that name.
 
+A video case that does not end in 10 minutes fails. The gate prints the managed stack of each thread and the owners of
+the locks, and then it ends the program. No later case runs. The longest case needs 3.5 minutes on a GitHub machine. The
+other gates have no such limit: GitHub stops their job after 30 minutes and shows only the last lines.
+
 The video gate also measures what stopped while its cases ran. It changes no check. Each kind of gap has a witness:
 
 - `machine`: a second process of high priority. Only the computer can stop it.
@@ -215,6 +219,13 @@ process exit and closes its process handle. Startup and control/handshake
 deadlines do not require an available parent thread-pool worker. The video gate
 exhausts a two-thread pool during startup and a stalled resource handshake,
 then checks the existing one-recovery path and final handle retirement.
+A new worker has 10 s to answer for the first time. After that, it has 2 s for each control request.
+The worker starts with the priority of Mission Planner. With a lower one it cannot start when other programs fill the CPU.
+After its first answer it has a lower priority, because the aircraft link goes before the video.
+A stop during the start ends the start at once.
+The load of a tracker also runs both trackers on drawings, so that the first tracking call reads no code from the disk. If a
+tracker does not verify its drawing, it still loads, and `media-worker.log` has one line.
+When a worker stops, `nomad.log` names the limit or the exit code, and the last operation of each resource.
 The worker exits when the Mission Planner process ends, not when Mission Planner stops answering.
 Windows can suspend Mission Planner for seconds while it writes a crash report. The video gate suspends
 the test host for 3 s and checks that the worker still answers.

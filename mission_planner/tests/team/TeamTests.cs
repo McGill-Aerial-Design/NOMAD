@@ -63,6 +63,8 @@ internal static partial class TeamTests
         FlightIsSentAfterDisconnect();
         FlightsReachTheTeam();
         SlowDiskDoesNotHoldTheWindow();
+        foreach (string folder in Directory.GetDirectories(FlightLog.Root)) { Directory.Delete(folder, true); }
+        ErrorReports();
     }
 
     private static void Check(bool condition, string message)

@@ -109,7 +109,7 @@ namespace NOMAD.MissionPlanner
 
         // Stop queues one zero-velocity hold only while the aircraft is still ours to command; returns whether it did.
         // The status of a command that already ended stays: it says what went out.
-        internal bool Stop(string reason) => _command?.End(reason) == true;
+        internal bool Stop(string reason, bool fault = false) => _command?.End(reason, fault) == true;
 
         // Called with each fresh tracking result. contact is the target's ground contact pixel (bottom centre of
         // its box): the box centre sits above the ground, so its ray lands behind the target and reads too far.
@@ -429,10 +429,12 @@ namespace NOMAD.MissionPlanner
         // goTo: the fly to here video states, in place of the fly follow ones.
         internal static List<PreflightItem> Preflight(OutputController.NativeTarget target, bool? tracking = null,
             bool? calibrated = null, bool? depthOn = null, double? depthScanSeconds = null,
-            FollowPreflightInput goTo = null)
+            FollowPreflightInput goTo = null, VideoInputProfile camera = null)
         {
             var input = goTo ?? new FollowPreflightInput
             { Tracking = tracking, Calibrated = calibrated, DepthOn = depthOn, DepthScanSeconds = depthScanSeconds };
+            input.CameraDelayMs = camera?.PictureDelayMs; input.CameraDelayText = camera?.CameraDelayText;
+            input.CameraDelayProblem = camera?.CameraDelayProblem;
             input.Connected = target != null && target.IsCurrent;
             if (!input.Connected) { return FollowPreflight.Check(input); }
             var heartbeat = Fresh(target, MAVLink.MAVLINK_MSG_ID.HEARTBEAT, HeartbeatSeconds);

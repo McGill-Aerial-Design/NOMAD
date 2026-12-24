@@ -48,8 +48,8 @@ namespace NOMAD.MissionPlanner
             var buttons = new WrapPanel(); footer.Children.Add(buttons);
             var save = WpfUi.Action("Use payload", () =>
             {
-                try { Definitions = BuildCandidate(); DialogResult = Forms.DialogResult.OK; }
-                catch (Exception error) { _error.Text = error.Message; }
+                Guard.Try("Payload editor", () => { Definitions = BuildCandidate(); DialogResult = Forms.DialogResult.OK; },
+                    (name, error) => _error.Text = error.Message);
             });
             save.IsDefault = true; buttons.Children.Add(save);
             var cancel = WpfUi.Action("Cancel", () => DialogResult = Forms.DialogResult.Cancel);

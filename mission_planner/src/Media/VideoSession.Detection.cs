@@ -67,7 +67,8 @@ namespace NOMAD.MissionPlanner
                 try
                 {
                     token.ThrowIfCancellationRequested();
-                    detector = _owner._createDetector(path, token) ??
+                    // Here, because this reads the disk, and the caller of ConfigureDetection is the UI thread.
+                    detector = _owner._createDetector(new VisionModelCatalog().DetectorPath(path), token) ??
                         throw new InvalidOperationException("The detector factory returned no model.");
                     token.ThrowIfCancellationRequested();
                     var result = detector; detector = null; return result;

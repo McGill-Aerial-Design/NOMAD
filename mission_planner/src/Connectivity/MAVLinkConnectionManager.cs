@@ -104,6 +104,9 @@ namespace NOMAD.MissionPlanner
         public event EventHandler<string> LogMessage;
         // After each status tick of the router, on its thread: the active link and the links that hear the aircraft.
         internal event Action<string, IReadOnlyCollection<string>> StatusUpdated;
+        // The system ID of the aircraft that Mission Planner commands. The router reads it on its thread.
+        internal Func<int> SelectedAircraft = () => 0;
+        internal event Action AircraftChanged;
         public string RouterMode => "Plugin";
         public bool IsMonitoring => _router?.IsRunning == true;
         public bool IsRouterAvailable => IsMonitoring;
@@ -149,6 +152,8 @@ namespace NOMAD.MissionPlanner
             router.FailoverOccurred += OnFailover;
             router.ActiveLinkChanged += OnActiveLinkChanged;
             router.LogMessage += OnLogMessage;
+            router.AircraftChanged += OnAircraftChanged;
+            router.SelectedAircraft = () => SelectedAircraft();
             _router = router;
             try { router.Start(); }
             catch { StopMonitoring(); throw; }
@@ -163,11 +168,32 @@ namespace NOMAD.MissionPlanner
             router.FailoverOccurred -= OnFailover;
             router.ActiveLinkChanged -= OnActiveLinkChanged;
             router.LogMessage -= OnLogMessage;
+            router.AircraftChanged -= OnAircraftChanged;
             router.Dispose();
         }
 
         public bool SwitchToLink(string target) => _router?.SetManualOverride(target) == true;
-        public string GetStatusSummary() => _router?.GetStatusSummary() ?? "Router stopped; configure physical links in this profile";
+        public string GetStatusSummary()
+        {
+            var router = _router;
+            if (router == null) { return "Router stopped; configure physical links in this profile"; }
+            string active = router.ActiveLink;
+            return "Active: " + (active == LinkType.None ? "none" : LinkName(active)) + " | " +
+                string.Join(" | ", router.Links.Select(link => LinkName(link.Type) + ": " + link.Health));
+        }
+
+        // The name for the operator. Settings gives each link an ID of 37 characters, and shows only the name. A link without a
+        // name, and links with the same name, also show where they connect.
+        internal string LinkName(string id)
+        {
+            var links = _config.Links ?? new List<LinkConfig>();
+            var link = links.FirstOrDefault(item => item?.Id == id);
+            if (link == null) { return id; }
+            string place = link.Transport == "COM" ? link.Device :
+                link.Transport == "TCP" ? link.RemoteHost + ":" + link.Port : "UDP " + link.Port;
+            if (string.IsNullOrWhiteSpace(link.Name)) { return place; }
+            return links.Count(item => item?.Name == link.Name) > 1 ? link.Name + " (" + place + ")" : link.Name;
+        }
         private void OnFailover(object sender, FailoverEventArgs args)
         {
             if (sender == _router) { FailoverOccurred?.Invoke(this, args); }
@@ -179,6 +205,10 @@ namespace NOMAD.MissionPlanner
         private void OnLogMessage(object sender, string message)
         {
             if (sender == _router) { LogMessage?.Invoke(this, message); }
+        }
+        private void OnAircraftChanged(object sender, EventArgs args)
+        {
+            if (sender == _router) { AircraftChanged?.Invoke(); }
         }
         private void OnStatsUpdated(object sender, EventArgs args)
         {

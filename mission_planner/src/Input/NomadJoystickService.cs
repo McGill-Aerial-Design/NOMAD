@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using MissionPlanner;
 using JoystickBase = MissionPlanner.Joystick.JoystickBase;
@@ -18,6 +19,8 @@ namespace NOMAD.MissionPlanner
         private readonly Dictionary<string, JoystickBase> _devices = new Dictionary<string, JoystickBase>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, PropertyInfo> AxisProps = BuildAxisMap();
         private long _lastAcquire = -1, _lastTick;
+        // One search takes 30 ms or more, which is too long for the UI thread. Stop forgets it.
+        private Task<IList<string>> _search;
         // While a preflight test runs, the controls only show on screen and their actions do not run.
         internal static GroundInputTest Test { get; set; }
         private bool _testing;
@@ -34,7 +37,7 @@ namespace NOMAD.MissionPlanner
             ResetInputs(true);
             _timer?.Stop(); _timer?.Dispose(); _timer = null;
             foreach (var handle in _devices.Values) { var device = handle; ReleaseJoy(ref device); }
-            _devices.Clear();
+            _devices.Clear(); _search = null;
         }
         public void RestartWithConfig() { Stop(); if (NeedsToRun()) { Start(); } }
         public void UpdateConfig(NOMADConfig config)
@@ -103,8 +106,11 @@ namespace NOMAD.MissionPlanner
                 long now = Stopwatch.GetTimestamp();
                 if (_lastAcquire < 0 || (now - _lastAcquire) / (double)Stopwatch.Frequency > 3)
                 {
-                    _lastAcquire = now;
-                    var available = EnumerateDevices();
+                    _lastAcquire = now; _search = _search ?? Task.Run(EnumerateDevices);
+                }
+                if (_search?.IsCompleted == true)
+                {
+                    var available = _search.Result; _search = null;
                     foreach (string name in _devices.Keys.ToArray())
                     {
                         if (ResolveDeviceName(name, available) != null) { continue; }

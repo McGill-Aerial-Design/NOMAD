@@ -365,8 +365,20 @@ internal static partial class VideoLifetimeTests
                 string FollowRefusal() => FollowPreflight.Refusal((List<PreflightItem>)preflight.Invoke(player, null));
                 long StartFollow(double seconds = .2)
                 {
-                    PumpUntil(() => FollowRefusal() == null, seconds, () => "fly follow ready: " + FollowRefusal() + "; " +
-                        player.TrackingStatus);
+                    // A stop of the computer over 0.5 s ends the gimbal tracking, and only the operator starts it again. The
+                    // depth scans then need up to 3 s, as after Depth starts.
+                    void Ready(double limit) => PumpUntil(() => FollowRefusal() == null || !player.IsTracking, limit,
+                        () => "fly follow ready: " + FollowRefusal() + "; " + player.TrackingStatus);
+                    Pump(); // NOMAD sees a stop in the first pass after it.
+                    Ready(seconds);
+                    if (!player.IsTracking)
+                    {
+                        Check(player.TrackingStatus.EndsWith("stood still. Click Start tracking."),
+                            "The gimbal tracking ended without a stop of the computer: " + player.TrackingStatus);
+                        Console.WriteLine("  " + player.TrackingStatus);
+                        PumpUntil(() => player.StartTracking(), 5, () => "gimbal tracking: " + player.TrackingStatus);
+                        Ready(3);
+                    }
                     typeof(EmbeddedVideoPlayer).GetMethod("StartFlyFollow", Private).Invoke(player, null);
                     Check(follow.Active, "Fly follow did not start: " + follow.Status + "; " + player.TrackingStatus);
                     return Stopwatch.GetTimestamp();
@@ -465,12 +477,12 @@ internal static partial class VideoLifetimeTests
                 }
                 bool Holds() => setpoints.Last().North == 0 && setpoints.Last().East == 0;
                 WayOut("fly follow operator stop", followStarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
-                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
+                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test", false }));
                 // A stop in the quiet start sends its one zero-velocity hold and no motion setpoint.
                 long restarted = StartFollow(3);
                 PumpUntil(() => Stopwatch.GetTimestamp() - restarted > Stopwatch.Frequency / 2, 2, () => "0.5 s of follow");
                 WayOut("fly follow stop in the quiet start", restarted, () => !follow.Active, () => typeof(EmbeddedVideoPlayer)
-                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test" }));
+                    .GetMethod("StopFlyFollow", Private).Invoke(player, new object[] { "test", false }));
                 var inQuiet = setpoints.Where(value => value.Ticks > restarted).ToList();
                 Check(inQuiet.Count <= 1 && inQuiet.All(value => value.North == 0 && value.East == 0),
                     "A stop in the quiet start sent a motion setpoint: " + string.Join("; ", inQuiet.Select(value =>

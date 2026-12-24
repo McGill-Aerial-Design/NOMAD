@@ -145,6 +145,7 @@ internal static class UiStates
         var link = MainV2.comPort;
         if (link?.BaseStream != null)
         { ArmReader.Memory.Hear(link.BaseStream, 1, 1, mav.cs.armed, false, "", ArmReader.Time - TimeSpan.FromSeconds(age)); }
+        mav.lastvalidpacket = DateTime.UtcNow.AddSeconds(-age);
     }
 
     private static MAVState Telemetry(NOMADConfig config, string mode, bool armed, int gps, int satellites, double volts,
@@ -158,6 +159,12 @@ internal static class UiStates
             ("BATT_CAPACITY", 16000), ("BATT_LOW_MAH", 3200), ("BATT_CRT_MAH", 1600), ("AFS_ENABLE", 1),
             ("AFS_TERM_ACTION", 44), ("AFS_TERM_RATE", 2) })
         { mav.param.Add(new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
+        // The cards show a value as live only while its message is new. These messages stay new while the images are taken.
+        var messages = new AircraftMessages((MainV2.comPort, 1, 1), Stopwatch.GetTimestamp);
+        foreach (uint message in new[] { (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT, (uint)MAVLink.MAVLINK_MSG_ID.GPS_RAW_INT,
+            AircraftMessages.BatteryKey(1) })
+        { ((IDictionary)Get(messages, "_ticks"))[message] = Stopwatch.GetTimestamp() + 3600 * Stopwatch.Frequency; }
+        if (NotificationService.Shared != null) { Set(NotificationService.Shared, "_messages", messages); }
         return mav;
     }
 
@@ -175,7 +182,7 @@ internal static class UiStates
         {
             var (age, loss, rate) = links[index];
             var stats = physical[index] is object link ? (LinkSourceStats)Get(link, "Stats") : null;
-            stats.IsOpen = stats.IsConnected = age < 10;
+            stats.IsOpen = stats.IsConnected = stats.IsHeard = age < 10;
             stats.LatencyMs = 20 + loss * 9; stats.PacketLossPercent = loss; stats.DataRateBps = rate;
             stats.FramesReceived = 48210; stats.FramesForwarded = 47980; stats.FramesDuplicate = 230;
             stats.HeartbeatCount = 912;
@@ -389,7 +396,7 @@ internal static class UiStates
                 "The router did not warn about the lost link.");
             return Screen(saved, manager, "Dashboard", "_dashboardView", new NOMADDashboardView(saved, manager,
                 CancellationToken.None, () => new FakePipeline(FakePipeline.Mode.Fails)));
-        }, control => Call(control, "ShowPageHeader"));
+        }, control => { Call(control, "ShowPageHeader"); ((NOMADDashboardView)Get(control, "_dashboardView")).UpdateData(); });
         // The smallest pop-out window, with each text of the termination card. A different aircraft is armed.
         foreach (var (state, armed, observed, words) in new (string, bool, uint, string)[] { ("ready", true, 0, null), ("two-aircraft", true, 0, null), ("disarmed", false, 0, null),
             ("observed", true, 44, null), ("release-keys", true, 0, "Release both Shift keys to review."), ("checking", true, 0, "Checking support…"),
@@ -833,8 +840,14 @@ internal static class UiStates
                 var config = Config();
                 Aircraft(config, false);
                 var view = new NOMADSimulationView(session, CancellationToken.None, false, () => config.SelectedVideoInput);
-                prepare?.Invoke(view);
                 return Screen(config, null, "Simulation", "_simulationView", view);
+            }, control =>
+            {
+                var view = (NOMADSimulationView)Get(control, "_simulationView");
+                RenderPluginUi.Pump(5000, () => Get(view, "_wait") == null);
+                RenderPluginUi.Check(Get(view, "_wait") == null, "The simulation page did not read its settings.");
+                prepare?.Invoke(view);
+                view.UpdateData();
             });
         }
         SimulationSession Session(string phase, string message, bool active)
@@ -857,10 +870,10 @@ internal static class UiStates
         };
         // An installed plugin has no source folder. The harness runs inside one, so the page finds it: clear it again.
         Shot("first-run", new SimulationPreferences(), Session(null, null, false),
-            view => { ((WpfText)Get(view, "_tools")).Text = ""; Call(view, "ReadScenarios", new object[] { null }); });
+            view => { ((WpfText)Get(view, "_tools")).Text = ""; ((System.Windows.Controls.ComboBox)Get(view, "_scenarios")).Items.Clear(); });
         Shot("disconnected", Ready(), null);
         Shot("healthy", Ready(), Session("Running", "Simulator started. Connect when you are ready.", true));
-        Shot("warning", Ready(), Session(null, null, false), view => Set(view, "_detecting", true));
+        Shot("warning", Ready(), Session(null, null, false), view => Set(view, "_wait", "Finding WSL and the simulator folder…"));
         Shot("error", Ready(), Session("Cleanup failed",
             "Linux reported incomplete simulator cleanup. Inspect session.json.", false));
         Shot("long", Ready("/home/pilot/" + Long.Replace(",", "").Replace(' ', '-') + "/simulator-workspace"),
@@ -1121,8 +1134,14 @@ internal static class UiStates
     {
         var map = new ObstacleMemory();
         var ground = new GroundGrid();
-        RenderPluginUi.Dialog("map", "first-run", () => new MapViewer(map, ground, () => null),
-            control => ((MapViewer)control).RefreshView());
+        void WaitForMap(Control control)
+        {
+            var viewer = (MapViewer)control;
+            viewer.RefreshView();
+            RenderPluginUi.Pump(5000, () => !viewer.IsBuilding);
+            RenderPluginUi.Check(!viewer.IsBuilding, "The 3D map build did not finish.");
+        }
+        RenderPluginUi.Dialog("map", "first-run", () => new MapViewer(map, ground, () => null), WaitForMap);
         const int Columns = MediaWorkerDepth.Columns, Rows = MediaWorkerDepth.Rows;
         var lens = new VideoInputProfile { Name = "Map", TrackingCalibrated = true, HorizontalFovDeg = 80 };
         var image = new Size(640, 360);
@@ -1159,7 +1178,7 @@ internal static class UiStates
             () => new MapViewer(map, ground, () => new MapPose(e, n, u, 0, 0, camera.PitchDegrees, 80)), control =>
             {
                 ((System.Windows.Controls.ComboBox)Get(control, "_mode")).SelectedIndex = mode;
-                ((MapViewer)control).RefreshView();
+                WaitForMap(control);
             });
         Shot("healthy", 0);
         Shot("camera-view", 1);

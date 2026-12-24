@@ -383,6 +383,117 @@ internal static partial class VideoLifetimeTests
         internal double CaptureMilliseconds;
     }
 
+    // A servo mount of a leaning aircraft: the angle that comes back is the command. ArduPilot takes the lean, turned to the pan
+    // servo, from the pitch, and sends the yaw to the pan servo as it is.
+    private static void ServoMountGivesItsCommand()
+    {
+        foreach (var (roll, pitch, yaw) in new[] { (10.0, 0.0, 0.0), (0.0, -10.0, 90.0), (-15.0, 8.0, -40.0) })
+        {
+            double turn = yaw * Math.PI / 180, tilt = -60 - (pitch * Math.Cos(turn) - roll * Math.Sin(turn));
+            double command = VideoMotionHistory.ServoCommandPitch(new BodyAttitude(roll, pitch, 0), tilt, yaw, true);
+            Check(Math.Abs(command + 60) < .001, "A command of -60 came back as " + command);
+        }
+        Check(Math.Abs(VideoMotionHistory.ServoCommandPitch(new BodyAttitude(10, 5, 0), -65, 90, false) + 60) < .001,
+            "Without a pan servo, the lean was turned");
+        using (var peer = new TrackingPeer())
+        using (var history = new VideoMotionHistory(peer.Config))
+        {
+            foreach (var (name, value) in new[] { ("MNT1_TYPE", 1), ("SERVO9_FUNCTION", 6) })
+            { peer.Connection.MAV.param[name] = new MAVLink.MAVLinkParam(name, value, MAVLink.MAV_PARAM_TYPE.INT16, null); }
+            GimbalController.ApplyProfile(peer.Config);
+            peer.StreamAttitude = false; // Only the attitudes of this test, with the roll.
+            var clock = Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 3500)
+            {
+                peer.Attitude(0, rollDegrees: 10); peer.MotionMount(1, pitchDegrees: -60); peer.Receive(30);
+                history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
+            }
+            // The report of the test peer has a yaw of 30 deg.
+            Check(Math.Abs(GimbalController.TargetPitchDeg + 65) < .1 && Math.Abs(GimbalController.TargetYawDeg - 30) < .1,
+                "A servo mount at 10 deg of roll gave " + GimbalController.TargetPitchDeg + " / " + GimbalController.TargetYawDeg +
+                ", not -65 / 30");
+            // Look Down on a leaning aircraft: the servo stops at its limit of -80 deg, and the command is still -90 deg.
+            peer.Connection.MAV.param["MNT1_PITCH_MIN"] = new MAVLink.MAVLinkParam("MNT1_PITCH_MIN", -80, MAVLink.MAV_PARAM_TYPE.REAL32, null);
+            SentAngles(-90); clock.Restart();
+            while (clock.ElapsedMilliseconds < 6000)
+            {
+                peer.Heartbeat(0, false); peer.Attitude(0, rollDegrees: -20); peer.MotionMount(1, pitchDegrees: -80); peer.Receive(30);
+                history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
+            }
+            Check(history.Heading != null, "The aircraft was not heard, so its last reports did not count");
+            Check(GimbalController.TargetPitchDeg == -90, "A servo at its limit changed the command of -90 to " +
+                GimbalController.TargetPitchDeg);
+        }
+    }
+
+    // The heading of the aircraft is 0, so the yaw to its nose is the reported yaw.
+    private static void MountReportGivesTheGimbalAngles()
+    {
+        using (var peer = new TrackingPeer())
+        using (var history = new VideoMotionHistory(peer.Config))
+        {
+            peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 6,
+                MAVLink.MAV_PARAM_TYPE.INT8, null);
+            GimbalController.ApplyProfile(peer.Config);
+            void Reports(int milliseconds, Func<double, double> pitch)
+            {
+                var clock = Stopwatch.StartNew();
+                while (clock.ElapsedMilliseconds < milliseconds)
+                {
+                    peer.Attitude(0); peer.MotionMount(1, pitchDegrees: pitch(clock.Elapsed.TotalSeconds)); peer.Receive(30);
+                    history.Capture(Stopwatch.GetTimestamp(), MotionProfile);
+                }
+            }
+            Reports(2000, seconds => -10 - 10 * seconds);
+            Check(float.IsNaN(GimbalController.TargetPitchDeg), "A mount that moves gave the gimbal pitch " +
+                GimbalController.TargetPitchDeg);
+            Reports(3500, seconds => -20 - 1.5 * seconds);
+            Check(float.IsNaN(GimbalController.TargetPitchDeg), "A mount with a slow motor gave the gimbal pitch " +
+                GimbalController.TargetPitchDeg);
+            Reports(3500, seconds => -45);
+            Check(Math.Abs(GimbalController.TargetPitchDeg + 45) < .1 && Math.Abs(GimbalController.TargetYawDeg - 30) < .1,
+                "The report of a mount that stands still did not give the gimbal angles: " + GimbalController.TargetPitchDeg +
+                " / " + GimbalController.TargetYawDeg);
+        }
+    }
+
+    // A negative camera delay: the telemetry of the moment of the picture comes after the picture. Heading and position
+    // are predicted, and the gimbal pose is the last report.
+    private static void PoseAfterThePicture()
+    {
+        using (var peer = new TrackingPeer())
+        using (var history = new VideoMotionHistory(peer.Config))
+        {
+            peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", 6,
+                MAVLink.MAV_PARAM_TYPE.INT8, null);
+            peer.MotionPosition(45, 0, 200, 100); peer.MotionMount(1); peer.Attitude(1); peer.Receive();
+            long ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
+            var pose = history.Snapshot(ticks, -70);
+            Check(pose.Heading != null && pose.Aircraft != null && pose.Body != null && pose.Camera != null,
+                "With a camera delay of -70 ms a picture has no pose: " + pose.CameraGap);
+            Check(Math.Abs(pose.Camera.PitchDegrees + 45) < .01 && Math.Abs(pose.Aircraft.HeadingDegrees - 57.3) < .1 &&
+                pose.Camera.CaptureTicks == ticks + (long)(.07 * Stopwatch.Frequency) && pose.Gimbal != null &&
+                !pose.Gimbal.Demand && Math.Abs(pose.Gimbal.Pitch + 45) < .01, "The pose after the picture is wrong");
+            Check(history.Snapshot(ticks, -301).Camera == null, "A delay below the limit gave a pose");
+        }
+        // The mounts that report their target. Their first report is no pose yet: the gimbal can still move to it.
+        foreach (int type in new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 })
+        {
+            using (var peer = new TrackingPeer())
+            using (var history = new VideoMotionHistory(peer.Config))
+            {
+                peer.Connection.MAV.param["MNT1_TYPE"] = new MAVLink.MAVLinkParam("MNT1_TYPE", type,
+                    MAVLink.MAV_PARAM_TYPE.INT8, null);
+                peer.MotionPosition(45, 0, 200, 100); peer.MotionMount(1); peer.Attitude(1); peer.Receive();
+                long ticks = Stopwatch.GetTimestamp(); history.Capture(ticks, MotionProfile);
+                var pose = history.Snapshot(ticks, 0);
+                bool target = type == 1 || type == 2 || type == 4 || type == 7 || type == 13;
+                Check(pose.Gimbal?.Demand == target && (pose.Camera == null) == target, "Mount type " + type +
+                    ": reports its target " + pose.Gimbal?.Demand + ", pose " + (pose.Camera != null) + ", " + pose.CameraGap);
+            }
+        }
+    }
+
     private static void NativeMotionReferences()
     {
         using (var peer = new TrackingPeer())
