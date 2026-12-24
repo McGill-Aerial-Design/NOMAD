@@ -212,10 +212,11 @@ internal static partial class VideoLifetimeTests
     // and up to Jitter more, to NOMAD. From LateFrom on, Down is LateDown and Up is LateUp. A setpoint needs Up seconds,
     // and AutopilotClock knows a slower way up at most UpKnownSeconds later. Clock: NOMAD
     // knows the autopilot's clock (AutopilotClock), so the age has the delay down and, as its upper bound, the way up.
+    // Spike: each 5 s one answer of the clock is this much slower, and AutopilotClock keeps it for 2.5 s.
     // Without it, the age counts from the arrival, as before 2026-12-23.
     internal sealed class BenchLink
     {
-        internal double Every = BenchStep, Up, Down, Jitter, LateFrom = double.PositiveInfinity, LateDown;
+        internal double Every = BenchStep, Up, Down, Jitter, LateFrom = double.PositiveInfinity, LateDown, Spike;
         internal double? LateUp;
         internal bool Clock = true;
         private const double UpKnownSeconds = 2;
@@ -242,12 +243,20 @@ internal static partial class VideoLifetimeTests
             return made;
         }
 
-        internal double KnownAge(int step, int made) => Clock ? (step - made) * BenchStep + UpAt(step * BenchStep - UpKnownSeconds) :
+        internal double KnownAge(int step, int made) => Clock ? (step - made) * BenchStep + UpAt(step * BenchStep - UpKnownSeconds) +
+            (step * BenchStep % 5 < 2.5 ? Spike : 0) :
             Math.Max(0, step - Arrival(made)) * BenchStep;
+
+        // The error that AutopilotClock gives with the age: its slowest new answer less the fastest one of 10 s.
+        internal double AgeError(int step)
+        {
+            double time = step * BenchStep, before = UpAt(time - AutopilotClock.SampleSeconds);
+            return Clock ? Math.Max(0, UpAt(time - UpKnownSeconds) - before) + (time % 5 < 2.5 ? Spike : 0) : 0;
+        }
 
         public override string ToString() => string.Format(CultureInfo.InvariantCulture,
             "{0,4:0} Hz up {1:0.0} down {2:0.0}{3}{4} {5,-7}", 1 / Every, Up, Down, Jitter > 0 ? "+0.." + Jitter : "",
-            double.IsInfinity(LateFrom) ? "" : ", " + LateDown + (LateUp.HasValue ? ", up " + LateUp : "") + " from " + LateFrom + " s",
+            (double.IsInfinity(LateFrom) ? "" : ", " + LateDown + (LateUp.HasValue ? ", up " + LateUp : "") + " from " + LateFrom + " s") + (Spike > 0 ? ", spike " + Spike : ""),
             Clock ? "clock" : "arrival");
     }
 
@@ -342,7 +351,7 @@ internal static partial class VideoLifetimeTests
                 var motion = new AircraftMotion(rvn, rve, an, ae,
                     sent.Where(command => time - command.Seconds < 2).Select(command =>
                         new[] { time - command.Seconds, command.North, command.East }).ToList(),
-                    aircraft.HoldSeconds, age);
+                    aircraft.HoldSeconds, age, link.AgeError(states.Count - 1));
                 bool old = age > PathPlanner.MaximumPositionAge;
                 held = old ? held + BenchCommand : 0;
                 if (old) { run.Held++; }
@@ -526,7 +535,7 @@ internal static partial class VideoLifetimeTests
     }
 
     // Report only, opt-in, for the tables in docs/video.md. NOMAD_PLANNER_AGE=frames: older frames; links: telemetry
-    // links with and without the autopilot's clock; late: slow links; rates: depth scan rates. Open and walled corridors.
+    // links with and without the autopilot's clock; late: slow links; change: links that change in the flight; rates: depth scan rates. Open and walled corridors.
     private static void PathPlannerAtOldPoses()
     {
         string wanted = Environment.GetEnvironmentVariable("NOMAD_PLANNER_AGE");
@@ -584,10 +593,18 @@ internal static partial class VideoLifetimeTests
                 Row("envelope", envelope, 0, 40, BenchScan, BenchLatency, BenchFrame,
                     new BenchLink { Every = every, Up = up, Down = down });
             }
+        }
+        if (wanted == "change")
+        {
             foreach (double late in new[] { .3, .5 })
             {
                 Row("envelope", envelope, 0, 40, BenchScan, BenchLatency, BenchFrame,
                     new BenchLink { Every = .1, Up = .1, Down = .1, LateFrom = 6, LateDown = .1, LateUp = late });
+            }
+            foreach (double spike in new[] { .1, .2, .4 })
+            {
+                Row("envelope", envelope, 0, 40, BenchScan, BenchLatency, BenchFrame,
+                    new BenchLink { Every = .1, Up = .1, Down = .1, Spike = spike });
             }
         }
         if (wanted != "rates") { return; }

@@ -232,7 +232,7 @@ namespace NOMAD.MissionPlanner
             // older (camera, link, decoder and tracker delay).
             if (!TryAircraft(target, out double aircraftLatitude, out double aircraftLongitude,
                 out double aircraftAltitude, out double velocityNorth, out double velocityEast,
-                out uint velocityMilliseconds, out double positionAge))
+                out uint velocityMilliseconds, out double positionAge, out double ageError))
             {
                 Send(_command, 0, 0, null); _holding = true;
                 Status = "Follow holding: " + PositionGap(target) + ".";
@@ -275,7 +275,7 @@ namespace NOMAD.MissionPlanner
             GeoMath.Offset(aircraftLatitude, aircraftLongitude, targetLatitude, targetLongitude,
                 out double goalNorth, out double goalEast);
             double along = Math.Max(0, range - StandoffMeters) / Math.Max(range, 1e-6);
-            var motion = Motion(now, velocityNorth, velocityEast, velocityMilliseconds, positionAge, _guidedTimeout);
+            var motion = Motion(now, velocityNorth, velocityEast, velocityMilliseconds, positionAge, ageError, _guidedTimeout);
             // Only a moving command that the planner stopped is an obstacle hold.
             bool moving = north * north + east * east >= .0025;
             bool planned = PathPlanner.Plan(north, east, goalNorth * along, goalEast * along, motion, near,
@@ -364,7 +364,7 @@ namespace NOMAD.MissionPlanner
 
         // The stop rule's motion: this velocity report, its acceleration and the setpoints written in the delay.
         internal AircraftMotion Motion(long now, double velocityNorth, double velocityEast, uint milliseconds,
-            double positionAge, double guidedTimeout)
+            double positionAge, double ageError, double guidedTimeout)
         {
             Accelerate(velocityNorth, velocityEast, milliseconds);
             List<double[]> written;
@@ -374,7 +374,7 @@ namespace NOMAD.MissionPlanner
                     .ToList();
             }
             return new AircraftMotion(velocityNorth, velocityEast, _accelerationNorth, _accelerationEast, written,
-                guidedTimeout, positionAge);
+                guidedTimeout, positionAge, ageError);
         }
 
         // A new report up to 1 s after the last one gives the acceleration; an older one starts again from 0.
@@ -508,13 +508,19 @@ namespace NOMAD.MissionPlanner
         // PathPlanner needs the age: its stop rule starts at the report.
         internal static bool TryAircraft(OutputController.NativeTarget target, out double latitude, out double longitude,
             out double altitudeMslMeters, out double velocityNorth, out double velocityEast, out uint milliseconds,
-            out double ageSeconds)
+            out double ageSeconds) => TryAircraft(target, out latitude, out longitude, out altitudeMslMeters, out velocityNorth,
+                out velocityEast, out milliseconds, out ageSeconds, out _);
+
+        // errorSeconds: how much younger the report can be.
+        internal static bool TryAircraft(OutputController.NativeTarget target, out double latitude, out double longitude,
+            out double altitudeMslMeters, out double velocityNorth, out double velocityEast, out uint milliseconds,
+            out double ageSeconds, out double errorSeconds)
         {
-            latitude = longitude = altitudeMslMeters = velocityNorth = velocityEast = ageSeconds = 0; milliseconds = 0;
+            latitude = longitude = altitudeMslMeters = velocityNorth = velocityEast = ageSeconds = errorSeconds = 0; milliseconds = 0;
             var packet = Fresh(target, MAVLink.MAVLINK_MSG_ID.GLOBAL_POSITION_INT, PathPlanner.MaximumPositionAge);
             if (packet == null) { return false; }
             var position = packet.ToStructure<MAVLink.mavlink_global_position_int_t>();
-            if (!AutopilotClock.TryAge(target, position.time_boot_ms, out ageSeconds) ||
+            if (!AutopilotClock.TryAge(target, position.time_boot_ms, out ageSeconds, out errorSeconds) ||
                 ageSeconds > PathPlanner.MaximumPositionAge || (position.lat == 0 && position.lon == 0) ||
                 !VideoMotionHistory.TryPredictPosition(position, ageSeconds, out latitude, out longitude,
                 out altitudeMslMeters)) { return false; }

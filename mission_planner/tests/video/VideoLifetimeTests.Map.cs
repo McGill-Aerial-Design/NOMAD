@@ -493,6 +493,15 @@ internal static partial class VideoLifetimeTests
             (meters + PathPlanner.ClearanceMeters - .3).ToString("0.00") + " m ahead; the aircraft flies " +
             meters.ToString("0.00") + " m toward it");
         Check(CanStop(meters + PathPlanner.ClearanceMeters + 2), "A far trunk must not stop the aircraft");
+
+        // A turn to the east from 5 m/s north. The clock had one slow answer: the report can be 0.4 s younger than it reads,
+        // and then the aircraft turns 2 m earlier. The trunk is on that way.
+        var north = Enumerable.Range(1, 15).Reverse().Select(ago => new[] { ago * .1, Speed, 0 }).ToList();
+        var trunkOnTurn = new List<double[]> { new[] { 4.5, 2.25 } };
+        bool CanTurn(double age, double error) => PathPlanner.CanStop(trunkOnTurn,
+            new AircraftMotion(Speed, 0, 0, 0, north, 1, age, error), 0, 2.5);
+        Check(CanTurn(.6, 0) && !CanTurn(.2, 0), "The trunk must be near only the turn of a new report");
+        Check(!CanTurn(.6, .4), "The stop rule used only the largest age of the report");
     }
 
     // Steady flight at (north, east): the setpoints sent in the last second were that velocity.

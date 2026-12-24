@@ -123,9 +123,11 @@ namespace NOMAD.MissionPlanner
         }
 
         // True when the aircraft can stop clear after this command, for any response in the Envelope. near: metres from
-        // the position report.
+        // the position report. It must be true for the largest and the smallest age: they give different setpoints that
+        // the aircraft did not fly yet.
         internal static bool CanStop(IList<double[]> near, AircraftMotion motion, double north, double east) =>
-            CanStop(near, motion, north, east, Envelope);
+            CanStop(near, motion, north, east, Envelope) &&
+            (motion.AgeErrorSeconds < CommandSeconds / 5 || CanStop(near, motion.Youngest(), north, east, Envelope));
 
         internal static bool CanStop(IList<double[]> near, AircraftMotion motion, double north, double east,
             VelocityResponse response) => CanStop(near, motion, north, east, new[] { response, response });
@@ -452,7 +454,7 @@ namespace NOMAD.MissionPlanner
     // Slow.DelaySeconds and the one before them: (seconds ago, north, east), oldest first. ArduCopter still flies
     // them in turn. HoldSeconds: how long ArduCopter keeps one setpoint if no other comes (GUID_TIMEOUT, at least
     // CommandSeconds): the stop rule must hold if NOMAD or the link stops after this command. SampleAgeSeconds: the
-    // age of the velocity and position report.
+    // largest age that the velocity and position report can have. AgeErrorSeconds: how much younger it can be.
     internal readonly struct AircraftMotion
     {
         internal double VelocityNorth { get; }
@@ -462,14 +464,19 @@ namespace NOMAD.MissionPlanner
         internal IReadOnlyList<double[]> Sent { get; }
         internal double HoldSeconds { get; }
         internal double SampleAgeSeconds { get; }
+        internal double AgeErrorSeconds { get; }
 
         internal AircraftMotion(double velocityNorth, double velocityEast, double accelerationNorth,
-            double accelerationEast, IReadOnlyList<double[]> sent, double holdSeconds, double sampleAgeSeconds)
+            double accelerationEast, IReadOnlyList<double[]> sent, double holdSeconds, double sampleAgeSeconds,
+            double ageErrorSeconds = 0)
         {
             VelocityNorth = velocityNorth; VelocityEast = velocityEast; AccelerationNorth = accelerationNorth;
             AccelerationEast = accelerationEast; Sent = sent; HoldSeconds = holdSeconds;
-            SampleAgeSeconds = sampleAgeSeconds;
+            SampleAgeSeconds = sampleAgeSeconds; AgeErrorSeconds = ageErrorSeconds;
         }
+
+        internal AircraftMotion Youngest() => new AircraftMotion(VelocityNorth, VelocityEast, AccelerationNorth,
+            AccelerationEast, Sent, HoldSeconds, Math.Max(0, SampleAgeSeconds - AgeErrorSeconds));
 
         // The setpoint the aircraft flies now if it reacts after delaySeconds: the newest one sent at least that long
         // ago. Before any setpoint, a GUIDED copter holds (0, 0).

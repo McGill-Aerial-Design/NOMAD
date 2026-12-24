@@ -73,17 +73,25 @@ namespace NOMAD.MissionPlanner
 
         // The largest age that the report with this boot time can have; false without an answer in SampleSeconds, and for a
         // report from before a restart of the autopilot: its boot time is later than now.
-        internal static bool TryAge(OutputController.NativeTarget target, uint bootMs, out double ageSeconds)
+        internal static bool TryAge(OutputController.NativeTarget target, uint bootMs, out double ageSeconds) =>
+            TryAge(target, bootMs, out ageSeconds, out _);
+
+        // errorSeconds: how much younger the report can be, because one slow answer makes the age too large. The fastest
+        // answer of SampleSeconds shows it. With one answer, its way up was between 0 and its round trip.
+        internal static bool TryAge(OutputController.NativeTarget target, uint bootMs, out double ageSeconds, out double errorSeconds)
         {
             lock (Gate)
             {
-                ageSeconds = double.NaN;
+                ageSeconds = double.NaN; errorSeconds = 0;
                 if (!Knows(target)) { return false; }
                 long now = Stopwatch.GetTimestamp();
-                var recent = Answers.Where(answer => Seconds(now - answer.Sent) <= NewSeconds).DefaultIfEmpty(Answers.Last());
-                double age = recent.Max(answer => Seconds(now - answer.Sent) - (bootMs - answer.BootMs) / 1000);
+                double Age((long Sent, double RoundTrip, double BootMs) answer) =>
+                    Seconds(now - answer.Sent) - (bootMs - answer.BootMs) / 1000;
+                double age = Answers.Where(answer => Seconds(now - answer.Sent) <= NewSeconds)
+                    .DefaultIfEmpty(Answers.Last()).Max(Age);
                 if (age < -ClockErrorSeconds) { return false; }
                 ageSeconds = Math.Max(0, age);
+                errorSeconds = Answers.Count == 1 ? Answers[0].RoundTrip : age - Answers.Min(Age);
                 return true;
             }
         }

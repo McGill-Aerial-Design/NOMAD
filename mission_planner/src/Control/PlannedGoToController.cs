@@ -120,7 +120,7 @@ namespace NOMAD.MissionPlanner
             // One place of the aircraft for the whole plan, as in fly follow.
             if (!TargetFollowController.TryAircraft(target, out double latitude, out double longitude,
                 out double altitude, out double velocityNorth, out double velocityEast, out uint milliseconds,
-                out double positionAge))
+                out double positionAge, out double ageError))
             { Hold(now, TargetFollowController.PositionGap(target)); return; }
             if (!PlannedGoToLaw.TryGoal(latitude, longitude, _goalLatitude, _goalLongitude, out double goalNorth,
                 out double goalEast)) { Stop("GO TO stopped: the goal position is not valid"); return; }
@@ -139,7 +139,8 @@ namespace NOMAD.MissionPlanner
                 return;
             }
             if (phase == GoToPhase.Invalid) { Hold(now, "go-to geometry out of range"); return; }
-            var motion = _output.Motion(now, velocityNorth, velocityEast, milliseconds, positionAge, _guidedTimeout);
+            var motion = _output.Motion(now, velocityNorth, velocityEast, milliseconds, positionAge, ageError,
+                _guidedTimeout);
             List<double[]> path = null;
             bool planned = true, moving = phase == GoToPhase.Fly;
             if (moving)

@@ -76,6 +76,24 @@ internal static partial class VideoLifetimeTests
                 AutopilotClock.Ask(target);
                 return AutopilotClock.TryAge(target, peer.BootMs, out double age) && age < .2;
             }, "the end of the slower way in the age");
+            // One slow answer and then no other one, after a good answer and as the only one: the age stays too large, and
+            // its error must tell this.
+            foreach (bool good in new[] { true, false })
+            {
+                ForgetClock(); peer.AnswerClock = true; peer.ClockUpMs = 0;
+                if (good) { peer.ReadClock(); }
+                peer.ClockUpMs = 400;
+                peer.Until(() =>
+                {
+                    AutopilotClock.Ask(target);
+                    return AutopilotClock.TryAge(target, peer.BootMs, out double age) && age > .35;
+                }, "one slow answer");
+                peer.AnswerClock = false; peer.Pump(2700);
+                Check(AutopilotClock.TryAge(target, peer.BootMs, out double large, out double error), "The slow answer is gone");
+                Check(large > .35 && large - error < .1, "A new report reads " + large.ToString("0.00") + " s old with an error of " +
+                    error.ToString("0.00") + " s, with a good answer before = " + good);
+            }
+            peer.AnswerClock = true; peer.ClockUpMs = 0; ForgetClock(); peer.ReadClock();
             peer.OtherStation = false;
             // A late task with the aircraft of before must not take the clock of the selected one.
             var stale = new OutputController.NativeTarget { Connection = target.Connection, Stream = target.Stream,
