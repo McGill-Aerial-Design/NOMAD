@@ -90,6 +90,8 @@ internal static partial class PluginUiTests
         ModelCatalogNavigation(directory);
         MapViewerRender(directory);
         MapViewerAsyncRefresh();
+        TextWithoutAccessKeys();
+        PayloadConfirmationWindow();
         var padded = new System.Windows.Controls.Grid { Margin = new System.Windows.Thickness(12) };
         using (var bridge = WpfUi.Host(padded))
         { Check(padded.Margin == new System.Windows.Thickness(12), "The native bridge removed the WPF page padding."); }
@@ -985,6 +987,84 @@ internal static partial class PluginUiTests
         }
         visible.Intersect(new System.Windows.Rect(((System.Windows.FrameworkElement)root).RenderSize));
         return visible.IsEmpty ? new System.Windows.Rect(0, 0, 0, 0) : visible;
+    }
+
+    // Each type of control that can show text of a profile, a file or an aircraft. An underscore must stay in the text and
+    // make no access key, because WPF clicks the control when that key is pressed, also without Alt.
+    private static void TextWithoutAccessKeys()
+    {
+        const string text = "Text_1";
+        var tip = new System.Windows.Controls.ToolTip { Content = text };
+        var menu = new System.Windows.Controls.ContextMenu();
+        menu.Items.Add(new System.Windows.Controls.MenuItem { Header = text });
+        var grid = new System.Windows.Controls.DataGrid { AutoGenerateColumns = false, CanUserAddRows = false };
+        grid.Columns.Add(new System.Windows.Controls.DataGridTextColumn { Header = text,
+            Binding = new System.Windows.Data.Binding("Label") });
+        var rows = new System.Collections.ObjectModel.ObservableCollection<VisionClassRow>
+        { new VisionClassRow { Id = 0, Label = text } };
+        var tabs = new System.Windows.Controls.TabControl();
+        tabs.Items.Add(new System.Windows.Controls.TabItem { Header = text });
+        var list = new System.Windows.Controls.ListBox(); list.Items.Add(text);
+        var combo = new System.Windows.Controls.ComboBox(); combo.Items.Add(text); combo.SelectedIndex = 0;
+        var controls = new System.Windows.FrameworkElement[]
+        {
+            WpfUi.Action(text, () => { }), new System.Windows.Controls.CheckBox { Content = text },
+            new System.Windows.Controls.RadioButton { Content = text }, new System.Windows.Controls.Label { Content = text },
+            new System.Windows.Controls.Primitives.ToggleButton { Content = text },
+            new System.Windows.Controls.GroupBox { Header = text }, new System.Windows.Controls.Expander { Header = text },
+            tabs, list, combo, grid, new VisionClassPicker(rows, new int[0]),
+        };
+        var stack = new System.Windows.Controls.StackPanel { ToolTip = tip, ContextMenu = menu };
+        foreach (var control in controls) { stack.Children.Add(control); }
+        var wrong = new List<string>();
+        void Shown(System.Windows.DependencyObject root, string name)
+        {
+            var parts = WpfVisualTree(root).ToArray();
+            if (parts.OfType<System.Windows.Controls.AccessText>().Any()) { wrong.Add(name + " made an access key"); }
+            else if (!parts.OfType<System.Windows.Controls.TextBlock>().Any(part => part.Text.Contains(text)))
+            { wrong.Add(name + " does not show the text"); }
+        }
+        Form Host(System.Windows.FrameworkElement content)
+        {
+            var form = new InactiveRenderForm { ClientSize = new Size(600, 900), StartPosition = FormStartPosition.Manual,
+                Location = new Point(-2000, -2000), ShowInTaskbar = false };
+            form.Controls.Add(WpfUi.Host(content)); form.Show(); Application.DoEvents(); content.UpdateLayout();
+            return form;
+        }
+        using (Host(stack))
+        {
+            foreach (var control in controls) { Shown(control, control.GetType().Name); }
+            tip.PlacementTarget = stack; tip.IsOpen = true; Application.DoEvents(); Shown(tip, "ToolTip"); tip.IsOpen = false;
+            menu.PlacementTarget = stack; menu.IsOpen = true; Application.DoEvents(); Shown(menu, "MenuItem"); menu.IsOpen = false;
+        }
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Camera", Url = "udp://@:5600" }, true,
+            CancellationToken.None, () => throw new InvalidOperationException("The history must not start the video.")))
+        using (Host(player))
+        {
+            var type = typeof(EmbeddedVideoPlayer);
+            type.GetField("_trackingStatus", Hidden).SetValue(player, text);
+            type.GetMethod("RecordTrackingEvent", Hidden).Invoke(player, new object[] { "selected" });
+            type.GetMethod("ShowTrackingHistory", Hidden).Invoke(player, new object[] { player, EventArgs.Empty });
+            Application.DoEvents();
+            Shown((System.Windows.DependencyObject)type.GetField("_trackingHistoryMenu", Hidden).GetValue(player), "Tracking history");
+        }
+        Check(wrong.Count == 0, "Text with an underscore: " + string.Join(", ", wrong));
+    }
+
+    // Clicks in the double-click time are one confirmation, so a shorter window can never have all the confirmations.
+    private static void PayloadConfirmationWindow()
+    {
+        int needed = 3 * SystemInformation.DoubleClickTime;
+        foreach (int window in new[] { needed - 1, needed })
+        {
+            var definitions = new JArray(new JObject { ["id"] = "box", ["name"] = "Box", ["behavior"] = "ServoToggle", ["channel"] = 9,
+                ["safe_pwm"] = 1000, ["confirmation_count"] = 3, ["confirmation_window_ms"] = window });
+            string error = "";
+            using (var editor = new PayloadEditorForm(definitions, 0, null))
+            { try { editor.BuildCandidate(); } catch (ArgumentException refused) { error = refused.Message; } }
+            Check(window < needed ? error.Contains("at least " + needed + " ms") : error == "",
+                "Confirmation window of " + window + " ms: " + error);
+        }
     }
 
     private static void Gesture()

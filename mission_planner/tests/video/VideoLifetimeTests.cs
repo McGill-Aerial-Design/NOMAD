@@ -446,6 +446,7 @@ internal static partial class VideoLifetimeTests
             Run("payload results stay until a confirmed Safe", OwnPayloadResults);
             Run("payload clicks show no target that was not sent", PayloadClicksShowNoTarget);
             Run("continuous payload sliders move during the servo gimbal stream", SliderDuringServoStream);
+            Run("one held input is one payload confirmation", HeldPayloadInputs);
             Run("servo gimbal calibration and video profiles stay isolated", ServoGimbalConfiguration);
             Run("video servo gimbal tracking yields to a shared payload slider", ServoGimbalTracking);
             Run("servo tracking streams fresh native positions without ACK stalls and resets after loss", ServoGimbalStreaming);

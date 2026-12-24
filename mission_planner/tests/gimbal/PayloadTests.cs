@@ -635,6 +635,7 @@ internal static partial class PayloadTests
     }
     private static void ConfirmationAndHid()
     {
+        int apart = System.Windows.Forms.SystemInformation.DoubleClickTime + 20;
         var fixture = Hazardous(Definition("release", "ServoToggle", 8, confirmations: 2));
         Map(fixture.Config, "release:activate");
         var service = new NomadJoystickService(fixture.Config);
@@ -644,7 +645,17 @@ internal static partial class PayloadTests
         Buttons(service, new bool[6]);
         Buttons(service, new[] { true, false, false, false, false, false });
         Check(fixture.Connection.Commands.Count == 0, "Hazardous action ignored confirmation count");
-        Buttons(service, new bool[6]);
+        // The switch bounces at its release, directly after the press or after a long one.
+        foreach (int hold in new[] { 0, apart })
+        {
+            Thread.Sleep(hold);
+            long now = System.Diagnostics.Stopwatch.GetTimestamp(); PayloadController.Clock = () => now;
+            try { Buttons(service, new bool[6]); Buttons(service, new[] { true, false, false, false, false, false }); }
+            finally { PayloadController.Clock = System.Diagnostics.Stopwatch.GetTimestamp; }
+            Check(fixture.Connection.Commands.Count == 0 && fixture.Owner.Status("release").Contains("did not count"),
+                "A bounce of a joystick switch after " + hold + " ms was a second confirmation: " + fixture.Owner.Status("release"));
+        }
+        Buttons(service, new bool[6]); Thread.Sleep(apart);
         Buttons(service, new[] { true, false, false, false, false, false });
         Check(fixture.Connection.Commands.Count == 1, "Distinct neutral-separated HID confirmations failed");
         Buttons(service, null);
@@ -668,12 +679,17 @@ internal static partial class PayloadTests
         Position(service, true, 1);
         Check(fixture.Connection.Commands.Count == 1, "Held continuous axis crossed selected-aircraft generation");
         var release = Definition("release", "ServoToggle", 8, confirmations: 2);
-        release["confirmation_window_ms"] = 500;
+        release["confirmation_window_ms"] = 2 * apart;
         fixture = Hazardous(release);
-        Act(fixture.Owner, "release", "activate"); Thread.Sleep(520);
+        Act(fixture.Owner, "release", "activate"); Thread.Sleep(2 * apart + 20);
         Act(fixture.Owner, "release", "activate");
         Check(fixture.Connection.Commands.Count == 0, "Expired confirmation was reused");
-        Act(fixture.Owner, "release", "activate");
+        long first = System.Diagnostics.Stopwatch.GetTimestamp(); PayloadController.Clock = () => first;
+        string fast = Act(fixture.Owner, "release", "activate");
+        PayloadController.Clock = System.Diagnostics.Stopwatch.GetTimestamp;
+        Check(fast.Contains("did not count") && fixture.Connection.Commands.Count == 0,
+            "Two presses in the double-click time were two confirmations");
+        Thread.Sleep(apart); Act(fixture.Owner, "release", "activate");
         Check(fixture.Connection.Commands.Count == 1, "Fresh confirmation sequence did not activate once");
         fixture = Reset(Definition("first", "ServoToggle", 8), Definition("second", "ServoToggle", 9));
         Map(fixture.Config, "first:activate", "second:activate");
@@ -771,6 +787,7 @@ internal static partial class PayloadTests
         Check(fixture.Connection.Commands.Count == 0, "Different stable identities combined their confirmations");
         Buttons(service, new bool[6]);
         var first = fixture.Config.Inputs[0]; fixture.Config.Inputs.RemoveAt(0); fixture.Config.Inputs.Add(first);
+        Thread.Sleep(System.Windows.Forms.SystemInformation.DoubleClickTime + 20);
         Buttons(service, new[] { false, true, false, false, false, false });
         Check(fixture.Connection.Commands.Count == 1, "Reordering lost the same binding's neutral-separated confirmation: " + fixture.Connection.Commands.Count + " " + fixture.Owner.Status("first"));
         Buttons(service, null); Buttons(service, new[] { false, true, false, false, false, false });

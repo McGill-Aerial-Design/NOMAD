@@ -805,6 +805,10 @@
         <Setter Property="CornerRadius" Value="{x:Static local:WpfTheme.CardRadius}" />
         <Setter Property="Padding" Value="{x:Static local:WpfTheme.CardPadding}" />
     </Style>
+    <!-- Text is only text. Without this template, "_" in the text makes an access key, and that key clicks the control. -->
+    <DataTemplate xmlns:sys="clr-namespace:System;assembly=mscorlib" DataType="{x:Type sys:String}">
+        <TextBlock Text="{Binding}" />
+    </DataTemplate>
     <Style x:Key="NomadCardTitle" TargetType="TextBlock">
         <Setter Property="Foreground" Value="{x:Static local:WpfTheme.SecondaryText}" />
         <Setter Property="FontSize" Value="{x:Static local:NOMADTheme.TEXT_META}" />

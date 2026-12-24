@@ -599,8 +599,10 @@ internal static partial class PayloadTests
         }
         void Works(string moment)
         {
-            Check(Act(fixture.Owner, "release", "activate").Contains("Confirmation incomplete") &&
-                Act(fixture.Owner, "release", "activate").Contains("Command confirmed"), "Activation " + moment + ": " + fixture.Owner.Status("release"));
+            // Two presses in the double-click time are one confirmation.
+            Check(Act(fixture.Owner, "release", "activate").Contains("Confirmation 1 of 2"), "First press " + moment + ": " + fixture.Owner.Status("release"));
+            Thread.Sleep(System.Windows.Forms.SystemInformation.DoubleClickTime + 20);
+            Check(Act(fixture.Owner, "release", "activate").Contains("Command confirmed"), "Activation " + moment + ": " + fixture.Owner.Status("release"));
         }
         Refused("before the first Safe");
         Act(fixture.Owner, "release", "safe"); Works("after the Safe");

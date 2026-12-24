@@ -37,6 +37,13 @@ namespace NOMAD.MissionPlanner
         [JsonIgnore] internal string SafeEffect => (Relay ? "Safe turns relay " + Channel + " OFF" :
             "Safe moves servo output " + Channel + " to " + Safe + " µs") + ", also if the payload is active now.";
         [JsonIgnore] internal bool Continuous => Behavior == "ServoPosition" && !Hazardous && Confirmations == 0;
+        // Two presses in the double-click time are one confirmation, so the window must have room for separate presses.
+        internal static int PressSpacingMs => System.Windows.Forms.SystemInformation.DoubleClickTime;
+        internal int NeededWindowMs => Confirmations < 2 ? 0 : Confirmations * PressSpacingMs;
+        internal string PressAgain => WindowMs < (Confirmations - 1) * PressSpacingMs ?
+            "The confirmation window is too short for separate presses. Set at least " + NeededWindowMs + " ms in Settings." :
+            "Press again to confirm.";
+        internal string TooFast => Name + ": The last press did not count, because it was too fast. " + PressAgain;
         internal string[] Operations => Behavior == "ServoBidirectional" ? new[] { "negative", "positive" } :
             Behavior == "ServoPosition" ? new[] { "position" } : new[] { "activate" };
 
