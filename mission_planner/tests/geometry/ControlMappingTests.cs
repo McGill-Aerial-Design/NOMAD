@@ -158,9 +158,54 @@ internal static partial class NativeFenceParametersTests
             Check(Text("_status") == "Restart the aircraft" && Text("_hint") ==
                 "1 setting is fixed and verified. Start the test after the restart." && !Field<Wpf.Button>(view, "_testButton").IsEnabled,
                 "The page does not ask for the restart first: " + Text("_status") + ": " + Text("_hint"));
+            // The operator leaves the page and comes back.
+            string Reopened(out bool canTest)
+            {
+                using (var second = (UserControl)Create("NOMADControlsView", peer.Config, CancellationToken.None))
+                {
+                    peer.Heartbeat(false); peer.Pump(40); Call(second, "UpdateData");
+                    canTest = Field<Wpf.Button>(second, "_testButton").IsEnabled;
+                    return Field<Wpf.TextBlock>(second, "_status").Text;
+                }
+            }
+            string reopened = Reopened(out bool ready);
+            Check(reopened == "Restart the aircraft" && !ready, "A page that opens again forgets the restart: " + reopened);
+            // An undo that sends nothing does not end the restart.
+            view.GetType().GetProperty("Confirm", Hidden).SetValue(view, new Func<string, bool>(text => { peer.Heartbeat(true); peer.Pump(40); return true; }));
+            int writes = peer.Writes; task = (Task)Call(view, "UndoAsync"); clock.Restart();
+            while (!task.IsCompleted && clock.ElapsedMilliseconds < 12000) { peer.Pump(5); Application.DoEvents(); }
+            Check(task.IsCompleted, "The undo did not finish before its deadline"); task.GetAwaiter().GetResult(); Update();
+            Check(peer.Writes == writes && Text("_status") == "NOMAD did not change the aircraft" && Text("_hint").Contains("Restart it before the test") &&
+                !Field<Wpf.Button>(view, "_testButton").IsEnabled, "An undo that sent nothing ends the restart: " + Text("_status") + ": " + Text("_hint"));
+            var started = view.GetType().GetField("_started", Static); object seen = started.GetValue(null);
+            started.SetValue(null, null); reopened = Reopened(out ready); started.SetValue(null, seen);
+            Check(reopened == "Restart the aircraft" && !ready, "Without a clock, the test can start before the restart: " + reopened);
             peer.Clock(4000); Update();
             Check(Text("_status") == "The settings match the team standard" && Main("_testButton"),
                 "The page did not see the new start of the aircraft: " + Text("_status") + ": " + Text("_hint"));
+            var unconfirmed = view.GetType().GetField("_unconfirmed", Static);
+            unconfirmed.SetValue(null, "FLTMODE1"); reopened = Reopened(out ready); unconfirmed.SetValue(null, null);
+            Check(reopened == "NOMAD does not know all settings of the aircraft" && !ready,
+                "A page that opens again forgets a setting that the aircraft did not confirm: " + reopened);
+
+            // The result of a test is for one start of the aircraft and for its settings.
+            bool Complete() => (bool)view.GetType().GetProperty("TestComplete", Hidden).GetValue(view);
+            void CompleteTest()
+            {
+                peer.Clock(600000); Update(); Call(view, "StartTest");
+                foreach (object cell in Field<IList>(view, "_cells"))
+                {
+                    object item = Field<object>(cell, "Item");
+                    foreach (string end in new[] { "Low", "High" }) { item.GetType().GetField(end, Hidden).SetValue(item, true); }
+                    item.GetType().GetField("Problem", Hidden).SetValue(item, false);
+                }
+                Call(view, "Answer", true); Update();
+                Check(Complete(), "The test is not complete: " + Text("_testStatus"));
+            }
+            CompleteTest(); peer.Values["RC7_OPTION"] = 17; Call(peer, "Parameter", "RC7_OPTION", 17f); peer.Pump(60); Update();
+            Check(!Complete() && Text("_testStatus").StartsWith("The control settings changed"), "A test stays complete with a new switch: " + Text("_testStatus"));
+            CompleteTest(); peer.Clock(1000); Update();
+            Check(!Complete() && Text("_testStatus").StartsWith("The aircraft started again"), "A test stays complete after a new start: " + Text("_testStatus"));
         }
     }
 
@@ -266,6 +311,12 @@ internal static partial class NativeFenceParametersTests
             Check(Refused(fourth) && State(fourth) == "The aircraft did not change its mode. Press it again.", "A refused button is forgotten: " + State(fourth));
             Report(6, "RTL", 1); now = now.AddSeconds(0.2); Send(8, 1500); Check(!Refused(fourth), "A new press keeps the old refusal");
             Report(2, "AltHold", 1); Check(Passed(fourth), "The first button did not pass when the pilot pressed it again");
+            // The aircraft refuses the next press of the same button, and then the pilot only taps it.
+            now = now.AddSeconds(0.2); Send(8, 1158); Report(6, "RTL", 1);
+            now = now.AddSeconds(0.2); Send(8, 1500); for (int beat = 0; beat < 4; beat++) { Report(6, "RTL", 1); }
+            Check(Refused(fourth) && !Passed(fourth), "A refused button keeps its check mark");
+            foreach (ushort pulse in new ushort[] { 1158, 1500, 1158 }) { now = now.AddSeconds(0.2); Send(8, pulse); }
+            Check(!Refused(fourth) && !Passed(fourth), "A press without an answer gives the check mark back");
         }
     }
 

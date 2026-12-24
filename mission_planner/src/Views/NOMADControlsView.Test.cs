@@ -33,6 +33,9 @@ namespace NOMAD.MissionPlanner
         private string _cellOrder, _testEnd, _stepsFor;
         // "_confirmed" and "_wrong" are the answers of the operator. NOMAD knows only that a control moved.
         private bool _testedTransmitter, _confirmed, _wrong;
+        // The start and the settings of the aircraft that the test is for.
+        private DateTime? _testStarted;
+        private string _testValues;
         // The control that moved last. After "Not correct", it is probably the wrong one, but NOMAD does not know this.
         private TestCell _lastMoved;
         internal bool Testing => _ground != null;
@@ -97,7 +100,7 @@ namespace NOMAD.MissionPlanner
             var session = _session;
             ClearTest(); ClearChanges(); ShowResult(null, "");
             _transmitter = session?.Loaded == true ? new TransmitterTest(session.Read, session.Describe) : null;
-            _testedTransmitter = _transmitter != null;
+            _testedTransmitter = _transmitter != null; _testStarted = session?.Started; _testValues = _testedTransmitter ? TestValues() : null;
             _ground = new GroundInputTest(_config, ControlsMustWork,
                 action => InputBindingEditorForm.ActionLabel(_config, action));
             NomadJoystickService.Test = _ground;
@@ -133,6 +136,25 @@ namespace NOMAD.MissionPlanner
             ShowState();
         }
 
+        private string TestValues() => string.Join(" ", ControlMapping.Sticks.Select(stick => stick.Parameter)
+            .Concat(Enumerable.Range(1, 16).SelectMany(channel => new[] { "MIN", "MAX", "REVERSED", "OPTION" }.Select(part => "RC" + channel + "_" + part)))
+            .Concat(Enumerable.Range(1, ControlMapping.Buttons.Length).Select(button => "FLTMODE" + button)).Concat(new[] { "FLTMODE_CH" })
+            .Select(name => _session.Read(name)?.ToString(CultureInfo.InvariantCulture) ?? "-"));
+
+        // A radio keeps the connection when the aircraft has no power, so a different aircraft can come on it. The result of a test
+        // is only for one start of the aircraft and for the settings of that time.
+        private void ForgetOldTest()
+        {
+            if (!_testedTransmitter || _cells.Count == 0 || _session?.Loaded != true) { return; }
+            _testStarted = _testStarted ?? _session.Started;
+            bool changed = TestValues() != _testValues, started = _session.Started > _testStarted?.AddSeconds(5);
+            // A new start does not repair a wrong control.
+            if (!changed && (!started || _wrong)) { return; }
+            string reason = changed ? "The control settings changed, so the test result is gone." :
+                "The aircraft started again, so the test result is gone. If it is a different aircraft, connect it again.";
+            StopTest(""); ClearTest(); _testNote.Show(StateLevel.Warning, reason);
+        }
+
         // The answer of the operator. It also stops the test, so it is not one more click.
         internal void Answer(bool correct)
         {
@@ -160,7 +182,7 @@ namespace NOMAD.MissionPlanner
             _correct.Visibility = main == _correct ? Visibility.Visible : Visibility.Collapsed;
             _wrongButton.Visibility = Testing && _cells.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             // The settings of the aircraft are not known after a stop, and the aircraft does not use the new ones before a restart.
-            bool unsettled = (_problem != null && SomeChanged) || (_restart && _started != null);
+            bool unsettled = (_problem != null && SomeChanged) || (_session != null && (_restart || Unconfirmed != null));
             _testButton.IsEnabled = Testing || (!_busy && _session?.Armed != true && !Lost && !unsettled);
             // While the aircraft does not respond, the state line has the reason of the stop.
             _testNote.Visibility = _testStatus.Text == "" || Lost ? Visibility.Collapsed : Visibility.Visible;

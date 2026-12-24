@@ -87,7 +87,8 @@ namespace NOMAD.MissionPlanner
                 // A heartbeat from before the press says nothing about the press.
                 bool answered = pressed != null && _reported?.Received > pressed;
                 if (answered && _reported?.Mode == mode) { item.Low = item.High = true; pressed = null; Refused.Remove(item); }
-                else if (answered && _now - pressed >= ModeLimit) { Refused.Add(item); }
+                // Only a new answer of the aircraft gives the check mark back.
+                else if (answered && _now - pressed >= ModeLimit) { Refused.Add(item); item.Low = item.High = false; }
                 item.State = Refused.Contains(item) ? item.Active ? "Pressed. The aircraft stays in " + _modeName + "." :
                         "The aircraft did not change its mode. Press it again." :
                     !item.Active ? item.Passed ? "" : "Press it" : item.Passed ? "On now" :
