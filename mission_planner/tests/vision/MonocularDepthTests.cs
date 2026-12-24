@@ -20,6 +20,7 @@ internal static class MonocularDepthTests
         Check(grid.Length == MonocularDepth.GridColumns * MonocularDepth.GridRows, "Depth grid has fixed size.");
         Check(grid[0] == 50f && grid[1] == 1f, "Thin near column survives pooling; neighbours stay far.");
         Check(!float.IsNaN(grid[grid.Length - 1]), "One invalid pixel does not void its cell.");
+        CheckPoolParity();
         Check(MonocularDepth.InputHeight(new Size(1920, 1080)) == 294 &&
             MonocularDepth.InputHeight(new Size(640, 480)) % 14 == 0, "Input keeps aspect on the 14-pixel patch.");
 
@@ -72,5 +73,62 @@ internal static class MonocularDepthTests
         try { action(); }
         catch (T) { return; }
         throw new InvalidOperationException("FAIL: " + message);
+    }
+
+    // Compares quickselect Pool against List.Sort on random, NaN/Inf, ties, even/odd counts, and a smaller input
+    // after a larger one sharing the same scratch buffer so stale elements would show.
+    internal static void CheckPoolParity()
+    {
+        var rng = new Random(1337);
+        float[] reused = null;
+        foreach (var item in new[] { (518, 294, "large"), (97, 73, "odd-even"), (64, 48, "small-ties") })
+        {
+            int width = item.Item1, height = item.Item2;
+            var disparity = new float[width * height];
+            for (int i = 0; i < disparity.Length; i++)
+            {
+                disparity[i] = item.Item3 == "large" ? 10000f + (float)(rng.NextDouble() * 5000.0) :
+                    item.Item3 == "small-ties" ? (i % 4 == 0 ? 2.5f : 1.0f) : (float)(rng.NextDouble() * 80.0 - 40.0);
+            }
+            for (int i = 0; i < disparity.Length; i += 19)
+            { disparity[i] = i % 57 == 0 ? float.NaN : (i % 38 == 0 ? float.PositiveInfinity : float.NegativeInfinity); }
+            for (int y = 0; y < height / MonocularDepth.GridRows; y++)
+            for (int x = 0; x < width / MonocularDepth.GridColumns; x++) { disparity[y * width + x] = float.NaN; }
+
+            var expected = ReferencePool(disparity, width, height);
+            var actual = MonocularDepth.Pool(disparity.AsSpan(), width, height, ref reused);
+            for (int i = 0; i < expected.Length; i++)
+            {
+                if (float.IsNaN(expected[i]) && float.IsNaN(actual[i])) { continue; }
+                int eb = BitConverter.ToInt32(BitConverter.GetBytes(expected[i]), 0);
+                int ab = BitConverter.ToInt32(BitConverter.GetBytes(actual[i]), 0);
+                Check(eb == ab, "Depth Pool mismatch (" + item.Item3 + ") at cell " + i + ": " + expected[i] + " vs " + actual[i]);
+            }
+        }
+    }
+
+    private static float[] ReferencePool(float[] disparity, int width, int height)
+    {
+        var grid = new float[MonocularDepth.GridColumns * MonocularDepth.GridRows];
+        var cell = new System.Collections.Generic.List<float>();
+        for (int row = 0; row < MonocularDepth.GridRows; row++)
+        {
+            for (int column = 0; column < MonocularDepth.GridColumns; column++)
+            {
+                cell.Clear();
+                for (int y = row * height / MonocularDepth.GridRows; y < (row + 1) * height / MonocularDepth.GridRows; y++)
+                {
+                    for (int x = column * width / MonocularDepth.GridColumns; x < (column + 1) * width / MonocularDepth.GridColumns; x++)
+                    {
+                        float value = disparity[y * width + x];
+                        if (!float.IsNaN(value) && !float.IsInfinity(value)) { cell.Add(value); }
+                    }
+                }
+                if (cell.Count == 0) { grid[row * MonocularDepth.GridColumns + column] = float.NaN; continue; }
+                cell.Sort();
+                grid[row * MonocularDepth.GridColumns + column] = cell[Math.Min(cell.Count - 1, (int)(cell.Count * .9))];
+            }
+        }
+        return grid;
     }
 }
