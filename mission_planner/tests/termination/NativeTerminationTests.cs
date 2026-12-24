@@ -17,7 +17,7 @@ using MissionPlanner.Comms;
 using MissionPlanner.Utilities;
 using NOMAD.MissionPlanner;
 
-internal static class NativeTerminationTests
+internal static partial class NativeTerminationTests
 {
     private static string HostRoot;
     private const BindingFlags HiddenStatic = BindingFlags.Static | BindingFlags.NonPublic;
@@ -68,6 +68,7 @@ internal static class NativeTerminationTests
         log.GetField("_logPath", HiddenStatic).SetValue(null, Path.Combine(directory, "nomad.log"));
         try
         {
+            FirstFrameScenarios();
             using (var peer = new Peer())
             {
                 Require(peer.CanRequest, "Valid advertised native contract was unavailable");
@@ -107,14 +108,7 @@ internal static class NativeTerminationTests
                 Require(!peer.CheckSupport(), "NaN native rate passed support check");
                 peer.Rate = 2;
                 Require(peer.CheckSupport(), "Inclusive two m/s support boundary was rejected");
-                peer.Accept = false;
-                string denied = peer.Request();
-                Require(denied.Contains("not accepted") && peer.ModeCommands == 1,
-                    "Native rejection was retried by the application or claimed accepted");
-                peer.Accept = true;
-                string accepted = peer.Request();
-                Require(accepted.Contains("Command accepted") && peer.ModeCommands == 2 &&
-                    !peer.Status.Contains("TERMINATE observed"), "ACK alone became observed mode or completion");
+                Require(peer.Request() == Seen && peer.ModeCommands == 1, "A lossless request did not end with one frame");
                 Require(peer.LastCommandMode == 29 && peer.LastCommandFlags == 1 && peer.FlightTerminationCommands == 0,
                     "Numeric discovery/DO_SET_MODE changed or stock flight-termination fallback was sent");
                 peer.SendHeartbeat(29); peer.Pump(100);
@@ -132,9 +126,10 @@ internal static class NativeTerminationTests
                 Require(peer.Connection.MAV.cs.mode == "Land", "Known native mode naming was not restored");
                 peer.Rate = 2;
                 Require(peer.CheckSupport(), "Support did not recover after corrected native readback");
+                peer.SendHeartbeat(0); peer.Pump(100);
                 object[] capture = peer.Capture();
                 Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { peer.Config });
-                Require(peer.Request(capture).Contains("no termination sent") && peer.ModeCommands == 2,
+                Require(peer.Request(capture).Contains("No TERMINATE sent") && peer.ModeCommands == 1,
                     "Retired confirmation dispatched into a new profile generation");
                 string knownMode = peer.Connection.MAV.cs.mode;
                 peer.DisposeController();
@@ -142,6 +137,8 @@ internal static class NativeTerminationTests
                 Require(peer.Connection.MAV.cs.mode == knownMode, "Disposed observer still changed native mode naming");
             }
             NegativeScenarios();
+            RequestScenarios();
+            PayloadSafeScenarios();
             IndexedDiscoveryScenarios();
             ConfigurationDiscoveryScenarios();
             ConnectionDiscoveryScenarios();
@@ -152,6 +149,7 @@ internal static class NativeTerminationTests
             InstalledScenarios();
             UnreadSettingsScenarios();
             BlockedWriteScenario();
+            LatePacketScenario();
             PageCloseScenario();
             HostSubscriptionScenario();
             TwoSessionsScenario();
@@ -173,6 +171,40 @@ internal static class NativeTerminationTests
     private static void Require(bool condition, string diagnostic)
     { if (!condition) { throw new InvalidOperationException(diagnostic); } }
 
+    // Two payloads on channels 9 and 10. The aircraft answers no servo command until AnswerServo is set.
+    private static readonly Type Payload = typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner.PayloadController", true);
+    private static Func<string, string, Task<string>> Payloads(Peer peer)
+    {
+        peer.Config.ActuatorDefinitions = Newtonsoft.Json.Linq.JArray.Parse(
+            "[{id:'a',name:'a',behavior:'ServoToggle',channel:9,safe_pwm:1000,hazardous:false,confirmation_count:0}," +
+            "{id:'b',name:'b',behavior:'ServoToggle',channel:10,safe_pwm:1000,hazardous:false,confirmation_count:0}]");
+        Payload.GetMethod("ApplyProfile", HiddenStatic).Invoke(null, new object[] { peer.Config });
+        object owner = Payload.GetProperty("Current", HiddenStatic).GetValue(null);
+        return (id, operation) => (Task<string>)Payload.GetMethod("ActAsync", HiddenInstance)
+            .Invoke(owner, new object[] { id, operation, null, "ui", null, null });
+    }
+
+    // The payload commands hold the link of Mission Planner. A termination does not wait for them, and they go on after it.
+    private static void PayloadSafeScenarios()
+    {
+        using (var peer = new Peer())
+        {
+            var Act = Payloads(peer);
+            var captured = peer.Capture();
+            var activation = Act("a", "activate");
+            Require(peer.ServoSeen.Wait(5000), "The activation did not go out");
+            var safe = Act("a", "safe");
+            string outcome = peer.Request(captured);
+            Require(outcome == Seen && peer.ModeCommands == 1 && !activation.IsCompleted && !safe.IsCompleted,
+                "An activation without an answer and a Safe held the termination: " + outcome);
+            peer.AnswerServo = true;
+            Require(peer.Complete(activation).Contains("accepted") && peer.Complete(safe).Contains("Safe accepted"),
+                "The termination changed a payload command: " + activation.Result + " | " + safe.Result);
+            Payload.GetMethod("Shutdown", HiddenStatic).Invoke(null, null);
+        }
+        Console.WriteLine("PASS termination goes out at once during payload commands without an answer");
+    }
+
     private static void NegativeScenarios()
     {
         using (var peer = new Peer())
@@ -187,27 +219,14 @@ internal static class NativeTerminationTests
             var captured = peer.Capture();
             peer.SendHeartbeat(0, false); peer.Pump(100);
             Require(!peer.CanRequest && peer.Status.Contains("not armed") &&
-                peer.Request(captured).Contains("no termination sent"), "Unarmed activation was admitted");
+                peer.Request(captured).Contains("No TERMINATE sent"), "Unarmed activation was admitted");
             peer.Pump(3600);
             peer.SendHeartbeat(0, true, 202); peer.Pump(100);
-            Require(!peer.CanRequest && peer.Status.Contains("No fresh"), "Other aircraft renewed stale heartbeat");
+            Require(peer.Status.Contains("No fresh"), "Other aircraft renewed stale heartbeat");
             peer.SendHeartbeat(0); peer.Pump(100);
             Require(peer.CanRequest, "Fresh selected heartbeat did not restore eligibility");
-            peer.Connection.giveComport = true;
-            Require(peer.Request(captured).Contains("no termination sent"), "Native busy request was dispatched");
-            peer.Connection.giveComport = false;
-            var busy = Output.GetField("_payloadBusy", HiddenStatic);
-            try
-            {
-                busy.SetValue(null, true);
-                string outcome = peer.Request(captured);
-                Require(outcome.Contains("busy") && outcome.Contains("no termination sent") &&
-                    !outcome.Contains("uncertain") && peer.ModeCommands == 0,
-                    "Known pre-dispatch contention reported uncertainty or sent termination");
-            }
-            finally { busy.SetValue(null, false); }
             peer.Connection.ReadOnly = true;
-            Require(peer.Request(captured).Contains("no termination sent") && peer.ModeCommands == 0,
+            Require(peer.Request(captured).Contains("No TERMINATE sent") && peer.ModeCommands == 0,
                 "ReadOnly/invalid contract/unarmed/stale input emitted an activation");
         }
         using (var peer = new Peer())
@@ -218,8 +237,9 @@ internal static class NativeTerminationTests
             Require(peer.ModeSeen.Wait(2000), "Original request did not reach peer");
             Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { peer.Config });
             peer.ReleaseModeAck.Set();
-            Require(peer.Complete(pending).Contains("uncertain") && peer.ModeCommands == 1,
-                "Late ACK became current success or caused application replay");
+            string retired = peer.Complete(pending);
+            Require(retired.Contains("sent (1 time), not confirmed") && retired.Contains(Changed) && peer.ModeCommands == 1,
+                "A request of a retired profile claimed a result or went out again: " + retired);
         }
         using (var peer = new Peer())
         {
@@ -229,7 +249,7 @@ internal static class NativeTerminationTests
             var captured = peer.Capture();
             Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { peer.Config });
             peer.ReleaseRate.Set();
-            Require(!peer.Complete(pending) && peer.Request(captured).Contains("no termination sent") && peer.ModeCommands == 0,
+            Require(!peer.Complete(pending) && peer.Request(captured).Contains("No TERMINATE sent") && peer.ModeCommands == 0,
                 "Retired parameter readback published eligibility or activation");
         }
     }
@@ -274,7 +294,7 @@ internal static class NativeTerminationTests
             var captured = peer.Capture();
             Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { peer.Config });
             peer.ReleaseDiscovery.Set();
-            Require(!peer.Complete(pending) && peer.Request(captured).Contains("no termination sent") && peer.ModeCommands == 0,
+            Require(!peer.Complete(pending) && peer.Request(captured).Contains("No TERMINATE sent") && peer.ModeCommands == 0,
                 "Retired indexed discovery published support or activation");
         }
         foreach (bool previouslyChecked in new[] { false, true })
@@ -389,7 +409,7 @@ internal static class NativeTerminationTests
             var command = Task.Run(() => (Task)target.GetType().GetMethod("SendAsync", HiddenInstance).Invoke(target,
                 new object[] { MAVLink.MAV_CMD.DO_SET_SERVO, 9F, 1000F, 0F, 0F, null }));
             Require(((IAsyncResult)command).AsyncWaitHandle.WaitOne(5000), "A slow log file held the lock of each NOMAD command");
-            Require(command.IsFaulted, "A command went out on a changed stream");
+            Require(command.IsFaulted && command.Exception.InnerException.Message.Contains("changed"), "A command went out on a changed stream");
         }
         finally { release.Set(); disk.Join(); }
         Console.WriteLine("PASS a slow log file does not hold the lock of the commands");
@@ -419,7 +439,7 @@ internal static class NativeTerminationTests
             Require(peer.ModeSeen.Wait(5000), "A locked parameter list held or refused a confirmed termination: " + peer.Status);
         }
         finally { release.Set(); disk.Join(); }
-        Require(peer.Complete(pending).Contains("accepted"), "The termination with a locked parameter list did not end");
+        Require(peer.Complete(pending) == Seen, "The termination with a locked parameter list did not end");
         Console.WriteLine("PASS a locked parameter list does not refuse a confirmed termination");
     }
 
@@ -435,7 +455,7 @@ internal static class NativeTerminationTests
             var captured = peer.Capture();
             int reads = peer.ParameterReads, discoveries = peer.DiscoveryIndices.Count;
             peer.SendParameter("AFS_RC", 0); peer.Pump(100);
-            Require(!peer.CanRequest && peer.Request(captured).Contains("no termination sent"),
+            Require(!peer.CanRequest && peer.Request(captured).Contains("No TERMINATE sent"),
                 "A cached native configuration change retained termination authority");
             peer.SendParameter("AFS_RC", 1); peer.Pump(100);
             peer.SendParameter("AFS_TERM_RATE", float.NaN); peer.Pump(100);
@@ -449,7 +469,7 @@ internal static class NativeTerminationTests
             Controller.GetMethod("RetireConfiguredSupport", HiddenInstance).Invoke(peer.ControllerInstance, null);
             Controller.GetMethod("RefreshConfiguredSupport", HiddenInstance).Invoke(peer.ControllerInstance, null);
             peer.WaitDiscovery();
-            Require(peer.CanRequest && peer.Request(captured).Contains("no termination sent") && peer.ModeCommands == 0,
+            Require(peer.CanRequest && peer.Request(captured).Contains("No TERMINATE sent") && peer.ModeCommands == 0,
                 "A pre-configuration confirmation became valid after automatic rediscovery");
         }
         using (var peer = new Peer(initial =>
@@ -514,7 +534,7 @@ internal static class NativeTerminationTests
             peer.WaitDiscovery();
             Require(peer.CanRequest && peer.AskedRecords == "1,2,3",
                 "New binding did not complete its own capability scan: " + peer.Status);
-            Require(peer.Request(original).Contains("no termination sent") && peer.ModeCommands == 0,
+            Require(peer.Request(original).Contains("No TERMINATE sent") && peer.ModeCommands == 0,
                 "A new binding inherited the original captured confirmation");
         }
         using (var peer = new Peer(initial => initial.HoldRate = true, waitForDiscovery: false))
@@ -560,7 +580,7 @@ internal static class NativeTerminationTests
             peer.WaitDiscovery();
             Require(peer.CanRequest && peer.AskedRecords == "1,2,3",
                 "Same-stream firmware reboot did not rediscover support");
-            Require(peer.Request(original).Contains("no termination sent") && peer.ModeCommands == 0,
+            Require(peer.Request(original).Contains("No TERMINATE sent") && peer.ModeCommands == 0,
                 "A pre-reboot captured confirmation became valid after rediscovery");
             peer.Rate = 1;
             peer.DiscoveryIndices.Clear();
@@ -574,7 +594,7 @@ internal static class NativeTerminationTests
     }
 
     private static bool CanReview(string scenario) => scenario != "Unsupported" && scenario != "Disarmed" &&
-        scenario != "Unknown" && scenario != "Stale";
+        scenario != "Unknown";
     // The first card starts WPF. On a slow PC, that takes longer than the 3.5 s in which a heartbeat is fresh.
     private static void RefreshHeartbeat(Peer peer, string scenario)
     {
@@ -608,6 +628,7 @@ internal static class NativeTerminationTests
                 confirmations++;
                 Require(target.Contains("Synthetic loopback") && target.Contains("201") && target.Contains("42"),
                     "Widget confirmation did not identify its captured aircraft");
+                Require(target.Contains("last heartbeat") == (scenario == "Stale"), "The review gave a wrong heartbeat age: " + target);
                 if (scenario == "Retired")
                 { Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { peer.Config }); }
                 if (scenario == "SessionEnded") { shutdown.Cancel(); }
@@ -640,10 +661,11 @@ internal static class NativeTerminationTests
             }
             update(eligible, false, false, 40);
             FinishWidget(peer, (Task)pending.GetValue(widget));
+            Require(!Field<bool>(Controller, "_reviewing", peer.ControllerInstance), "The end of the review did not stop its watch: " + scenario);
             bool blocked = scenario == "FocusLoss" || scenario == "ReleaseFocusLoss" ||
-                scenario == "Unsupported" || scenario == "Disarmed" || scenario == "Unknown" || scenario == "Stale";
+                scenario == "Unsupported" || scenario == "Disarmed" || scenario == "Unknown";
             Require(confirmations == (blocked ? 0 : 1), "Widget confirmation count was wrong: " + scenario);
-            Require(peer.ModeCommands == (scenario == "OK" || scenario == "NoPrecheck" ? 1 : 0),
+            Require(peer.ModeCommands == (scenario == "OK" || scenario == "NoPrecheck" || scenario == "Stale" ? 1 : 0),
                 "Widget command count was wrong: " + scenario);
             update(eligible, true, true, 50);
             FinishWidget(peer, (Task)pending.GetValue(widget));
@@ -1081,6 +1103,23 @@ internal static class NativeTerminationTests
         Console.WriteLine("PASS a write that does not return holds neither the card nor the gesture");
     }
 
+    // After a change of the route, packets of the old route can come late. That is not a reboot, so it must not end a request.
+    private static void LatePacketScenario()
+    {
+        using var peer = new Peer();
+        peer.SendBootTime(60000); peer.Pump(100);
+        var captured = peer.Capture();
+        foreach (uint time in new uint[] { 57500, 60500, 58000 })
+        {
+            peer.SendBootTime(time); peer.Pump(100);
+            Require(peer.CanRequest, "A packet that came late was a reboot: " + time + "; " + peer.Status);
+        }
+        Require(peer.Request(captured) == Seen && peer.ModeCommands == 1, "A packet that came late ended the confirmation: " + peer.Status);
+        peer.SendBootTime(57000); peer.Pump(100);
+        Require(!peer.CanRequest && !peer.Status.Contains("observed"), "A reboot in small steps was not found: " + peer.Status);
+        Console.WriteLine("PASS a packet that comes late is no reboot");
+    }
+
     private static object Session(Peer peer, string name) => Activator.CreateInstance(
         typeof(NOMADConfig).Assembly.GetType("NOMAD.MissionPlanner." + name, true), HiddenInstance, null,
         new object[] { peer.Config }, null);
@@ -1089,6 +1128,7 @@ internal static class NativeTerminationTests
 
     // Mission Planner gives the same id to each subscriber of one message, and it removes the oldest one. So the end of a
     // page stopped the heartbeats of the termination until the next connection.
+    private static bool Heard(Peer peer) => (bool)Controller.GetProperty("Heard", HiddenInstance).GetValue(peer.ControllerInstance);
     private static void PageCloseScenario()
     {
         foreach (string page in new[] { "FenceParameters", "ControlMappingSession" })
@@ -1097,7 +1137,7 @@ internal static class NativeTerminationTests
             Require(peer.CanRequest, "The fixture for a closed page was not ready: " + peer.Status);
             ((IDisposable)Session(peer, page)).Dispose();
             Pump(peer, 4000, armed: true);
-            Require(peer.CanRequest, "The end of " + page + " stopped the heartbeats of the termination: " + peer.Status);
+            Require(peer.CanRequest && Heard(peer), "The end of " + page + " stopped the heartbeats of the termination: " + peer.Status);
         }
         Console.WriteLine("PASS a page that closes does not stop the termination");
     }
@@ -1112,7 +1152,7 @@ internal static class NativeTerminationTests
             peer.SendBootTime(60000); peer.Pump(100);
             peer.Connection.UnSubscribeToPacketType(peer.Connection.SubscribeToPacketType(message, packet => true, 201, 42));
             if (message == MAVLink.MAVLINK_MSG_ID.HEARTBEAT) { Pump(peer, 4000, armed: true); }
-            Require(peer.CanRequest, "Mission Planner stopped the heartbeats of the termination: " + peer.Status);
+            Require(peer.CanRequest && Heard(peer), "Mission Planner stopped the heartbeats of the termination: " + peer.Status);
             Require(peer.CheckSupport(), "Mission Planner stopped the mode list of the termination: " + peer.Status);
             peer.SendParameter("AFS_RC", 0); peer.Pump(100);
             Require(!peer.CanRequest, "Mission Planner stopped the settings of the termination");
@@ -1181,11 +1221,11 @@ internal static class NativeTerminationTests
                 new MAVLink.mavlink_heartbeat_t { autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA, base_mode = 129 },
                 false, 201, 42), DateTime.UtcNow));
         peer.Pump(4000);
-        Require(!peer.CanRequest && !Responding(page), "The fixture for a second link still had a heartbeat");
+        Require(!Heard(peer) && !Responding(page), "The fixture for a second link still had a heartbeat");
         heartbeat(peer.Connection);
-        Require(peer.CanRequest && Responding(page), "The heartbeat of this link did not count: " + peer.Status);
+        Require(Heard(peer) && Responding(page), "The heartbeat of this link did not count: " + peer.Status);
         for (int elapsed = 0; elapsed < 4000; elapsed += 50) { heartbeat(other); peer.Pump(50); }
-        Require(!peer.CanRequest && !Responding(page), "A heartbeat of a different link counted for this aircraft");
+        Require(!Heard(peer) && !Responding(page), "A heartbeat of a different link counted for this aircraft");
         ((IDisposable)page).Dispose();
         Console.WriteLine("PASS a different link with the same ids does not count");
     }
@@ -1209,6 +1249,30 @@ internal static class NativeTerminationTests
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
+    // The link of Mission Planner to the synthetic aircraft. It checks each write. A termination frame can stall or fail.
+    private sealed class PeerSerial : TcpSerial, ICommsSerial
+    {
+        internal Peer Peer;
+        // The time when the link took the first termination frame.
+        internal long FirstTermination;
+        internal volatile int Faults;
+        internal readonly ManualResetEventSlim Flows = new ManualResetEventSlim(true), Stalled = new ManualResetEventSlim();
+        // Reset: the driver does not tell how many bytes wait.
+        internal readonly ManualResetEventSlim Answers = new ManualResetEventSlim(true);
+        int ICommsSerial.BytesToRead { get { Answers.Wait(); return BytesToRead; } }
+        void ICommsSerial.Write(byte[] data, int offset, int length)
+        {
+            Peer?.CheckWriter();
+            // COMMAND_LONG with DO_SET_MODE.
+            int header = data[offset] == 0xFD ? 10 : 6, id = data[offset + (header == 10 ? 7 : 5)];
+            bool termination = id == 76 && (data[offset + header + 28] | data[offset + header + 29] << 8) == 176;
+            if (termination && Faults > 0) { Faults--; throw new IOException("Synthetic fault of the link"); }
+            if (termination && !Flows.IsSet) { Stalled.Set(); Flows.Wait(); }
+            Write(data, offset, length);
+            if (termination && FirstTermination == 0) { FirstTermination = Stopwatch.GetTimestamp(); }
+        }
+    }
+
     private sealed class Peer : IDisposable
     {
         internal readonly NOMADConfig Config = new NOMADConfig { AircraftName = "Synthetic loopback" };
@@ -1216,9 +1280,17 @@ internal static class NativeTerminationTests
         private readonly TcpListener _listener = new TcpListener(IPAddress.Loopback, 0);
         private TcpClient _server;
         private Thread _worker;
-        private readonly object _sendGate = new object();
+        private readonly Thread _reader;
+        private readonly object _sendGate = new object(), _readGate = new object();
+        // Since when the reader writes its heartbeat. Zero: it does not write.
+        private long _readerWrites;
+        private volatile bool _ended;
+        // Reset: the reader waits for a write to a different link that stalls. The lock of this link is free.
+        internal readonly ManualResetEventSlim OtherLink = new ManualResetEventSlim(true);
+        // False: the reader writes no heartbeat, so it reads also while a write holds the link.
+        internal volatile bool ReaderWrites = true;
         private readonly MAVLink.MavlinkParse _encoder = new MAVLink.MavlinkParse();
-        private TcpSerial _serial = new TcpSerial { autoReconnect = false };
+        private PeerSerial _serial = new PeerSerial { autoReconnect = false };
         private volatile bool _stopping;
         private long _sent, _received;
         private Exception _failure;
@@ -1254,11 +1326,20 @@ internal static class NativeTerminationTests
             ["AFS_RC_FAIL_TIME"] = 4, ["WP_SPD_DN"] = 3, ["Q_WP_SPD_DN"] = 3, ["AHRS_OPTIONS"] = 2 };
         internal MAVLink.MAV_TYPE Vehicle = MAVLink.MAV_TYPE.QUADROTOR;
         internal readonly ManualResetEventSlim ModeSeen = new ManualResetEventSlim();
+        // The times of the mode commands that arrived, and how many the link loses before the aircraft gets one.
+        internal readonly Record<long> ModeTimes = new Record<long>();
+        internal volatile int LoseModes;
+        // The aircraft enters TERMINATE with the next mode command that it gets.
+        internal volatile bool Enters = true;
+        // The mode in each heartbeat.
+        internal volatile uint Flying;
         internal readonly ManualResetEventSlim ReleaseModeAck = new ManualResetEventSlim();
         internal readonly ManualResetEventSlim RateSeen = new ManualResetEventSlim();
         internal readonly ManualResetEventSlim ReleaseRate = new ManualResetEventSlim();
         internal readonly ManualResetEventSlim DiscoverySeen = new ManualResetEventSlim();
         internal readonly ManualResetEventSlim ReleaseDiscovery = new ManualResetEventSlim();
+        internal volatile bool AnswerServo;
+        internal readonly ManualResetEventSlim ServoSeen = new ManualResetEventSlim();
         internal uint Mode = 29;
         internal byte System = 201;
         internal float Rate = 2.2f;
@@ -1273,38 +1354,56 @@ internal static class NativeTerminationTests
             _server = _listener.AcceptTcpClient();
             Connection.BaseStream = _serial;
             Connection.OnPacketReceived += (sender, packet) => Interlocked.Increment(ref _received);
+            _serial.Peer = this;
             Connection.sysidcurrent = System;
             // Avoid MP's unrelated camera/gimbal auto-discovery for component 1 in this focused synthetic peer.
             Connection.compidcurrent = 42;
             _server.ReceiveTimeout = 100;
             _worker = new Thread(Respond) { IsBackground = true };
             _worker.Start();
-            SendHeartbeat(0, Armed); Pump(100);
+            _reader = new Thread(ReadLink) { IsBackground = true };
+            _reader.Start();
+            SendState(); Pump(100);
             Output.GetField("CurrentConnection", HiddenStatic).SetValue(null, new Func<MAVLinkInterface>(() => Connection));
             Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { Config });
             Connection.giveComport = StartBusy;
             foreach (var item in Listed)
             { Connection.MAV.param.Add(new MAVLink.MAVLinkParam(item.Key, item.Value, MAVLink.MAV_PARAM_TYPE.REAL32)); }
             _controller = Activator.CreateInstance(Controller, HiddenInstance, null, new object[] { Config }, null);
-            if (SendBoundHeartbeat) { SendHeartbeat(0, Armed); }
+            if (SendBoundHeartbeat) { SendState(); }
             Pump(100);
             if (waitForDiscovery) { WaitDiscovery(); }
         }
 
         internal object ControllerInstance => _controller;
+        // The controller and the profile of a different fixture use this link.
+        internal void Use(Peer owner)
+        {
+            DisposeController();
+            _controller = owner._controller;
+            Output.GetMethod("Initialize", HiddenStatic).Invoke(null, new object[] { owner.Config });
+            UpdateBinding(); SendHeartbeat(0);
+            WaitFor(() => CanRequest, 30000, "The new link did not get ready: ");
+        }
+        internal void ReleaseController() => _controller = null;
+        internal PeerSerial Serial => _serial;
         internal void ReplaceStream()
         {
             _stopping = true;
             _server.Close();
             Require(_worker.Join(2000), "Old stream peer did not stop");
-            var replacement = new TcpSerial { autoReconnect = false,
+            var replacement = new PeerSerial { autoReconnect = false,
                 client = new TcpClient("127.0.0.1", ((IPEndPoint)_listener.LocalEndpoint).Port) };
             _server = _listener.AcceptTcpClient();
             _server.ReceiveTimeout = 100;
-            Connection.BaseStream = replacement;
-            // The packets that the old stream still had do not come.
-            Interlocked.Exchange(ref _received, Interlocked.Read(ref _sent));
-            _serial = replacement;
+            replacement.Peer = this;
+            lock (_readGate)
+            {
+                Connection.BaseStream = replacement;
+                // The packets that the old stream still had do not come.
+                Interlocked.Exchange(ref _received, Interlocked.Read(ref _sent));
+                _serial = replacement;
+            }
             _stopping = false;
             _worker = new Thread(Respond) { IsBackground = true };
             _worker.Start();
@@ -1323,7 +1422,7 @@ internal static class NativeTerminationTests
             for (long next = 0; !condition();)
             {
                 Require(clock.ElapsedMilliseconds < milliseconds, diagnostic + Status);
-                if (clock.ElapsedMilliseconds >= next) { SendHeartbeat(0, Armed); next = clock.ElapsedMilliseconds + 500; }
+                if (clock.ElapsedMilliseconds >= next) { SendState(); next = clock.ElapsedMilliseconds + 500; }
                 Pump(10);
             }
         }
@@ -1341,10 +1440,16 @@ internal static class NativeTerminationTests
             var args = new object[] { 0L, 0U };
             Require((bool)Controller.GetMethod("TryCaptureRequest", HiddenInstance).Invoke(_controller, args),
                 "Fixture could not capture a request");
+            // The operator reads the review. In this time NOMAD finds out if data waits unread.
+            Pump(200);
             return args;
         }
-        internal string Request(object[] capture = null) => Finish((Task<string>)Controller.GetMethod("RequestAsync",
-            HiddenInstance).Invoke(_controller, capture ?? Capture()));
+        internal string Request(object[] capture = null)
+        {
+            string outcome = Finish(BeginRequest(capture ?? Capture()));
+            Require(outcome.StartsWith("No second request") || !FirstFrameWaits, "A request ended, but payload writes still wait for it: " + outcome);
+            return outcome;
+        }
         internal Task<string> BeginRequest(object[] capture) =>
             (Task<string>)Controller.GetMethod("RequestAsync", HiddenInstance).Invoke(_controller, capture);
         internal T Complete<T>(Task<T> task) => Finish(task);
@@ -1354,7 +1459,7 @@ internal static class NativeTerminationTests
             var deadline = Stopwatch.StartNew();
             for (long next = 500; !task.IsCompleted && deadline.ElapsedMilliseconds < 40000;)
             {
-                if (deadline.ElapsedMilliseconds >= next) { SendHeartbeat(0, Armed); next += 500; }
+                if (deadline.ElapsedMilliseconds >= next) { SendState(); next += 500; }
                 Pump(10);
             }
             Require(task.IsCompleted, "Native helper fixture deadline exceeded");
@@ -1369,18 +1474,61 @@ internal static class NativeTerminationTests
             return seen.IsSet;
         }
 
+        // As in Mission Planner, one thread reads the packets and also writes the heartbeat of the station each second. So it
+        // reads nothing while a different write holds the link.
+        private void ReadLink()
+        {
+            var clock = Stopwatch.StartNew();
+            for (long next = 0; !_ended;)
+            {
+                bool read = false;
+                try
+                {
+                    if (clock.ElapsedMilliseconds >= next && ReaderWrites || !OtherLink.IsSet)
+                    {
+                        next = clock.ElapsedMilliseconds + 1000;
+                        Interlocked.Exchange(ref _readerWrites, Stopwatch.GetTimestamp());
+                        OtherLink.Wait();
+                        Connection.sendPacket(new MAVLink.mavlink_heartbeat_t { type = (byte)MAVLink.MAV_TYPE.GCS,
+                            autopilot = (byte)MAVLink.MAV_AUTOPILOT.INVALID, mavlink_version = 3 }, System, 42);
+                    }
+                    Interlocked.Exchange(ref _readerWrites, 0);
+                    lock (_readGate)
+                    {
+                        read = (AlwaysReads || !Connection.giveComport) && _serial.BytesToRead > 0;
+                        if (read) { Connection.readPacket(); }
+                    }
+                }
+                // The test closed or replaced the link.
+                catch (Exception) { Interlocked.Exchange(ref _readerWrites, 0); }
+                if (!read) { Thread.Sleep(1); }
+            }
+        }
+
+        internal bool ReaderBlocked
+        {
+            get
+            {
+                long since = Interlocked.Read(ref _readerWrites);
+                return since != 0 && Stopwatch.GetTimestamp() - since > Stopwatch.Frequency / 10;
+            }
+        }
+
         // Runs for this time, and until Mission Planner has each packet that the aircraft sent before the call. On a slow PC,
         // this can take longer than the time, and the test then looked at the state from before a change.
         internal void Pump(int milliseconds)
         {
             var clock = Stopwatch.StartNew(); long sent = Interlocked.Read(ref _sent);
-            bool Waiting() => !Connection.giveComport && Interlocked.Read(ref _received) < sent && clock.ElapsedMilliseconds < milliseconds + 5000;
+            bool Waiting() => !Connection.giveComport && !ReaderBlocked && Interlocked.Read(ref _received) < sent &&
+                clock.ElapsedMilliseconds < milliseconds + 5000;
             while (clock.ElapsedMilliseconds < milliseconds || Waiting())
             {
-                if ((AlwaysReads || !Connection.giveComport) && _serial.BytesToRead > 0) { Connection.readPacket(); }
-                else { Thread.Sleep(1); }
+                Thread.Sleep(1);
                 if (_failure != null) { throw new InvalidOperationException("Loopback peer failed", _failure); }
+                Require(WriteFault == null, WriteFault);
             }
+            // Mission Planner and NOMAD possibly still work on the last packet.
+            if (Monitor.TryEnter(_readGate, 1000)) { Monitor.Exit(_readGate); }
         }
 
         private void Respond()
@@ -1415,6 +1563,14 @@ internal static class NativeTerminationTests
                         var command = packet.ToStructure<MAVLink.mavlink_command_long_t>();
                         bool discovery = command.command == (ushort)MAVLink.MAV_CMD.REQUEST_MESSAGE && command.param1 == 435;
                         bool setMode = command.command == (ushort)MAVLink.MAV_CMD.DO_SET_MODE;
+                        if (command.command == (ushort)MAVLink.MAV_CMD.DO_SET_SERVO)
+                        {
+                            ServoSeen.Set();
+                            // The answers are lost, not the aircraft.
+                            SendState();
+                            if (AnswerServo)
+                            { Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t { command = command.command }); }
+                        }
                         if (!discovery && !setMode && command.command != 185) { continue; }
                         Require(command.target_system == System && command.target_component == 42,
                             $"Wrong synthetic target: command {command.command}, system {command.target_system}, component {command.target_component}");
@@ -1432,17 +1588,20 @@ internal static class NativeTerminationTests
                         if (command.command == (ushort)MAVLink.MAV_CMD.DO_SET_MODE)
                         {
                             ModeCommands++;
+                            ModeTimes.Add(Stopwatch.GetTimestamp());
                             LastCommandMode = command.param2;
                             LastCommandFlags = command.param1;
                             ModeSeen.Set();
                             if (HoldModeAck) { Require(ReleaseModeAck.Wait(5000), "Held ACK deadline"); }
+                            if (LoseModes > 0) { LoseModes--; continue; }
+                            if (Accept && Enters) { lock (_sendGate) { Flying = Mode; } }
                         }
                         if (command.command == 185) { FlightTerminationCommands++; }
                         Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t
                         { command = command.command, result = (byte)((discovery ? DiscoveryAccepted : Accept) ? 0 : 2),
                             target_system = discovery ? AckTarget : (byte)0 });
                         if (discovery && DiscoveryAccepted && Announce && AfterAck && !lost) { SendModeRecord((byte)command.param2); }
-                        SendHeartbeat(0, Armed);
+                        SendState();
                     }
                 }
                 catch (IOException) { }
@@ -1453,13 +1612,15 @@ internal static class NativeTerminationTests
         }
 
         internal void SendMode(byte index = 2) => SendModeRecord(index);
+        internal void SendModeRefusal(byte station) => Send(MAVLink.MAVLINK_MSG_ID.COMMAND_ACK, new MAVLink.mavlink_command_ack_t
+            { command = (ushort)MAVLink.MAV_CMD.DO_SET_MODE, result = 2, target_system = station });
         internal void SendBootTime(uint milliseconds) => Send(MAVLink.MAVLINK_MSG_ID.SYSTEM_TIME,
             new MAVLink.mavlink_system_time_t { time_boot_ms = milliseconds });
 
         internal void SendModeRecord(byte requestedIndex)
         {
             if (DiscoveryDelayMilliseconds > 0)
-            { Thread.Sleep(DiscoveryDelayMilliseconds); SendHeartbeat(0, Armed); }
+            { Thread.Sleep(DiscoveryDelayMilliseconds); SendState(); }
             // Match the pinned firmware: index zero emits only the first, non-TERMINATE record.
             byte index = requestedIndex == 0 ? (byte)1 : requestedIndex;
             bool terminate = (index == 2 && !MissingMode) || (index == 3 && ConflictingMode);
@@ -1493,12 +1654,15 @@ internal static class NativeTerminationTests
             var packet = new MAVLink.MAVLinkMessage(bytes, DateTime.UtcNow.AddSeconds(-4));
             var target = Controller.GetField("_target", HiddenInstance).GetValue(_controller);
             Controller.GetMethod("Observe", HiddenInstance).Invoke(_controller,
-                new object[] { target, Connection.MAV, packet });
+                new object[] { target, Connection.MAV, packet, false });
         }
+
+        // The state of now. The lock keeps an accepted TERMINATE from a change back to the mode before it.
+        internal void SendState() { lock (_sendGate) { SendHeartbeat(Flying, Armed); } }
 
         internal void SendHeartbeat(uint mode, bool armed = true, byte system = 0)
         {
-            if (system == 0 || system == System) { Armed = armed; }
+            if (system == 0 || system == System) { Armed = armed; Flying = mode; }
             Send(MAVLink.MAVLINK_MSG_ID.HEARTBEAT,
             new MAVLink.mavlink_heartbeat_t { autopilot = (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA,
                 type = (byte)Vehicle, base_mode = (byte)(armed ? 129 : 1), custom_mode = mode,
@@ -1523,6 +1687,16 @@ internal static class NativeTerminationTests
             }
         }
 
+        // A write can wait for a stalled link, so a thread that writes must not hold a NOMAD lock.
+        internal volatile string WriteFault;
+        internal void CheckWriter()
+        {
+            string held = Monitor.IsEntered(Output.GetField("Gate", HiddenStatic).GetValue(null)) ? "OutputController.Gate" :
+                _controller != null && Monitor.IsEntered(Controller.GetField("_gate", HiddenInstance).GetValue(_controller)) ?
+                "the lock of TerminationController" : null;
+            if (held != null) { WriteFault = "NOMAD wrote to the link under " + held + ": " + new StackTrace(); }
+        }
+
         internal void DisposeController()
         {
             (_controller as IDisposable)?.Dispose();
@@ -1532,11 +1706,12 @@ internal static class NativeTerminationTests
         public void Dispose()
         {
             DisposeController();
-            _stopping = true;
+            _stopping = _ended = true;
+            OtherLink.Set(); _serial.Answers.Set(); _serial.Flows.Set();
             ReleaseModeAck.Set(); ReleaseRate.Set(); ReleaseDiscovery.Set();
             _server.Close();
             Connection.Close();
-            Require(_worker.Join(2000), "Loopback peer did not stop");
+            Require(_worker.Join(2000) && _reader.Join(5000), "Loopback peer did not stop");
             _listener.Stop();
             ModeSeen.Dispose(); ReleaseModeAck.Dispose(); RateSeen.Dispose(); ReleaseRate.Dispose();
             DiscoverySeen.Dispose(); ReleaseDiscovery.Dispose();

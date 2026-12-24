@@ -429,6 +429,39 @@ internal static partial class VideoLifetimeTests
         Check(!FlightCommand.Commanding, "Obstacle points stay withheld after a fault");
     });
 
+    // A confirmed termination waits for the link: a batch stops, and the points come again after the first frame.
+    private static void PointsGiveWayToTermination()
+    {
+        using (var flight = new FlyingCommand(true))
+        {
+            var first = typeof(TerminationController).GetField("_firstFrame", System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic);
+            void Send()
+            {
+                flight.Follow.SendObstacles(OutputController.CaptureTarget(flight.Peer.Config), new List<float[]> { new[] { 9f, 0f },
+                    new[] { 9f, 1f }, new[] { 9f, 2f } }, new BodyAttitude(0, 0, 0));
+            }
+            try
+            {
+                flight.Link.Stall = true;
+                Send();
+                Check(flight.Link.Entered.Wait(5000), "The batch did not reach the link");
+                first.SetValue(null, Stopwatch.StartNew());
+                flight.EndStall();
+                flight.Peer.Until(() => flight.Follow.PendingSends == 0, "the end of the batch");
+                flight.ReadAll();
+                Check(flight.Points.Count == 1, flight.Points.Count - 1 + " messages of a batch went out before the termination");
+                Send();
+                flight.Peer.Until(() => flight.Follow.PendingSends == 0, "the end of the second batch");
+                flight.ReadAll();
+                Check(flight.Points.Count == 1, "A new batch went out before the termination");
+            }
+            finally { first.SetValue(null, null); }
+            Send();
+            flight.Peer.Until(() => flight.Points.Count == 4, "the points after the termination");
+        }
+    }
+
     // Each thread of the pool is busy until Release.
     private sealed class FullThreadPool
     {

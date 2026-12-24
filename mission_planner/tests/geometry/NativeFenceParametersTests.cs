@@ -437,7 +437,7 @@ internal static partial class NativeFenceParametersTests
                 }
             }
         }
-        // The last answer is in NOMAD some time before Mission Planner lists it.
+        // Mission Planner clears its list at the end of a parameter download. A setting that the aircraft gave stays read.
         using (var peer = new Peer())
         {
             peer.AddTermination(false);
@@ -448,17 +448,19 @@ internal static partial class NativeFenceParametersTests
                 peer.Finish((Task)Call(peer.Controller, "ReadAsync", shared));
                 peer.Finish((Task)Call(shared, "WaitForDiscoveryAsync"));
                 var param = peer.Connection.MAV.param;
-                var kept = param.Where(item => item.Name != "WP_SPD_DN").ToList();
-                param.Clear(); param.AddRange(kept);
-                peer.LoseOnce = "WP_SPD_DN";
+                int cleared = 0;
                 peer.Connection.OnPacketReceived += (sender, packet) =>
                 {
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_VALUE && Encoding.ASCII.GetString(packet
-                        .ToStructure<MAVLink.mavlink_param_value_t>().param_id).TrimEnd('\0') == "WP_SPD_DN") { Thread.Sleep(500); }
+                        .ToStructure<MAVLink.mavlink_param_value_t>().param_id).TrimEnd('\0') == "WP_SPD_DN" && cleared++ == 0)
+                    {
+                        var kept = param.Where(item => item.Name != "WP_SPD_DN").ToList();
+                        param.Clear(); param.AddRange(kept);
+                    }
                 };
                 peer.Finish((Task)Call(peer.Controller, "ReadTerminationAsync", shared));
                 string status = (string)peer.Controller.GetType().GetProperty("TerminationStatus", Hidden).GetValue(peer.Controller);
-                Check(status.Contains("2–3 m/s"), "A setting that Mission Planner did not list yet counted as not read: " + status);
+                Check(cleared > 0 && status.Contains("2–3 m/s"), "A setting that Mission Planner removed from its list counted as not read: " + status);
             }
         }
         // The firmware takes each value of AFS_ENABLE and of the triggers that is not 0 as enabled. So the rules for an enabled
@@ -852,8 +854,7 @@ internal static partial class NativeFenceParametersTests
                         string name = Encoding.ASCII.GetString(request.param_id).TrimEnd('\0');
                         ReadNames.Add(name);
                         // An aircraft does not answer a request for a setting that it does not have.
-                        if (LoseOnce == name) { LoseOnce = null; }
-                        else if (!LoseAnswers && Values.TryGetValue(name, out float value)) { Parameter(name, value); }
+                        if (!LoseAnswers && Values.TryGetValue(name, out float value)) { Parameter(name, value); }
                         Heartbeat(_armedState);
                     }
                     if (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_SET)

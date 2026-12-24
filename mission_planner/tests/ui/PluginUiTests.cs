@@ -879,12 +879,18 @@ internal static partial class PluginUiTests
             var timer = (System.Windows.Forms.Timer)typeof(TerminationWidget).GetField("_timer", Hidden).GetValue(widget);
             timer.Stop();
             var status = (System.Windows.Controls.TextBlock)typeof(TerminationWidget).GetField("_status", Hidden).GetValue(widget);
-            foreach (string words in new[] { instruction, "Release both Shift keys to review.", "Checking support…", "Request pending",
+            foreach (string words in new[] { instruction, "Release both Shift keys to review.", "Checking support…", "Review open · heartbeat 100 s old",
+                "Request ended · read the result",
                 "Observed · reboot required", "Supported · only while armed", "Unavailable · check support", "Not ready · NOMAD tries again",
                 "AFS_RC_FAIL_TIME and 5 more not read · press/release both Shifts to review",
                 "Refused in vertical flight · Q_WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2. Both Shifts to review",
                 "Refused in vertical flight by Q_WP_SPD_DN · 6 not read. Both Shifts to review",
-                "Unavailable · the aircraft gives more than one TERMINATE mode, or an invalid one" })
+                "Unavailable · the aircraft gives more than one TERMINATE mode, or an invalid one",
+                "Heartbeat 100 s old · Refused in vertical flight by Q_WP_SPD_DN · 6 not read. Both Shifts to review",
+                "TERMINATE sent (10 times), not confirmed. A command was refused. Heartbeat 10 s old, NOMAD waits.",
+                "TERMINATE sent (10 times), not confirmed. A command was refused. NOMAD reads the state again.",
+                "TERMINATE not sent yet. The link does not take data. Heartbeat 100 s old.",
+                "TERMINATE possibly sent, not confirmed. A command was refused. Heartbeat 10 s old. NOMAD tries again." })
             foreach (int scale in new[] { 100, 125, 150, 200 })
             {
                 host.ClientSize = new Size(900 * 100 / scale, 600 * 100 / scale);

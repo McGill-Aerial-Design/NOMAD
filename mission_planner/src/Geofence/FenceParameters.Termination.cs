@@ -29,7 +29,7 @@ namespace NOMAD.MissionPlanner
                 if (!await termination.CheckConfigurationAsync().ConfigureAwait(false))
                 { TerminationStatus = "Unavailable: native TERMINATE capability could not be verified."; return; }
                 _descentLimit = termination.DescentLimit;
-                // The check asked for each setting. It can have an answer that Mission Planner does not list yet.
+                // The check asked for each setting. Mission Planner clears its list at the end of a parameter download.
                 bool Has(string name) => termination.HasSetting(name) || mav.param.ContainsKey(name);
                 if (!Has(_descentLimit))
                 { TerminationStatus = "Unavailable: " + _descentLimit + " not read. Read the settings again."; return; }

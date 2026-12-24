@@ -316,7 +316,8 @@ namespace NOMAD.MissionPlanner
         // Level (forward, right) obstacle points as one OBSTACLE_DISTANCE_3D batch in body FRD at the aircraft's
         // height. The batch shares time_boot_ms: ArduPilot rebuilds its proximity boundary when the next batch
         // arrives. No points is one zero point, which ArduPilot discards but still counts as data, so proximity stays
-        // healthy and the aircraft can arm. A batch in progress stops when a command starts (FlightCommand.Commanding).
+        // healthy and the aircraft can arm. A batch in progress stops when a command starts (FlightCommand.Commanding)
+        // or a confirmed termination waits for the link.
         internal void SendObstacles(OutputController.NativeTarget target, List<float[]> points, BodyAttitude attitude)
         {
             if (target == null || !target.IsCurrent || points == null || (points.Count > 0 && attitude == null))
@@ -331,7 +332,7 @@ namespace NOMAD.MissionPlanner
                 max_distance = (float)DepthObstacles.MaximumRangeMeters, obstacle_id = ushort.MaxValue,
                 sensor_type = (byte)MAVLink.MAV_DISTANCE_SENSOR.UNKNOWN, frame = (byte)MAVLink.MAV_FRAME.BODY_FRD,
             }).Select(message => (Func<bool>)(() =>
-                !FlightCommand.Commanding && Wrote(Write(target, message)))).ToArray());
+                !FlightCommand.Commanding && !TerminationController.FirstFrameWaits && Wrote(Write(target, message)))).ToArray());
         }
 
         // Quiet start: after the last obstacle point on the link, ArduPilot still acts on it for a while, and NOMAD sends

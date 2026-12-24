@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 using System.Threading.Tasks;
 using MissionPlanner;
+using ModeNames = MissionPlanner.ArduPilot.Common;
 
 namespace NOMAD.MissionPlanner
 {
@@ -19,8 +22,13 @@ namespace NOMAD.MissionPlanner
         private long _heartbeat;
         private long _bindingRevision;
         private uint? _bootMilliseconds;
+        // After a change of the route, packets that waited in the old one can come late. That is not a reboot.
+        private const uint LatePacketMs = 3000;
         // Busy: a request runs. Selectable and ambiguous: from the TERMINATE records.
         private bool _armed, _selectable, _busy, _disposed, _ambiguous;
+        // A review is open.
+        private bool _reviewing;
+        private List<KeyValuePair<int, string>> _modeNames;
         // The last aircraft had TERMINATE. It stays known without a link, so that the card can show why it is not available.
         private bool _installed;
         private int _aircraft;
@@ -46,12 +54,19 @@ namespace NOMAD.MissionPlanner
             // This reader gets each packet of each link, so it drops the others before it takes a lock.
             Action<MAVLinkInterface, MAVLink.MAVLinkMessage> reader = (link, packet) =>
             {
-                if (ReferenceEquals(link, target.Connection) && packet.sysid == target.System &&
+                if (!ReferenceEquals(link, target.Connection)) { return; }
+                // Before the look at the buffer: Observe can wait for a lock, and more data can come in that time.
+                long looked = Stopwatch.GetTimestamp();
+                bool waited = Age(Volatile.Read(ref _lastEmpty)) > OldMs, empty = WaitingBytes(link) <= UnreadBytes;
+                if (waited && !empty) { _behind = true; }
+                if (packet.sysid == target.System &&
                     packet.compid == target.Component && (packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.HEARTBEAT ||
                     packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.AVAILABLE_MODES ||
                     packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.PARAM_VALUE ||
                     packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.COMMAND_ACK ||
-                    packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SYSTEM_TIME)) { Observe(target, mav, packet); }
+                    packet.msgid == (uint)MAVLink.MAVLINK_MSG_ID.SYSTEM_TIME)) { Observe(target, mav, packet, waited); }
+                // After Observe: an empty buffer means that NOMAD knows what was in it.
+                if (empty) { Volatile.Write(ref _lastEmpty, looked); }
             };
             lock (_gate)
             {
@@ -73,7 +88,33 @@ namespace NOMAD.MissionPlanner
             Task.Run(() => ReadAircraftAsync(target));
         }
 
-        private void Observe(OutputController.NativeTarget target, MAVState mav, MAVLink.MAVLinkMessage packet)
+        // Mission Planner's one reader thread also writes its heartbeat to each link. While a write stalls, on this link or on
+        // a different one, it reads nothing: the mode that a pilot selects waits in the buffer, or is lost if the buffer is
+        // full. A packet gets its time when it is read, so its age does not show this. The empty buffer does.
+        private const int OldMs = 300;
+        // Mission Planner leaves up to this many bytes unread until more come.
+        private const int UnreadBytes = 10;
+        // When the buffer was last empty. During a review and a request the watch looks too: a quiet link gives no event.
+        private long _lastEmpty;
+        // Packets that waited were read, and no new heartbeat came after them.
+        private volatile bool _behind;
+        // The heartbeats that did not wait in the buffer, and the time of the last one.
+        private long _newHeartbeats, _newHeartbeat;
+
+        private static double Age(long stamp) => (Stopwatch.GetTimestamp() - stamp) * 1000.0 / Stopwatch.Frequency;
+
+        // Null: not known. This property of Mission Planner only reads a number, but a closed link throws.
+        private static int? WaitingBytes(MAVLinkInterface link)
+        {
+            try { return link?.BaseStream?.BytesToRead; }
+            catch (Exception) { return null; }
+        }
+
+        // Also if it is not known: OK came less than 0.1 s after the start of the watch.
+        private bool StateIsOld => _behind || Age(Volatile.Read(ref _lastEmpty)) > OldMs;
+
+        // Waited: the packet was possibly in the buffer for a longer time.
+        private void Observe(OutputController.NativeTarget target, MAVState mav, MAVLink.MAVLinkMessage packet, bool waited)
         {
             // Never take OutputController's gate while holding our gate: native dispatch guards take the reverse order.
             if (!target.IsCurrent || !ReferenceEquals(target.Connection.MAV, mav)) { return; }
@@ -102,6 +143,7 @@ namespace NOMAD.MissionPlanner
                     if (heartbeat.autopilot != (byte)MAVLink.MAV_AUTOPILOT.ARDUPILOTMEGA ||
                         packet.rxtime.Kind != DateTimeKind.Utc || age < 0 || age > 3.5) { return; }
                     _heartbeat = Stopwatch.GetTimestamp() - (long)(age * Stopwatch.Frequency);
+                    if (!waited) { _newHeartbeats++; _newHeartbeat = Stopwatch.GetTimestamp(); _behind = false; }
                     // Fixed wing, or one of the VTOL types.
                     _planeType = heartbeat.type == (byte)MAVLink.MAV_TYPE.FIXED_WING ||
                         (heartbeat.type >= (byte)MAVLink.MAV_TYPE.VTOL_DUOROTOR && heartbeat.type <= (byte)MAVLink.MAV_TYPE.VTOL_RESERVED5);
@@ -110,6 +152,8 @@ namespace NOMAD.MissionPlanner
                         ? (uint?)heartbeat.custom_mode : null;
                     // MP 1.3.83 preserves the text for unknown modes, then records the numeric heartbeat itself.
                     if (!_ambiguous && _mode.HasValue && _observedMode == _mode) { mav.cs.mode = _name; }
+                    // Each heartbeat: two changes between two looks of the watch would hide each other.
+                    if (Running) { Check(_request); }
                 }
             }
         }
@@ -119,14 +163,14 @@ namespace NOMAD.MissionPlanner
             double age = (DateTime.UtcNow - packet.rxtime).TotalSeconds;
             if (packet.rxtime.Kind != DateTimeKind.Utc || age < 0 || age > 3.5) { return; }
             uint boot = packet.ToStructure<MAVLink.mavlink_system_time_t>().time_boot_ms;
-            bool reboot;
             lock (_gate)
             {
                 if (_disposed || !ReferenceEquals(_target, target)) { return; }
-                reboot = _bootMilliseconds.HasValue && boot < _bootMilliseconds.Value &&
-                    !(_bootMilliseconds.Value > uint.MaxValue - 60000 && boot < 60000);
+                bool back = _bootMilliseconds is uint last && boot < last && !(last > uint.MaxValue - 60000 && boot < 60000);
+                // The latest time stays, so that many small steps are a reboot too.
+                if (back && _bootMilliseconds.Value - boot <= LatePacketMs) { return; }
                 _bootMilliseconds = boot;
-                if (!reboot) { return; }
+                if (!back) { return; }
                 _heartbeat = 0;
                 _bindingRevision++;
             }
@@ -136,6 +180,11 @@ namespace NOMAD.MissionPlanner
 
         private bool Fresh => _heartbeat != 0 &&
             (Stopwatch.GetTimestamp() - _heartbeat) / (double)Stopwatch.Frequency <= 3.5;
+        // Not fresh, and its age is known: a new binding or a reboot forgets the last heartbeat.
+        private bool Old => !Fresh && _heartbeat != 0;
+        private long HeartbeatAge => (Stopwatch.GetTimestamp() - _heartbeat) / Stopwatch.Frequency;
+        // Seconds since the last heartbeat, or null while it is fresh or if there was none.
+        internal long? OldHeartbeatAge { get { lock (_gate) { return Old ? HeartbeatAge : (long?)null; } } }
         private bool ObservedNow => Fresh && !_ambiguous && _mode.HasValue && _observedMode == _mode;
         internal bool Observed { get { lock (_gate) { return ObservedNow; } } }
         internal bool Supported { get { lock (_gate) { return Fresh && _mode.HasValue && CurrentProblem == null; } } }
@@ -149,6 +198,9 @@ namespace NOMAD.MissionPlanner
         private bool ModeUnknown => _target != null && _heartbeat != 0 && !_mode.HasValue && !_none && !_ambiguous;
         internal bool Checking { get { lock (_gate) { return _reading; } } }
         internal bool Armed { get { lock (_gate) { return Fresh && _armed; } } }
+        // A confirmed request runs. Each card shows it, also one that was not there at the confirmation.
+        internal bool Requesting { get { lock (_gate) { return Running; } } }
+        private bool Running => _request != null && _request.End == null;
 
         internal string Status
         {
@@ -156,94 +208,70 @@ namespace NOMAD.MissionPlanner
             {
                 lock (_gate)
                 {
+                    if (Running) { return RunText(_request); }
                     if (_disposed || _target == null) { return "No live writable aircraft."; }
-                    if (!Fresh) { return "No fresh aircraft heartbeat."; }
-                    if (ObservedNow)
-                    { return "TERMINATE observed. Reboot required."; }
+                    if (!Fresh)
+                    {
+                        return "No fresh aircraft heartbeat." + (_heartbeat == 0 ? "" : OldHeartbeat +
+                            (CanSend(_target, _mode) ? " Termination uses the last known state: armed." + UnreadText : ""));
+                    }
+                    if (ObservedNow) { return ObservedText; }
                     if (ModeUnknown)
                     {
                         return _waitsForLink ? "The termination check waits for a request of Mission Planner." :
                             _reading ? "The aircraft has not answered the termination check yet." :
                             "The aircraft did not answer the termination check. NOMAD tries again.";
                     }
-                    string problem = CurrentProblem, unread = string.Join(", ", UnreadNames);
+                    string problem = CurrentProblem;
                     if (problem != null) { return "The aircraft refuses TERMINATE: " + problem + "."; }
-                    return ((_armed ? _outcome : null) ?? (_armed ? "TERMINATE supported." : "TERMINATE supported; aircraft is not armed.")) +
-                        (unread == "" ? "" : " " + unread + " not read. NOMAD asks again.");
+                    return ((_armed ? _outcome : null) ?? (_armed ? "TERMINATE supported." : "TERMINATE supported; aircraft is not armed.")) + UnreadText;
                 }
             }
         }
+        private string UnreadText => UnreadNames.Length == 0 ? "" : " " + string.Join(", ", UnreadNames) + " not read. NOMAD asks again.";
 
         internal bool CanRequest
         {
-            get { lock (_gate) { return CanSend(_target, _mode); } }
+            get { lock (_gate) { return !_busy && !Running && CanSend(_target, _mode); } }
         }
 
+        // The last known state is sufficient: a busy link or a lost downlink makes the heartbeat old, and the operator must
+        // still be able to terminate. The card and the review show the age of an old heartbeat.
         private bool CanSend(OutputController.NativeTarget target, uint? mode) =>
-            Owns(target) && target != null && mode.HasValue && _mode == mode && Fresh && _armed && _observedMode != mode &&
-            CurrentProblem == null;
+            Owns(target) && target != null && mode.HasValue && _mode == mode && _heartbeat != 0 && _armed &&
+            _observedMode != mode && CurrentProblem == null;
 
         // Captured before the confirmation dialog; no future aircraft/profile may inherit that confirmation. A setting that
         // changes does not end it: CanSend tests the present values at the request, and refuses if one of them refuses.
         internal bool TryCaptureRequest(out long generation, out uint mode)
         {
+            bool ready;
+            MAVState mav;
             lock (_gate)
             {
                 generation = _target == null ? -1 : _bindingRevision;
                 mode = _mode ?? 0;
-                return !_busy && CanSend(_target, _mode);
+                ready = !_busy && !Running && CanSend(_target, _mode);
+                mav = _mav;
+                if (ready) { _reviewing = true; Monitor.PulseAll(_gate); }
             }
+            if (!ready) { return false; }
+            // The names can come from the disk, so not after OK.
+            Guard.Try("Mode names", () => _modeNames = ModeNames.getModesList(mav.cs.firmware), Guard.LogOnly);
+            // The review opens now. The request tries it again if this fails.
+            Guard.Try("Termination threads", StartThreads, Guard.LogOnly);
+            return true;
         }
+
+        // The review closed without OK.
+        internal void EndReview() { lock (_gate) { _reviewing = false; } }
 
         internal string TargetDescription
         {
             get { lock (_gate) { return _target == null ? "unavailable aircraft" :
-                $"{_config.AircraftName} (system {_target.System}, component {_target.Component})"; } }
+                $"{_config.AircraftName} (system {_target.System}, component {_target.Component}" +
+                (Old ? $", last heartbeat {HeartbeatAge} s ago)" : ")"); } }
         }
-
-        internal async Task<string> RequestAsync(long generation, uint mode)
-        {
-            OutputController.NativeTarget target;
-            lock (_gate) { target = _target; }
-            if (target == null || !target.IsCurrent) { return "Aircraft changed; no termination sent."; }
-            if (target.Connection.giveComport) { return "Mission Planner is busy; no termination sent."; }
-            lock (_gate)
-            {
-                if (_busy || !ReferenceEquals(_target, target) || _bindingRevision != generation || !CanSend(target, mode))
-                { return "Aircraft, support or input changed; no termination sent."; }
-                _busy = true;
-                _outcome = "Termination request pending.";
-            }
-            try
-            {
-                bool accepted = await target.SendAsync(MAVLink.MAV_CMD.DO_SET_MODE,
-                    (float)MAVLink.MAV_MODE_FLAG.CUSTOM_MODE_ENABLED, mode,
-                    current: () => { lock (_gate) { return CanSend(target, mode); } }).ConfigureAwait(false);
-                bool current = target.IsCurrent;
-                lock (_gate) { current &= ReferenceEquals(_target, target) && _bindingRevision == generation; }
-                string outcome = !current ? "Aircraft changed; original request outcome is uncertain. Do not replay." :
-                    accepted ? "Command accepted; waiting for TERMINATE." :
-                    "Termination request was not accepted.";
-                SetOutcome(target, outcome);
-                return outcome;
-            }
-            catch (OutputController.NativeRequestBusyException)
-            {
-                const string outcome = "Mission Planner is busy; no termination sent.";
-                SetOutcome(target, outcome);
-                return outcome;
-            }
-            catch (Exception)
-            {
-                const string outcome = "Termination outcome is uncertain. Inspect aircraft; do not replay.";
-                SetOutcome(target, outcome);
-                return outcome;
-            }
-            finally { lock (_gate) { if (ReferenceEquals(_target, target)) { _busy = false; } } }
-        }
-
-        private void SetOutcome(OutputController.NativeTarget target, string outcome)
-        { lock (_gate) { if (ReferenceEquals(_target, target)) { _outcome = outcome; } } }
 
         private void Invalidate()
         {
@@ -258,8 +286,9 @@ namespace NOMAD.MissionPlanner
                 _reader = null;
                 _mode = _observedMode = null;
                 _name = _outcome = null;
-                _heartbeat = 0;
-                _armed = _busy = _none = _planeType = _reading = _waitsForLink = false;
+                _heartbeat = _lastEmpty = 0;
+                _behind = false;
+                _armed = _busy = _reviewing = _none = _planeType = _reading = _waitsForLink = false;
                 _terminations.Clear(); _settings.Clear();
                 SetMode();
                 StartAgain();
@@ -271,7 +300,7 @@ namespace NOMAD.MissionPlanner
 
         public void Dispose()
         {
-            lock (_gate) { _disposed = true; }
+            lock (_gate) { _disposed = true; Monitor.PulseAll(_gate); }
             OutputController.ConnectionChanged -= Invalidate;
             Invalidate();
         }

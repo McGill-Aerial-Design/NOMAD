@@ -129,8 +129,10 @@ The Dashboard shows the state on the **Terminate** card:
 | AFS_RC not read · press/release both Shifts to review | Termination is available. The aircraft did not give this setting, so it can refuse. |
 | Refused in vertical flight · Q_WP_SPD_DN is 1.5, below AFS_TERM_RATE 2.2 | The QuadPlane accepts `TERMINATE` in forward flight only. |
 | Refused in vertical flight by Q_WP_SPD_DN · 1 not read | The same, and one setting did not come. The tooltip gives the value and the name. |
+| Heartbeat 6 s old · Refused in vertical flight by Q_WP_SPD_DN | The same, with an old heartbeat. |
 | Unavailable · AFS_RC is 0 | The aircraft refuses `TERMINATE` with this setting. |
-| Unavailable · no heartbeat | There was no heartbeat for 3.5 s. |
+| Heartbeat 6 s old · press/release both Shifts to review | Termination is available. NOMAD uses the last known state of the aircraft: armed. |
+| Unavailable · no heartbeat | There was no heartbeat for 3.5 s, and the last known state does not permit a termination. |
 | Not connected | The aircraft had termination, and its connection closed. |
 | Supported · only while armed | Termination is available after arming. |
 
@@ -149,19 +151,81 @@ release both Shift keys to open the aircraft confirmation. Leaving the widget or
 losing focus before that dialog cancels the review. Held keys cannot repeat it.
 
 Confirmation names the captured aircraft and defaults to Cancel. Only explicit OK
-requests the mode. A fresh armed heartbeat and the same connection, stream,
+requests the mode. The aircraft must be armed in its last heartbeat. The same connection, stream,
 aircraft IDs and profile generation are required. Aircraft entry checks remain onboard.
 
-The action uses MP's native `DO_SET_MODE` helper with the advertised numeric ID.
-It has no command-185/disarm fallback or application retry. MP retains normal ACK
-waits/retries; a dispatched helper can finish after profile change or unload.
-Inspect an uncertain outcome before another deliberate request.
+NOMAD writes `DO_SET_MODE` with the advertised numeric ID directly to the link of Mission Planner.
+There is no command-185/disarm fallback. See [Repeats and end](#repeats-and-end).
 
-ACK acceptance and observed mode are separate. NOMAD names TERMINATE only after
+An ACK is not a proof: it does not tell to which mode command it belongs. NOMAD names TERMINATE only after
 a fresh matching heartbeat; the Dashboard widget then shows the latch/reboot requirement.
 Neither proves descent, touchdown, stopped motors or physical safe state. The
 radio path works without MP/NOMAD. USB ground-controller button integration,
 transmitter mixing and wiring remain separate aircraft integration work.
+
+### Repeats and end
+
+This command is an exception to the rule that NOMAD uses the ACK and the retries of Mission Planner. The reasons are:
+
+- The helper of Mission Planner with ACK is not possible while a different request uses the link.
+- Its retries have no checks. They can terminate an aircraft that the pilot took back.
+- It accepts the ACK of a different mode command as the answer.
+
+The first write starts immediately after **OK**, also when Mission Planner or NOMAD waits for an answer on the link. The other request goes on.
+If the aircraft does not show `TERMINATE`, NOMAD writes the command again, for 10 s at most.
+
+Mission Planner reads all links with one thread. If a write to one link stalls, Mission Planner reads no link. The packets wait in
+the buffer, so NOMAD does not see a change of mode or a disarm. NOMAD knows the state of the aircraft only if the buffer was empty in
+the last 300 ms. A heartbeat that waited longer in the buffer is an old heartbeat.
+
+- **First command:** If the state is old, NOMAD waits one time for a new heartbeat and an empty buffer, 1.5 s at most. Then it writes
+  the command, also if no heartbeat came. If a different request holds the link and nothing reads it, data waits and this rule applies.
+- **Repeats:** A repeat is the answer to a new heartbeat that still shows the old mode and an armed aircraft. The heartbeat is not
+  older than 300 ms, the buffer is empty, and the last write was 0.9 s ago or more. Without such a heartbeat, no repeat goes out.
+
+An aircraft usually sends one heartbeat each second. Thus, the time between two commands is usually 1 s to 2 s.
+
+NOMAD does these checks directly before each write, and at each heartbeat. If one of them fails, the request ends and no more commands go out:
+
+- The aircraft, link, stream and profile are the same as at the confirmation.
+- The aircraft gave no reason to refuse `TERMINATE`: the mode is selectable, and no setting is wrong. A setting that did not come does not end the request.
+- The aircraft is armed.
+- The flight mode is the same as at **OK**. A pilot, a failsafe or a mission can change it. NOMAD cannot know which.
+  A change during the review does not stop the command. Look at the mode before you click **OK**.
+
+The first command does not need a fresh heartbeat. A busy link or a lost downlink makes the heartbeat old, although the aircraft
+is there. NOMAD then uses the last known state. The review shows how old the last heartbeat was at the gesture. The card shows the
+present age, also while the review is open.
+After a write that failed, the next command waits for a new heartbeat, because the aircraft possibly got the first one. If no
+heartbeat comes and no write was complete, NOMAD tries again 1.5 s after the fault, also if data waits in the buffer. A pilot who
+changed the mode in that time can thus still get `TERMINATE`.
+Until the first complete write of a confirmed termination, NOMAD sends no obstacle points.
+NOMAD accepts no second gesture while a request runs. After the end, a new gesture is possible.
+If you change the page during a request, the request goes on. The card shows it when you come back, and the result comes as a notification.
+
+| Text | Meaning |
+|---|---|
+| TERMINATE not sent yet. The link does not take data. | A different write holds the link. Use the radio path. |
+| TERMINATE possibly sent, not confirmed. | The first write did not end yet, or it failed. |
+| TERMINATE sent (2 times), not confirmed. | NOMAD wrote the commands to the link. The link can still lose them, and UDP shows no error. The aircraft does not show `TERMINATE`. |
+| The link does not take data. | The next command waits for a write that stalls. |
+| NOMAD reads the state again. | Data waited in the buffer. NOMAD waits for a new heartbeat, 1.5 s at most. |
+| A command was refused. | A refusal came. It can belong to a mode command from a different source. |
+| Heartbeat 5 s old, NOMAD waits. | No more commands go out until a heartbeat comes. |
+| Heartbeat 5 s old. NOMAD tries again. | No write was complete. The next one comes 1.5 s after the last fault. |
+| TERMINATE observed. Reboot required. | A heartbeat of the aircraft shows `TERMINATE`. |
+| No TERMINATE sent: ... | The request ended, and no write started. The text gives the reason. |
+| TERMINATE sent (2 times), not confirmed. Stopped: ... | The request ended. The aircraft possibly did not terminate. Look at the aircraft. |
+| TERMINATE possibly sent, not confirmed. Stopped: ... | The request ended while its write waited, or the write failed. |
+
+If the driver of the link does not answer, the request ends after 11 s, and the text tells this. A new request on a different link is possible.
+After each text without "observed", the radio is the direct way.
+A command that is already on its way to the aircraft can still act after the request ends. This includes a command that waits in a stalled link.
+NOMAD knows only the state that Mission Planner read. Old packets that waited in a router or a radio look new to NOMAD.
+If the pilot changes the mode in that time, a command can still go out until the packet with the new mode arrives.
+The first command waits only one time for a new state. If the link stalls again after that, the command can go out after a change of mode
+that NOMAD did not read.
+If the pilot flies with the sticks and does not change the mode, the repeats go on until the 10 s end.
 
 ## Build and reproduce
 
