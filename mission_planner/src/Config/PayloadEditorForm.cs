@@ -137,6 +137,9 @@ namespace NOMAD.MissionPlanner
             else if (value.Behavior == "ServoPosition") value.Safe = Number(_safe, 500, 2500);
             value.Hazardous = _hazardous.IsChecked == true; value.Confirmations = Number(_count, 0, 3);
             value.WindowMs = Number(_window, 500, 5000); value.RequireNeutral = _requireNeutral.IsChecked == true;
+            if (value.WindowMs < value.NeededWindowMs)
+                throw new ArgumentException($"Enter a confirmation window of at least {value.NeededWindowMs} ms " +
+                    $"for {value.Confirmations} separate presses.");
             value.PrimaryLabel = _primary.Text; value.SafeLabel = _safeLabel.Text; value.NegativeLabel = _negative.Text;
             value.NeutralLabel = _neutralLabel.Text; value.PositiveLabel = _positive.Text;
             var candidate = (JArray)_definitions.DeepClone();

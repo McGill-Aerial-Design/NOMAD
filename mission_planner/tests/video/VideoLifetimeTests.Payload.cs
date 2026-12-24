@@ -189,7 +189,7 @@ internal static partial class VideoLifetimeTests
                     var arm = FindPayloadControl<System.Windows.Controls.TextBlock>(panel, "arm:pwm");
                     var slider = FindPayloadControl<System.Windows.Controls.Slider>(panel, "arm:slider");
                     void Click(string id) { FindPayloadControl<System.Windows.Controls.Button>(panel, id).RaiseEvent(
-                        new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); peer.Pump(120); }
+                        new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); peer.Pump(SystemInformation.DoubleClickTime + 50); }
                     Click("drop:activate"); Click("drop:activate");
                     Check(drop.Text == "Target —" && peer.ServoTargets.Length == 0, "A click that sent nothing shows a target: " + drop.Text);
                     // A hazardous payload needs its Safe first.

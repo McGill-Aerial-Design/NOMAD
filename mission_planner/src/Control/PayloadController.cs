@@ -15,7 +15,8 @@ namespace NOMAD.MissionPlanner
         private sealed class State
         {
             internal int Confirmations;
-            internal long FirstConfirmation;
+            // LastPress: the last press or release of a confirmation.
+            internal long FirstConfirmation, LastPress;
             internal string Intent;
             internal readonly HashSet<string> NeutralInputs = new HashSet<string>();
             internal bool Known, Active;
@@ -179,6 +180,10 @@ namespace NOMAD.MissionPlanner
             }
             UnsentSafeChanged?.Invoke(id);
         }
+        internal bool ConfirmationOpen(string id)
+        { lock (_gate) { return _states.TryGetValue(id, out var state) && state.Confirmations > 0; } }
+        // Stopwatch ticks. A test can stop this clock.
+        internal static Func<long> Clock = Stopwatch.GetTimestamp;
         internal bool LastActivationUnsent(string id, string inputId)
         { lock (_gate) { return _states.TryGetValue(id, out var state) && state.Unsent != null && state.Unsent == inputId; } }
         // Settings and the plugin exit wait here. A link that stays busy or stalls must not hold them, so the wait has a limit.
@@ -218,7 +223,7 @@ namespace NOMAD.MissionPlanner
                     binding.Id == inputId && binding.Authorizes(id, operation))))
                 { return Task.FromResult("Invalid input source; no command sent."); }
                 if (operation == "neutral" && source == "hid" && !value.HasValue)
-                { state.NeutralInputs.Add(inputId); return Task.FromResult("Neutral input observed; no command sent."); }
+                { state.NeutralInputs.Add(inputId); state.LastPress = Clock(); return Task.FromResult("Neutral input observed; no command sent."); }
                 if (operation == "release_input" && source == "hid" && definition.Behavior == "ServoBidirectional")
                 {
                     state.NeutralInputs.Remove(inputId);
@@ -262,8 +267,8 @@ namespace NOMAD.MissionPlanner
                 // So the operator knows on the ground that the aircraft reports this output: without a report, no Safe could unlock it.
                 if (definition.Hazardous && !state.Known)
                 { return SetStatus(id, "Send Safe first: no Safe is confirmed on this connection. " + definition.SafeEffect); }
-                if (!Confirmed(definition, state, operation, value, source, inputId))
-                { return SetStatus(id, "Confirmation incomplete or neutral needed."); }
+                if (!Confirmed(definition, state, operation, value, source, inputId, out string missing))
+                { return SetStatus(id, missing); }
                 if (!definition.Relay)
                 {
                     int pwm = definition.ServoPwm(operation, value);
@@ -284,17 +289,35 @@ namespace NOMAD.MissionPlanner
 
         private static bool ValidPosition(double? value) => value.HasValue && !double.IsNaN(value.Value) &&
             !double.IsInfinity(value.Value) && value >= 0 && value <= 1;
-        private bool Confirmed(PayloadDefinition definition, State state, string operation, double? value, string source, string inputId)
+        private bool Confirmed(PayloadDefinition definition, State state, string operation, double? value, string source,
+            string inputId, out string missing)
         {
+            missing = null;
             if (definition.Confirmations == 0) { return true; }
             string intent = operation + ":" + value?.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + ":" + source + ":" + inputId;
-            long now = Stopwatch.GetTimestamp();
+            long now = Clock();
+            // A double-click, a double tap or a bounce of a worn switch is one confirmation. A switch can also bounce when the
+            // operator releases it after a long time, so the time starts again at the release.
+            bool fast = state.Intent == intent &&
+                now - state.LastPress < PayloadDefinition.PressSpacingMs * (Stopwatch.Frequency / 1000.0);
             if (state.Intent != intent || now - state.FirstConfirmation > definition.WindowMs * (Stopwatch.Frequency / 1000.0))
             { state.Confirmations = 0; state.Intent = intent; }
-            if (source == "hid" && definition.RequireNeutral && !state.NeutralInputs.Contains(inputId)) { return false; }
+            if (source == "hid" && definition.RequireNeutral && !state.NeutralInputs.Contains(inputId))
+            {
+                missing = definition.Name + ": The last press did not count. Move the control to neutral first.";
+                return false;
+            }
             state.NeutralInputs.Remove(inputId);
+            state.LastPress = now;
+            // Without an open confirmation, the status is the result of the press before. Keep it.
+            if (fast) { missing = state.Confirmations > 0 ? definition.TooFast : state.Status; return false; }
             if (state.Confirmations == 0) { state.FirstConfirmation = now; }
-            if (++state.Confirmations < definition.Confirmations) { return false; }
+            if (++state.Confirmations < definition.Confirmations)
+            {
+                missing = definition.Name + ": Confirmation " + state.Confirmations + " of " + definition.Confirmations + ". " +
+                    definition.PressAgain;
+                return false;
+            }
             state.Confirmations = 0;
             return true;
         }

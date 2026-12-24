@@ -251,7 +251,7 @@ internal static partial class VideoLifetimeTests
                     "Tracking did not use both mapped servo axes");
                 FindPayloadControl<System.Windows.Controls.Button>(panel, "turn:activate").RaiseEvent(
                     new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-                Check(player.IsTracking && PayloadController.Current.Status("turn").Contains("Confirmation incomplete"),
+                Check(player.IsTracking && PayloadController.Current.Status("turn").Contains("Confirmation 1 of 2"),
                     "A payload click that still needs its confirmation stopped tracking: " + PayloadController.Current.Status("turn"));
                 var slider = FindPayloadControl<System.Windows.Controls.Slider>(panel, "camera:slider");
                 slider.Value = 1700;

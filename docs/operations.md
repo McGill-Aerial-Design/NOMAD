@@ -512,6 +512,14 @@ activation. Payload hazardous actions require their configured distinct confirma
 and neutral edges. Safe/Stop remains explicit. Review the chosen channel, PWM bounds,
 neutral/safe values and actual aircraft wiring before use.
 
+A confirmation on the screen is one press of the payload button: a click, a tap, **Enter** or **Space**. A key that
+stays down does not confirm again. Release it, then press it again. No other key operates a payload button. An
+underscore in a label is only text.
+
+A double-click is one confirmation. After you release a button, wait for the double-click time of Windows (usually 0.5 s)
+before the next confirmation, on the screen and on a joystick. If a press is too fast, NOMAD tells you that it did not count. The confirmation window
+must be at least the double-click time multiplied by the number of confirmations. **Safe** has no such wait.
+
 Timed servo actions read live captured-target `SERVOx_TRIM` and require it to match
 the configured return value. Native repeats share one controller slot; the UI reports
 busy/uncertain state. NOMAD sends a timed action one time. If no report comes, it sends each other activation 4 times at most.

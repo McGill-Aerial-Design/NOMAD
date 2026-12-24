@@ -151,11 +151,8 @@ namespace NOMAD.MissionPlanner
             System.Windows.Automation.AutomationProperties.SetName(button, label);
             System.Windows.Automation.AutomationProperties.SetAutomationId(button, definition.Id + ":" + operation);
             if (operation == "safe") { button.ToolTip = definition.SafeEffect; }
-            button.PreviewKeyDown += (sender, args) =>
-            {
-                if (args.IsRepeat && (args.Key == System.Windows.Input.Key.Enter || args.Key == System.Windows.Input.Key.Space))
-                { args.Handled = true; }
-            };
+            RefuseHeldKeys(button, operation == "safe");
+            if (operation != "safe" && definition.Confirmations > 0) { RefuseFastPresses(button, definition); }
             button.Click += (sender, args) => UiAsync.Run(this, async () =>
             {
                 long revision = Interlocked.Increment(ref row.Revision); row.Pending = false;
@@ -163,6 +160,42 @@ namespace NOMAD.MissionPlanner
                 await SendAsync(definition.Id, operation, value, () => revision == Interlocked.Read(ref row.Revision));
             }, "Payload " + operation);
             buttons.Children.Add(button);
+        }
+        // A double-click or a bounce of a worn button is not a decision. The time of the message counts, so a slow NOMAD does not
+        // change it. It starts again at the release, because a button can also bounce there after a long press.
+        private void RefuseFastPresses(System.Windows.Controls.Button button, PayloadDefinition definition)
+        {
+            int? last = null;
+            void Press(System.Windows.Input.InputEventArgs args, int time, bool again)
+            {
+                if (!again && !(last.HasValue && unchecked(time - last.Value) < PayloadDefinition.PressSpacingMs))
+                { last = time; return; }
+                args.Handled = true;
+                if (_owner.ConfirmationOpen(definition.Id)) { ShowStatus(definition.TooFast); }
+            }
+            button.PreviewMouseLeftButtonDown += (sender, args) => Press(args, args.Timestamp, args.ClickCount > 1);
+            button.PreviewMouseLeftButtonUp += (sender, args) => last = args.Timestamp;
+            button.PreviewKeyDown += (sender, args) => { if (!args.Handled && PressKeys.Contains(args.Key)) { Press(args, GetMessageTime(), false); } };
+            button.PreviewKeyUp += (sender, args) => { if (PressKeys.Contains(args.Key)) { last = GetMessageTime(); } };
+        }
+        // The time of a key in WPF can be that of an older message.
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern int GetMessageTime();
+        private static readonly System.Windows.Input.Key[] PressKeys = { System.Windows.Input.Key.Enter, System.Windows.Input.Key.Space };
+        // One key press is one click. The repeat flag of WPF is not sufficient: it is off after a different key comes up,
+        // and when the key was already down before this button got the focus. The flag can also stay on after the key came up
+        // in a different window. So Safe refuses a key only when both signs agree; the other buttons refuse it for one sign.
+        private static void RefuseHeldKeys(System.Windows.Controls.Button button, bool safe)
+        {
+            var held = new HashSet<System.Windows.Input.Key>();
+            button.GotKeyboardFocus += (sender, args) =>
+            { held.Clear(); held.UnionWith(PressKeys.Where(System.Windows.Input.Keyboard.IsKeyDown)); };
+            button.PreviewKeyUp += (sender, args) => held.Remove(args.Key);
+            button.PreviewKeyDown += (sender, args) =>
+            {
+                if (!PressKeys.Contains(args.Key)) { return; }
+                bool stillDown = !held.Add(args.Key);
+                if (safe ? args.IsRepeat && stillDown : args.IsRepeat || stillDown) { args.Handled = true; }
+            };
         }
         private static void SetSlider(PayloadRow row, int pwm)
         {
