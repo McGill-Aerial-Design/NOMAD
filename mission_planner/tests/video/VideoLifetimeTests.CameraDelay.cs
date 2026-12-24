@@ -125,6 +125,10 @@ internal static partial class VideoLifetimeTests
             _camera = new Thread(Film) { IsBackground = true };
             _camera.Start();
             Run(() => Player.DisplayedVideoFrame?.Fresh == true, "a picture of the delayed camera");
+            // NOMAD asks one time each second for the clock, so an answer can come 1 s after the scene of before. The
+            // product waits 3 s for a still picture before it needs the clock, and the wait above is shorter.
+            var aircraft = OutputController.CaptureTarget(Peer.Config);
+            Run(() => AutopilotClock.TryLeft(aircraft, Stopwatch.GetTimestamp(), out _), "the clock of the aircraft");
         }
 
         private EmbeddedVideoPlayer Window(Func<IVideoPipeline> createPipeline)

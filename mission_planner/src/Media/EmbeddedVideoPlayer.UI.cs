@@ -293,15 +293,20 @@ namespace NOMAD.MissionPlanner
                 return null;
             }
 
+            // The picture on screen and its time: a frozen geo snapshot covers the live video, and a frame can be old.
+            var frozen = _geoPixels;
+            var shown = (Frame: frozen == null ? _displayedVideoFrame : null,
+                ReceivedUtc: _geoShown?.ReceivedUtc ?? _displayedVideoFrame.ReceivedUtc);
             const string Saving = "Saving the snapshot…";
-            string path = null, file = $"NOMAD_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png";
+            string path = null, file =
+                $"NOMAD_{shown.ReceivedUtc.ToLocalTime():yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.png";
             ShowSaved(Saving, WpfTheme.SecondaryText);
             _snapshots++;
             bool saved = await Guard.TryAsync("Snapshot", () =>
             {
                 if (_snapshots > WaitingSnapshots)
                 { throw new InvalidOperationException("The last snapshots are not saved yet. Wait, then try again."); }
-                var frame = _displayedVideoFrame.Retain();
+                var frame = shown.Frame?.Retain();
                 return _pictures.Run(() =>
                 {
                     try
@@ -310,9 +315,10 @@ namespace NOMAD.MissionPlanner
                         if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathRooted(folder))
                         { throw new ArgumentException("An absolute snapshot folder is required."); }
                         path = Path.Combine(folder, file);
-                        WriteSnapshot(frame.Image, path);
+                        if (frame != null) { WriteSnapshot(frame.Image, path); }
+                        else { NewFile.WritePng(path, frozen); }
                     }
-                    finally { frame.Dispose(); }
+                    finally { frame?.Dispose(); }
                 });
             }, NewFile.Notify);
             _snapshots--;
@@ -327,6 +333,7 @@ namespace NOMAD.MissionPlanner
         private void ShowSaved(string text, Media.Brush color)
         {
             _lblStatus.Text = text; _lblStatus.Foreground = color;
+            _savedText = text;
             _savedStatusUntil = System.Diagnostics.Stopwatch.GetTimestamp() + 3 * System.Diagnostics.Stopwatch.Frequency;
         }
 
@@ -340,6 +347,7 @@ namespace NOMAD.MissionPlanner
             ValidateUiThread();
             input.Validate();
             var wasPlaying = _isPlaying || _playbackRequested;
+            _session.ForgetInput();
             StopStream();
             // A draft belongs to the camera profile it started on.
             if (MarkingAirframe) { CancelAirframeMarking(); }
@@ -347,22 +355,9 @@ namespace NOMAD.MissionPlanner
             _session.ConfigureTracking(_input);
             SetTrackingMode(_input.TrackingMode == "Area" ? VisualTrackingMode.Area : VisualTrackingMode.Object);
             _session.ConfigureDetection(_session.DetectionEnabled, _input.DetectorModelProfilePath);
+            UpdateVisionStatus();
             // The Dashboard video has no Play button: it plays each input that the operator selects, also after an error.
             if (wasPlaying || (!_showControls && _host != null)) { StartStream(); }
-        }
-
-        public void UpdateStreamUrl(string newUrl)
-        {
-            ValidateUiThread();
-            var wasPlaying = _isPlaying || _playbackRequested;
-            StopStream();
-            _input.SourceType = "Network";
-            _input.CaptureDevicePath = "";
-            _input.Url = newUrl ?? "";
-            if (wasPlaying)
-            {
-                StartStream();
-            }
         }
     }
 

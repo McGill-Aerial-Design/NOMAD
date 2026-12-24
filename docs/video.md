@@ -44,6 +44,9 @@ The toolbar is one row of in-flight actions. It wraps only in a narrow window:
 | Full screen icon | Full screen; Escape returns |
 | **⋯** (More) | Tracking mode, detection model, **Models & classes**, depth overlay, standoff, **Measure delay**, **Snapshot**, **Save observation**, **History** |
 
+**Snapshot** saves the picture on screen to the Desktop, also when the video is stale or a geo snapshot is frozen.
+The file name has the local time of that picture.
+
 **More** opens a sheet over the video. The video does not move. Click outside the sheet to close it.
 Choose an input, press Play, and click or drag on the video to select a target. **Start tracking**
 moves the gimbal after calibration and fresh aircraft telemetry are available.

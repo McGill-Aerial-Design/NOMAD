@@ -27,7 +27,7 @@ namespace NOMAD.MissionPlanner
         private bool _geoOn, _geoUnsaved;
         // The frozen snapshot on screen and its pixels; null while the live video shows.
         private GeoSnapshot _geoShown;
-        private Media.ImageSource _geoPixels;
+        private Media.Imaging.BitmapSource _geoPixels;
         private long _geoVideoGeneration, _geoAircraftGeneration;
         // HOME and autopilot boot of the first freeze (the pose epoch).
         private object _geoEpoch;
@@ -154,10 +154,12 @@ namespace NOMAD.MissionPlanner
                 _geoFolder = Path.Combine(parent, "geo_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss",
                     CultureInfo.InvariantCulture) + "_" + Guid.NewGuid().ToString("N").Substring(0, 8));
             }
+            // Before the change of the snapshots: this can fail, and the picture and its time belong together.
+            var pixels = FrozenPixels(frame.Image);
             var snapshot = _geo.Add(camera, frame.Image.Size, frame.Sequence, frame.ReceivedUtc, target, hover, issues);
             snapshot.CameraDelayMs = _input.PictureDelayMs;
             _geoShown = snapshot;
-            _geoPixels = FrozenPixels(frame.Image);
+            _geoPixels = pixels;
             var retained = frame.Retain();
             string png = Path.Combine(_geoFolder, "snapshot_" + snapshot.Number + ".png");
             QueueGeoWrite(() =>
@@ -443,7 +445,7 @@ namespace NOMAD.MissionPlanner
         }
 
         // A frozen copy of the frame pixels for the view.
-        private static Media.ImageSource FrozenPixels(Bitmap image)
+        private static Media.Imaging.BitmapSource FrozenPixels(Bitmap image)
         {
             var bits = image.LockBits(new Rectangle(Point.Empty, image.Size), ImageLockMode.ReadOnly,
                 PixelFormat.Format32bppArgb);

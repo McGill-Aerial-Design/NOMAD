@@ -79,6 +79,78 @@ internal static partial class VideoLifetimeTests
     private static string SaveSnapshot(EmbeddedVideoPlayer player, string directory) =>
         WaitUi(player.SaveSnapshotAsync(directory), "the snapshot");
 
+    // A snapshot has the picture on screen, and its name has the time of that picture.
+    private static void CheckSnapshot(EmbeddedVideoPlayer player, string directory, DateTime receivedUtc, Color color)
+    {
+        string path = SaveSnapshot(player, directory);
+        Check(path != null && Path.GetFileName(path).StartsWith("NOMAD_" + receivedUtc.ToLocalTime().ToString("yyyyMMdd_HHmmss_fff_")),
+            "The snapshot of " + receivedUtc.ToLocalTime().ToString("HH:mm:ss.fff") + " has the name " + path);
+        using (var picture = new Bitmap(path))
+        {
+            var pixel = picture.GetPixel(5, 5);
+            Check(Math.Abs(pixel.R - color.R) + Math.Abs(pixel.G - color.G) + Math.Abs(pixel.B - color.B) < 60,
+                "The snapshot does not have the picture on screen: " + pixel);
+        }
+        File.Delete(path);
+    }
+
+    private static void TrueSnapshotAndTexts()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "NOMAD-Snapshot-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var pipeline = new FakeVideoPipeline();
+            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "First", Url = OwnAddress() }, true,
+                CancellationToken.None, () => pipeline))
+            {
+                var label = GetField<Label>(player, "_lblStatus");
+                player.StartStream(); Wait(pipeline.ReadEntered, "snapshot source");
+                PlayerVisionFrame(player, pipeline, Color.Red);
+                Thread.Sleep(700);
+                CheckSnapshot(player, directory, player.DisplayedVideoFrame.ReceivedUtc, Color.Red);
+                Tick(player);
+                Check(label.Text.StartsWith("Video stale. Saved: NOMAD_"), "The result of an old picture is lost: " + label.Text);
+                SetField(player, "_savedStatusUntil", 0L); Tick(player);
+                Check(label.Text == "Video stale; waiting for frames", "Old video is not marked: " + label.Text);
+
+                pipeline.Frames.CompleteAdding(); // The next read fails.
+                WaitUi(() => { Tick(player); return label.Text.StartsWith("Error: "); }, "the error of the first input");
+                player.UpdateInput(new VideoInputProfile { Name = "Second", Url = OwnAddress() });
+                WaitUi(() => label.Text != "Stopping…", "the end of the first input");
+                Check(label.Text == "Stopped", "The second input shows the error of the first: " + label.Text);
+            }
+            // The operator selects the second input, and then the first one fails while it closes.
+            var closing = new FakeVideoPipeline { CloseFault = new InvalidOperationException("late fault") };
+            using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "First", Url = OwnAddress() }, true,
+                CancellationToken.None, () => closing))
+            {
+                player.StartStream(); Wait(closing.ReadEntered, "the source that fails at its end");
+                var session = GetField<VideoSession>(player, "_session"); var first = session.Completion;
+                closing.ReleaseClose.Reset();
+                player.StopStream();
+                player.UpdateInput(new VideoInputProfile { Name = "Second", Url = OwnAddress() });
+                Check(!first.IsCompleted, "The first input closed too early for this case");
+                closing.ReleaseClose.Set();
+                Wait(first, "the close of the first input");
+                Check(closing.Disposals == 1 && session.Error == null, "A late error of the first input: " + session.Error);
+                WaitUi(() => GetField<Label>(player, "_lblStatus").Text == "Stopped", "the second input without an error");
+            }
+            using (var session = new VideoSession(MediaWorkerPipeline.Create))
+            {
+                SetField(session, "_state", VideoState.Streaming);
+                typeof(VideoSession).GetMethod("OnMediaWorkerFailed", Private).Invoke(session, null);
+                Check(session.VisionError?.Contains("depth are off") == true, "No text of the media worker: " + session.VisionError);
+                session.ConfigureDepth(false);
+                Check(session.VisionError != null, "Depth off removed the text of the media worker");
+                session.ConfigureDepth(true);
+                Check(session.VisionError == null, "Depth is on, and the text says: " + session.VisionError);
+                SetField(session, "_state", VideoState.Stopped);
+            }
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
     // The trackers are not real, because a real one starts a media worker that these cases do not need.
     // The disk does not answer: the UI thread goes on, and the file or its error comes later.
     private static void SlowDisk()

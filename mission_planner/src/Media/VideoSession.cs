@@ -48,6 +48,10 @@ namespace NOMAD.MissionPlanner
             _trackingAircraft = trackingAircraft; _trackingProfile = trackingProfile?.Copy() ?? new VideoInputProfile();
         }
 
+        // The error belongs to the input that failed. A stream of that input that still closes sets no later error.
+        private int _inputNumber;
+        internal void ForgetInput() { lock (_gate) { ++_inputNumber; _error = null; _trackerError = null; } }
+
         internal void ConfigureTracking(VideoInputProfile profile)
         { lock (_gate) { _trackingProfile = profile.Copy(); RetireRegion(); } }
 
@@ -72,7 +76,8 @@ namespace NOMAD.MissionPlanner
             }
         }
         private long _errorOrder, _visionErrorOrder, _trackerErrorOrder, _depthErrorOrder;
-        // The vision error of a media worker that ended, until the video starts again or accepts a new target.
+        // The vision error of a media worker that ended, until the video starts again, the operator turns depth on, or
+        // the video accepts a new target.
         private string _workerError;
         // Call these with _gate.
         private void SetVisionError(string text) { _visionError = text; _visionErrorOrder = ++_errorOrder; }
@@ -117,15 +122,16 @@ namespace NOMAD.MissionPlanner
                 _cancellation = new CancellationTokenSource();
                 var token = _cancellation.Token;
                 var generation = ++_generation;
+                int input = _inputNumber;
                 _error = null; _trackerError = null; _targetFault = null; ClearWorkerError();
                 _state = VideoState.Starting;
-                _worker = Task.Factory.StartNew(() => Run(pipeline, shareKey, generation, token), CancellationToken.None,
+                _worker = Task.Factory.StartNew(() => Run(pipeline, shareKey, generation, input, token), CancellationToken.None,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 return true;
             }
         }
 
-        private void Run(string pipeline, string shareKey, long generation, CancellationToken token)
+        private void Run(string pipeline, string shareKey, long generation, int input, CancellationToken token)
         {
             RunWork("Video stream", () => token.IsCancellationRequested, () =>
             {
@@ -163,7 +169,7 @@ namespace NOMAD.MissionPlanner
             {
                 lock (_gate)
                 {
-                    if (_state != VideoState.Disposed && !(token.IsCancellationRequested && IsWorkerFailure(error)))
+                    if (_state != VideoState.Disposed && input == _inputNumber && !(token.IsCancellationRequested && IsWorkerFailure(error)))
                     {
                         _error = !IsWorkerFailure(error) ? error.Message :
                             "Media worker stopped (" + MediaWorkerHost.LastFailure + "). Start the video again.";

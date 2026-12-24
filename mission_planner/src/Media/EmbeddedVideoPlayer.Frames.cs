@@ -11,6 +11,7 @@ namespace NOMAD.MissionPlanner
     public partial class EmbeddedVideoPlayer
     {
         private long _lastFrameTickTicks, _savedStatusUntil;
+        private string _savedText;
         // 1 while a result pass is queued on the UI thread: at most one waits, however fast results come.
         private int _resultPassQueued;
 
@@ -106,7 +107,8 @@ namespace NOMAD.MissionPlanner
             }
             if (_session.IsActive && _displayedVideoFrame?.Fresh == false)
             {
-                _lblStatus.Text = "Video stale; waiting for frames";
+                _lblStatus.Text = Stopwatch.GetTimestamp() < _savedStatusUntil ? "Video stale. " + _savedText :
+                    "Video stale; waiting for frames";
                 _lblStatus.Foreground = WpfTheme.Warning;
             }
             CheckGeoBinding();

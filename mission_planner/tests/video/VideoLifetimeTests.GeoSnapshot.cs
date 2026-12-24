@@ -362,6 +362,8 @@ internal static partial class VideoLifetimeTests
                     Check(refusal == null && player.GeoShown?.Number == 1 &&
                         player.GeoShown.Camera.PitchDegrees < -40, "The first freeze failed: " + refusal + " " +
                         player.DisplayedVideoFrame.Motion?.CameraGap);
+                    PlayerVisionFrame(player, pipeline, Color.Red);
+                    CheckSnapshot(player, directory, player.GeoShown.ReceivedUtc, Color.Black);
                     Check(player.AddGeoMark(new PointF(30, 40)) == null && player.AddGeoMark(new PointF(70, 40)) == null,
                         "Marks on the frozen frame were refused");
                     // A right click on a mark removes it and a left click adds one: no target selection, no command.
