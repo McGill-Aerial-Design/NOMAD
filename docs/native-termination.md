@@ -69,10 +69,13 @@ option **187**. These are not upstream reservations; review them on any upstream
   In Copter STABILIZE or ACRO without a height estimate, the failsafe uses LAND, because it is better than the last
   throttle without a pilot.
 - A request of a battery failsafe also stays after a refusal. The LOW position of the switch does not withdraw a request of
-  a battery failsafe or a radio loss. To withdraw it, set `AFS_TERMINATE` to 0 or send `DO_FLIGHTTERMINATION` with
-  parameter 1 = 0. A restart also withdraws it. Until then the aircraft refuses to arm.
+  a battery failsafe, a radio loss or a fence breach. To withdraw it, first end the cause. Then set `AFS_TERMINATE` to 0 or
+  send `DO_FLIGHTTERMINATION` with parameter 1 = 0. A restart also withdraws it. Until then the aircraft refuses to arm. While
+  the radio is lost or the fence is breached, the autopilot sets the request again at once.
 - A QuadPlane does not need the height estimate in established fixed-wing flight. A request that was refused in hover can thus
   start there, and it stops the motor. Withdraw the request before a transition to forward flight.
+- Keep the RTL failsafe bit of `Q_OPTIONS` (bit 20) at 0 with action 44. With this bit, a radio loss in hover starts a
+  transition, and a refused request can then stop the motor in forward flight.
 - The pins for an external board (`AFS_TERM_PIN`, `AFS_HB_PIN`) show an accepted termination, not a refused request.
 - The aircraft holds valid termination settings from arming to disarm. A parameter write in flight
   does not change or disable termination. This applies to the `AFS_*` settings and the descent limits. It does not apply to

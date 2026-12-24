@@ -1308,10 +1308,10 @@ index dba21a0..afe275c 100644
                     gcs_last_seen_ms != 0 &&
                     (tnow - gcs_last_seen_ms) > g.fs_timeout_long*1000) {
 diff --git a/Tools/autotest/arducopter.py b/Tools/autotest/arducopter.py
-index c909faa..32bae61 100644
+index c909faa..f63b93c 100644
 --- a/Tools/autotest/arducopter.py
 +++ b/Tools/autotest/arducopter.py
-@@ -16320,6 +16320,486 @@ RTL_ALT_M 111
+@@ -16320,6 +16320,501 @@ RTL_ALT_M 111
          ret["AVOID_ENABLE"] = 0
          return ret
  
@@ -1548,7 +1548,7 @@ index c909faa..32bae61 100644
 +            self.wait_disarmed(timeout=60)
 +
 +        self.start_subtest("A battery failsafe asks one time; a refused request stays")
-+        self.terminate_fault_setup(30, BATT_FS_LOW_ACT=5)
++        self.terminate_fault_setup(30, BATT_FS_LOW_ACT=5, AFS_HB_PIN=2)
 +        self.set_parameter('AHRS_EKF_TYPE', 0)
 +        self.delay_sim_time(1)
 +        self.context_push()
@@ -1557,9 +1557,24 @@ index c909faa..32bae61 100644
 +        self.wait_statustext('Termination refused: no height estimate', check_context=True, timeout=30)
 +        self.context_pop()
 +        self.assert_mode_is('ALT_HOLD')
++
++        def heartbeat_pin_goes_on():
++            # The simulator reports each change. A poll at a fixed rate can miss the 10 Hz toggle.
++            self.context_push()
++            self.context_collect('PARAM_VALUE')
++            self.delay_sim_time(2)
++            masks = {int(m.param_value) & 4 for m in self.context_collection('PARAM_VALUE') if m.param_id == 'SIM_PIN_MASK'}
++            self.context_pop()
++            return len(masks) == 2
++        # An external board without AFS_TERM_PIN takes the end of the heartbeat as the termination.
++        if not heartbeat_pin_goes_on():
++            raise NotAchievedException("A refused request stopped the heartbeat pin")
 +        self.set_parameter('AHRS_EKF_TYPE', 3)
++        self.wait_mode(29, timeout=5)
++        if heartbeat_pin_goes_on():
++            raise NotAchievedException("The heartbeat pin goes on in TERMINATE")
 +        self.assert_terminate_contact_speed()
-+        self.set_parameters({'BATT_LOW_VOLT': 0, 'BATT_FS_LOW_ACT': 0})
++        self.set_parameters({'BATT_LOW_VOLT': 0, 'BATT_FS_LOW_ACT': 0, 'AFS_HB_PIN': -1})
 +
 +        self.start_subtest("A request on a disarmed aircraft does not fill the link")
 +        self.terminate_fault_setup(0)
@@ -1798,7 +1813,7 @@ index c909faa..32bae61 100644
      def RCProtocolFailsafe(self):
          '''ensure we failsafe when the RC protocol failsafe is set'''
          self.takeoff(10, mode='LOITER')
-@@ -16723,6 +17203,7 @@ return update, 1000
+@@ -16723,6 +17218,7 @@ return update, 1000
              self.MISSION_OPTION_CLEAR_MISSION_AT_BOOT,
              self.SafetySwitch,
              self.RCProtocolFailsafe,
@@ -1806,7 +1821,7 @@ index c909faa..32bae61 100644
              self.BrakeZ,
              self.MAV_CMD_DO_FLIGHTTERMINATION,
              self.MAV_CMD_DO_LAND_START,
-@@ -16844,6 +17325,7 @@ return update, 1000
+@@ -16844,6 +17340,7 @@ return update, 1000
  
      def disabled_tests(self):
          return {
@@ -1815,7 +1830,7 @@ index c909faa..32bae61 100644
              "GroundEffectCompensation_takeOffExpected": "Flapping",
              "GroundEffectCompensation_touchDownExpected": "Flapping",
 diff --git a/Tools/autotest/quadplane.py b/Tools/autotest/quadplane.py
-index 40b497d..a3777b9 100644
+index 40b497d..0327955 100644
 --- a/Tools/autotest/quadplane.py
 +++ b/Tools/autotest/quadplane.py
 @@ -9,9 +9,11 @@ import os
@@ -1830,7 +1845,7 @@ index 40b497d..a3777b9 100644
  
  import vehicle_test_suite
  from vehicle_test_suite import Test
-@@ -730,6 +732,574 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
+@@ -730,6 +732,589 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
          self.context_pop()
          self.wait_ready_to_arm()
  
@@ -1955,6 +1970,17 @@ index 40b497d..a3777b9 100644
 +        self.wait_servo_channel_value(12, 2000, comparator=operator.eq)
 +        self.wait_airspeed(self.get_parameter('Q_ASSIST_SPEED') + 2, 50, minimum_duration=2, timeout=30)
 +
++    def assert_terminate_pins(self, terminated):
++        """AFS_TERM_PIN 1 has this state, and AFS_HB_PIN 2 goes on."""
++        # The simulator reports each change. A poll at a fixed rate can miss the 10 Hz toggle.
++        self.context_push()
++        self.context_collect('PARAM_VALUE')
++        self.delay_sim_time(2)
++        masks = [int(m.param_value) for m in self.context_collection('PARAM_VALUE') if m.param_id == 'SIM_PIN_MASK']
++        self.context_pop()
++        if {bool(mask & 2) for mask in masks} != {terminated} or len({mask & 4 for mask in masks}) != 2:
++            raise NotAchievedException(f"terminated {terminated}, pin masks {masks}")
++
 +    def assert_terminate_vertical(self):
 +        self.wait_mode(29, timeout=5)
 +        self.wait_disarmed(timeout=60)
@@ -2015,7 +2041,7 @@ index 40b497d..a3777b9 100644
 +
 +        self.start_subtest("A battery failsafe asks one time; a refused request stays")
 +        self.set_parameter('BATT_MONITOR', 4)  # The setup restarts the autopilot, which then finds the battery.
-+        self.terminate_fault_setup(30, BATT_FS_LOW_ACT=3)
++        self.terminate_fault_setup(30, BATT_FS_LOW_ACT=3, AFS_TERM_PIN=1, AFS_HB_PIN=2)
 +        self.set_parameter('AHRS_EKF_TYPE', 0)
 +        self.delay_sim_time(1)
 +        self.context_push()
@@ -2024,9 +2050,13 @@ index 40b497d..a3777b9 100644
 +        self.wait_statustext('Termination refused: no height estimate', check_context=True, timeout=30)
 +        self.context_pop()
 +        self.assert_mode_is('QHOVER')
++        self.assert_terminate_pins(False)
 +        self.set_parameter('AHRS_EKF_TYPE', 3)
++        self.wait_mode(29, timeout=5)
++        self.assert_terminate_pins(True)
 +        self.assert_terminate_vertical()
-+        self.set_parameters({'BATT_LOW_VOLT': 0, 'BATT_FS_LOW_ACT': 0, 'BATT_MONITOR': 0})
++        self.set_parameters({'BATT_LOW_VOLT': 0, 'BATT_FS_LOW_ACT': 0, 'BATT_MONITOR': 0,
++                             'AFS_TERM_PIN': -1, 'AFS_HB_PIN': -1})
 +
 +        self.start_subtest("Single bad radio samples do not terminate; low throttle for 0.5 s does")
 +        self.terminate_fault_setup(30)
@@ -2405,7 +2435,7 @@ index 40b497d..a3777b9 100644
      def rc_defaults(self):
          ret = super(AutoTestQuadPlane, self).rc_defaults()
          ret[3] = 1000
-@@ -740,6 +1310,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
+@@ -740,6 +1325,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
  
      def disabled_tests(self):
          return {
@@ -2413,7 +2443,7 @@ index 40b497d..a3777b9 100644
              "FRSkyPassThrough": "Currently failing",
              "CPUFailsafe": "servo channel values not scaled like ArduPlane",
              "GyroFFT": "flapping test",
-@@ -3170,6 +3741,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
+@@ -3170,6 +3756,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
  
          ret = super(AutoTestQuadPlane, self).tests()
          ret.extend([
