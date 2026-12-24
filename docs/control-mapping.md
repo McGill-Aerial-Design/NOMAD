@@ -111,7 +111,7 @@ A correction can put a different function under a switch that the pilot knows. C
 3. In NOMAD, click **Controls**. The check starts automatically and shows each difference.
 4. Click **Fix settings…**, read the list and confirm. The aircraft must be on the ground and disarmed.
 5. Restart the aircraft. NOMAD sees the new start and then offers the preflight test. If the aircraft sends no clock
-   (`ATTITUDE`), connect it again.
+   (`ATTITUDE`), connect it again. The test stays off until then, also if you leave the page.
 6. Do the preflight test.
 
 On this page, a control is a stick, a button or a switch. A setting is a value on the aircraft.
@@ -156,7 +156,9 @@ and from the active NOMAD profile.
 - NOMAD knows only that a control moved. You decide if its function and direction are correct. The test is complete only
   after your answer.
 - A mode button gets a check mark when the aircraft reports the mode of that button after you press it. If the aircraft
-  keeps a different mode for 3 seconds, the page shows this mode.
+  keeps a different mode for 3 seconds, the page shows this mode and removes the check mark.
+- The result of a test goes away when the aircraft starts again or a control setting changes. A radio can keep its
+  connection while you change the aircraft. In that case, connect again, so that NOMAD reads the settings of the new one.
 - When the aircraft arms, the page shows **AIRCRAFT ARMED. Keep clear.** and the control to disarm it.
 - Without an aircraft, the button is **Test ground station**. That test does not include the transmitter.
 - A stick gets a check mark only when it gets near its two calibrated ends (within 10%). If it does not, calibrate the
