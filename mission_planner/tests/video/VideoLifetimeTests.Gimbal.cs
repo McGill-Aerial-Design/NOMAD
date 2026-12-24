@@ -256,7 +256,8 @@ internal static partial class VideoLifetimeTests
                 var slider = FindPayloadControl<System.Windows.Controls.Slider>(panel, "camera:slider");
                 slider.Value = 1700;
                 Check(!player.IsTracking, "Shared payload slider did not retire automatic gimbal tracking immediately");
-                peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1700, "manual shared-servo target");
+                peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1700, () => "manual shared-servo target: " +
+                    PayloadController.Current.Status("camera") + "; " + string.Join(" ", peer.ServoTargets.Skip(before)));
                 Check(Math.Abs(GimbalController.TargetPitchDeg - 36) < .1, "The gimbal target did not follow the payload slider: " +
                     GimbalController.TargetPitchDeg);
                 int commands = peer.ServoTargets.Length;

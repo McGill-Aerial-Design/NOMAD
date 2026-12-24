@@ -114,7 +114,8 @@ internal static partial class VideoLifetimeTests
         slider.Value = 1400;
         peer.Until(() => peer.ServoTargets.Length == sent + 1 && peer.ServoTargets.Last() == (14, 1400), "slider position after a new press");
         Mouse(System.Windows.Input.Mouse.PreviewMouseUpEvent);
-        peer.Until(() => !PayloadController.HasPendingWork, "end of the slider command");
+        // Without its report, the end of this case locks the output, and the lock stays for the next cases.
+        peer.Until(() => PayloadController.Current.TargetPwm("camera") == 1400, "report of the position after a new press");
     }
     // The common line shows only the last action. Each payload keeps its own result until its confirmed Safe.
     private static void OwnPayloadResults()
@@ -271,8 +272,9 @@ internal static partial class VideoLifetimeTests
                     Slide();
                     safe.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                     peer.Until(() => owner.Status("winch").Contains("Safe confirmed"), "Safe between the slider positions");
-                    Check(Winch().Last() == 1000 && owner.TargetPwm("winch") == 1000 && slider.Value == 1000,
-                        "The Safe did not win against the slider");
+                    // The panel gets the change through the message queue.
+                    peer.Until(() => slider.Value == 1000, "slider at Safe");
+                    Check(Winch().Last() == 1000 && owner.TargetPwm("winch") == 1000, "The Safe did not win against the slider");
                     Slide();
                     peer.Connection.sysidcurrent = 202;
                     peer.Until(() => pwm.Text == "Target —", "no target after a change of the aircraft");
