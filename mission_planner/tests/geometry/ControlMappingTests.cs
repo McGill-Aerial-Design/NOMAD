@@ -170,6 +170,14 @@ internal static partial class NativeFenceParametersTests
             }
             string reopened = Reopened(out bool ready);
             Check(reopened == "Restart the aircraft" && !ready, "A page that opens again forgets the restart: " + reopened);
+            // A change of the NOMAD settings is not a restart of the aircraft.
+            void Settings(string method) => Output.GetMethod(method, Static).Invoke(null, new object[] { peer.Config });
+            Settings("UpdateSettings"); Update(); Update();
+            Check(Text("_status") == "Restart the aircraft" && !Field<Wpf.Button>(view, "_testButton").IsEnabled && Button("_undoButton"),
+                "A settings save ends the restart: " + Text("_status"));
+            reopened = Reopened(out ready);
+            Check(reopened == "Restart the aircraft" && !ready, "A page that opens after a settings save forgets the restart: " + reopened);
+            bool Button(string field) => Field<Wpf.Button>(view, field).Visibility == System.Windows.Visibility.Visible;
             // An undo that sends nothing does not end the restart.
             view.GetType().GetProperty("Confirm", Hidden).SetValue(view, new Func<string, bool>(text => { peer.Heartbeat(true); peer.Pump(40); return true; }));
             int writes = peer.Writes; task = (Task)Call(view, "UndoAsync"); clock.Restart();
@@ -184,9 +192,45 @@ internal static partial class NativeFenceParametersTests
             Check(Text("_status") == "The settings match the team standard" && Main("_testButton"),
                 "The page did not see the new start of the aircraft: " + Text("_status") + ": " + Text("_hint"));
             var unconfirmed = view.GetType().GetField("_unconfirmed", Static);
-            unconfirmed.SetValue(null, "FLTMODE1"); reopened = Reopened(out ready); unconfirmed.SetValue(null, null);
+            unconfirmed.SetValue(null, "FLTMODE1"); Settings("UpdateSettings"); reopened = Reopened(out ready); unconfirmed.SetValue(null, null);
             Check(reopened == "NOMAD does not know all settings of the aircraft" && !ready,
                 "A page that opens again forgets a setting that the aircraft did not confirm: " + reopened);
+
+            // The aircraft started with the corrected value. The undo arrives, but its answers are lost. The next undo finds nothing to
+            // write, and the aircraft still uses the corrected value.
+            // The clock of the aircraft continues while a write waits for its answer.
+            var uptime = System.Diagnostics.Stopwatch.StartNew(); uint first = 8000;
+            void Tick() => peer.Clock(first + (uint)uptime.ElapsedMilliseconds);
+            void Run(string method, bool lose)
+            {
+                Tick(); Update(); if (lose) { peer.OnWrite = name => peer.LoseAnswers = true; }
+                var run = (Task)Call(view, method); var limit = System.Diagnostics.Stopwatch.StartNew();
+                while (!run.IsCompleted && limit.ElapsedMilliseconds < 30000) { peer.Pump(5); Application.DoEvents(); }
+                Check(run.IsCompleted, method + " did not finish before its deadline"); run.GetAwaiter().GetResult();
+                peer.OnWrite = null; peer.LoseAnswers = false; Tick(); Update();
+            }
+            view.GetType().GetProperty("Confirm", Hidden).SetValue(view, new Func<string, bool>(text => true));
+            Run("UndoAsync", true);
+            Check(peer.Values["FLTMODE1"] == 17 && Text("_status") == "NOMAD does not know all settings of the aircraft",
+                "The undo without an answer is different: " + peer.Values["FLTMODE1"] + ": " + Text("_status"));
+            Run("UndoAsync", false);
+            var restart = view.GetType().GetField("_restart", Static);
+            Check(Text("_result").StartsWith("Nothing to undo") && (bool)restart.GetValue(null) && !Field<Wpf.Button>(view, "_testButton").IsEnabled,
+                "An undo with nothing to write ends a necessary restart: " + Text("_status") + ": " + Text("_result"));
+
+            // The aircraft changes during a correction, and the new one already has a correction. The late result is not for it.
+            uptime.Restart(); first = 1000; Tick(); Update(); Check(!(bool)restart.GetValue(null), "The new start did not end the restart");
+            var originals = (IDictionary)view.GetType().GetField("Originals", Static).GetValue(null);
+            var corrected = view.GetType().GetField("_corrected", Static);
+            peer.OnWrite = name =>
+            {
+                peer.OnWrite = null; Settings("Initialize"); originals.Clear(); originals["RC9_OPTION"] = 1f;
+                corrected.SetValue(null, Output.GetProperty("PlanGeneration", Static).GetValue(null));
+            };
+            Run("FixAsync", false);
+            Check(originals.Count == 1 && originals.Contains("RC9_OPTION") && !(bool)restart.GetValue(null) && unconfirmed.GetValue(null) == null &&
+                Text("_status") != "Restart the aircraft", "A late result changes the state of a different aircraft: " + originals.Count + ": " + Text("_status"));
+            originals.Clear(); Run("FixAsync", false); restart.SetValue(null, false); Update();
 
             // The result of a test is for one start of the aircraft and for its settings.
             bool Complete() => (bool)view.GetType().GetProperty("TestComplete", Hidden).GetValue(view);

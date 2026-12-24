@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
@@ -20,7 +21,8 @@ namespace NOMAD.MissionPlanner
         internal ControlMappingSession(NOMADConfig config) : base(config, "checking the controls") { }
 
         private global::MissionPlanner.MAVState State => _target.Connection.MAVlist[_target.System, _target.Component];
-        internal long Generation => _target.Generation;
+        // A new number for each connection and each selected aircraft, and not for a change of the NOMAD settings.
+        internal long Connection { get; } = OutputController.PlanGeneration;
         internal bool Loaded => State.param.TotalReported > 0 && State.param.TotalReceived >= State.param.TotalReported;
         // The settings that Mission Planner read, and all of them. All is 0 until the aircraft gives its number.
         internal (int Read, int All) Progress => (State.param.TotalReceived, State.param.TotalReported);
@@ -45,13 +47,16 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        // When the aircraft started, from the clock in its attitude messages. A later time is a restart. Null without a message.
-        internal DateTime? Started
+        // When the aircraft started, from the clock in its attitude messages: seconds on a clock that a correction of the PC time
+        // does not move. A later time is a restart. Null without a new message.
+        internal double? Started
         {
             get
             {
                 var packet = State.getPacketLast((uint)MAVLink.MAVLINK_MSG_ID.ATTITUDE);
-                return packet?.rxtime.AddMilliseconds(-(double)packet.ToStructure<MAVLink.mavlink_attitude_t>().time_boot_ms);
+                double? age = (DateTime.UtcNow - packet?.rxtime)?.TotalSeconds;
+                return age >= 0 && age <= 3.5 ? Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency - age -
+                    packet.ToStructure<MAVLink.mavlink_attitude_t>().time_boot_ms / 1000d : null;
             }
         }
         // The heartbeat says what the vehicle is. Null for an aircraft type, and for a type that NOMAD does not know.

@@ -117,7 +117,7 @@ A correction can put a different function under a switch that the pilot knows. C
 On this page, a control is a stick, a button or a switch. A setting is a value on the aircraft.
 
 NOMAD reads each corrected setting back from the aircraft. **Undo…** writes the original values again. It is available
-until the connection or the profile changes. If you go to a different NOMAD page during a correction, the correction
+until the connection or the selected aircraft changes. If you go to a different NOMAD page during a correction, the correction
 continues and a notification gives the result. If you leave NOMAD, the remaining changes are not sent.
 
 If a correction stops before its end, NOMAD reads the last setting again. The table then gives one result for each setting:

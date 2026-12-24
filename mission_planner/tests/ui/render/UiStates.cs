@@ -552,8 +552,8 @@ internal static class UiStates
         {
             var originals = (Dictionary<string, float>)Get(view, "Originals"); originals.Clear();
             foreach (var item in before) { originals[item.Key] = item.Value; }
-            Set(view, "_originalsGeneration", ((ControlMappingSession)Get(view, "_session")).Generation);
-            Set(view, "_restart", level == StateLevel.Normal); Set(view, "_started", DateTime.UtcNow.AddMinutes(-10));
+            Set(view, "_corrected", ((ControlMappingSession)Get(view, "_session")).Connection);
+            Set(view, "_restart", level == StateLevel.Normal); Set(view, "_started", (double?)Stopwatch.GetTimestamp() / Stopwatch.Frequency - 600);
             Set(view, "_problem", level == StateLevel.Normal ? null : text); Set(view, "_changes", changes.ToList());
             Call(view, "ShowResult", level, text);
             view.UpdateData();
