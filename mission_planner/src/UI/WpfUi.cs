@@ -56,6 +56,10 @@ namespace NOMAD.MissionPlanner
             return button;
         }
 
+        // The next step has the main look.
+        internal static void SetMain(Button button, bool main) =>
+            button.SetResourceReference(FrameworkElement.StyleProperty, main ? "NomadMainButton" : "NomadButton");
+
         internal static Border Card(UIElement child)
         {
             var card = new Border { Child = child };
