@@ -95,10 +95,39 @@ namespace NOMAD.MissionPlanner
                 _detectionEnabled = enabled;
                 _modelProfilePath = modelProfilePath;
                 _visionError = null;
+                _lateDetections = 0;
                 _detectionLoading = false;
                 ClearPendingFrame();
             }
         }
+        // Detections in a row whose picture was already on the screen without them. Such boxes are never shown.
+        private int _lateDetections;
+        private double _detectionSeconds;
+        private const int LateDetections = 3;
+
+        // Null: the boxes come in time.
+        internal string SlowDetection
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return !_detectionEnabled || _lateDetections < LateDetections ? null : "Detection takes " +
+                        Math.Round(_detectionSeconds * 1000) + " ms: too slow to show boxes. Select a smaller model.";
+                }
+            }
+        }
+
+        private void NoteDetection(DisplayCandidate candidate, bool late)
+        {
+            lock (_gate)
+            {
+                if (!candidate.Detect || candidate.Frame.DetectionRevision != _detectionRevision) { return; }
+                _lateDetections = late ? _lateDetections + 1 : 0;
+                _detectionSeconds = candidate.Frame.AgeSeconds;
+            }
+        }
+
         internal Task Completion { get { lock (_gate) { return _worker; } } }
         internal long Generation { get { lock (_gate) { return _generation; } } }
         public bool IsActive => State == VideoState.Starting || State == VideoState.Streaming;
@@ -233,7 +262,9 @@ namespace NOMAD.MissionPlanner
                         lock (candidate.Gate)
                         { candidate.Detections = values; candidate.Identity = current?.Identity ?? ""; }
                     }, (name, error) => detection.Fail(candidate.Frame.DetectionRevision, error));
-                    lock (candidate.Gate) { candidate.DetectionDone = true; }
+                    bool late;
+                    lock (candidate.Gate) { late = candidate.Shown; candidate.DetectionDone = true; }
+                    NoteDetection(candidate, late);
                 }, source.Token, cleanup: detection.Dispose);
                 var tracker = new AnalysisLane((candidate, frame) =>
                 {
@@ -255,7 +286,8 @@ namespace NOMAD.MissionPlanner
                             if (ended != null) { Guard.Notify(name, error); }
                         });
                     lock (candidate.Gate) { candidate.TrackingDone = true; }
-                }, source.Token, tracking.Warm, tracking.Dispose);
+                }, source.Token, tracking.Warm, tracking.Dispose,
+                    skipped => { lock (skipped.Gate) { skipped.TrackingDone = true; } });
                 try
                 {
                     while (!source.IsCancellationRequested)

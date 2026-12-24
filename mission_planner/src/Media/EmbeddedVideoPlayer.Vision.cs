@@ -550,7 +550,7 @@ namespace NOMAD.MissionPlanner
             { RetireTarget("Selection expired; select the current image again"); }
             if (SelectedRegion.HasValue && RegionReady && _latestTrackingSample?.Fresh != true)
             { EndWithoutResult(); }
-            string error = _session.AnalysisError;
+            string error = _session.AnalysisError, slow = _session.SlowDetection;
             // The fly follow selection hint shows for 3 s at most, and never after fly follow stops.
             if (_trackingFeedback == FlyFollowSelectionHint && (_flightFollow?.Active != true ||
                 Stopwatch.GetTimestamp() > _flyFollowHintUntil)) { _trackingFeedback = null; }
@@ -558,9 +558,10 @@ namespace NOMAD.MissionPlanner
                 _session.TrackerLoading ? "Loading tracker" : error != null ? error : WaitingForRegionInitialization ? "Selecting target" :
                 _trackingEnd != null ? TrackingEndLine() :
                 SelectedRegion.HasValue && !RegionReady ? _trackingMode + " searching" :
+                slow != null && !RegionReady ? slow :
                 !_input.TrackingCalibrated ? "Gimbal tracking needs calibration: Settings → Video" :
                 RegionReady ? "Target selected · Start tracking to move the gimbal" : SelectionPrompt);
-            string detail = TrackingStatus + (error == null ? "" : " | " + error) +
+            string detail = TrackingStatus + (error == null ? "" : " | " + error) + (slow == null ? "" : " | " + slow) +
                 MotionEstimateDetail() +
                 (!_input.TrackingCalibrated ? " | Calibration: Settings → Video" : "");
             // A flight warning outranks tracking guidance; the bar shows one short line and the tooltip has it all.

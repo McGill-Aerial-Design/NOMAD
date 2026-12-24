@@ -422,6 +422,8 @@ internal static partial class VideoLifetimeTests
             Run("ground height comes from rangefinder, terrain or HOME", GroundHeightFromTelemetry);
             Run("clicked and automatic detections follow with the gimbal until Stop", DetectionFollowsGimbal);
             Run("follow requests: each end stays an end until the operator asks again", FollowRequestsEnd);
+            Run("follow requests: a target that the tracker does not find again", TargetNotFoundAgain);
+            Run("detection boxes with a slow detector or a slow tracker", SlowAnalysis);
             Run("follow requests: after a lost identity the operator selects", LostIdentityNeedsTheOperator);
             Run("bounded gimbal tracking angles", BoundedTrackingAngles);
             Run("generic visual worker selection, replacement, loss and retirement", GenericVisualWorker);

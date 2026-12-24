@@ -177,8 +177,10 @@ visual tracker, and tracking starts once that tracker verifies the region and th
 calibration and telemetry checks pass. When the detector agrees with the tracked region, the
 yellow tracker box gains green corners and the class caption. If a followed target is lost,
 the same class within one and a half box sizes of its last position is re-selected for up to
-3 s. **Auto follow** picks the most confident detection near the image center, re-finds it
-after brief loss and moves to the next one when it is gone.
+3 s after the tracker ended its search. The GPU tracker searches for 15 frames. The standard tracker searches for up
+to 5 s, or without a limit when it has a clear outline of the object. **Auto follow** picks the most confident
+detection near the image center, re-finds it after brief loss, and moves to the next one when the tracker does not
+find the target for 5 s.
 
 The gimbal moves only for a request that is still valid. These events end Auto follow, a clicked detection that
 waits, and the 3 s memory. The gimbal follows again only after a new click, **Auto follow** or **Start tracking**:
@@ -522,8 +524,9 @@ leaves plain video available without silently substituting another model.
 Model changes clear old boxes immediately; only the latest load may publish.
 Loading and inference use independent latest-frame lanes. Live video continues while
 analysis is pending; overlays appear only on their matching pixels. Overlay alignment
-adds at most 100 ms of deliberate preview delay, and slow work falls back to plain
-frames. Plain HUD video bypasses alignment. Tracking uses independently delivered
+adds at most 100 ms of deliberate preview delay. A picture then shows each result that is ready. When the detector
+always needs longer than that, no boxes can show, and the status line says "too slow to show boxes" with the time.
+Plain HUD video bypasses alignment. Tracking uses independently delivered
 results with the original receipt age; receiving an old result never makes it fresh.
 After failure, select a valid model and press Detect to retry.
 Supported exports are raw YOLOX grid ONNX, static float NCHW BGR 0-255,

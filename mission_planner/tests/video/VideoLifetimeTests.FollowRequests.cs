@@ -243,6 +243,94 @@ internal static partial class VideoLifetimeTests
         }
     }
 
+    private static void TargetNotFoundAgain()
+    {
+        // The tracker searches for longer than NOMAD remembers the target, and then it reports the end.
+        using (var rig = new FollowRig())
+        {
+            rig.ShowDetection();
+            Check(rig.Player.SelectTargetAt(rig.Middle(out var viewport), viewport), "The click on a detection selected nothing");
+            rig.Until(() => rig.Player.IsTracking, "a clicked detection");
+            int before = rig.Trackers;
+            rig.Tracker.State = VisualTrackingState.Searching;
+            for (var search = Stopwatch.StartNew(); search.ElapsedMilliseconds < 5500;) { rig.Play(1); }
+            Check(rig.Trackers == before && rig.Player.SelectedRegion.HasValue, "NOMAD ended the search after a click");
+            rig.LoseTarget();
+            rig.PlayUntil(() => rig.Player.IsTracking && rig.Trackers > before, "the same class after a long search");
+        }
+        // NOMAD refused the gimbal for a click. The end of that target 3 s later is not a new request.
+        using (var rig = new FollowRig())
+        {
+            rig.ShowDetection();
+            rig.Tracker.State = VisualTrackingState.Searching;
+            Check(rig.Player.SelectTargetAt(rig.Middle(out var viewport), viewport), "The click on a detection selected nothing");
+            rig.Peer.StreamAttitude = false;
+            for (var lost = Stopwatch.StartNew(); lost.ElapsedMilliseconds < 1500;) { rig.Play(1); }
+            rig.Tracker.State = VisualTrackingState.Verified;
+            rig.PlayUntil(() => rig.Player.RegionReady && !GetField<bool>(rig.Player, "_followWhenReady"), "a refused request");
+            Check(!rig.Player.IsTracking, "The gimbal started without telemetry");
+            rig.Peer.StreamAttitude = true;
+            for (var wait = Stopwatch.StartNew(); wait.ElapsedMilliseconds < 3500;) { rig.Play(1); }
+            Check(rig.Player.SelectedRegion.HasValue && !rig.Player.IsTracking, "The refused target: " + rig.Player.TrackingStatus);
+            rig.LoseTarget(); rig.Play(15);
+            Check(!rig.Player.IsTracking, "The gimbal starts for a request that NOMAD refused");
+        }
+        // The tracker searches without an end: Auto follow goes on after 5 s, and not before.
+        using (var rig = new FollowRig())
+        {
+            rig.AutoFollow();
+            int before = rig.Trackers;
+            rig.Tracker.State = VisualTrackingState.Searching;
+            for (var search = Stopwatch.StartNew(); search.ElapsedMilliseconds < 4000;) { rig.Play(1); }
+            Check(rig.Trackers == before, "Auto follow left the target before 5 s");
+            for (var search = Stopwatch.StartNew(); search.ElapsedMilliseconds < 4000 && rig.Trackers == before;) { rig.Play(1); }
+            Check(rig.Player.AutoFollow && rig.Trackers > before, "Auto follow stays with a target that is gone: " + rig.Player.TrackingStatus);
+            rig.PlayUntil(() => rig.Player.IsTracking, "the next target");
+        }
+    }
+
+    private static void SlowAnalysis()
+    {
+        var pipeline = new FakeVideoPipeline();
+        var detector = new FakeDetector();
+        FakeVisualTracker visual = null;
+        using (var player = new EmbeddedVideoPlayer(new VideoInputProfile { Name = "Slow", Url = OwnAddress() }, true,
+            CancellationToken.None, () => pipeline, createDetector: (path, token) => detector,
+            createTracker: (token, mode) => visual = new FakeVisualTracker()))
+        {
+            string Status() => GetField<System.Windows.Controls.TextBlock>(player, "_lblVisionStatus").Text;
+            // 30 pictures each second. Returns the share of the shown pictures that have boxes.
+            double Boxes(int frames)
+            {
+                int shown = 0, boxes = 0; long last = -1;
+                for (int index = 0; index < frames; index++)
+                {
+                    pipeline.Frames.Add(SolidVideoImage(Color.Red));
+                    for (var wait = Stopwatch.StartNew(); wait.ElapsedMilliseconds < 33; Thread.Sleep(5))
+                    {
+                        Tick(player);
+                        var frame = player.DisplayedVideoFrame;
+                        if (frame == null || frame.Sequence == last) { continue; }
+                        last = frame.Sequence; shown++; boxes += frame.Detections.Count > 0 ? 1 : 0;
+                    }
+                }
+                return boxes / (double)Math.Max(1, shown);
+            }
+            player.StartStream(); Wait(pipeline.ReadEntered, "slow analysis source");
+            player.EnableDetection(true); Boxes(20);
+            double share = Boxes(30);
+            Check(share > .8 && !Status().Contains("too slow"), "A fast detector: boxes on " + share.ToString("P0") + ", " + Status());
+            detector.DelayMs = 160; Boxes(20);
+            Check(Status().Contains("too slow to show boxes"), "Nothing says why there are no boxes: " + Status());
+            detector.DelayMs = 0; Boxes(10);
+            Check(!Status().Contains("too slow"), "The detector is fast again, and the text says: " + Status());
+            Check(player.SelectRegion(new RectangleF(20, 20, 20, 15)), "The selection was refused"); Boxes(5);
+            visual.DelayMs = 130; Boxes(10);
+            share = Boxes(30);
+            Check(share > .8 && !Status().Contains("too slow"), "A slow tracker leaves boxes on " + share.ToString("P0") + " of the pictures");
+        }
+    }
+
     private static void LostIdentityNeedsTheOperator()
     {
         var faults = new List<string>();
