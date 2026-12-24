@@ -27,7 +27,8 @@ internal sealed class StallWitness
     private const int CaseLimitS = 600, StacksLimitMs = 60000;
     // The second process writes who used the disk in each second with this many page reads or MB.
     private const int BusyFaults = 200, BusyMegabytes = 5, MostPrograms = 5;
-    private const int GapMs = 100, LongUiMs = 300, FirstLookMs = 250, NextLookMs = 500, MostLooks = 6, MostLines = 25;
+    private const int GapMs = 100, LongUiMs = 300, FirstLookMs = 250, NextLookMs = 500, MostLooks = 6, MostLines = 25,
+        LongestStopMs = 200;
 
     // The counters at one time. Differences of two samples tell what the computer did between them.
     private struct Sample
@@ -70,6 +71,7 @@ internal sealed class StallWitness
     private uint _fewestPages = uint.MaxValue, _fewestCasePages = uint.MaxValue;
     private bool _asked, _aircraft;
     private volatile bool _stopped;
+    private readonly ManualResetEventSlim _rescueReady = new ManualResetEventSlim();
     // The second process did not start or has ended: nobody measured the computer and the disk.
     private volatile bool _noMachine;
     private readonly HashSet<string> _unknown = new HashSet<string>(); // Disks that refused the write.
@@ -91,6 +93,7 @@ internal sealed class StallWitness
         catch (System.ComponentModel.Win32Exception) { _noMachine = true; }
         _programWatch = new Thread(WatchProgram) { IsBackground = true, Priority = ThreadPriority.Highest };
         _uiWatch = new Thread(WatchUi) { IsBackground = true, Priority = ThreadPriority.Highest };
+        new Thread(RescueUi) { IsBackground = true, Priority = ThreadPriority.Highest }.Start();
         _programWatch.Start(); _uiWatch.Start();
     }
 
@@ -195,22 +198,36 @@ internal sealed class StallWitness
             }
         }
         StackTrace stack = null;
-        using (var done = new ManualResetEventSlim())
-        using (var ready = new ManualResetEventSlim())
-        {
-            // The stopped UI thread can own a lock that the stack walk needs. This thread then lets it go on.
-            var rescue = new Thread(() => { ready.Set(); while (!done.Wait(200)) { ResumeUi(); } });
-            rescue.IsBackground = true; rescue.Start(); ready.Wait();
+        _rescueReady.Wait();
 #pragma warning disable 618 // .NET Framework has no other way to read the stack of a different thread.
-            try { _uiThread.Suspend(); stack = new StackTrace(_uiThread, false); }
+        try { _uiThread.Suspend(); stack = new StackTrace(_uiThread, false); }
 #pragma warning restore 618
-            catch (ThreadStateException) { }
-            finally { ResumeUi(); done.Set(); rescue.Join(); }
-        }
+        catch (ThreadStateException) { }
+        finally { ResumeUi(); }
         var names = (stack?.GetFrames() ?? new StackFrame[0]).Select(frame => frame.GetMethod())
             .Where(method => method != null).Select(method => method.DeclaringType?.Name + "." + method.Name);
         return state + " in " + string.Join(" < ", names.Take(24));
     }
+
+    // The stopped UI thread can own a lock that the stack walk needs, also the lock of the heap. This thread then lets it
+    // go on. An allocation here waits for the same lock, and so does the first call of a method: the loop makes no object,
+    // and each of its calls is done one time before the first look.
+    private void RescueUi()
+    {
+        ResumeUi();
+        int stoppedMs = 0;
+        bool ready = false;
+        while (!_stopped || UiIsSuspended())
+        {
+            Thread.Sleep(10);
+            stoppedMs = UiIsSuspended() ? stoppedMs + 10 : 0;
+            if (stoppedMs >= LongestStopMs) { ResumeUi(); stoppedMs = 0; }
+            if (!ready) { ready = true; _rescueReady.Set(); }
+        }
+    }
+
+    private bool UiIsSuspended() => (_uiThread.ThreadState &
+        (System.Threading.ThreadState.Suspended | System.Threading.ThreadState.SuspendRequested)) != 0;
 
     private void ResumeUi()
     {

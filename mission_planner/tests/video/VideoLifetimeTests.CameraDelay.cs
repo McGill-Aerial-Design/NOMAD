@@ -281,6 +281,15 @@ internal static partial class VideoLifetimeTests
             Check(until(), "Timed out: " + name + ". " + Seen);
         }
 
+        // The mount reports that it stands at the last command. Before that, NOMAD correctly starts no new check.
+        internal void AtCommand()
+        {
+            var seen = typeof(GimbalController).GetField("_seen", BindingFlags.Static | BindingFlags.NonPublic);
+            Run(() => seen.GetValue(null) is ValueTuple<float, float?> report &&
+                Math.Abs(report.Item1 - GimbalController.TargetPitchDeg) < 1 &&
+                GimbalController.TryWrittenTarget(out _, out _, out _, out _), "the mount at its last command");
+        }
+
         internal void RunFor(int milliseconds)
         {
             var clock = Stopwatch.StartNew();
@@ -621,6 +630,7 @@ internal static partial class VideoLifetimeTests
         {
             for (int round = 1; round <= 2; round++)
             {
+                scene.AtCommand();
                 double start = GimbalController.TargetPitchDeg;
                 var check = scene.Player.MeasureCameraDelayAsync();
                 scene.Run(() => scene.LastPitch == start + 10, "the first movement of check " + round);
@@ -974,11 +984,13 @@ internal static partial class VideoLifetimeTests
             {
                 scene.Filming = true;
                 scene.Run(() => scene.Player.DisplayedVideoFrame?.Fresh == true, "a new picture");
+                scene.AtCommand();
                 var check = scene.Player.MeasureCameraDelayAsync();
                 scene.Run(() => check.IsCompleted, "camera delay check " + round);
                 Check(check.Result != null && scene.LastPitch == 0, "Check " + round + " failed: " + scene.Seen);
                 if (round == 2) { break; }
                 int before = scene.Commands.Length;
+                scene.AtCommand();
                 var sweep = StartSweep(scene, -3);
                 scene.Run(() => scene.LastPitch == -3, "the sweep target");
                 SetField(scene.Player, "_learner", null);
@@ -1348,6 +1360,7 @@ internal static partial class VideoLifetimeTests
             scene.Run(() => stopped.IsCompleted, "the end of the stopped check");
             Check(!stopped.IsFaulted && saved.Count == 0 && used.PictureDelayMs == before,
                 "A stopped check changed the delay: " + string.Join(",", saved) + ". " + scene.Seen);
+            scene.AtCommand();
             var complete = Measure();
             scene.Run(() => complete.IsCompleted, "the complete check");
             Check(!complete.IsFaulted && saved.Count == 1 && saved[0] >= 200 && used.PictureDelayMs == saved[0],
