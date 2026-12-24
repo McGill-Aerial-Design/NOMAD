@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.IO.Pipes;
 using System.Linq;
 using System.Reflection;
@@ -482,7 +483,8 @@ namespace NOMAD.MissionPlanner
         private static readonly FailureLimit Failures = new FailureLimit();
         private readonly NamedPipeClientStream _pipe;
         private readonly bool _control;
-        private System.IO.MemoryMappedFiles.MemoryMappedFile _buffer;
+        private MemoryMappedFile _buffer;
+        private MemoryMappedViewAccessor _view;
         private string _mapping;
         private int _capacity, _disposed;
         private long _request, _resource;
@@ -585,20 +587,35 @@ namespace NOMAD.MissionPlanner
             }
         }
 
-        internal void Buffer(MediaMessage message, int width, int height)
+        // Caller holds _bufferGate.
+        private void DisposeBuffer()
         {
-            lock (_bufferGate)
-            {
-                if (_owner.IsFailed || Volatile.Read(ref _disposed) != 0) { throw new MediaWorkerException(); }
-                int bytes = MediaWire.PixelBytes(width, height);
-                if (_capacity < bytes)
-                {
-                    _buffer?.Dispose(); _mapping = Prefix + Guid.NewGuid().ToString("N");
-                    _buffer = MediaPixels.Create(_mapping, bytes); _capacity = bytes;
-                }
-                message.Mapping = _mapping; message.Capacity = _capacity; message.Width = width; message.Height = height;
-            }
+            try { _view?.Dispose(); }
+            finally { _view = null; _buffer?.Dispose(); _buffer = null; _mapping = null; _capacity = 0; }
         }
+
+        // Caller holds _bufferGate. One kept view avoids per-frame map/unmap page faults.
+        private void EnsureBuffer(MediaMessage message, int width, int height)
+        {
+            if (_owner.IsFailed || Volatile.Read(ref _disposed) != 0) { throw new MediaWorkerException(); }
+            int bytes = MediaWire.PixelBytes(width, height);
+            if (_buffer == null || _view == null || _capacity < bytes)
+            {
+                DisposeBuffer();
+                string mapping = Prefix + Guid.NewGuid().ToString("N");
+                var buffer = MediaPixels.Create(mapping, bytes);
+                try
+                {
+                    _view = buffer.CreateViewAccessor(0, bytes, MemoryMappedFileAccess.ReadWrite);
+                    _buffer = buffer; _mapping = mapping; _capacity = bytes;
+                }
+                catch { buffer.Dispose(); throw; }
+            }
+            message.Mapping = _mapping; message.Capacity = _capacity; message.Width = width; message.Height = height;
+        }
+
+        internal void Buffer(MediaMessage message, int width, int height)
+        { lock (_bufferGate) { EnsureBuffer(message, width, height); } }
 
         internal MediaMessage ImageCall(string operation, System.Drawing.Bitmap image, CancellationToken token,
             System.Drawing.RectangleF? bounds = null, VisualFrameContext context = default)
@@ -609,20 +626,29 @@ namespace NOMAD.MissionPlanner
             if (_owner.IsFailed || Volatile.Read(ref _disposed) != 0) { throw new MediaWorkerException(); }
             try
             {
-                Buffer(message, image.Width, image.Height); MediaPixels.Write(image, message, Prefix);
+                lock (_bufferGate)
+                {
+                    EnsureBuffer(message, image.Width, image.Height);
+                    MediaPixels.Write(image, message, Prefix, _view);
+                }
                 return Call(message, token);
             }
             catch (IOException error)
             {
                 token.ThrowIfCancellationRequested();
-                if (!_owner.IsFailed) { _owner.Fail("NOMAD could not give it a frame", error); }
+                if (!_owner.IsFailed && Volatile.Read(ref _disposed) == 0)
+                { _owner.Fail("NOMAD could not give it a frame", error); }
                 throw new MediaWorkerException();
             }
+            catch (ObjectDisposedException)
+            { token.ThrowIfCancellationRequested(); throw new MediaWorkerException(); }
         }
 
         internal System.Drawing.Bitmap ReadFrame(CancellationToken token, out long ticks, out DateTime utc)
         {
-            var request = new MediaMessage { Operation = "read", Mapping = _mapping, Capacity = _capacity };
+            string mapping; int capacity;
+            lock (_bufferGate) { mapping = _mapping; capacity = _capacity; }
+            var request = new MediaMessage { Operation = "read", Mapping = mapping, Capacity = capacity };
             var reply = Call(request, token);
             if (reply.End) { ticks = 0; utc = default; return null; }
             if (reply.NeedBuffer)
@@ -635,10 +661,12 @@ namespace NOMAD.MissionPlanner
             lock (_bufferGate)
             {
                 token.ThrowIfCancellationRequested();
-                if (_buffer == null) { throw new MediaWorkerException(); }
+                if (_buffer == null || _view == null) { throw new MediaWorkerException(); }
                 reply.Mapping = _mapping; reply.Capacity = _capacity;
                 ticks = reply.Ticks; utc = new DateTime(reply.UtcTicks, DateTimeKind.Utc);
-                return MediaPixels.Read(reply, Prefix);
+                try { return MediaPixels.Read(reply, Prefix, _view); }
+                catch (ObjectDisposedException)
+                { token.ThrowIfCancellationRequested(); throw new MediaWorkerException(); }
             }
         }
 
@@ -682,7 +710,7 @@ namespace NOMAD.MissionPlanner
             if (Interlocked.Exchange(ref _disposed, 1) != 0) { return; }
             // The pixel buffer below must go in each case. The operator cannot do anything about a handle.
             Guard.Try("Close of a media channel", _pipe.Dispose, Guard.LogOnly);
-            lock (_bufferGate) { _buffer?.Dispose(); _buffer = null; }
+            lock (_bufferGate) { DisposeBuffer(); }
             var registration = new KeyValuePair<long, MediaChannel>(_resource, this);
             ((ICollection<KeyValuePair<long, MediaChannel>>)_owner.Channels).Remove(registration);
         }

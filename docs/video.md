@@ -178,8 +178,23 @@ calibration and telemetry checks pass. When the detector agrees with the tracked
 yellow tracker box gains green corners and the class caption. If a followed target is lost,
 the same class within one and a half box sizes of its last position is re-selected for up to
 3 s. **Auto follow** picks the most confident detection near the image center, re-finds it
-after brief loss and moves to the next one when it is gone. Stop, Clear, manual gimbal input,
-a mode change, Stop video or an aircraft change turns Auto follow off.
+after brief loss and moves to the next one when it is gone.
+
+The gimbal moves only for a request that is still valid. These events end Auto follow, a clicked detection that
+waits, and the 3 s memory. The gimbal follows again only after a new click, **Auto follow** or **Start tracking**:
+
+- **Stop tracking**, **Clear**, manual gimbal input, a change of the tracking mode, or a tracking request that failed.
+- The video stopped, ended or failed, or the page is hidden.
+- The media worker or the detector failed, **Detect** is off, or you select another detection model. **Detect** alone
+  then shows boxes only.
+- The aircraft, connection or camera input changed, or you saved Settings.
+- Gimbal tracking stopped because the video or the aircraft telemetry was too old, or the screen of NOMAD stood still.
+- The camera delay check or the airframe learning started.
+- Gimbal tracking started in another NOMAD window. This also stops the gimbal tracking of this window.
+- The tracker reports "identity lost": it sees two similar objects and cannot tell which one is the target.
+
+If the tracker cannot use a detection, Auto follow goes on with the next one.
+A clicked detection can start the gimbal only in the first 5 s after the click. After that, use **Start tracking**.
 The same controls work full screen. **Stop tracking** revokes future requests;
 an already-dispatched host helper may finish.
 
@@ -450,9 +465,10 @@ For a 1 m surface at 25 m, the error is about 4%. A camera tilt adds error away 
 
 At each freeze, NOMAD writes `snapshot_<n>.png` to a new folder in `NOMAD/geo-snapshots` under the host plugin
 data directory. **Save** writes `snapshot_<n>.json` beside it. The bar says "Saved" only after NOMAD writes the
-files. If the write fails, the bar shows the error and the snapshots stay unsaved. The JSON has the camera pose,
-the camera delay, the target height, the hover quality, the marks and the groups. These are camera estimates, not a
-measured survey.
+files. If the write fails, the bar shows the error and the snapshots stay unsaved. If a picture was not written at its
+freeze, **Save** writes the JSON and the bar says "Picture missing for snapshot" with its number. NOMAD does not keep
+the pixels, so freeze the frame again. The JSON has the camera pose, the camera delay, the target height, the hover
+quality, the marks and the groups. These are camera estimates, not a measured survey.
 
 The snapshots belong to one video stream, aircraft, connection and profile. When one of them changes, NOMAD saves
 the unsaved snapshots and then removes them. Video stop, video failure, camera input changes and a HOME or

@@ -77,6 +77,7 @@ namespace NOMAD.MissionPlanner
             {
                 return;
             }
+            LookAtHost();
             if (_session.State == VideoState.Disposed)
             {
                 Dispose();

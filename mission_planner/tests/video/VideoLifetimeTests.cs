@@ -79,6 +79,7 @@ internal static partial class VideoLifetimeTests
             Run("owned media worker faults preserve parent UI and bounded plain recovery", MediaWorkerIsolation);
             Run("owned media worker held operations and high-rate display alignment", MediaWorkerHeldOperations);
             Run("media worker cancels an operation that waits for the GPU", CanceledWaitForTheGpu);
+            Run("media shared view survives resize and releases mapping handles on close", MediaSharedViewResizeAndClose);
             Run("fisheye lens change fences frames of the old map", LensChangeFencesOldFrames);
             Run("a flight command finds its fonts and drawings loaded", () => FirstUseInNewProgram(references));
             // Uses the fixture worker; later cases start the production worker again.
@@ -91,6 +92,8 @@ internal static partial class VideoLifetimeTests
             Run("native RTSP discovery tolerates receivers that reset OPTIONS", () => NativeRtspDiscovery(true));
             Run("native media transport and opt-in isolated GPU pipeline", NativeMediaTransport);
             Run("native CPU tracking latency includes the media worker handoff", NativeCpuTrackingLatency);
+            Run("native Area tracking keeps a target at the image edge", NativeAreaAtTheEdge);
+            Run("native Object tracking reports two equal objects as a lost identity", NativeEqualObjects);
             Run("native tracking latency under depth load (report)", TrackingUnderDepthLoad);
             Run("local capture inputs share playback and exact device ownership", LocalCaptureInputs);
             Run("local capture profile validation and configuration round trip", LocalCaptureProfiles);
@@ -131,6 +134,7 @@ internal static partial class VideoLifetimeTests
             Run("geo ghosts at their own height, inside the image, linked on the ground", GeoGhostsOnGround);
             Run("geo marks on live video: oblique round trip, ring pick, labels and done", GeoLiveMarkersAndPick);
             Run("geo snapshots in a live player: freeze, marks, Space, save and clear on change", GeoSnapshotsInPlayer);
+            Run("geo snapshots: Save names a picture that was not written", GeoSnapshotLostPicture);
             Run("depth obstacle scale fit, sectors, vertical band and invalid scenes", DepthObstacleGeometry);
             Run("depth far trunks at low and high altitude", DepthFarTrunks);
             Run("target follow law, standoff, feed-forward and velocity estimate", TargetFollowGeometry);
@@ -401,6 +405,8 @@ internal static partial class VideoLifetimeTests
             Run("airframe sweep: arming during the turn ends learning", ArmingDuringTheTurnEndsLearning);
             Run("ground height comes from rangefinder, terrain or HOME", GroundHeightFromTelemetry);
             Run("clicked and automatic detections follow with the gimbal until Stop", DetectionFollowsGimbal);
+            Run("follow requests: each end stays an end until the operator asks again", FollowRequestsEnd);
+            Run("follow requests: after a lost identity the operator selects", LostIdentityNeedsTheOperator);
             Run("bounded gimbal tracking angles", BoundedTrackingAngles);
             Run("generic visual worker selection, replacement, loss and retirement", GenericVisualWorker);
             Run("tracker and result failures reach the operator", TrackerFailures);

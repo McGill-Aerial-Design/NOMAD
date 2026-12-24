@@ -65,7 +65,6 @@ namespace NOMAD.MissionPlanner
             if (refusal != null) { VideoControls.AirframeHint.Text = refusal; return; }
             var check = TryStartCheck(true, out refusal);
             if (check == null) { VideoControls.AirframeHint.Text = "Learning did not start: " + refusal; return; }
-            CancelFollow();
             RetireTracking("Learning the airframe mask");
             if (_learnTurnWait) { _learnTurnWait = false; _learnPass = 1; }
             else { _learner = new AirframeLearner(); _learnPass = 0; }
